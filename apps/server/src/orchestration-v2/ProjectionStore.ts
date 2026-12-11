@@ -7,6 +7,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { makeThreadFind } from "./ThreadFind.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import type {
+  OrchestrationV2ThreadHistoryPreview,
   OrchestrationV2ThreadLinkMetadata,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -109,7 +110,8 @@ import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
-import { readableSearchText } from "./messageSearchIndex.ts";
+import { nonPlaceholderMessageCondition, readableSearchText } from "./messageSearchIndex.ts";
+import { formatThreadHistoryPreviewText } from "./threadHistoryPreview.ts";
 import {
   isFoldableWorkItem,
   isThreadHistoryUserTurn,
@@ -691,6 +693,10 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadLinkMetadata: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<Record<ThreadId, OrchestrationV2ThreadLinkMetadata>, ProjectionStoreV2Error>;
+  /** Latest non-empty message preview per thread for the thread history menu. */
+  readonly getThreadHistoryPreviews: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<Record<ThreadId, OrchestrationV2ThreadHistoryPreview>, ProjectionStoreV2Error>;
   readonly getThreadTitles: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<Record<ThreadId, string>, ProjectionStoreV2Error>;
@@ -9673,6 +9679,109 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       );
     }, Effect.mapError(shellSnapshotReadError));
 
+    const getThreadHistoryPreviews = Effect.fn("ProjectionStore.getThreadHistoryPreviews")(
+      function* (threadIds: ReadonlyArray<ThreadId>) {
+        const uniqueThreadIds = [...new Set(threadIds)].slice(0, 100);
+        if (uniqueThreadIds.length === 0) return {};
+
+        const latestIds = yield* sql<{
+          readonly thread_id: ThreadId;
+          readonly assistant_message_id: string | null;
+          readonly user_message_id: string | null;
+        }>`
+          SELECT
+            t.thread_id,
+            (
+              SELECT m.message_id
+              FROM orchestration_v2_projection_messages AS m
+              WHERE m.thread_id = t.thread_id
+                AND m.role = 'assistant'
+                AND TRIM(COALESCE(m.search_text, json_extract(m.payload_json, '$.text'), '')) <> ''
+              ORDER BY m.created_at DESC, m.message_id DESC
+              LIMIT 1
+            ) AS assistant_message_id,
+            (
+              SELECT m.message_id
+              FROM orchestration_v2_projection_messages AS m
+              WHERE m.thread_id = t.thread_id
+                AND m.role = 'user'
+                AND COALESCE(json_extract(m.payload_json, '$.createdBy'), 'user') = 'user'
+                AND TRIM(COALESCE(m.search_text, json_extract(m.payload_json, '$.text'), '')) <> ''
+                AND ${nonPlaceholderMessageCondition(sql, "m")}
+              ORDER BY m.created_at DESC, m.message_id DESC
+              LIMIT 1
+            ) AS user_message_id
+          FROM orchestration_v2_projection_threads AS t
+          WHERE t.deleted_at IS NULL AND t.thread_id IN ${sql.in(uniqueThreadIds)}
+        `;
+
+        const messageIds: Array<string> = [];
+        for (const row of latestIds) {
+          if (row.assistant_message_id !== null) messageIds.push(row.assistant_message_id);
+          if (row.user_message_id !== null) messageIds.push(row.user_message_id);
+        }
+        if (messageIds.length === 0) return {};
+
+        const messageRows = yield* sql<{
+          readonly message_id: string;
+          readonly role: "assistant" | "user";
+          readonly created_at: string;
+          readonly updated_at: string;
+          readonly text: string | null;
+        }>`
+          SELECT
+            message_id,
+            role,
+            created_at,
+            updated_at,
+            substr(COALESCE(search_text, json_extract(payload_json, '$.text')), 1, 2000) AS text
+          FROM orchestration_v2_projection_messages
+          WHERE message_id IN ${sql.in(messageIds)}
+        `;
+
+        const byMessageId = new Map(
+          messageRows.map((row) => [
+            row.message_id,
+            {
+              role: row.role,
+              createdAt: row.created_at,
+              updatedAt: row.updated_at,
+              formattedText: formatThreadHistoryPreviewText(row.text ?? ""),
+            },
+          ]),
+        );
+
+        const previews: Record<ThreadId, OrchestrationV2ThreadHistoryPreview> = {};
+        for (const row of latestIds) {
+          const assistant =
+            row.assistant_message_id === null
+              ? undefined
+              : byMessageId.get(row.assistant_message_id);
+          const user =
+            row.user_message_id === null ? undefined : byMessageId.get(row.user_message_id);
+          const validAssistant =
+            assistant !== undefined && assistant.formattedText.length > 0 ? assistant : undefined;
+          const validUser = user !== undefined && user.formattedText.length > 0 ? user : undefined;
+
+          const chosen =
+            validAssistant !== undefined &&
+            (validUser === undefined ||
+              validAssistant.createdAt >= validUser.createdAt ||
+              validAssistant.updatedAt >= validUser.updatedAt)
+              ? validAssistant
+              : validUser;
+          if (chosen === undefined) continue;
+          previews[row.thread_id] = {
+            role: chosen.role,
+            text: chosen.formattedText,
+            updatedAt: chosen.updatedAt,
+          };
+        }
+        return previews;
+      },
+      Effect.mapError(shellSnapshotReadError),
+    );
+
     const getThreadTitles = Effect.fn("ProjectionStore.getThreadTitles")(function* (
       threadIds: ReadonlyArray<ThreadId>,
     ) {
@@ -9857,6 +9966,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
+      getThreadHistoryPreviews: readOnReader(getThreadHistoryPreviews),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
       getThreadProjection: readOnReader(getThreadProjection),

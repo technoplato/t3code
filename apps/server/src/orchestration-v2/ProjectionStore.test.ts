@@ -2208,6 +2208,108 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
       [ThreadId.make("thread:archived")]: "Title for thread:archived",
     },
   );
+
+  const t1 = DateTime.makeUnsafe("2026-12-02T10:00:00.000Z");
+  const t2 = DateTime.makeUnsafe("2026-12-02T10:01:00.000Z");
+  const t3 = DateTime.makeUnsafe("2026-12-02T10:02:00.000Z");
+  const addMessage = (input: {
+    id: string;
+    threadId: ThreadId;
+    role: "assistant" | "user";
+    text: string;
+    at: DateTime.Utc;
+    createdBy?: "user" | "system";
+  }) =>
+    store.apply({
+      id: EventId.make(`event:${input.id}`),
+      type: "message.updated",
+      threadId: input.threadId,
+      occurredAt: input.at,
+      payload: {
+        id: MessageId.make(input.id),
+        threadId: input.threadId,
+        runId: null,
+        nodeId: null,
+        role: input.role,
+        text: input.text,
+        attachments: [],
+        streaming: false,
+        createdBy: input.createdBy ?? "user",
+        creationSource: "web",
+        createdAt: input.at,
+        updatedAt: input.at,
+      },
+    });
+
+  // Active thread has an assistant reply after the user message; assistant wins with markdown stripped.
+  yield* addMessage({
+    id: "msg:active:user",
+    threadId: ThreadId.make("thread:active"),
+    role: "user",
+    text: "Please fix the menu.",
+    at: t1,
+  });
+  yield* addMessage({
+    id: "msg:active:assistant",
+    threadId: ThreadId.make("thread:active"),
+    role: "assistant",
+    text: "## Done\n- Updated **History** menu in [ThreadHistoryMenu.tsx](file:///x).",
+    at: t2,
+  });
+  // Archived thread has a newer user follow-up after an older assistant message; user prompt wins.
+  yield* addMessage({
+    id: "msg:archived:assistant",
+    threadId: ThreadId.make("thread:archived"),
+    role: "assistant",
+    text: "Older model answer.",
+    at: t1,
+  });
+  yield* addMessage({
+    id: "msg:archived:user",
+    threadId: ThreadId.make("thread:archived"),
+    role: "user",
+    text: "Now deploy to iPad too.",
+    at: t3,
+  });
+  // System user messages are ignored.
+  yield* addMessage({
+    id: "msg:local:system",
+    threadId: ThreadId.make("thread:local"),
+    role: "user",
+    text: "Internal system prompt",
+    at: t2,
+    createdBy: "system",
+  });
+  // Deleted thread is omitted even if it has messages.
+  yield* addMessage({
+    id: "msg:deleted:assistant",
+    threadId: deleted.id,
+    role: "assistant",
+    text: "Should not appear",
+    at: t2,
+  });
+
+  assert.deepEqual(
+    yield* store.getThreadHistoryPreviews([
+      deleted.id,
+      ThreadId.make("thread:active"),
+      ThreadId.make("thread:archived"),
+      ThreadId.make("thread:local"),
+      ThreadId.make("unknown"),
+    ]),
+    {
+      [ThreadId.make("thread:active")]: {
+        role: "assistant",
+        text: "Done Updated History menu in ThreadHistoryMenu.tsx.",
+        updatedAt: "2026-12-02T10:01:00.000Z",
+      },
+      [ThreadId.make("thread:archived")]: {
+        role: "user",
+        text: "Now deploy to iPad too.",
+        updatedAt: "2026-12-02T10:02:00.000Z",
+      },
+    },
+  );
 });
 
 const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {

@@ -887,6 +887,100 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
     }),
   );
 
+  it.effect(
+    "accepts browser preflight output when Electron logs macOS codesign diagnostics to stderr",
+    () =>
+      Effect.gen(function* () {
+        const expectedMarker = `${ANTIGRAVITY_AUTH_BROWSER_MARKER}"https://example.invalid/t3-antigravity-browser-preflight"`;
+        const makeStderrSpawner = (stderrText: string, exitCode = 0) =>
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(1),
+                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
+                isRunning: Effect.succeed(false),
+                kill: () => Effect.void,
+                unref: Effect.succeed(Effect.void),
+                stdin: Sink.drain,
+                stdout: Stream.empty,
+                stderr: Stream.encodeText(Stream.make(stderrText)),
+                all: Stream.empty,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+              }),
+            ),
+          );
+
+        const noisyStderr =
+          `[1202/134025.692110:ERROR:electron/shell/common/mac/codesign_util.cc:149] ` +
+          `SecCodeCheckValidity: Error Domain=NSOSStatusErrorDomain Code=-67034 "(null)" (-67034)\n` +
+          `${expectedMarker}\n`;
+        const profile = yield* prepareWithHelper(
+          "/fake/electron-after-update",
+          makeStderrSpawner(noisyStderr),
+        );
+        expect(profile.browserCommand).toContain("/fake/electron-after-update");
+
+        const missingMarker = yield* prepareWithHelper(
+          "/fake/electron-after-update",
+          makeStderrSpawner(
+            `[1202/134025.692110:ERROR:electron/shell/common/mac/codesign_util.cc:149] SecCodeCheckValidity\n`,
+          ),
+        ).pipe(Effect.result);
+        expect(Result.isFailure(missingMarker)).toBe(true);
+      }),
+  );
+
+  it.effect(
+    "falls back to PATH node when the default runtime executable fails browser preflight",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fs.makeTempDirectoryScoped();
+        const spawnedCommands: Array<string> = [];
+        const expectedMarker = `${ANTIGRAVITY_AUTH_BROWSER_MARKER}"https://example.invalid/t3-antigravity-browser-preflight"\n`;
+        const brokenElectron = "/Applications/T3 Code (Custom).app/Contents/MacOS/T3 Code (Custom)";
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.sync(() => {
+            const executable = command._tag === "StandardCommand" ? command.command : "";
+            spawnedCommands.push(executable);
+            const failedPrimary = executable === brokenElectron;
+            return ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(failedPrimary ? 1 : 0)),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.drain,
+              stdout: Stream.empty,
+              stderr: Stream.encodeText(
+                Stream.make(failedPrimary ? "codesign mismatch\n" : expectedMarker),
+              ),
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            });
+          }),
+        );
+
+        const profile = yield* prepareAntigravityProfile({
+          profileDirectory: path.join(directory, "profile"),
+          userHome: path.join(directory, "home"),
+          baseEnv: { PATH: path.dirname(process.execPath) },
+        }).pipe(
+          Effect.provideService(HostProcess.IsExecutable, false),
+          Effect.provideService(HostProcess.ExecutablePath, brokenElectron),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+
+        expect(spawnedCommands).toHaveLength(2);
+        expect(spawnedCommands[0]).toBe(brokenElectron);
+        expect(spawnedCommands[1]).not.toBe(brokenElectron);
+        expect(profile.browserCommand).not.toContain(brokenElectron);
+      }),
+  );
+
   it.effect("rejects Python BROWSER delimiter collisions before starting a helper", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
