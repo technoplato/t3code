@@ -157,6 +157,14 @@ row to see when it resets and your pace. Turn on **Context window** to also show
 context use against the model's limit. A tick on the bar marks where the provider compacts
 automatically, when it reports that point.
 
+The model picker lists providers in the order you drag them into on **Usage → Limits**, and each
+provider's accounts with the least quota left first. Accounts that report no limits follow, and
+used-up accounts come last.
+
+Your arrangement of **Usage → Limits** (the provider, card, and account order, the sort, and the
+filters) is saved on the server, so every device connected to it shows the same one. The most
+recent change wins. A device that is offline keeps the last arrangement it saved itself.
+
 On mobile, with several accounts of one provider, **Thread settings** can pick the one with the
 most quota left. Open the filter menu and choose **Sort → Most remaining**. The accounts that offer
 the selected model move to the top, most left first, each showing its tightest window: the least

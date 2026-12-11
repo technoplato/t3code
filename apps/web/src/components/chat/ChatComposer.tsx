@@ -3674,80 +3674,82 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             )}
           >
             {showCollapsedMobilePromptRow ? (
-              <div className="flex items-center justify-between gap-2 px-3 py-2">
-                <button
-                  type="button"
-                  data-chat-composer-transition-prompt="true"
-                  className={cn(
-                    "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-sm focus:outline-none",
-                    prompt.trim() ? "text-foreground" : "text-placeholder",
-                  )}
-                  onPointerDown={(event) => event.preventDefault()}
-                  onClick={expandMobileComposerStable}
-                  aria-label={gt("Expand composer")}
-                >
-                  {prompt.trim() ? (
-                    <CollapsedComposerPromptPreview
-                      prompt={prompt}
-                      skills={selectedProviderSkills}
-                      contextRecords={composerContextRecords}
-                      theme={resolvedTheme}
-                    />
-                  ) : showProviderUnavailable ? (
-                    gt("Enable a provider in Settings")
-                  ) : (
-                    gt("Ask anything...")
-                  )}
-                </button>
-                {collapsedComposerImagePreviews}
-                <CollapsedComposerStopAction
-                  key={`${environmentId}:${activeThreadId ?? "new"}`}
-                  canOperateThread={canOperateThread}
-                  canInterrupt={canInterrupt}
-                  runId={activeThread?.runtime?.activeRunId ?? null}
-                  hasSendableContent={hasMessageToSend}
-                  isEditingQueuedMessage={isEditingQueuedMessage}
-                  onInterrupt={handleInterruptPrimaryActionStable}
-                >
+              <div className="flex flex-col gap-1.5 px-3 py-2">
+                <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    data-chat-composer-transition-actions="true"
-                    className="flex size-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:bg-message-action-hover disabled:opacity-64"
-                    disabled={collapsedComposerPrimaryActionDisabled}
-                    aria-label={collapsedComposerPrimaryActionLabel}
-                    aria-busy={composerSendHeld || isSendBusy || undefined}
+                    data-chat-composer-transition-prompt="true"
+                    className={cn(
+                      "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-sm focus:outline-none",
+                      prompt.trim() ? "text-foreground" : "text-placeholder",
+                    )}
                     onPointerDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (showResumeAction) onResume();
-                      else if (props.resumeCompactionTokens !== null && !props.keepFullHistory)
-                        expandMobileComposer();
-                      else submitComposer();
-                    }}
+                    onClick={expandMobileComposerStable}
+                    aria-label={gt("Expand composer")}
                   >
-                    {composerSendHeld || isSendBusy ? (
-                      <Spinner size="sm" aria-hidden="true" />
-                    ) : showResumeAction ? (
-                      <PlayIcon className="size-4 fill-current" aria-hidden="true" />
+                    {prompt.trim() ? (
+                      <CollapsedComposerPromptPreview
+                        prompt={prompt}
+                        skills={selectedProviderSkills}
+                        contextRecords={composerContextRecords}
+                        theme={resolvedTheme}
+                      />
+                    ) : showProviderUnavailable ? (
+                      gt("Enable a provider in Settings")
                     ) : (
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M8 3L8 13M8 3L4 7M8 3L12 7"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
+                      gt("Ask anything...")
                     )}
                   </button>
-                </CollapsedComposerStopAction>
+                  <CollapsedComposerStopAction
+                    key={`${environmentId}:${activeThreadId ?? "new"}`}
+                    canOperateThread={canOperateThread}
+                    canInterrupt={canInterrupt}
+                    runId={activeThread?.runtime?.activeRunId ?? null}
+                    hasSendableContent={hasMessageToSend}
+                    isEditingQueuedMessage={isEditingQueuedMessage}
+                    onInterrupt={handleInterruptPrimaryActionStable}
+                  >
+                    <button
+                      type="button"
+                      data-chat-composer-transition-actions="true"
+                      className="flex size-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:bg-message-action-hover disabled:opacity-64"
+                      disabled={collapsedComposerPrimaryActionDisabled}
+                      aria-label={collapsedComposerPrimaryActionLabel}
+                      aria-busy={composerSendHeld || isSendBusy || undefined}
+                      onPointerDown={(event) => event.preventDefault()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (showResumeAction) onResume();
+                        else if (props.resumeCompactionTokens !== null && !props.keepFullHistory)
+                          expandMobileComposer();
+                        else submitComposer();
+                      }}
+                    >
+                      {composerSendHeld || isSendBusy ? (
+                        <Spinner size="sm" aria-hidden="true" />
+                      ) : showResumeAction ? (
+                        <PlayIcon className="size-4 fill-current" aria-hidden="true" />
+                      ) : (
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M8 3L8 13M8 3L4 7M8 3L12 7"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      )}
+                    </button>
+                  </CollapsedComposerStopAction>
+                </div>
+                {collapsedComposerImagePreviews}
               </div>
             ) : null}
 

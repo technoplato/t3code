@@ -4,7 +4,43 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import {
+  buildRemoteMacInstallAndRestartScript,
+  evaluateRestartNeed,
+  isRunningInsideMacApp,
+  listRunningMacAppProcesses,
+  readAutoResumeReadiness,
+  resolveInstalledBundleMtimeMs,
+  restartInstalledMacApp,
+  scheduleDetachedMacAppRestart,
+} from "./lib/mac-app-restart.mjs";
+
+const cliArgs = process.argv.slice(2);
 const repoRoot = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
+const macOnly = cliArgs.includes("--mac-only") || process.env.T3CODE_INSTALL_MAC_ONLY === "1";
+
+// Every T3 Code custom install must cover all 5 devices (M5, Mac laptop, iPhone, iPad, Vision Pro)
+// unless --mac-only is passed explicitly (used internally by install-fleet.mjs or targeted debugging).
+if (!macOnly) {
+  console.log(
+    "[install:mac] Delegating to 5-device fleet installer (M5, Mac laptop, iPhone, iPad, Vision Pro). Pass --mac-only for Mac-only installs.",
+  );
+  const forwardedArgs = cliArgs.filter((arg) => arg !== "--mac-only");
+  const delegated = NodeChildProcess.spawnSync(
+    process.execPath,
+    [NodePath.join(repoRoot, "scripts", "install-fleet.mjs"), ...forwardedArgs],
+    {
+      cwd: repoRoot,
+      stdio: "inherit",
+    },
+  );
+  if (delegated.error) {
+    throw delegated.error;
+  }
+  process.exit(delegated.status ?? 1);
+}
+
+const noM5q = cliArgs.includes("--no-m5q");
 const productName = process.env.T3CODE_DESKTOP_PRODUCT_NAME?.trim() || "T3 Code (Custom)";
 const appBaseName = process.env.T3CODE_DESKTOP_APP_BASE_NAME?.trim() || "T3 Code Custom";
 const appId = process.env.T3CODE_DESKTOP_APP_ID?.trim() || "com.technoplato.t3code";
@@ -12,9 +48,10 @@ const appId = process.env.T3CODE_DESKTOP_APP_ID?.trim() || "com.technoplato.t3co
 const hostArch = NodeOS.arch();
 const arch = process.env.T3CODE_DESKTOP_ARCH?.trim() || (hostArch === "arm64" ? "arm64" : "x64");
 const outputDir = NodePath.join(repoRoot, "release", "custom");
-const skipBuild = process.argv.includes("--skip-build");
+const skipBuild = cliArgs.includes("--skip-build");
+const noRestart = cliArgs.includes("--no-restart") || process.env.T3CODE_DESKTOP_NO_RESTART === "1";
 const sharedHome =
-  process.argv.includes("--shared-home") || process.env.T3CODE_DESKTOP_SHARED_HOME === "1";
+  cliArgs.includes("--shared-home") || process.env.T3CODE_DESKTOP_SHARED_HOME === "1";
 const defaultHomeDirName = sharedHome
   ? ""
   : process.env.T3CODE_DESKTOP_DEFAULT_HOME_DIR_NAME?.trim() || ".t3-custom";
@@ -24,10 +61,90 @@ const userDataDirName = sharedHome
 const stagePackageName = sharedHome
   ? ""
   : process.env.T3CODE_DESKTOP_PACKAGE_NAME?.trim() || "t3code-custom";
+const stateDir = NodePath.join(NodeOS.homedir(), defaultHomeDirName || ".t3", "userdata");
+
+function parseOptionalFlagValue(args, flag, defaultWhenBare) {
+  const index = args.indexOf(flag);
+  if (index === -1) return "";
+  const next = args[index + 1];
+  if (next && !next.startsWith("-")) return next;
+  return defaultWhenBare;
+}
+
+const laptopHost =
+  parseOptionalFlagValue(cliArgs, "--laptop", "laptop-self") ||
+  process.env.T3CODE_INSTALL_LAPTOP_HOST?.trim() ||
+  "";
+const rawRestartDelay = parseOptionalFlagValue(cliArgs, "--restart-delay", "3000");
+const parsedRestartDelay = rawRestartDelay === "" ? 3_000 : Number(rawRestartDelay);
+const restartDelayMs = Number.isFinite(parsedRestartDelay)
+  ? Math.max(0, parsedRestartDelay)
+  : 3_000;
 const customMacIconPng = NodePath.join(repoRoot, "assets", "custom", "custom-macos-1024.png");
 const macIconPng =
   process.env.T3CODE_DESKTOP_MAC_ICON_PNG?.trim() ||
   (NodeFS.existsSync(customMacIconPng) ? customMacIconPng : "");
+const preferredSignTeamId = process.env.T3CODE_DESKTOP_SIGN_TEAM_ID?.trim() || "4EC72DECN9";
+
+function resolveLocalSignIdentity() {
+  const explicit = process.env.T3CODE_DESKTOP_SIGN_IDENTITY?.trim();
+  if (explicit) {
+    return explicit;
+  }
+
+  const found = NodeChildProcess.spawnSync(
+    "security",
+    ["find-identity", "-v", "-p", "codesigning"],
+    {
+      encoding: "utf8",
+    },
+  );
+  if (found.status !== 0 || !found.stdout) {
+    return "-";
+  }
+
+  const candidates = [];
+  for (const line of found.stdout.split("\n")) {
+    const match = line.match(/^\s*\d+\)\s+([0-9A-F]{40})\s+"(Apple Development:[^"]+)"/);
+    if (match) {
+      candidates.push({ sha1: match[1], label: match[2] });
+    }
+  }
+
+  const certDump = NodeChildProcess.spawnSync("security", ["find-certificate", "-a", "-Z", "-p"], {
+    encoding: "utf8",
+  });
+  if (certDump.status !== 0 || !certDump.stdout) {
+    return "-";
+  }
+  const blocks = certDump.stdout.split(/(?=SHA-1 hash:)/);
+
+  for (const candidate of candidates) {
+    const matchingBlock = blocks.find((block) => block.includes(`SHA-1 hash: ${candidate.sha1}`));
+    if (!matchingBlock) {
+      continue;
+    }
+    const pemMatch = matchingBlock.match(
+      /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/,
+    );
+    if (!pemMatch) {
+      continue;
+    }
+    const subjectResult = NodeChildProcess.spawnSync("openssl", ["x509", "-noout", "-subject"], {
+      input: pemMatch[0],
+      encoding: "utf8",
+    });
+    if (subjectResult.status === 0 && subjectResult.stdout.includes(`OU=${preferredSignTeamId}`)) {
+      console.log(`[install:mac] Signing with ${candidate.label} (team ${preferredSignTeamId}).`);
+      return candidate.sha1;
+    }
+  }
+
+  console.warn(
+    `[install:mac] No Apple Development signing identity found for team ${preferredSignTeamId}; falling back to ad-hoc signing (TCC permissions will reset on rebuild).`,
+  );
+  return "-";
+}
 
 function run(command, args, options = {}) {
   const result = NodeChildProcess.spawnSync(command, args, {
@@ -67,35 +184,42 @@ if (!sharedHome) {
   }
 }
 
+function hasM5q() {
+  if (noM5q || process.env.M5Q_LEASE_ID) return false;
+  const check = NodeChildProcess.spawnSync("which", ["m5q"], { encoding: "utf8" });
+  return check.status === 0 && Boolean(check.stdout?.trim());
+}
+
 if (!skipBuild) {
-  run(
-    process.execPath,
-    [
-      "scripts/build-desktop-artifact.ts",
-      "--platform",
-      "mac",
-      "--target",
-      "dir",
-      "--arch",
-      arch,
-      "--output-dir",
-      outputDir,
-    ],
-    {
-      env: {
-        ...process.env,
-        T3CODE_DESKTOP_SIGNED: "false",
-        T3CODE_DESKTOP_APP_ID: appId,
-        T3CODE_DESKTOP_PRODUCT_NAME: productName,
-        T3CODE_DESKTOP_APP_BASE_NAME: appBaseName,
-        T3CODE_DESKTOP_DEFAULT_HOME_DIR_NAME: defaultHomeDirName,
-        T3CODE_DESKTOP_USER_DATA_DIR_NAME: userDataDirName,
-        T3CODE_DESKTOP_PACKAGE_NAME: stagePackageName,
-        T3CODE_DESKTOP_MAC_ICON_PNG: macIconPng,
-        T3CODE_DESKTOP_DISABLE_UPDATES: "true",
-      },
+  const desktopBuildArgs = [
+    "scripts/build-desktop-artifact.ts",
+    "--platform",
+    "mac",
+    "--target",
+    "dir",
+    "--arch",
+    arch,
+    "--output-dir",
+    outputDir,
+  ];
+  const buildCommand = hasM5q() ? "m5q" : process.execPath;
+  const buildArgs = hasM5q()
+    ? ["run", "--class", "release", "--", process.execPath, ...desktopBuildArgs]
+    : desktopBuildArgs;
+  run(buildCommand, buildArgs, {
+    env: {
+      ...process.env,
+      T3CODE_DESKTOP_SIGNED: "false",
+      T3CODE_DESKTOP_APP_ID: appId,
+      T3CODE_DESKTOP_PRODUCT_NAME: productName,
+      T3CODE_DESKTOP_APP_BASE_NAME: appBaseName,
+      T3CODE_DESKTOP_DEFAULT_HOME_DIR_NAME: defaultHomeDirName,
+      T3CODE_DESKTOP_USER_DATA_DIR_NAME: userDataDirName,
+      T3CODE_DESKTOP_PACKAGE_NAME: stagePackageName,
+      T3CODE_DESKTOP_MAC_ICON_PNG: macIconPng,
+      T3CODE_DESKTOP_DISABLE_UPDATES: "true",
     },
-  );
+  });
 }
 
 const macDirName = arch === "arm64" ? "mac-arm64" : "mac";
@@ -106,13 +230,45 @@ if (!NodeFS.existsSync(builtAppPath)) {
 }
 
 const installedAppPath = NodePath.join("/Applications", `${productName}.app`);
-if (NodeFS.existsSync(installedAppPath)) {
-  NodeFS.rmSync(installedAppPath, { recursive: true, force: true });
+const stagingAppPath = NodePath.join("/Applications", `.${productName}.app.staging.${process.pid}`);
+const backupAppPath = NodePath.join("/Applications", `.${productName}.app.backup.${process.pid}`);
+
+const cleanupPath = (targetPath) => {
+  if (NodeFS.existsSync(targetPath)) {
+    NodeFS.rmSync(targetPath, { recursive: true, force: true });
+  }
+};
+
+cleanupPath(stagingAppPath);
+cleanupPath(backupAppPath);
+
+try {
+  // Stage, sign, and verify off to the side before swapping so a running app never observes a
+  // missing or half-signed bundle at /Applications/<productName>.app.
+  run("ditto", [builtAppPath, stagingAppPath]);
+  run("xattr", ["-dr", "com.apple.quarantine", stagingAppPath], { allowFailure: true });
+  const signIdentity = resolveLocalSignIdentity();
+  run("codesign", ["--force", "--deep", "--sign", signIdentity, stagingAppPath]);
+  run("codesign", ["--verify", "--deep", "--strict", stagingAppPath]);
+
+  const hadExisting = NodeFS.existsSync(installedAppPath);
+  if (hadExisting) {
+    NodeFS.renameSync(installedAppPath, backupAppPath);
+  }
+  try {
+    NodeFS.renameSync(stagingAppPath, installedAppPath);
+  } catch (error) {
+    if (hadExisting && NodeFS.existsSync(backupAppPath) && !NodeFS.existsSync(installedAppPath)) {
+      NodeFS.renameSync(backupAppPath, installedAppPath);
+    }
+    throw error;
+  }
+  cleanupPath(backupAppPath);
+} catch (error) {
+  cleanupPath(stagingAppPath);
+  throw error;
 }
 
-run("ditto", [builtAppPath, installedAppPath]);
-run("xattr", ["-dr", "com.apple.quarantine", installedAppPath], { allowFailure: true });
-run("codesign", ["--force", "--deep", "--sign", "-", installedAppPath]);
 run("touch", [installedAppPath], { allowFailure: true });
 run(
   "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
@@ -124,3 +280,130 @@ run("mdimport", [installedAppPath], { allowFailure: true });
 console.log(
   `[install:mac] Installed ${installedAppPath} (home: ~/${defaultHomeDirName || ".t3"}, profile: ${userDataDirName || "t3code-v2"}).`,
 );
+
+async function deployToRemoteMac(host) {
+  const remoteScript = buildRemoteMacInstallAndRestartScript({
+    productName,
+    defaultHomeDirName: defaultHomeDirName || ".t3",
+    restart: !noRestart,
+  });
+  const encodedScript = Buffer.from(remoteScript, "utf8").toString("base64");
+  const sshCommand = `SCRIPT="$(printf '%s' '${encodedScript}' | /usr/bin/base64 -D)" && /bin/sh -c "$SCRIPT"`;
+
+  console.log(`[install:mac] Deploying signed ${productName}.app to ${host}...`);
+  await new Promise((resolve, reject) => {
+    const ditto = NodeChildProcess.spawn(
+      "ditto",
+      ["-c", "-k", "--keepParent", installedAppPath, "-"],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    const ssh = NodeChildProcess.spawn("ssh", ["-o", "BatchMode=yes", host, sshCommand], {
+      stdio: ["pipe", "inherit", "inherit"],
+    });
+
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      ditto.kill("SIGTERM");
+      ssh.kill("SIGTERM");
+      reject(error);
+    };
+
+    ditto.on("error", fail);
+    ssh.on("error", fail);
+    ssh.stdin.on("error", (error) => {
+      if (error?.code !== "EPIPE") fail(error);
+    });
+    ditto.stdout.pipe(ssh.stdin);
+
+    let dittoCode = null;
+    let sshCode = null;
+    const maybeFinish = () => {
+      if (settled || dittoCode === null || sshCode === null) return;
+      settled = true;
+      if (dittoCode !== 0) {
+        reject(new Error(`ditto failed with exit code ${dittoCode} while streaming to ${host}`));
+        return;
+      }
+      if (sshCode !== 0) {
+        reject(new Error(`Remote install on ${host} failed with exit code ${sshCode}`));
+        return;
+      }
+      resolve(undefined);
+    };
+
+    ditto.on("close", (code) => {
+      dittoCode = code ?? 1;
+      maybeFinish();
+    });
+    ssh.on("close", (code) => {
+      sshCode = code ?? 1;
+      maybeFinish();
+    });
+  });
+}
+
+// Deploy and restart any requested remote Mac BEFORE restarting the local app, so a local
+// restart never interrupts remote deployment.
+if (laptopHost) {
+  await deployToRemoteMac(laptopHost);
+}
+
+if (noRestart) {
+  console.log("[install:mac] Skipping automatic restart (--no-restart).");
+} else {
+  const running = listRunningMacAppProcesses(installedAppPath, productName);
+  const bundleMtimeMs = resolveInstalledBundleMtimeMs(installedAppPath);
+  const decision = evaluateRestartNeed({
+    runningProcesses: running,
+    bundleMtimeMs,
+    force: !skipBuild,
+  });
+
+  if (!decision.needed) {
+    if (decision.reason === "not-running") {
+      console.log(`[install:mac] ${productName} is not running; no restart needed.`);
+    } else {
+      console.log(
+        `[install:mac] ${productName} (pid ${decision.pids.join(", ")}) is already running the installed build; no restart needed.`,
+      );
+    }
+  } else {
+    const autoResume = readAutoResumeReadiness(stateDir);
+    if (!autoResume.enabled) {
+      console.warn(
+        `[install:mac] WARNING: Automatic thread resume after restart is disabled (${autoResume.reason}) in ${autoResume.settingsPath}.`,
+      );
+    } else if (autoResume.disabledProjectIds.length > 0) {
+      console.log(
+        `[install:mac] Auto-resume enabled globally (disabled for ${autoResume.disabledProjectIds.length} project override(s)).`,
+      );
+    } else {
+      console.log(
+        `[install:mac] Auto-resume verified (${autoResume.reason}); active threads will resume automatically after restart.`,
+      );
+    }
+
+    if (isRunningInsideMacApp(running)) {
+      const scheduled = scheduleDetachedMacAppRestart({
+        installedAppPath,
+        productName,
+        stateDir,
+        force: !skipBuild,
+        delayMs: restartDelayMs,
+      });
+      console.log(
+        `[install:mac] Running inside ${productName} (pid ${decision.pids.join(", ")}); scheduled detached graceful restart in ${restartDelayMs}ms (helper pid ${scheduled.pid}).`,
+      );
+      console.log(`[install:mac] Restart log: ${scheduled.logPath}`);
+    } else {
+      await restartInstalledMacApp({
+        installedAppPath,
+        productName,
+        stateDir,
+        force: !skipBuild,
+      });
+    }
+  }
+}

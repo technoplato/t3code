@@ -1,0 +1,1647 @@
+#!/usr/bin/env node
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
+import {
+  APPLE_SIGNING_CONFIG,
+  buildFleetWatchLaunchAgentPlist,
+  createFleetDevices,
+  evaluateFleetSyncPlan,
+  formatFleetSummaryTable,
+  isProfileCoveringDevices,
+  parseDevicectlAppsJson,
+  parseDevicectlDevicesJson,
+  parseProvisioningProfilePlistXml,
+  patchPbxprojSigningProfiles,
+  resolveFleetPaths,
+  selectFleetTargets,
+  stampPlistBundleVersion,
+} from "./lib/fleet-config.mjs";
+import {
+  buildRemoteMacInstallAndRestartScript,
+  evaluateRestartNeed,
+  isRunningInsideMacApp,
+  listRunningMacAppProcesses,
+  readAutoResumeReadiness,
+  resolveInstalledBundleMtimeMs,
+  restartInstalledMacApp,
+  scheduleDetachedMacAppRestart,
+} from "./lib/mac-app-restart.mjs";
+
+const repoRoot = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
+const mobileRoot = NodePath.join(repoRoot, "apps", "mobile");
+const mobileIosRoot = NodePath.join(mobileRoot, "ios");
+const mobileDerivedData = NodePath.join(mobileIosRoot, "build", "custom-release");
+const mobileBuiltAppPath = NodePath.join(
+  mobileDerivedData,
+  "Build",
+  "Products",
+  "Release-iphoneos",
+  "T3Code.app",
+);
+
+function parseFlagValue(args, flag) {
+  const index = args.indexOf(flag);
+  if (index === -1) return "";
+  const next = args[index + 1];
+  if (next && !next.startsWith("-")) return next;
+  return "";
+}
+
+function parseCliArgs(argv) {
+  const only = parseFlagValue(argv, "--only");
+  const rawRestartDelay = parseFlagValue(argv, "--restart-delay");
+  const parsedDelay = rawRestartDelay ? Number(rawRestartDelay) : 3_000;
+  return {
+    help: argv.includes("-h") || argv.includes("--help"),
+    status: argv.includes("--status"),
+    sync: argv.includes("--sync"),
+    json: argv.includes("--json"),
+    checkProfiles: argv.includes("--check-profiles"),
+    writeWatchPlist: argv.includes("--write-watch-plist"),
+    loadWatch: argv.includes("--load-watch"),
+    skipBuild: argv.includes("--skip-build"),
+    skipMacBuild: argv.includes("--skip-mac-build"),
+    skipMobileBuild: argv.includes("--skip-mobile-build"),
+    cleanPrebuild: argv.includes("--clean-prebuild"),
+    noRestart: argv.includes("--no-restart") || process.env.T3CODE_DESKTOP_NO_RESTART === "1",
+    noM5Restart: argv.includes("--no-m5-restart"),
+    allowPending: argv.includes("--allow-pending"),
+    noM5q: argv.includes("--no-m5q"),
+    only,
+    restartDelayMs: Number.isFinite(parsedDelay) ? Math.max(0, parsedDelay) : 3_000,
+  };
+}
+
+function printHelp() {
+  console.log(`install-fleet — build, sign, install, and verify T3 Code across all 5 devices
+
+Targets (default: all 5):
+  m5          This M5 (/Applications/T3 Code (Custom).app, restarted strictly LAST)
+  laptop      Mac laptop over SSH (laptop-self / laptop)
+  iphone      Michael's iPhone (00008150-001915CC0178401C)
+  ipad        Michael's iPad (00008103-001944E83E60801E)
+  vision-pro  Michael's Apple Vision Pro (00008142-0009684021F1401C)
+
+Usage:
+  node scripts/install-fleet.mjs [options]
+
+Modes:
+  (default)             Build and deploy to all 5 devices (M5 restart strictly last)
+  --status              Read-only live status audit across all 5 devices
+  --sync                Install pinned latest build onto any pending/sleeping devices
+  --check-profiles      Verify/refresh 3-device Apple provisioning profiles only
+  --write-watch-plist   Write ~/Library/LaunchAgents/com.t3code.fleet-watch.plist
+  --load-watch          Write and load/bootstrap com.t3code.fleet-watch via launchctl
+
+Options:
+  --only <csv>          Limit targets (escape hatch, e.g. iphone,ipad,vision-pro)
+  --skip-build          Skip both Mac and mobile builds; re-install latest artifacts
+  --skip-mac-build      Skip Mac desktop build
+  --skip-mobile-build   Skip iOS/iPadOS/Vision Pro Xcode build
+  --clean-prebuild      Run expo prebuild --clean + pod install before Xcode build
+  --no-restart          Skip restarting both Mac laptop and M5
+  --no-m5-restart       Restart Mac laptop normally, skip restarting M5
+  --restart-delay <ms>  Detached M5 restart delay (default: 3000)
+  --allow-pending       Exit 0 when sleeping wireless devices are recorded pending-offline
+  --no-m5q              Do not wrap heavy builds with m5q
+  --json                Output machine-readable JSON (with --status)
+`);
+}
+
+function commandExists(name) {
+  const check = NodeChildProcess.spawnSync("which", [name], { encoding: "utf8" });
+  return check.status === 0 && Boolean(check.stdout?.trim());
+}
+
+function resolveCommandWithM5q(command, args, { useM5q, buildClass = "release" }) {
+  if (useM5q && !process.env.M5Q_LEASE_ID && commandExists("m5q")) {
+    return {
+      command: "m5q",
+      args: ["run", "--class", buildClass, "--", command, ...args],
+    };
+  }
+  return { command, args };
+}
+
+function runSync(command, args, options = {}) {
+  const result = NodeChildProcess.spawnSync(command, args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    ...options,
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  if (result.status !== 0 && !options.allowFailure) {
+    const stderr = (result.stderr ?? "").trim();
+    const stdout = (result.stdout ?? "").trim();
+    const detail = stderr || stdout || `exit ${result.status}`;
+    throw new Error(
+      `${command} ${args.join(" ")} failed (${result.status}): ${detail.slice(-800)}`,
+    );
+  }
+  return result;
+}
+
+function readJsonFile(filePath, fallback = null) {
+  try {
+    return JSON.parse(NodeFS.readFileSync(filePath, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonAtomic(filePath, value) {
+  NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.tmp.${process.pid}`;
+  NodeFS.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  NodeFS.renameSync(tempPath, filePath);
+}
+
+function appendJournal(journalPath, row) {
+  try {
+    NodeFS.mkdirSync(NodePath.dirname(journalPath), { recursive: true });
+    NodeFS.appendFileSync(
+      journalPath,
+      `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`,
+      "utf8",
+    );
+  } catch {
+    // Non-fatal diagnostic log
+  }
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+function withDeviceLock(locksDir, deviceId, holder, fn) {
+  NodeFS.mkdirSync(locksDir, { recursive: true });
+  const lockPath = NodePath.join(locksDir, `${deviceId}.lock`);
+  const payload = JSON.stringify({
+    pid: process.pid,
+    holder,
+    acquiredAt: new Date().toISOString(),
+  });
+
+  const tryAcquire = () => {
+    const fd = NodeFS.openSync(lockPath, "wx");
+    try {
+      NodeFS.writeFileSync(fd, `${payload}\n`, "utf8");
+    } finally {
+      NodeFS.closeSync(fd);
+    }
+  };
+
+  try {
+    tryAcquire();
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+    const existing = readJsonFile(lockPath, null);
+    if (existing?.pid && isPidAlive(existing.pid)) {
+      return { locked: false, holder: existing.holder ?? `pid ${existing.pid}` };
+    }
+    // Stale lock from a crashed process.
+    NodeFS.rmSync(lockPath, { force: true });
+    tryAcquire();
+  }
+
+  const release = () => {
+    NodeFS.rmSync(lockPath, { force: true });
+  };
+
+  return Promise.resolve()
+    .then(fn)
+    .then(
+      (value) => {
+        release();
+        return { locked: true, value };
+      },
+      (error) => {
+        release();
+        throw error;
+      },
+    );
+}
+
+function hasRunningDevicectlInstall(udid) {
+  const ps = NodeChildProcess.spawnSync("ps", ["-axo", "pid=,args="], { encoding: "utf8" });
+  if (ps.status !== 0 || !ps.stdout) return false;
+  const target = udid.toUpperCase();
+  for (const line of ps.stdout.split("\n")) {
+    if (!line.includes("devicectl") || !line.includes("device install app")) continue;
+    if (line.toUpperCase().includes(target)) return true;
+  }
+  return false;
+}
+
+function resolveGitRevision() {
+  const head = NodeChildProcess.spawnSync("git", ["rev-parse", "--short", "HEAD"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  const sha = head.status === 0 ? head.stdout.trim() : "unknown";
+  const dirty = NodeChildProcess.spawnSync("git", ["status", "--porcelain"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  const isDirty = dirty.status === 0 && dirty.stdout.trim().length > 0;
+  return isDirty ? `${sha}-dirty` : sha;
+}
+
+function nextMonotonicMobileBuildNumber(buildNumberPath, currentInstalledNumbers = []) {
+  let stored = 1;
+  try {
+    const raw = NodeFS.readFileSync(buildNumberPath, "utf8").trim();
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      stored = parsed;
+    }
+  } catch {
+    // First fleet build
+  }
+  const maxInstalled = currentInstalledNumbers.reduce((acc, value) => {
+    const parsed = Number.parseInt(String(value ?? ""), 10);
+    return Number.isFinite(parsed) && parsed > acc ? parsed : acc;
+  }, 1);
+  const next = Math.max(stored, maxInstalled) + 1;
+  NodeFS.mkdirSync(NodePath.dirname(buildNumberPath), { recursive: true });
+  NodeFS.writeFileSync(buildNumberPath, `${next}\n`, "utf8");
+  return String(next);
+}
+
+function readBundlePlistField(appPath, field) {
+  const plistPath = NodePath.join(appPath, "Info.plist");
+  const macPlistPath = NodePath.join(appPath, "Contents", "Info.plist");
+  const target = NodeFS.existsSync(plistPath)
+    ? plistPath
+    : NodeFS.existsSync(macPlistPath)
+      ? macPlistPath
+      : null;
+  if (!target) return null;
+  const result = NodeChildProcess.spawnSync(
+    "plutil",
+    ["-extract", field, "raw", "-o", "-", target],
+    { encoding: "utf8" },
+  );
+  if (result.status !== 0) return null;
+  return result.stdout.trim() || null;
+}
+
+function decodeProvisioningProfileFile(filePath) {
+  const decoded = NodeChildProcess.spawnSync("security", ["cms", "-D", "-i", filePath], {
+    encoding: "utf8",
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  if (decoded.status !== 0 || !decoded.stdout) {
+    return null;
+  }
+  return parseProvisioningProfilePlistXml(decoded.stdout);
+}
+
+function findMatchingLocalProfile(
+  profileDirs,
+  { teamId, appId, requiredUdids, preferManual = true },
+) {
+  const candidates = [];
+  const seen = new Set();
+  for (const dir of profileDirs) {
+    if (!NodeFS.existsSync(dir)) continue;
+    for (const file of NodeFS.readdirSync(dir)) {
+      if (!file.endsWith(".mobileprovision")) continue;
+      const fullPath = NodePath.join(dir, file);
+      if (seen.has(file)) continue;
+      seen.add(file);
+      const profile = decodeProvisioningProfileFile(fullPath);
+      if (!profile) continue;
+      const check = isProfileCoveringDevices(profile, { teamId, appId, requiredUdids });
+      if (!check.ok) continue;
+      candidates.push({
+        filePath: fullPath,
+        profile,
+        check,
+        isManual: profile.IsXcodeManaged !== true,
+        creationMs: Date.parse(String(profile.CreationDate ?? "")) || 0,
+      });
+    }
+  }
+  candidates.sort((a, b) => {
+    if (preferManual && a.isManual !== b.isManual) return a.isManual ? -1 : 1;
+    return b.creationMs - a.creationMs;
+  });
+  return candidates[0] ?? null;
+}
+
+function ensureThreeDeviceProfiles(devices, paths) {
+  const appleDevices = devices.filter((d) => d.udid && d.ascDeviceId);
+  const requiredUdids = appleDevices.map((d) => d.udid);
+  const ascDeviceIds = appleDevices.map((d) => d.ascDeviceId).join(",");
+  const resolved = {};
+
+  for (const spec of APPLE_SIGNING_CONFIG.profiles) {
+    const localMatch = findMatchingLocalProfile(paths.profileDirs, {
+      teamId: APPLE_SIGNING_CONFIG.teamId,
+      appId: spec.bundleId,
+      requiredUdids,
+      preferManual: true,
+    });
+    if (localMatch && localMatch.isManual) {
+      resolved[spec.bundleId] = {
+        role: spec.role,
+        name: localMatch.check.name,
+        uuid: localMatch.check.uuid,
+        expiresAtIso: localMatch.check.expiresAtIso,
+        source: "local-verified",
+      };
+      continue;
+    }
+
+    if (!commandExists("asc")) {
+      throw new Error(
+        `No valid 3-device provisioning profile found locally for ${spec.bundleId} (required UDIDs: ${requiredUdids.join(", ")}) and asc CLI is not available.`,
+      );
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    const suffix = NodeCrypto.randomBytes(2).toString("hex");
+    const profileName = `${spec.namePrefix} ${today}-${suffix}`;
+    console.log(`[fleet] Creating 3-device provisioning profile "${profileName}" via asc...`);
+    const createdOut = runSync("asc", [
+      "profiles",
+      "create",
+      "--name",
+      profileName,
+      "--profile-type",
+      "IOS_APP_DEVELOPMENT",
+      "--bundle",
+      spec.ascBundleId,
+      "--certificate",
+      APPLE_SIGNING_CONFIG.ascCertId,
+      "--device",
+      ascDeviceIds,
+      "--output",
+      "json",
+    ]);
+    const ascProfileId = JSON.parse(createdOut.stdout)?.data?.id;
+    if (!ascProfileId) {
+      throw new Error(`asc profiles create returned no profile ID for ${spec.bundleId}`);
+    }
+
+    const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-fleet-profile-"));
+    try {
+      const tmpFile = NodePath.join(tmpDir, `${spec.role}.mobileprovision`);
+      runSync("asc", ["profiles", "download", "--id", ascProfileId, "--output", tmpFile]);
+      const decoded = decodeProvisioningProfileFile(tmpFile);
+      const verified = isProfileCoveringDevices(decoded, {
+        teamId: APPLE_SIGNING_CONFIG.teamId,
+        appId: spec.bundleId,
+        requiredUdids,
+      });
+      if (!verified.ok) {
+        throw new Error(
+          `Downloaded profile ${profileName} failed coverage check (${verified.reason}).`,
+        );
+      }
+      for (const dir of paths.profileDirs) {
+        NodeFS.mkdirSync(dir, { recursive: true });
+        NodeFS.copyFileSync(tmpFile, NodePath.join(dir, `${verified.uuid}.mobileprovision`));
+      }
+      resolved[spec.bundleId] = {
+        role: spec.role,
+        name: verified.name,
+        uuid: verified.uuid,
+        expiresAtIso: verified.expiresAtIso,
+        source: "asc-created",
+      };
+    } finally {
+      NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  return resolved;
+}
+
+function listPhysicalDevicesViaDevicectl() {
+  const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-fleet-devices-"));
+  try {
+    const outFile = NodePath.join(tmpDir, "devices.json");
+    runSync("xcrun", ["devicectl", "list", "devices", "--json-output", outFile], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return parseDevicectlDevicesJson(NodeFS.readFileSync(outFile, "utf8"));
+  } finally {
+    NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function readInstalledAppOnDevice(udid, bundleId) {
+  const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-fleet-apps-"));
+  try {
+    const outFile = NodePath.join(tmpDir, "apps.json");
+    const result = runSync(
+      "xcrun",
+      [
+        "devicectl",
+        "device",
+        "info",
+        "apps",
+        "--device",
+        udid,
+        "--bundle-id",
+        bundleId,
+        "--json-output",
+        outFile,
+      ],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        allowFailure: true,
+        timeout: 30_000,
+      },
+    );
+    if (result.status !== 0 || !NodeFS.existsSync(outFile)) {
+      return {
+        ok: false,
+        error: (result.stderr || result.stdout || "unread").trim().slice(0, 240),
+      };
+    }
+    const app = parseDevicectlAppsJson(NodeFS.readFileSync(outFile, "utf8"), bundleId);
+    return { ok: true, app };
+  } finally {
+    NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function pinArtifactAtomically(sourceAppPath, destAppPath) {
+  NodeFS.mkdirSync(NodePath.dirname(destAppPath), { recursive: true });
+  const stagingPath = `${destAppPath}.staging.${process.pid}`;
+  const backupPath = `${destAppPath}.backup.${process.pid}`;
+  NodeFS.rmSync(stagingPath, { recursive: true, force: true });
+  NodeFS.rmSync(backupPath, { recursive: true, force: true });
+  try {
+    runSync("ditto", [sourceAppPath, stagingPath], { stdio: "inherit" });
+    if (NodeFS.existsSync(destAppPath)) {
+      NodeFS.renameSync(destAppPath, backupPath);
+    }
+    NodeFS.renameSync(stagingPath, destAppPath);
+    NodeFS.rmSync(backupPath, { recursive: true, force: true });
+  } catch (error) {
+    if (!NodeFS.existsSync(destAppPath) && NodeFS.existsSync(backupPath)) {
+      NodeFS.renameSync(backupPath, destAppPath);
+    }
+    NodeFS.rmSync(stagingPath, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function resolveReachableSshHost(sshHosts) {
+  for (const host of sshHosts) {
+    const probe = NodeChildProcess.spawnSync(
+      "ssh",
+      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, "hostname"],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    if (probe.status === 0) {
+      return { host, hostname: probe.stdout.trim() };
+    }
+  }
+  return null;
+}
+
+function readRemoteMacAppInfo(host, productName) {
+  const remotePath = `/Applications/${productName}.app`;
+  const cmd = `if [ -d "${remotePath}" ]; then stat -f '%m' "${remotePath}/Contents/Resources/app.asar" 2>/dev/null || stat -f '%m' "${remotePath}"; codesign -dv "${remotePath}" 2>&1 | grep -E "Signed Time|TeamIdentifier" | tr '\\n' ';'; else echo "MISSING"; fi`;
+  const result = NodeChildProcess.spawnSync(
+    "ssh",
+    ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, cmd],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  if (result.status !== 0) return null;
+  const lines = result.stdout.trim().split("\n");
+  if (lines[0] === "MISSING") return { installed: false };
+  return {
+    installed: true,
+    mtimeEpochSec: Number(lines[0]) || null,
+    signatureSummary: lines.slice(1).join(" ").trim(),
+  };
+}
+
+async function deployMacAppToRemoteHost({ host, sourceAppPath, productName, restart }) {
+  const remoteScript = buildRemoteMacInstallAndRestartScript({
+    productName,
+    defaultHomeDirName: ".t3-custom",
+    restart,
+  });
+  const encodedScript = Buffer.from(remoteScript, "utf8").toString("base64");
+  const sshCommand = `SCRIPT="$(printf '%s' '${encodedScript}' | /usr/bin/base64 -D)" && /bin/sh -c "$SCRIPT"`;
+
+  console.log(`[fleet] Streaming signed ${productName}.app to ${host}...`);
+  await new Promise((resolve, reject) => {
+    const ditto = NodeChildProcess.spawn(
+      "ditto",
+      ["-c", "-k", "--keepParent", sourceAppPath, "-"],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    const ssh = NodeChildProcess.spawn(
+      "ssh",
+      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, sshCommand],
+      { stdio: ["pipe", "inherit", "inherit"] },
+    );
+
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      ditto.kill("SIGTERM");
+      ssh.kill("SIGTERM");
+      reject(error);
+    };
+
+    ditto.on("error", fail);
+    ssh.on("error", fail);
+    ssh.stdin.on("error", (error) => {
+      if (error?.code !== "EPIPE") fail(error);
+    });
+    ditto.stdout.pipe(ssh.stdin);
+
+    let dittoCode = null;
+    let sshCode = null;
+    const maybeFinish = () => {
+      if (settled || dittoCode === null || sshCode === null) return;
+      settled = true;
+      if (dittoCode !== 0) {
+        reject(new Error(`ditto failed (${dittoCode}) streaming to ${host}`));
+        return;
+      }
+      if (sshCode !== 0) {
+        reject(new Error(`Remote install on ${host} failed (${sshCode})`));
+        return;
+      }
+      resolve(undefined);
+    };
+
+    ditto.on("close", (code) => {
+      dittoCode = code ?? 1;
+      maybeFinish();
+    });
+    ssh.on("close", (code) => {
+      sshCode = code ?? 1;
+      maybeFinish();
+    });
+  });
+}
+
+async function installAppleAppOnDevice({ device, appPath, expectedBuildNumber }) {
+  if (hasRunningDevicectlInstall(device.udid)) {
+    return {
+      status: "pending-offline",
+      detail: "another devicectl install is already in progress on this device",
+    };
+  }
+
+  let lastError = "";
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    console.log(
+      `[fleet] Installing ${NodePath.basename(appPath)} onto ${device.label} (${device.udid}, attempt ${attempt}/2)...`,
+    );
+    const result = NodeChildProcess.spawnSync(
+      "xcrun",
+      [
+        "devicectl",
+        "device",
+        "install",
+        "app",
+        "--device",
+        device.udid,
+        appPath,
+        "--timeout",
+        "180",
+      ],
+      { encoding: "utf8", timeout: 200_000 },
+    );
+    if (result.status === 0) {
+      const readBack = readInstalledAppOnDevice(device.udid, device.bundleId);
+      const observedVersion = readBack.ok ? (readBack.app?.bundleVersion ?? null) : null;
+      const observedShort = readBack.ok ? (readBack.app?.version ?? null) : null;
+      if (
+        expectedBuildNumber &&
+        observedVersion &&
+        String(observedVersion) !== String(expectedBuildNumber)
+      ) {
+        return {
+          status: "failed",
+          observedVersion,
+          detail: `installed ok but device read back CFBundleVersion=${observedVersion} (expected ${expectedBuildNumber})`,
+        };
+      }
+      return {
+        status: "installed",
+        observedVersion: observedVersion ?? expectedBuildNumber ?? null,
+        detail: `v${observedShort ?? "?"} (${observedVersion ?? expectedBuildNumber ?? "?"}) verified via devicectl`,
+      };
+    }
+
+    lastError = ((result.stderr ?? "") + "\n" + (result.stdout ?? "")).trim();
+    const looksLocked =
+      /CoreDeviceError error 10003|RemotePairingError error 1016|device was still locked|has not been unlocked recently/i.test(
+        lastError,
+      );
+    if (looksLocked) {
+      return {
+        status: "pending-offline",
+        detail: "device locked (unlock device; fleet-watch will auto-install & pair)",
+      };
+    }
+    const looksOffline =
+      /CoreDeviceError error 4016|unavailable|not connected|timed out|Cannot connect|CoreDevice.*not available/i.test(
+        lastError,
+      );
+    if (attempt === 1 && looksOffline) {
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      continue;
+    }
+    if (looksOffline) {
+      return {
+        status: "pending-offline",
+        detail: `device unavailable during install: ${lastError.slice(-200)}`,
+      };
+    }
+    break;
+  }
+
+  return {
+    status: "failed",
+    detail: lastError.slice(-300) || "devicectl install failed",
+  };
+}
+
+function verifyMobileBundleEmbeddedProfiles(appPath, allDevices) {
+  const requiredUdids = allDevices.filter((d) => d.udid).map((d) => d.udid);
+  const targetsToVerify = [
+    {
+      label: NodePath.basename(appPath),
+      bundlePath: appPath,
+      expectedAppId: APPLE_SIGNING_CONFIG.bundleId,
+    },
+  ];
+
+  const pluginsDir = NodePath.join(appPath, "PlugIns");
+  if (NodeFS.existsSync(pluginsDir)) {
+    const appexEntries = NodeFS.readdirSync(pluginsDir)
+      .filter((name) => name.endsWith(".appex"))
+      .sort();
+    for (const appexName of appexEntries) {
+      const appexPath = NodePath.join(pluginsDir, appexName);
+      const spec = APPLE_SIGNING_CONFIG.profiles.find(
+        (profile) => `${profile.targetName}.appex` === appexName,
+      );
+      const expectedAppId =
+        spec?.bundleId ?? readBundlePlistField(appexPath, "CFBundleIdentifier") ?? "";
+      if (!expectedAppId) {
+        throw new Error(
+          `Could not determine CFBundleIdentifier for embedded extension ${appexPath}`,
+        );
+      }
+      targetsToVerify.push({
+        label: appexName,
+        bundlePath: appexPath,
+        expectedAppId,
+      });
+    }
+  }
+
+  for (const target of targetsToVerify) {
+    const profilePath = NodePath.join(target.bundlePath, "embedded.mobileprovision");
+    const profile = decodeProvisioningProfileFile(profilePath);
+    const coverage = isProfileCoveringDevices(profile, {
+      teamId: APPLE_SIGNING_CONFIG.teamId,
+      appId: target.expectedAppId,
+      requiredUdids,
+    });
+    if (!coverage.ok) {
+      throw new Error(
+        `Embedded provisioning profile for ${target.label} (${target.expectedAppId}) failed 3-device verification: ${coverage.reason}`,
+      );
+    }
+  }
+
+  runSync("codesign", ["--verify", "--deep", "--strict", appPath], {
+    stdio: "inherit",
+  });
+}
+
+function buildMobileIosRelease({
+  allDevices,
+  paths,
+  profilesByBundleId,
+  mobileBuildNumber,
+  cleanPrebuild,
+  useM5q,
+}) {
+  const workspacePath = NodePath.join(mobileIosRoot, "T3Code.xcworkspace");
+  const pbxprojPath = NodePath.join(mobileIosRoot, "T3Code.xcodeproj", "project.pbxproj");
+
+  if (cleanPrebuild || !NodeFS.existsSync(workspacePath)) {
+    console.log("[fleet] Running Expo iOS prebuild + pod install...");
+    const prebuildEnv = {
+      ...process.env,
+      APP_VARIANT: "production",
+      EXPO_NO_GIT_STATUS: "1",
+      T3CODE_IOS_TEAM_ID: APPLE_SIGNING_CONFIG.teamId,
+      T3CODE_IOS_BUNDLE_ID: APPLE_SIGNING_CONFIG.bundleId,
+    };
+    const prebuildCmd = resolveCommandWithM5q(
+      "vp",
+      ["exec", "expo", "prebuild", "--clean", "--platform", "ios", "--no-install"],
+      { useM5q, buildClass: "heavy" },
+    );
+    runSync(prebuildCmd.command, prebuildCmd.args, {
+      cwd: mobileRoot,
+      env: prebuildEnv,
+      stdio: "inherit",
+    });
+    runSync("pod", ["install"], {
+      cwd: mobileIosRoot,
+      env: prebuildEnv,
+      stdio: "inherit",
+    });
+  }
+
+  if (!NodeFS.existsSync(pbxprojPath)) {
+    throw new Error(`Missing Xcode project at ${pbxprojPath}`);
+  }
+
+  // Ensure all 3 targets point to verified 3-device manual provisioning profiles.
+  const profileNameByBundleId = Object.fromEntries(
+    Object.entries(profilesByBundleId).map(([bundleId, info]) => [bundleId, info.name]),
+  );
+  const originalPbxproj = NodeFS.readFileSync(pbxprojPath, "utf8");
+  const patchedPbxproj = patchPbxprojSigningProfiles(originalPbxproj, profileNameByBundleId, {
+    teamId: APPLE_SIGNING_CONFIG.teamId,
+  });
+  if (patchedPbxproj.updatedBlocks > 0) {
+    NodeFS.writeFileSync(pbxprojPath, patchedPbxproj.text, "utf8");
+    console.log(
+      `[fleet] Patched ${patchedPbxproj.updatedBlocks} Xcode build configuration(s) in project.pbxproj with 3-device profiles.`,
+    );
+  }
+
+  // Stamp monotonic CFBundleVersion onto app + extension Info.plists before compiling so devicectl
+  // read-back can unambiguously prove every device received this exact build.
+  const infoPlistCandidates = [
+    NodePath.join(mobileIosRoot, "T3Code", "Info.plist"),
+    NodePath.join(mobileIosRoot, "ExpoWidgetsTarget", "Info.plist"),
+    NodePath.join(mobileIosRoot, "expo-sharing-extension", "Info.plist"),
+  ];
+  for (const plistPath of infoPlistCandidates) {
+    if (!NodeFS.existsSync(plistPath)) continue;
+    const raw = NodeFS.readFileSync(plistPath, "utf8");
+    const stamped = stampPlistBundleVersion(raw, mobileBuildNumber);
+    if (stamped.changed) {
+      NodeFS.writeFileSync(plistPath, stamped.text, "utf8");
+    }
+  }
+
+  console.log(
+    `[fleet] Building iOS/iPadOS/Vision Pro Release app (CFBundleVersion=${mobileBuildNumber})...`,
+  );
+  const xcodeArgs = [
+    "-workspace",
+    workspacePath,
+    "-scheme",
+    "T3Code",
+    "-configuration",
+    "Release",
+    "-destination",
+    "generic/platform=iOS",
+    "-derivedDataPath",
+    mobileDerivedData,
+    `CURRENT_PROJECT_VERSION=${mobileBuildNumber}`,
+    "build",
+  ];
+  const xcodeCmd = resolveCommandWithM5q("xcodebuild", xcodeArgs, {
+    useM5q,
+    buildClass: "release",
+  });
+  runSync(xcodeCmd.command, xcodeCmd.args, {
+    cwd: mobileIosRoot,
+    env: {
+      ...process.env,
+      APP_VARIANT: "production",
+      T3CODE_IOS_TEAM_ID: APPLE_SIGNING_CONFIG.teamId,
+      T3CODE_IOS_BUNDLE_ID: APPLE_SIGNING_CONFIG.bundleId,
+    },
+    stdio: "inherit",
+  });
+
+  if (!NodeFS.existsSync(mobileBuiltAppPath)) {
+    throw new Error(`Expected built mobile app not found at ${mobileBuiltAppPath}`);
+  }
+
+  // Verify embedded provisioning profiles on T3Code.app + all PlugIns/*.appex cover all 3 Apple devices.
+  verifyMobileBundleEmbeddedProfiles(mobileBuiltAppPath, allDevices);
+
+  const pinnedIosApp = NodePath.join(paths.latestDir, "ios", "T3Code.app");
+  pinArtifactAtomically(mobileBuiltAppPath, pinnedIosApp);
+  console.log(`[fleet] Verified & pinned signed mobile build -> ${pinnedIosApp}`);
+  return {
+    appPath: pinnedIosApp,
+    bundleVersion: readBundlePlistField(pinnedIosApp, "CFBundleVersion") ?? mobileBuildNumber,
+    shortVersion: readBundlePlistField(pinnedIosApp, "CFBundleShortVersionString") ?? "2.3.0",
+  };
+}
+
+function resolveStableNodePath() {
+  const candidates = [
+    "/opt/homebrew/bin/node",
+    NodePath.join(
+      NodeOS.homedir(),
+      "Library",
+      "Application Support",
+      "fnm",
+      "aliases",
+      "default",
+      "bin",
+      "node",
+    ),
+    "/usr/local/bin/node",
+  ];
+  for (const candidate of candidates) {
+    if (NodeFS.existsSync(candidate) && !candidate.includes("fnm_multishells")) {
+      return candidate;
+    }
+  }
+  if (!process.execPath.includes("fnm_multishells")) {
+    return process.execPath;
+  }
+  throw new Error("Could not find a stable non-fnm_multishells node binary for LaunchAgent.");
+}
+
+function handleWriteWatchPlist(paths, { load }) {
+  const nodePath = resolveStableNodePath();
+  const scriptPath = NodePath.join(repoRoot, "scripts", "install-fleet.mjs");
+  const plistXml = buildFleetWatchLaunchAgentPlist({
+    label: paths.launchAgentLabel,
+    nodePath,
+    scriptPath,
+    repoRoot,
+    logPath: paths.watchLogPath,
+    startIntervalSeconds: 60,
+    homeDir: NodeOS.homedir(),
+  });
+  NodeFS.mkdirSync(NodePath.dirname(paths.launchAgentPath), { recursive: true });
+  NodeFS.mkdirSync(paths.watchLogDir, { recursive: true });
+  NodeFS.writeFileSync(paths.launchAgentPath, plistXml, "utf8");
+  runSync("plutil", ["-lint", paths.launchAgentPath], { stdio: "inherit" });
+  console.log(`[fleet] Wrote LaunchAgent plist -> ${paths.launchAgentPath} (node: ${nodePath})`);
+
+  if (load) {
+    const uid = typeof process.getuid === "function" ? process.getuid() : "";
+    const domain = `gui/${uid}`;
+    runSync("launchctl", ["bootout", `${domain}/${paths.launchAgentLabel}`], {
+      allowFailure: true,
+      stdio: "ignore",
+    });
+    runSync("launchctl", ["bootstrap", domain, paths.launchAgentPath], { stdio: "inherit" });
+    console.log(`[fleet] Bootstrapped ${domain}/${paths.launchAgentLabel}.`);
+  } else {
+    console.log("[fleet] LaunchAgent written but NOT loaded (pass --load-watch to bootstrap).");
+  }
+}
+
+async function runStatusMode(devices, paths, { asJson }) {
+  const state = readJsonFile(paths.statePath, null);
+  const physicalMap = listPhysicalDevicesViaDevicectl();
+  const rows = [];
+
+  for (const device of devices) {
+    const saved = state?.devices?.[device.id] ?? null;
+    if (device.role === "macos-local") {
+      const appPath = `/Applications/${device.productName}.app`;
+      const exists = NodeFS.existsSync(appPath);
+      const mtimeMs = exists ? resolveInstalledBundleMtimeMs(appPath) : null;
+      const running = listRunningMacAppProcesses(appPath, device.productName);
+      const restartDecision = evaluateRestartNeed({
+        runningProcesses: running,
+        bundleMtimeMs: mtimeMs,
+      });
+      rows.push({
+        id: device.id,
+        label: device.label,
+        target: appPath,
+        status: exists
+          ? saved?.installedBuildId === state?.desiredBuildId && state?.desiredBuildId
+            ? "installed"
+            : "present"
+          : "missing",
+        build:
+          saved?.installedBuildId ?? (mtimeMs ? new Date(mtimeMs).toISOString().slice(0, 16) : "-"),
+        detail: exists
+          ? `running=${running.length > 0 ? `pid ${running.map((p) => p.pid).join(",")}` : "no"} (${restartDecision.reason})`
+          : "app missing",
+      });
+    } else if (device.role === "macos-remote") {
+      const reachable = resolveReachableSshHost(device.sshHosts);
+      if (!reachable) {
+        rows.push({
+          id: device.id,
+          label: device.label,
+          target: device.sshHosts.join("/"),
+          status: saved?.status === "pending-offline" ? "pending-offline" : "offline",
+          build: saved?.installedBuildId ?? "-",
+          detail: "SSH unreachable",
+        });
+      } else {
+        const remoteInfo = readRemoteMacAppInfo(reachable.host, device.productName);
+        rows.push({
+          id: device.id,
+          label: device.label,
+          target: `${reachable.host} (${reachable.hostname})`,
+          status:
+            saved?.installedBuildId === state?.desiredBuildId && state?.desiredBuildId
+              ? "installed"
+              : remoteInfo?.installed
+                ? "online"
+                : "missing",
+          build:
+            saved?.installedBuildId ??
+            (remoteInfo?.mtimeEpochSec
+              ? new Date(remoteInfo.mtimeEpochSec * 1000).toISOString().slice(0, 16)
+              : "-"),
+          detail: remoteInfo?.signatureSummary || "reachable",
+        });
+      }
+    } else {
+      const live = physicalMap.get(device.udid.toUpperCase());
+      if (!live) {
+        rows.push({
+          id: device.id,
+          label: device.label,
+          target: device.udid,
+          status: "unpaired",
+          build: "-",
+          detail: "not listed by devicectl",
+        });
+      } else if (!live.reachable) {
+        rows.push({
+          id: device.id,
+          label: device.label,
+          target: device.udid,
+          status: saved?.status === "pending-offline" ? "pending-offline" : "offline",
+          build: saved?.observedVersion ?? "-",
+          detail: `tunnel=${live.tunnelState}, boot=${live.bootState}, lastSeen=${live.lastConnectionDate ?? "unknown"}`,
+        });
+      } else {
+        const appInfo = readInstalledAppOnDevice(device.udid, device.bundleId);
+        const app = appInfo.ok ? appInfo.app : null;
+        rows.push({
+          id: device.id,
+          label: device.label,
+          target: device.udid,
+          status:
+            saved?.installedBuildId === state?.desiredBuildId && state?.desiredBuildId
+              ? "installed"
+              : app
+                ? "online"
+                : "not-installed",
+          build: app ? `${app.version} (${app.bundleVersion})` : "-",
+          detail: app
+            ? `tunnel=${live.tunnelState}, slot=${device.artifactSlot}`
+            : appInfo.ok
+              ? `no ${device.bundleId} installed (tunnel=${live.tunnelState})`
+              : `unread: ${appInfo.error}`,
+        });
+      }
+    }
+  }
+
+  if (asJson) {
+    console.log(
+      JSON.stringify({ desiredBuildId: state?.desiredBuildId ?? null, state, rows }, null, 2),
+    );
+    return;
+  }
+  console.log(
+    `[fleet] Desired build: ${state?.desiredBuildId ?? "(none yet)"} | Mobile CFBundleVersion: ${state?.mobileBuildNumber ?? "-"}`,
+  );
+  console.log(formatFleetSummaryTable(rows));
+}
+
+async function runSyncMode(devices, paths) {
+  const state = readJsonFile(paths.statePath, null);
+  const plan = evaluateFleetSyncPlan(
+    state,
+    devices.map((d) => d.id),
+  );
+  const pendingPairIds = Object.keys(state?.pendingPairs ?? {}).filter((id) =>
+    devices.some((d) => d.id === id && Boolean(d.udid)),
+  );
+  // Fast-path exit when every device already matches desiredBuildId and no auto-pair is queued.
+  if (!plan.needsWork && pendingPairIds.length === 0) {
+    return;
+  }
+
+  let changed = false;
+  const pendingAppleDeviceIds = new Set([
+    ...devices.filter((d) => plan.pendingIds.includes(d.id) && Boolean(d.udid)).map((d) => d.id),
+    ...pendingPairIds,
+  ]);
+  const physicalMap =
+    pendingAppleDeviceIds.size > 0 ? listPhysicalDevicesViaDevicectl() : new Map();
+
+  try {
+    for (const id of plan.pendingIds) {
+      const device = devices.find((d) => d.id === id);
+      if (!device) continue;
+
+      if (device.role === "macos-remote") {
+        const macArtifact = state.artifacts?.macos?.path;
+        if (!macArtifact || !NodeFS.existsSync(macArtifact)) continue;
+        const reachable = resolveReachableSshHost(device.sshHosts);
+        if (!reachable) continue;
+
+        try {
+          const lockResult = await withDeviceLock(
+            paths.locksDir,
+            device.id,
+            `fleet-watch syncing ${state.desiredBuildId}`,
+            async () => {
+              await deployMacAppToRemoteHost({
+                host: reachable.host,
+                sourceAppPath: macArtifact,
+                productName: device.productName,
+                restart: true,
+              });
+            },
+          );
+          if (!lockResult.locked) continue;
+
+          state.devices[device.id] = {
+            status: "installed",
+            installedBuildId: state.desiredBuildId,
+            target: reachable.host,
+            updatedAt: new Date().toISOString(),
+            detail: `synced via fleet-watch (${reachable.hostname})`,
+          };
+          changed = true;
+          appendJournal(paths.watchJournalPath, {
+            event: "synced",
+            deviceId: device.id,
+            buildId: state.desiredBuildId,
+            host: reachable.host,
+          });
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          state.devices[device.id] = {
+            ...state.devices[device.id],
+            status: "pending-offline",
+            pendingBuildId: state.desiredBuildId,
+            lastAttemptAt: new Date().toISOString(),
+            detail: `sync error (${reachable.host}): ${detail.slice(0, 200)}`,
+          };
+          changed = true;
+          appendJournal(paths.watchJournalPath, {
+            event: "sync-error",
+            deviceId: device.id,
+            buildId: state.desiredBuildId,
+            host: reachable.host,
+            detail,
+          });
+        }
+        continue;
+      }
+
+      if (device.udid) {
+        const artifact = state.artifacts?.[device.artifactSlot];
+        if (!artifact?.path || !NodeFS.existsSync(artifact.path)) continue;
+        const live = physicalMap.get(device.udid.toUpperCase());
+        if (!live?.reachable) continue;
+
+        try {
+          const lockResult = await withDeviceLock(
+            paths.locksDir,
+            device.id,
+            `fleet-watch syncing ${state.desiredBuildId}`,
+            async () =>
+              installAppleAppOnDevice({
+                device,
+                appPath: artifact.path,
+                expectedBuildNumber: artifact.bundleVersion ?? state.mobileBuildNumber,
+              }),
+          );
+          if (!lockResult.locked) continue;
+
+          const outcome = lockResult.value;
+          if (outcome.status === "installed") {
+            state.devices[device.id] = {
+              status: "installed",
+              installedBuildId: state.desiredBuildId,
+              observedVersion: outcome.observedVersion,
+              updatedAt: new Date().toISOString(),
+              detail: outcome.detail,
+            };
+            changed = true;
+          } else {
+            state.devices[device.id] = {
+              ...state.devices[device.id],
+              status: outcome.status,
+              lastAttemptAt: new Date().toISOString(),
+              detail: outcome.detail,
+            };
+            changed = true;
+          }
+          appendJournal(paths.watchJournalPath, {
+            event: outcome.status === "installed" ? "synced" : outcome.status,
+            deviceId: device.id,
+            buildId: state.desiredBuildId,
+            detail: outcome.detail,
+          });
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          state.devices[device.id] = {
+            ...state.devices[device.id],
+            status: "pending-offline",
+            pendingBuildId: state.desiredBuildId,
+            lastAttemptAt: new Date().toISOString(),
+            detail: `sync error: ${detail.slice(0, 200)}`,
+          };
+          changed = true;
+          appendJournal(paths.watchJournalPath, {
+            event: "sync-error",
+            deviceId: device.id,
+            buildId: state.desiredBuildId,
+            detail,
+          });
+        }
+      }
+    }
+
+    // Reconcile any queued auto-pair requests (e.g. Vision Pro queued while locked) once installed.
+    for (const id of pendingPairIds) {
+      const device = devices.find((d) => d.id === id);
+      const pendingPair = state?.pendingPairs?.[id];
+      if (!device?.udid || !pendingPair) continue;
+      if (state.desiredBuildId && state.devices?.[id]?.installedBuildId !== state.desiredBuildId) {
+        continue;
+      }
+      const live = physicalMap.get(device.udid.toUpperCase());
+      if (!live?.reachable) continue;
+
+      try {
+        const lockResult = await withDeviceLock(
+          paths.locksDir,
+          device.id,
+          `fleet-watch auto-pairing ${device.id}`,
+          async () => {
+            const pairScript = NodePath.join(repoRoot, "scripts", "pair-apple-device.mjs");
+            const pairArgs = [pairScript, "--device", device.id];
+            if (pendingPair.label) pairArgs.push("--label", String(pendingPair.label));
+            if (pendingPair.tailscale) pairArgs.push("--tailscale");
+            return NodeChildProcess.spawnSync(process.execPath, pairArgs, {
+              cwd: repoRoot,
+              encoding: "utf8",
+            });
+          },
+        );
+        if (!lockResult.locked) continue;
+
+        const pairResult = lockResult.value;
+        if (pairResult.status === 0) {
+          delete state.pendingPairs[id];
+          changed = true;
+          appendJournal(paths.watchJournalPath, {
+            event: "auto-paired",
+            deviceId: device.id,
+            detail: (pairResult.stdout ?? "").trim().slice(-300),
+          });
+        } else if (pairResult.status !== 2) {
+          appendJournal(paths.watchJournalPath, {
+            event: "auto-pair-error",
+            deviceId: device.id,
+            detail: `${pairResult.stderr ?? ""} ${pairResult.stdout ?? ""}`.trim().slice(-300),
+          });
+        }
+      } catch (error) {
+        appendJournal(paths.watchJournalPath, {
+          event: "auto-pair-error",
+          deviceId: device.id,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  } finally {
+    if (changed) {
+      state.updatedAt = new Date().toISOString();
+      writeJsonAtomic(paths.statePath, state);
+    }
+  }
+}
+
+async function runDeployMode(allDevices, selectedDevices, paths, opts) {
+  const existingState = readJsonFile(paths.statePath, { devices: {}, artifacts: {} });
+  const revision = resolveGitRevision();
+  const buildId = `${new Date().toISOString().replace(/[:.]/g, "-")}_${revision}`;
+  const selectedIds = new Set(selectedDevices.map((d) => d.id));
+  const useM5q = !opts.noM5q;
+
+  const summaryRows = [];
+  const nextState = {
+    ...existingState,
+    desiredBuildId:
+      selectedDevices.length === allDevices.length
+        ? buildId
+        : (existingState.desiredBuildId ?? buildId),
+    lastDeployBuildId: buildId,
+    revision,
+    updatedAt: new Date().toISOString(),
+    artifacts: { ...existingState.artifacts },
+    devices: { ...existingState.devices },
+  };
+
+  let m5InstalledAppPath = `/Applications/${APPLE_SIGNING_CONFIG.macProductName}.app`;
+  let macNeedsRestartCheck = false;
+
+  // Step 1: Build & stage local M5 Mac app WITHOUT restarting M5 yet.
+  if (selectedIds.has("m5") || selectedIds.has("laptop")) {
+    if (!opts.skipBuild && !opts.skipMacBuild) {
+      console.log(
+        "[fleet] Step 1/4: Building & installing T3 Code (Custom) on This M5 (no restart yet)...",
+      );
+      const macArgs = ["scripts/install-local-mac.mjs", "--mac-only", "--no-restart"];
+      if (opts.noM5q) macArgs.push("--no-m5q");
+      runSync(process.execPath, macArgs, { stdio: "inherit" });
+    } else if (selectedIds.has("m5") && !NodeFS.existsSync(m5InstalledAppPath)) {
+      throw new Error(`--skip-build requested but ${m5InstalledAppPath} does not exist.`);
+    }
+
+    if (NodeFS.existsSync(m5InstalledAppPath)) {
+      const pinnedMacApp = NodePath.join(
+        paths.latestDir,
+        "macos",
+        `${APPLE_SIGNING_CONFIG.macProductName}.app`,
+      );
+      pinArtifactAtomically(m5InstalledAppPath, pinnedMacApp);
+      nextState.artifacts.macos = {
+        path: pinnedMacApp,
+        buildId,
+        updatedAt: new Date().toISOString(),
+      };
+      if (selectedIds.has("m5")) {
+        macNeedsRestartCheck = true;
+        nextState.devices.m5 = {
+          status: "installed",
+          installedBuildId: buildId,
+          updatedAt: new Date().toISOString(),
+          detail:
+            opts.noRestart || opts.noM5Restart
+              ? "installed (M5 restart skipped)"
+              : "installed (M5 restart scheduled last)",
+        };
+        summaryRows.push({
+          id: "m5",
+          label: "This M5",
+          target: m5InstalledAppPath,
+          status: "installed",
+          build: revision,
+          detail: nextState.devices.m5.detail,
+        });
+      }
+    }
+  }
+
+  // Step 2: Deploy & gracefully restart Mac laptop BEFORE any local M5 restart.
+  if (selectedIds.has("laptop")) {
+    const laptopDevice = allDevices.find((d) => d.id === "laptop");
+    console.log("[fleet] Step 2/4: Deploying signed T3 Code (Custom) to Mac laptop...");
+    const sourceMacApp = nextState.artifacts.macos?.path ?? m5InstalledAppPath;
+    const reachable = resolveReachableSshHost(laptopDevice.sshHosts);
+    if (!reachable) {
+      nextState.devices.laptop = {
+        ...nextState.devices.laptop,
+        status: "pending-offline",
+        pendingBuildId: buildId,
+        lastAttemptAt: new Date().toISOString(),
+        detail: `SSH unreachable (${laptopDevice.sshHosts.join(", ")})`,
+      };
+      summaryRows.push({
+        id: "laptop",
+        label: laptopDevice.label,
+        target: laptopDevice.sshHosts.join("/"),
+        status: "pending-offline",
+        build: revision,
+        detail: "SSH unreachable; queued for fleet-watch --sync",
+      });
+    } else {
+      try {
+        const lockResult = await withDeviceLock(
+          paths.locksDir,
+          "laptop",
+          `install-fleet ${buildId}`,
+          async () => {
+            await deployMacAppToRemoteHost({
+              host: reachable.host,
+              sourceAppPath: sourceMacApp,
+              productName: laptopDevice.productName,
+              restart: !opts.noRestart,
+            });
+          },
+        );
+        if (!lockResult.locked) {
+          throw new Error(`laptop deploy lock busy (${lockResult.holder})`);
+        }
+        nextState.devices.laptop = {
+          status: "installed",
+          installedBuildId: buildId,
+          target: reachable.host,
+          updatedAt: new Date().toISOString(),
+          detail: `deployed to ${reachable.hostname}${opts.noRestart ? " (no restart)" : " & restarted"}`,
+        };
+        summaryRows.push({
+          id: "laptop",
+          label: laptopDevice.label,
+          target: `${reachable.host} (${reachable.hostname})`,
+          status: "installed",
+          build: revision,
+          detail: nextState.devices.laptop.detail,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        nextState.devices.laptop = {
+          ...nextState.devices.laptop,
+          status: "failed",
+          lastAttemptAt: new Date().toISOString(),
+          detail: message,
+        };
+        summaryRows.push({
+          id: "laptop",
+          label: laptopDevice.label,
+          target: reachable.host,
+          status: "failed",
+          build: revision,
+          detail: message.slice(0, 140),
+        });
+      }
+    }
+  }
+
+  // Step 3: Verify 3-device Apple profiles & build shared iOS/iPadOS/Vision Pro Release app.
+  const appleTargets = selectedDevices.filter((d) => Boolean(d.udid));
+  if (appleTargets.length > 0) {
+    console.log(
+      "[fleet] Step 3/4: Verifying 3-device Apple provisioning profiles & building mobile app...",
+    );
+    const profilesByBundleId = ensureThreeDeviceProfiles(allDevices, paths);
+    const physicalMap = listPhysicalDevicesViaDevicectl();
+
+    let mobileArtifact;
+    if (!opts.skipBuild && !opts.skipMobileBuild) {
+      const currentVersions = [];
+      for (const device of appleTargets) {
+        const live = physicalMap.get(device.udid.toUpperCase());
+        if (!live?.reachable) continue;
+        const appRead = readInstalledAppOnDevice(device.udid, device.bundleId);
+        if (appRead.ok && appRead.app?.bundleVersion) {
+          currentVersions.push(appRead.app.bundleVersion);
+        }
+      }
+      const mobileBuildNumber = nextMonotonicMobileBuildNumber(
+        paths.buildNumberPath,
+        currentVersions,
+      );
+      mobileArtifact = buildMobileIosRelease({
+        allDevices,
+        paths,
+        profilesByBundleId,
+        mobileBuildNumber,
+        cleanPrebuild: opts.cleanPrebuild,
+        useM5q,
+      });
+      nextState.mobileBuildNumber = mobileArtifact.bundleVersion;
+      nextState.artifacts.ios = {
+        path: mobileArtifact.appPath,
+        buildId,
+        bundleVersion: mobileArtifact.bundleVersion,
+        shortVersion: mobileArtifact.shortVersion,
+        updatedAt: new Date().toISOString(),
+      };
+    } else {
+      const pinnedIos = NodePath.join(paths.latestDir, "ios", "T3Code.app");
+      const candidatePath = NodeFS.existsSync(pinnedIos) ? pinnedIos : mobileBuiltAppPath;
+      if (!NodeFS.existsSync(candidatePath)) {
+        throw new Error(
+          `--skip-build requested but no built mobile app exists at ${candidatePath}.`,
+        );
+      }
+      verifyMobileBundleEmbeddedProfiles(candidatePath, allDevices);
+      const bundleVersion = readBundlePlistField(candidatePath, "CFBundleVersion") ?? "1";
+      const shortVersion =
+        readBundlePlistField(candidatePath, "CFBundleShortVersionString") ?? "2.3.0";
+      mobileArtifact = { appPath: candidatePath, bundleVersion, shortVersion };
+      nextState.mobileBuildNumber = bundleVersion;
+      nextState.artifacts.ios = {
+        path: candidatePath,
+        buildId,
+        bundleVersion,
+        shortVersion,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    // Step 4: Install & verify on iPhone, iPad, and Apple Vision Pro.
+    console.log("[fleet] Step 4/4: Installing & verifying mobile app on Apple devices...");
+    for (const device of appleTargets) {
+      const slotArtifact = nextState.artifacts[device.artifactSlot] ?? nextState.artifacts.ios;
+      const live = physicalMap.get(device.udid.toUpperCase());
+      if (!live?.reachable) {
+        const reason = live
+          ? `device offline (tunnel=${live.tunnelState}, lastSeen=${live.lastConnectionDate ?? "unknown"})`
+          : "device not found in devicectl";
+        nextState.devices[device.id] = {
+          ...nextState.devices[device.id],
+          status: "pending-offline",
+          pendingBuildId: buildId,
+          lastAttemptAt: new Date().toISOString(),
+          detail: reason,
+        };
+        summaryRows.push({
+          id: device.id,
+          label: device.label,
+          target: device.udid,
+          status: "pending-offline",
+          build: `${slotArtifact.shortVersion} (${slotArtifact.bundleVersion})`,
+          detail: `${reason}; queued for fleet-watch --sync`,
+        });
+        continue;
+      }
+
+      const lockResult = await withDeviceLock(
+        paths.locksDir,
+        device.id,
+        `install-fleet ${buildId}`,
+        async () =>
+          installAppleAppOnDevice({
+            device,
+            appPath: slotArtifact.path,
+            expectedBuildNumber: slotArtifact.bundleVersion,
+          }),
+      );
+      if (!lockResult.locked) {
+        nextState.devices[device.id] = {
+          ...nextState.devices[device.id],
+          status: "pending-offline",
+          pendingBuildId: buildId,
+          lastAttemptAt: new Date().toISOString(),
+          detail: `lock busy (${lockResult.holder})`,
+        };
+        summaryRows.push({
+          id: device.id,
+          label: device.label,
+          target: device.udid,
+          status: "pending-offline",
+          build: `${slotArtifact.shortVersion} (${slotArtifact.bundleVersion})`,
+          detail: `lock busy (${lockResult.holder})`,
+        });
+        continue;
+      }
+
+      const outcome = lockResult.value;
+      nextState.devices[device.id] = {
+        ...nextState.devices[device.id],
+        status: outcome.status,
+        ...(outcome.status === "installed"
+          ? { installedBuildId: buildId }
+          : { pendingBuildId: buildId }),
+        observedVersion: outcome.observedVersion ?? null,
+        updatedAt: new Date().toISOString(),
+        detail: outcome.detail,
+      };
+      summaryRows.push({
+        id: device.id,
+        label: device.label,
+        target: device.udid,
+        status: outcome.status,
+        build: `${slotArtifact.shortVersion} (${outcome.observedVersion ?? slotArtifact.bundleVersion})`,
+        detail: outcome.detail,
+      });
+    }
+  }
+
+  writeJsonAtomic(paths.statePath, nextState);
+  appendJournal(paths.watchJournalPath, {
+    event: "deploy",
+    buildId,
+    revision,
+    results: summaryRows.map(({ id, status, build }) => ({ id, status, build })),
+  });
+
+  console.log("\n=== 5-Device Fleet Deploy Summary ===");
+  console.log(formatFleetSummaryTable(summaryRows));
+  console.log(`[fleet] Receipt saved: ${paths.statePath}`);
+
+  // Step 5 (STRICTLY LAST): Gracefully restart local M5 only after every remote/mobile device finished.
+  if (macNeedsRestartCheck) {
+    if (opts.noRestart || opts.noM5Restart) {
+      console.log("[fleet] Skipping local M5 restart (--no-restart / --no-m5-restart).");
+    } else {
+      const productName = APPLE_SIGNING_CONFIG.macProductName;
+      const running = listRunningMacAppProcesses(m5InstalledAppPath, productName);
+      const bundleMtimeMs = resolveInstalledBundleMtimeMs(m5InstalledAppPath);
+      const decision = evaluateRestartNeed({
+        runningProcesses: running,
+        bundleMtimeMs,
+        force: !opts.skipBuild && !opts.skipMacBuild,
+      });
+      if (!decision.needed) {
+        console.log(`[fleet] Local M5 ${productName} does not need restart (${decision.reason}).`);
+      } else {
+        const autoResume = readAutoResumeReadiness(paths.stateDir);
+        if (!autoResume.enabled) {
+          console.warn(
+            `[fleet] WARNING: Auto-resume disabled (${autoResume.reason}) in ${autoResume.settingsPath}.`,
+          );
+        }
+        if (isRunningInsideMacApp(running)) {
+          const scheduled = scheduleDetachedMacAppRestart({
+            installedAppPath: m5InstalledAppPath,
+            productName,
+            stateDir: paths.stateDir,
+            force: !opts.skipBuild && !opts.skipMacBuild,
+            delayMs: opts.restartDelayMs,
+          });
+          console.log(
+            `[fleet] Running inside ${productName}; scheduled detached graceful M5 restart in ${opts.restartDelayMs}ms (helper pid ${scheduled.pid}).`,
+          );
+          console.log(`[fleet] Restart log: ${scheduled.logPath}`);
+        } else {
+          await restartInstalledMacApp({
+            installedAppPath: m5InstalledAppPath,
+            productName,
+            stateDir: paths.stateDir,
+            force: !opts.skipBuild && !opts.skipMacBuild,
+          });
+        }
+      }
+    }
+  }
+
+  const hasFailure = summaryRows.some((r) => r.status === "failed");
+  const hasPending = summaryRows.some((r) => r.status === "pending-offline");
+  if (hasFailure) {
+    process.exitCode = 1;
+  } else if (hasPending && !opts.allowPending) {
+    console.warn(
+      "[fleet] One or more sleeping devices are marked pending-offline (exit 2). Run `vp run install:fleet:sync` or enable com.t3code.fleet-watch to install when they wake.",
+    );
+    process.exitCode = 2;
+  }
+}
+
+async function main() {
+  const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.help) {
+    printHelp();
+    return;
+  }
+
+  const paths = resolveFleetPaths();
+  const allDevices = createFleetDevices();
+
+  if (opts.writeWatchPlist || opts.loadWatch) {
+    handleWriteWatchPlist(paths, { load: opts.loadWatch });
+    return;
+  }
+
+  if (opts.checkProfiles) {
+    const verified = ensureThreeDeviceProfiles(allDevices, paths);
+    console.log(JSON.stringify(verified, null, 2));
+    return;
+  }
+
+  if (opts.status) {
+    await runStatusMode(allDevices, paths, { asJson: opts.json });
+    return;
+  }
+
+  if (opts.sync) {
+    await runSyncMode(allDevices, paths);
+    return;
+  }
+
+  const selectedDevices = selectFleetTargets(allDevices, opts.only);
+  await runDeployMode(allDevices, selectedDevices, paths, opts);
+}
+
+main().catch((error) => {
+  console.error(`[fleet] ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+});

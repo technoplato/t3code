@@ -1,0 +1,465 @@
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+export const APPLE_SIGNING_CONFIG = {
+  teamId: "4EC72DECN9",
+  bundleId: "xyz.pisspoursoftware.harness.t3",
+  macBundleId: "com.technoplato.t3code",
+  macProductName: "T3 Code (Custom)",
+  ascCertId: "6F3P65J338",
+  ascKeyId: "Z4FM7DNN4X",
+  profiles: [
+    {
+      role: "app",
+      targetName: "T3Code",
+      bundleId: "xyz.pisspoursoftware.harness.t3",
+      ascBundleId: "S8N4USV4P3",
+      namePrefix: "T3 Code Custom Dev app",
+    },
+    {
+      role: "sharing",
+      targetName: "expo-sharing-extension",
+      bundleId: "xyz.pisspoursoftware.harness.t3.sharing",
+      ascBundleId: "35CTLVRRG5",
+      namePrefix: "T3 Code Custom Dev sharing",
+    },
+    {
+      role: "widgets",
+      targetName: "ExpoWidgetsTarget",
+      bundleId: "xyz.pisspoursoftware.harness.t3.widgets",
+      ascBundleId: "5VFRVQFSW3",
+      namePrefix: "T3 Code Custom Dev widgets",
+    },
+  ],
+};
+
+export function createFleetDevices(env = process.env) {
+  const laptopOverride = env.T3CODE_INSTALL_LAPTOP_HOST?.trim();
+  const visionArtifactSlot = env.T3CODE_VISIONOS_ARTIFACT_SLOT?.trim() || "ios";
+  const visionBundleId = env.T3CODE_VISIONOS_BUNDLE_ID?.trim() || APPLE_SIGNING_CONFIG.bundleId;
+  const iosBundleId = env.T3CODE_IOS_BUNDLE_ID?.trim() || APPLE_SIGNING_CONFIG.bundleId;
+
+  return [
+    {
+      id: "m5",
+      label: "This M5",
+      role: "macos-local",
+      platform: "macos",
+      bundleId: APPLE_SIGNING_CONFIG.macBundleId,
+      productName: APPLE_SIGNING_CONFIG.macProductName,
+      artifactSlot: "macos",
+    },
+    {
+      id: "laptop",
+      label: "Mac laptop",
+      role: "macos-remote",
+      platform: "macos",
+      sshHosts: laptopOverride ? [laptopOverride] : ["laptop-self", "laptop"],
+      bundleId: APPLE_SIGNING_CONFIG.macBundleId,
+      productName: APPLE_SIGNING_CONFIG.macProductName,
+      artifactSlot: "macos",
+    },
+    {
+      id: "iphone",
+      label: "Michael's iPhone",
+      role: "ios",
+      platform: "ios",
+      udid: "00008150-001915CC0178401C",
+      ascDeviceId: "9R72MSHZ97",
+      bundleId: iosBundleId,
+      artifactSlot: "ios",
+    },
+    {
+      id: "ipad",
+      label: "Michael's iPad",
+      role: "ipad",
+      platform: "ios",
+      udid: "00008103-001944E83E60801E",
+      ascDeviceId: "ZYD7F739UK",
+      bundleId: iosBundleId,
+      artifactSlot: "ios",
+    },
+    {
+      id: "vision-pro",
+      label: "Michael's Apple Vision Pro",
+      role: "visionos",
+      platform: "visionos",
+      udid: "00008142-0009684021F1401C",
+      ascDeviceId: "Y4Z3UYH7UK",
+      bundleId: visionBundleId,
+      artifactSlot: visionArtifactSlot,
+    },
+  ];
+}
+
+export function resolveFleetPaths(homeDir = NodeOS.homedir()) {
+  const customHome = NodePath.join(homeDir, ".t3-custom");
+  const fleetDir = NodePath.join(customHome, "fleet");
+  const watchLogDir = NodePath.join(homeDir, "Library", "Logs", "T3Code");
+  return {
+    customHome,
+    stateDir: NodePath.join(customHome, "userdata"),
+    fleetDir,
+    statePath: NodePath.join(fleetDir, "state.json"),
+    latestDir: NodePath.join(fleetDir, "latest"),
+    locksDir: NodePath.join(fleetDir, "locks"),
+    buildNumberPath: NodePath.join(fleetDir, "build-number"),
+    watchLogDir,
+    watchLogPath: NodePath.join(watchLogDir, "fleet-watch.log"),
+    watchJournalPath: NodePath.join(watchLogDir, "fleet-watch.jsonl"),
+    launchAgentLabel: "com.t3code.fleet-watch",
+    launchAgentPath: NodePath.join(
+      homeDir,
+      "Library",
+      "LaunchAgents",
+      "com.t3code.fleet-watch.plist",
+    ),
+    profileDirs: [
+      NodePath.join(homeDir, "Library", "Developer", "Xcode", "UserData", "Provisioning Profiles"),
+      NodePath.join(homeDir, "Library", "MobileDevice", "Provisioning Profiles"),
+    ],
+  };
+}
+
+export function selectFleetTargets(devices, onlyArg) {
+  if (!onlyArg || !onlyArg.trim()) {
+    return [...devices];
+  }
+  const requested = onlyArg
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  if (requested.length === 0) {
+    return [...devices];
+  }
+  const knownIds = new Set(devices.map((device) => device.id));
+  const unknown = requested.filter((id) => !knownIds.has(id));
+  if (unknown.length > 0) {
+    throw new Error(
+      `Unknown fleet target(s): ${unknown.join(", ")}. Valid targets: ${devices.map((d) => d.id).join(", ")}.`,
+    );
+  }
+  const selectedSet = new Set(requested);
+  return devices.filter((device) => selectedSet.has(device.id));
+}
+
+export function parseDevicectlDevicesJson(raw) {
+  const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+  const list = parsed?.result?.devices;
+  if (!Array.isArray(list)) {
+    return new Map();
+  }
+  const byUdid = new Map();
+  for (const entry of list) {
+    const hardware = entry?.hardwareProperties ?? {};
+    const props = entry?.deviceProperties ?? {};
+    const conn = entry?.connectionProperties ?? {};
+    const udid = typeof hardware.udid === "string" ? hardware.udid.toUpperCase() : "";
+    if (!udid) continue;
+
+    const pairingState = String(conn.pairingState ?? "unknown");
+    const tunnelState = String(conn.tunnelState ?? "unavailable");
+    const bootState = String(props.bootState ?? "unknown");
+    const developerModeStatus = String(props.developerModeStatus ?? "unknown");
+    // CoreDevice reports reachable Wi-Fi devices as either "connected" or "disconnected"
+    // (shown in CLI as "available (paired)"), opening a tunnel on demand.
+    const reachable =
+      hardware.reality === "physical" &&
+      pairingState === "paired" &&
+      bootState === "booted" &&
+      (tunnelState === "connected" || tunnelState === "disconnected");
+
+    byUdid.set(udid, {
+      identifier: String(entry.identifier ?? ""),
+      udid: String(hardware.udid),
+      name: String(props.name ?? ""),
+      platform: String(hardware.platform ?? ""),
+      deviceType: String(hardware.deviceType ?? ""),
+      reality: String(hardware.reality ?? ""),
+      pairingState,
+      tunnelState,
+      bootState,
+      developerModeStatus,
+      transportType: String(conn.transportType ?? ""),
+      lastConnectionDate:
+        typeof conn.lastConnectionDate === "string" ? conn.lastConnectionDate : null,
+      reachable,
+    });
+  }
+  return byUdid;
+}
+
+export function parseDevicectlAppsJson(raw, bundleId) {
+  const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+  const apps = parsed?.result?.apps;
+  if (!Array.isArray(apps)) {
+    return null;
+  }
+  const match = apps.find((app) => app?.bundleIdentifier === bundleId);
+  if (!match) {
+    return null;
+  }
+  return {
+    bundleIdentifier: String(match.bundleIdentifier),
+    name: String(match.name ?? ""),
+    version: String(match.version ?? ""),
+    bundleVersion: String(match.bundleVersion ?? ""),
+    url: typeof match.url === "string" ? match.url : null,
+  };
+}
+
+export function parseProvisioningProfilePlistXml(xml) {
+  if (typeof xml !== "string" || !xml.includes("<plist")) {
+    return null;
+  }
+  const readSimpleTag = (source, key, tag) => {
+    const pattern = new RegExp(`<key>${key}</key>\\s*<${tag}>([^<]*)</${tag}>`);
+    return source.match(pattern)?.[1]?.trim() ?? null;
+  };
+  const readBool = (source, key) => {
+    const pattern = new RegExp(`<key>${key}</key>\\s*<(true|false)\\s*/>`);
+    const match = source.match(pattern);
+    return match ? match[1] === "true" : undefined;
+  };
+  const readStringArray = (source, key) => {
+    const pattern = new RegExp(`<key>${key}</key>\\s*<array>([\\s\\S]*?)</array>`);
+    const body = source.match(pattern)?.[1];
+    if (!body) return [];
+    return Array.from(body.matchAll(/<string>([^<]*)<\/string>/g), (m) => m[1].trim());
+  };
+
+  const entitlementsBody =
+    xml.match(/<key>Entitlements<\/key>\s*<dict>([\s\S]*?)<\/dict>/)?.[1] ?? "";
+  const applicationIdentifier = readSimpleTag(entitlementsBody, "application-identifier", "string");
+
+  return {
+    UUID: readSimpleTag(xml, "UUID", "string") ?? "",
+    Name: readSimpleTag(xml, "Name", "string") ?? "",
+    CreationDate: readSimpleTag(xml, "CreationDate", "date") ?? "",
+    ExpirationDate: readSimpleTag(xml, "ExpirationDate", "date") ?? "",
+    IsXcodeManaged: readBool(xml, "IsXcodeManaged") ?? false,
+    TeamIdentifier: readStringArray(xml, "TeamIdentifier"),
+    Platform: readStringArray(xml, "Platform"),
+    ProvisionedDevices: readStringArray(xml, "ProvisionedDevices"),
+    Entitlements: {
+      "application-identifier": applicationIdentifier ?? "",
+    },
+  };
+}
+
+export function isProfileCoveringDevices(
+  profile,
+  { teamId, appId, requiredUdids, nowMs = Date.now(), minValidityDays = 7 },
+) {
+  if (!profile || typeof profile !== "object") {
+    return { ok: false, reason: "missing-profile" };
+  }
+  const teams = Array.isArray(profile.TeamIdentifier) ? profile.TeamIdentifier : [];
+  if (!teams.includes(teamId)) {
+    return { ok: false, reason: `team-mismatch:${teams.join(",")}` };
+  }
+  const profileAppId = profile.Entitlements?.["application-identifier"];
+  if (profileAppId !== `${teamId}.${appId}`) {
+    return { ok: false, reason: `app-id-mismatch:${String(profileAppId ?? "")}` };
+  }
+  const expiresAtMs =
+    profile.ExpirationDate instanceof Date
+      ? profile.ExpirationDate.getTime()
+      : Date.parse(String(profile.ExpirationDate ?? ""));
+  const minExpiresMs = nowMs + minValidityDays * 24 * 60 * 60 * 1000;
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= minExpiresMs) {
+    return { ok: false, reason: "expired-or-expiring-soon" };
+  }
+  const provisioned = new Set(
+    (Array.isArray(profile.ProvisionedDevices) ? profile.ProvisionedDevices : []).map((u) =>
+      String(u).toUpperCase(),
+    ),
+  );
+  const missingUdids = requiredUdids.filter((udid) => !provisioned.has(String(udid).toUpperCase()));
+  if (missingUdids.length > 0) {
+    return { ok: false, reason: `missing-devices:${missingUdids.join(",")}`, missingUdids };
+  }
+  return {
+    ok: true,
+    reason: "valid",
+    uuid: String(profile.UUID ?? ""),
+    name: String(profile.Name ?? ""),
+    expiresAtIso: new Date(expiresAtMs).toISOString(),
+  };
+}
+
+export function patchPbxprojSigningProfiles(pbxprojText, profileNameByBundleId, { teamId }) {
+  let updatedBlocks = 0;
+  const result = pbxprojText.replace(/buildSettings = \{([\s\S]*?)\n\t\t\t\};/g, (block, body) => {
+    const bundleMatch = body.match(/PRODUCT_BUNDLE_IDENTIFIER = (?:"([^"]+)"|([^;\s]+));/);
+    if (!bundleMatch) {
+      return block;
+    }
+    const bundleId = bundleMatch[1] ?? bundleMatch[2];
+    const profileName = profileNameByBundleId[bundleId];
+    if (!profileName) {
+      return block;
+    }
+    let nextBody = body;
+
+    const upsertSetting = (keyExpr, formattedLine) => {
+      if (keyExpr.test(nextBody)) {
+        nextBody = nextBody.replace(keyExpr, formattedLine);
+      } else {
+        nextBody = nextBody.replace(
+          /(\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = [^;]+;)/,
+          `$1\n\t\t\t\t${formattedLine}`,
+        );
+      }
+    };
+
+    upsertSetting(/CODE_SIGN_STYLE = [^;]+;/, `CODE_SIGN_STYLE = Manual;`);
+    upsertSetting(
+      /"CODE_SIGN_IDENTITY\[sdk=iphoneos\*\]" = [^;]+;/,
+      `"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Development";`,
+    );
+    upsertSetting(/DEVELOPMENT_TEAM = [^;]+;/, `DEVELOPMENT_TEAM = ${teamId};`);
+    upsertSetting(
+      /PROVISIONING_PROFILE_SPECIFIER = [^;]+;/,
+      `PROVISIONING_PROFILE_SPECIFIER = "${profileName}";`,
+    );
+
+    if (nextBody !== body) {
+      updatedBlocks += 1;
+    }
+    return `buildSettings = {${nextBody}\n\t\t\t};`;
+  });
+
+  return { text: result, updatedBlocks };
+}
+
+export function stampPlistBundleVersion(plistXml, buildNumber) {
+  const versionStr = String(buildNumber);
+  const pattern = /(<key>CFBundleVersion<\/key>\s*<string>)([^<]*)(<\/string>)/;
+  if (!pattern.test(plistXml)) {
+    return { text: plistXml, changed: false };
+  }
+  let changed = false;
+  const text = plistXml.replace(pattern, (match, prefix, current, suffix) => {
+    const trimmed = current.trim();
+    // Preserve Xcode build-setting placeholders like $(CURRENT_PROJECT_VERSION).
+    if (/^\$\([^)]+\)$/.test(trimmed) || current === versionStr) {
+      return match;
+    }
+    changed = true;
+    return `${prefix}${versionStr}${suffix}`;
+  });
+  return { text, changed };
+}
+
+export function evaluateFleetSyncPlan(state, targetIds) {
+  if (!state || !state.desiredBuildId) {
+    return {
+      desiredBuildId: null,
+      pendingIds: [],
+      upToDateIds: [],
+      needsWork: false,
+    };
+  }
+  const pendingIds = [];
+  const upToDateIds = [];
+  const devicesState = state.devices ?? {};
+  for (const id of targetIds) {
+    // M5 is updated locally at deploy time, never by background --sync.
+    if (id === "m5") {
+      upToDateIds.push(id);
+      continue;
+    }
+    const record = devicesState[id];
+    const isCurrent =
+      record?.status === "installed" && record?.installedBuildId === state.desiredBuildId;
+    if (isCurrent) {
+      upToDateIds.push(id);
+    } else {
+      pendingIds.push(id);
+    }
+  }
+  return {
+    desiredBuildId: state.desiredBuildId,
+    pendingIds,
+    upToDateIds,
+    needsWork: pendingIds.length > 0,
+  };
+}
+
+function escapeXml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+export function buildFleetWatchLaunchAgentPlist({
+  label = "com.t3code.fleet-watch",
+  nodePath,
+  scriptPath,
+  repoRoot,
+  logPath,
+  startIntervalSeconds = 60,
+  homeDir = NodeOS.homedir(),
+}) {
+  if (!nodePath || nodePath.includes("fnm_multishells")) {
+    throw new Error(
+      `LaunchAgent nodePath must be a stable binary, not an ephemeral fnm_multishells path (got: ${String(nodePath)}).`,
+    );
+  }
+  const pathEnv = `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${NodePath.join(homeDir, ".local", "bin")}`;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${escapeXml(label)}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${escapeXml(nodePath)}</string>
+    <string>${escapeXml(scriptPath)}</string>
+    <string>--sync</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>${escapeXml(repoRoot)}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>${escapeXml(pathEnv)}</string>
+    <key>HOME</key>
+    <string>${escapeXml(homeDir)}</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>${Math.max(30, Math.round(startIntervalSeconds))}</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>${escapeXml(logPath)}</string>
+  <key>StandardErrorPath</key>
+  <string>${escapeXml(logPath)}</string>
+</dict>
+</plist>
+`;
+}
+
+export function formatFleetSummaryTable(rows) {
+  const headers = ["Device", "Target", "Status", "Build", "Detail"];
+  const body = rows.map((row) => [
+    String(row.label ?? row.id ?? ""),
+    String(row.target ?? ""),
+    String(row.status ?? ""),
+    String(row.build ?? "-"),
+    String(row.detail ?? ""),
+  ]);
+  const widths = headers.map((header, col) =>
+    Math.max(header.length, ...body.map((r) => r[col].length)),
+  );
+  const formatRow = (cols) => cols.map((val, col) => val.padEnd(widths[col])).join("  ");
+  const divider = widths.map((w) => "-".repeat(w)).join("  ");
+  return [formatRow(headers), divider, ...body.map(formatRow)].join("\n");
+}

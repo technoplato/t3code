@@ -1,0 +1,340 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  APPLE_SIGNING_CONFIG,
+  buildFleetWatchLaunchAgentPlist,
+  createFleetDevices,
+  evaluateFleetSyncPlan,
+  formatFleetSummaryTable,
+  isProfileCoveringDevices,
+  parseDevicectlAppsJson,
+  parseDevicectlDevicesJson,
+  parseProvisioningProfilePlistXml,
+  patchPbxprojSigningProfiles,
+  selectFleetTargets,
+  stampPlistBundleVersion,
+} from "./fleet-config.mjs";
+
+const IPHONE_UDID = "00008150-001915CC0178401C";
+const IPAD_UDID = "00008103-001944E83E60801E";
+const VISION_PRO_UDID = "00008142-0009684021F1401C";
+
+describe("createFleetDevices & selectFleetTargets", () => {
+  it("declares all 5 fleet devices in safe deploy order and supports custom visionOS artifact slot", () => {
+    const devices = createFleetDevices({});
+    expect(devices.map((d) => d.id)).toEqual(["m5", "laptop", "iphone", "ipad", "vision-pro"]);
+    expect(devices.find((d) => d.id === "vision-pro")?.artifactSlot).toBe("ios");
+
+    const nativeVision = createFleetDevices({
+      T3CODE_VISIONOS_ARTIFACT_SLOT: "visionos",
+      T3CODE_VISIONOS_BUNDLE_ID: "xyz.pisspoursoftware.harness.t3.vision",
+    });
+    expect(nativeVision.find((d) => d.id === "vision-pro")).toMatchObject({
+      artifactSlot: "visionos",
+      bundleId: "xyz.pisspoursoftware.harness.t3.vision",
+    });
+
+    expect(selectFleetTargets(devices, "vision-pro,iphone").map((d) => d.id)).toEqual([
+      "iphone",
+      "vision-pro",
+    ]);
+    expect(() => selectFleetTargets(devices, "watch")).toThrow(/Unknown fleet target/);
+  });
+});
+
+describe("parseDevicectlDevicesJson & parseDevicectlAppsJson", () => {
+  it("classifies connected, available-paired (disconnected tunnel), and sleeping unavailable devices", () => {
+    const sample = {
+      result: {
+        devices: [
+          {
+            identifier: "B5731923-30F8-54EE-A73A-998AA89155E7",
+            hardwareProperties: {
+              udid: IPAD_UDID,
+              platform: "iOS",
+              deviceType: "iPad",
+              reality: "physical",
+            },
+            deviceProperties: {
+              name: "Michael's iPad",
+              bootState: "booted",
+              developerModeStatus: "enabled",
+            },
+            connectionProperties: {
+              pairingState: "paired",
+              tunnelState: "connected",
+              transportType: "localNetwork",
+            },
+          },
+          {
+            identifier: "959CCA2F-079D-5F38-8BA0-229332916841",
+            hardwareProperties: {
+              udid: VISION_PRO_UDID,
+              platform: "visionOS",
+              deviceType: "realityDevice",
+              reality: "physical",
+            },
+            deviceProperties: {
+              name: "Michael’s Apple Vision Pro",
+              bootState: "booted",
+              developerModeStatus: "enabled",
+            },
+            connectionProperties: {
+              pairingState: "paired",
+              tunnelState: "disconnected",
+              transportType: "localNetwork",
+            },
+          },
+          {
+            identifier: "7F0397A3-9CFD-528F-AC97-18B1A2D207E8",
+            hardwareProperties: {
+              udid: IPHONE_UDID,
+              platform: "iOS",
+              deviceType: "iPhone",
+              reality: "physical",
+            },
+            deviceProperties: {
+              name: "Michael’s iPhone",
+              developerModeStatus: "enabled",
+            },
+            connectionProperties: {
+              pairingState: "paired",
+              tunnelState: "unavailable",
+              lastConnectionDate: "2026-12-03T10:00:00.000Z",
+            },
+          },
+        ],
+      },
+    };
+
+    const parsed = parseDevicectlDevicesJson(sample);
+    expect(parsed.get(IPAD_UDID)?.reachable).toBe(true);
+    expect(parsed.get(VISION_PRO_UDID)?.reachable).toBe(true);
+    expect(parsed.get(IPHONE_UDID)?.reachable).toBe(false);
+    expect(parsed.get(IPHONE_UDID)?.lastConnectionDate).toBe("2026-12-03T10:00:00.000Z");
+
+    const app = parseDevicectlAppsJson(
+      {
+        result: {
+          apps: [
+            {
+              bundleIdentifier: "xyz.pisspoursoftware.harness.t3",
+              name: "T3 Code",
+              version: "2.3.0",
+              bundleVersion: "42",
+            },
+          ],
+        },
+      },
+      "xyz.pisspoursoftware.harness.t3",
+    );
+    expect(app).toMatchObject({ version: "2.3.0", bundleVersion: "42" });
+    expect(
+      parseDevicectlAppsJson({ result: { apps: [] } }, "xyz.pisspoursoftware.harness.t3"),
+    ).toBeNull();
+  });
+});
+
+describe("isProfileCoveringDevices", () => {
+  const nowMs = Date.parse("2026-12-04T12:00:00Z");
+  const baseProfile = {
+    UUID: "4b1a5a16-71e3-4849-8726-dabb5bd53728",
+    Name: "T3 Code Custom Dev app 2026-12-04",
+    TeamIdentifier: [APPLE_SIGNING_CONFIG.teamId],
+    Entitlements: {
+      "application-identifier": `${APPLE_SIGNING_CONFIG.teamId}.${APPLE_SIGNING_CONFIG.bundleId}`,
+    },
+    ExpirationDate: "2027-12-04T17:10:41Z",
+    ProvisionedDevices: [IPHONE_UDID, IPAD_UDID, VISION_PRO_UDID],
+  };
+
+  it("accepts profiles covering iPhone, iPad, and Vision Pro and rejects missing Vision Pro or expiring profiles", () => {
+    const parsedXml = parseProvisioningProfilePlistXml(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CreationDate</key><date>2026-12-04T17:10:41Z</date>
+  <key>DeveloperCertificates</key><array><data>AAAA</data></array>
+  <key>Entitlements</key><dict>
+    <key>application-identifier</key><string>${APPLE_SIGNING_CONFIG.teamId}.${APPLE_SIGNING_CONFIG.bundleId}</string>
+  </dict>
+  <key>ExpirationDate</key><date>2027-12-04T17:10:41Z</date>
+  <key>IsXcodeManaged</key><false/>
+  <key>Name</key><string>T3 Code Custom Dev app 2026-12-04</string>
+  <key>Platform</key><array><string>iOS</string><string>xrOS</string><string>visionOS</string></array>
+  <key>ProvisionedDevices</key><array>
+    <string>${IPHONE_UDID}</string>
+    <string>${IPAD_UDID}</string>
+    <string>${VISION_PRO_UDID}</string>
+  </array>
+  <key>TeamIdentifier</key><array><string>${APPLE_SIGNING_CONFIG.teamId}</string></array>
+  <key>UUID</key><string>4b1a5a16-71e3-4849-8726-dabb5bd53728</string>
+</dict></plist>`);
+    expect(parsedXml).not.toBeNull();
+    const okFromXml = isProfileCoveringDevices(parsedXml, {
+      teamId: APPLE_SIGNING_CONFIG.teamId,
+      appId: APPLE_SIGNING_CONFIG.bundleId,
+      requiredUdids: [IPHONE_UDID, IPAD_UDID, VISION_PRO_UDID],
+      nowMs,
+    });
+    expect(okFromXml.ok).toBe(true);
+
+    const ok = isProfileCoveringDevices(baseProfile, {
+      teamId: APPLE_SIGNING_CONFIG.teamId,
+      appId: APPLE_SIGNING_CONFIG.bundleId,
+      requiredUdids: [IPHONE_UDID, IPAD_UDID, VISION_PRO_UDID],
+      nowMs,
+    });
+    expect(ok.ok).toBe(true);
+
+    const missingVp = isProfileCoveringDevices(
+      { ...baseProfile, ProvisionedDevices: [IPHONE_UDID, IPAD_UDID] },
+      {
+        teamId: APPLE_SIGNING_CONFIG.teamId,
+        appId: APPLE_SIGNING_CONFIG.bundleId,
+        requiredUdids: [IPHONE_UDID, IPAD_UDID, VISION_PRO_UDID],
+        nowMs,
+      },
+    );
+    expect(missingVp.ok).toBe(false);
+    expect(missingVp.missingUdids).toEqual([VISION_PRO_UDID]);
+
+    const expiringSoon = isProfileCoveringDevices(
+      { ...baseProfile, ExpirationDate: "2026-12-06T00:00:00Z" },
+      {
+        teamId: APPLE_SIGNING_CONFIG.teamId,
+        appId: APPLE_SIGNING_CONFIG.bundleId,
+        requiredUdids: [IPHONE_UDID, IPAD_UDID, VISION_PRO_UDID],
+        nowMs,
+      },
+    );
+    expect(expiringSoon.ok).toBe(false);
+    expect(expiringSoon.reason).toBe("expired-or-expiring-soon");
+  });
+});
+
+describe("patchPbxprojSigningProfiles & stampPlistBundleVersion", () => {
+  it("updates existing and freshly prebuilt XCBuildConfiguration blocks per bundle ID", () => {
+    const pbxproj = `
+\t\tAAA /* Release */ = {
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {
+\t\t\t\tCODE_SIGN_STYLE = Manual;
+\t\t\t\tDEVELOPMENT_TEAM = 4EC72DECN9;
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = xyz.pisspoursoftware.harness.t3;
+\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "T3 Code Custom Dev app 2026-11-27";
+\t\t\t};
+\t\t\tname = Release;
+\t\t};
+\t\tBBB /* Release */ = {
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {
+\t\t\t\tCODE_SIGN_STYLE = Automatic;
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "xyz.pisspoursoftware.harness.t3.widgets";
+\t\t\t};
+\t\t\tname = Release;
+\t\t};
+`;
+    const patched = patchPbxprojSigningProfiles(
+      pbxproj,
+      {
+        "xyz.pisspoursoftware.harness.t3": "T3 Code Custom Dev app 2026-12-04",
+        "xyz.pisspoursoftware.harness.t3.widgets": "T3 Code Custom Dev widgets 2026-12-04",
+      },
+      { teamId: "4EC72DECN9" },
+    );
+    expect(patched.updatedBlocks).toBe(2);
+    expect(patched.text).toContain(
+      'PROVISIONING_PROFILE_SPECIFIER = "T3 Code Custom Dev app 2026-12-04";',
+    );
+    expect(patched.text).toContain(
+      'PROVISIONING_PROFILE_SPECIFIER = "T3 Code Custom Dev widgets 2026-12-04";',
+    );
+    expect(patched.text).not.toContain("2026-11-27");
+    expect(patched.text).not.toContain("CODE_SIGN_STYLE = Automatic;");
+  });
+
+  it("stamps CFBundleVersion cleanly without touching other plist keys or Xcode placeholders", () => {
+    const plist = `<dict>\n\t<key>CFBundleShortVersionString</key>\n\t<string>2.3.0</string>\n\t<key>CFBundleVersion</key>\n\t<string>1</string>\n</dict>`;
+    const stamped = stampPlistBundleVersion(plist, 7);
+    expect(stamped.changed).toBe(true);
+    expect(stamped.text).toContain("<key>CFBundleVersion</key>\n\t<string>7</string>");
+    expect(stamped.text).toContain("<string>2.3.0</string>");
+    expect(stampPlistBundleVersion(stamped.text, 7).changed).toBe(false);
+
+    const placeholderPlist = `<dict>\n\t<key>CFBundleVersion</key>\n\t<string>$(CURRENT_PROJECT_VERSION)</string>\n</dict>`;
+    const preserved = stampPlistBundleVersion(placeholderPlist, 7);
+    expect(preserved.changed).toBe(false);
+    expect(preserved.text).toBe(placeholderPlist);
+  });
+});
+
+describe("evaluateFleetSyncPlan & buildFleetWatchLaunchAgentPlist", () => {
+  it("fast-paths when all non-M5 devices match desiredBuildId and queues pending-offline devices", () => {
+    const ids = ["m5", "laptop", "iphone", "ipad", "vision-pro"];
+    const synced = evaluateFleetSyncPlan(
+      {
+        desiredBuildId: "b1",
+        devices: {
+          m5: { status: "installed", installedBuildId: "b1" },
+          laptop: { status: "installed", installedBuildId: "b1" },
+          iphone: { status: "installed", installedBuildId: "b1" },
+          ipad: { status: "installed", installedBuildId: "b1" },
+          "vision-pro": { status: "installed", installedBuildId: "b1" },
+        },
+      },
+      ids,
+    );
+    expect(synced.needsWork).toBe(false);
+    expect(synced.pendingIds).toEqual([]);
+
+    const pending = evaluateFleetSyncPlan(
+      {
+        desiredBuildId: "b2",
+        devices: {
+          m5: { status: "installed", installedBuildId: "b2" },
+          laptop: { status: "installed", installedBuildId: "b2" },
+          iphone: { status: "installed", installedBuildId: "b2" },
+          ipad: { status: "installed", installedBuildId: "b1" },
+          "vision-pro": { status: "pending-offline", installedBuildId: null },
+        },
+      },
+      ids,
+    );
+    expect(pending.needsWork).toBe(true);
+    expect(pending.pendingIds).toEqual(["ipad", "vision-pro"]);
+  });
+
+  it("generates a StartInterval LaunchAgent without KeepAlive and rejects ephemeral fnm paths", () => {
+    const plist = buildFleetWatchLaunchAgentPlist({
+      nodePath: "/opt/homebrew/bin/node",
+      scriptPath: "/Users/blackflag/Development/t3code/scripts/install-fleet.mjs",
+      repoRoot: "/Users/blackflag/Development/t3code",
+      logPath: "/Users/blackflag/Library/Logs/T3Code/fleet-watch.log",
+      homeDir: "/Users/blackflag",
+    });
+    expect(plist).toContain("<key>StartInterval</key>");
+    expect(plist).toContain("<integer>60</integer>");
+    expect(plist).not.toContain("KeepAlive");
+    expect(plist).toContain("<string>--sync</string>");
+
+    expect(() =>
+      buildFleetWatchLaunchAgentPlist({
+        nodePath: "/Users/blackflag/.local/state/fnm_multishells/12345/bin/node",
+        scriptPath: "/Users/blackflag/Development/t3code/scripts/install-fleet.mjs",
+        repoRoot: "/Users/blackflag/Development/t3code",
+        logPath: "/Users/blackflag/Library/Logs/T3Code/fleet-watch.log",
+      }),
+    ).toThrow(/fnm_multishells/);
+
+    const table = formatFleetSummaryTable([
+      {
+        label: "This M5",
+        target: "/Applications/T3 Code (Custom).app",
+        status: "installed",
+        build: "abc",
+        detail: "ok",
+      },
+    ]);
+    expect(table).toContain("This M5");
+    expect(table).toContain("installed");
+  });
+});

@@ -62,6 +62,20 @@ We need to be on the same page with terminology. When communicating, use this la
 2. **Writing to the live install.** `~/.t3/userdata` is the developer's real T3 Code database, in use while you work. Reading it and copying from it are fine, and a good way to get real test data (see Test data). Never start a server against it, never open it read-write, never clean it up.
 3. **Baking in origins.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` for dev. Dev is single-origin and Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known`. Setting them bakes localhost into the bundle and silently breaks every remote browser.
 
+## 5-Device Custom Fleet Installs (MANDATORY)
+
+Every install of any change in this fork (`custom` branch) MUST install to **all 5 of Michael's devices** — never only the local Mac or a single device unless Michael explicitly narrows the target list:
+
+1. **This M5** — `/Applications/T3 Code (Custom).app` (`com.technoplato.t3code`), **restarted strictly LAST** (so restarting the host T3 Code app never interrupts remote or mobile installs; use `--no-m5-restart` during mid-task checks).
+2. **Mac laptop** — SSH `laptop-self` / `laptop` (`100.83.41.70`), `/Applications/T3 Code (Custom).app`.
+3. **Michael's iPhone** — `00008150-001915CC0178401C` (`xyz.pisspoursoftware.harness.t3`).
+4. **Michael's iPad** — `00008103-001944E83E60801E` (`xyz.pisspoursoftware.harness.t3`).
+5. **Michael's Apple Vision Pro** — `00008142-0009684021F1401C` (`xyz.pisspoursoftware.harness.t3`).
+
+- **Always run `vp run install:fleet`** (alias `vp run install:all`; `vp run install:mac` also delegates to `install:fleet` unless `--mac-only` is passed).
+- **Never silently skip sleeping/offline devices.** Check the 5-row receipt summary and `~/.t3-custom/fleet/state.json` (`vp run install:fleet:status`). Any offline device is recorded `pending-offline` and reconciled automatically by `vp run install:fleet:sync` / `com.t3code.fleet-watch` as soon as it wakes.
+- **Signing coverage:** Mobile builds MUST embed manual profiles (`T3 Code Custom Dev {app,sharing,widgets}`) covering ALL 3 Apple UDIDs (iPhone, iPad, Vision Pro) under Team `4EC72DECN9`. `install-fleet.mjs` verifies and auto-refreshes via `asc` before building.
+
 ## Hit every surface
 
 The most common defect in this repo is a change that works on the path you tested and is missing everywhere else. Before calling frontend work done, walk this list and say which entries applied:
