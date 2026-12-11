@@ -116,8 +116,16 @@ export class ElectronWindow extends Context.Service<
       behavior?: { readonly auxiliary?: boolean },
     ) => Effect.Effect<Electron.BrowserWindow, ElectronWindowCreateError>;
     readonly main: Effect.Effect<Option.Option<Electron.BrowserWindow>>;
+    readonly appWindows: Effect.Effect<readonly Electron.BrowserWindow[]>;
     readonly currentMainOrFirst: Effect.Effect<Option.Option<Electron.BrowserWindow>>;
     readonly focusedMainOrFirst: Effect.Effect<Option.Option<Electron.BrowserWindow>>;
+    readonly focusedAppWindowOrMain: Effect.Effect<Option.Option<Electron.BrowserWindow>>;
+    readonly registerAppWindow: (window: Electron.BrowserWindow) => Effect.Effect<void>;
+    readonly unregisterAppWindow: (window: Electron.BrowserWindow) => Effect.Effect<void>;
+    readonly isAppWindowSender: (senderId: number, senderFrame: unknown) => Effect.Effect<boolean>;
+    readonly appWindowByWebContentsId: (
+      webContentsId: number,
+    ) => Effect.Effect<Option.Option<Electron.BrowserWindow>>;
     readonly setMain: (window: Electron.BrowserWindow) => Effect.Effect<void>;
     readonly clearMain: (window: Option.Option<Electron.BrowserWindow>) => Effect.Effect<void>;
     readonly prepareReveal: (window: Electron.BrowserWindow) => Effect.Effect<boolean>;
@@ -147,6 +155,7 @@ export const make = Effect.gen(function* () {
   const captureRevealWindows = new Set<number>();
   yield* Effect.addFinalizer(() => Effect.sync(() => windowsForegroundFocus?.close()));
   const mainWindowRef = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+  const registeredAppWindows = new Set<Electron.BrowserWindow>();
   const auxiliaryWindows = new WeakSet<Electron.BrowserWindow>();
   const titleBarOverlayWindows = new WeakSet<Electron.BrowserWindow>();
 
@@ -183,10 +192,33 @@ export const make = Effect.gen(function* () {
     return main;
   });
 
+  const liveAppWindows = Effect.gen(function* () {
+    const live: Electron.BrowserWindow[] = [];
+    const main = yield* liveMain;
+    if (Option.isSome(main)) {
+      live.push(main.value);
+    }
+    for (const candidate of registeredAppWindows) {
+      if (yield* isWindowDestroyed(candidate)) {
+        registeredAppWindows.delete(candidate);
+        continue;
+      }
+      if (!live.includes(candidate)) {
+        live.push(candidate);
+      }
+    }
+    return live as readonly Electron.BrowserWindow[];
+  });
+
   const currentMainOrFirst = Effect.gen(function* () {
     const main = yield* liveMain;
     if (Option.isSome(main)) {
       return main;
+    }
+
+    const firstRegistered = (yield* liveAppWindows)[0];
+    if (firstRegistered !== undefined) {
+      return Option.some(firstRegistered);
     }
 
     const first = Option.fromNullishOr(
@@ -215,6 +247,44 @@ export const make = Effect.gen(function* () {
     }
     return yield* currentMainOrFirst;
   });
+
+  const focusedAppWindowOrMain = Effect.gen(function* () {
+    const focused = yield* Effect.try({
+      try: () => Option.fromNullishOr(Electron.BrowserWindow.getFocusedWindow() ?? null),
+      catch: (cause) =>
+        new ElectronWindowOperationError({
+          operation: "get-focused-window",
+          platform,
+          windowId: null,
+          channel: null,
+          cause,
+        }),
+    }).pipe(Effect.orDie);
+    const appWindows = yield* liveAppWindows;
+    if (Option.isSome(focused) && appWindows.includes(focused.value)) {
+      return focused;
+    }
+    const main = yield* liveMain;
+    if (Option.isSome(main)) {
+      return main;
+    }
+    return Option.fromNullishOr(appWindows[0] ?? null);
+  });
+
+  const appWindowByWebContentsId = (webContentsId: number) =>
+    Effect.map(liveAppWindows, (windows) =>
+      Option.fromNullishOr(
+        windows.find((window) => window.webContents.id === webContentsId) ?? null,
+      ),
+    );
+
+  const isAppWindowSender = (senderId: number, senderFrame: unknown) =>
+    Effect.map(liveAppWindows, (windows) =>
+      windows.some(
+        (window) =>
+          window.webContents.id === senderId && window.webContents.mainFrame === senderFrame,
+      ),
+    );
 
   return ElectronWindow.of({
     create: Effect.fn("ElectronWindow.create")(function (options, behavior) {
@@ -254,20 +324,49 @@ export const make = Effect.gen(function* () {
       });
     }),
     main: liveMain,
+    appWindows: liveAppWindows,
     currentMainOrFirst,
     focusedMainOrFirst,
+    focusedAppWindowOrMain,
+    registerAppWindow: Effect.fn("ElectronWindow.registerAppWindow")(function (window) {
+      return Effect.sync(() => {
+        registeredAppWindows.add(window);
+      });
+    }),
+    unregisterAppWindow: Effect.fn("ElectronWindow.unregisterAppWindow")(function (window) {
+      return Effect.sync(() => {
+        registeredAppWindows.delete(window);
+      });
+    }),
+    isAppWindowSender,
+    appWindowByWebContentsId,
     setMain: Effect.fn("ElectronWindow.setMain")(function (window) {
-      return Ref.set(mainWindowRef, Option.some(window));
+      return Effect.sync(() => {
+        registeredAppWindows.add(window);
+      }).pipe(Effect.andThen(Ref.set(mainWindowRef, Option.some(window))));
     }),
     clearMain: Effect.fn("ElectronWindow.clearMain")(function (window) {
-      return Ref.update(mainWindowRef, (current) => {
+      return Effect.gen(function* () {
+        if (Option.isSome(window)) {
+          registeredAppWindows.delete(window.value);
+        }
+        const current = yield* Ref.get(mainWindowRef);
         if (Option.isNone(current)) {
-          return current;
+          return;
         }
         if (Option.isSome(window) && current.value !== window.value) {
-          return current;
+          return;
         }
-        return Option.none();
+        let replacement: Option.Option<Electron.BrowserWindow> = Option.none();
+        for (const candidate of registeredAppWindows) {
+          if (yield* isWindowDestroyed(candidate)) {
+            registeredAppWindows.delete(candidate);
+            continue;
+          }
+          replacement = Option.some(candidate);
+          break;
+        }
+        yield* Ref.set(mainWindowRef, replacement);
       });
     }),
     prepareReveal: Effect.fn("ElectronWindow.prepareReveal")(function (window) {

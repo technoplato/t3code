@@ -34,6 +34,10 @@ it.effect("only drags existing absolute paths from the host environment and app 
         } as DesktopEnvironment.DesktopEnvironment["Service"]),
         Effect.provideService(ElectronWindow.ElectronWindow, {
           main: Effect.succeedSome({ webContents: { id: 1, startDrag } }),
+          appWindowByWebContentsId: (id: number) =>
+            id === 1
+              ? Effect.succeedSome({ webContents: { id: 1, startDrag } })
+              : Effect.succeedNone,
         } as unknown as ElectronWindow.ElectronWindow["Service"]),
       );
     assert.isFalse(yield* run("remote", filePath));

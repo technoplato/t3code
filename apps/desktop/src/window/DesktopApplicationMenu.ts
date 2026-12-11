@@ -69,6 +69,11 @@ const runMainContentsCommand = Effect.fn("desktop.menu.runMainContentsCommand")(
   yield* desktopWindow.runMainContentsCommand(command);
 });
 
+const openNewWindowFromMenu = Effect.gen(function* () {
+  const desktopWindow = yield* DesktopWindow.DesktopWindow;
+  yield* desktopWindow.openNewWindow();
+}).pipe(Effect.withSpan("desktop.menu.openNewWindow"));
+
 const trackLabel = (channel: DesktopUpdateChannel) =>
   channel === "nightly"
     ? m(msg("Nightly", { $context: "release track" }))
@@ -211,6 +216,9 @@ export const make = Effect.gen(function* () {
     const checkForUpdatesClick = () => {
       runMenuEffect("check-for-updates", handleCheckForUpdatesMenuClick);
     };
+    const newWindowClick = () => {
+      runMenuEffect("new-window", openNewWindowFromMenu);
+    };
     const settingsClick = () => {
       runMenuEffect("open-settings", dispatchMenuAction("open-settings"));
     };
@@ -265,6 +273,12 @@ export const make = Effect.gen(function* () {
       {
         label: m(msg("File", { $context: "menu bar title" })),
         submenu: [
+          {
+            label: m(msg("New Window")),
+            accelerator: "CmdOrCtrl+Alt+N",
+            click: newWindowClick,
+          },
+          { type: "separator" as const },
           ...(environment.platform === "darwin"
             ? []
             : [

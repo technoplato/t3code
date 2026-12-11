@@ -9,9 +9,10 @@ vi.mock("electron", () => ({}));
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopIpc from "./DesktopIpc.ts";
 
-it.effect("answers only the main window's top frame", () =>
+it.effect("answers only registered app windows' top frames", () =>
   Effect.gen(function* () {
-    const mainFrame = {};
+    const primaryFrame = {};
+    const secondaryFrame = {};
     const invoke = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
     const sync = new Map<string, DesktopIpc.DesktopIpcSyncListener>();
     const ipc = yield* DesktopIpc.DesktopIpc.pipe(
@@ -24,9 +25,11 @@ it.effect("answers only the main window's top frame", () =>
         }).pipe(
           Layer.provide(
             Layer.mock(ElectronWindow.ElectronWindow, {
-              main: Effect.succeedSome({
-                webContents: { id: 1, mainFrame },
-              } as unknown as Electron.BrowserWindow),
+              isAppWindowSender: (senderId, senderFrame) =>
+                Effect.succeed(
+                  (senderId === 1 && senderFrame === primaryFrame) ||
+                    (senderId === 3 && senderFrame === secondaryFrame),
+                ),
             }),
           ),
         ),
@@ -43,7 +46,8 @@ it.effect("answers only the main window's top frame", () =>
     yield* ipc.handleSync({ channel: "token-sync", handler: () => Effect.succeed("secret") });
 
     const senders = {
-      app: { sender: { id: 1 }, senderFrame: mainFrame },
+      app: { sender: { id: 1 }, senderFrame: primaryFrame },
+      secondaryApp: { sender: { id: 3 }, senderFrame: secondaryFrame },
       appSubframe: { sender: { id: 1 }, senderFrame: {} },
       previewGuest: { sender: { id: 2 }, senderFrame: {} },
     };
@@ -60,6 +64,7 @@ it.effect("answers only the main window's top frame", () =>
     }
     assert.deepEqual(results, {
       app: ["secret", "secret"],
+      secondaryApp: ["secret", "secret"],
       appSubframe: ["rejected", undefined],
       previewGuest: ["rejected", undefined],
     });

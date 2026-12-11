@@ -95,6 +95,10 @@ const layerDesktopWindow = (selectedAction: Deferred.Deferred<string>) =>
   Layer.succeed(DesktopWindow.DesktopWindow, {
     createMain: Effect.die("unexpected createMain"),
     ensureMain: Effect.die("unexpected ensureMain"),
+    openNewWindow: () =>
+      Deferred.succeed(selectedAction, "new-window").pipe(
+        Effect.andThen(Effect.die("unexpected openNewWindow return")),
+      ),
     revealOrCreateMain: Effect.die("unexpected revealOrCreateMain"),
     activate: Effect.void,
     createMainIfBackendReady: Effect.void,

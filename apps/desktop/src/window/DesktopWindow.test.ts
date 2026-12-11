@@ -291,6 +291,7 @@ function layerTest(input: {
     applyWslWindowsFallbackInMemory: Effect.die("unexpected WSL Windows fallback"),
   } satisfies DesktopAppSettings.DesktopAppSettings["Service"]);
 
+  const registeredWindows = new Set<Electron.BrowserWindow>();
   const layerElectronWindow = Layer.succeed(ElectronWindow.ElectronWindow, {
     create: (options) =>
       Effect.sync(() => {
@@ -301,6 +302,11 @@ function layerTest(input: {
         Effect.as(input.window),
       ),
     main: Ref.get(input.mainWindow),
+    appWindows: Effect.map(Ref.get(input.mainWindow), (main) => {
+      const windows = [...registeredWindows];
+      if (Option.isSome(main) && !windows.includes(main.value)) windows.unshift(main.value);
+      return windows;
+    }),
     currentMainOrFirst: Ref.get(input.mainWindow).pipe(
       Effect.map(Option.orElse(() => Option.fromNullishOr(input.fallbackWindow ?? null))),
     ),
@@ -308,8 +314,43 @@ function layerTest(input: {
       input.focusedWindow === undefined
         ? Ref.get(input.mainWindow)
         : Effect.succeedSome(input.focusedWindow),
-    setMain: (window) => Ref.set(input.mainWindow, Option.some(window)),
-    clearMain: () => Ref.set(input.mainWindow, Option.none()),
+    focusedAppWindowOrMain:
+      input.focusedWindow !== undefined && registeredWindows.has(input.focusedWindow)
+        ? Effect.succeedSome(input.focusedWindow)
+        : Ref.get(input.mainWindow),
+    registerAppWindow: (window) =>
+      Effect.sync(() => {
+        registeredWindows.add(window);
+      }),
+    unregisterAppWindow: (window) =>
+      Effect.sync(() => {
+        registeredWindows.delete(window);
+      }),
+    isAppWindowSender: (senderId, senderFrame) =>
+      Effect.map(Ref.get(input.mainWindow), (main) => {
+        const candidates = [...registeredWindows];
+        if (Option.isSome(main) && !candidates.includes(main.value)) candidates.unshift(main.value);
+        return candidates.some(
+          (window) =>
+            window.webContents.id === senderId && window.webContents.mainFrame === senderFrame,
+        );
+      }),
+    appWindowByWebContentsId: (webContentsId) =>
+      Effect.map(Ref.get(input.mainWindow), (main) => {
+        const candidates = [...registeredWindows];
+        if (Option.isSome(main) && !candidates.includes(main.value)) candidates.unshift(main.value);
+        return Option.fromNullishOr(
+          candidates.find((window) => window.webContents.id === webContentsId) ?? null,
+        );
+      }),
+    setMain: (window) =>
+      Effect.sync(() => {
+        registeredWindows.add(window);
+      }).pipe(Effect.andThen(Ref.set(input.mainWindow, Option.some(window)))),
+    clearMain: (window) =>
+      Effect.sync(() => {
+        if (Option.isSome(window)) registeredWindows.delete(window.value);
+      }).pipe(Effect.andThen(Ref.set(input.mainWindow, Option.none()))),
     prepareReveal: () => Effect.succeed(false),
     reveal: (window) => Effect.sync(() => input.onReveal?.(window)),
     sendAll: () => Effect.void,
@@ -436,8 +477,16 @@ const makeSplashScenario = (createOutcomes: readonly (Electron.BrowserWindow | n
           return outcome;
         }),
       main: Ref.get(mainWindow),
+      appWindows: Effect.map(Ref.get(mainWindow), (main) =>
+        Option.isSome(main) ? [main.value] : [],
+      ),
       currentMainOrFirst,
       focusedMainOrFirst: currentMainOrFirst,
+      focusedAppWindowOrMain: Ref.get(mainWindow),
+      registerAppWindow: () => Effect.void,
+      unregisterAppWindow: () => Effect.void,
+      isAppWindowSender: () => Effect.succeed(false),
+      appWindowByWebContentsId: () => Effect.succeedNone,
       setMain: (window) => Ref.set(mainWindow, Option.some(window)),
       clearMain: () => Ref.set(mainWindow, Option.none()),
       prepareReveal: () => Effect.succeed(false),
