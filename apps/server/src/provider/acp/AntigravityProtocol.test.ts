@@ -10,6 +10,7 @@ import {
   antigravitySubagentOutput,
   antigravityToolOutlivesPrompt,
   classifyAntigravitySubagentToolCall,
+  isAntigravityChildToolCall,
   isAntigravityUserInputRequest,
   makeAntigravityUserInputResponse,
   normalizeAntigravitySessionUpdate,
@@ -85,6 +86,31 @@ describe("native Antigravity subagent tools", () => {
     expect(
       antigravitySubagentOutput({ toolCallId: "trajectory:4", data: { rawOutput: {} } }),
     ).toBeUndefined();
+  });
+
+  it("identifies child subagent tool calls multiplexed onto the parent session", () => {
+    const rootSessionId = "aa25e9fb-3982-44e6-9371-06a907e5324f";
+    const childSessionId = "3f51c4ea-eb89-4bef-90c0-74f511ce98e0";
+    expect(
+      isAntigravityChildToolCall(
+        { toolCallId: `${childSessionId}:call_16219198900896430095` },
+        rootSessionId,
+      ),
+    ).toBe(true);
+    expect(
+      isAntigravityChildToolCall(
+        { toolCallId: `${childSessionId.toUpperCase()}:call_1` },
+        rootSessionId,
+      ),
+    ).toBe(true);
+    // Parent calls carry either no UUID prefix or the parent's own session UUID.
+    expect(
+      isAntigravityChildToolCall({ toolCallId: "call_411142024357649617" }, rootSessionId),
+    ).toBe(false);
+    expect(isAntigravityChildToolCall({ toolCallId: `${rootSessionId}:42` }, rootSessionId)).toBe(
+      false,
+    );
+    expect(isAntigravityChildToolCall({ toolCallId: "trajectory:4" }, rootSessionId)).toBe(false);
   });
 });
 

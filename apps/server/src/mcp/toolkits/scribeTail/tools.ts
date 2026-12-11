@@ -1,0 +1,58 @@
+import { NodeId, OrchestratorMcpFailure, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
+
+import * as ScribeTailService from "../../../scribe/ScribeTailService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+
+const ScribeTailStatusSchema = Schema.Struct({
+  active: Schema.Boolean,
+  threadId: ThreadId,
+  childThreadId: Schema.NullOr(ThreadId),
+  childThreadLink: Schema.NullOr(Schema.String),
+  taskId: Schema.NullOr(NodeId),
+  recording: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  providerInstanceId: Schema.NullOr(ProviderInstanceId),
+  context: Schema.NullOr(Schema.String),
+  flags: Schema.Array(Schema.String),
+  logTo: Schema.Array(Schema.String),
+  heartbeatSeconds: Schema.Number,
+  batchesDelivered: Schema.Number,
+  lastSpeechAt: Schema.NullOr(Schema.String),
+  watcherPid: Schema.NullOr(Schema.Number),
+});
+
+const ScribeTailStopSchema = Schema.Struct({
+  stopped: Schema.Boolean,
+  threadId: ThreadId,
+  childThreadId: Schema.NullOr(ThreadId),
+});
+
+const ScribeTailHelpSchema = Schema.Struct({
+  guide: Schema.String,
+});
+
+const ScribeTailTool = Tool.make("t3_scribe_tail", {
+  description:
+    "Live-tail a Scribe recording via a 0-token local watcher and dedicated Gemini 4 Hydrogen child subagent (zero Thread A spam). Actions: start, update, status, stop, help.",
+  parameters: Schema.Struct({
+    action: Schema.Literals(["start", "update", "status", "stop", "help"]),
+    threadId: Schema.optional(ThreadId),
+    context: Schema.optional(Schema.String),
+    flags: Schema.optional(Schema.Array(Schema.String)),
+    logTo: Schema.optional(Schema.Array(Schema.String)),
+    recording: Schema.optional(Schema.String),
+    heartbeatSeconds: Schema.optional(Schema.Number),
+    model: Schema.optional(Schema.String),
+  }),
+  success: Schema.Union([ScribeTailStatusSchema, ScribeTailStopSchema, ScribeTailHelpSchema]),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [McpInvocationContext.McpInvocationContext, ScribeTailService.ScribeTailService],
+})
+  .annotate(Tool.Title, "Live-tail Scribe recording")
+  .annotate(Tool.Strict, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const ScribeTailToolkit = Toolkit.make(ScribeTailTool);

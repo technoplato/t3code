@@ -1,0 +1,699 @@
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import {
+  OrchestratorMcpFailure,
+  type NodeId,
+  type ProviderInstanceId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+
+export const DEFAULT_SCRIBE_TAIL_MODEL = "gemini-4-hydrogen";
+const DEFAULT_SCRIBE_HEARTBEAT_SECONDS = 75;
+const DEFAULT_BATCH_QUIET_MS = 2_500;
+const DEFAULT_BATCH_MAX_WAIT_MS = 12_000;
+
+export const SCRIBE_TAIL_HELP_GUIDE = `# t3_scribe_tail: Progressive Disclosure Guide
+
+Zero-spam live Scribe recording watcher for ALL T3 providers (Anthropic, Antigravity, Codex, Pi).
+
+## How it works (0 tokens while quiet)
+1. \`com.scribe.mirror\` deterministically writes finalized segments to \`~/Scribe/current/events.jsonl\` (0 tokens).
+2. T3's local server spawns one OS child process (\`scribe tail --lines 0 --json\`), burning 0 LLM calls while nobody is speaking.
+3. Only when new speech lands (coalesced over a 2.5 s pause), T3 wakes a dedicated child subagent thread running **Gemini 4 Hydrogen** (\`${DEFAULT_SCRIBE_TAIL_MODEL}\` minimum, never Flash).
+4. All tailing & filtering stays inside that child thread (zero polling spam in Thread A). The child wakes Thread A only when something matters.
+
+## Actions
+- \`start\`: Start watching (optional \`context\`, \`flags\`, \`logTo\`, \`recording\`, \`heartbeatSeconds\`, \`model\`).
+  Omit \`context\` to let the subagent follow along, infer what Michael wants, and adapt dynamically.
+- \`update\`: Dynamically adapt \`context\`, \`flags\` (topics/keywords to flag), \`logTo\` (e.g. \`issues:#3238\`, \`handoff\`, \`decisions\`), or \`heartbeatSeconds\` mid-recording without restarting.
+- \`status\`: Inspect active watcher, child thread link, model, flags, log destinations, and batch count.
+- \`stop\`: Kill the local \`scribe tail\` process and cancel the child subagent.
+- \`help\`: Return this guide.
+
+## Common things Michael asks for while tailing
+- Filing/updating Scribe issues (\`issues\`) with verbatim quotes + \`--said R:A-B\`
+- Flagging specific topics or decisions as they come up in conversation
+- Running quick background research/lookups without interrupting the main conversation
+- Passive riffing on software architecture, DEA/Foldkit, or UI ideas
+- Brief 60–90 s heartbeat during active speech so the thread never looks frozen
+`;
+
+const DISALLOWED_LOW_TIER_PATTERNS = [/flash/i, /haiku/i, /mini$/i, /nano$/i];
+
+/** Michael's model floor: Gemini 4 Hydrogen (`gemini-4-hydrogen`) minimum — never Flash. */
+export function isModelAtOrAboveHydrogen(modelId: string): boolean {
+  const normalized = modelId.trim().toLowerCase();
+  if (!normalized) return false;
+  return !DISALLOWED_LOW_TIER_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+export interface ScribeTailRecord {
+  readonly kind: string;
+  readonly index?: number | undefined;
+  readonly speaker?: string | undefined;
+  readonly text?: string | undefined;
+  readonly at?: string | undefined;
+  readonly offset?: number | undefined;
+}
+
+export interface ScribeTailAdaptiveState {
+  readonly context: string | null;
+  readonly flags: ReadonlyArray<string>;
+  readonly logTo: ReadonlyArray<string>;
+  readonly heartbeatSeconds: number;
+}
+
+export interface ScribeTailStartInput {
+  readonly threadId?: ThreadId | undefined;
+  readonly context?: string | undefined;
+  readonly flags?: ReadonlyArray<string> | undefined;
+  readonly logTo?: ReadonlyArray<string> | undefined;
+  readonly recording?: string | undefined;
+  readonly heartbeatSeconds?: number | undefined;
+  readonly model?: string | undefined;
+}
+
+export interface ScribeTailUpdateInput {
+  readonly threadId?: ThreadId | undefined;
+  readonly context?: string | undefined;
+  readonly flags?: ReadonlyArray<string> | undefined;
+  readonly logTo?: ReadonlyArray<string> | undefined;
+  readonly heartbeatSeconds?: number | undefined;
+}
+
+export interface ScribeTailStatusResult {
+  readonly active: boolean;
+  readonly threadId: ThreadId;
+  readonly childThreadId: ThreadId | null;
+  readonly childThreadLink: string | null;
+  readonly taskId: NodeId | null;
+  readonly recording: string | null;
+  readonly model: string | null;
+  readonly providerInstanceId: ProviderInstanceId | null;
+  readonly context: string | null;
+  readonly flags: ReadonlyArray<string>;
+  readonly logTo: ReadonlyArray<string>;
+  readonly heartbeatSeconds: number;
+  readonly batchesDelivered: number;
+  readonly lastSpeechAt: string | null;
+  readonly watcherPid: number | null;
+}
+
+export interface ScribeTailHelpResult {
+  readonly guide: string;
+}
+
+export interface ScribeTailStopResult {
+  readonly stopped: boolean;
+  readonly threadId: ThreadId;
+  readonly childThreadId: ThreadId | null;
+}
+
+export interface ScribeTailProcessHandle {
+  readonly pid: number | null;
+  readonly onLine: (handler: (line: string) => void) => void;
+  readonly onExit: (handler: (code: number | null) => void) => void;
+  readonly kill: () => void;
+}
+
+export interface ScribeTailDependencies {
+  readonly scribeBin?: string;
+  readonly spawnTail?: (scribeBin: string, args: ReadonlyArray<string>) => ScribeTailProcessHandle;
+  readonly syncCliContext?: (
+    scribeBin: string,
+    name: string,
+    state: ScribeTailAdaptiveState,
+  ) => void;
+  readonly batchQuietMs?: number;
+  readonly batchMaxWaitMs?: number;
+}
+
+function defaultScribeBin(): string {
+  return NodePath.join(NodeOS.homedir(), "Scribe", "bin", "scribe");
+}
+
+function defaultSpawnTail(scribeBin: string, args: ReadonlyArray<string>): ScribeTailProcessHandle {
+  const child = NodeChildProcess.spawn(scribeBin, [...args], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let buffer = "";
+  const lineHandlers: Array<(line: string) => void> = [];
+  const exitHandlers: Array<(code: number | null) => void> = [];
+
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    buffer += chunk;
+    let nl = buffer.indexOf("\n");
+    while (nl !== -1) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (line.length > 0) {
+        for (const handler of lineHandlers) handler(line);
+      }
+      nl = buffer.indexOf("\n");
+    }
+  });
+  child.on("exit", (code) => {
+    for (const handler of exitHandlers) handler(code);
+  });
+  child.on("error", () => {
+    for (const handler of exitHandlers) handler(1);
+  });
+
+  return {
+    pid: child.pid ?? null,
+    onLine: (handler) => {
+      lineHandlers.push(handler);
+    },
+    onExit: (handler) => {
+      exitHandlers.push(handler);
+    },
+    kill: () => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // already exited
+      }
+    },
+  };
+}
+
+function defaultSyncCliContext(
+  scribeBin: string,
+  name: string,
+  state: ScribeTailAdaptiveState,
+): void {
+  if (!NodeFS.existsSync(scribeBin)) return;
+  const args = [
+    "tail",
+    "context",
+    "set",
+    "--name",
+    name,
+    "--heartbeat",
+    String(state.heartbeatSeconds),
+    ...(state.context ? ["--context", state.context] : []),
+    ...state.flags.flatMap((flag) => ["--flag", flag]),
+    ...state.logTo.flatMap((dest) => ["--log", dest]),
+  ];
+  try {
+    const child = NodeChildProcess.spawn(scribeBin, args, { stdio: "ignore" });
+    child.unref();
+  } catch {
+    // non-fatal sync
+  }
+}
+
+export function selectHydrogenProvider(
+  capabilities: {
+    readonly providers: ReadonlyArray<{
+      readonly providerInstanceId: ProviderInstanceId;
+      readonly driverKind: string;
+      readonly canRunChildTask: boolean;
+      readonly models: ReadonlyArray<{ readonly id: string }>;
+      readonly quota?: {
+        readonly windows?: ReadonlyArray<{ readonly remainingPercent?: number | null }>;
+      };
+    }>;
+  },
+  requestedModel?: string,
+): { readonly providerInstanceId: ProviderInstanceId; readonly model: string } | null {
+  const model = requestedModel?.trim() || DEFAULT_SCRIBE_TAIL_MODEL;
+  const eligible = capabilities.providers.filter((provider) => {
+    if (!provider.canRunChildTask) return false;
+    if (provider.driverKind !== "antigravity" && requestedModel === undefined) return false;
+    return provider.models.some((m) => m.id === model);
+  });
+  if (eligible.length === 0) return null;
+  const score = (provider: (typeof eligible)[number]): number => {
+    const windows = provider.quota?.windows ?? [];
+    if (windows.length === 0) return 50;
+    const percents = windows
+      .map((w) => w.remainingPercent)
+      .filter((p): p is number => typeof p === "number");
+    return percents.length > 0 ? Math.min(...percents) : 50;
+  };
+  const best = [...eligible].sort((a, b) => score(b) - score(a))[0];
+  return best ? { providerInstanceId: best.providerInstanceId, model } : null;
+}
+
+export function buildScribeTailSubagentPrompt(input: {
+  readonly parentThreadId: ThreadId;
+  readonly recording: string;
+  readonly state: ScribeTailAdaptiveState;
+}): string {
+  const lines = [
+    `You are the dedicated Scribe Live Tail adaptive filter subagent for parent thread \`${input.parentThreadId}\` (recording: \`${input.recording}\`).`,
+    "",
+    "How speech reaches you (0 tokens while quiet):",
+    "- T3's local backend is already running a 0-token `scribe tail` process watching `~/Scribe/current/events.jsonl`.",
+    "- Do NOT run polling loops or `scribe capture next`. New speech batches will be delivered directly to you as user messages whenever someone speaks.",
+    "- Reply briefly (`ack`) in this child thread after processing each batch so you stay ready for the next batch.",
+    "",
+    "Current adaptive context:",
+    `- Focus/context: ${input.state.context ?? "(adaptive default: follow along, infer what Michael wants done, and adapt dynamically as he describes what he wants)"}`,
+    `- Dynamic flags to highlight: ${input.state.flags.length > 0 ? input.state.flags.join(", ") : "(none yet; add dynamically if Michael says to watch/flag something)"}`,
+    `- Logging destinations: ${input.state.logTo.length > 0 ? input.state.logTo.join(", ") : "(none set; use standard Scribe issues/decisions when asked)"}`,
+    `- Active-speech heartbeat: every ~${input.state.heartbeatSeconds}s during active conversation if you haven't woken the parent thread.`,
+    "",
+    "Rules:",
+    `1. Stay quiet on trivial filler; wake the parent thread via \`t3_thread_send({ threadId: "${input.parentThreadId}", mode: "auto", message: "..." })\` ONLY for asks, flagged topics, decisions, bugs, tasks, developing conceptual/architectural threads, or the periodic active heartbeat.`,
+    "2. Every update sent to the parent thread MUST include: verbatim quote, speaker, segment `#A–#B`, and timestamp/age.",
+    "3. Dynamic adaptation & standing rules: if Michael speaks a new standing rule, behavioral transform, watch/flag topic, verbosity change, or logging destination aloud (e.g., 'translate all my asks into Pig Latin before doing them', 'flag dark mode', 'log decisions to #3238'), immediately persist it via `t3_scribe_tail({ action: \"update\", threadId: \"" +
+      input.parentThreadId +
+      '", context: "...", flags: [...], logTo: [...] })`, AND explicitly carry any active standing rule/transform inside every wake message sent to the parent thread so the parent executes under that rule.',
+    '4. Progressive disclosure: call `t3_scribe_tail({ action: "help" })` or `/Users/blackflag/Scribe/bin/scribe tail guide` if you need full examples or logging conventions.',
+  ];
+  return lines.join("\n");
+}
+
+export function formatSpeechBatchMessage(
+  records: ReadonlyArray<ScribeTailRecord>,
+  state: ScribeTailAdaptiveState,
+): string {
+  const speechLines = records.map((record) => {
+    const idx = record.index !== undefined ? `#${record.index}` : `[${record.kind}]`;
+    const time = typeof record.at === "string" ? record.at.slice(11, 19) : "--:--:--";
+    const speaker = record.speaker ? `[${record.speaker}] ` : "";
+    return `${idx} ${time} ${speaker}${record.text ?? ""}`.trim();
+  });
+  const header = [
+    `[scribe-tail batch · ${records.length} line${records.length === 1 ? "" : "s"}]`,
+    ...(state.context ? [`Active context/rules: ${state.context}`] : []),
+    ...(state.flags.length > 0 ? [`Active flags: ${state.flags.join(", ")}`] : []),
+    ...(state.logTo.length > 0 ? [`Log targets: ${state.logTo.join(", ")}`] : []),
+  ];
+  return `${header.join("\n")}\n\n${speechLines.join("\n")}`;
+}
+
+export function createBatchCoalescer<T>(options: {
+  readonly quietMs: number;
+  readonly maxWaitMs: number;
+  readonly onFlush: (batch: ReadonlyArray<T>) => void;
+}) {
+  let pending: Array<T> = [];
+  let quietTimer: ReturnType<typeof setTimeout> | null = null;
+  let maxTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimers = () => {
+    if (quietTimer !== null) {
+      clearTimeout(quietTimer);
+      quietTimer = null;
+    }
+    if (maxTimer !== null) {
+      clearTimeout(maxTimer);
+      maxTimer = null;
+    }
+  };
+
+  const flush = () => {
+    clearTimers();
+    if (pending.length === 0) return;
+    const batch = pending;
+    pending = [];
+    options.onFlush(batch);
+  };
+
+  const push = (item: T) => {
+    pending.push(item);
+    if (quietTimer !== null) clearTimeout(quietTimer);
+    quietTimer = setTimeout(flush, options.quietMs);
+    if (maxTimer === null) {
+      maxTimer = setTimeout(flush, options.maxWaitMs);
+    }
+  };
+
+  const dispose = () => {
+    clearTimers();
+    pending = [];
+  };
+
+  return { push, flush, dispose };
+}
+
+interface ActiveWatcher {
+  readonly threadId: ThreadId;
+  readonly childThreadId: ThreadId;
+  readonly childThreadLink: string;
+  readonly taskId: NodeId;
+  readonly recording: string;
+  readonly model: string;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly scope: McpInvocationScope;
+  readonly process: ScribeTailProcessHandle;
+  readonly coalescer: ReturnType<typeof createBatchCoalescer<ScribeTailRecord>>;
+  state: ScribeTailAdaptiveState;
+  batchesDelivered: number;
+  lastSpeechAt: string | null;
+}
+
+export interface ScribeTailServiceShape {
+  readonly help: () => Effect.Effect<ScribeTailHelpResult>;
+  readonly start: (
+    scope: McpInvocationScope,
+    input: ScribeTailStartInput,
+  ) => Effect.Effect<ScribeTailStatusResult, OrchestratorMcpFailure>;
+  readonly update: (
+    scope: McpInvocationScope,
+    input: ScribeTailUpdateInput,
+  ) => Effect.Effect<ScribeTailStatusResult, OrchestratorMcpFailure>;
+  readonly status: (
+    scope: McpInvocationScope,
+    threadId?: ThreadId,
+  ) => Effect.Effect<ScribeTailStatusResult, OrchestratorMcpFailure>;
+  readonly stop: (
+    scope: McpInvocationScope,
+    threadId?: ThreadId,
+  ) => Effect.Effect<ScribeTailStopResult, OrchestratorMcpFailure>;
+}
+
+export class ScribeTailService extends Context.Service<ScribeTailService, ScribeTailServiceShape>()(
+  "t3/scribe/ScribeTailService",
+) {}
+
+function parseTailStreamLine(raw: string): ScribeTailRecord | null {
+  try {
+    const parsed = JSON.parse(raw) as {
+      readonly type?: unknown;
+      readonly record?: Record<string, unknown>;
+    };
+    if (parsed.type !== "record" || !parsed.record || typeof parsed.record !== "object") {
+      return null;
+    }
+    const rec = parsed.record;
+    const kind = typeof rec.kind === "string" ? rec.kind : "unknown";
+    if (kind !== "segment.final" && kind !== "segment.revised" && kind !== "thread") {
+      return null;
+    }
+    const text =
+      typeof rec.text === "string" ? rec.text : typeof rec.prompt === "string" ? rec.prompt : "";
+    if (!text.trim()) return null;
+    return {
+      kind,
+      index: typeof rec.index === "number" ? rec.index : undefined,
+      speaker: typeof rec.speaker === "string" ? rec.speaker : undefined,
+      text: text.trim(),
+      at: typeof rec.at === "string" ? rec.at : undefined,
+      offset: typeof rec.offset === "number" ? rec.offset : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function dedupeList(items: ReadonlyArray<string> | undefined): ReadonlyArray<string> {
+  if (!items) return [];
+  const out: Array<string> = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export const make = Effect.fn("ScribeTailService.make")(function* (
+  deps: ScribeTailDependencies = {},
+) {
+  const orchestrator = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+  const scribeBin = deps.scribeBin ?? defaultScribeBin();
+  const spawnTail = deps.spawnTail ?? defaultSpawnTail;
+  const syncCliContext = deps.syncCliContext ?? defaultSyncCliContext;
+  const batchQuietMs = deps.batchQuietMs ?? DEFAULT_BATCH_QUIET_MS;
+  const batchMaxWaitMs = deps.batchMaxWaitMs ?? DEFAULT_BATCH_MAX_WAIT_MS;
+
+  const watchers = new Map<ThreadId, ActiveWatcher>();
+
+  const teardownWatcher = (watcher: ActiveWatcher) => {
+    watcher.coalescer.dispose();
+    watcher.process.kill();
+    watchers.delete(watcher.threadId);
+  };
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      for (const watcher of watchers.values()) {
+        teardownWatcher(watcher);
+      }
+    }),
+  );
+
+  const resolveThreadId = (
+    scope: McpInvocationScope,
+    explicit?: ThreadId,
+  ): Effect.Effect<ThreadId, OrchestratorMcpFailure> => {
+    const resolved = explicit ?? scope.thread?.threadId;
+    if (!resolved) {
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Pass `threadId` when calling `t3_scribe_tail` outside a thread.",
+        }),
+      );
+    }
+    return Effect.succeed(resolved);
+  };
+
+  const statusOf = (threadId: ThreadId, watcher?: ActiveWatcher): ScribeTailStatusResult =>
+    watcher
+      ? {
+          active: true,
+          threadId,
+          childThreadId: watcher.childThreadId,
+          childThreadLink: watcher.childThreadLink,
+          taskId: watcher.taskId,
+          recording: watcher.recording,
+          model: watcher.model,
+          providerInstanceId: watcher.providerInstanceId,
+          context: watcher.state.context,
+          flags: watcher.state.flags,
+          logTo: watcher.state.logTo,
+          heartbeatSeconds: watcher.state.heartbeatSeconds,
+          batchesDelivered: watcher.batchesDelivered,
+          lastSpeechAt: watcher.lastSpeechAt,
+          watcherPid: watcher.process.pid,
+        }
+      : {
+          active: false,
+          threadId,
+          childThreadId: null,
+          childThreadLink: null,
+          taskId: null,
+          recording: null,
+          model: null,
+          providerInstanceId: null,
+          context: null,
+          flags: [],
+          logTo: [],
+          heartbeatSeconds: DEFAULT_SCRIBE_HEARTBEAT_SECONDS,
+          batchesDelivered: 0,
+          lastSpeechAt: null,
+          watcherPid: null,
+        };
+
+  const help: ScribeTailServiceShape["help"] = () =>
+    Effect.succeed({ guide: SCRIBE_TAIL_HELP_GUIDE });
+
+  const start: ScribeTailServiceShape["start"] = Effect.fn("ScribeTailService.start")(
+    function* (scope, input) {
+      const threadId = yield* resolveThreadId(scope, input.threadId);
+      const requestedModel = input.model?.trim() || DEFAULT_SCRIBE_TAIL_MODEL;
+      if (!isModelAtOrAboveHydrogen(requestedModel)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Model "${requestedModel}" is below the Gemini 4 Hydrogen floor. Use "${DEFAULT_SCRIBE_TAIL_MODEL}" or higher (never Flash).`,
+        });
+      }
+
+      const existing = watchers.get(threadId);
+      if (existing) {
+        teardownWatcher(existing);
+        yield* orchestrator
+          .cancelTask(existing.scope, {
+            taskId: existing.taskId,
+            reason: "Restarting Scribe live tail watcher",
+          })
+          .pipe(Effect.ignore);
+      }
+
+      const caps = yield* orchestrator.capabilities(scope, {
+        search: requestedModel.includes("hydrogen") ? "hydrogen" : requestedModel,
+      });
+      const chosen = selectHydrogenProvider(caps, requestedModel);
+      if (!chosen) {
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: `No active child-capable provider found for "${requestedModel}". Ensure Antigravity (${DEFAULT_SCRIBE_TAIL_MODEL}) is enabled and authenticated.`,
+        });
+      }
+
+      const recording = input.recording?.trim() || "current";
+      const state: ScribeTailAdaptiveState = {
+        context: input.context?.trim() || null,
+        flags: dedupeList(input.flags),
+        logTo: dedupeList(input.logTo),
+        heartbeatSeconds:
+          input.heartbeatSeconds !== undefined && input.heartbeatSeconds >= 0
+            ? Math.trunc(input.heartbeatSeconds)
+            : DEFAULT_SCRIBE_HEARTBEAT_SECONDS,
+      };
+
+      const contextName = `t3-${String(threadId).slice(0, 12)}`;
+      syncCliContext(scribeBin, contextName, state);
+
+      const delegated = yield* orchestrator.delegateTask(scope, {
+        title: `Scribe Tail (${recording})`,
+        task: buildScribeTailSubagentPrompt({ parentThreadId: threadId, recording, state }),
+        mode: "async",
+        target: {
+          providerInstanceId: chosen.providerInstanceId,
+          model: chosen.model,
+        },
+      });
+
+      const childThreadId = delegated.childThreadId;
+      const childThreadLink = delegated.link;
+      const tailArgs = ["tail", "--recording", recording, "--lines", "0", "--json"];
+      const proc = spawnTail(scribeBin, tailArgs);
+
+      let watcherRef: ActiveWatcher | undefined;
+      const coalescer = createBatchCoalescer<ScribeTailRecord>({
+        quietMs: batchQuietMs,
+        maxWaitMs: batchMaxWaitMs,
+        onFlush: (batch) => {
+          const current = watcherRef;
+          if (!current || watchers.get(threadId) !== current) return;
+          current.batchesDelivered += 1;
+          const last = batch[batch.length - 1];
+          current.lastSpeechAt = last?.at ?? new Date().toISOString();
+          const message = formatSpeechBatchMessage(batch, current.state);
+          Effect.runFork(
+            orchestrator
+              .sendToThread(current.scope, {
+                threadId: current.childThreadId,
+                mode: "auto",
+                message,
+              })
+              .pipe(Effect.ignore),
+          );
+        },
+      });
+
+      const watcher: ActiveWatcher = {
+        threadId,
+        childThreadId,
+        childThreadLink,
+        taskId: delegated.taskId,
+        recording,
+        model: chosen.model,
+        providerInstanceId: chosen.providerInstanceId,
+        scope,
+        process: proc,
+        coalescer,
+        state,
+        batchesDelivered: 0,
+        lastSpeechAt: null,
+      };
+      watcherRef = watcher;
+      watchers.set(threadId, watcher);
+
+      proc.onLine((line) => {
+        const record = parseTailStreamLine(line);
+        if (record !== null) coalescer.push(record);
+      });
+      proc.onExit(() => {
+        if (watchers.get(threadId) === watcher) {
+          coalescer.dispose();
+          watchers.delete(threadId);
+        }
+      });
+
+      return statusOf(threadId, watcher);
+    },
+  );
+
+  const update: ScribeTailServiceShape["update"] = Effect.fn("ScribeTailService.update")(
+    function* (scope, input) {
+      const threadId = yield* resolveThreadId(scope, input.threadId);
+      const watcher = watchers.get(threadId);
+      if (!watcher) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `No active Scribe tail watcher on thread "${threadId}". Call action "start" first.`,
+        });
+      }
+      const nextState: ScribeTailAdaptiveState = {
+        context: input.context !== undefined ? input.context.trim() || null : watcher.state.context,
+        flags: input.flags !== undefined ? dedupeList(input.flags) : watcher.state.flags,
+        logTo: input.logTo !== undefined ? dedupeList(input.logTo) : watcher.state.logTo,
+        heartbeatSeconds:
+          input.heartbeatSeconds !== undefined && input.heartbeatSeconds >= 0
+            ? Math.trunc(input.heartbeatSeconds)
+            : watcher.state.heartbeatSeconds,
+      };
+      watcher.state = nextState;
+
+      const contextName = `t3-${String(threadId).slice(0, 12)}`;
+      syncCliContext(scribeBin, contextName, nextState);
+
+      yield* orchestrator
+        .sendToThread(scope, {
+          threadId: watcher.childThreadId,
+          mode: "auto",
+          message: [
+            "[scribe-tail adaptive context updated]",
+            `- Focus/context: ${nextState.context ?? "(adaptive default)"}`,
+            `- Flags: ${nextState.flags.length > 0 ? nextState.flags.join(", ") : "(none)"}`,
+            `- Log targets: ${nextState.logTo.length > 0 ? nextState.logTo.join(", ") : "(none)"}`,
+            `- Heartbeat: ${nextState.heartbeatSeconds}s`,
+          ].join("\n"),
+        })
+        .pipe(Effect.ignore);
+
+      return statusOf(threadId, watcher);
+    },
+  );
+
+  const status: ScribeTailServiceShape["status"] = Effect.fn("ScribeTailService.status")(
+    function* (scope, explicitThreadId) {
+      const threadId = yield* resolveThreadId(scope, explicitThreadId);
+      return statusOf(threadId, watchers.get(threadId));
+    },
+  );
+
+  const stop: ScribeTailServiceShape["stop"] = Effect.fn("ScribeTailService.stop")(
+    function* (scope, explicitThreadId) {
+      const threadId = yield* resolveThreadId(scope, explicitThreadId);
+      const watcher = watchers.get(threadId);
+      if (!watcher) {
+        return { stopped: false, threadId, childThreadId: null };
+      }
+      teardownWatcher(watcher);
+      yield* orchestrator
+        .cancelTask(scope, {
+          taskId: watcher.taskId,
+          reason: "Stopped Scribe live tail watcher",
+        })
+        .pipe(Effect.ignore);
+      return { stopped: true, threadId, childThreadId: watcher.childThreadId };
+    },
+  );
+
+  return ScribeTailService.of({ help, start, update, status, stop });
+});
+
+export const layer = Layer.effect(ScribeTailService, make());

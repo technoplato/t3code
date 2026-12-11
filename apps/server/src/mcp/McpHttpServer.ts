@@ -66,6 +66,11 @@ import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
+import { ShareToolkit } from "./toolkits/share/tools.ts";
+import * as ShareHandlers from "./toolkits/share/handlers.ts";
+import { ScribeTailToolkit } from "./toolkits/scribeTail/tools.ts";
+import * as ScribeTailHandlers from "./toolkits/scribeTail/handlers.ts";
+import * as ScribeTailService from "../scribe/ScribeTailService.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
@@ -1300,6 +1305,13 @@ export const layerOrchestratorToolkit = toolkitRegistration(
 
 export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 
+const layerShareToolkit = toolkitRegistration(ShareToolkit, ShareHandlers.layer);
+
+const layerScribeTailToolkit = toolkitRegistration(
+  ScribeTailToolkit,
+  ScribeTailHandlers.layer,
+).pipe(Layer.provide(ScribeTailService.layer.pipe(Layer.provide(OrchestratorMcpService.layer))));
+
 const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
 const layerWorktreeToolkitRegistration = toolkitRegistration(
@@ -1384,6 +1396,8 @@ export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
+  layerShareToolkit,
+  layerScribeTailToolkit,
   layerAttachmentToolkit,
   layerProjectRegistration,
   layerEnvironmentToolkit,

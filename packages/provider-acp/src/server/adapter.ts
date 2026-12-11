@@ -613,6 +613,11 @@ export interface AcpAdapterV2Flavor {
     toolCall: AcpToolCallState,
   ) => AcpAdapterV2SubagentUpdate | undefined;
   readonly isProvisionalSubagentTool?: (toolCall: AcpToolCallState) => boolean;
+  /**
+   * True when an agent multiplexes a native subagent's own tool calls onto the parent ACP session.
+   * Those calls are dropped before closing parent text streams or polluting the parent timeline.
+   */
+  readonly isChildSubagentToolCall?: (toolCall: AcpToolCallState, rootSessionId: string) => boolean;
   readonly normalizeToolCall?: (toolCall: AcpToolCallState) => AcpToolCallState;
   readonly isCancelledToolCall?: (payload: unknown) => boolean;
   readonly extractProposedPlanMarkdown?: (toolCall: AcpToolCallState) => string | undefined;
@@ -4470,6 +4475,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           projectedStatus?: ProjectedToolStatus,
           rawPayload?: unknown,
         ) {
+          if (flavor.isChildSubagentToolCall?.(incoming, context.nativeThreadId) === true) {
+            yield* rearmDeferredFinalize(context);
+            return;
+          }
           if (context.assistant.current?.sourceMessageId == null)
             yield* closeTextStream(context, "assistant");
           if (context.reasoning.current?.sourceMessageId == null)

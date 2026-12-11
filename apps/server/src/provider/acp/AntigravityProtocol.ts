@@ -750,3 +750,22 @@ export function antigravitySubagentOutput(toolCall: AcpToolCallState): string | 
   const output = toolCall.data.rawOutput;
   return typeof output === "string" && output.trim() ? boundText(output.trim()) : undefined;
 }
+
+const ANTIGRAVITY_CHILD_TOOL_PREFIX =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):/i;
+
+/**
+ * `antigravity acp` streams a native subagent's own tool calls on the parent session with
+ * `toolCallId = "<childConversationId>:call_..."`. Parent calls either omit the UUID prefix
+ * or carry `rootSessionId:<step>`. Suppressing child calls keeps subagent work from flooding
+ * the parent thread or splitting parent assistant messages mid-stream.
+ */
+export function isAntigravityChildToolCall(
+  toolCall: Pick<AcpToolCallState, "toolCallId">,
+  rootSessionId: string,
+): boolean {
+  const match = ANTIGRAVITY_CHILD_TOOL_PREFIX.exec(toolCall.toolCallId);
+  if (match === null) return false;
+  const prefix = match[1];
+  return prefix !== undefined && prefix.toLowerCase() !== rootSessionId.toLowerCase();
+}
