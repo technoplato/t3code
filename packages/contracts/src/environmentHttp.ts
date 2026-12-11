@@ -70,6 +70,15 @@ import {
   EnvironmentSpeechStatus,
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
+import {
+  DirectPushRegisterDeviceRequest,
+  DirectPushRegisterDeviceResponse,
+  DirectPushStatusResponse,
+  DirectPushTestRequest,
+  DirectPushTestResponse,
+  DirectPushUnregisterDeviceRequest,
+  DirectPushUnregisterDeviceResponse,
+} from "./directPush.ts";
 import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
@@ -1093,6 +1102,39 @@ class EnvironmentWebhooksHttpApi extends HttpApiGroup.make("webhooks")
   .add(HttpApiEndpoint.get("webhookGet", WEBHOOK_PATH, webhookEndpoint))
   .annotate(HttpApi.RedactedNames, { params: ["token"] }) {}
 
+class EnvironmentDirectPushHttpApi extends HttpApiGroup.make("directPush")
+  .add(
+    HttpApiEndpoint.post("registerDevice", "/api/v1/push/devices/register", {
+      headers: OptionalBearerHeaders,
+      payload: DirectPushRegisterDeviceRequest,
+      success: DirectPushRegisterDeviceResponse,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("unregisterDevice", "/api/v1/push/devices/unregister", {
+      headers: OptionalBearerHeaders,
+      payload: DirectPushUnregisterDeviceRequest,
+      success: DirectPushUnregisterDeviceResponse,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("status", "/api/v1/push/status", {
+      headers: OptionalBearerHeaders,
+      success: DirectPushStatusResponse,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("sendTest", "/api/v1/push/test", {
+      headers: OptionalBearerHeaders,
+      payload: DirectPushTestRequest,
+      success: DirectPushTestResponse,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  ) {}
+
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMetadataHttpApi)
   .add(EnvironmentAuthHttpApi)
@@ -1103,4 +1145,5 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)
   .add(EnvironmentWebhooksHttpApi)
-  .add(EnvironmentPeerLinkHttpApi) {}
+  .add(EnvironmentPeerLinkHttpApi)
+  .add(EnvironmentDirectPushHttpApi) {}

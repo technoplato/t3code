@@ -22,6 +22,10 @@ import {
   type ServerProvider,
   ServerSettings,
   type ServerSettingsPatch,
+  THREAD_NAVIGATION_HISTORY_LIMIT,
+  type ThreadNavigationHistoryEntry,
+  THREAD_SCROLL_POSITIONS_LIMIT,
+  type ThreadScrollPositionEntry,
   withIdleCompaction,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -394,6 +398,55 @@ function patchedIdleCompaction(
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
+function mergeThreadNavigationHistory(
+  existing: ReadonlyArray<ThreadNavigationHistoryEntry>,
+  incoming: ReadonlyArray<ThreadNavigationHistoryEntry>,
+): ReadonlyArray<ThreadNavigationHistoryEntry> {
+  const byKey = new Map<string, ThreadNavigationHistoryEntry>();
+  for (const entry of existing) {
+    const key = JSON.stringify([entry.environmentId, entry.threadId]);
+    const prev = byKey.get(key);
+    if (prev === undefined || entry.visitedAt > prev.visitedAt) {
+      byKey.set(key, entry);
+    }
+  }
+  for (const entry of incoming) {
+    const key = JSON.stringify([entry.environmentId, entry.threadId]);
+    const prev = byKey.get(key);
+    // On a tie, prefer incoming so title or project updates on the current head land.
+    if (prev === undefined || entry.visitedAt >= prev.visitedAt) {
+      byKey.set(key, entry);
+    }
+  }
+  return [...byKey.values()]
+    .sort((left, right) => right.visitedAt - left.visitedAt)
+    .slice(0, THREAD_NAVIGATION_HISTORY_LIMIT);
+}
+
+function mergeThreadScrollPositions(
+  existing: ReadonlyArray<ThreadScrollPositionEntry>,
+  incoming: ReadonlyArray<ThreadScrollPositionEntry>,
+): ReadonlyArray<ThreadScrollPositionEntry> {
+  const byKey = new Map<string, ThreadScrollPositionEntry>();
+  for (const entry of existing) {
+    const key = JSON.stringify([entry.environmentId, entry.threadId]);
+    const prev = byKey.get(key);
+    if (prev === undefined || entry.updatedAt > prev.updatedAt) {
+      byKey.set(key, entry);
+    }
+  }
+  for (const entry of incoming) {
+    const key = JSON.stringify([entry.environmentId, entry.threadId]);
+    const prev = byKey.get(key);
+    if (prev === undefined || entry.updatedAt >= prev.updatedAt) {
+      byKey.set(key, entry);
+    }
+  }
+  return [...byKey.values()]
+    .sort((left, right) => right.updatedAt - left.updatedAt)
+    .slice(0, THREAD_SCROLL_POSITIONS_LIMIT);
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsPatch,
@@ -405,6 +458,13 @@ export function applyServerSettingsPatch(
     setModelFavorites,
     setModelsHidden,
     setProviderModelOrder,
+    threadNavigationHistory: threadNavigationHistoryPatch,
+    recordThreadNavigationVisits,
+    removeThreadNavigationVisit,
+    threadScrollPositions: threadScrollPositionsPatch,
+    recordThreadScrollPositions,
+    removeThreadScrollPosition,
+    usageLimitAccounts: usageLimitAccountsPatch,
     providerModelPreferences,
     automaticGitFetchInterval,
     providerHealthRefreshInterval,
@@ -512,11 +572,53 @@ export function applyServerSettingsPatch(
       },
     };
   }
+  let nextThreadNavigationHistory =
+    threadNavigationHistoryPatch !== undefined
+      ? mergeThreadNavigationHistory([], threadNavigationHistoryPatch)
+      : current.threadNavigationHistory;
+  if (recordThreadNavigationVisits?.length) {
+    nextThreadNavigationHistory = mergeThreadNavigationHistory(
+      nextThreadNavigationHistory,
+      recordThreadNavigationVisits,
+    );
+  }
+  if (removeThreadNavigationVisit !== undefined) {
+    nextThreadNavigationHistory = nextThreadNavigationHistory.filter(
+      (entry) =>
+        entry.environmentId !== removeThreadNavigationVisit.environmentId ||
+        entry.threadId !== removeThreadNavigationVisit.threadId,
+    );
+  }
+  let nextThreadScrollPositions =
+    threadScrollPositionsPatch !== undefined
+      ? mergeThreadScrollPositions([], threadScrollPositionsPatch)
+      : current.threadScrollPositions;
+  if (recordThreadScrollPositions?.length) {
+    nextThreadScrollPositions = mergeThreadScrollPositions(
+      nextThreadScrollPositions,
+      recordThreadScrollPositions,
+    );
+  }
+  if (removeThreadScrollPosition !== undefined) {
+    nextThreadScrollPositions = nextThreadScrollPositions.filter(
+      (entry) =>
+        entry.environmentId !== removeThreadScrollPosition.environmentId ||
+        entry.threadId !== removeThreadScrollPosition.threadId,
+    );
+  }
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
     favorites,
     providerModelPreferences: nextModelPreferences,
+    threadNavigationHistory: nextThreadNavigationHistory,
+    threadScrollPositions: nextThreadScrollPositions,
+    // Replaced whole, never merged: a reset must drop saved orders. A lagging client's older save loses.
+    usageLimitAccounts:
+      usageLimitAccountsPatch != null &&
+      usageLimitAccountsPatch.updatedAt >= (current.usageLimitAccounts?.updatedAt ?? -Infinity)
+        ? usageLimitAccountsPatch
+        : current.usageLimitAccounts,
     ...(worktreeCleanupPatch === undefined
       ? {}
       : {

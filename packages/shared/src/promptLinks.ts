@@ -206,8 +206,8 @@ export function buildNewThreadLink(input: {
   return url.toString();
 }
 
-const APP_SCHEME = /^t3code(?:-[a-z]+)?:$/;
-const THREAD_PATH = /^\/([^/]+)\/([^/]+)\/?$/;
+const APP_SCHEME = /^(?:t3code(?:-[a-z]+)?|xyz\.pisspoursoftware\.harness\.t3):$/;
+const THREAD_PATH = /^\/([^/]+)\/([^/]+)(?:\/([^/]+))?\/?$/;
 
 export function promptLinkAppPath(
   value: string,
@@ -215,12 +215,20 @@ export function promptLinkAppPath(
 ): string | null {
   const url = parseUrl(value);
   if (!url) return null;
+  const withMessageParam = (envId: string, threadId: string, pathMessageId?: string) => {
+    const params = new URLSearchParams(url.search);
+    if (pathMessageId && !params.has("messageId")) {
+      params.set("messageId", decodeURIComponent(pathMessageId));
+    }
+    const qs = params.toString();
+    return `/${envId}/${threadId}${qs ? `?${qs}` : ""}`;
+  };
   if (APP_SCHEME.test(url.protocol)) {
     if (url.host === "new" && (url.pathname === "" || url.pathname === "/")) {
       return `/new${url.search}`;
     }
     const thread = url.host === "threads" ? THREAD_PATH.exec(url.pathname) : null;
-    return thread ? `/${thread[1]}/${thread[2]}${url.search}` : null;
+    return thread ? withMessageParam(thread[1]!, thread[2]!, thread[3]) : null;
   }
   if (url.origin !== parseUrl(hostedAppUrl)?.origin) return null;
   if (url.pathname === "/new") return `/new${url.search}`;
@@ -230,7 +238,7 @@ export function promptLinkAppPath(
     : url.searchParams.has("prompt")
       ? THREAD_PATH.exec(url.pathname)
       : null;
-  return thread ? `/${thread[1]}/${thread[2]}${url.search}` : null;
+  return thread ? withMessageParam(thread[1]!, thread[2]!, thread[3]) : null;
 }
 
 export function promptLinkDeepLink(appPath: string, scheme = "t3code"): string {

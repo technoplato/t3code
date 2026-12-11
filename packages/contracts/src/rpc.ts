@@ -225,6 +225,18 @@ import {
   GuestShareCreateInput,
   GuestShareCreateResult,
 } from "./guestShare.ts";
+import {
+  ThreadShareError,
+  ThreadShareFeedbackInput,
+  ThreadShareFeedbackResult,
+  ThreadShareListInput,
+  ThreadShareListResult,
+  ThreadSharePublishInput,
+  ThreadSharePublishResult,
+  ThreadShareRevokeInput,
+  ThreadShareRevokeResult,
+  ThreadShareUpdateInput,
+} from "./threadShare.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
   PullRequestActionInput,
@@ -624,6 +636,11 @@ export const WS_METHODS = {
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
   secretsAnswerRequest: "secrets.answerRequest",
   guestShareCreate: "guestShare.create",
+  threadSharePublish: "threadShare.publish",
+  threadShareList: "threadShare.list",
+  threadShareUpdate: "threadShare.update",
+  threadShareRevoke: "threadShare.revoke",
+  threadShareFeedback: "threadShare.feedback",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
 
@@ -2141,6 +2158,15 @@ const WsOrchestrationV2GetThreadLinkMetadataRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2GetThreadHistoryPreviewsRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPreviews,
+  {
+    payload: OrchestrationV2RpcSchemas.getThreadHistoryPreviews.input,
+    success: OrchestrationV2RpcSchemas.getThreadHistoryPreviews.output,
+    error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationV2GetWorktreeThreadIdsRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds,
   {
@@ -2328,6 +2354,36 @@ const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   error: Schema.Union([GuestShareCreateError, EnvironmentAuthorizationError]),
 });
 
+const WsThreadSharePublishRpc = Rpc.make(WS_METHODS.threadSharePublish, {
+  payload: ThreadSharePublishInput,
+  success: ThreadSharePublishResult,
+  error: Schema.Union([ThreadShareError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadShareListRpc = Rpc.make(WS_METHODS.threadShareList, {
+  payload: ThreadShareListInput,
+  success: ThreadShareListResult,
+  error: Schema.Union([ThreadShareError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadShareUpdateRpc = Rpc.make(WS_METHODS.threadShareUpdate, {
+  payload: ThreadShareUpdateInput,
+  success: ThreadSharePublishResult,
+  error: Schema.Union([ThreadShareError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadShareRevokeRpc = Rpc.make(WS_METHODS.threadShareRevoke, {
+  payload: ThreadShareRevokeInput,
+  success: ThreadShareRevokeResult,
+  error: Schema.Union([ThreadShareError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadShareFeedbackRpc = Rpc.make(WS_METHODS.threadShareFeedback, {
+  payload: ThreadShareFeedbackInput,
+  success: ThreadShareFeedbackResult,
+  error: Schema.Union([ThreadShareError, EnvironmentAuthorizationError]),
+});
+
 const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   payload: SecretRequestAnswerInput,
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
@@ -2386,6 +2442,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueTrackersConnectRpc,
   WsIssueTrackersBindProjectRpc,
   WsGuestShareCreateRpc,
+  WsThreadSharePublishRpc,
+  WsThreadShareListRpc,
+  WsThreadShareUpdateRpc,
+  WsThreadShareRevokeRpc,
+  WsThreadShareFeedbackRpc,
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
@@ -2610,6 +2671,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetThreadFamilyRpc,
   WsOrchestrationV2GetThreadTitlesRpc,
   WsOrchestrationV2GetThreadLinkMetadataRpc,
+  WsOrchestrationV2GetThreadHistoryPreviewsRpc,
   WsOrchestrationV2GetWorktreeThreadIdsRpc,
   WsOrchestrationV2GetOlderSettledThreadsRpc,
   WsOrchestrationV2GetThreadProjectionRpc,

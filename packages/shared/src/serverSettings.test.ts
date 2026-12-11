@@ -1,5 +1,6 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -7,6 +8,9 @@ import {
   SecretProviderKind,
   ServerSettings,
   ServerSettingsPatch,
+  THREAD_NAVIGATION_HISTORY_LIMIT,
+  THREAD_SCROLL_POSITIONS_LIMIT,
+  ThreadId,
   UsageLimitSourceId,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -1105,5 +1109,187 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
       applyServerSettingsPatch(pinned, { speechPostProcessingModelSelection: null })
         .speechPostProcessingModelSelection,
     ).toBeNull();
+  });
+});
+
+describe("synchronized thread navigation history", () => {
+  const envA = EnvironmentId.make("env-a");
+  const envB = EnvironmentId.make("env-b");
+  const project = ProjectId.make("project-1");
+  const entry = (
+    threadId: string,
+    visitedAt: number,
+    overrides: { environmentId?: EnvironmentId; title?: string } = {},
+  ) => ({
+    environmentId: overrides.environmentId ?? envA,
+    threadId: ThreadId.make(threadId),
+    projectId: project,
+    title: overrides.title ?? threadId,
+    visitedAt,
+  });
+
+  it("merges visits by recency, prefers incoming on ties, caps length, and removes entries", () => {
+    const first = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      recordThreadNavigationVisits: [entry("a", 100, { title: "New thread" }), entry("b", 200)],
+    });
+    expect(first.threadNavigationHistory.map((item) => item.threadId)).toEqual(["b", "a"]);
+
+    // Older visit from a lagging client does not overwrite newer visit, while equal timestamp updates title.
+    const merged = applyServerSettingsPatch(first, {
+      recordThreadNavigationVisits: [
+        entry("b", 150, { title: "Stale title" }),
+        entry("a", 100, { title: "Renamed thread" }),
+        entry("b", 300, { environmentId: envB, title: "Other env" }),
+      ],
+    });
+    expect(
+      merged.threadNavigationHistory.map((item) => [
+        item.environmentId,
+        item.threadId,
+        item.title,
+        item.visitedAt,
+      ]),
+    ).toEqual([
+      [envB, "b", "Other env", 300],
+      [envA, "b", "b", 200],
+      [envA, "a", "Renamed thread", 100],
+    ]);
+
+    const removed = applyServerSettingsPatch(merged, {
+      removeThreadNavigationVisit: { environmentId: envA, threadId: ThreadId.make("b") },
+    });
+    expect(
+      removed.threadNavigationHistory.map((item) => [item.environmentId, item.threadId]),
+    ).toEqual([
+      [envB, "b"],
+      [envA, "a"],
+    ]);
+
+    const overflow = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      recordThreadNavigationVisits: Array.from(
+        { length: THREAD_NAVIGATION_HISTORY_LIMIT + 5 },
+        (_, index) => entry(`t-${index}`, index + 1),
+      ),
+    });
+    expect(overflow.threadNavigationHistory).toHaveLength(THREAD_NAVIGATION_HISTORY_LIMIT);
+    expect(overflow.threadNavigationHistory[0]?.threadId).toBe(
+      `t-${THREAD_NAVIGATION_HISTORY_LIMIT + 4}`,
+    );
+  });
+
+  it("drops malformed entries individually when decoding persisted settings", () => {
+    const decoded = decodeServerSettings({
+      threadNavigationHistory: [entry("valid", 500), { bad: true }, "not-an-entry"],
+    });
+    expect(decoded.threadNavigationHistory).toEqual([entry("valid", 500)]);
+  });
+});
+
+describe("thread scroll positions", () => {
+  const envA = EnvironmentId.make("environment-a");
+  const envB = EnvironmentId.make("environment-b");
+  const entry = (
+    threadId: string,
+    updatedAt: number,
+    overrides: {
+      environmentId?: EnvironmentId;
+      atEnd?: boolean;
+      itemId?: string;
+      from?: number;
+    } = {},
+  ) => ({
+    environmentId: overrides.environmentId ?? envA,
+    threadId: ThreadId.make(threadId),
+    atEnd: overrides.atEnd ?? false,
+    ...(overrides.atEnd
+      ? {}
+      : { itemId: overrides.itemId ?? "msg-1", from: overrides.from ?? 0.25 }),
+    updatedAt,
+  });
+
+  it("merges scroll positions LWW by updatedAt, caps length, and removes entries", () => {
+    const first = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      recordThreadScrollPositions: [
+        entry("a", 100, { itemId: "msg-2", from: 0.4 }),
+        entry("b", 200),
+      ],
+    });
+    expect(first.threadScrollPositions.map((item) => item.threadId)).toEqual(["b", "a"]);
+
+    const merged = applyServerSettingsPatch(first, {
+      recordThreadScrollPositions: [
+        entry("b", 150, { itemId: "stale-msg" }),
+        entry("a", 300, { atEnd: true }),
+        entry("b", 250, { environmentId: envB, itemId: "msg-9", from: 0.8 }),
+      ],
+    });
+    expect(
+      merged.threadScrollPositions.map((item) => [
+        item.environmentId,
+        item.threadId,
+        item.atEnd,
+        item.itemId ?? null,
+        item.updatedAt,
+      ]),
+    ).toEqual([
+      [envA, "a", true, null, 300],
+      [envB, "b", false, "msg-9", 250],
+      [envA, "b", false, "msg-1", 200],
+    ]);
+
+    const removed = applyServerSettingsPatch(merged, {
+      removeThreadScrollPosition: { environmentId: envA, threadId: ThreadId.make("b") },
+    });
+    expect(
+      removed.threadScrollPositions.map((item) => [item.environmentId, item.threadId]),
+    ).toEqual([
+      [envA, "a"],
+      [envB, "b"],
+    ]);
+
+    const overflow = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      recordThreadScrollPositions: Array.from(
+        { length: THREAD_SCROLL_POSITIONS_LIMIT + 5 },
+        (_, index) => entry(`t-${index}`, index + 1),
+      ),
+    });
+    expect(overflow.threadScrollPositions).toHaveLength(THREAD_SCROLL_POSITIONS_LIMIT);
+    expect(overflow.threadScrollPositions[0]?.threadId).toBe(
+      `t-${THREAD_SCROLL_POSITIONS_LIMIT + 4}`,
+    );
+  });
+
+  it("drops malformed scroll entries individually when decoding persisted settings", () => {
+    const decoded = decodeServerSettings({
+      threadScrollPositions: [entry("valid", 500), { bad: true }, "not-an-entry"],
+    });
+    expect(decoded.threadScrollPositions).toEqual([entry("valid", 500)]);
+  });
+});
+
+describe("usage limit accounts arrangement", () => {
+  const view = {
+    sort: "manual" as const,
+    hideEmptySessions: false,
+    hideEmptyWeeks: false,
+    order: [],
+  };
+
+  it("replaces the saved arrangement whole and ignores a save older than it", () => {
+    const dragged = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      usageLimitAccounts: {
+        view: { ...view, providerOrder: ["cursor"], windowOrder: { cursor: ["weekly:a"] } },
+        updatedAt: 200,
+      },
+    });
+    const reset = applyServerSettingsPatch(dragged, {
+      usageLimitAccounts: { view, updatedAt: 300 },
+    });
+    expect(reset.usageLimitAccounts).toEqual({ view, updatedAt: 300 });
+
+    const lagging = applyServerSettingsPatch(reset, {
+      usageLimitAccounts: { view: { ...view, providerOrder: ["codex"] }, updatedAt: 250 },
+    });
+    expect(lagging.usageLimitAccounts).toEqual({ view, updatedAt: 300 });
   });
 });

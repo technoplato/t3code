@@ -363,6 +363,9 @@ export type EffortDisplay = typeof EffortDisplay.Type;
 export const ToolCallVisibility = Schema.Literals(["showAll", "hideSuccessful", "hideAll", "zen"]);
 export type ToolCallVisibility = typeof ToolCallVisibility.Type;
 
+export const ThinkingVisibility = Schema.Literals(["hidden", "collapsed", "expanded"]);
+export type ThinkingVisibility = typeof ThinkingVisibility.Type;
+
 export const WorkLogScrollHeight = Schema.Literals(["default", "tall", "full"]);
 export type WorkLogScrollHeight = typeof WorkLogScrollHeight.Type;
 
@@ -550,6 +553,10 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   toolCallVisibility: ToolCallVisibility.pipe(
     Schema.withDecodingDefault(Effect.succeed("showAll" as const)),
+  ),
+  // Null means unset (legacy settings): resolve from toolCallVisibility + expandThinkingByDefault.
+  thinkingVisibility: Schema.NullOr(ThinkingVisibility).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   expandThinkingByDefault: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   expandToolCallsByDefault: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1388,6 +1395,76 @@ export const CloudSpeechCredentials = Schema.Struct({
   openrouter: CloudSpeechCredential,
 });
 
+export const THREAD_NAVIGATION_HISTORY_LIMIT = 30;
+
+export const ThreadNavigationHistoryEntry = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  // Kept with the title so a thread the shell no longer lists still has a row to show.
+  projectId: ProjectId,
+  title: Schema.String,
+  visitedAt: Schema.Number,
+});
+export type ThreadNavigationHistoryEntry = typeof ThreadNavigationHistoryEntry.Type;
+
+export const ThreadNavigationHistory = Schema.Array(ThreadNavigationHistoryEntry);
+const decodeThreadNavigationHistoryEntryOption = Schema.decodeUnknownOption(
+  ThreadNavigationHistoryEntry,
+);
+
+export const THREAD_SCROLL_POSITIONS_LIMIT = 150;
+
+export const ThreadScrollPositionEntry = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  /** True when the user returned to the live end; false when anchored at `itemId` + `from`. */
+  atEnd: Schema.Boolean,
+  /** Canonical visible timeline/feed item id (message, activity, or plan) at the viewport top. */
+  itemId: Schema.optionalKey(Schema.String),
+  /** Fraction in [0, 1] of `itemId`'s height scrolled above the viewport top edge. */
+  from: Schema.optionalKey(Schema.Number),
+  /** Epoch ms of the user scroll; LWW conflict resolution across connected devices. */
+  updatedAt: Schema.Number,
+});
+export type ThreadScrollPositionEntry = typeof ThreadScrollPositionEntry.Type;
+
+export const ThreadScrollPositions = Schema.Array(ThreadScrollPositionEntry);
+const decodeThreadScrollPositionEntryOption = Schema.decodeUnknownOption(ThreadScrollPositionEntry);
+
+export const LimitAccountSort = Schema.Literals([
+  "reset",
+  "manual",
+  "sessionMostLeft",
+  "sessionMostUsed",
+  "weekMostLeft",
+  "weekMostUsed",
+  "weekSoonest",
+]);
+export type LimitAccountSort = typeof LimitAccountSort.Type;
+
+/**
+ * How the Usage Limits view is arranged:
+ * - `order` holds account keys for manual account sorting.
+ * - `providerOrder` holds provider driver keys (`claudeAgent`, `cursor`, ...).
+ * - `windowOrder` maps a provider driver key to ordered `kind:id` card keys.
+ */
+export const LimitAccountsView = Schema.Struct({
+  sort: LimitAccountSort,
+  hideEmptySessions: Schema.Boolean,
+  hideEmptyWeeks: Schema.Boolean,
+  order: Schema.Array(Schema.String),
+  providerOrder: Schema.optional(Schema.Array(Schema.String)),
+  windowOrder: Schema.optional(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+});
+export type LimitAccountsView = typeof LimitAccountsView.Type;
+
+/** A Limits arrangement and when a client last changed it: across clients and servers the newest wins. */
+export const SyncedLimitAccountsView = Schema.Struct({
+  view: LimitAccountsView,
+  updatedAt: Schema.Number,
+});
+export type SyncedLimitAccountsView = typeof SyncedLimitAccountsView.Type;
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1502,6 +1579,38 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** The Usage Limits arrangement shared by every client of this server. Null until a client saves one. */
+  usageLimitAccounts: Schema.NullOr(SyncedLimitAccountsView).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Recently visited threads, synced across all clients connected to this server. Bad entries drop alone so hand edits cannot reset settings. */
+  threadNavigationHistory: Schema.Array(Schema.Unknown).pipe(
+    Schema.decodeTo(
+      Schema.toType(ThreadNavigationHistory),
+      SchemaTransformation.transform({
+        decode: (values): ReadonlyArray<ThreadNavigationHistoryEntry> =>
+          values
+            .flatMap((value) => Option.toArray(decodeThreadNavigationHistoryEntryOption(value)))
+            .slice(0, THREAD_NAVIGATION_HISTORY_LIMIT),
+        encode: (values) => values,
+      }),
+    ),
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  /** Remembered per-thread scroll positions, synced across all clients connected to this server. */
+  threadScrollPositions: Schema.Array(Schema.Unknown).pipe(
+    Schema.decodeTo(
+      Schema.toType(ThreadScrollPositions),
+      SchemaTransformation.transform({
+        decode: (values): ReadonlyArray<ThreadScrollPositionEntry> =>
+          values
+            .flatMap((value) => Option.toArray(decodeThreadScrollPositionEntryOption(value)))
+            .slice(0, THREAD_SCROLL_POSITIONS_LIMIT),
+        encode: (values) => values,
+      }),
+    ),
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
   guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
@@ -1946,6 +2055,24 @@ export const ServerSettingsPatch = Schema.Struct({
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
+  // Replaces the saved arrangement unless that one is newer. Null, the unset value, changes nothing.
+  usageLimitAccounts: Schema.optionalKey(Schema.NullOr(SyncedLimitAccountsView)),
+  threadNavigationHistory: Schema.optionalKey(ThreadNavigationHistory),
+  recordThreadNavigationVisits: Schema.optionalKey(ThreadNavigationHistory),
+  removeThreadNavigationVisit: Schema.optionalKey(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+    }),
+  ),
+  threadScrollPositions: Schema.optionalKey(ThreadScrollPositions),
+  recordThreadScrollPositions: Schema.optionalKey(ThreadScrollPositions),
+  removeThreadScrollPosition: Schema.optionalKey(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+    }),
+  ),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
@@ -2137,6 +2264,7 @@ export const ClientSettingsPatch = Schema.Struct({
   boringSidebarEnabled: Schema.optionalKey(Schema.Boolean),
   boringSidebarMultilineRows: Schema.optionalKey(Schema.Boolean),
   toolCallVisibility: Schema.optionalKey(ToolCallVisibility),
+  thinkingVisibility: Schema.optionalKey(Schema.NullOr(ThinkingVisibility)),
   expandThinkingByDefault: Schema.optionalKey(Schema.Boolean),
   expandToolCallsByDefault: Schema.optionalKey(Schema.Boolean),
   workLogScrollHeight: Schema.optionalKey(WorkLogScrollHeight),

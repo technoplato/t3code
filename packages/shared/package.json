@@ -7,6 +7,14 @@
       "types": "./src/png.ts",
       "import": "./src/png.ts"
     },
+    "./threadShareArt": {
+      "types": "./src/threadShareArt.ts",
+      "import": "./src/threadShareArt.ts"
+    },
+    "./threadShareRedact": {
+      "types": "./src/threadShareRedact.ts",
+      "import": "./src/threadShareRedact.ts"
+    },
     "./pullRequestAnchor": {
       "types": "./src/pullRequestAnchor.ts",
       "import": "./src/pullRequestAnchor.ts"
@@ -662,6 +670,10 @@
     "./assistantInsights": {
       "types": "./src/assistantInsights.ts",
       "import": "./src/assistantInsights.ts"
+    },
+    "./customChangelog": {
+      "types": "./src/customChangelog.ts",
+      "import": "./src/customChangelog.ts"
     }
   },
   "scripts": {
