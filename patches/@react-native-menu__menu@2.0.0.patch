@@ -178,7 +178,7 @@ index 6a2a205f95c1001f3fdf6fb835815fa7c4c02c16..4f42b64349966fb1438f72439cec8256
 +
  }
 diff --git a/ios/Shared/MenuViewImplementation.swift b/ios/Shared/MenuViewImplementation.swift
-index 5c4e0da4292b15d3a27b5ea1555f11452a470815..381aa8e2900aeb0d2453dba514360304a79e95f1 100644
+index 5c4e0da..2db43d3 100644
 --- a/ios/Shared/MenuViewImplementation.swift
 +++ b/ios/Shared/MenuViewImplementation.swift
 @@ -17,7 +17,7 @@ public class MenuViewImplementation: UIButton {
@@ -190,7 +190,7 @@ index 5c4e0da4292b15d3a27b5ea1555f11452a470815..381aa8e2900aeb0d2453dba514360304
              }
              self.setup()
          }
-@@ -60,17 +60,98 @@ public class MenuViewImplementation: UIButton {
+@@ -60,17 +60,144 @@ public class MenuViewImplementation: UIButton {
      }
     
      public override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
@@ -213,15 +213,24 @@ index 5c4e0da4292b15d3a27b5ea1555f11452a470815..381aa8e2900aeb0d2453dba514360304
      }
 -    
 +
++    public override var isHighlighted: Bool {
++        didSet {
++            guard isHighlighted != oldValue, !shouldOpenOnLongPress else { return }
++            updateTriggerHighlight(isHighlighted)
++        }
++    }
++
 +    public override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
 +        // UIKit can request a configuration for a press that never opens a
 +        // menu. Notify React only once presentation actually begins, and
 +        // preserve UIButton's presentation behavior by calling super.
++        updateTriggerHighlight(false)
 +        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
 +        sendMenuOpen()
 +    }
 +
      public override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
++        updateTriggerHighlight(false)
 +        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
          sendMenuClose()
 +        isMenuPresented = false
@@ -244,15 +253,52 @@ index 5c4e0da4292b15d3a27b5ea1555f11452a470815..381aa8e2900aeb0d2453dba514360304
 +        }
 +        // A selection usually re-renders the trigger, so fade instead of landing on its old look.
 +        return didSelectAction ? nil : preview
-     }
- 
-+    // The button is a transparent overlay: morph from the React content so UIKit hides and restores it.
-+    // iOS 26 only, and only for content with its own corner radius; otherwise keep UIButton's default.
-+    private func contentPreview() -> UITargetedPreview? {
-+        guard #available(iOS 26.0, *) else {
++    }
++
++    private func triggerContentView() -> UIView? {
++        guard let siblings = self.superview?.subviews.filter({ $0 !== self }),
++              siblings.count == 1,
++              let content = siblings.first else {
 +            return nil
 +        }
-+        guard !shouldOpenOnLongPress, let siblings = self.superview?.subviews.filter({ $0 !== self }), siblings.count == 1, let content = siblings.first, content.window != nil, let (target, radius) = previewTarget(content) else {
++        return content
++    }
++
++    private func updateTriggerHighlight(_ highlighted: Bool) {
++        guard let content = triggerContentView() else { return }
++        let targetAlpha: CGFloat = highlighted ? 0.65 : 1.0
++        if highlighted {
++            content.alpha = targetAlpha
++        } else {
++            UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
++                content.alpha = targetAlpha
++            }
++        }
+     }
+ 
++    // The button is a transparent overlay: morph from the React content so UIKit hides and restores it
++    // instead of lifting an empty transparent UIButton.
++    private func contentPreview() -> UITargetedPreview? {
++        guard let content = triggerContentView(), content.window != nil, !content.bounds.isEmpty else {
++            return nil
++        }
++        if shouldOpenOnLongPress {
++            let resolved = previewTarget(content)
++            let target = resolved?.0 ?? content
++            let radius = resolved?.1 ?? content.layer.cornerRadius
++            let bounds = target.bounds
++            guard !bounds.isEmpty else { return nil }
++            let parameters = UIPreviewParameters()
++            parameters.backgroundColor = .clear
++            if radius > 0 {
++                parameters.visiblePath = UIBezierPath(
++                    roundedRect: bounds,
++                    cornerRadius: min(radius, bounds.height / 2, bounds.width / 2)
++                )
++            }
++            return UITargetedPreview(view: target, parameters: parameters)
++        }
++        guard #available(iOS 26.0, *), let (target, radius) = previewTarget(content) else {
 +            return nil
 +        }
 +        let bounds = target.bounds
@@ -291,7 +337,7 @@ index 5c4e0da4292b15d3a27b5ea1555f11452a470815..381aa8e2900aeb0d2453dba514360304
      func setup () {
          let menu = UIMenu(title: _title,
              identifier: nil,
-@@ -86,8 +167,102 @@ public class MenuViewImplementation: UIButton {
+@@ -86,8 +213,142 @@ public class MenuViewImplementation: UIButton {
              }
          }
  
@@ -317,6 +363,7 @@ index 5c4e0da4292b15d3a27b5ea1555f11452a470815..381aa8e2900aeb0d2453dba514360304
 +        // the wrapped content as the zoom preview.
 +        self.isUserInteractionEnabled = !shouldOpenOnLongPress
 +        self.updateLongPressInteraction()
++        self.syncTriggerHoverStyle()
 +    }
 +
 +    private func refreshPresentedMenu(_ menu: UIMenu) {
@@ -365,9 +412,48 @@ index 5c4e0da4292b15d3a27b5ea1555f11452a470815..381aa8e2900aeb0d2453dba514360304
 +
 +    private var longPressInteraction: UIContextMenuInteraction?
 +
++    public override func willMove(toSuperview newSuperview: UIView?) {
++        if newSuperview == nil {
++            self.updateTriggerHighlight(false)
++        }
++        super.willMove(toSuperview: newSuperview)
++    }
++
 +    public override func didMoveToSuperview() {
 +        super.didMoveToSuperview()
 +        self.updateLongPressInteraction()
++        self.syncTriggerHoverStyle()
++    }
++
++    public override func layoutSubviews() {
++        super.layoutSubviews()
++        self.syncTriggerHoverStyle()
++    }
++
++    private func syncTriggerHoverStyle() {
++        guard #available(iOS 17.0, *) else { return }
++        guard !shouldOpenOnLongPress, let content = triggerContentView(), !bounds.isEmpty else {
++            if hoverStyle != nil {
++                hoverStyle = nil
++            }
++            return
++        }
++        let radius = previewTarget(content)?.1 ?? content.layer.cornerRadius
++        let shape: UIShape
++        if abs(bounds.width - bounds.height) <= 1, radius >= min(bounds.width, bounds.height) / 2 - 1 {
++            shape = .circle
++        } else if radius > 0 {
++            shape = .rect(
++                cornerRadius: min(radius, bounds.height / 2, bounds.width / 2),
++                cornerCurve: .continuous
++            )
++        } else {
++            shape = .capsule
++        }
++        let style = UIHoverStyle(effect: .highlight, shape: shape)
++        if hoverStyle != style {
++            hoverStyle = style
++        }
 +    }
 +
 +    private func updateLongPressInteraction() {
@@ -394,7 +480,7 @@ index 5c4e0da4292b15d3a27b5ea1555f11452a470815..381aa8e2900aeb0d2453dba514360304
      }
  
      public override func reactSetFrame(_ frame: CGRect) {
-@@ -124,4 +299,8 @@ public class MenuViewImplementation: UIButton {
+@@ -124,4 +385,8 @@ public class MenuViewImplementation: UIButton {
      @objc func sendMenuOpen() {
          // NO-OP (should be overriden by parent)
      }
