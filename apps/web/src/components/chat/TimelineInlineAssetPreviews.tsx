@@ -17,6 +17,7 @@ import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useEnvironmentScope } from "~/state/session";
 import ChatMarkdown from "../ChatMarkdown";
+import { BrowserDocumentFrame } from "../files/BrowserDocumentFrame";
 import { getProjectFileQueryAtom } from "../files/projectFilesQueryState";
 import { Button } from "../ui/button";
 import { TimelineRowCtx } from "./timelineRowContext";
@@ -166,16 +167,16 @@ function InlinePdfPreviewCard({
         ) : null}
       </div>
       {url ? (
-        <object
-          aria-label={link.title}
-          data={`${url}#page=1&toolbar=0&navpanes=0&scrollbar=0&view=FitH`}
-          type="application/pdf"
-          className="h-[280px] w-full bg-white"
-        >
-          <div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">
-            {link.title}
-          </div>
-        </object>
+        <div className="flex h-[320px] w-full flex-col overflow-hidden bg-white">
+          <BrowserDocumentFrame
+            src={url}
+            documentKey={url}
+            documentId={link.id}
+            title={link.title}
+            pdf
+            threadRef={threadRef ?? undefined}
+          />
+        </div>
       ) : (
         <div className="h-[180px] w-full animate-pulse bg-muted/40" />
       )}

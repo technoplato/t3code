@@ -35,6 +35,7 @@ import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/Fi
 import type { FilePreviewItem } from "../../components/ui/FilePreviewModal.types";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
+import { useBarOverlap } from "../../components/ui/useBarInset";
 import { assetImageCacheKey } from "../../lib/assetImageSource";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
@@ -416,12 +417,17 @@ function WorkspaceArtifactFileBody(props: {
         markdown={contents}
         relativePath={relativePath}
         threadId={props.threadId}
+        contentInsetAdjustmentBehavior="never"
       />
     );
   }
   if (props.kind === "diagram") {
     return (
-      <ScrollView className="flex-1" contentContainerStyle={{ padding: 16 }}>
+      <ScrollView
+        className="flex-1"
+        contentInsetAdjustmentBehavior="never"
+        contentContainerStyle={{ padding: 16 }}
+      >
         <MermaidCodeBlock code={contents} textStyle={styles.nativeTextStyle} />
       </ScrollView>
     );
@@ -429,7 +435,11 @@ function WorkspaceArtifactFileBody(props: {
 
   const fenced = `\`\`\`${props.language || "text"}\n${contents}\n\`\`\``;
   return (
-    <ScrollView className="flex-1" contentContainerStyle={{ padding: 16 }}>
+    <ScrollView
+      className="flex-1"
+      contentInsetAdjustmentBehavior="never"
+      contentContainerStyle={{ padding: 16 }}
+    >
       <SelectableMarkdownText markdown={fenced} textStyle={styles.nativeTextStyle} />
     </ScrollView>
   );
@@ -449,6 +459,7 @@ function ArtifactDetailViewer(props: {
 }) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const barOverlap = useBarOverlap();
   const styles = useMarkdownPreviewStyles();
   const artifact = props.artifacts[props.index];
   if (!artifact) return null;
@@ -465,173 +476,191 @@ function ArtifactDetailViewer(props: {
 
   return (
     <ScreenContent>
-      <SheetHeader title={artifact.title} onClose={props.onClose} />
+      <SheetHeader
+        title={artifact.title}
+        subtitle={`${props.index + 1} / ${props.artifacts.length}`}
+        onClose={props.onClose}
+      />
 
-      {/* Toolbar: back + stepping + quick actions */}
-      <View className="flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
-        <View className="flex-row items-center gap-1.5">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt("Back to artifacts")}
-            hitSlop={8}
-            onPress={props.onBack}
-            className="mr-1 flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1.5 active:opacity-75"
-          >
-            <SymbolView name="chevron.left" size={12} tintColorClassName="accent-foreground" />
-            <Text className="text-xs font-t3-medium text-foreground">
-              {gt("All", { $context: "artifact browser filter" })}
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt("Previous artifact")}
-            disabled={!hasPrev}
-            onPress={() => {
-              if (!hasPrev) return;
-              void Haptics.selectionAsync();
-              props.onChangeIndex(props.index - 1);
-            }}
-            className={cn(
-              "size-8 items-center justify-center rounded-full bg-subtle",
-              !hasPrev && "opacity-35",
-            )}
-          >
-            <SymbolView name="chevron.left" size={13} tintColorClassName="accent-foreground" />
-          </Pressable>
-          <Text className="px-1 text-xs tabular-nums text-foreground-muted">
-            {props.index + 1} / {props.artifacts.length}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt("Next artifact")}
-            disabled={!hasNext}
-            onPress={() => {
-              if (!hasNext) return;
-              void Haptics.selectionAsync();
-              props.onChangeIndex(props.index + 1);
-            }}
-            className={cn(
-              "size-8 items-center justify-center rounded-full bg-subtle",
-              !hasNext && "opacity-35",
-            )}
-          >
-            <SymbolView name="chevron.right" size={13} tintColorClassName="accent-foreground" />
-          </Pressable>
-        </View>
-
-        <View className="flex-row items-center gap-2">
-          {inlineCopyText ? (
+      <View className="flex-1 bg-sheet" style={{ paddingTop: barOverlap }}>
+        {/* Toolbar: back + stepping + quick actions */}
+        <View className="flex-row items-center justify-between gap-2 border-b border-border px-4 py-2">
+          <View className="flex-row items-center gap-1.5">
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt("Copy", { $context: "verb, copies the code" })}
-              onPress={() => copyTextWithHaptic(inlineCopyText)}
+              accessibilityLabel={gt("Back to artifacts")}
+              hitSlop={8}
+              onPress={props.onBack}
               className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1.5 active:opacity-75"
             >
-              <SymbolView name="doc.on.doc" size={12} tintColorClassName="accent-foreground" />
+              <SymbolView name="chevron.left" size={12} tintColorClassName="accent-foreground" />
               <Text className="text-xs font-t3-medium text-foreground">
-                {gt("Copy", { $context: "verb, copies the code" })}
+                {gt("All", { $context: "artifact browser filter" })}
               </Text>
             </Pressable>
-          ) : null}
-          {filePath && props.workspaceRoot ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt("Open file")}
-              onPress={() => props.onOpenFile(filePath)}
-              className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1.5 active:opacity-75"
-            >
-              <SymbolView name="doc.text" size={12} tintColorClassName="accent-foreground" />
-              <Text className="text-xs font-t3-medium text-foreground">{gt("Open file")}</Text>
-            </Pressable>
-          ) : null}
-          {artifact.messageId ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt("Jump to message")}
-              onPress={() => props.onJump(artifact.messageId!)}
-              className="flex-row items-center gap-1 rounded-full bg-primary px-2.5 py-1.5 active:opacity-80"
-            >
-              <SymbolView
-                name="arrow.up.right"
-                size={12}
-                tintColorClassName="accent-primary-foreground"
-              />
-              <Text className="text-xs font-t3-semibold text-primary-foreground">{gt("Jump")}</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
+            {props.artifacts.length > 1 ? (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt("Previous artifact")}
+                  disabled={!hasPrev}
+                  onPress={() => {
+                    if (!hasPrev) return;
+                    void Haptics.selectionAsync();
+                    props.onChangeIndex(props.index - 1);
+                  }}
+                  className={cn(
+                    "size-8 items-center justify-center rounded-full bg-subtle",
+                    !hasPrev && "opacity-35",
+                  )}
+                >
+                  <SymbolView
+                    name="chevron.left"
+                    size={13}
+                    tintColorClassName="accent-foreground"
+                  />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt("Next artifact")}
+                  disabled={!hasNext}
+                  onPress={() => {
+                    if (!hasNext) return;
+                    void Haptics.selectionAsync();
+                    props.onChangeIndex(props.index + 1);
+                  }}
+                  className={cn(
+                    "size-8 items-center justify-center rounded-full bg-subtle",
+                    !hasNext && "opacity-35",
+                  )}
+                >
+                  <SymbolView
+                    name="chevron.right"
+                    size={13}
+                    tintColorClassName="accent-foreground"
+                  />
+                </Pressable>
+              </>
+            ) : null}
+          </View>
 
-      {/* Body */}
-      {artifact.kind === "code" && artifact.code ? (
-        <ScrollView
-          className="flex-1"
-          contentContainerStyle={{
-            padding: 16,
-            paddingBottom: Math.max(insets.bottom, 20) + 16,
-          }}
-        >
-          <SelectableMarkdownText
-            markdown={`\`\`\`${artifact.language || "text"}\n${artifact.code}\n\`\`\``}
-            textStyle={styles.nativeTextStyle}
-          />
-        </ScrollView>
-      ) : artifact.kind === "diagram" && artifact.content ? (
-        <ScrollView
-          className="flex-1"
-          contentContainerStyle={{
-            padding: 16,
-            paddingBottom: Math.max(insets.bottom, 20) + 16,
-          }}
-        >
-          {artifact.format === "mermaid" ? (
-            <MermaidCodeBlock code={artifact.content} textStyle={styles.nativeTextStyle} />
-          ) : (
-            <SelectableMarkdownText
-              markdown={`\`\`\`${artifact.language || "text"}\n${artifact.content}\n\`\`\``}
-              textStyle={styles.nativeTextStyle}
-            />
-          )}
-        </ScrollView>
-      ) : artifact.kind === "markdown" && artifact.content ? (
-        props.workspaceRoot ? (
-          <FileMarkdownPreview
-            cwd={props.workspaceRoot}
-            environmentId={props.environmentId}
-            markdown={artifact.content}
-            relativePath={artifact.path ?? artifact.title}
-            threadId={props.threadId}
-          />
-        ) : (
+          <View className="flex-row items-center gap-1.5">
+            {inlineCopyText ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt("Copy", { $context: "verb, copies the code" })}
+                onPress={() => copyTextWithHaptic(inlineCopyText)}
+                className="size-8 items-center justify-center rounded-full bg-subtle active:opacity-75"
+              >
+                <SymbolView name="doc.on.doc" size={13} tintColorClassName="accent-foreground" />
+              </Pressable>
+            ) : null}
+            {filePath && props.workspaceRoot ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt("Open file")}
+                onPress={() => props.onOpenFile(filePath)}
+                className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1.5 active:opacity-75"
+              >
+                <SymbolView name="doc.text" size={12} tintColorClassName="accent-foreground" />
+                <Text className="text-xs font-t3-medium text-foreground">{gt("Open file")}</Text>
+              </Pressable>
+            ) : null}
+            {artifact.messageId ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt("Jump to message")}
+                onPress={() => props.onJump(artifact.messageId!)}
+                className="flex-row items-center gap-1 rounded-full bg-primary px-2.5 py-1.5 active:opacity-80"
+              >
+                <SymbolView
+                  name="arrow.up.right"
+                  size={12}
+                  tintColorClassName="accent-primary-foreground"
+                />
+                <Text className="text-xs font-t3-semibold text-primary-foreground">
+                  {gt("Jump")}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+
+        {/* Body */}
+        {artifact.kind === "code" && artifact.code ? (
           <ScrollView
             className="flex-1"
+            contentInsetAdjustmentBehavior="never"
             contentContainerStyle={{
               padding: 16,
               paddingBottom: Math.max(insets.bottom, 20) + 16,
             }}
           >
             <SelectableMarkdownText
-              markdown={artifact.content}
+              markdown={`\`\`\`${artifact.language || "text"}\n${artifact.code}\n\`\`\``}
               textStyle={styles.nativeTextStyle}
             />
           </ScrollView>
-        )
-      ) : filePath && props.workspaceRoot ? (
-        <WorkspaceArtifactFileBody
-          environmentId={props.environmentId}
-          threadId={props.threadId}
-          workspaceRoot={props.workspaceRoot}
-          path={filePath}
-          kind={artifact.kind}
-          language={artifact.kind === "code" ? artifact.language : undefined}
-        />
-      ) : (
-        <View className="flex-1 items-center justify-center p-6">
-          <Text className="text-center text-sm text-foreground-muted">
-            {gt("Preview unavailable for this artifact.")}
-          </Text>
-        </View>
-      )}
+        ) : artifact.kind === "diagram" && artifact.content ? (
+          <ScrollView
+            className="flex-1"
+            contentInsetAdjustmentBehavior="never"
+            contentContainerStyle={{
+              padding: 16,
+              paddingBottom: Math.max(insets.bottom, 20) + 16,
+            }}
+          >
+            {artifact.format === "mermaid" ? (
+              <MermaidCodeBlock code={artifact.content} textStyle={styles.nativeTextStyle} />
+            ) : (
+              <SelectableMarkdownText
+                markdown={`\`\`\`${artifact.language || "text"}\n${artifact.content}\n\`\`\``}
+                textStyle={styles.nativeTextStyle}
+              />
+            )}
+          </ScrollView>
+        ) : artifact.kind === "markdown" && artifact.content ? (
+          props.workspaceRoot ? (
+            <FileMarkdownPreview
+              cwd={props.workspaceRoot}
+              environmentId={props.environmentId}
+              markdown={artifact.content}
+              relativePath={artifact.path ?? artifact.title}
+              threadId={props.threadId}
+              contentInsetAdjustmentBehavior="never"
+            />
+          ) : (
+            <ScrollView
+              className="flex-1"
+              contentInsetAdjustmentBehavior="never"
+              contentContainerStyle={{
+                padding: 16,
+                paddingBottom: Math.max(insets.bottom, 20) + 16,
+              }}
+            >
+              <SelectableMarkdownText
+                markdown={artifact.content}
+                textStyle={styles.nativeTextStyle}
+              />
+            </ScrollView>
+          )
+        ) : filePath && props.workspaceRoot ? (
+          <WorkspaceArtifactFileBody
+            environmentId={props.environmentId}
+            threadId={props.threadId}
+            workspaceRoot={props.workspaceRoot}
+            path={filePath}
+            kind={artifact.kind}
+            language={artifact.kind === "code" ? artifact.language : undefined}
+          />
+        ) : (
+          <View className="flex-1 items-center justify-center p-6">
+            <Text className="text-center text-sm text-foreground-muted">
+              {gt("Preview unavailable for this artifact.")}
+            </Text>
+          </View>
+        )}
+      </View>
     </ScreenContent>
   );
 }
@@ -641,6 +670,7 @@ export function ThreadArtifactsSheet({ route }: StaticScreenProps<ThreadArtifact
   const m = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const barOverlap = useBarOverlap();
   const { width: windowWidth } = useWindowDimensions();
 
   const environmentId = EnvironmentId.make(route.params.environmentId);
@@ -766,179 +796,187 @@ export function ThreadArtifactsSheet({ route }: StaticScreenProps<ThreadArtifact
     <ScreenContent>
       <SheetHeader title={gt("Artifacts & Media")} onClose={() => navigation.goBack()} />
 
-      {/* Filter pills + search box */}
-      <View className="gap-2.5 border-b border-border px-4 pb-3 pt-2">
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerClassName="flex-row items-center gap-2"
-        >
-          {FILTER_OPTIONS.map((option) => {
-            const active = filter === option.id;
-            const count = counts[option.id];
-            return (
+      <View className="flex-1 bg-sheet" style={{ paddingTop: barOverlap }}>
+        {/* Filter pills + search box */}
+        <View className="gap-2.5 border-b border-border px-4 pb-3 pt-1">
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerClassName="flex-row items-center gap-2"
+          >
+            {FILTER_OPTIONS.map((option) => {
+              const active = filter === option.id;
+              const count = counts[option.id];
+              return (
+                <Pressable
+                  key={option.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setFilter(option.id);
+                  }}
+                  className={cn(
+                    "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
+                    active
+                      ? "border-primary bg-primary"
+                      : "border-border bg-card active:opacity-80",
+                  )}
+                >
+                  <SymbolView
+                    name={option.icon}
+                    size={12}
+                    tintColorClassName={
+                      active ? "accent-primary-foreground" : "accent-foreground-secondary"
+                    }
+                  />
+                  <Text
+                    className={cn(
+                      "text-xs font-t3-medium",
+                      active ? "text-primary-foreground" : "text-foreground",
+                    )}
+                  >
+                    {m(option.label)}
+                  </Text>
+                  <Text
+                    className={cn(
+                      "text-2xs tabular-nums",
+                      active ? "text-primary-foreground/80" : "text-foreground-muted",
+                    )}
+                  >
+                    {count}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          <View className="flex-row items-center gap-2 rounded-xl border border-border bg-card px-3 py-2">
+            <SymbolView
+              name="magnifyingglass"
+              size={14}
+              tintColorClassName="accent-foreground-muted"
+            />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder={gt("Filter by filename, language, or text…")}
+              autoCorrect={false}
+              autoCapitalize="none"
+              returnKeyType="search"
+              className="min-w-0 flex-1 p-0 text-sm text-foreground"
+            />
+            {query.length > 0 ? (
               <Pressable
-                key={option.id}
                 accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setFilter(option.id);
-                }}
-                className={cn(
-                  "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
-                  active ? "border-primary bg-primary" : "border-border bg-card active:opacity-80",
-                )}
+                accessibilityLabel={gt("Clear filter")}
+                hitSlop={8}
+                onPress={() => setQuery("")}
               >
                 <SymbolView
-                  name={option.icon}
-                  size={12}
-                  tintColorClassName={
-                    active ? "accent-primary-foreground" : "accent-foreground-secondary"
-                  }
+                  name="xmark.circle.fill"
+                  size={15}
+                  tintColorClassName="accent-foreground-muted"
                 />
-                <Text
-                  className={cn(
-                    "text-xs font-t3-medium",
-                    active ? "text-primary-foreground" : "text-foreground",
-                  )}
-                >
-                  {m(option.label)}
-                </Text>
-                <Text
-                  className={cn(
-                    "text-2xs tabular-nums",
-                    active ? "text-primary-foreground/80" : "text-foreground-muted",
-                  )}
-                >
-                  {count}
-                </Text>
               </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        <View className="flex-row items-center gap-2 rounded-xl border border-border bg-card px-3 py-2">
-          <SymbolView
-            name="magnifyingglass"
-            size={14}
-            tintColorClassName="accent-foreground-muted"
-          />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder={gt("Filter by filename, language, or text…")}
-            autoCorrect={false}
-            autoCapitalize="none"
-            returnKeyType="search"
-            className="min-w-0 flex-1 p-0 text-sm text-foreground"
-          />
-          {query.length > 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt("Clear filter")}
-              hitSlop={8}
-              onPress={() => setQuery("")}
-            >
-              <SymbolView
-                name="xmark.circle.fill"
-                size={15}
-                tintColorClassName="accent-foreground-muted"
-              />
-            </Pressable>
-          ) : null}
+            ) : null}
+          </View>
         </View>
-      </View>
 
-      {filtered.length === 0 ? (
-        <ScrollView
-          className="flex-1"
-          contentInsetAdjustmentBehavior="automatic"
-          contentContainerStyle={{
-            flexGrow: 1,
-            justifyContent: "center",
-            paddingHorizontal: 24,
-            paddingBottom: Math.max(insets.bottom, 18) + 18,
-          }}
-        >
-          <Text className="text-center text-sm text-foreground-muted">
-            {artifacts.length === 0
-              ? gt("No images, code, diagrams, or Markdown artifacts in this chat yet.")
-              : gt("No artifacts match this filter.")}
-          </Text>
-        </ScrollView>
-      ) : (
-        <ScrollView
-          className="flex-1"
-          contentInsetAdjustmentBehavior="automatic"
-          showsVerticalScrollIndicator
-          keyboardDismissMode="on-drag"
-          contentContainerClassName="gap-4 px-4 pt-3"
-          contentContainerStyle={{
-            paddingBottom: Math.max(insets.bottom, 20) + 16,
-          }}
-        >
-          {filteredImages.length > 0 ? (
-            <View className="gap-2">
-              {filter === "all" ? (
-                <Text className="text-xs font-t3-semibold uppercase tracking-wide text-foreground-muted">
-                  {gt("Images ({count})", { count: filteredImages.length })}
-                </Text>
-              ) : null}
-              <View className="flex-row flex-wrap" style={{ gap: gridGap }}>
-                {filteredImages.map((artifact, index) => {
-                  const previewItem = filteredImageItems[index];
-                  if (!previewItem) return null;
-                  return (
-                    <ImageArtifactTile
-                      key={artifact.id}
-                      artifact={artifact}
-                      tileSize={tileSize}
-                      onOpen={() => {
-                        setExpandedImage({
-                          ...previewItem,
-                          gallery: filteredImageItems,
-                        });
-                      }}
-                      onJump={
-                        artifact.messageId
-                          ? () => handleJumpToMessage(artifact.messageId!)
-                          : undefined
-                      }
-                    />
-                  );
-                })}
+        {filtered.length === 0 ? (
+          <ScrollView
+            className="flex-1"
+            contentInsetAdjustmentBehavior="never"
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: "center",
+              paddingHorizontal: 24,
+              paddingBottom: Math.max(insets.bottom, 18) + 18,
+            }}
+          >
+            <Text className="text-center text-sm text-foreground-muted">
+              {artifacts.length === 0
+                ? gt("No images, code, diagrams, or Markdown artifacts in this chat yet.")
+                : gt("No artifacts match this filter.")}
+            </Text>
+          </ScrollView>
+        ) : (
+          <ScrollView
+            className="flex-1"
+            contentInsetAdjustmentBehavior="never"
+            showsVerticalScrollIndicator
+            keyboardDismissMode="on-drag"
+            contentContainerClassName="gap-4 px-4 pt-3"
+            contentContainerStyle={{
+              paddingBottom: Math.max(insets.bottom, 20) + 16,
+            }}
+          >
+            {filteredImages.length > 0 ? (
+              <View className="gap-2">
+                {filter === "all" ? (
+                  <Text className="text-xs font-t3-semibold uppercase tracking-wide text-foreground-muted">
+                    {gt("Images ({count})", { count: filteredImages.length })}
+                  </Text>
+                ) : null}
+                <View className="flex-row flex-wrap" style={{ gap: gridGap }}>
+                  {filteredImages.map((artifact, index) => {
+                    const previewItem = filteredImageItems[index];
+                    if (!previewItem) return null;
+                    return (
+                      <ImageArtifactTile
+                        key={artifact.id}
+                        artifact={artifact}
+                        tileSize={tileSize}
+                        onOpen={() => {
+                          setExpandedImage({
+                            ...previewItem,
+                            gallery: filteredImageItems,
+                          });
+                        }}
+                        onJump={
+                          artifact.messageId
+                            ? () => handleJumpToMessage(artifact.messageId!)
+                            : undefined
+                        }
+                      />
+                    );
+                  })}
+                </View>
               </View>
-            </View>
-          ) : null}
+            ) : null}
 
-          {filteredNonImages.length > 0 ? (
-            <View className="gap-2.5">
-              {filter === "all" && filteredImages.length > 0 ? (
-                <Text className="text-xs font-t3-semibold uppercase tracking-wide text-foreground-muted">
-                  {gt("Code, Diagrams & Markdown ({count})", { count: filteredNonImages.length })}
-                </Text>
-              ) : null}
-              {filteredNonImages.map((artifact) => (
-                <NonImageArtifactCard
-                  key={artifact.id}
-                  artifact={artifact}
-                  canOpenFile={Boolean(artifact.path && workspaceRoot)}
-                  onInspect={() => setInspectedNonImageId(artifact.id)}
-                  onOpenFile={
-                    artifact.path && workspaceRoot
-                      ? () => handleOpenFile(artifact.path!)
-                      : undefined
-                  }
-                  onJump={
-                    artifact.messageId ? () => handleJumpToMessage(artifact.messageId!) : undefined
-                  }
-                />
-              ))}
-            </View>
-          ) : null}
-        </ScrollView>
-      )}
+            {filteredNonImages.length > 0 ? (
+              <View className="gap-2.5">
+                {filter === "all" && filteredImages.length > 0 ? (
+                  <Text className="text-xs font-t3-semibold uppercase tracking-wide text-foreground-muted">
+                    {gt("Code, Diagrams & Markdown ({count})", {
+                      count: filteredNonImages.length,
+                    })}
+                  </Text>
+                ) : null}
+                {filteredNonImages.map((artifact) => (
+                  <NonImageArtifactCard
+                    key={artifact.id}
+                    artifact={artifact}
+                    canOpenFile={Boolean(artifact.path && workspaceRoot)}
+                    onInspect={() => setInspectedNonImageId(artifact.id)}
+                    onOpenFile={
+                      artifact.path && workspaceRoot
+                        ? () => handleOpenFile(artifact.path!)
+                        : undefined
+                    }
+                    onJump={
+                      artifact.messageId
+                        ? () => handleJumpToMessage(artifact.messageId!)
+                        : undefined
+                    }
+                  />
+                ))}
+              </View>
+            ) : null}
+          </ScrollView>
+        )}
+      </View>
 
       <FilePreviewModal source={expandedImage} onRequestClose={() => setExpandedImage(null)} />
     </ScreenContent>

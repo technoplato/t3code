@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  defaultWorkspaceFileViewMode,
   fileRoutePathSegments,
   isAudioPreviewFile,
   isMarkdownPreviewFile,
@@ -76,5 +77,18 @@ describe("workspace preview classifiers", () => {
     ]) {
       expect(isMarkdownPreviewFile(path)).toBe(true);
     }
+  });
+});
+
+describe("defaultWorkspaceFileViewMode", () => {
+  it("opens PDFs and Markdown documents in preview mode by default and respects line targets for text docs", () => {
+    expect(defaultWorkspaceFileViewMode("docs/report.pdf")).toBe("preview");
+    expect(defaultWorkspaceFileViewMode("docs/report.PDF", 12)).toBe("preview");
+    expect(defaultWorkspaceFileViewMode("README.md")).toBe("preview");
+    expect(defaultWorkspaceFileViewMode("README.md", 42)).toBe("source");
+    expect(defaultWorkspaceFileViewMode("data/metrics.csv")).toBe("preview");
+    expect(defaultWorkspaceFileViewMode("data/metrics.csv", 5)).toBe("source");
+    expect(defaultWorkspaceFileViewMode("src/index.ts")).toBe("source");
+    expect(defaultWorkspaceFileViewMode(null)).toBe("source");
   });
 });

@@ -2,6 +2,7 @@ import type { AssetResource, EnvironmentId, ThreadId } from "@t3tools/contracts"
 import { useMemo } from "react";
 
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
+import { isPdfFile } from "../../lib/filePreview";
 import {
   isAbsolutePath,
   isAudioPreviewFile,
@@ -30,6 +31,7 @@ export function useWorkspaceFileAssetUrlState(props: {
         _tag:
           isVideoPreviewFile(absolutePath) ||
           isAudioPreviewFile(absolutePath) ||
+          isPdfFile({ name: absolutePath }) ||
           isAbsolutePath(relativePath)
             ? "media-file"
             : "workspace-file",

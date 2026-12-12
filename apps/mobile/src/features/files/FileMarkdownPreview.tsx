@@ -84,6 +84,7 @@ export function FileMarkdownPreview(props: {
   readonly markdown: string;
   readonly relativePath: string;
   readonly threadId: ThreadId | null;
+  readonly contentInsetAdjustmentBehavior?: "automatic" | "never";
   readonly onRefresh?: () => Promise<void> | void;
 }) {
   const navigation = useNavigation();
@@ -226,7 +227,7 @@ export function FileMarkdownPreview(props: {
   return (
     <ScrollView
       className="flex-1 bg-sheet"
-      contentInsetAdjustmentBehavior="automatic"
+      contentInsetAdjustmentBehavior={props.contentInsetAdjustmentBehavior ?? "automatic"}
       contentContainerStyle={{ padding: 18 }}
       refreshControl={
         props.onRefresh ? (

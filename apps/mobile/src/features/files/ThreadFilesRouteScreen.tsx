@@ -63,6 +63,7 @@ import { WorkspaceFileVideoPreview } from "./WorkspaceFileVideoPreview";
 import { WorkspaceFileWebPreview } from "./WorkspaceFileWebPreview";
 import {
   basename,
+  defaultWorkspaceFileViewMode,
   fileHeaderSubtitle,
   fileRoutePathSegments,
   resolveWorkspaceFilePath,
@@ -199,17 +200,6 @@ function normalizeRouteLine(value: string | null): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function defaultViewMode(path: string | null): FileViewMode {
-  return path !== null &&
-    (isWorkspaceBrowserPreviewPath(path) ||
-      isWorkspaceImagePreviewPath(path) ||
-      isVideoPreviewFile(path) ||
-      isAudioPreviewFile(path) ||
-      filePreviewDelimiter({ name: path }) !== null)
-    ? "preview"
-    : "source";
-}
-
 // Android numbered rows are separate text views, so a long-press opens the whole file as one
 // selectable text at that line. Back returns to the numbered rows at the same line.
 function FileSourceSurface(props: ComponentProps<typeof SourceFileSurface>) {
@@ -263,6 +253,7 @@ function FileContent(props: {
   const reservedHeaderInset = props.truncated ? barOverlap : 0;
   const isMarkdown = isMarkdownPreviewFile(props.relativePath);
   const delimiter = filePreviewDelimiter({ name: props.relativePath });
+  const isPdf = isPdfFile({ name: props.relativePath });
   const isBrowserFile = isWorkspaceBrowserPreviewPath(props.relativePath);
   const isImageFile = isWorkspaceImagePreviewPath(props.relativePath);
   const isVideoFile = isVideoPreviewFile(props.relativePath);
@@ -270,6 +261,7 @@ function FileContent(props: {
   const needsAssetUrl =
     isVideoFile ||
     isAudioFile ||
+    isPdf ||
     (props.activeMode === "preview" && (isImageFile || isBrowserFile));
 
   if (needsAssetUrl && props.previewFailure !== null) {
@@ -315,8 +307,8 @@ function FileContent(props: {
     );
   }
 
-  if (props.activeMode === "preview" && isBrowserFile) {
-    return <WorkspaceFileWebPreview uri={props.previewUri} />;
+  if (isPdf || (props.activeMode === "preview" && isBrowserFile)) {
+    return <WorkspaceFileWebPreview uri={props.previewUri} isPdf={isPdf} />;
   }
 
   if (props.fileError && props.fileContents === null) {
@@ -683,6 +675,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const [fullScreenPreview, setFullScreenPreview] = useState<FilePreviewSource | null>(null);
   const isVideoFile = relativePath !== null && isVideoPreviewFile(relativePath);
   const isAudioFile = relativePath !== null && !isVideoFile && isAudioPreviewFile(relativePath);
+  const isPdf = relativePath !== null && isPdfFile({ name: relativePath });
   const isBrowserFile =
     relativePath !== null && !isVideoFile && isWorkspaceBrowserPreviewPath(relativePath);
   const isImageFile =
@@ -691,6 +684,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     relativePath !== null &&
     (isMarkdownPreviewFile(relativePath) ||
       isBrowserFile ||
+      isPdf ||
       isImageFile ||
       isVideoFile ||
       isAudioFile ||
@@ -698,15 +692,13 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const activeMode =
     relativePath !== null && modeOverride?.path === relativePath
       ? modeOverride.mode
-      : targetLine !== null && filePreviewDelimiter({ name: relativePath ?? "" }) !== null
-        ? "source"
-        : defaultViewMode(relativePath);
+      : defaultWorkspaceFileViewMode(relativePath, targetLine);
   const resolvedActiveMode =
-    isVideoFile || isAudioFile ? "preview" : canPreview ? activeMode : "source";
+    isVideoFile || isAudioFile || isPdf ? "preview" : canPreview ? activeMode : "source";
   const assetPreviewPath =
     !metadataPending &&
     directoryPath === null &&
-    (isBrowserFile || isImageFile || isVideoFile || isAudioFile)
+    (isBrowserFile || isPdf || isImageFile || isVideoFile || isAudioFile)
       ? relativePath
       : null;
   const assetPreview = useWorkspaceFileAssetUrlState({
@@ -840,7 +832,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
 
   const fileMenuActions = (() => {
     if (relativePath === null) return [];
-    const canToggleMode = canPreview && !isImageFile && !isVideoFile && !isAudioFile;
+    const canToggleMode = canPreview && !isPdf && !isImageFile && !isVideoFile && !isAudioFile;
     return [
       canToggleMode
         ? ({
@@ -949,7 +941,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           } as const)
         : null,
       resolvedActiveMode === "preview" &&
-      (isBrowserFile || isImageFile || isVideoFile || isAudioFile)
+      (isBrowserFile || isPdf || isImageFile || isVideoFile || isAudioFile)
         ? ({
             id: "refresh",
             title: gt("Refresh", { $context: "verb, reloads the file" }),
