@@ -10,6 +10,10 @@ import {
 } from "react-native";
 
 import { readPreviewTunnelUrl } from "../../state/previewTunnel";
+import {
+  createReaderScrollChromeState,
+  reduceReaderScrollChrome,
+} from "../files/readerChromeScroll";
 
 export interface TunnelNavigation {
   readonly url: string;
@@ -95,7 +99,7 @@ export function TunnelWebView({
   /** Reported every few dozen points the page scrolls; "up" also at the top. */
   readonly onScrollDirection?: (direction: "up" | "down") => void;
 }) {
-  const scrollY = useRef(0);
+  const scrollChromeRef = useRef(createReaderScrollChromeState());
   // Styling goes on a plain View: a native view from `requireNativeView` ignores className.
   return (
     <View {...props}>
@@ -113,9 +117,16 @@ export function TunnelWebView({
         }}
         onNavigationChange={({ nativeEvent }) => onNavigationChange(nativeEvent)}
         onPageScroll={({ nativeEvent }) => {
-          const down = nativeEvent.y > 0 && nativeEvent.y > scrollY.current;
-          scrollY.current = nativeEvent.y;
-          onScrollDirection?.(down ? "down" : "up");
+          const previous = scrollChromeRef.current;
+          const next = reduceReaderScrollChrome(
+            previous,
+            { y: nativeEvent.y },
+            { nowMs: Date.now() },
+          );
+          scrollChromeRef.current = next;
+          if (next.hidden !== previous.hidden) {
+            onScrollDirection?.(next.hidden ? "down" : "up");
+          }
         }}
         onLoadError={({ nativeEvent }) =>
           onLoadError({

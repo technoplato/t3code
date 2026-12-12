@@ -75,6 +75,8 @@ import {
   needsWorkspaceFileContents,
 } from "./filePath";
 import { useWorkspaceFileAssetUrlState } from "./workspaceFileAssetUrl";
+import { extractScrollChromeSample, type ReaderScrollSample } from "./readerChromeScroll";
+import { ReaderChromeOverlay, useReaderChrome } from "./ReaderChromeOverlay";
 
 function FilesBrowserHeader(props: {
   readonly projectName: string;
@@ -108,6 +110,10 @@ function FileHeader(props: {
   readonly subtitle: string;
   readonly activeMode: string;
   readonly fileInspectorSupported: boolean;
+  readonly fullScreen: boolean;
+  readonly hidden: boolean;
+  readonly hideStatusBar: boolean;
+  readonly onToggleFullScreen: () => void;
   readonly onBack: () => void;
   readonly onReturnToThread: () => void;
   readonly actions: ReadonlyArray<{
@@ -128,6 +134,8 @@ function FileHeader(props: {
       subtitle={props.subtitle}
       onBack={props.onBack}
       hideBottomBorder
+      hidden={props.hidden}
+      hideStatusBar={props.hideStatusBar}
       backInSplitView={
         props.fileInspectorSupported
           ? {
@@ -137,20 +145,30 @@ function FileHeader(props: {
             }
           : undefined
       }
-      actions={
-        props.fileInspectorSupported
+      actions={[
+        {
+          identifier: "reader-full-screen",
+          accessibilityLabel: props.fullScreen ? gt("Exit full screen") : gt("Full screen"),
+          icon: props.fullScreen
+            ? "arrow.down.right.and.arrow.up.left"
+            : "arrow.up.left.and.arrow.down.right",
+          visibilityPriority: "high",
+          separateBackground: false,
+          onPress: props.onToggleFullScreen,
+        },
+        ...(props.fileInspectorSupported
           ? [
               {
                 accessibilityLabel: panes.auxiliaryPaneVisible
                   ? gt("Hide file navigator")
                   : gt("Show file navigator"),
-                icon: "sidebar.right",
+                icon: "sidebar.right" as const,
                 selected: panes.auxiliaryPaneVisible,
                 onPress: toggleAuxiliaryPane,
               },
             ]
-          : undefined
-      }
+          : []),
+      ]}
       menus={[
         {
           title: gt("File actions"),
@@ -161,6 +179,7 @@ function FileHeader(props: {
               ? [
                   {
                     id: "modes",
+                    title: "",
                     inline: true,
                     items: modes.map((action) => ({
                       ...action,
@@ -244,13 +263,16 @@ function FileContent(props: {
   readonly initialLine: number | null;
   readonly truncated: boolean;
   readonly selectable: boolean;
+  readonly chromeHidden: boolean;
+  readonly fullScreen: boolean;
+  readonly onScrollSample: (sample: ReaderScrollSample) => void;
   readonly onRefresh?: () => Promise<void> | void;
 }) {
   const gt = useGT();
   // Reopening a mutable host file must not reuse a poster from an earlier visit.
   const thumbnailInstanceId = useId();
   const barOverlap = useContentTopInset();
-  const reservedHeaderInset = props.truncated ? barOverlap : 0;
+  const reservedHeaderInset = props.truncated && !props.chromeHidden ? barOverlap : 0;
   const isMarkdown = isMarkdownPreviewFile(props.relativePath);
   const delimiter = filePreviewDelimiter({ name: props.relativePath });
   const isPdf = isPdfFile({ name: props.relativePath });
@@ -296,7 +318,13 @@ function FileContent(props: {
 
   if (props.activeMode === "preview" && isImageFile) {
     if (isSvgImagePreviewFile(props.relativePath)) {
-      return <WorkspaceFileWebPreview uri={props.previewUri} />;
+      return (
+        <WorkspaceFileWebPreview
+          uri={props.previewUri}
+          chromeHidden={props.chromeHidden}
+          onScrollSample={props.onScrollSample}
+        />
+      );
     }
     return (
       <WorkspaceFileImagePreview
@@ -308,7 +336,14 @@ function FileContent(props: {
   }
 
   if (isPdf || (props.activeMode === "preview" && isBrowserFile)) {
-    return <WorkspaceFileWebPreview uri={props.previewUri} isPdf={isPdf} />;
+    return (
+      <WorkspaceFileWebPreview
+        uri={props.previewUri}
+        isPdf={isPdf}
+        chromeHidden={props.chromeHidden}
+        onScrollSample={props.onScrollSample}
+      />
+    );
   }
 
   if (props.fileError && props.fileContents === null) {
@@ -331,7 +366,10 @@ function FileContent(props: {
         </FilePreviewNotice>
       ) : null}
       {props.activeMode === "preview" && delimiter ? (
-        <DelimitedFilePreview table={parseDelimitedPreview(props.fileContents, delimiter)} />
+        <DelimitedFilePreview
+          table={parseDelimitedPreview(props.fileContents, delimiter)}
+          onScroll={(event) => props.onScrollSample(extractScrollChromeSample(event))}
+        />
       ) : props.activeMode === "preview" && isMarkdown ? (
         <FileMarkdownPreview
           cwd={props.cwd}
@@ -339,6 +377,8 @@ function FileContent(props: {
           markdown={props.fileContents}
           relativePath={props.relativePath}
           threadId={props.threadId}
+          fullScreen={props.fullScreen}
+          onScroll={(event) => props.onScrollSample(extractScrollChromeSample(event))}
           onRefresh={props.onRefresh}
         />
       ) : (
@@ -349,6 +389,7 @@ function FileContent(props: {
           initialLine={props.initialLine}
           headerInsetTop={props.truncated ? 0 : undefined}
           selectable={props.selectable}
+          onScrollSample={props.onScrollSample}
           onRefresh={props.onRefresh}
         />
       )}
@@ -695,6 +736,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       : defaultWorkspaceFileViewMode(relativePath, targetLine);
   const resolvedActiveMode =
     isVideoFile || isAudioFile || isPdf ? "preview" : canPreview ? activeMode : "source";
+  const readerChrome = useReaderChrome(`${previewKey}:${resolvedActiveMode}`);
   const assetPreviewPath =
     !metadataPending &&
     directoryPath === null &&
@@ -854,6 +896,15 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             onPress: () => setModeOverride({ path: relativePath, mode: "source" }),
           } as const)
         : null,
+      {
+        id: "full-screen",
+        title: readerChrome.fullScreen ? gt("Exit full screen") : gt("Full screen"),
+        icon: readerChrome.fullScreen
+          ? "arrow.down.right.and.arrow.up.left"
+          : "arrow.up.left.and.arrow.down.right",
+        inline: false,
+        onPress: readerChrome.toggleFullScreen,
+      } as const,
       resolvedActiveMode === "source"
         ? ({
             id: "word-wrap",
@@ -1059,6 +1110,10 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
         subtitle={headerSubtitle}
         activeMode={resolvedActiveMode}
         fileInspectorSupported={fileInspector.supported}
+        fullScreen={readerChrome.fullScreen}
+        hidden={readerChrome.chromeHidden}
+        hideStatusBar={readerChrome.fullScreen}
+        onToggleFullScreen={readerChrome.toggleFullScreen}
         onBack={handleBack}
         onReturnToThread={handleReturnToThread}
         actions={fileMenuActions}
@@ -1082,9 +1137,17 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           threadId={threadId}
           truncated={fileData?.truncated ?? false}
           selectable={selectingText}
+          chromeHidden={readerChrome.chromeHidden}
+          fullScreen={readerChrome.fullScreen}
+          onScrollSample={readerChrome.handleScrollSample}
           onRefresh={() => fileQuery.refresh()}
         />
       </ScreenContent>
+      <ReaderChromeOverlay
+        visible={readerChrome.chromeHidden}
+        fullScreen={readerChrome.fullScreen}
+        onPress={readerChrome.revealToolbar}
+      />
       <FilePreviewModal
         source={fullScreenPreview}
         onRequestClose={() => setFullScreenPreview(null)}

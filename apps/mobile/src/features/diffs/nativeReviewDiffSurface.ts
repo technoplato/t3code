@@ -163,6 +163,15 @@ export interface NativeReviewDiffViewProps extends ViewProps {
   readonly onPressNotice?: (
     event: NativeSyntheticEvent<{ readonly rowId?: string; readonly fileId?: string }>,
   ) => void;
+  readonly onVerticalScroll?: (
+    event: NativeSyntheticEvent<{
+      readonly y: number;
+      readonly topInset?: number;
+      readonly bottomInset?: number;
+      readonly contentHeight?: number;
+      readonly viewportHeight?: number;
+    }>,
+  ) => void;
 }
 
 export interface NativeReviewDiffViewHandle {

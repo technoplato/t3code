@@ -23,6 +23,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { isZipFile, ZipArchiveView } from "./ZipArchiveView";
 import { AttachmentDocumentBody, nativeViewerKind } from "./AttachmentDocumentBody";
+import { ReaderChromeOverlay, useReaderChrome } from "./ReaderChromeOverlay";
 
 export type AttachmentFileRouteParams = {
   readonly environmentId?: string;
@@ -110,6 +111,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
   };
 
   const { content, renderedMode, activeMode, setRendered, share, sharing } = document;
+  const readerChrome = useReaderChrome(`${params.attachmentId}:${activeMode}`);
   const menuActions = [
     renderedMode
       ? ({
@@ -132,6 +134,15 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
           onPress: () => setRendered(false),
         } as const)
       : null,
+    {
+      id: "full-screen",
+      title: readerChrome.fullScreen ? gt("Exit full screen") : gt("Full screen"),
+      icon: readerChrome.fullScreen
+        ? ("arrow.down.right.and.arrow.up.left" as const)
+        : ("arrow.up.left.and.arrow.down.right" as const),
+      inline: false,
+      onPress: readerChrome.toggleFullScreen,
+    } as const,
     content && activeMode === "source"
       ? ({
           id: "word-wrap",
@@ -191,6 +202,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         ? [
             {
               id: "modes",
+              title: "",
               inline: true,
               items: menuActions
                 .filter(({ inline }) => inline)
@@ -255,7 +267,28 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
 
   return (
     <View className="flex-1 bg-sheet">
-      <AppBar title={params.name} subtitle={subtitle} onBack={handleBack} menus={[fileMenu]} />
+      <AppBar
+        title={params.name}
+        subtitle={subtitle}
+        onBack={handleBack}
+        hidden={readerChrome.chromeHidden}
+        hideStatusBar={readerChrome.fullScreen}
+        actions={[
+          {
+            identifier: "reader-full-screen",
+            accessibilityLabel: readerChrome.fullScreen
+              ? gt("Exit full screen")
+              : gt("Full screen"),
+            icon: readerChrome.fullScreen
+              ? "arrow.down.right.and.arrow.up.left"
+              : "arrow.up.left.and.arrow.down.right",
+            visibilityPriority: "high",
+            separateBackground: false,
+            onPress: readerChrome.toggleFullScreen,
+          },
+        ]}
+        menus={[fileMenu]}
+      />
       <AttachmentDocumentBody
         document={document}
         name={params.name}
@@ -263,10 +296,18 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         htmlRender={params.htmlRender === "1"}
         nativeViewer={nativeViewer}
         nativeError={nativeError}
+        chromeHidden={readerChrome.chromeHidden}
+        fullScreen={readerChrome.fullScreen}
+        onScrollSample={readerChrome.handleScrollSample}
         onOpenNative={() => {
           setNativeViewer((current) => (current === null ? null : "open"));
           setNativeOpen(true);
         }}
+      />
+      <ReaderChromeOverlay
+        visible={readerChrome.chromeHidden}
+        fullScreen={readerChrome.fullScreen}
+        onPress={readerChrome.revealToolbar}
       />
       {nativeOpen && nativeSource ? (
         <FilePreviewModal

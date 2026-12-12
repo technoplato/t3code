@@ -6,7 +6,7 @@ import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { ScrollView, View } from "react-native";
+import { ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
@@ -85,6 +85,8 @@ export function FileMarkdownPreview(props: {
   readonly relativePath: string;
   readonly threadId: ThreadId | null;
   readonly contentInsetAdjustmentBehavior?: "automatic" | "never";
+  readonly fullScreen?: boolean;
+  readonly onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
   readonly onRefresh?: () => Promise<void> | void;
 }) {
   const navigation = useNavigation();
@@ -228,7 +230,9 @@ export function FileMarkdownPreview(props: {
     <ScrollView
       className="flex-1 bg-sheet"
       contentInsetAdjustmentBehavior={props.contentInsetAdjustmentBehavior ?? "automatic"}
-      contentContainerStyle={{ padding: 18 }}
+      contentContainerStyle={{ padding: props.fullScreen ? 20 : 18 }}
+      scrollEventThrottle={16}
+      onScroll={props.onScroll}
       refreshControl={
         props.onRefresh ? (
           <RefreshControl
@@ -238,7 +242,11 @@ export function FileMarkdownPreview(props: {
         ) : undefined
       }
     >
-      <View className="mx-auto w-full max-w-[760px]">
+      <View
+        className={
+          props.fullScreen ? "mx-auto w-full max-w-[960px]" : "mx-auto w-full max-w-[760px]"
+        }
+      >
         <SelectableMarkdownText
           markdown={maskMarkdownFrontmatter(props.markdown)}
           fileEmbedLabel={(href) =>

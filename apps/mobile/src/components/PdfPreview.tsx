@@ -1,12 +1,19 @@
 import { useGT } from "gt-react-native";
 import { useState } from "react";
-import { View } from "react-native";
+import { View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { WebView } from "react-native-webview";
 
+import {
+  extractScrollChromeSample,
+  type ReaderScrollSample,
+} from "../features/files/readerChromeScroll";
 import { FilePreviewLoading, FilePreviewNotice } from "../features/files/FilePreviewFeedback";
 import { webViewDecelerationRate } from "../lib/webViewDecelerationRate";
 
-export function PdfPreview(props: { readonly uri: string }) {
+export function PdfPreview(props: {
+  readonly uri: string;
+  readonly onScrollSample?: (sample: ReaderScrollSample) => void;
+}) {
   const gt = useGT();
   const [error, setError] = useState<string | null>(null);
   return (
@@ -21,6 +28,13 @@ export function PdfPreview(props: { readonly uri: string }) {
         decelerationRate={webViewDecelerationRate}
         contentInsetAdjustmentBehavior="never"
         startInLoadingState
+        onScroll={
+          props.onScrollSample
+            ? (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+                props.onScrollSample?.(extractScrollChromeSample(event));
+              }
+            : undefined
+        }
         onError={(event) =>
           setError(event.nativeEvent.description || gt("The PDF could not be loaded."))
         }

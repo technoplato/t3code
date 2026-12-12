@@ -48,7 +48,12 @@ const preparedPdfAtom = Atom.family((uri: string) =>
   ).pipe(Atom.withLabel(`android-pdf-preview:${uri}`)),
 );
 
-export function PdfPreview(props: { readonly uri: string }) {
+import type { ReaderScrollSample } from "../features/files/readerChromeScroll";
+
+export function PdfPreview(props: {
+  readonly uri: string;
+  readonly onScrollSample?: (sample: ReaderScrollSample) => void;
+}) {
   const gt = useGT();
   const atom = preparedPdfAtom(props.uri);
   const prepared = useAtomValue(atom);

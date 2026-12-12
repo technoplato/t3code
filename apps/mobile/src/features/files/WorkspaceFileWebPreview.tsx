@@ -1,6 +1,6 @@
 import { T, useGT } from "gt-react-native";
 import { useState } from "react";
-import { View } from "react-native";
+import { View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { WebView } from "react-native-webview";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -14,20 +14,37 @@ import { useHardwareBack } from "../../lib/backHandler";
 import { isPdfPreviewUri } from "../../lib/pdfPreview";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 import { useContentTopInset } from "../../components/ui/useBarInset";
+import { extractScrollChromeSample, type ReaderScrollSample } from "./readerChromeScroll";
 
 export function WorkspaceFileWebPreview(props: {
   readonly uri: string | null;
   readonly isPdf?: boolean;
+  readonly chromeHidden?: boolean;
+  readonly onScrollSample?: (sample: ReaderScrollSample) => void;
 }) {
   const gt = useGT();
   if (props.uri === null) {
     return <FilePreviewLoading message={gt("Preparing preview...")} background="card" />;
   }
-  return <DocumentWebPreview key={props.uri} uri={props.uri} isPdf={props.isPdf === true} />;
+  return (
+    <DocumentWebPreview
+      key={props.uri}
+      uri={props.uri}
+      isPdf={props.isPdf === true}
+      chromeHidden={props.chromeHidden === true}
+      onScrollSample={props.onScrollSample}
+    />
+  );
 }
 
-function DocumentWebPreview(props: { readonly uri: string; readonly isPdf: boolean }) {
+function DocumentWebPreview(props: {
+  readonly uri: string;
+  readonly isPdf: boolean;
+  readonly chromeHidden: boolean;
+  readonly onScrollSample?: (sample: ReaderScrollSample) => void;
+}) {
   const headerInset = useContentTopInset();
+  const effectiveTopInset = props.chromeHidden ? 0 : headerInset;
   const gt = useGT();
   const [loadProgress, setLoadProgress] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -40,8 +57,8 @@ function DocumentWebPreview(props: { readonly uri: string; readonly isPdf: boole
 
   if (props.isPdf || isPdfPreviewUri(props.uri)) {
     return (
-      <View className="flex-1" style={{ paddingTop: headerInset }}>
-        <PdfPreview uri={props.uri} />
+      <View className="flex-1" style={{ paddingTop: effectiveTopInset }}>
+        <PdfPreview uri={props.uri} onScrollSample={props.onScrollSample} />
       </View>
     );
   }
@@ -49,8 +66,8 @@ function DocumentWebPreview(props: { readonly uri: string; readonly isPdf: boole
   return (
     <View className="relative flex-1 bg-card">
       {linkedPdf ? (
-        <View className="flex-1" style={{ paddingTop: headerInset }}>
-          <PdfPreview key={linkedPdf} uri={linkedPdf} />
+        <View className="flex-1" style={{ paddingTop: effectiveTopInset }}>
+          <PdfPreview key={linkedPdf} uri={linkedPdf} onScrollSample={props.onScrollSample} />
           <SafeAreaView edges={["bottom"]} className="border-t border-border px-4 py-2">
             <ControlPill
               label={gt("Back to document")}
@@ -71,6 +88,13 @@ function DocumentWebPreview(props: { readonly uri: string; readonly isPdf: boole
           allowsFullscreenVideo
           allowsInlineMediaPlayback
           setSupportMultipleWindows={false}
+          onScroll={
+            props.onScrollSample
+              ? (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+                  props.onScrollSample?.(extractScrollChromeSample(event));
+                }
+              : undefined
+          }
           onShouldStartLoadWithRequest={(request) => {
             if (request.isTopFrame !== false && isPdfPreviewUri(request.url)) {
               setLinkedPdf(request.url);

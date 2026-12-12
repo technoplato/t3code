@@ -45,6 +45,7 @@ import {
   selectableSourceHtml,
 } from "./source-file-document";
 import { sourceHighlightAtom } from "./sourceHighlightingState";
+import { extractScrollChromeSample, type ReaderScrollSample } from "./readerChromeScroll";
 
 interface SourceFileSurfaceProps {
   readonly contents: string;
@@ -55,6 +56,7 @@ interface SourceFileSurfaceProps {
   readonly selectable?: boolean;
   readonly onLongPressLine?: (line: number) => void;
   readonly onRefresh?: () => Promise<void> | void;
+  readonly onScrollSample?: (sample: ReaderScrollSample) => void;
 }
 
 type SourceHighlightStatus = "highlighting" | "ready" | "error";
@@ -256,6 +258,13 @@ function NativeSourceFileSurface(
             onLongPressLine?.(nativeEvent.newLineNumber);
           }
         }}
+        onVerticalScroll={
+          props.onScrollSample
+            ? ({ nativeEvent }) => {
+                props.onScrollSample?.(nativeEvent);
+              }
+            : undefined
+        }
         {...(onRefresh
           ? {
               refreshing: isPullRefreshing,
@@ -408,6 +417,14 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
       getFixedItemSize={codeWordBreak ? undefined : () => codeSurface.rowHeight}
       drawDistance={codeSurface.rowHeight * 40}
       recycleItems
+      scrollEventThrottle={16}
+      onScroll={
+        props.onScrollSample
+          ? (event) => {
+              props.onScrollSample?.(extractScrollChromeSample(event));
+            }
+          : undefined
+      }
       contentContainerStyle={{
         minWidth: codeWordBreak ? undefined : "100%",
         paddingBottom: codeSurface.rowHeight,
@@ -423,6 +440,14 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
       className="flex-1"
       contentInsetAdjustmentBehavior={usesAutomaticInsets ? "automatic" : "never"}
       automaticallyAdjustsScrollIndicatorInsets={usesAutomaticInsets}
+      scrollEventThrottle={16}
+      onScroll={
+        props.onScrollSample
+          ? (event) => {
+              props.onScrollSample?.(extractScrollChromeSample(event));
+            }
+          : undefined
+      }
       contentContainerStyle={{
         paddingBottom: codeSurface.rowHeight,
         paddingHorizontal: 12,

@@ -10,10 +10,9 @@ import type {
 } from "react-native-screens";
 import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
 import { use, useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { useWindowDimensions, View } from "react-native";
+import { StatusBar, useWindowDimensions, View } from "react-native";
 import { createNativeHeaderBackMenuButton, createNativeHeaderMenu } from "./nativeHeaderMenu.ios";
 import { ScreenHeaderButton } from "./ScreenHeaderButton";
-import { AllowInteractivePop } from "../../native/AllowInteractivePop";
 import { NativeStackScreenOptions, useScreenOptionsWriter } from "../../native/StackHeader";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useDeviceType, useNativeLayoutMetrics } from "../../native/native-layout-metrics";
@@ -110,12 +109,13 @@ export function AppBar(props: AppBarProps) {
   const closeInspector = use(InspectorCloseContext);
   const setOptions = useScreenOptionsWriter();
   const ownsInspectorBar = closeInspector !== null && !props.embedded && !props.sheet;
+  const barHidden = props.hidden === true;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an inspector pane that stops drawing its bar must not leave it in the out-of-tree inspector bar
   useLayoutEffect(() => {
     if (!ownsInspectorBar || !setOptions) return;
-    setOptions({ headerShown: true });
+    setOptions({ headerShown: !barHidden });
     return () => setOptions({ headerShown: false });
-  }, [ownsInspectorBar, setOptions]);
+  }, [barHidden, ownsInspectorBar, setOptions]);
   const splitBackPress = props.backInSplitView?.onPress ?? props.onBack;
   const splitBack =
     layout.usesSplitView && props.backInSplitView && splitBackPress
@@ -139,20 +139,9 @@ export function AppBar(props: AppBarProps) {
       : props.guardBack && props.onBack
         ? props.onBack
         : null;
-  const defaultBackAction =
-    props.onBack ??
-    props.onBackToList ??
-    (navigation?.canGoBack() ? () => navigation.goBack() : undefined);
-  const customBack =
-    rootBack ??
-    (props.backMenu &&
-    props.onClose === undefined &&
-    splitBack === null &&
-    !listBeside &&
-    defaultBackAction
-      ? defaultBackAction
-      : null);
-  const replacingSystemBack = customBack !== null && rootBack === null && !props.guardBack;
+  // Keep UIKit's native system back button whenever the stack can pop so edge and iOS 26
+  // full-content swipe-back gestures stay intact on collapsed split and card stacks.
+  const customBack = rootBack;
   const compose =
     layout.usesSplitView && !(usesNativeWorkspaceColumns && isDuoDevice(deviceType))
       ? props.onCompose
@@ -235,9 +224,9 @@ export function AppBar(props: AppBarProps) {
   return (
     <>
       <NativeStackScreenOptions
-        optionsVersion={[props.optionsVersion, compactSearch ? menu : undefined, locale]}
+        optionsVersion={[props.optionsVersion, barHidden, compactSearch ? menu : undefined, locale]}
         options={{
-          headerShown: true,
+          headerShown: !barHidden,
           headerBackVisible,
           ...(props.guardBack ? { gestureEnabled: false } : undefined),
           title: props.title,
@@ -291,7 +280,7 @@ export function AppBar(props: AppBarProps) {
             : undefined),
         }}
       />
-      {replacingSystemBack ? <AllowInteractivePop enabled /> : null}
+      {props.hideStatusBar ? <StatusBar hidden animated /> : null}
       {props.onClose ? (
         <Toolbar placement="left">
           <Toolbar.Button

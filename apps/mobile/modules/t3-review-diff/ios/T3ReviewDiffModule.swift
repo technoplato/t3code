@@ -89,7 +89,8 @@ public class T3ReviewDiffModule: Module {
         "onPressLine",
         "onToggleComment",
         "onPressNotice",
-        "onPullToRefresh"
+        "onPullToRefresh",
+        "onVerticalScroll"
       )
 
       AsyncFunction("scrollToFile") { (view: T3ReviewDiffView, fileId: String, animated: Bool) in

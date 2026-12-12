@@ -1,6 +1,6 @@
 import { useGT } from "gt-react-native";
 import { type RefObject, use, useRef, useState } from "react";
-import { Keyboard, Pressable, type TextInputInstance, View } from "react-native";
+import { Keyboard, Pressable, StatusBar, type TextInputInstance, View } from "react-native";
 import { AppText as Text } from "./AppText";
 import { useHardwareBack } from "../../lib/backHandler";
 import { useToolbarLayout } from "./useToolbarLayout";
@@ -284,14 +284,16 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
     return (
       <>
         {options}
-        {header}
+        {props.hideStatusBar ? <StatusBar hidden animated /> : null}
+        {props.hidden ? null : header}
       </>
     );
   }
   return (
     <>
       {options}
-      {searching ? (
+      {props.hideStatusBar ? <StatusBar hidden animated /> : null}
+      {props.hidden ? null : searching ? (
         <View
           className="border-b border-header-border bg-header"
           // Match Material TopAppBar's 4dp icon inset so buttons stay where the bar drew them.

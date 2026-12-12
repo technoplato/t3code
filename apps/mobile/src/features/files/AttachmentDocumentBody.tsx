@@ -9,6 +9,7 @@ import { AudioFilePreview } from "./AudioFilePreview";
 import { DelimitedFilePreview } from "./DelimitedFilePreview";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
 import { FilePreviewLoading, FilePreviewNotice } from "./FilePreviewFeedback";
+import { extractScrollChromeSample, type ReaderScrollSample } from "./readerChromeScroll";
 import { SourceFileSurface } from "./SourceFileSurface";
 import { WorkspaceFileWebPreview } from "./WorkspaceFileWebPreview";
 
@@ -38,6 +39,9 @@ export function AttachmentDocumentBody(props: {
   readonly nativeViewer: "pending" | "open" | "unavailable" | null;
   readonly nativeError: string | null;
   readonly onOpenNative: () => void;
+  readonly chromeHidden?: boolean;
+  readonly fullScreen?: boolean;
+  readonly onScrollSample?: (sample: ReaderScrollSample) => void;
 }) {
   const { document } = props;
   const gt = useGT();
@@ -70,7 +74,14 @@ export function AttachmentDocumentBody(props: {
           </FilePreviewNotice>
         ) : null}
         {table && document.activeMode === "table" ? (
-          <DelimitedFilePreview table={table} />
+          <DelimitedFilePreview
+            table={table}
+            onScroll={
+              props.onScrollSample
+                ? (event) => props.onScrollSample?.(extractScrollChromeSample(event))
+                : undefined
+            }
+          />
         ) : document.activeMode === "markdown" && props.environmentId ? (
           <FileMarkdownPreview
             cwd=""
@@ -79,9 +90,20 @@ export function AttachmentDocumentBody(props: {
             threadId={null}
             markdown={content.text}
             captured
+            fullScreen={props.fullScreen}
+            onScroll={
+              props.onScrollSample
+                ? (event) => props.onScrollSample?.(extractScrollChromeSample(event))
+                : undefined
+            }
           />
         ) : (
-          <SourceFileSurface contents={content.text} path={props.name} selectable />
+          <SourceFileSurface
+            contents={content.text}
+            path={props.name}
+            selectable
+            onScrollSample={props.onScrollSample}
+          />
         )}
       </View>
     );
@@ -94,7 +116,11 @@ export function AttachmentDocumentBody(props: {
     return props.htmlRender ? (
       <HtmlRenderWebView key={document.uri} uri={document.uri} title={props.name} nested={false} />
     ) : (
-      <WorkspaceFileWebPreview uri={document.uri} />
+      <WorkspaceFileWebPreview
+        uri={document.uri}
+        chromeHidden={props.chromeHidden}
+        onScrollSample={props.onScrollSample}
+      />
     );
   }
   return (

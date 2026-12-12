@@ -39,8 +39,7 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
 import { useChildThreadInputs, useThreadReportedModelSelection } from "../../state/entities";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
-import { useFocusEffect, useNavigation, useRoute } from "@react-navigation/native";
-import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import {
   classifyThreadOpeningLifecycle,
   resolveThreadOpeningTarget,
@@ -54,11 +53,6 @@ import {
   readMergedMobileThreadScrollPosition,
   recordMobileThreadScrollPosition,
 } from "../../state/thread-scroll-positions";
-import {
-  useAdaptiveWorkspaceLayout,
-  useWorkspacePaneState,
-} from "../layout/AdaptiveWorkspaceLayout";
-import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import {
   effectiveSnoozed,
   threadWokeAt,
@@ -507,14 +501,6 @@ function ThreadDetailBody(
   const [composerOwnsKeyboard, setComposerOwnsKeyboard] = useState(false);
   if (sidebarSearchActive && composerOwnsKeyboard) setComposerOwnsKeyboard(false);
   const navigation = useNavigation();
-  const route = useRoute();
-  const { layout, revealPrimarySidebar } = useAdaptiveWorkspaceLayout();
-  const { panes } = useWorkspacePaneState();
-  const goBack = useWorkspaceBackNavigation();
-  const navState = navigation.getState();
-  const routeIndex = navState?.routes.findIndex((candidate) => candidate.key === route.key) ?? -1;
-  const canGoBack = routeIndex > 0 || navigation.canGoBack();
-  const threadBelow = routeIndex > 0 && navState?.routes[routeIndex - 1]?.name === "Thread";
   const openLinkedThread = useOpenLinkedThread();
   const openInspector = useOpenThreadInspector();
   const { session: voiceInputSession } = useGlobalVoiceInput();
@@ -1301,31 +1287,6 @@ function ThreadDetailBody(
     };
   }, []);
 
-  // Fallback horizontal swipe-back on iOS for the two layouts where UIKit has no native pop
-  // transition to run: a root thread with no Home below it, or split-view with sidebar hidden.
-  const fallbackSwipeBackAction =
-    Platform.OS === "ios" && !props.draftMode
-      ? layout.usesSplitView && !panes.primarySidebarVisible && !threadBelow
-        ? "reveal-sidebar"
-        : !layout.usesSplitView && !canGoBack
-          ? "go-back"
-          : null
-      : null;
-  // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
-  const fallbackSwipeBackGesture = Gesture.Pan()
-    .enabled(fallbackSwipeBackAction !== null)
-    .activeOffsetX(28)
-    .failOffsetY([-16, 16])
-    .runOnJS(true)
-    .onEnd((event) => {
-      if (event.translationX >= 72 || (event.translationX >= 36 && event.velocityX >= 500)) {
-        if (fallbackSwipeBackAction === "reveal-sidebar") {
-          revealPrimarySidebar();
-        } else if (fallbackSwipeBackAction === "go-back") {
-          goBack();
-        }
-      }
-    });
   // A queued-run edit, question or approval owns the composer, and its send carries no fresh session.
   const freshSessionAvailable =
     !props.draftMode &&
@@ -1952,117 +1913,113 @@ function ThreadDetailBody(
           draftViewportHeight,
         )
       ) : showContent ? (
-        <GestureDetector gesture={fallbackSwipeBackGesture}>
+        <View
+          style={{ flex: 1 }}
+          onTouchStart={handleFeedTouchStart}
+          onTouchMove={handleFeedTouchMove}
+          onTouchEnd={handleFeedTouchEnd}
+          onTouchCancel={handleFeedTouchCancel}
+        >
           <View
-            style={{ flex: 1 }}
-            onTouchStart={handleFeedTouchStart}
-            onTouchMove={handleFeedTouchMove}
-            onTouchEnd={handleFeedTouchEnd}
-            onTouchCancel={handleFeedTouchCancel}
+            pointerEvents="none"
+            className={
+              Platform.OS === "android"
+                ? "absolute inset-0 bg-thread-canvas"
+                : "absolute inset-0 bg-screen"
+            }
+          />
+          <RenderErrorBoundary
+            key={selectedThreadKey}
+            resetKeys={[props.threadCwd]}
+            renderFallback={(fallback) => (
+              <RenderFailureView
+                {...fallback}
+                title={gt("The conversation couldn't be displayed")}
+                bottomInset={estimatedOverlayHeight}
+              />
+            )}
           >
-            <View
-              pointerEvents="none"
-              className={
-                Platform.OS === "android"
-                  ? "absolute inset-0 bg-thread-canvas"
-                  : "absolute inset-0 bg-screen"
-              }
-            />
-            <RenderErrorBoundary
-              key={selectedThreadKey}
-              resetKeys={[props.threadCwd]}
-              renderFallback={(fallback) => (
-                <RenderFailureView
-                  {...fallback}
-                  title={gt("The conversation couldn't be displayed")}
-                  bottomInset={estimatedOverlayHeight}
+            <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
+              <ColumnWidth width={columnWidth}>
+                <ThreadFeed
+                  toolCallVisibility={toolCallVisibility}
+                  thinkingVisibility={thinkingVisibility}
+                  thinkingDisclosureEpoch={thinkingDisclosureEpoch}
+                  toolCallDisclosureEpoch={toolCallDisclosureEpoch}
+                  expandThinkingByDefault={expandThinkingByDefault}
+                  expandToolCallsByDefault={expandToolCallsByDefault}
+                  expandInlineAssetsByDefault={expandInlineAssetsByDefault}
+                  globalExpandToolCallsByDefault={globalExpandToolCallsByDefault}
+                  onSetThreadToolCallsExpanded={
+                    toolCallsVisible ? handleSetThreadToolCallsExpanded : undefined
+                  }
+                  onSetGlobalToolCallsExpanded={
+                    toolCallsVisible ? handleSetGlobalToolCallsExpanded : undefined
+                  }
+                  workLogScrollHeight={workLogScrollHeight}
+                  environmentId={props.environmentId}
+                  threadId={props.selectedThread.id}
+                  detailRef={props.selectedThreadDetailRef}
+                  workspaceRoot={props.threadCwd}
+                  feed={props.selectedThreadFeed}
+                  pendingHandoff={props.pendingHandoff}
+                  statusLines={statusLines}
+                  worktreeSetup={props.worktreeSetup}
+                  preparingWorktree={
+                    props.creationState?.kind === "preparing" &&
+                    props.creationState.preparingWorktree &&
+                    !props.worktreeSetup
+                  }
+                  queuedMessages={props.queuedMessages}
+                  dispatchingMessageId={props.dispatchingMessageId}
+                  // A native subagent has no composer to edit a pending message in;
+                  // Cancel on the edit banner would discard it.
+                  onEditPendingMessage={
+                    isProviderSubagent || pendingMessageEditBlocked
+                      ? null
+                      : handleEditPendingMessage
+                  }
+                  contentPresentation={props.contentPresentation}
+                  threadTitle={props.selectedThread.title}
+                  latestRun={props.activityRun}
+                  activeWorkStartedAt={props.activeWorkStartedAt}
+                  runlessWorkActive={props.runlessWorkActive ?? false}
+                  listRef={listRef}
+                  freeze={freeze}
+                  anchorMessageId={anchorMessageId}
+                  jump={activeJumpLoaded ? activeJump : null}
+                  jumpPending={activeJump !== null || (!openingState.resolved && !props.draftMode)}
+                  endFollowResetEpoch={endFollowResetEpoch}
+                  onJumpedToMessage={handleJumpedToMessage}
+                  onUserScroll={handleFeedUserScroll}
+                  onScrollActivity={handleFeedScrollActivity}
+                  messageStepRef={messageStepRef}
+                  viewReaderRef={feedViewReaderRef}
+                  contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
+                  keyboardOffset={composerKeyboardOffset}
+                  sendingWithKeyboard={sendingWithKeyboard}
+                  fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
+                  contentBottomInset={
+                    questionInFlow
+                      ? 0
+                      : estimatedOverlayHeight +
+                        (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP)
+                  }
+                  contentMaxWidth={contentMaxWidth}
+                  historyControls={props.historyControls}
+                  contentSideInsets={deriveContentSideInsets(nativeMetrics)}
+                  layoutVariant={layoutVariant}
+                  usesAutomaticContentInsets={props.usesAutomaticContentInsets}
+                  onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
+                  onIsAtEndChange={handleIsAtEndChange}
+                  skills={selectedProviderSkills}
+                  onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
+                  onUseArtifactTemplate={handleUseArtifactTemplate}
                 />
-              )}
-            >
-              <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
-                <ColumnWidth width={columnWidth}>
-                  <ThreadFeed
-                    toolCallVisibility={toolCallVisibility}
-                    thinkingVisibility={thinkingVisibility}
-                    thinkingDisclosureEpoch={thinkingDisclosureEpoch}
-                    toolCallDisclosureEpoch={toolCallDisclosureEpoch}
-                    expandThinkingByDefault={expandThinkingByDefault}
-                    expandToolCallsByDefault={expandToolCallsByDefault}
-                    expandInlineAssetsByDefault={expandInlineAssetsByDefault}
-                    globalExpandToolCallsByDefault={globalExpandToolCallsByDefault}
-                    onSetThreadToolCallsExpanded={
-                      toolCallsVisible ? handleSetThreadToolCallsExpanded : undefined
-                    }
-                    onSetGlobalToolCallsExpanded={
-                      toolCallsVisible ? handleSetGlobalToolCallsExpanded : undefined
-                    }
-                    workLogScrollHeight={workLogScrollHeight}
-                    environmentId={props.environmentId}
-                    threadId={props.selectedThread.id}
-                    detailRef={props.selectedThreadDetailRef}
-                    workspaceRoot={props.threadCwd}
-                    feed={props.selectedThreadFeed}
-                    pendingHandoff={props.pendingHandoff}
-                    statusLines={statusLines}
-                    worktreeSetup={props.worktreeSetup}
-                    preparingWorktree={
-                      props.creationState?.kind === "preparing" &&
-                      props.creationState.preparingWorktree &&
-                      !props.worktreeSetup
-                    }
-                    queuedMessages={props.queuedMessages}
-                    dispatchingMessageId={props.dispatchingMessageId}
-                    // A native subagent has no composer to edit a pending message in;
-                    // Cancel on the edit banner would discard it.
-                    onEditPendingMessage={
-                      isProviderSubagent || pendingMessageEditBlocked
-                        ? null
-                        : handleEditPendingMessage
-                    }
-                    contentPresentation={props.contentPresentation}
-                    threadTitle={props.selectedThread.title}
-                    latestRun={props.activityRun}
-                    activeWorkStartedAt={props.activeWorkStartedAt}
-                    runlessWorkActive={props.runlessWorkActive ?? false}
-                    listRef={listRef}
-                    freeze={freeze}
-                    anchorMessageId={anchorMessageId}
-                    jump={activeJumpLoaded ? activeJump : null}
-                    jumpPending={
-                      activeJump !== null || (!openingState.resolved && !props.draftMode)
-                    }
-                    endFollowResetEpoch={endFollowResetEpoch}
-                    onJumpedToMessage={handleJumpedToMessage}
-                    onUserScroll={handleFeedUserScroll}
-                    onScrollActivity={handleFeedScrollActivity}
-                    messageStepRef={messageStepRef}
-                    viewReaderRef={feedViewReaderRef}
-                    contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
-                    keyboardOffset={composerKeyboardOffset}
-                    sendingWithKeyboard={sendingWithKeyboard}
-                    fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
-                    contentBottomInset={
-                      questionInFlow
-                        ? 0
-                        : estimatedOverlayHeight +
-                          (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP)
-                    }
-                    contentMaxWidth={contentMaxWidth}
-                    historyControls={props.historyControls}
-                    contentSideInsets={deriveContentSideInsets(nativeMetrics)}
-                    layoutVariant={layoutVariant}
-                    usesAutomaticContentInsets={props.usesAutomaticContentInsets}
-                    onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
-                    onIsAtEndChange={handleIsAtEndChange}
-                    skills={selectedProviderSkills}
-                    onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
-                    onUseArtifactTemplate={handleUseArtifactTemplate}
-                  />
-                </ColumnWidth>
-              </WorkspaceMutationIdProvider>
-            </RenderErrorBoundary>
-          </View>
-        </GestureDetector>
+              </ColumnWidth>
+            </WorkspaceMutationIdProvider>
+          </RenderErrorBoundary>
+        </View>
       ) : (
         <View className="flex-1" />
       )}

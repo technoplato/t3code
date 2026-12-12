@@ -137,6 +137,10 @@ export interface AppBarProps {
     readonly onPress?: () => void;
   };
   readonly hideBottomBorder?: boolean;
+  /** Hide the navigation bar (e.g. full-screen reading or scroll-to-hide). */
+  readonly hidden?: boolean;
+  /** Hide the system status bar while reading full screen. */
+  readonly hideStatusBar?: boolean;
   readonly trailing?: ReactNode;
   readonly matchSearchSurface?: boolean;
   readonly optionsVersion?: unknown;

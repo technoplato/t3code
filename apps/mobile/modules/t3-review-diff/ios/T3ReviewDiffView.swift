@@ -369,6 +369,8 @@ public final class T3ReviewDiffView: ExpoView, UIScrollViewDelegate {
   let onToggleComment = EventDispatcher()
   let onPressNotice = EventDispatcher()
   let onPullToRefresh = EventDispatcher()
+  let onVerticalScroll = EventDispatcher()
+  private var lastVerticalScrollEventTime: CFTimeInterval = 0
 
   private let pullRefreshControl = UIRefreshControl()
 
@@ -427,6 +429,18 @@ public final class T3ReviewDiffView: ExpoView, UIScrollViewDelegate {
       contentView.isVerticalScrollActive = true
     }
     updateViewportFrame()
+    guard !isProgrammaticScrollActive else { return }
+    let now = CACurrentMediaTime()
+    if now - lastVerticalScrollEventTime >= 0.032 {
+      lastVerticalScrollEventTime = now
+      onVerticalScroll([
+        "y": scrollView.contentOffset.y,
+        "topInset": scrollView.adjustedContentInset.top,
+        "bottomInset": scrollView.adjustedContentInset.bottom,
+        "contentHeight": scrollView.contentSize.height,
+        "viewportHeight": scrollView.bounds.height,
+      ])
+    }
   }
 
   public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
