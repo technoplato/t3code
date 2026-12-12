@@ -2,6 +2,8 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { startOpeningEnvironmentThread } from "../../../state/threads";
+import { useWorkspaceTabs } from "./WorkspaceTabsContext";
+import { workspaceTabOf } from "./workspace-tabs-state";
 import {
   selectWorkspaceDetail,
   type WorkspaceDetail,
@@ -28,11 +30,16 @@ export function startOpeningDetail(detail: WorkspaceDetail) {
 export function useSelectWorkspaceDetail() {
   const navigation = useNavigation();
   const { selectDetail } = useAdaptiveWorkspaceLayout();
-  return (
-    selectDetail ??
-    ((detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => {
-      startOpeningDetail(detail);
-      navigation.dispatch(selectWorkspaceDetail(detail, sheet));
-    })
-  );
+  const workspaceTabs = useWorkspaceTabs();
+  return (detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => {
+    // On iOS WorkspaceTabsProvider sits inside the workspace stack below AdaptiveWorkspaceLayout,
+    // so callers inside the stack (such as ThreadHistorySheet) sync the active tab here too.
+    workspaceTabs?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });
+    if (selectDetail) {
+      selectDetail(detail, sheet);
+      return;
+    }
+    startOpeningDetail(detail);
+    navigation.dispatch(selectWorkspaceDetail(detail, sheet));
+  };
 }

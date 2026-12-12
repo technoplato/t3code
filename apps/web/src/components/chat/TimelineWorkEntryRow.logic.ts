@@ -1,4 +1,5 @@
 import { msg } from "gt-react";
+import type { RunId } from "@t3tools/contracts";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
 import {
   resolveWorkEntryToolPresentation,
@@ -7,6 +8,8 @@ import {
 import { isJavaScriptReplTool } from "@t3tools/shared/toolActivity";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import { m, type MessageResolver } from "../../i18n/messages";
+import type { TimelineEntry } from "../../session-logic";
+import { workGroupId } from "./MessagesTimeline.logic";
 import {
   type TimelineWorkEntry,
   type TimelineRow,
@@ -34,6 +37,216 @@ export function writeDisclosureOverride(
     : [state.collapsedEntries, state.expandedEntries];
   chosen.add(id);
   other.delete(id);
+}
+
+/**
+ * Reconciles manual reasoning disclosures after the thread or global thinking default changes.
+ * Non-reasoning tool call disclosures stay untouched; manually opened mixed groups stay open
+ * while their nested reasoning traces collapse when thinking is turned off.
+ */
+export function resetReasoningDisclosures(input: {
+  readonly timelineEntries: ReadonlyArray<TimelineEntry>;
+  readonly workGroupViewState: DisclosureViewState;
+  readonly expandedWorkGroupIds: ReadonlySet<string>;
+  readonly collapsedWorkGroupIds: ReadonlySet<string>;
+  readonly expandedWorkEntryIds: ReadonlySet<string>;
+  readonly collapsedRunIds: ReadonlySet<RunId>;
+  readonly expandThinkingByDefault: boolean;
+}): {
+  readonly expandedWorkGroupIds: Set<string>;
+  readonly collapsedWorkGroupIds: Set<string>;
+  readonly expandedWorkEntryIds: Set<string>;
+  readonly collapsedRunIds: Set<RunId>;
+} {
+  const nextExpandedWorkGroupIds = new Set(input.expandedWorkGroupIds);
+  const nextCollapsedWorkGroupIds = new Set(input.collapsedWorkGroupIds);
+  const nextExpandedWorkEntryIds = new Set(input.expandedWorkEntryIds);
+  const nextCollapsedRunIds = new Set(input.collapsedRunIds);
+  const keepCollapsedInOpenMixedGroups = new Set<string>();
+  const reasoningEntryIds = new Set<string>();
+  const reasoningRunIds = new Set<RunId>();
+
+  let index = 0;
+  while (index < input.timelineEntries.length) {
+    const entry = input.timelineEntries[index]!;
+    if (entry.kind !== "work") {
+      index += 1;
+      continue;
+    }
+    const runId = entry.entry.runId;
+    const attemptId = entry.attempt?.id;
+    const stretch: Array<Extract<TimelineEntry, { kind: "work" }>> = [];
+    while (index < input.timelineEntries.length) {
+      const candidate = input.timelineEntries[index]!;
+      if (
+        candidate.kind !== "work" ||
+        candidate.entry.runId !== runId ||
+        candidate.attempt?.id !== attemptId
+      ) {
+        break;
+      }
+      stretch.push(candidate);
+      index += 1;
+    }
+
+    let hasReasoningWithDetail = false;
+    let allReasoning = true;
+    for (const item of stretch) {
+      if (item.entry.itemType === "reasoning") {
+        reasoningEntryIds.add(item.id);
+        if ((item.entry.detail?.trim() ?? "") !== "") {
+          hasReasoningWithDetail = true;
+          if (item.entry.runId != null) reasoningRunIds.add(item.entry.runId);
+        }
+      } else {
+        allReasoning = false;
+      }
+    }
+
+    if (allReasoning) {
+      for (const item of stretch) {
+        const gid = workGroupId(item.id);
+        nextExpandedWorkGroupIds.delete(gid);
+        nextCollapsedWorkGroupIds.delete(gid);
+      }
+    } else if (hasReasoningWithDetail) {
+      let hasManuallyExpandedMixedGroup = false;
+      for (const item of stretch) {
+        const gid = workGroupId(item.id);
+        if (input.expandThinkingByDefault) {
+          nextCollapsedWorkGroupIds.delete(gid);
+        } else if (nextExpandedWorkGroupIds.has(gid)) {
+          hasManuallyExpandedMixedGroup = true;
+        }
+      }
+      if (!input.expandThinkingByDefault && hasManuallyExpandedMixedGroup) {
+        for (const item of stretch) {
+          if (item.entry.itemType === "reasoning") {
+            keepCollapsedInOpenMixedGroups.add(item.id);
+          }
+        }
+      }
+    }
+  }
+
+  for (const id of reasoningEntryIds) {
+    input.workGroupViewState.expandedEntries.delete(id);
+    nextExpandedWorkEntryIds.delete(id);
+    if (keepCollapsedInOpenMixedGroups.has(id)) {
+      input.workGroupViewState.collapsedEntries.add(id);
+    } else {
+      input.workGroupViewState.collapsedEntries.delete(id);
+    }
+  }
+
+  if (input.expandThinkingByDefault) {
+    for (const runId of reasoningRunIds) {
+      nextCollapsedRunIds.delete(runId);
+    }
+  }
+
+  return {
+    expandedWorkGroupIds: nextExpandedWorkGroupIds,
+    collapsedWorkGroupIds: nextCollapsedWorkGroupIds,
+    expandedWorkEntryIds: nextExpandedWorkEntryIds,
+    collapsedRunIds: nextCollapsedRunIds,
+  };
+}
+
+/**
+ * Reconciles manual non-reasoning tool-call and subagent disclosures after the thread or global
+ * tool-call expansion default changes, leaving pure-reasoning disclosures untouched.
+ */
+export function resetToolCallDisclosures(input: {
+  readonly timelineEntries: ReadonlyArray<TimelineEntry>;
+  readonly workGroupViewState: DisclosureViewState;
+  readonly expandedWorkGroupIds: ReadonlySet<string>;
+  readonly collapsedWorkGroupIds: ReadonlySet<string>;
+  readonly expandedWorkEntryIds: ReadonlySet<string>;
+  readonly collapsedRunIds: ReadonlySet<RunId>;
+  readonly expandToolCallsByDefault: boolean;
+}): {
+  readonly expandedWorkGroupIds: Set<string>;
+  readonly collapsedWorkGroupIds: Set<string>;
+  readonly expandedWorkEntryIds: Set<string>;
+  readonly collapsedRunIds: Set<RunId>;
+} {
+  const nextExpandedWorkGroupIds = new Set(input.expandedWorkGroupIds);
+  const nextCollapsedWorkGroupIds = new Set(input.collapsedWorkGroupIds);
+  const nextExpandedWorkEntryIds = new Set(input.expandedWorkEntryIds);
+  const nextCollapsedRunIds = new Set(input.collapsedRunIds);
+  const toolEntryIds = new Set<string>();
+  const toolRunIds = new Set<RunId>();
+
+  let index = 0;
+  while (index < input.timelineEntries.length) {
+    const entry = input.timelineEntries[index]!;
+    if (entry.kind !== "work") {
+      index += 1;
+      continue;
+    }
+    const runId = entry.entry.runId;
+    const attemptId = entry.attempt?.id;
+    const stretch: Array<Extract<TimelineEntry, { kind: "work" }>> = [];
+    while (index < input.timelineEntries.length) {
+      const candidate = input.timelineEntries[index]!;
+      if (
+        candidate.kind !== "work" ||
+        candidate.entry.runId !== runId ||
+        candidate.attempt?.id !== attemptId
+      ) {
+        break;
+      }
+      stretch.push(candidate);
+      index += 1;
+    }
+
+    let hasNonReasoning = false;
+    for (const item of stretch) {
+      if (item.entry.itemType !== "reasoning") {
+        hasNonReasoning = true;
+        toolEntryIds.add(item.id);
+        if (item.entry.runId != null) toolRunIds.add(item.entry.runId);
+      }
+    }
+
+    if (hasNonReasoning) {
+      for (const item of stretch) {
+        const gid = workGroupId(item.id);
+        nextExpandedWorkGroupIds.delete(gid);
+        nextCollapsedWorkGroupIds.delete(gid);
+      }
+    }
+  }
+
+  for (const id of toolEntryIds) {
+    input.workGroupViewState.expandedEntries.delete(id);
+    input.workGroupViewState.collapsedEntries.delete(id);
+    nextExpandedWorkEntryIds.delete(id);
+  }
+  for (const id of input.workGroupViewState.expandedEntries) {
+    if (id.startsWith("subagent-group:")) {
+      input.workGroupViewState.expandedEntries.delete(id);
+    }
+  }
+  for (const id of input.workGroupViewState.collapsedEntries) {
+    if (id.startsWith("subagent-group:")) {
+      input.workGroupViewState.collapsedEntries.delete(id);
+    }
+  }
+
+  if (input.expandToolCallsByDefault) {
+    for (const runId of toolRunIds) {
+      nextCollapsedRunIds.delete(runId);
+    }
+  }
+
+  return {
+    expandedWorkGroupIds: nextExpandedWorkGroupIds,
+    collapsedWorkGroupIds: nextCollapsedWorkGroupIds,
+    expandedWorkEntryIds: nextExpandedWorkEntryIds,
+    collapsedRunIds: nextCollapsedRunIds,
+  };
 }
 
 /** Whether a tool row opens without a click. Notices and notifications carry a link or a sign-in, never details. */

@@ -139,6 +139,7 @@ function makeDeps(initial?: {
   const navigateMessage = vi.fn(() => true);
   const scrollTimeline = vi.fn(() => true);
   const sendMessage = vi.fn(async () => true);
+  const sendMessageToThread = vi.fn(async () => true);
   const interrupt = vi.fn(async () => true);
   const toggleRightPanel = vi.fn(() => true);
   const toggleTerminal = vi.fn(() => true);
@@ -192,6 +193,7 @@ function makeDeps(initial?: {
       itemId: "item-1",
       text: "The control bridge is ready.",
     }),
+    sendMessageToThread,
     getSettings: () => settings,
     updateSettings,
     getChatControl: () => ({
@@ -216,6 +218,7 @@ function makeDeps(initial?: {
       navigateMessage,
       scrollTimeline,
       sendMessage,
+      sendMessageToThread,
       interrupt,
       toggleRightPanel,
       toggleTerminal,
@@ -380,5 +383,51 @@ describe("handleDesktopAppControlRequest", () => {
     };
     expect(scoreThreadMatch(active, "quota")).toBeGreaterThan(scoreThreadMatch(settled, "quota"));
     expect(scoreThreadMatch(active, "unrelated xyz")).toBe(0);
+  });
+
+  it("sends directly to an explicit threadId without touching the active thread", async () => {
+    const { deps, mocks } = makeDeps({
+      activeThreadRef: { environmentId: ENV_ID, threadId: THREAD_A },
+    });
+
+    const res = await handleDesktopAppControlRequest(
+      makeRequest("send-message", { text: "Route to B", threadId: THREAD_B, mode: "steer" }),
+      deps,
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data).toMatchObject({
+        threadRef: { environmentId: ENV_ID, threadId: THREAD_B },
+        mode: "steer",
+      });
+    }
+    expect(mocks.sendMessageToThread).toHaveBeenCalledWith(
+      { environmentId: ENV_ID, threadId: THREAD_B },
+      "Route to B",
+      "steer",
+    );
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+
+    // Works even when no chat view is open (e.g. home/settings screen)
+    const headlessDeps: DesktopAppControlDependencies = {
+      ...deps,
+      getChatControl: () => null,
+    };
+    const headlessRes = await handleDesktopAppControlRequest(
+      makeRequest("send-message", { text: "No open chat", threadId: THREAD_B }),
+      headlessDeps,
+    );
+    expect(headlessRes.ok).toBe(true);
+
+    // Unknown threadId fails with not-found instead of leaking into the active thread
+    const missingRes = await handleDesktopAppControlRequest(
+      makeRequest("send-message", { text: "Ghost", threadId: "thread-does-not-exist" }),
+      deps,
+    );
+    expect(missingRes.ok).toBe(false);
+    if (!missingRes.ok) {
+      expect(missingRes.code).toBe("not-found");
+    }
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
   });
 });

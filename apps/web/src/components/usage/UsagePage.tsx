@@ -107,6 +107,11 @@ import {
   rankProvidersByMetric,
 } from "./usageProviders";
 import {
+  localLimitAccountsView,
+  useLatestLimitAccountsView,
+  useSaveLimitAccountsView,
+} from "./limitAccountsSync";
+import {
   readUsagePagePreferences,
   saveUsagePagePreferences,
   type UsagePagePreferences,
@@ -213,7 +218,9 @@ export function UsagePage() {
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const hiddenProviders = new Set(preferences.hiddenProviders);
-  const limitAccounts = preferences.limitAccounts ?? DEFAULT_LIMIT_ACCOUNTS_VIEW;
+  const latestLimitAccounts = useLatestLimitAccountsView(localLimitAccountsView(preferences));
+  const saveLimitAccountsToServers = useSaveLimitAccountsView(latestLimitAccounts);
+  const limitAccounts = latestLimitAccounts?.view ?? DEFAULT_LIMIT_ACCOUNTS_VIEW;
   const { days: windowDays, window } = windowSelection;
   const isPast24Hours = windowDays === 1;
   const {
@@ -246,8 +253,10 @@ export function UsagePage() {
     setPreferences(nextPreferences);
     saveUsagePagePreferences(nextPreferences);
   };
-  const setLimitAccounts = (limitAccounts: LimitAccountsView) =>
-    updatePreferences({ limitAccounts });
+  const setLimitAccounts = (view: LimitAccountsView) => {
+    const { updatedAt } = saveLimitAccountsToServers(view);
+    updatePreferences({ limitAccounts: view, limitAccountsUpdatedAt: updatedAt });
+  };
   const selectWindow = (days: number) => {
     if (!isUsageWindowDays(days)) return;
     updatePreferences({ windowDays: days });

@@ -1,4 +1,5 @@
 import type { ContextMenuItem } from "@t3tools/contracts";
+import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { msg } from "gt-react";
 
@@ -6,6 +7,8 @@ import { m, type MessageResolver } from "../i18n/messages";
 
 export type ThreadActionMenuId =
   | "find"
+  | "artifacts"
+  | "open-in-new-window"
   | "select"
   | "new-thread-on-branch"
   | "filter-by-project"
@@ -18,12 +21,35 @@ export type ThreadActionMenuId =
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
+  | "thinking"
+  | "thinking:thread"
+  | `thinking:thread:${ThinkingVisibility}`
+  | "thinking:thread:reset"
+  | "thinking:global"
+  | `thinking:global:${ThinkingVisibility}`
+  | "tool-calls"
+  | "tool-calls:thread"
+  | "tool-calls:thread:expanded"
+  | "tool-calls:thread:collapsed"
+  | "tool-calls:thread:reset"
+  | "tool-calls:global"
+  | "tool-calls:global:expanded"
+  | "tool-calls:global:collapsed"
+  | "inline-assets"
+  | "inline-assets:thread"
+  | "inline-assets:thread:expanded"
+  | "inline-assets:thread:collapsed"
+  | "inline-assets:thread:reset"
+  | "inline-assets:global"
+  | "inline-assets:global:expanded"
+  | "inline-assets:global:collapsed"
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
   | "rename"
   | "regenerate-title"
   | "mark-unread"
+  | "share-link"
   | "share-guest"
   | "copy"
   | "copy-path"
@@ -97,6 +123,7 @@ export function buildDraftActionMenuItems(
 export interface ThreadActionMenuState {
   readonly canOperate: boolean;
   readonly canFind?: boolean;
+  readonly canOpenInNewWindow?: boolean;
   /** True when the list supports entering multi-select mode from this thread's menu. */
   readonly canSelect?: boolean;
   /** False where no inline title editor is rendered, such as sidebar search results. */
@@ -126,17 +153,45 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  readonly thinkingMenu?: {
+    readonly effective: ThinkingVisibility;
+    readonly global: ThinkingVisibility;
+    readonly hasOverride: boolean;
+  };
+  readonly toolCallsMenu?: {
+    readonly effectiveExpanded: boolean;
+    readonly globalExpanded: boolean;
+    readonly hasOverride: boolean;
+  };
+  readonly inlineAssetsMenu?: {
+    readonly effectiveExpanded: boolean;
+    readonly globalExpanded: boolean;
+    readonly hasOverride: boolean;
+  };
 }
 
-/** Local navigation, read markers, and copying remain available to read-only clients. */
+/** Local navigation, read markers, display preferences, and copying remain available to read-only clients. */
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
+  if (
+    action.startsWith("thinking:") ||
+    action.startsWith("tool-calls:") ||
+    action.startsWith("inline-assets:")
+  ) {
+    return false;
+  }
   return ![
     "find",
+    "artifacts",
+    "open-in-new-window",
     "select",
     "new-thread-on-branch",
     "project-settings",
     "mark-unread",
+    "share-link",
     "share-guest",
+    "thinking",
+    "tool-calls",
+    "inline-assets",
     "copy",
     "copy-path",
     "copy-branch",
@@ -152,6 +207,16 @@ export function buildThreadActionMenuItems(
   const items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.canFind
       ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
+      : []),
+    { id: "artifacts" as const, label: resolve(msg("Artifacts & Media")), icon: "layers" },
+    ...(state.canOpenInNewWindow
+      ? [
+          {
+            id: "open-in-new-window" as const,
+            label: resolve(msg("Open in new window")),
+            icon: "external-link",
+          },
+        ]
       : []),
     ...(state.branch
       ? [
@@ -233,6 +298,7 @@ export function buildThreadActionMenuItems(
         ]
       : []),
     { id: "mark-unread", label: resolve(msg("Mark unread")), icon: "mail-open" },
+    { id: "share-link", label: resolve(msg("Share link")), icon: "external-link" },
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
       : []),
@@ -256,6 +322,190 @@ export function buildThreadActionMenuItems(
             disabled: state.isRunning,
           },
         ]
+      : []),
+    ...(state.thinkingMenu
+      ? (() => {
+          const thinking = state.thinkingMenu;
+          const labelFor = (value: ThinkingVisibility) =>
+            value === "expanded"
+              ? resolve(msg("Expanded", { $context: "thinking visibility state" }))
+              : value === "collapsed"
+                ? resolve(msg("Collapsed", { $context: "thinking visibility state" }))
+                : resolve(msg("Hidden", { $context: "thinking visibility state" }));
+          const order: ReadonlyArray<ThinkingVisibility> = ["expanded", "collapsed", "hidden"];
+          return [
+            {
+              id: "thinking" as const,
+              label: resolve(msg("Thinking")),
+              detail: labelFor(thinking.effective),
+              icon: "brain",
+              separatorBefore: true,
+              children: [
+                {
+                  id: "thinking:thread" as const,
+                  label: resolve(msg("This thread")),
+                  detail: labelFor(thinking.effective),
+                  children: [
+                    ...order.map((value) => ({
+                      id: `thinking:thread:${value}` as const,
+                      label: labelFor(value),
+                      checked: thinking.effective === value,
+                    })),
+                    ...(thinking.hasOverride
+                      ? [
+                          {
+                            id: "thinking:thread:reset" as const,
+                            label: resolve(msg("Follow global default")),
+                            separatorBefore: true,
+                          },
+                        ]
+                      : []),
+                  ],
+                },
+                {
+                  id: "thinking:global" as const,
+                  label: resolve(msg("Global default")),
+                  detail: labelFor(thinking.global),
+                  children: order.map((value) => ({
+                    id: `thinking:global:${value}` as const,
+                    label: labelFor(value),
+                    checked: thinking.global === value,
+                  })),
+                },
+              ],
+            },
+          ];
+        })()
+      : []),
+    ...(state.toolCallsMenu
+      ? (() => {
+          const toolCalls = state.toolCallsMenu;
+          const expandedLabel = resolve(msg("Expanded", { $context: "tool call expansion state" }));
+          const collapsedLabel = resolve(
+            msg("Collapsed", { $context: "tool call expansion state" }),
+          );
+          const labelFor = (expanded: boolean) => (expanded ? expandedLabel : collapsedLabel);
+          return [
+            {
+              id: "tool-calls" as const,
+              label: resolve(msg("Tool calls")),
+              detail: labelFor(toolCalls.effectiveExpanded),
+              icon: "wrench",
+              ...(!state.thinkingMenu ? { separatorBefore: true } : {}),
+              children: [
+                {
+                  id: "tool-calls:thread" as const,
+                  label: resolve(msg("This thread")),
+                  detail: labelFor(toolCalls.effectiveExpanded),
+                  children: [
+                    {
+                      id: "tool-calls:thread:expanded" as const,
+                      label: expandedLabel,
+                      checked: toolCalls.effectiveExpanded,
+                    },
+                    {
+                      id: "tool-calls:thread:collapsed" as const,
+                      label: collapsedLabel,
+                      checked: !toolCalls.effectiveExpanded,
+                    },
+                    ...(toolCalls.hasOverride
+                      ? [
+                          {
+                            id: "tool-calls:thread:reset" as const,
+                            label: resolve(msg("Follow global default")),
+                            separatorBefore: true,
+                          },
+                        ]
+                      : []),
+                  ],
+                },
+                {
+                  id: "tool-calls:global" as const,
+                  label: resolve(msg("Global default")),
+                  detail: labelFor(toolCalls.globalExpanded),
+                  children: [
+                    {
+                      id: "tool-calls:global:expanded" as const,
+                      label: expandedLabel,
+                      checked: toolCalls.globalExpanded,
+                    },
+                    {
+                      id: "tool-calls:global:collapsed" as const,
+                      label: collapsedLabel,
+                      checked: !toolCalls.globalExpanded,
+                    },
+                  ],
+                },
+              ],
+            },
+          ];
+        })()
+      : []),
+    ...(state.inlineAssetsMenu
+      ? (() => {
+          const inlineAssets = state.inlineAssetsMenu;
+          const expandedLabel = resolve(
+            msg("Expanded", { $context: "inline asset preview state" }),
+          );
+          const collapsedLabel = resolve(
+            msg("Links only", { $context: "inline asset preview state" }),
+          );
+          const labelFor = (expanded: boolean) => (expanded ? expandedLabel : collapsedLabel);
+          return [
+            {
+              id: "inline-assets" as const,
+              label: resolve(msg("Inline previews")),
+              detail: labelFor(inlineAssets.effectiveExpanded),
+              icon: "file-text",
+              ...(!state.thinkingMenu && !state.toolCallsMenu ? { separatorBefore: true } : {}),
+              children: [
+                {
+                  id: "inline-assets:thread" as const,
+                  label: resolve(msg("This thread")),
+                  detail: labelFor(inlineAssets.effectiveExpanded),
+                  children: [
+                    {
+                      id: "inline-assets:thread:expanded" as const,
+                      label: expandedLabel,
+                      checked: inlineAssets.effectiveExpanded,
+                    },
+                    {
+                      id: "inline-assets:thread:collapsed" as const,
+                      label: collapsedLabel,
+                      checked: !inlineAssets.effectiveExpanded,
+                    },
+                    ...(inlineAssets.hasOverride
+                      ? [
+                          {
+                            id: "inline-assets:thread:reset" as const,
+                            label: resolve(msg("Follow global default")),
+                            separatorBefore: true,
+                          },
+                        ]
+                      : []),
+                  ],
+                },
+                {
+                  id: "inline-assets:global" as const,
+                  label: resolve(msg("Global default")),
+                  detail: labelFor(inlineAssets.globalExpanded),
+                  children: [
+                    {
+                      id: "inline-assets:global:expanded" as const,
+                      label: expandedLabel,
+                      checked: inlineAssets.globalExpanded,
+                    },
+                    {
+                      id: "inline-assets:global:collapsed" as const,
+                      label: collapsedLabel,
+                      checked: !inlineAssets.globalExpanded,
+                    },
+                  ],
+                },
+              ],
+            },
+          ];
+        })()
       : []),
     ...(state.supports.autoSettleOptOut
       ? [

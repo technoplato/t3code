@@ -21,7 +21,7 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
   useThreadActionMenu: () => ({ openMenu, closeMenu: () => {} }),
 }));
 
-import { render, stubGlobal } from "../../../test/render";
+import { fakeTimers, render, stubGlobal } from "../../../test/render";
 import { ChatHeader } from "./ChatHeader";
 
 function header(title: string) {
@@ -78,6 +78,23 @@ it("opens the thread menu on a desktop title click without waiting", async () =>
   using _bridge = stubGlobal("desktopBridge", {});
   await using screen = await render(header("New thread"));
   await screen.getByRole("button", { name: "Thread actions for New thread" }).click();
+  expect(openMenu).toHaveBeenCalledOnce();
+});
+
+it("opens the thread menu on a title long-click without reopening on release", async () => {
+  openMenu.mockClear();
+  await using screen = await render(header("New thread"));
+  using _timers = fakeTimers();
+
+  const button = screen.getByRole("button", { name: "Thread actions for New thread" }).element();
+  button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+  expect(openMenu).not.toHaveBeenCalled();
+
+  vi.advanceTimersByTime(400);
+  expect(openMenu).toHaveBeenCalledOnce();
+
+  button.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+  button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
   expect(openMenu).toHaveBeenCalledOnce();
 });
 

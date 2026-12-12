@@ -19,6 +19,7 @@ import { NativeAppBar } from "./NativeAppBar.android";
 import { useControlTheme } from "./useControlTheme";
 import { useToolbarLayout } from "./useToolbarLayout";
 
+const HISTORY_ICON = require("../../../assets/icons/history.xml");
 const SEARCH_ICON = require("../../../assets/icons/search.xml");
 const FILTER_ICON = require("../../../assets/icons/filter.xml");
 const FILTER_FILLED_ICON = require("../../../assets/icons/filter-filled.xml");
@@ -29,6 +30,10 @@ const ACTION_END_INSET = 4;
 export interface WorkspaceAppBarProps {
   readonly title: string;
   readonly titleContent?: ReactNode;
+  readonly history?: {
+    readonly accessibilityLabel: string;
+    readonly onPress: () => void;
+  };
   readonly search?: {
     readonly accessibilityLabel: string;
     readonly active: boolean;
@@ -129,11 +134,21 @@ export function WorkspaceAppBar(props: WorkspaceAppBarProps) {
  */
 function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
   const gt = useGT();
-  const { search, filter } = props;
+  const { history, search, filter } = props;
   const searching = search?.active === true;
   const { colors } = useControlTheme();
   const tint = colors["--color-header-foreground"];
   const { height, paddingTop, paddingBottom } = useToolbarLayout();
+  const historyButton = history ? (
+    // The bar draws the icon; this takes the touch so tapping opens the History sheet.
+    <Pressable
+      accessibilityLabel={history.accessibilityLabel}
+      accessibilityRole="button"
+      android_ripple={{ borderless: true, radius: 20 }}
+      onPress={history.onPress}
+      style={{ width: ACTION_SIZE, height: ACTION_SIZE }}
+    />
+  ) : null;
   const filterMenu = filter ? (
     <AndroidAnchoredMenu
       actions={filter.actions}
@@ -196,10 +211,13 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                 </View>
               </RNHostView>
             }
-            // Both slots always exist: Expo UI applies a child insert or removal a frame before the
+            // All slots always exist: Expo UI applies a child insert or removal a frame before the
             // other children's new props, so changing the slot count drew the wrong glyph mid-switch.
             nativeActions={
               <>
+                <Box contentAlignment="center" modifiers={[size(ACTION_SIZE, ACTION_SIZE)]}>
+                  <Icon source={HISTORY_ICON} size={24} tint={history ? tint : "transparent"} />
+                </Box>
                 <IconButton
                   enabled={search !== undefined}
                   onClick={search?.onOpen}
@@ -222,6 +240,17 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
               </>
             }
           />
+          {history ? (
+            <View
+              className="absolute"
+              style={{
+                right: ACTION_END_INSET + ACTION_SIZE * 2,
+                top: (height - ACTION_SIZE) / 2,
+              }}
+            >
+              {historyButton}
+            </View>
+          ) : null}
           {filter ? (
             <View
               className="absolute"

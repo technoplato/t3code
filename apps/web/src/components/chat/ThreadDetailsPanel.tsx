@@ -28,6 +28,7 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
+import { ThreadDetailsThinking } from "./ThreadDetailsThinking";
 import {
   ThreadDetailsContext,
   ThreadDetailsUsage,
@@ -321,6 +322,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                   showSideChats={visible.sideChats}
                 />
               ) : null}
+
+              {visible.thinking ? <ThreadDetailsThinking threadRef={activeThreadRef} /> : null}
 
               {visible.usage ? <ThreadDetailsUsage {...props.usage} /> : null}
 

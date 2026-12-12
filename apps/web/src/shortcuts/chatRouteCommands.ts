@@ -9,7 +9,9 @@ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { dispatchPreviewAction, type PreviewAction } from "../components/preview/previewActionBus";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
+import { closeThreadHistoryMenu } from "../components/sidebar/threadHistoryMenuStore";
 import { isBrowserSurfaceFocused } from "../lib/previewFocus";
+import { closeOpenModelPickers } from "../modelPickerVisibility";
 import { shouldCreateNewThreadInCurrentProject } from "../components/Sidebar.logic";
 import {
   createNewThreadHandler,
@@ -115,6 +117,8 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
 
   const startNewLocal: CommandHandler = (event) => {
     claim(event);
+    closeThreadHistoryMenu();
+    closeOpenModelPickers();
     // With no current or open project, such as when every project is archived, pick one.
     void startNewThreadFromContext(readThreadContext()).then((started) => {
       if (!started) openCommandPalette({ open: "new-thread-in" });
@@ -146,6 +150,8 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
         );
         if (environmentId === null) return;
         claim(event);
+        closeThreadHistoryMenu();
+        closeOpenModelPickers();
         void scratch.startScratchThread(environmentId);
       },
       "chat.new": (event) => {

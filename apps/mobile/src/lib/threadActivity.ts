@@ -38,7 +38,13 @@ import {
   type WorkLogToolLifecycleStatus,
   workEntryHiddenByToolCallVisibility,
 } from "@t3tools/client-runtime/work-log/presentation";
-import type { ToolCallVisibility } from "@t3tools/contracts/settings";
+import {
+  isThinkingShown,
+  resolveWorkLogDisplay,
+  shouldAutoExpandWorkContainer,
+  type ResolvedWorkLogDisplay,
+} from "@t3tools/client-runtime/work-log/thinking-visibility";
+import type { ThinkingVisibility, ToolCallVisibility } from "@t3tools/contracts/settings";
 import {
   resolveT3McpToolDefinition,
   type T3McpToolLogo,
@@ -378,7 +384,7 @@ const presentedActivityGroupsCache = new WeakMap<
     readonly isWorking: boolean;
     readonly activeTail: boolean;
     readonly locale: string | undefined;
-    readonly expandThinkingByDefault: boolean;
+    readonly thinkingVisibility: ThinkingVisibility;
     readonly expandToolCallsByDefault: boolean;
     readonly defaultExpandedByGroupId: ReadonlyMap<string, boolean>;
     readonly rows: ReadonlyArray<ThreadFeedEntry>;
@@ -1552,6 +1558,7 @@ function presentationRestart(
     previous.activeWorkStartedAt !== activeWorkStartedAt ||
     previous.runlessWorkActive !== runlessWorkActive ||
     previous.display.toolCallVisibility !== display.toolCallVisibility ||
+    previous.display.thinkingVisibility !== display.thinkingVisibility ||
     previous.display.revealedMessageId !== display.revealedMessageId ||
     Boolean(previous.display.expandThinkingByDefault) !==
       Boolean(display.expandThinkingByDefault) ||
@@ -1584,7 +1591,11 @@ function presentationRestart(
 
 const visibleActivityGroups = new WeakMap<
   ThreadFeedActivityGroup,
-  { readonly visibility: ToolCallVisibility; readonly group: ThreadFeedActivityGroup | null }
+  {
+    readonly visibility: ToolCallVisibility;
+    readonly showThinking: boolean;
+    readonly group: ThreadFeedActivityGroup | null;
+  }
 >();
 
 function zenKeepsActivity(activity: ThreadFeedActivity): boolean {
@@ -1602,21 +1613,27 @@ function zenKeepsActivity(activity: ThreadFeedActivity): boolean {
 function activityGroupForVisibility(
   entry: ThreadFeedActivityGroup,
   visibility: ToolCallVisibility,
+  showThinking: boolean,
 ): ThreadFeedActivityGroup | null {
   const cached = visibleActivityGroups.get(entry);
-  if (cached?.visibility === visibility) return cached.group;
-  const activities = entry.activities.filter((activity) =>
-    visibility === "zen"
+  if (cached?.visibility === visibility && cached.showThinking === showThinking)
+    return cached.group;
+  const activities = entry.activities.filter((activity) => {
+    if (activity.workEntry.itemType === "reasoning") {
+      return showThinking;
+    }
+    return visibility === "zen"
       ? zenKeepsActivity(activity)
-      : !workEntryHiddenByToolCallVisibility(activity.workEntry, visibility),
-  );
+      : visibility === "showAll" ||
+          !workEntryHiddenByToolCallVisibility(activity.workEntry, visibility);
+  });
   const group =
     activities.length === 0
       ? null
       : activities.length === entry.activities.length
         ? entry
         : { ...entry, activities };
-  visibleActivityGroups.set(entry, { visibility, group });
+  visibleActivityGroups.set(entry, { visibility, showThinking, group });
   return group;
 }
 
@@ -1709,8 +1726,137 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): string | null 
   return null;
 }
 
+/**
+ * Reconciles manual reasoning disclosures after the thread or global thinking visibility changes.
+ * Non-reasoning tool call disclosures stay untouched; manually opened mixed groups stay open
+ * while their nested reasoning traces collapse when thinking is no longer expanded by default.
+ */
+export function resetMobileReasoningDisclosures(input: {
+  readonly feed: ReadonlyArray<ThreadFeedEntry>;
+  readonly expandedWorkGroups: Readonly<Record<string, boolean>>;
+  readonly expandedWorkRows: Readonly<Record<string, boolean>>;
+  readonly collapsedTurnIds: ReadonlySet<RunId>;
+  readonly expandThinkingByDefault: boolean;
+}): {
+  readonly expandedWorkGroups: Record<string, boolean>;
+  readonly expandedWorkRows: Record<string, boolean>;
+  readonly collapsedTurnIds: Set<RunId>;
+} {
+  const nextExpandedWorkGroups: Record<string, boolean> = { ...input.expandedWorkGroups };
+  const nextExpandedWorkRows: Record<string, boolean> = { ...input.expandedWorkRows };
+  const nextCollapsedTurnIds = new Set(input.collapsedTurnIds);
+
+  for (const entry of input.feed) {
+    if (entry.type !== "activity-group") continue;
+    let allReasoning = true;
+    let hasReasoningWithDetail = false;
+    const reasoningIds: string[] = [];
+    for (const activity of entry.activities) {
+      if (activity.workEntry.itemType === "reasoning") {
+        reasoningIds.push(activity.id);
+        delete nextExpandedWorkRows[activity.id];
+        if ((activity.workEntry.detail?.trim() ?? "") !== "") {
+          hasReasoningWithDetail = true;
+        }
+      } else {
+        allReasoning = false;
+      }
+    }
+    if (reasoningIds.length === 0) continue;
+    if (allReasoning) {
+      for (const activity of entry.activities) {
+        delete nextExpandedWorkGroups[`work-group:${activity.id}`];
+      }
+    } else if (hasReasoningWithDetail) {
+      let hasManuallyExpandedMixedGroup = false;
+      for (const activity of entry.activities) {
+        const gid = `work-group:${activity.id}`;
+        if (input.expandThinkingByDefault) {
+          if (nextExpandedWorkGroups[gid] === false) {
+            delete nextExpandedWorkGroups[gid];
+          }
+        } else if (nextExpandedWorkGroups[gid] === true) {
+          hasManuallyExpandedMixedGroup = true;
+        }
+      }
+      if (!input.expandThinkingByDefault && hasManuallyExpandedMixedGroup) {
+        for (const id of reasoningIds) {
+          nextExpandedWorkRows[id] = false;
+        }
+      }
+    }
+    if (input.expandThinkingByDefault && hasReasoningWithDetail && entry.runId !== null) {
+      nextCollapsedTurnIds.delete(entry.runId);
+    }
+  }
+
+  return {
+    expandedWorkGroups: nextExpandedWorkGroups,
+    expandedWorkRows: nextExpandedWorkRows,
+    collapsedTurnIds: nextCollapsedTurnIds,
+  };
+}
+
+/**
+ * Reconciles manual non-reasoning tool-call disclosures after the thread or global tool-call
+ * expansion preference changes, leaving pure-reasoning disclosures untouched.
+ */
+export function resetMobileToolCallDisclosures(input: {
+  readonly feed: ReadonlyArray<ThreadFeedEntry>;
+  readonly expandedWorkGroups: Readonly<Record<string, boolean>>;
+  readonly expandedWorkRows: Readonly<Record<string, boolean>>;
+  readonly expandedTurnIds: ReadonlySet<RunId>;
+  readonly collapsedTurnIds: ReadonlySet<RunId>;
+  readonly expandToolCallsByDefault: boolean;
+}): {
+  readonly expandedWorkGroups: Record<string, boolean>;
+  readonly expandedWorkRows: Record<string, boolean>;
+  readonly expandedTurnIds: Set<RunId>;
+  readonly collapsedTurnIds: Set<RunId>;
+} {
+  const nextExpandedWorkGroups: Record<string, boolean> = { ...input.expandedWorkGroups };
+  const nextExpandedWorkRows: Record<string, boolean> = { ...input.expandedWorkRows };
+  const nextExpandedTurnIds = new Set(input.expandedTurnIds);
+  const nextCollapsedTurnIds = new Set(input.collapsedTurnIds);
+
+  for (const entry of input.feed) {
+    if (entry.type !== "activity-group") continue;
+    let hasToolActivity = false;
+    const isSubagentGroup = entry.activities[0]?.projectedItem.item.type === "subagent";
+    if (isSubagentGroup) {
+      hasToolActivity = true;
+      delete nextExpandedWorkRows[entry.id];
+    }
+    for (const activity of entry.activities) {
+      if (activity.workEntry.itemType !== "reasoning") {
+        hasToolActivity = true;
+        delete nextExpandedWorkRows[activity.id];
+      }
+    }
+    if (!hasToolActivity) continue;
+    for (const activity of entry.activities) {
+      delete nextExpandedWorkGroups[`work-group:${activity.id}`];
+    }
+    if (entry.runId !== null) {
+      if (input.expandToolCallsByDefault) {
+        nextCollapsedTurnIds.delete(entry.runId);
+      } else {
+        nextExpandedTurnIds.delete(entry.runId);
+      }
+    }
+  }
+
+  return {
+    expandedWorkGroups: nextExpandedWorkGroups,
+    expandedWorkRows: nextExpandedWorkRows,
+    expandedTurnIds: nextExpandedTurnIds,
+    collapsedTurnIds: nextCollapsedTurnIds,
+  };
+}
+
 export interface ThreadFeedDisplay {
   readonly toolCallVisibility: ToolCallVisibility;
+  readonly thinkingVisibility?: ThinkingVisibility;
   readonly revealedMessageId: MessageId | null;
   readonly expandThinkingByDefault?: boolean;
   readonly expandToolCallsByDefault?: boolean;
@@ -1770,6 +1916,7 @@ export function deriveThreadFeedPresentation(
   const retainedFeedIndices: number[] = [];
   const {
     toolCallVisibility,
+    thinkingVisibility,
     revealedMessageId,
     expandThinkingByDefault = false,
     expandToolCallsByDefault = false,
@@ -1777,6 +1924,13 @@ export function deriveThreadFeedPresentation(
     collapsedWorkGroupIds,
     expandedWorkRowIds,
   } = display;
+  const workLogDisplay = resolveWorkLogDisplay({
+    toolCallVisibility,
+    thinkingVisibility,
+    expandThinkingByDefault,
+    expandToolCallsByDefault,
+  });
+  const showThinking = isThinkingShown(workLogDisplay.thinking);
   const isWorking = activeWorkStartedAt !== null && latestRun?.status !== "preparing";
   const activeRunId = unsettledRunId(latestRun);
   const zen = toolCallVisibility === "zen";
@@ -1798,8 +1952,8 @@ export function deriveThreadFeedPresentation(
       if (!firstEntryByRun.has(runId)) firstEntryByRun.set(runId, index);
       lastEntryByRun.set(runId, index);
     }
-    if (entry.type === "activity-group" && toolCallVisibility !== "showAll") {
-      const shown = activityGroupForVisibility(entry, toolCallVisibility);
+    if (entry.type === "activity-group" && (toolCallVisibility !== "showAll" || !showThinking)) {
+      const shown = activityGroupForVisibility(entry, toolCallVisibility, showThinking);
       if (shown === null) continue;
       entry = shown;
     } else if (
@@ -1867,22 +2021,28 @@ export function deriveThreadFeedPresentation(
         }
       }
     }
-    if (expandToolCallsByDefault) return true;
-    if (!expandThinkingByDefault) return false;
+    let hasNonReasoningWork = false;
+    let hasExpandableReasoning = false;
     for (const entryId of fold.hiddenEntryIds) {
       const entry = sourceEntryById.get(entryId);
-      if (
-        entry?.type === "activity-group" &&
-        entry.activities.some(
-          (activity) =>
-            activity.workEntry.itemType === "reasoning" &&
-            (activity.workEntry.detail?.trim() ?? "") !== "",
-        )
-      ) {
-        return true;
+      if (entry?.type === "activity-group") {
+        for (const activity of entry.activities) {
+          if (activity.workEntry.itemType === "reasoning") {
+            if ((activity.workEntry.detail?.trim() ?? "") !== "") {
+              hasExpandableReasoning = true;
+            }
+          } else {
+            hasNonReasoningWork = true;
+          }
+        }
+      } else if (entry !== undefined) {
+        hasNonReasoningWork = true;
       }
     }
-    return false;
+    return shouldAutoExpandWorkContainer(workLogDisplay, {
+      hasNonReasoningWork,
+      hasExpandableReasoning,
+    });
   };
   const collapsedEntryIds = new Set<string>();
   for (const fold of foldsByAnchorId.values()) {
@@ -2003,8 +2163,7 @@ export function deriveThreadFeedPresentation(
         entry,
         expandedWorkGroupIds,
         collapsedWorkGroupIds,
-        expandThinkingByDefault,
-        expandToolCallsByDefault,
+        workLogDisplay,
         activeRunId,
         isWorking,
         isActiveTailGroup,
@@ -2214,8 +2373,7 @@ function appendPresentedFeedEntry(
   >,
   expandedWorkGroupIds: ReadonlySet<string>,
   collapsedWorkGroupIds: ReadonlySet<string> | undefined,
-  expandThinkingByDefault: boolean,
-  expandToolCallsByDefault: boolean,
+  workLogDisplay: ResolvedWorkLogDisplay,
   activeRunId: RunId | null,
   isWorking: boolean,
   activeTail: boolean,
@@ -2242,6 +2400,8 @@ function appendPresentedFeedEntry(
     return defaultExpanded;
   };
 
+  const effectiveExpandTools =
+    workLogDisplay.toolCalls._tag === "visible" && workLogDisplay.toolCalls.expandByDefault;
   let cached = presentedActivityGroupsCache.get(entry);
   if (
     !cached ||
@@ -2249,8 +2409,8 @@ function appendPresentedFeedEntry(
     cached.isWorking !== isWorking ||
     cached.activeTail !== activeTail ||
     cached.locale !== locale ||
-    cached.expandThinkingByDefault !== expandThinkingByDefault ||
-    cached.expandToolCallsByDefault !== expandToolCallsByDefault ||
+    cached.thinkingVisibility !== workLogDisplay.thinking._tag ||
+    cached.expandToolCallsByDefault !== effectiveExpandTools ||
     cached.rows.some(
       (row) =>
         row.type === "work-toggle" &&
@@ -2265,8 +2425,7 @@ function appendPresentedFeedEntry(
       entry,
       expandedWorkGroupIds,
       collapsedWorkGroupIds,
-      expandThinkingByDefault,
-      expandToolCallsByDefault,
+      workLogDisplay,
       defaultExpandedByGroupId,
       activeRunId,
       isWorking,
@@ -2278,8 +2437,8 @@ function appendPresentedFeedEntry(
       isWorking,
       activeTail,
       locale,
-      expandThinkingByDefault,
-      expandToolCallsByDefault,
+      thinkingVisibility: workLogDisplay.thinking._tag,
+      expandToolCallsByDefault: effectiveExpandTools,
       defaultExpandedByGroupId,
       rows,
     };
@@ -2295,8 +2454,7 @@ function appendActivityGroupRows(
   entry: ThreadFeedActivityGroup,
   expandedWorkGroupIds: ReadonlySet<string>,
   collapsedWorkGroupIds: ReadonlySet<string> | undefined,
-  expandThinkingByDefault: boolean,
-  expandToolCallsByDefault: boolean,
+  workLogDisplay: ResolvedWorkLogDisplay,
   defaultExpandedByGroupId: Map<string, boolean>,
   activeRunId: RunId | null,
   isWorking: boolean,
@@ -2334,8 +2492,7 @@ function appendActivityGroupRows(
       groupId,
       expandedWorkGroupIds,
       collapsedWorkGroupIds,
-      expandThinkingByDefault,
-      expandToolCallsByDefault,
+      workLogDisplay,
       defaultExpandedByGroupId,
       activeRunId,
       isWorking,
@@ -2380,22 +2537,23 @@ function appendToolGroupRows(
   groupId: string,
   expandedWorkGroupIds: ReadonlySet<string>,
   collapsedWorkGroupIds: ReadonlySet<string> | undefined,
-  expandThinkingByDefault: boolean,
-  expandToolCallsByDefault: boolean,
+  workLogDisplay: ResolvedWorkLogDisplay,
   defaultExpandedByGroupId: Map<string, boolean>,
   activeRunId: RunId | null,
   isWorking: boolean,
   activeTail: boolean,
   resolve: MessageResolver,
 ): void {
-  const defaultExpanded =
-    expandToolCallsByDefault ||
-    (expandThinkingByDefault &&
+  const defaultExpanded = shouldAutoExpandWorkContainer(workLogDisplay, {
+    hasNonReasoningWork: activities.some((activity) => activity.workEntry.itemType !== "reasoning"),
+    hasExpandableReasoning:
+      isThinkingShown(workLogDisplay.thinking) &&
       activities.some(
         (activity) =>
           activity.workEntry.itemType === "reasoning" &&
           (activity.workEntry.detail?.trim() ?? "") !== "",
-      ));
+      ),
+  });
   defaultExpandedByGroupId.set(groupId, defaultExpanded);
   const expanded = expandedWorkGroupIds.has(groupId)
     ? true

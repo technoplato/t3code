@@ -1490,6 +1490,42 @@ describe("environment query lifecycle", () => {
     }),
   );
 
+  it.effect.each([true, false])(
+    "loads thread history previews with server support %s",
+    (supported) =>
+      Effect.gen(function* () {
+        const preview = {
+          role: "assistant" as const,
+          text: "Finished the history summary.",
+          updatedAt: "2026-12-02T10:00:00.000Z",
+        };
+        let called = false;
+        const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
+          rpcSession: {
+            initialConfig: Effect.succeed({ threadHistoryPreviews: supported }),
+            client: {
+              [ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPreviews]: () => {
+                called = true;
+                return Effect.succeed({ fork: preview });
+              },
+            },
+          } as unknown as RpcSession.RpcSession,
+        });
+        const runtime = harness.runtime as unknown as Atom.AtomRuntime<
+          EnvironmentRegistry.EnvironmentRegistry | HttpClient.HttpClient
+        >;
+        const atom = createOrchestrationEnvironmentAtoms(runtime).threadHistoryPreviews({
+          environmentId: QUERY_ENVIRONMENT.environmentId,
+          input: { threadIds: [ThreadId.make("fork")] },
+        });
+        const registry = yield* mountEnvironmentQuery(atom);
+        expect(yield* readEnvironmentQuery(registry, atom)).toEqual(
+          supported ? { fork: preview } : {},
+        );
+        expect(called).toBe(supported);
+      }),
+  );
+
   it.effect("re-checks thread titles when one of their threads leaves the shell", () =>
     Effect.gen(function* () {
       const requests = yield* Queue.unbounded<Deferred.Deferred<Record<string, string>>>();

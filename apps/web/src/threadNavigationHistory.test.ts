@@ -3,7 +3,9 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  mergeThreadNavigationHistories,
   resolveThreadHistoryRows,
+  shellOpensToThreadVisits,
   THREAD_NAVIGATION_HISTORY_LIMIT,
   withoutThreadVisit,
   withThreadVisit,
@@ -122,5 +124,78 @@ describe("thread history rows", () => {
     expect(
       resolveThreadHistoryRows({ ...base, hidingAnywhere: true }).map((row) => row.threadId),
     ).toEqual(["live"]);
+  });
+
+  it("merges local, server, and shell open histories by recency and excludes deleted or archived opens", () => {
+    const localHistory: ReadonlyArray<ThreadVisit> = [
+      { ...details("shared", { title: "Local title" }), visitedAt: 300 },
+      { ...details("local-only"), visitedAt: 100 },
+    ];
+    const serverHistory: ReadonlyArray<ThreadVisit> = [
+      { ...details("shared", { title: "Server title" }), visitedAt: 300 },
+      { ...details("remote-recent", { environmentId: REMOTE }), visitedAt: 500 },
+    ];
+    const shellVisits = shellOpensToThreadVisits([
+      {
+        ...shell("opened-live", { title: "Opened on desktop" }),
+        opens: { openedAt: 400, score: 1, picks: [] },
+      },
+      {
+        ...shell("archived-open", { archivedAt: at }),
+        opens: { openedAt: 900, score: 1, picks: [] },
+      },
+      {
+        ...shell("deleted-open", { deletedAt: at }),
+        opens: { openedAt: 950, score: 1, picks: [] },
+      },
+      {
+        ...shell("never-opened"),
+        opens: null,
+      },
+    ]);
+
+    const merged = mergeThreadNavigationHistories([localHistory, serverHistory, shellVisits]);
+    expect(merged.map((entry) => [entry.environmentId, entry.threadId, entry.title])).toEqual([
+      [REMOTE, "remote-recent", "remote-recent"],
+      [LOCAL, "opened-live", "Opened on desktop"],
+      // First source (local) wins ties.
+      [LOCAL, "shared", "Local title"],
+      [LOCAL, "local-only", "local-only"],
+    ]);
+  });
+
+  it("excludes subagent threads from resolved history rows and shell open conversions", () => {
+    const subagentShell = {
+      ...shell("custom-subagent", { title: "Subagent worker" }),
+      lineage: { relationshipToParent: "subagent" as const },
+      opens: { openedAt: 999, score: 5, picks: [] },
+    };
+    const subagentVisits = visits(
+      "live",
+      "custom-subagent",
+      "thread:subagent:abc123",
+      "thread:delegated-task:xyz789",
+    );
+
+    expect(
+      resolveThreadHistoryRows({
+        history: subagentVisits,
+        shells: [shell("live", { title: "Live title" }), subagentShell],
+        hiddenThreadKeys: new Set(),
+        hidingAnywhere: false,
+        currentThread: null,
+      }).map((row) => row.threadId),
+    ).toEqual(["live"]);
+
+    expect(
+      shellOpensToThreadVisits([
+        {
+          ...shell("opened-live", { title: "Opened" }),
+          lineage: { relationshipToParent: null },
+          opens: { openedAt: 400, score: 1, picks: [] },
+        },
+        subagentShell,
+      ]).map((entry) => entry.threadId),
+    ).toEqual(["opened-live"]);
   });
 });

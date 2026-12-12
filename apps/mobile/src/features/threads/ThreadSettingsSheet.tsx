@@ -107,6 +107,7 @@ import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace
 import { threadAllowsProviderSwitch } from "../../state/thread-provider-switching";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { useLatestLimitAccountsView } from "../usage/limitAccountsSync";
 import type { ThreadSettingsModelSort } from "../../persistence/mobile-preferences";
 import { useNowMinuteMs } from "../../lib/clock";
 import { environmentIdsKey, limitsAutoRefreshSetAtom } from "../usage/usageLimitsRefresh";
@@ -133,6 +134,7 @@ import {
   modelFavoriteKey,
   loginQuotas,
   mostRemainingOrder,
+  pickerGroupOrder,
   pendingModelAfterPress,
   pendingModelForLogin,
   providerSectionIsCollapsed,
@@ -399,6 +401,7 @@ function ThreadSettingsSessionProvider(
   const messages = useMessages();
   const registry = use(RegistryContext);
   const preferences = useAtomValue(mobilePreferencesAtom);
+  const limitAccountsView = useLatestLimitAccountsView();
   const configs = useAtomValue(environmentServerConfigsAtom);
   const config = props.environmentId ? configs.get(props.environmentId) : undefined;
   const settings = config?.settings;
@@ -595,10 +598,17 @@ function ThreadSettingsSessionProvider(
     : props.optionDescriptors;
   const promptTraits = getPromptControlledTraits(displayedDescriptors, displayedPrompt);
   const displayedModel = pendingModel ?? appliedModel;
+  const quotasByLogin = loginQuotas({ groups: providerGroups, providers: config?.providers ?? [] });
+  const orderedGroups = pickerGroupOrder({
+    groups: providerGroups,
+    quotas: quotasByLogin,
+    providerOrder: limitAccountsView?.view.providerOrder,
+    now,
+  });
   const mostRemaining =
     modelSort === "mostRemaining"
       ? mostRemainingOrder({
-          groups: providerGroups,
+          groups: orderedGroups,
           selected: displayedModel,
           providers: config?.providers ?? [],
           now,
@@ -727,11 +737,11 @@ function ThreadSettingsSessionProvider(
   const value = {
     environmentId,
     providerInstanceId: props.providerInstanceId,
-    providerGroups: mostRemaining?.groups ?? providerGroups,
+    providerGroups: mostRemaining?.groups ?? orderedGroups,
     modelSort,
     selectModelSort,
     providerQuotas: mostRemaining?.quotas ?? NO_PROVIDER_QUOTAS,
-    loginQuotas: loginQuotas({ groups: providerGroups, providers: config?.providers ?? [] }),
+    loginQuotas: quotasByLogin,
     now,
     manageHidden,
     setManageHidden,

@@ -4,7 +4,9 @@ import { Pressable } from "react-native";
 
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { HoverEffect } from "../../components/ui/HoverEffect";
 import { Menu } from "../../components/ui/Menu";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 
 const ATTACHMENT_MENU_ACTIONS: MenuAction[] = [
   { id: "photos", title: msg("Photo Library"), image: "photo" },
@@ -26,10 +28,19 @@ export function ComposerAttachmentButton(props: {
       accessibilityLabel={gt("Add attachment")}
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled }}
-      className="size-[44px] shrink-0 items-center justify-center rounded-full active:opacity-70 disabled:opacity-50"
+      className={
+        IS_RUNNING_ON_VISION
+          ? "size-[52px] shrink-0 items-center justify-center rounded-full active:opacity-70 disabled:opacity-50"
+          : "size-[44px] shrink-0 items-center justify-center rounded-full active:opacity-70 disabled:opacity-50"
+      }
       disabled={props.disabled}
       onPress={props.supportsFiles ? undefined : () => void props.onPickMedia()}
     >
+      <HoverEffect
+        shape="circle"
+        effect="highlight"
+        enabled={!props.disabled && !props.supportsFiles}
+      />
       <SymbolView
         name="plus"
         size={Math.round((props.size === "large" ? 26 : 20) * scale)}

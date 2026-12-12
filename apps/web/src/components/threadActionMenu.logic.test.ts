@@ -90,4 +90,50 @@ describe("buildThreadActionMenuItems", () => {
     expect(selectItem).toBeDefined();
     expect(selectItem?.disabled).not.toBe(true);
   });
+
+  it("includes Open in new window when supported and keeps it enabled without operate access", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      canOpenInNewWindow: true,
+    });
+    const openItem = items.find((item) => item.id === "open-in-new-window");
+    expect(openItem).toBeDefined();
+    expect(openItem?.disabled).not.toBe(true);
+  });
+
+  it("includes Thinking and Tool calls submenus with thread and global options even without operate access", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      thinkingMenu: {
+        effective: "collapsed",
+        global: "expanded",
+        hasOverride: true,
+      },
+      toolCallsMenu: {
+        effectiveExpanded: false,
+        globalExpanded: true,
+        hasOverride: true,
+      },
+    });
+    const thinking = items.find((item) => item.id === "thinking");
+    const toolCalls = items.find((item) => item.id === "tool-calls");
+    expect(thinking?.disabled).not.toBe(true);
+    expect(thinking?.children?.map((child) => child.id)).toEqual([
+      "thinking:thread",
+      "thinking:global",
+    ]);
+    expect(
+      thinking?.children?.[0]?.children?.some((item) => item.id === "thinking:thread:reset"),
+    ).toBe(true);
+    expect(toolCalls?.disabled).not.toBe(true);
+    expect(toolCalls?.children?.map((child) => child.id)).toEqual([
+      "tool-calls:thread",
+      "tool-calls:global",
+    ]);
+    expect(
+      toolCalls?.children?.[0]?.children?.some((item) => item.id === "tool-calls:thread:reset"),
+    ).toBe(true);
+  });
 });

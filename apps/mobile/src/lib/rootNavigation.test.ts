@@ -17,9 +17,11 @@ vi.mock("@react-navigation/native", () => ({
 
 const {
   attachRootNavigation,
+  attachRootWorkspaceDetailSelector,
   flushRootNavigationQueue,
   linkToRootPath,
   rootNavigationRef,
+  selectRootWorkspaceDetail,
   whenRootNavigationReady,
 } = await import("./rootNavigation");
 
@@ -78,4 +80,24 @@ it("rejects an href without a leading slash, as useLinkTo does", () => {
   expect(toAction).toHaveBeenCalledExactlyOnceWith("/threads/env/t1");
   expect(dispatched).toEqual([{ target: "root", type: "NAVIGATE" }]);
   detach();
+});
+
+it("routes workspace detail selections through the attached layout selector when mounted", () => {
+  const detachNav = attachRootNavigation(fakeContainer());
+  const selector = vi.fn();
+  const fallback = vi.fn();
+  const detachSelector = attachRootWorkspaceDetailSelector(selector);
+  const detail = {
+    name: "Thread" as const,
+    params: { environmentId: "env-1", threadId: "thread-b" },
+  };
+
+  selectRootWorkspaceDetail(detail, undefined, fallback);
+  expect(selector).toHaveBeenCalledExactlyOnceWith(detail, undefined);
+  expect(fallback).not.toHaveBeenCalled();
+
+  detachSelector();
+  selectRootWorkspaceDetail(detail, undefined, fallback);
+  expect(fallback).toHaveBeenCalledOnce();
+  detachNav();
 });

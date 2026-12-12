@@ -1,7 +1,10 @@
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { useEffect, useEffectEvent } from "react";
+import { flushSync } from "react-dom";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { closeCommandPaletteWithoutReturnFocus } from "../../commandPaletteStore";
 import { resolveChatShortcutCommand, type ShortcutMatchContext } from "../../keybindings";
+import { closeThreadHistoryMenu } from "../sidebar/threadHistoryMenuStore";
 import { isTerminalCloseConfirmPending } from "../../lib/terminalCloseConfirm";
 import {
   preventRepeatedTerminalCloseShortcut,
@@ -27,6 +30,16 @@ const SIDE_CHAT_PANE_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "rightPanel.toggle",
   "rightPanel.close",
   "rightPanel.toggleMaximized",
+]);
+
+/** Menu-opening composer shortcuts that can hand off cleanly from an open command palette. */
+const PALETTE_HANDOFF_MENU_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
+  "modelPicker.toggle",
+  "composer.host",
+  "composer.effort",
+  "composer.mode",
+  "composer.workspace",
+  "composer.branch",
 ]);
 
 interface ChatShortcutsInput {
@@ -71,13 +84,15 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       event.stopPropagation();
       return;
     }
-    if (!input.enabled || isCommandPaletteOpen()) return;
+    if (!input.enabled) return;
+    const paletteOpen = isCommandPaletteOpen();
     const inSideChatPane = isInSideChatPane(event.target);
     const terminalFocusOwner = getTerminalFocusOwner();
     if (event.defaultPrevented && terminalFocusOwner === null) return;
     const shortcutContext = input.getShortcutContext(event.target);
 
     if (
+      !paletteOpen &&
       !inSideChatPane &&
       !shortcutContext.terminalFocus &&
       !shortcutContext.modelPickerOpen &&
@@ -93,11 +108,17 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       context: shortcutContext,
     });
     if (!command || (inSideChatPane && !SIDE_CHAT_PANE_COMMANDS.has(command))) return;
+    if (paletteOpen && !PALETTE_HANDOFF_MENU_COMMANDS.has(command)) return;
     const run =
       input.commands[command] ??
       composerShortcutCommands(input.composerRef, input.branchToolbarRef)[command] ??
       input.fallback(command);
-    if (!run || run({ event, terminalFocusOwner }) === false) return;
+    if (!run) return;
+    if (paletteOpen) {
+      flushSync(() => closeCommandPaletteWithoutReturnFocus());
+    }
+    if (run({ event, terminalFocusOwner }) === false) return;
+    closeThreadHistoryMenu();
     event.preventDefault();
     event.stopPropagation();
   });

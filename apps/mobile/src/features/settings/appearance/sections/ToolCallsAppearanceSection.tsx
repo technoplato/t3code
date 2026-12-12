@@ -1,13 +1,27 @@
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
-import type { ToolCallVisibility, WorkLogScrollHeight } from "@t3tools/contracts/settings";
+import {
+  resolveGlobalThinkingVisibility,
+  resolveToolCallDisplay,
+} from "@t3tools/client-runtime/work-log/thinking-visibility";
+import type {
+  ThinkingVisibility,
+  ToolCallVisibility,
+  WorkLogScrollHeight,
+} from "@t3tools/contracts/settings";
 import { AsyncResult } from "effect/reactivity";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../../../components/ui/AppText";
 import { ListChoiceRow } from "../../../../components/ui/ListChoiceRow";
-import { EXPAND_THINKING_BY_DEFAULT } from "../../../../persistence/mobile-preferences";
+import {
+  EXPAND_INLINE_ASSETS_BY_DEFAULT,
+  EXPAND_THINKING_BY_DEFAULT,
+} from "../../../../persistence/mobile-preferences";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../../state/preferences";
+import { markMobileGlobalInlineAssetsChange } from "../../../../state/thread-inline-assets";
+import { markMobileGlobalThinkingChange } from "../../../../state/thread-thinking";
+import { markMobileGlobalToolCallsChange } from "../../../../state/thread-tool-calls";
 import { useAtomCommand } from "../../../../state/use-atom-command";
 import { SettingsSection } from "../../components/SettingsSection";
 import { SettingsSwitchRow } from "../../components/SettingsSwitchRow";
@@ -20,6 +34,15 @@ const TOOL_CALL_VISIBILITY_OPTIONS: ReadonlyArray<{
   { value: "hideSuccessful", label: msg("Hide successful") },
   { value: "hideAll", label: msg("Hide all") },
   { value: "zen", label: msg("Zen", { $context: "tool call visibility: only final answers" }) },
+];
+
+const THINKING_VISIBILITY_OPTIONS: ReadonlyArray<{
+  readonly value: ThinkingVisibility;
+  readonly label: string;
+}> = [
+  { value: "expanded", label: msg("Expanded", { $context: "thinking visibility state" }) },
+  { value: "collapsed", label: msg("Collapsed", { $context: "thinking visibility state" }) },
+  { value: "hidden", label: msg("Hidden", { $context: "thinking visibility state" }) },
 ];
 
 const WORK_LOG_SCROLL_HEIGHT_OPTIONS: ReadonlyArray<{
@@ -38,12 +61,22 @@ export function ToolCallsAppearanceSection() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const loaded = AsyncResult.isSuccess(preferences);
   const selected = loaded ? (preferences.value.toolCallVisibility ?? "showAll") : null;
-  const expandThinkingByDefault = loaded
-    ? (preferences.value.expandThinkingByDefault ?? EXPAND_THINKING_BY_DEFAULT)
-    : false;
+  const thinkingVisibility = loaded
+    ? resolveGlobalThinkingVisibility({
+        thinkingVisibility: preferences.value.thinkingVisibility,
+        toolCallVisibility: preferences.value.toolCallVisibility,
+        expandThinkingByDefault: preferences.value.expandThinkingByDefault,
+        defaultExpanded: EXPAND_THINKING_BY_DEFAULT,
+      })
+    : null;
   const expandToolCallsByDefault = loaded
     ? (preferences.value.expandToolCallsByDefault ?? false)
     : false;
+  const expandInlineAssetsByDefault = loaded
+    ? (preferences.value.expandInlineAssetsByDefault ?? EXPAND_INLINE_ASSETS_BY_DEFAULT)
+    : EXPAND_INLINE_ASSETS_BY_DEFAULT;
+  const toolCallDisplay = resolveToolCallDisplay(selected ?? "showAll", expandToolCallsByDefault);
+  const toolCallsHidden = loaded && toolCallDisplay._tag !== "visible";
   const workLogScrollHeight = loaded ? (preferences.value.workLogScrollHeight ?? "default") : null;
 
   return (
@@ -72,25 +105,60 @@ export function ToolCallsAppearanceSection() {
       </View>
 
       <View className="gap-2">
+        <SettingsSection title={gt("Thinking in chat")}>
+          {THINKING_VISIBILITY_OPTIONS.map((option, index) => (
+            <ListChoiceRow
+              key={option.value}
+              label={m(option.label)}
+              selected={thinkingVisibility === option.value}
+              separated={index > 0}
+              disabled={thinkingVisibility === null}
+              onPress={() => {
+                markMobileGlobalThinkingChange();
+                void savePreferences({
+                  thinkingVisibility: option.value,
+                  expandThinkingByDefault: option.value === "expanded",
+                });
+              }}
+            />
+          ))}
+        </SettingsSection>
+        <Text className="px-2 text-sm text-foreground-muted">
+          <T>
+            Hide thinking traces, show collapsed one-line previews, or open them automatically. Can
+            also be overridden per thread from the title menu.
+          </T>
+        </Text>
+      </View>
+
+      <View className="gap-2">
         <SettingsSection title={gt("Default expansion")}>
           <SettingsSwitchRow
-            label={gt("Expand thinking by default")}
-            subtitle={gt("Open agent thinking and reasoning traces automatically")}
-            value={expandThinkingByDefault}
-            disabled={!loaded}
+            label={gt("Expand tool calls by default")}
+            subtitle={
+              toolCallsHidden
+                ? gt("Tool calls are currently hidden by Tool calls in chat")
+                : gt(
+                    "Open tool call groups, each tool call and subagent group, and completed turn summaries automatically",
+                  )
+            }
+            value={toolCallDisplay._tag === "visible" && toolCallDisplay.expandByDefault}
+            disabled={!loaded || toolCallsHidden}
             onValueChange={(value) => {
-              void savePreferences({ expandThinkingByDefault: value });
+              markMobileGlobalToolCallsChange();
+              void savePreferences({ expandToolCallsByDefault: value });
             }}
           />
           <SettingsSwitchRow
-            label={gt("Expand tool calls by default")}
+            label={gt("Expand inline previews by default")}
             subtitle={gt(
-              "Open tool call groups, each tool call and subagent group, and completed turn summaries automatically",
+              "Preview linked images, GIFs, PDF first pages, and Markdown documents inline in chat",
             )}
-            value={expandToolCallsByDefault}
+            value={expandInlineAssetsByDefault}
             disabled={!loaded}
             onValueChange={(value) => {
-              void savePreferences({ expandToolCallsByDefault: value });
+              markMobileGlobalInlineAssetsChange();
+              void savePreferences({ expandInlineAssetsByDefault: value });
             }}
           />
         </SettingsSection>

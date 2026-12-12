@@ -9,6 +9,7 @@ import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setu
 import { AppBar } from "../../components/ui/AppBar";
 import {
   StackActions,
+  useIsFocused,
   useNavigation,
   useRoute,
   type StaticScreenProps,
@@ -121,6 +122,9 @@ import {
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
 import { ThreadHeader } from "./ThreadHeader";
+import { useThreadHeaderTitleMenu } from "./useThreadHeaderTitleMenu";
+import { useThreadHistoryAction, useThreadHistoryMenu } from "./useThreadHistoryMenu";
+import { useRecordMobileThreadVisit } from "../../state/thread-navigation-history";
 import { resumeThread } from "./resume-thread";
 import {
   useAndroidWorkspaceBack,
@@ -147,12 +151,20 @@ const InspectorHeaderShownContext = createContext(false);
 function ThreadRouteFallbackLayout(props: { readonly children: ReactNode }) {
   const gt = useGT();
   const goBack = useWorkspaceBackNavigation();
+  const historyAction = useThreadHistoryAction();
+  const historyMenu = useThreadHistoryMenu();
   const inspectorHeaderShown = use(InspectorHeaderShownContext);
   return (
     <ThreadScreenFallback
       header={
         inspectorHeaderShown ? undefined : (
-          <AppBar title={gt("Thread")} onBackToList={goBack} hideBottomBorder />
+          <AppBar
+            title={gt("Thread")}
+            onBackToList={goBack}
+            backMenu={historyMenu}
+            actions={[historyAction]}
+            hideBottomBorder
+          />
         )
       }
     >
@@ -981,6 +993,14 @@ function ThreadRouteContent(
           connectionState: routeConnectionState,
           resolve: m,
         });
+  const detailSyncing =
+    creationState === null &&
+    Option.isNone(selectedThreadDetailState.error) &&
+    routeConnectionState === "connected" &&
+    (composer.selectedThreadDetailBehindShell ||
+      selectedThreadDetailState.status === "empty" ||
+      selectedThreadDetailState.status === "cached" ||
+      selectedThreadDetailState.status === "synchronizing");
   const connectionRetrying =
     routeConnectionState === "connecting" || routeConnectionState === "reconnecting";
   // Connection failures survive retries and app suspension.
@@ -1019,6 +1039,38 @@ function ThreadRouteContent(
       {...props.inspectorPresentation}
     />
   ) : null;
+  const isFocused = useIsFocused();
+  const isSubagentThread = selectedThread?.lineage.relationshipToParent === "subagent";
+  useRecordMobileThreadVisit(
+    selectedThread === null || isSubagentThread
+      ? null
+      : {
+          environmentId: selectedThread.environmentId,
+          threadId: selectedThread.id,
+          projectId: selectedThread.projectId,
+          title: selectedThread.title,
+        },
+    isFocused && !props.inspectorPresentation,
+  );
+  const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
+  const { titleMenu, customSnoozeSheet } = useThreadHeaderTitleMenu({
+    thread: selectedThread,
+    serverConfig,
+    onNewThreadOnBranch: (thread) => {
+      selectDetail({
+        name: "Thread",
+        params: {
+          draft: {
+            requestId: uuidv4(),
+            environmentId: String(thread.environmentId),
+            projectId: String(thread.projectId),
+            branch: thread.branch,
+            worktreePath: thread.worktreePath,
+          },
+        },
+      });
+    },
+  });
   if (!environmentId || !threadId || !selectedThread) {
     return (
       <>
@@ -1028,7 +1080,6 @@ function ThreadRouteContent(
     );
   }
 
-  const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
   const renderThreadRouteBody = () => (
     <>
       <GitActionProgressOverlay
@@ -1044,6 +1095,7 @@ function ThreadRouteContent(
               <ThreadHeader
                 title={selectedThread.title}
                 subtitle={threadStatusLabel ?? headerSubtitle}
+                titleMenu={titleMenu}
                 gitControls={threadGitControlProps}
                 hasThreadCwd={selectedThreadCwd !== null}
                 inspectorMode={inspectorMode}
@@ -1056,6 +1108,8 @@ function ThreadRouteContent(
           selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
           selectedThreadDetailRef={selectedThreadDetailRef}
           contentPresentation={contentPresentation}
+          detailSyncing={detailSyncing}
+          detailBehindShell={composer.selectedThreadDetailBehindShell}
           screenTone={connectionTone(
             routeConnectionState,
             routeEnvironmentRuntime?.connectionAwaitingApproval === true,
@@ -1140,8 +1194,10 @@ function ThreadRouteContent(
           onChangeUserInputCustomAnswer={requests.onChangeUserInputCustomAnswer}
           onSubmitUserInput={requests.onSubmitUserInput}
           onDismissUserInput={requests.onDismissUserInput}
+          suppressVisitTracking={props.inspectorPresentation !== undefined}
         />
       </>
+      {customSnoozeSheet}
     </>
   );
 

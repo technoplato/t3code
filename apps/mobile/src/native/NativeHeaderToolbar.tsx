@@ -42,7 +42,13 @@ type NativeStackHeaderVisibilityPriority = Extract<
   NativeStackHeaderItem,
   { type: "button" }
 >["visibilityPriority"];
-type NativeToolbarItem = NativeStackHeaderItem | HeaderBarButtonSearchBarPlacementItem;
+type NativeStackHeaderItemMenuWithPress = NativeStackHeaderItemMenu & {
+  readonly onPress?: () => void;
+};
+type NativeToolbarItem =
+  | NativeStackHeaderItem
+  | NativeStackHeaderItemMenuWithPress
+  | HeaderBarButtonSearchBarPlacementItem;
 type NativeStackOptionsWithToolbar = NativeStackNavigationOptions & {
   unstable_headerToolbarItems?: () => NativeToolbarItem[];
 };
@@ -176,7 +182,12 @@ function convertToolbarChild(
   if (typeName === "NativeHeaderToolbarMenu") {
     return {
       type: "menu",
-      label: typeof child.props.title === "string" ? child.props.title : "",
+      label:
+        typeof child.props.label === "string"
+          ? child.props.label
+          : typeof child.props.title === "string"
+            ? child.props.title
+            : "",
       accessibilityLabel:
         typeof child.props.accessibilityLabel === "string"
           ? child.props.accessibilityLabel
@@ -184,6 +195,9 @@ function convertToolbarChild(
       disabled: Boolean(child.props.disabled),
       axisBehavior: child.props.axisBehavior as NativeStackHeaderAxisBehavior,
       icon: iconFromProp(child.props.icon),
+      ...(typeof child.props.onPress === "function"
+        ? { onPress: register(child.props.onPress) }
+        : undefined),
       menu: {
         title: typeof child.props.title === "string" ? child.props.title : undefined,
         items: collectMenuItems(child.props.children, register),
@@ -312,6 +326,8 @@ function NativeHeaderToolbarMenu(_props: {
   readonly icon?: string;
   readonly identifier?: string;
   readonly inline?: boolean;
+  readonly label?: string;
+  readonly onPress?: () => void;
   readonly separateBackground?: boolean;
   readonly tintColor?: ColorValue;
   readonly title?: string;

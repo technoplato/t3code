@@ -13,6 +13,7 @@ import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { removeThreadVisit, useRecordThreadVisit } from "../threadNavigationHistory";
+import { removeThreadScrollPosition } from "../threadScrollPositions";
 import {
   useEnvironmentThreadRefs,
   useAnyEnvironmentHiding,
@@ -150,6 +151,7 @@ export function ThreadRouteView({
       const { clearPendingFileDropsForThread } = useSidebarPendingFileDropStore.getState();
       clearPendingFileDropsForThread(target.threadRef);
       removeThreadVisit(target.threadRef);
+      removeThreadScrollPosition(target.threadRef);
       if (environmentHasAnyThreads && !background) {
         void navigate({ to: "/", replace: true });
       }
@@ -227,9 +229,11 @@ export function ThreadRouteView({
   }
 
   // The detail stands in for a thread the shell leaves out; both carry its title and project.
+  // Subagent threads are inspected in the context of their parent and should not enter History.
   const visitedThread = serverThreadShell ?? unlistedThread;
+  const isSubagentThread = visitedThread?.lineage.relationshipToParent === "subagent";
   useRecordThreadVisit(
-    serverThreadRef !== null && visitedThread !== null
+    serverThreadRef !== null && visitedThread !== null && !isSubagentThread
       ? {
           environmentId: serverThreadRef.environmentId,
           threadId: serverThreadRef.threadId,

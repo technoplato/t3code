@@ -560,6 +560,9 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   expandThinkingByDefault: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   expandToolCallsByDefault: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  expandInlineAssetsByDefault: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
   workLogScrollHeight: WorkLogScrollHeight.pipe(
     Schema.withDecodingDefault(Effect.succeed("default" as const)),
   ),
@@ -2267,6 +2270,7 @@ export const ClientSettingsPatch = Schema.Struct({
   thinkingVisibility: Schema.optionalKey(Schema.NullOr(ThinkingVisibility)),
   expandThinkingByDefault: Schema.optionalKey(Schema.Boolean),
   expandToolCallsByDefault: Schema.optionalKey(Schema.Boolean),
+  expandInlineAssetsByDefault: Schema.optionalKey(Schema.Boolean),
   workLogScrollHeight: Schema.optionalKey(WorkLogScrollHeight),
   screenReaderAnnouncements: Schema.optionalKey(ScreenReaderAnnouncements),
   screenReaderWindowTitle: Schema.optionalKey(Schema.Boolean),

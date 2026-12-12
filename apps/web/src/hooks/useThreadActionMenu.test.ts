@@ -110,14 +110,22 @@ vi.mock("./useCopyToClipboard", () => ({
 vi.mock("./useHandleNewThread", () => ({
   useNewThreadHandler: () => async () => recordEffect("draft"),
 }));
-vi.mock("./useSettings", () => ({
-  useClientSettings: (select: (settings: unknown) => unknown) =>
-    select({
-      confirmThreadDelete: true,
-      confirmThreadArchive: true,
-      timestampFormat: "12-hour",
-    }),
-}));
+vi.mock("./useSettings", () => {
+  const settings = {
+    confirmThreadDelete: true,
+    confirmThreadArchive: true,
+    timestampFormat: "12-hour",
+    toolCallVisibility: "showAll",
+    thinkingVisibility: "collapsed",
+    expandThinkingByDefault: false,
+    expandToolCallsByDefault: false,
+  };
+  return {
+    getClientSettings: () => settings,
+    updateClientSettings: vi.fn(),
+    useClientSettings: (select: (value: unknown) => unknown) => select(settings),
+  };
+});
 vi.mock("./useThreadActions", () => ({
   canTurnThreadIntoProject: () => false,
   useThreadActions: () =>

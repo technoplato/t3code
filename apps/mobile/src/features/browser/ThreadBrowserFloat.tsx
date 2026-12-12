@@ -8,7 +8,9 @@ import { Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { HoverEffect } from "../../components/ui/HoverEffect";
 import { useAppForeground } from "../../lib/appState";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { browserTabTitle } from "./browserTabs";
 import { PreviewStreamWebView } from "./PreviewStreamWebView";
@@ -132,11 +134,21 @@ function FloatingBrowserPlayer(props: {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={gt("Close floating preview")}
-        hitSlop={8}
+        hitSlop={IS_RUNNING_ON_VISION ? 10 : 8}
         onPress={props.onClose}
-        className="absolute right-1.5 top-1.5 size-6 items-center justify-center rounded-full bg-black/55"
+        className={
+          IS_RUNNING_ON_VISION
+            ? "absolute right-2 top-2 size-10 items-center justify-center rounded-full bg-black/55"
+            : "absolute right-1.5 top-1.5 size-6 items-center justify-center rounded-full bg-black/55"
+        }
       >
-        <SymbolView name="xmark" size={11} tintColor="#ffffff" type="monochrome" />
+        <HoverEffect shape="circle" />
+        <SymbolView
+          name="xmark"
+          size={IS_RUNNING_ON_VISION ? 14 : 11}
+          tintColor="#ffffff"
+          type="monochrome"
+        />
       </Pressable>
     </Animated.View>
   );

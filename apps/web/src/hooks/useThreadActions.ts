@@ -55,7 +55,10 @@ import { usePreviewMiniPlayerStore } from "../previewMiniPlayerStore";
 import { clearThreadPreviewState } from "../previewStateStore";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
+import { useThreadThinkingStore } from "../threadThinkingStore";
+import { useThreadToolCallStore } from "../threadToolCallStore";
 import { removeThreadVisit } from "../threadNavigationHistory";
+import { removeThreadScrollPosition } from "../threadScrollPositions";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
 import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "../worktreeCleanup";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
@@ -272,6 +275,8 @@ function clearDeletedThreadPanelState(ref: ScopedThreadRef) {
   useRightPanelStore.getState().removeThread(ref);
   useDiffPanelStore.getState().removeThread(ref);
   usePreviewMiniPlayerStore.getState().removeThread(ref);
+  useThreadThinkingStore.getState().removeThread(ref);
+  useThreadToolCallStore.getState().removeThread(ref);
 }
 
 /** A No project thread that already has its own folder, on a server that can promote it. */
@@ -503,6 +508,7 @@ export function useThreadActions() {
           releaseComposerDraftUploads(ref);
           clearComposerDraftForThread(ref);
           removeThreadVisit(ref);
+          removeThreadScrollPosition(ref);
         }
         expireThreadUndos(target, [...LIST_PLACEMENT_UNDO_KINDS, "archive"]);
         refreshArchivedThreadsForEnvironment(target.environmentId);
@@ -641,6 +647,7 @@ export function useThreadActions() {
     releaseComposerDraftUploads(threadRef);
     clearComposerDraftForThread(threadRef);
     removeThreadVisit(threadRef);
+    removeThreadScrollPosition(threadRef);
     // The server deletes the thread's side chats with it.
     for (const entry of threads) {
       if (entry.lineage.sideChat !== true || entry.lineage.parentThreadId !== threadRef.threadId) {
@@ -650,6 +657,7 @@ export function useThreadActions() {
       releaseComposerDraftUploads(sideChatRef);
       clearComposerDraftForThread(sideChatRef);
       removeThreadVisit(sideChatRef);
+      removeThreadScrollPosition(sideChatRef);
     }
     clearProjectDraftThreadById(
       scopeProjectRef(threadRef.environmentId, thread.projectId),

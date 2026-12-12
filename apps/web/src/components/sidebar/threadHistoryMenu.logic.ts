@@ -1,0 +1,222 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { hasUnseenRunFailure, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts";
+import { msg } from "gt-react";
+
+import { m, type MessageResolver } from "../../i18n/messages";
+import { parseTimestampDate } from "../../timestampFormat";
+import {
+  hasUnseenCompletion,
+  resolveSidebarRowStatus,
+  resolveThreadLastVisitedAt,
+  resolveWorkingStartedAt,
+} from "../Sidebar.logic";
+
+export type ThreadHistoryStatusKind =
+  | "preparing"
+  | "working"
+  | "waiting"
+  | "approval"
+  | "input"
+  | "request"
+  | "limited"
+  | "failed"
+  | "woke"
+  | "done"
+  | "stopped";
+
+export interface ThreadHistoryStatusBadge {
+  readonly kind: ThreadHistoryStatusKind;
+  readonly label: string;
+  readonly startedAt: string | null;
+}
+
+export interface ThreadHistorySummary {
+  readonly role: "assistant" | "user" | "status";
+  readonly text: string;
+}
+
+export interface ThreadHistoryItemPresentation {
+  readonly status: ThreadHistoryStatusBadge | null;
+  readonly readState: "unread" | "read" | null;
+  readonly summary: ThreadHistorySummary | null;
+  readonly activityTimestamp: string | null;
+  readonly visitedTimestamp: string | null;
+  readonly showVisitedTime: boolean;
+}
+
+const VISITED_TIME_DIFF_THRESHOLD_MS = 60_000;
+
+function compactFallbackText(text: string | null | undefined, maxChars = 220): string | null {
+  if (!text) return null;
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (cleaned.length === 0) return null;
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, maxChars).trimEnd()}…`;
+}
+
+function resolveFallbackSummary(
+  shell: EnvironmentThreadShell | undefined,
+): ThreadHistorySummary | null {
+  if (shell === undefined) return null;
+  const errorText = compactFallbackText(shell.source.lastError);
+  if (errorText !== null) {
+    return { role: "status", text: errorText };
+  }
+  const goalObjective = compactFallbackText(shell.goal?.objective);
+  if (goalObjective !== null) {
+    return { role: "status", text: goalObjective };
+  }
+  return null;
+}
+
+export function resolveThreadHistoryItemPresentation(
+  input: {
+    readonly shell: EnvironmentThreadShell | undefined;
+    readonly preview: OrchestrationV2ThreadHistoryPreview | undefined;
+    readonly visitedAt: number;
+    readonly localLastVisitedAt: string | undefined;
+    readonly nowIso: string;
+  },
+  resolve: MessageResolver = m,
+): ThreadHistoryItemPresentation {
+  const { shell, preview, visitedAt, localLastVisitedAt, nowIso } = input;
+  const visitedTimestamp =
+    Number.isFinite(visitedAt) && visitedAt > 0 ? new Date(visitedAt).toISOString() : null;
+
+  let status: ThreadHistoryStatusBadge | null = null;
+  let readState: "unread" | "read" | null = null;
+
+  if (shell !== undefined) {
+    const lastVisitedAt = resolveThreadLastVisitedAt(shell.lastVisitedAt, localLastVisitedAt);
+    const threadWithVisit = { ...shell, lastVisitedAt };
+    const rowStatus = resolveSidebarRowStatus(threadWithVisit);
+    const unseenCompletion = hasUnseenCompletion(threadWithVisit);
+    const unseenFailure = hasUnseenRunFailure(threadWithVisit);
+    const wokeAt = threadWokeAt(shell, { now: nowIso });
+    const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
+    const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
+    const isWoke =
+      wokeAtDate !== null &&
+      (lastVisitedDate === null || lastVisitedDate < wokeAtDate) &&
+      shell.settledOverride !== "settled";
+    const isUnread = unseenCompletion || unseenFailure || isWoke;
+
+    if (rowStatus === "preparing") {
+      status = {
+        kind: "preparing",
+        label: resolve(msg("Setting up")),
+        startedAt: resolveWorkingStartedAt(shell),
+      };
+    } else if (rowStatus === "working") {
+      status = {
+        kind: "working",
+        label: resolve(
+          shell.goal?.status === "active"
+            ? msg("Goal", { $context: "thread status: working on a goal" })
+            : msg("Working", { $context: "thread status" }),
+        ),
+        startedAt: resolveWorkingStartedAt(shell),
+      };
+    } else if (rowStatus === "waiting") {
+      status = {
+        kind: "waiting",
+        label: resolve(msg("Waiting", { $context: "thread status" })),
+        startedAt: null,
+      };
+    } else if (rowStatus === "approval") {
+      status = {
+        kind: "approval",
+        label: resolve(msg("Approval", { $context: "thread status: needs approval" })),
+        startedAt: null,
+      };
+    } else if (rowStatus === "input") {
+      status = {
+        kind: "input",
+        label: resolve(msg("Input", { $context: "thread status: needs user input" })),
+        startedAt: null,
+      };
+    } else if (rowStatus === "request") {
+      status = {
+        kind: "request",
+        label: resolve(msg("Request", { $context: "thread status: guest request" })),
+        startedAt: null,
+      };
+    } else if (rowStatus === "limited") {
+      status = {
+        kind: "limited",
+        label: resolve(msg("Limited", { $context: "thread status: usage limited" })),
+        startedAt: null,
+      };
+    } else if (rowStatus === "failed") {
+      status = {
+        kind: "failed",
+        label: resolve(msg("Failed", { $context: "thread status" })),
+        startedAt: null,
+      };
+    } else if (isWoke) {
+      status = {
+        kind: "woke",
+        label: resolve(msg("Woke", { $context: "thread status: woke from snooze" })),
+        startedAt: null,
+      };
+    } else if (
+      shell.latestRun?.status === "interrupted" ||
+      shell.latestRun?.status === "cancelled"
+    ) {
+      status = {
+        kind: "stopped",
+        label: resolve(msg("Stopped", { $context: "thread status" })),
+        startedAt: null,
+      };
+    } else if (shell.latestRun !== null || preview !== undefined) {
+      status = {
+        kind: "done",
+        label: resolve(msg("Done", { $context: "thread status" })),
+        startedAt: null,
+      };
+    }
+
+    if (isUnread) {
+      readState = "unread";
+    } else if (rowStatus !== "preparing" && rowStatus !== "working" && rowStatus !== "waiting") {
+      readState = "read";
+    }
+  } else {
+    if (preview !== undefined) {
+      status = {
+        kind: "done",
+        label: resolve(msg("Done", { $context: "thread status" })),
+        startedAt: null,
+      };
+    }
+    readState = "read";
+  }
+
+  const summary: ThreadHistorySummary | null =
+    preview !== undefined && preview.text.length > 0
+      ? { role: preview.role, text: preview.text }
+      : resolveFallbackSummary(shell);
+
+  const activityTimestamp =
+    shell?.latestRun?.completedAt ??
+    preview?.updatedAt ??
+    shell?.updatedAt ??
+    visitedTimestamp ??
+    null;
+
+  const activityMs = activityTimestamp !== null ? Date.parse(activityTimestamp) : Number.NaN;
+  const showVisitedTime =
+    visitedTimestamp !== null &&
+    (Number.isNaN(activityMs) ||
+      Math.abs(activityMs - visitedAt) >= VISITED_TIME_DIFF_THRESHOLD_MS);
+
+  return {
+    status,
+    readState,
+    summary,
+    activityTimestamp,
+    visitedTimestamp,
+    showVisitedTime,
+  };
+}

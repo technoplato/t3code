@@ -12,8 +12,14 @@ import {
 } from "../../persistence/imperative";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadShells } from "../../state/threads";
+import { unreadNotificationsAtom } from "../agent-awareness/unreadNotifications";
+import {
+  unreadNotificationsSignature,
+  type UnreadNotificationItem,
+} from "../agent-awareness/unreadNotifications.logic";
 import {
   activeThreadRef,
+  buildIosUnreadNotificationQuickActions,
   buildShortcutActions,
   shortcutHref,
   withRecentThreadShortcut,
@@ -104,9 +110,11 @@ export function createRecentThreadShortcuts(dependencies: RecentThreadShortcutsD
 }
 
 let installedRecents: ReturnType<typeof createRecentThreadShortcuts> | null = null;
+let installedIosRepublish: (() => void) | null = null;
 
 export function republishAppShortcuts(): void {
   installedRecents?.republish();
+  installedIosRepublish?.();
 }
 
 const activeThreadRefAtom = Atom.make<ScopedThreadRef | null>(null).pipe(
@@ -155,6 +163,36 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     const href = shortcutHref(action);
     if (href !== null) navigate(href);
   });
+  if (Platform.OS === "ios") {
+    let lastSignature: string | null = null;
+    const publishIosQuickActions = (
+      items: ReadonlyArray<UnreadNotificationItem>,
+      force = false,
+    ) => {
+      const signature = unreadNotificationsSignature(items);
+      if (!force && signature === lastSignature) return;
+      lastSignature = signature;
+      void QuickActions.setItems(buildIosUnreadNotificationQuickActions(items)).catch(
+        (error: unknown) => {
+          console.warn("[app-shortcuts] failed to update iOS quick actions", error);
+        },
+      );
+    };
+    const republish = () => {
+      publishIosQuickActions(appAtomRegistry.get(unreadNotificationsAtom), true);
+    };
+    installedIosRepublish = republish;
+    const unsubscribeUnread = appAtomRegistry.subscribe(
+      unreadNotificationsAtom,
+      (items) => publishIosQuickActions(items),
+      { immediate: true },
+    );
+    return () => {
+      if (installedIosRepublish === republish) installedIosRepublish = null;
+      subscription.remove();
+      unsubscribeUnread();
+    };
+  }
   if (Platform.OS !== "android") return () => subscription.remove();
 
   const recents = createRecentThreadShortcuts({

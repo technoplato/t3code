@@ -34,40 +34,51 @@ public final class T3KeyboardCommandsView: ExpoView {
   }
 
   public override var keyCommands: [UIKeyCommand]? {
-    let isPad = UIDevice.current.userInterfaceIdiom == .pad
+    let supportsDesktopShortcuts =
+      traitCollection.userInterfaceIdiom == .pad || T3VisionRuntime.isRunningOnVision
     var commands = [
-      enabledCommand("newTask", input: "n", modifiers: .command, action: #selector(newTask), title: "New Task"),
-      enabledCommand("focusSearch", input: "f", modifiers: .command, action: #selector(focusSearch), title: "Find"),
-      isPad
-        ? enabledCommand("commandPalette", input: "k", modifiers: .command, action: #selector(openCommandPalette), title: "Command Palette")
+      enabledCommand("newTask", input: "n", modifiers: .command, action: #selector(newTask), title: "New Thread"),
+      enabledCommand("focusSearch", input: "f", modifiers: .command, action: #selector(focusSearch), title: "Find in Current View"),
+      supportsDesktopShortcuts
+        ? enabledCommand("commandPalette", input: "k", modifiers: .command, action: #selector(openCommandPalette), title: "Open Command Palette")
         : enabledCommand("focusSearch", input: "k", modifiers: .command, action: #selector(focusSearch), title: "Focus Search"),
-      enabledCommand("paletteNext", input: UIKeyCommand.inputDownArrow, modifiers: [], action: #selector(paletteNext), title: "Next Result"),
-      enabledCommand("palettePrevious", input: UIKeyCommand.inputUpArrow, modifiers: [], action: #selector(palettePrevious), title: "Previous Result"),
+      enabledCommand("paletteNext", input: UIKeyCommand.inputDownArrow, modifiers: [], action: #selector(paletteNext), title: "Next Palette Result"),
+      enabledCommand("palettePrevious", input: UIKeyCommand.inputUpArrow, modifiers: [], action: #selector(palettePrevious), title: "Previous Palette Result"),
       enabledCommand("paletteDismiss", input: UIKeyCommand.inputEscape, modifiers: [], action: #selector(paletteDismiss), title: "Close Command Palette"),
-      enabledCommand("back", input: "[", modifiers: .command, action: #selector(goBack), title: "Back"),
+      enabledCommand("back", input: "[", modifiers: .command, action: #selector(goBack), title: "Go Back"),
       enabledCommand("files", input: "f", modifiers: [.command, .shift], action: #selector(openFiles), title: "Open Files"),
       enabledCommand("terminal", input: "t", modifiers: [.command, .shift], action: #selector(openTerminal), title: "Open Terminal"),
-      enabledCommand("review", input: "r", modifiers: [.command, .shift], action: #selector(openReview), title: "Open Review"),
+      enabledCommand("review", input: "r", modifiers: [.command, .shift], action: #selector(openReview), title: "Review Changes"),
       enabledCommand(
         "copyThreadReference",
         input: "c",
         modifiers: [.command, .shift],
         action: #selector(copyThreadReference),
-        title: "Copy PR Link or Thread"
+        title: "Copy Thread or PR Link"
       ),
       enabledCommand("toggleSidebar", input: "\\", modifiers: .command, action: #selector(handleToggleSidebar), title: "Toggle Sidebar"),
-      enabledCommand("cycleHost", input: "h", modifiers: [.command, .shift], action: #selector(cycleHost), title: "Next Machine"),
+      enabledCommand("cycleHost", input: "h", modifiers: [.command, .shift], action: #selector(cycleHost), title: "Switch Environment"),
       enabledCommand("previousMessage", input: UIKeyCommand.inputUpArrow, modifiers: .command, action: #selector(previousMessage), title: "Previous Message"),
       enabledCommand("nextMessage", input: UIKeyCommand.inputDownArrow, modifiers: .command, action: #selector(nextMessage), title: "Next Message"),
     ].compactMap { $0 }
-    if isPad {
+    if UIApplication.shared.supportsMultipleScenes,
+      let newWindowCommand = enabledCommand(
+        "newWindow",
+        input: "n",
+        modifiers: [.command, .shift],
+        action: #selector(openNewWindow),
+        title: "New Window"
+      ) {
+      commands.append(newWindowCommand)
+    }
+    if supportsDesktopShortcuts {
       commands += (1...9).compactMap { index in
         enabledCommand(
           "thread.jump.\(index)",
           input: String(index),
           modifiers: .command,
           action: #selector(jumpToThread(_:)),
-          title: "Go to Thread \(index)"
+          title: "Open Thread \(index)"
         )
       }
     }
@@ -144,6 +155,7 @@ public final class T3KeyboardCommandsView: ExpoView {
   }
 
   @objc private func newTask() { emit("newTask") }
+  @objc private func openNewWindow() { emit("newWindow") }
   @objc private func openCommandPalette() { emit("commandPalette") }
   @objc private func paletteNext() { emit("paletteNext") }
   @objc private func palettePrevious() { emit("palettePrevious") }

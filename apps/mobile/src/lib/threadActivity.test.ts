@@ -30,6 +30,7 @@ import {
   createThreadFeedCache,
   deriveThreadFeedPresentation,
   messageFoldRunId,
+  resetMobileToolCallDisclosures,
   type ThreadFeedCache,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
@@ -2478,12 +2479,73 @@ it("expands thinking and tool call folds/groups by default and honors collapse o
       expandToolCallsByDefault: true,
     },
   );
+  // Reasoning-only turn stays collapsed when only expandToolCallsByDefault is enabled.
+  expect(
+    toolsExpanded.find((row) => row.type === "run-fold" && row.runId === thoughtRunId),
+  ).toMatchObject({ expanded: false });
   expect(
     toolsExpanded.find((row) => row.type === "run-fold" && row.runId === toolRunId),
   ).toMatchObject({ expanded: true });
   const toolToggles = toolsExpanded.filter((row) => row.type === "work-toggle");
-  expect(toolToggles.length).toBe(2);
-  expect(toolToggles.every((row) => row.expanded)).toBe(true);
+  expect(toolToggles.length).toBe(1);
+  expect(toolToggles[0]).toMatchObject({ expanded: true });
+
+  // Explicit thinkingVisibility="expanded" reveals thinking even in Zen mode while keeping tools hidden.
+  const zenWithThinking = deriveThreadFeedPresentation(
+    feed,
+    latestRun,
+    new Set(),
+    new Set(),
+    null,
+    false,
+    cache,
+    {
+      toolCallVisibility: "zen",
+      thinkingVisibility: "expanded",
+      revealedMessageId: null,
+    },
+  );
+  expect(
+    zenWithThinking.some(
+      (row) =>
+        row.type === "activity-group" &&
+        row.activities.some((activity) => activity.workEntry.itemType === "reasoning"),
+    ),
+  ).toBe(true);
+  expect(
+    zenWithThinking.some(
+      (row) =>
+        row.type === "activity-group" &&
+        row.activities.some((activity) => activity.workEntry.itemType === "command_execution"),
+    ),
+  ).toBe(false);
+
+  // Explicit thinkingVisibility="hidden" omits reasoning even when toolCallVisibility is showAll.
+  const hiddenThinking = deriveThreadFeedPresentation(
+    feed,
+    latestRun,
+    new Set(),
+    new Set(),
+    null,
+    false,
+    cache,
+    {
+      toolCallVisibility: "showAll",
+      thinkingVisibility: "hidden",
+      revealedMessageId: null,
+      expandToolCallsByDefault: true,
+    },
+  );
+  expect(
+    hiddenThinking.some(
+      (row) =>
+        row.type === "activity-group" &&
+        row.activities.some((activity) => activity.workEntry.itemType === "reasoning"),
+    ),
+  ).toBe(false);
+  expect(
+    hiddenThinking.find((row) => row.type === "run-fold" && row.runId === toolRunId),
+  ).toMatchObject({ expanded: true });
 
   // Keeping an open thinking group keeps its settled run fold open when the turn finishes.
   const thoughtGroupId = thoughtToggle?.type === "work-toggle" ? thoughtToggle.groupId : "";
@@ -2506,4 +2568,55 @@ it("expands thinking and tool call folds/groups by default and honors collapse o
   expect(
     keptOpenFold.find((row) => row.type === "work-toggle" && row.groupId === thoughtGroupId),
   ).toMatchObject({ expanded: true });
+
+  // Resetting tool call disclosures clears tool row/group/turn overrides while leaving pure-reasoning disclosures intact.
+  const toolActivityEntry = feed.find(
+    (entry) =>
+      entry.type === "activity-group" &&
+      entry.activities.some((activity) => activity.workEntry.itemType === "command_execution"),
+  );
+  const thoughtActivityEntry = feed.find(
+    (entry) =>
+      entry.type === "activity-group" &&
+      entry.activities.every((activity) => activity.workEntry.itemType === "reasoning"),
+  );
+  const toolActivityId =
+    toolActivityEntry?.type === "activity-group" ? toolActivityEntry.activities[0]!.id : "";
+  const thoughtActivityId =
+    thoughtActivityEntry?.type === "activity-group" ? thoughtActivityEntry.activities[0]!.id : "";
+
+  const collapsedTools = resetMobileToolCallDisclosures({
+    feed,
+    expandedWorkGroups: {
+      [`work-group:${toolActivityId}`]: true,
+      [`work-group:${thoughtActivityId}`]: true,
+    },
+    expandedWorkRows: {
+      [toolActivityId]: true,
+      [thoughtActivityId]: true,
+    },
+    expandedTurnIds: new Set([toolRunId, thoughtRunId]),
+    collapsedTurnIds: new Set(),
+    expandToolCallsByDefault: false,
+  });
+  expect(collapsedTools.expandedWorkGroups[`work-group:${toolActivityId}`]).toBeUndefined();
+  expect(collapsedTools.expandedWorkGroups[`work-group:${thoughtActivityId}`]).toBe(true);
+  expect(collapsedTools.expandedWorkRows[toolActivityId]).toBeUndefined();
+  expect(collapsedTools.expandedWorkRows[thoughtActivityId]).toBe(true);
+  expect(collapsedTools.expandedTurnIds.has(toolRunId)).toBe(false);
+  expect(collapsedTools.expandedTurnIds.has(thoughtRunId)).toBe(true);
+
+  const reopenedTools = resetMobileToolCallDisclosures({
+    feed,
+    expandedWorkGroups: { [`work-group:${toolActivityId}`]: false },
+    expandedWorkRows: { [toolActivityId]: false, [thoughtActivityId]: false },
+    expandedTurnIds: new Set(),
+    collapsedTurnIds: new Set([toolRunId, thoughtRunId]),
+    expandToolCallsByDefault: true,
+  });
+  expect(reopenedTools.expandedWorkGroups[`work-group:${toolActivityId}`]).toBeUndefined();
+  expect(reopenedTools.expandedWorkRows[toolActivityId]).toBeUndefined();
+  expect(reopenedTools.expandedWorkRows[thoughtActivityId]).toBe(false);
+  expect(reopenedTools.collapsedTurnIds.has(toolRunId)).toBe(false);
+  expect(reopenedTools.collapsedTurnIds.has(thoughtRunId)).toBe(true);
 });

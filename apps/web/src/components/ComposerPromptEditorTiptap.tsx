@@ -1171,7 +1171,15 @@ function ComposerPromptEditorTiptapInner(
           // Composer commands keep precedence; otherwise true skips the editor's keymaps without
           // preventDefault, so a bound app command still runs.
           keydown: (_view, event) => {
-            if (!isRichTextFormattingShortcut(event)) return false;
+            if (event.isComposing || event.keyCode === 229) return false;
+            const isFormatting = isRichTextFormattingShortcut(event);
+            if (!isFormatting) {
+              // Enter has dedicated composer submission, list, and code-block logic in handleKeyDown.
+              if (event.key === "Enter" || (!event.metaKey && !event.ctrlKey && !event.altKey)) {
+                return false;
+              }
+              if (!hasCommandForKeyDown(event)) return false;
+            }
             if (readCallbacks().onCommandKeyDown?.(event.key, event)) {
               event.preventDefault();
               event.stopPropagation();

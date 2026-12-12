@@ -1,0 +1,244 @@
+import { useAtomValue } from "@effect/atom-react";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  EMPTY_THREAD_NAVIGATION_HISTORY,
+  mergeThreadNavigationHistories,
+  THREAD_VISIT_DWELL_MS,
+  withoutThreadVisit,
+  withThreadVisit,
+  type ThreadVisit,
+  type ThreadVisitDetails,
+} from "@t3tools/client-runtime/state/thread-navigation-history";
+import {
+  AuthSettingsWriteScope,
+  type EnvironmentId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { useEffect, useState } from "react";
+
+import { environmentCatalog } from "../connection/catalog";
+import { appAtomRegistry } from "./atom-registry";
+import { mobilePreferencesAtom, saveMobilePreferences } from "./preferences";
+import { connectedEnvironmentIdsAtom } from "./presentation";
+import { serverEnvironment } from "./server";
+import { environmentSession, readEnvironmentScope, sessionHasScope } from "./session";
+
+export function useMobileThreadNavigationHistory(): ReadonlyArray<ThreadVisit> {
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  if (!AsyncResult.isSuccess(preferences)) {
+    return EMPTY_THREAD_NAVIGATION_HISTORY;
+  }
+  return preferences.value.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY;
+}
+
+function readLocalMobileThreadNavigationHistory(): ReadonlyArray<ThreadVisit> {
+  const preferences = appAtomRegistry.get(mobilePreferencesAtom);
+  if (!AsyncResult.isSuccess(preferences)) {
+    return EMPTY_THREAD_NAVIGATION_HISTORY;
+  }
+  return preferences.value.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY;
+}
+
+function readConnectedServerHistories(): ReadonlyArray<ReadonlyArray<ThreadVisit>> {
+  const connectedIds = appAtomRegistry.get(connectedEnvironmentIdsAtom);
+  const histories: Array<ReadonlyArray<ThreadVisit>> = [];
+  for (const environmentId of connectedIds) {
+    const history = appAtomRegistry.get(
+      serverEnvironment.settingsValueAtom(environmentId),
+    )?.threadNavigationHistory;
+    if (history !== undefined && history.length > 0) {
+      histories.push(history);
+    }
+  }
+  return histories;
+}
+
+function syncRecordedMobileThreadVisits(
+  entry: ThreadVisit,
+  localHistory: ReadonlyArray<ThreadVisit>,
+): void {
+  const connectedIds = appAtomRegistry.get(connectedEnvironmentIdsAtom);
+  if (connectedIds.length === 0) return;
+
+  let mergedSeed: ReadonlyArray<ThreadVisit> | null = null;
+  for (const environmentId of connectedIds) {
+    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) continue;
+    const serverHistory = appAtomRegistry.get(
+      serverEnvironment.settingsValueAtom(environmentId),
+    )?.threadNavigationHistory;
+    const shouldSeed = serverHistory !== undefined && serverHistory.length === 0;
+    const visits = shouldSeed
+      ? (mergedSeed ??= mergeThreadNavigationHistories([
+          localHistory,
+          ...readConnectedServerHistories(),
+        ]))
+      : [entry];
+    if (visits.length === 0) continue;
+    void runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateSettings,
+      { environmentId, input: { patch: { recordThreadNavigationVisits: visits } } },
+      { reportFailure: false },
+    );
+  }
+}
+
+function syncRemovedMobileThreadVisit(ref: ScopedThreadRef): void {
+  const connectedIds = appAtomRegistry.get(connectedEnvironmentIdsAtom);
+  for (const environmentId of connectedIds) {
+    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) continue;
+    void runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateSettings,
+      { environmentId, input: { patch: { removeThreadNavigationVisit: ref } } },
+      { reportFailure: false },
+    );
+  }
+}
+
+export function recordMobileThreadVisit(visit: ThreadVisitDetails): void {
+  const now = Date.now();
+  const nextLocalHistory = withThreadVisit(readLocalMobileThreadNavigationHistory(), visit, now);
+  void runAtomCommand(
+    appAtomRegistry,
+    saveMobilePreferences,
+    {
+      transform: (current) => ({
+        threadNavigationHistory: withThreadVisit(
+          current.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
+          visit,
+          now,
+        ),
+      }),
+    },
+    { reportFailure: false },
+  );
+  const entry = nextLocalHistory[0];
+  if (entry !== undefined) {
+    syncRecordedMobileThreadVisits(entry, nextLocalHistory);
+  }
+}
+
+/**
+ * Only for a thread known to be gone. A thread the shell merely stops listing (settled, or its
+ * environment offline) keeps its entry.
+ */
+export function removeMobileThreadVisit(ref: ScopedThreadRef): void {
+  void runAtomCommand(
+    appAtomRegistry,
+    saveMobilePreferences,
+    {
+      transform: (current) => ({
+        threadNavigationHistory: withoutThreadVisit(
+          current.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
+          ref,
+        ),
+      }),
+    },
+    { reportFailure: false },
+  );
+  syncRemovedMobileThreadVisit(ref);
+}
+
+const attemptedHistorySeedGenerations = new Map<EnvironmentId, number>();
+
+const mobileThreadNavigationHistorySyncTargetsAtom = Atom.make((get) =>
+  [...get(environmentCatalog.catalogValueAtom).entries.keys()].flatMap((environmentId) => {
+    const generation = Option.match(
+      AsyncResult.value(get(environmentCatalog.stateAtom(environmentId))),
+      {
+        onNone: () => null,
+        onSome: (connection) => (connection.phase === "connected" ? connection.generation : null),
+      },
+    );
+    const settings = get(serverEnvironment.settingsValueAtom(environmentId));
+    const canWrite = sessionHasScope(
+      get(environmentSession.sessionStateAtom(environmentId)),
+      AuthSettingsWriteScope,
+    );
+    return generation === null || settings === null
+      ? []
+      : [{ environmentId, generation, canWrite, history: settings.threadNavigationHistory }];
+  }),
+).pipe(Atom.withLabel("mobile-thread-navigation-history-sync-targets"));
+
+function seedEmptyServersWithMobileThreadNavigationHistory(): void {
+  const targets = appAtomRegistry.get(mobileThreadNavigationHistorySyncTargetsAtom);
+  if (targets.length === 0) return;
+
+  const preferences = appAtomRegistry.get(mobilePreferencesAtom);
+  if (!AsyncResult.isSuccess(preferences)) return;
+  const localHistory = preferences.value.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY;
+  const seed = mergeThreadNavigationHistories([
+    localHistory,
+    ...targets.map((target) => target.history),
+  ]);
+  if (seed.length === 0) return;
+
+  for (const { environmentId, generation, canWrite, history } of targets) {
+    if (!canWrite || history.length > 0) continue;
+    if (attemptedHistorySeedGenerations.get(environmentId) === generation) continue;
+    attemptedHistorySeedGenerations.set(environmentId, generation);
+    void runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateSettings,
+      { environmentId, input: { patch: { recordThreadNavigationVisits: seed } } },
+      { reportFailure: false },
+    );
+  }
+}
+
+/** Seeds connected servers that have no saved history yet, once per connection. */
+export function startMobileThreadNavigationHistorySync(): () => void {
+  const unsubscribes = [
+    appAtomRegistry.subscribe(
+      mobileThreadNavigationHistorySyncTargetsAtom,
+      seedEmptyServersWithMobileThreadNavigationHistory,
+    ),
+    appAtomRegistry.subscribe(
+      mobilePreferencesAtom,
+      seedEmptyServersWithMobileThreadNavigationHistory,
+    ),
+  ];
+  seedEmptyServersWithMobileThreadNavigationHistory();
+  return () => {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+  };
+}
+
+/**
+ * Records `visit` once the route has stayed on it, and again when its title or project changes.
+ * `shown` is false while the thread is covered or has no view yet.
+ */
+export function useRecordMobileThreadVisit(visit: ThreadVisitDetails | null, shown: boolean): void {
+  const key = visit === null ? null : threadKey(visit);
+  // Sticks once the thread shows, so opening a sheet over it does not cancel the wait.
+  const [arrivedKey, setArrivedKey] = useState<string | null>(null);
+  const nextArrivedKey = key !== null && (shown || arrivedKey === key) ? key : null;
+  if (nextArrivedKey !== arrivedKey) setArrivedKey(nextArrivedKey);
+
+  const environmentId = visit?.environmentId;
+  const threadId = visit?.threadId;
+  const projectId = visit?.projectId;
+  const title = visit?.title;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- persists the visit after the dwell; leaving the thread first cancels it
+  useEffect(() => {
+    if (
+      arrivedKey === null ||
+      environmentId === undefined ||
+      threadId === undefined ||
+      projectId === undefined ||
+      title === undefined
+    ) {
+      return;
+    }
+    const timer = setTimeout(
+      () => recordMobileThreadVisit({ environmentId, threadId, projectId, title }),
+      THREAD_VISIT_DWELL_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [arrivedKey, environmentId, threadId, projectId, title]);
+}

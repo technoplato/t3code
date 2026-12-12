@@ -1,21 +1,26 @@
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type SyncedLimitAccountsView,
+  USAGE_CONTRACT_VERSION,
+  type UsageProviderKind,
+} from "@t3tools/contracts";
 import { type RouteProp, useIsFocused, useRoute } from "@react-navigation/native";
-import { useAtomValue } from "@effect/atom-react";
 import {
   DEFAULT_LIMIT_ACCOUNTS_VIEW,
+  hasCustomLimitLayoutOrder,
   LIMIT_ACCOUNT_SORTS,
   type LimitAccountSort,
   type LimitAccountsView,
+  resetLimitLayoutOrder,
 } from "@t3tools/client-runtime/state/usage-limit-accounts";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
   usageProgress,
 } from "@t3tools/client-runtime/state/usage-progress";
-import { AsyncResult } from "effect/reactivity";
 import {
   isCompatibleUsageContractVersion,
   isModelCostUnknown,
@@ -34,9 +39,9 @@ import {
 import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { use, useRef, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { type ScrollView as NativeScrollView, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
-import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
+import Animated, { FadeIn, ReduceMotion, useAnimatedRef } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
@@ -47,13 +52,15 @@ import { cn } from "../../lib/cn";
 import type { MessageResolver } from "../../i18n/messages";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { saveMobilePreferences } from "../../state/preferences";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { usageAxisDayLabel, usageAxisHourLabel } from "./usageAxisLabels";
 import { UsageDailyChart } from "./UsageDailyChart";
 import { toggleUsageEnvironment } from "./usageEnvironmentSelection";
+import { useLatestLimitAccountsView, useSaveLimitAccountsView } from "./limitAccountsSync";
+import { DragScrollContext, useDragScroll } from "./usageAccountReorder";
 import { useRefreshLimits } from "./UsageLimitsSection";
 import { UsageLimitsSection } from "./UsageLimitsPooled";
 import type { UsageChartMetric } from "./usageChartData";
@@ -124,6 +131,8 @@ function UsageScreen(props: {
     accessibilityLabel: m(option.accessibilityLabel),
   }));
   const insets = useSafeAreaInsets();
+  const scrollRef = useAnimatedRef<NativeScrollView>();
+  const dragScroll = useDragScroll(scrollRef);
   const headerOnly = use(NativeWorkspaceTabActivityContext)?.headerOnly === true;
   const [selection, setSelection] = useState(() => ({
     params: props.tabParam,
@@ -239,17 +248,21 @@ function UsageScreen(props: {
     const id = EnvironmentId.make(value);
     setSelectedEnvironmentIds((selected) => toggleUsageEnvironment(selected, environments, id));
   };
-  const preferences = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   // Kept here too so a drop reorders in the same render that clears its drag offsets.
-  const [changedAccountsView, setChangedAccountsView] = useState<LimitAccountsView | null>(null);
-  const accountsView =
-    changedAccountsView ??
-    (AsyncResult.isSuccess(preferences) ? preferences.value.usageLimitAccounts : undefined) ??
-    DEFAULT_LIMIT_ACCOUNTS_VIEW;
+  const [changedAccountsView, setChangedAccountsView] = useState<SyncedLimitAccountsView | null>(
+    null,
+  );
+  const latestAccountsView = useLatestLimitAccountsView(changedAccountsView);
+  const saveAccountsViewToServers = useSaveLimitAccountsView(latestAccountsView);
+  const accountsView = latestAccountsView?.view ?? DEFAULT_LIMIT_ACCOUNTS_VIEW;
   const setAccountsView = (view: LimitAccountsView) => {
-    setChangedAccountsView(view);
-    void savePreferences({ usageLimitAccounts: view });
+    const synced = saveAccountsViewToServers(view);
+    setChangedAccountsView(synced);
+    void savePreferences({
+      usageLimitAccounts: view,
+      usageLimitAccountsUpdatedAt: synced.updatedAt,
+    });
   };
   const accountsMenu = {
     title: gt("Sort and filter accounts"),
@@ -290,6 +303,15 @@ function UsageScreen(props: {
           },
         ],
       },
+      ...(hasCustomLimitLayoutOrder(accountsView)
+        ? [
+            {
+              id: "reset-layout-order",
+              title: gt("Reset card order"),
+              onPress: () => setAccountsView(resetLimitLayoutOrder(accountsView)),
+            },
+          ]
+        : []),
     ],
   };
   const environmentMenu = {
@@ -330,6 +352,11 @@ function UsageScreen(props: {
     >
       {headerOnly ? null : (
         <ScrollView
+          ref={scrollRef}
+          // A drag held at the top edge scrolls back under the header, past the offsets scrollTo allows.
+          scrollToOverflowEnabled
+          scrollEventThrottle={16}
+          onContentSizeChange={(_, height) => dragScroll.contentHeight.set(height)}
           contentInsetAdjustmentBehavior="automatic"
           showsVerticalScrollIndicator={false}
           className="flex-1"
@@ -382,14 +409,16 @@ function UsageScreen(props: {
               className="gap-6"
             >
               {showingLimits ? (
-                <UsageLimitsSection
-                  now={limits.now}
-                  failedLabels={limits.failedLabels}
-                  selectedEnvironmentIds={selectedEnvironmentIds}
-                  wide={wide}
-                  accountsView={accountsView}
-                  onAccountsViewChange={setAccountsView}
-                />
+                <DragScrollContext value={dragScroll}>
+                  <UsageLimitsSection
+                    now={limits.now}
+                    failedLabels={limits.failedLabels}
+                    selectedEnvironmentIds={selectedEnvironmentIds}
+                    wide={wide}
+                    accountsView={accountsView}
+                    onAccountsViewChange={setAccountsView}
+                  />
+                </DragScrollContext>
               ) : (
                 <>
                   {wide ? null : (

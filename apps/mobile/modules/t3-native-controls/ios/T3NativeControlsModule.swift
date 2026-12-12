@@ -14,16 +14,30 @@ public final class T3NativeControlsModule: Module {
   /// The last file preview that closed. Written on main, read synchronously from JS.
   private let filePreviewActivity = NSLock()
   private var finishedFilePreview: String?
+  /// One-shot launch-environment pairing URLs passed via CoreDevice (`devicectl -e`).
+  private let bootstrapPairingLock = NSLock()
+  private var bootstrapPairingConsumed = false
 
   public func definition() -> ModuleDefinition {
     Events("videoPlaybackChange")
     Constants {
+      let sceneManifest =
+        Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
+      let supportsMultipleScenes =
+        (sceneManifest?["UIApplicationSupportsMultipleScenes"] as? Bool) ?? false
+      let isRunningOnVision = T3VisionRuntime.isRunningOnVision
       if #available(iOS 26.0, *) {
         return [
           "supportsWorkspaceColumns": NSClassFromString("RNSSplitHostComponentView") != nil,
+          "supportsMultipleScenes": supportsMultipleScenes,
+          "isRunningOnVision": isRunningOnVision,
         ]
       }
-      return ["supportsWorkspaceColumns": false]
+      return [
+        "supportsWorkspaceColumns": false,
+        "supportsMultipleScenes": supportsMultipleScenes,
+        "isRunningOnVision": isRunningOnVision,
+      ]
     }
     View(T3SegmentedControlView.self) {
       ViewName("SegmentedControl")
@@ -55,6 +69,46 @@ public final class T3NativeControlsModule: Module {
 
     View(T3ScrollEdgeBleedView.self) {
       ViewName("ScrollEdgeBleed")
+    }
+
+    View(T3HoverEffectView.self) {
+      ViewName("HoverEffect")
+      Prop("enabled") { (view: T3HoverEffectView, value: Bool) in view.hoverEnabled = value }
+      Prop("shape") { (view: T3HoverEffectView, value: String) in view.shapeKind = value }
+      Prop("cornerRadius") { (view: T3HoverEffectView, value: Double) in
+        view.cornerRadius = CGFloat(value)
+      }
+      Prop("effect") { (view: T3HoverEffectView, value: String) in view.effectKind = value }
+    }
+
+    View(T3InteractivePopView.self) {
+      ViewName("InteractivePop")
+      Prop("enabled") { (view: T3InteractivePopView, value: Bool) in view.popEnabled = value }
+    }
+
+    View(T3PdfThumbnailView.self) {
+      ViewName("PdfThumbnail")
+      Events("onPdfStatus")
+      Prop("uri") { (view: T3PdfThumbnailView, value: String?) in view.uri = value }
+    }
+
+    View(T3HeaderTitleMenuView.self) {
+      ViewName("HeaderTitleMenu")
+      Events("onMenuItemPress")
+      Prop("title") { (view: T3HeaderTitleMenuView, value: String) in view.titleText = value }
+      Prop("subtitle") { (view: T3HeaderTitleMenuView, value: String?) in
+        view.subtitleText = value ?? ""
+      }
+      Prop("menuJson") { (view: T3HeaderTitleMenuView, value: String) in view.menuJson = value }
+      Prop("alignment") { (view: T3HeaderTitleMenuView, value: String?) in
+        view.alignmentMode = value ?? "leading"
+      }
+      Prop("titleColor") { (view: T3HeaderTitleMenuView, value: UIColor?) in
+        view.titleColor = value
+      }
+      Prop("subtitleColor") { (view: T3HeaderTitleMenuView, value: UIColor?) in
+        view.subtitleColor = value
+      }
     }
 
     AsyncFunction("generateDpopKey") { T3DpopKeys.generate() }
@@ -110,6 +164,30 @@ public final class T3NativeControlsModule: Module {
     // A presentation main has not started yet reads as still open.
     Function("isFilePreviewFinished") { (identifier: String) -> Bool in
       self.filePreviewActivity.withLock { self.finishedFilePreview == identifier }
+    }
+
+    // Consumes launch-environment pairing URLs set by a trusted paired host (`devicectl -e`).
+    // External deep links and third-party apps cannot set ProcessInfo.environment on iOS/visionOS.
+    Function("consumeBootstrapPairingUrls") { () -> [String] in
+      self.bootstrapPairingLock.withLock {
+        guard !self.bootstrapPairingConsumed else { return [] }
+        self.bootstrapPairingConsumed = true
+        let env = ProcessInfo.processInfo.environment
+        var urls: [String] = []
+        if let rawList = env["T3CODE_BOOTSTRAP_PAIRING_URLS"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !rawList.isEmpty,
+          let data = rawList.data(using: .utf8),
+          let decoded = try? JSONSerialization.jsonObject(with: data) as? [String]
+        {
+          urls.append(contentsOf: decoded)
+        }
+        if let single = env["T3CODE_BOOTSTRAP_PAIRING_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !single.isEmpty
+        {
+          urls.append(single)
+        }
+        return urls
+      }
     }
 
     // A nil URL marks the item as one that could not be resolved.
@@ -193,6 +271,7 @@ public final class T3NativeControlsModule: Module {
   @JS
   @MainActor
   func applyShowcaseOrientation(orientation: String) async {
+    guard !T3VisionRuntime.isRunningOnVision else { return }
     let mask: UIInterfaceOrientationMask = orientation == "landscape" ? .landscapeRight : .portrait
     for case let windowScene as UIWindowScene in UIApplication.shared.connectedScenes {
       windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
@@ -205,7 +284,7 @@ public final class T3NativeControlsModule: Module {
   }
 
   // Geometry requests can fail before foreground activation; callers retry until bounds match.
-  // Use screen bounds because iPadOS floating-window orientation can differ from the captured framebuffer.
+  // Use the window scene's coordinate space rather than UIScreen (which is synthetic on visionOS).
   @JS
   @MainActor
   func getInterfaceOrientation() async -> String {
@@ -216,7 +295,7 @@ public final class T3NativeControlsModule: Module {
     else {
       return "unknown"
     }
-    let bounds = windowScene.screen.coordinateSpace.bounds
+    let bounds = windowScene.coordinateSpace.bounds
     return bounds.width > bounds.height ? "landscape" : "portrait"
   }
 
@@ -224,6 +303,54 @@ public final class T3NativeControlsModule: Module {
   @MainActor
   func isProtectedDataAvailable() async -> Bool {
     UIApplication.shared.isProtectedDataAvailable
+  }
+
+  @JS
+  @MainActor
+  func openWindow(url: String?) async throws {
+    guard UIApplication.shared.supportsMultipleScenes else {
+      throw NSError(
+        domain: "T3NativeControls",
+        code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "Multiple windows are not supported on this device."]
+      )
+    }
+    let activity = NSUserActivity(activityType: "xyz.t3code.openWindow")
+    if let url, !url.isEmpty {
+      activity.userInfo = ["url": url]
+      activity.targetContentIdentifier = url
+    }
+    let options = UIScene.ActivationRequestOptions()
+    options.requestingScene = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .first(where: { $0.activationState == .foregroundActive })
+    UIApplication.shared.requestSceneSessionActivation(
+      nil,
+      userActivity: activity,
+      options: options
+    ) { error in
+      NSLog("T3NativeControls openWindow failed: \(error.localizedDescription)")
+    }
+  }
+
+  @JS
+  @MainActor
+  func clearSceneSplashScreens() async {
+    let getter = NSSelectorFromString("loadingView")
+    let setter = NSSelectorFromString("setLoadingView:")
+    for case let windowScene as UIWindowScene in UIApplication.shared.connectedScenes {
+      for window in windowScene.windows {
+        guard let rootView = window.rootViewController?.view,
+          rootView.responds(to: getter),
+          rootView.responds(to: setter)
+        else { continue }
+        if let loadingView = rootView.perform(getter)?.takeUnretainedValue() as? UIView {
+          loadingView.isHidden = true
+          loadingView.removeFromSuperview()
+          _ = rootView.perform(setter, with: nil)
+        }
+      }
+    }
   }
 
   private func launchArgument(_ flag: String) -> String? {
@@ -386,5 +513,574 @@ public final class T3NativeControlsModule: Module {
       presenter: presenter,
       promise: promise
     )
+  }
+}
+
+private var t3InteractivePopProxyKey: UInt8 = 0
+
+/// Preserves UIKit's edge and iOS 26 content interactive swipe-back gestures on screens that
+/// replace the system back button (`hidesBackButton = true`) with a custom leading back button
+/// carrying a long-press UIMenu (e.g. thread history picker).
+@MainActor
+private final class T3InteractivePopDelegateProxy: NSObject, UIGestureRecognizerDelegate {
+  weak var navigationController: UINavigationController?
+  weak var originalDelegate: (any UIGestureRecognizerDelegate)?
+  var isContentPop = false
+  let allowedControllers = NSHashTable<UIViewController>.weakObjects()
+
+  private func deepestTopViewController(of nav: UINavigationController) -> UIViewController? {
+    var current: UIViewController? = nav.topViewController
+    while let nestedNav = current as? UINavigationController,
+          let top = nestedNav.topViewController {
+      current = top
+    }
+    return current
+  }
+
+  private func isAllowedTop(in nav: UINavigationController) -> Bool {
+    guard nav.viewControllers.count >= 2, nav.transitionCoordinator == nil else {
+      return false
+    }
+    let deepestTop = deepestTopViewController(of: nav)
+    let directTop = nav.topViewController
+    return (deepestTop != nil && allowedControllers.contains(deepestTop!)) ||
+      (directTop != nil && allowedControllers.contains(directTop!))
+  }
+
+  private func isTouchInInteractiveControlOrActiveTextInput(_ view: UIView?) -> Bool {
+    var current = view
+    while let candidate = current {
+      if candidate is UISlider || candidate is UISwitch {
+        return true
+      }
+      if isContentPop && candidate.isFirstResponder &&
+        (candidate is UITextView || candidate is UITextField) {
+        return true
+      }
+      current = candidate.superview
+    }
+    return false
+  }
+
+  private func canAncestorScrollHorizontally(
+    at point: CGPoint,
+    in container: UIView,
+    isRTL: Bool
+  ) -> Bool {
+    var current = container.hitTest(point, with: nil)
+    while let view = current, view !== container {
+      if let scrollView = view as? UIScrollView,
+         scrollView.isScrollEnabled,
+         scrollView.contentSize.width > scrollView.bounds.width + 1 {
+        let minOffsetX = -scrollView.adjustedContentInset.left
+        let maxOffsetX =
+          scrollView.contentSize.width - scrollView.bounds.width + scrollView.adjustedContentInset.right
+        if isRTL {
+          if scrollView.contentOffset.x < maxOffsetX - 1 {
+            return true
+          }
+        } else {
+          if scrollView.contentOffset.x > minOffsetX + 1 {
+            return true
+          }
+        }
+      }
+      current = view.superview
+    }
+    return false
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    guard let nav = navigationController, isAllowedTop(in: nav) else {
+      return originalDelegate?.gestureRecognizer?(gestureRecognizer, shouldReceive: touch) ?? true
+    }
+    if isTouchInInteractiveControlOrActiveTextInput(touch.view) {
+      return false
+    }
+    return true
+  }
+
+  func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard let nav = navigationController, isAllowedTop(in: nav) else {
+      return originalDelegate?.gestureRecognizerShouldBegin?(gestureRecognizer) ?? true
+    }
+
+    if isContentPop, let pan = gestureRecognizer as? UIPanGestureRecognizer, let navView = nav.view {
+      let isRTL = navView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+      let velocity = pan.velocity(in: navView)
+      let translation = pan.translation(in: navView)
+      let directionalVelocity = isRTL ? -velocity.x : velocity.x
+      let directionalTranslation = isRTL ? -translation.x : translation.x
+      let movingToTrailing =
+        directionalVelocity > 0 || (directionalVelocity == 0 && directionalTranslation > 0)
+      let horizontalDominant =
+        abs(velocity.x) > abs(velocity.y) * 1.1 ||
+        (velocity.x == 0 && abs(translation.x) > abs(translation.y) * 1.1)
+      guard movingToTrailing && horizontalDominant else {
+        return false
+      }
+      if canAncestorScrollHorizontally(at: pan.location(in: navView), in: navView, isRTL: isRTL) {
+        return false
+      }
+    }
+
+    // Returning true directly allows UIKit's interactive pop transition to begin even when the
+    // screen hides the system back button (`hidesBackButton = true`) in favor of a custom back menu.
+    return true
+  }
+
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool {
+    if !isContentPop, let nav = navigationController, isAllowedTop(in: nav) {
+      if otherGestureRecognizer.view is UIScrollView {
+        return true
+      }
+    }
+    return originalDelegate?.gestureRecognizer?(
+      gestureRecognizer,
+      shouldBeRequiredToFailBy: otherGestureRecognizer
+    ) ?? false
+  }
+
+  override func responds(to aSelector: Selector!) -> Bool {
+    if super.responds(to: aSelector) {
+      return true
+    }
+    return originalDelegate?.responds(to: aSelector) ?? false
+  }
+
+  override func forwardingTarget(for aSelector: Selector!) -> Any? {
+    if let originalDelegate, originalDelegate.responds(to: aSelector) {
+      return originalDelegate
+    }
+    return super.forwardingTarget(for: aSelector)
+  }
+}
+
+final class T3InteractivePopView: ExpoView {
+  var popEnabled = false {
+    didSet {
+      if oldValue != popEnabled {
+        sync()
+      }
+    }
+  }
+
+  private weak var registeredOwner: UIViewController?
+  private var registeredProxies: [T3InteractivePopDelegateProxy] = []
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    isHidden = true
+    isUserInteractionEnabled = false
+  }
+
+  deinit {
+    MainActor.assumeIsolated { detach() }
+  }
+
+  override func didMoveToSuperview() {
+    super.didMoveToSuperview()
+    if superview == nil {
+      detach()
+    } else {
+      sync()
+    }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil {
+      detach()
+    } else {
+      sync()
+    }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    syncIfNeeded()
+  }
+
+  private func nearestViewController() -> UIViewController? {
+    var responder: UIResponder? = next
+    while let current = responder {
+      if let vc = current as? UIViewController {
+        return vc
+      }
+      responder = current.next
+    }
+    return nil
+  }
+
+  private func navigationControllers(for owner: UIViewController) -> [UINavigationController] {
+    var result: [UINavigationController] = []
+    func appendUnique(_ nav: UINavigationController?) {
+      guard let nav, !result.contains(where: { $0 === nav }) else { return }
+      result.append(nav)
+    }
+    var currentNav = owner.navigationController
+    while let nav = currentNav {
+      appendUnique(nav)
+      currentNav = nav.navigationController
+    }
+    if let split = owner.splitViewController {
+      appendUnique(split.viewController(for: .compact) as? UINavigationController)
+      appendUnique(split.viewController(for: .primary) as? UINavigationController)
+      appendUnique(split.viewController(for: .secondary) as? UINavigationController)
+      for child in split.children {
+        appendUnique(child as? UINavigationController)
+      }
+    }
+    return result
+  }
+
+  private func attachProxy(
+    to gesture: UIGestureRecognizer,
+    navigationController: UINavigationController,
+    owner: UIViewController,
+    isContentPop: Bool
+  ) {
+    gesture.isEnabled = true
+    let proxy: T3InteractivePopDelegateProxy
+    if let existing = objc_getAssociatedObject(gesture, &t3InteractivePopProxyKey) as? T3InteractivePopDelegateProxy {
+      proxy = existing
+      if gesture.delegate !== proxy {
+        if let currentDelegate = gesture.delegate, currentDelegate !== proxy {
+          proxy.originalDelegate = currentDelegate
+        }
+        gesture.delegate = proxy
+      }
+    } else {
+      proxy = T3InteractivePopDelegateProxy()
+      proxy.navigationController = navigationController
+      proxy.originalDelegate = gesture.delegate
+      objc_setAssociatedObject(gesture, &t3InteractivePopProxyKey, proxy, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+      gesture.delegate = proxy
+    }
+    proxy.isContentPop = isContentPop
+    proxy.navigationController = navigationController
+    proxy.allowedControllers.add(owner)
+    if !registeredProxies.contains(where: { $0 === proxy }) {
+      registeredProxies.append(proxy)
+    }
+  }
+
+  private func syncIfNeeded() {
+    guard popEnabled, window != nil, let owner = nearestViewController() else {
+      if registeredOwner != nil {
+        detach()
+      }
+      return
+    }
+    let navs = navigationControllers(for: owner)
+    let expectedCount = navs.reduce(0) { count, nav in
+      var total = count
+      if nav.interactivePopGestureRecognizer != nil { total += 1 }
+      if #available(iOS 26.0, *), nav.interactiveContentPopGestureRecognizer != nil { total += 1 }
+      return total
+    }
+    if registeredOwner === owner && registeredProxies.count == expectedCount {
+      let allAttached = navs.allSatisfy { nav in
+        let edgeOk = nav.interactivePopGestureRecognizer.map {
+          $0.delegate is T3InteractivePopDelegateProxy && $0.isEnabled
+        } ?? true
+        let contentOk: Bool
+        if #available(iOS 26.0, *) {
+          contentOk = nav.interactiveContentPopGestureRecognizer.map {
+            $0.delegate is T3InteractivePopDelegateProxy && $0.isEnabled
+          } ?? true
+        } else {
+          contentOk = true
+        }
+        return edgeOk && contentOk
+      }
+      if allAttached { return }
+    }
+    sync()
+  }
+
+  private func sync() {
+    detach()
+    guard popEnabled, window != nil, let owner = nearestViewController() else { return }
+    registeredOwner = owner
+    for nav in navigationControllers(for: owner) {
+      if let edgePop = nav.interactivePopGestureRecognizer {
+        attachProxy(to: edgePop, navigationController: nav, owner: owner, isContentPop: false)
+      }
+      if #available(iOS 26.0, *) {
+        if let contentPop = nav.interactiveContentPopGestureRecognizer {
+          attachProxy(to: contentPop, navigationController: nav, owner: owner, isContentPop: true)
+        }
+      }
+    }
+  }
+
+  private func detach() {
+    if let owner = registeredOwner {
+      for proxy in registeredProxies {
+        proxy.allowedControllers.remove(owner)
+      }
+    }
+    registeredOwner = nil
+    registeredProxies.removeAll()
+  }
+}
+
+/// Renders an editor/navigator header title + subtitle + chevron backed by a native UIMenu
+/// inside `navigationItem.titleView` instead of `navigationItem.titleMenuProvider`.
+///
+/// On iOS 27, `UINavigationItem.titleMenuProvider` switches the navigation bar into a document
+/// title layout that expands to fit long titles and collapses EVERY trailing bar button item
+/// (including high-priority items like History) into a single ellipsis overflow menu. A custom
+/// `titleView` compresses cleanly to the space remaining between leading and trailing buttons
+/// while keeping the native UIMenu interaction intact.
+final class T3HeaderTitleMenuView: ExpoView {
+  let onMenuItemPress = EventDispatcher()
+
+  var titleText = "" {
+    didSet {
+      guard titleText != oldValue else { return }
+      titleLabel.text = titleText
+      updateAccessibility()
+    }
+  }
+
+  var subtitleText = "" {
+    didSet {
+      guard subtitleText != oldValue else { return }
+      subtitleLabel.text = subtitleText
+      subtitleLabel.isHidden = subtitleText.isEmpty
+      updateAccessibility()
+    }
+  }
+
+  var menuJson = "" {
+    didSet {
+      guard menuJson != oldValue else { return }
+      rebuildMenu()
+    }
+  }
+
+  var alignmentMode = "leading" {
+    didSet {
+      guard alignmentMode != oldValue else { return }
+      updateAlignment()
+    }
+  }
+
+  var titleColor: UIColor? {
+    didSet {
+      titleLabel.textColor = titleColor ?? .label
+    }
+  }
+
+  var subtitleColor: UIColor? {
+    didSet {
+      let color = subtitleColor ?? .secondaryLabel
+      subtitleLabel.textColor = color
+      chevronView.tintColor = color
+    }
+  }
+
+  private let button = UIButton(type: .system)
+  private let titleLabel = UILabel()
+  private let chevronView = UIImageView()
+  private let subtitleLabel = UILabel()
+  private let topRow = UIStackView()
+  private let vstack = UIStackView()
+  private var leadingConstraints: [NSLayoutConstraint] = []
+  private var centerConstraints: [NSLayoutConstraint] = []
+  private var superviewBoundsObservation: NSKeyValueObservation?
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    backgroundColor = .clear
+
+    button.backgroundColor = .clear
+    button.showsMenuAsPrimaryAction = true
+    button.isPointerInteractionEnabled = true
+    button.accessibilityTraits = [.button, .header]
+    addSubview(button)
+
+    titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+    titleLabel.textColor = .label
+    titleLabel.lineBreakMode = .byTruncatingTail
+    titleLabel.numberOfLines = 1
+    titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+
+    let chevronConfig = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+    chevronView.image = UIImage(systemName: "chevron.down", withConfiguration: chevronConfig)
+    chevronView.tintColor = .secondaryLabel
+    chevronView.contentMode = .scaleAspectFit
+    chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
+    chevronView.setContentHuggingPriority(.required, for: .horizontal)
+
+    subtitleLabel.font = .systemFont(ofSize: 12, weight: .regular)
+    subtitleLabel.textColor = .secondaryLabel
+    subtitleLabel.lineBreakMode = .byTruncatingTail
+    subtitleLabel.numberOfLines = 1
+    subtitleLabel.isHidden = true
+    subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    subtitleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+
+    topRow.axis = .horizontal
+    topRow.alignment = .center
+    topRow.spacing = 4
+    topRow.isUserInteractionEnabled = false
+    topRow.addArrangedSubview(titleLabel)
+    topRow.addArrangedSubview(chevronView)
+
+    vstack.axis = .vertical
+    vstack.alignment = .leading
+    vstack.spacing = 0
+    vstack.isUserInteractionEnabled = false
+    vstack.translatesAutoresizingMaskIntoConstraints = false
+    vstack.addArrangedSubview(topRow)
+    vstack.addArrangedSubview(subtitleLabel)
+    button.addSubview(vstack)
+
+    NSLayoutConstraint.activate([
+      vstack.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+    ])
+    leadingConstraints = [
+      vstack.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+      vstack.trailingAnchor.constraint(lessThanOrEqualTo: button.trailingAnchor),
+    ]
+    centerConstraints = [
+      vstack.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+      vstack.leadingAnchor.constraint(greaterThanOrEqualTo: button.leadingAnchor),
+      vstack.trailingAnchor.constraint(lessThanOrEqualTo: button.trailingAnchor),
+    ]
+    NSLayoutConstraint.activate(leadingConstraints)
+  }
+
+  deinit {
+    MainActor.assumeIsolated {
+      superviewBoundsObservation?.invalidate()
+      superviewBoundsObservation = nil
+    }
+  }
+
+  override func didMoveToSuperview() {
+    super.didMoveToSuperview()
+    superviewBoundsObservation?.invalidate()
+    superviewBoundsObservation = nil
+    if let host = superview {
+      superviewBoundsObservation = host.observe(\.bounds, options: [.initial, .new]) { [weak self] _, _ in
+        if Thread.isMainThread {
+          MainActor.assumeIsolated { self?.syncButtonFrame() }
+        } else {
+          DispatchQueue.main.async { [weak self] in
+            self?.syncButtonFrame()
+          }
+        }
+      }
+    }
+    syncButtonFrame()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    syncButtonFrame()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    syncButtonFrame()
+  }
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    // Never capture touches outside the UIKit-allocated navigation bar title width.
+    guard !isHidden, alpha > 0.01, button.frame.contains(point) else {
+      return nil
+    }
+    return super.hitTest(point, with: event)
+  }
+
+  private func syncButtonFrame() {
+    let hostWidth = superview?.bounds.width ?? 0
+    let hostHeight = superview?.bounds.height ?? 0
+    let targetWidth: CGFloat
+    if hostWidth > 1 {
+      targetWidth = bounds.width > 1 ? min(bounds.width, hostWidth) : hostWidth
+    } else {
+      targetWidth = bounds.width
+    }
+    let targetHeight: CGFloat
+    if hostHeight > 1 {
+      targetHeight = bounds.height > 1 ? min(bounds.height, hostHeight) : hostHeight
+    } else {
+      targetHeight = bounds.height
+    }
+    let nextFrame = CGRect(x: 0, y: 0, width: max(0, targetWidth), height: max(0, targetHeight))
+    if button.frame != nextFrame {
+      UIView.performWithoutAnimation {
+        button.frame = nextFrame
+        button.layoutIfNeeded()
+      }
+    }
+  }
+
+  private func updateAlignment() {
+    let centered = alignmentMode == "center"
+    vstack.alignment = centered ? .center : .leading
+    NSLayoutConstraint.deactivate(centered ? leadingConstraints : centerConstraints)
+    NSLayoutConstraint.activate(centered ? centerConstraints : leadingConstraints)
+    button.setNeedsLayout()
+  }
+
+  private func updateAccessibility() {
+    button.accessibilityLabel = subtitleText.isEmpty ? titleText : "\(titleText), \(subtitleText)"
+  }
+
+  private func rebuildMenu() {
+    guard !menuJson.isEmpty,
+      let data = menuJson.data(using: .utf8),
+      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let menu = buildMenuElement(from: root) as? UIMenu
+    else {
+      button.menu = nil
+      chevronView.isHidden = true
+      return
+    }
+    button.menu = menu
+    chevronView.isHidden = menu.children.isEmpty
+  }
+
+  private func buildMenuElement(from dict: [String: Any]) -> UIMenuElement? {
+    let type = dict["type"] as? String
+    if type == "menu" {
+      let title = (dict["title"] as? String) ?? ""
+      let iconName = dict["icon"] as? String
+      let image = iconName.flatMap { UIImage(systemName: $0) }
+      let displayInline = (dict["displayInline"] as? Bool) ?? false
+      let rawChildren = (dict["children"] as? [[String: Any]]) ?? []
+      let children = rawChildren.compactMap { buildMenuElement(from: $0) }
+      var options: UIMenu.Options = []
+      if displayInline { options.insert(.displayInline) }
+      return UIMenu(title: title, image: image, options: options, children: children)
+    }
+    guard type == "menuItem", let id = dict["id"] as? String else {
+      return nil
+    }
+    let title = (dict["title"] as? String) ?? ""
+    let iconName = dict["icon"] as? String
+    let image = iconName.flatMap { UIImage(systemName: $0) }
+    var attributes: UIMenuElement.Attributes = []
+    if (dict["disabled"] as? Bool) == true { attributes.insert(.disabled) }
+    if (dict["destructive"] as? Bool) == true { attributes.insert(.destructive) }
+    if (dict["keepsMenuPresented"] as? Bool) == true { attributes.insert(.keepsMenuPresented) }
+    let state: UIMenuElement.State = (dict["state"] as? String) == "on" ? .on : .off
+    let action = UIAction(title: title, image: image, attributes: attributes, state: state) { [weak self] _ in
+      self?.onMenuItemPress(["menuItemId": id])
+    }
+    if let subtitle = dict["subtitle"] as? String, !subtitle.isEmpty {
+      action.subtitle = subtitle
+    }
+    return action
   }
 }

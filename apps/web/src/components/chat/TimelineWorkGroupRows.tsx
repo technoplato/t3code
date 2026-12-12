@@ -50,6 +50,8 @@ import {
   type TimelineRow,
 } from "./timelineRowContext";
 import { TimelineRowTimestamp, ActivityShimmerOverlay } from "./TimelineRowParts";
+import { ThinkingExpansionQuickActions } from "./ThinkingExpansionQuickActions";
+import { ToolCallExpansionQuickActions } from "./ToolCallExpansionQuickActions";
 import {
   failedToolIconClassName,
   toolIconAcceptsTint,
@@ -210,6 +212,8 @@ function ExpandedWorkGroupEntries({
     expandedWorkGroupIds,
     expandThinkingByDefault,
     expandToolCallsByDefault,
+    thinkingDisclosureEpoch,
+    toolCallDisclosureEpoch,
     workLogScrollHeight,
     onToggleWorkEntry,
     onWorkEntryContentReady,
@@ -346,6 +350,8 @@ function ExpandedWorkGroupEntries({
     entries,
     expandThinkingByDefault,
     expandToolCallsByDefault,
+    thinkingDisclosureEpoch,
+    toolCallDisclosureEpoch,
     updateExpandedContentHeight,
   ]);
 
@@ -534,15 +540,25 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
   );
   const { groupId } = row;
   if (groupId === undefined) return activity;
-  return (
+  const toggleButton = (
     <button
       type="button"
-      className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      className={cn(
+        "group/live-work flex min-h-6 cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+        row.expanded === true ? "min-w-0 flex-1" : "w-full max-w-full",
+      )}
       aria-expanded={row.expanded === true}
       onClick={() => ctx.onToggleWorkGroup(groupId, row.id, row.expanded === true)}
     >
       {activity}
     </button>
+  );
+  if (row.expanded !== true) return toggleButton;
+  return (
+    <div className="group/timeline-row flex min-h-6 w-full max-w-full items-center gap-1.5">
+      {toggleButton}
+      <ThinkingExpansionQuickActions />
+    </div>
   );
 }
 
@@ -675,11 +691,18 @@ export function LiveWorkEntryTimelineRow({
       : "";
   const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
 
-  return (
+  const allReasoning =
+    row.groupedEntries.length > 0 &&
+    row.groupedEntries.every((entry) => entry.itemType === "reasoning");
+  const showThinkingActions = row.expanded && allReasoning;
+  const showToolCallActions = !allReasoning && row.groupedEntries.length > 0;
+  const showInlineActions = showThinkingActions || showToolCallActions;
+  const toggleButton = (
     <button
       type="button"
       className={cn(
-        "group/live-work flex w-full max-w-full cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+        "group/live-work flex cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+        showInlineActions ? "min-w-0 flex-1" : "w-full max-w-full",
         thoughtLine ? "flex-col items-start" : "min-h-6 items-center",
       )}
       aria-label={
@@ -755,6 +778,17 @@ export function LiveWorkEntryTimelineRow({
       />
     </button>
   );
+  if (!showInlineActions) return toggleButton;
+  return (
+    <div className="group/timeline-row flex min-h-6 w-full max-w-full items-center gap-1.5">
+      {toggleButton}
+      {showThinkingActions ? (
+        <ThinkingExpansionQuickActions />
+      ) : (
+        <ToolCallExpansionQuickActions currentlyExpanded={row.expanded} />
+      )}
+    </div>
+  );
 }
 
 export function WorkGroupToggleTimelineRow({
@@ -763,6 +797,7 @@ export function WorkGroupToggleTimelineRow({
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const isReasoningGroup = row.summaryKind === "reasoning";
   return (
     <WorkGroupHeader
       label={row.summary}
@@ -770,6 +805,13 @@ export function WorkGroupToggleTimelineRow({
       toolIcon={row.toolIcon}
       failed={row.hasFailure}
       expanded={row.expanded}
+      inlineActions={
+        isReasoningGroup && row.expanded ? (
+          <ThinkingExpansionQuickActions />
+        ) : !isReasoningGroup ? (
+          <ToolCallExpansionQuickActions currentlyExpanded={row.expanded} />
+        ) : undefined
+      }
       createdAt={row.createdAt}
       timestampFormat={ctx.timestampFormat}
       onToggle={() => ctx.onToggleWorkGroup(row.groupId, row.id, row.expanded)}
@@ -783,30 +825,43 @@ function WorkGroupHeader(props: {
   toolIcon?: ToolActivityIcon | undefined;
   failed?: boolean | undefined;
   expanded: boolean;
+  inlineActions?: ReactNode;
   createdAt: string;
   timestampFormat: TimestampFormat;
   onToggle: () => void;
 }) {
   const gt = useGT();
-  return (
+  const ariaLabel = props.failed
+    ? gt("{label}, tool call failed", { label: props.label })
+    : props.label;
+  const icon = (
+    <ToolActivityIconView
+      icon={props.toolIcon}
+      fallbackName={props.iconName}
+      className="size-4 shrink-0 stroke-2 text-icon-muted"
+      muted
+    />
+  );
+  const label = <span className="block truncate">{props.label}</span>;
+  const button = (
     <WorkLogButton
-      aria-label={
-        props.failed ? gt("{label}, tool call failed", { label: props.label }) : props.label
-      }
+      aria-label={ariaLabel}
       aria-expanded={props.expanded}
       onClick={props.onToggle}
-      icon={
-        <ToolActivityIconView
-          icon={props.toolIcon}
-          fallbackName={props.iconName}
-          className="size-4 shrink-0 stroke-2 text-icon-muted"
-          muted
-        />
-      }
-      label={<span className="block truncate">{props.label}</span>}
+      icon={icon}
+      label={label}
       trailing={
         <TimelineRowTimestamp createdAt={props.createdAt} timestampFormat={props.timestampFormat} />
       }
     />
+  );
+  if (!props.inlineActions) {
+    return button;
+  }
+  return (
+    <div className="group/timeline-row flex min-w-0 items-center gap-1.5">
+      <div className="min-w-0 flex-1">{button}</div>
+      {props.inlineActions}
+    </div>
   );
 }

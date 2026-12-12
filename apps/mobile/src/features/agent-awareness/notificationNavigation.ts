@@ -1,6 +1,7 @@
 import * as Notifications from "expo-notifications";
 
 import { setAndroidThreadOnScreen } from "./androidNotifications";
+import { clearAppleThreadNotifications } from "./applePushNative";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
@@ -11,6 +12,19 @@ let deepLinkOnScreen: string | null = null;
 export function setAgentNotificationPathname(pathname: string): void {
   deepLinkOnScreen = threadDeepLinkOnScreen(pathname);
   setAndroidThreadOnScreen(deepLinkOnScreen);
+  if (deepLinkOnScreen) {
+    const match = /^\/threads\/([^/]+)\/([^/]+)$/.exec(deepLinkOnScreen);
+    if (match?.[1] && match[2]) {
+      try {
+        void clearAppleThreadNotifications(
+          decodeURIComponent(match[1]),
+          decodeURIComponent(match[2]),
+        );
+      } catch {
+        // ignore malformed deep link segment
+      }
+    }
+  }
 }
 
 /**
@@ -27,6 +41,7 @@ export function installAgentNotificationNavigation(navigate: (href: string) => v
 
   const handleResponse = (response: Notifications.NotificationResponse): void => {
     routeAgentNotificationResponseOnce({ handledResponseIds, response, navigate });
+    void Notifications.clearLastNotificationResponseAsync().catch(() => undefined);
   };
   const subscription = Notifications.addNotificationResponseReceivedListener(handleResponse);
   void consumeLastAgentNotificationResponse({

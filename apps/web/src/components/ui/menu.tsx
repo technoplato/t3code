@@ -101,8 +101,16 @@ function MenuSearchInput({
           size="sm"
           unstyled
           onKeyDown={(event) => {
-            // Menu typeahead would otherwise take the letters; arrows still reach the items.
-            if (event.key !== "ArrowDown" && event.key !== "Escape") event.stopPropagation();
+            // Menu typeahead would otherwise take the letters; arrows and modifier shortcuts still bubble.
+            if (
+              event.key !== "ArrowDown" &&
+              event.key !== "Escape" &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.altKey
+            ) {
+              event.stopPropagation();
+            }
             onKeyDown?.(event);
           }}
         />
@@ -124,12 +132,14 @@ function MenuItem({
 }: MenuPrimitive.Item.Props & {
   inset?: boolean;
   density?: "default" | "touch";
-  variant?: "default" | "destructive" | "ghost";
+  variant?: "default" | "destructive" | "ghost" | "card";
 }) {
   return (
     <MenuPrimitive.Item
       className={cn(
-        "[&>svg]:-mx-0.5 flex min-h-8 cursor-pointer select-none items-center gap-2 rounded-sm px-2 py-1 text-base text-foreground outline-none data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-highlighted:bg-accent data-inset:ps-8 data-[variant=destructive]:text-destructive-foreground data-highlighted:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm [&>svg:not([class*='opacity-'])]:opacity-80 [&>svg:not([class*='size-'])]:size-4.5 sm:[&>svg:not([class*='size-'])]:size-4 [&>svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:[&>svg:not([class*='text-'])]:text-current [&>svg]:pointer-events-none [&>svg]:shrink-0",
+        variant === "card"
+          ? "group/history-item relative flex cursor-pointer select-none flex-col items-stretch gap-1 rounded-md border border-transparent py-2 pr-2.5 pl-3 text-left text-foreground outline-none transition-colors data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:opacity-64 data-highlighted:border-primary/45 data-highlighted:bg-primary/14 data-highlighted:text-foreground data-highlighted:shadow-xs dark:data-highlighted:border-primary/55 dark:data-highlighted:bg-primary/24 focus:border-primary/45 focus:bg-primary/14 focus:text-foreground focus:outline-none dark:focus:border-primary/55 dark:focus:bg-primary/24 before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0.5 before:w-0.75 before:rounded-full before:bg-transparent data-highlighted:before:bg-primary focus:before:bg-primary"
+          : "[&>svg]:-mx-0.5 flex min-h-8 cursor-pointer select-none items-center gap-2 rounded-sm px-2 py-1 text-base text-foreground outline-none data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-highlighted:bg-accent data-inset:ps-8 data-[variant=destructive]:text-destructive-foreground data-highlighted:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm [&>svg:not([class*='opacity-'])]:opacity-80 [&>svg:not([class*='size-'])]:size-4.5 sm:[&>svg:not([class*='size-'])]:size-4 [&>svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:[&>svg:not([class*='text-'])]:text-current [&>svg]:pointer-events-none [&>svg]:shrink-0",
         variant === "ghost" &&
           buttonVariants({
             variant: "ghost",

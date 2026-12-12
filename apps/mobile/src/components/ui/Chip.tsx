@@ -4,8 +4,10 @@ import { withUniwind } from "uniwind";
 
 import { cn } from "../../lib/cn";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { AppText } from "./AppText";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
+import { HoverEffect } from "./HoverEffect";
 
 const ChipGlass = withUniwind(GlassView, {
   style: { fromClassName: "className" },
@@ -27,7 +29,7 @@ export function Chip(props: {
   const small = props.size === "small";
   const layout = cn(
     "flex-row items-center gap-1.5 rounded-2xl px-3",
-    small ? "py-1" : "min-h-8 py-1.5",
+    IS_RUNNING_ON_VISION ? "min-h-[44px] px-3.5 py-2" : small ? "py-1" : "min-h-8 py-1.5",
   );
   const iconColor = props.selected ? "accent-primary-foreground" : "accent-icon-muted";
   const content = (
@@ -82,6 +84,7 @@ export function Chip(props: {
       hitSlop={6}
       className={props.disabled ? "opacity-45" : "active:opacity-70"}
     >
+      <HoverEffect shape="rect" cornerRadius={16} enabled={!props.disabled} />
       {body}
     </Pressable>
   ) : (

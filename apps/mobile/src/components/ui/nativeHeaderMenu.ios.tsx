@@ -27,7 +27,8 @@ function renderMenuItems(items: ReadonlyArray<AppBarMenuItem>) {
 export function createNativeHeaderMenu(menu: AppBarMenu) {
   return (
     <Toolbar.Menu
-      key={menu.title}
+      key={menu.identifier ?? menu.title}
+      identifier={menu.identifier}
       title={menu.title}
       accessibilityLabel={menu.title}
       icon={typeof menu.icon === "string" ? menu.icon : menu.icon.ios}
@@ -35,6 +36,35 @@ export function createNativeHeaderMenu(menu: AppBarMenu) {
     >
       {menu.status ? <Toolbar.Label>{menu.status}</Toolbar.Label> : null}
       {renderMenuItems(menu.items)}
+    </Toolbar.Menu>
+  );
+}
+
+/**
+ * Native iOS bar button with both a primary tap action and a long-press UIMenu
+ * (used for the thread back button so tapping goes back and long-pressing opens thread history).
+ */
+export function createNativeHeaderBackMenuButton(props: {
+  readonly accessibilityLabel: string;
+  readonly icon: string;
+  readonly onPress: () => void;
+  readonly menu: AppBarMenu;
+  readonly separateBackground?: boolean;
+  readonly identifier?: string;
+}) {
+  return (
+    <Toolbar.Menu
+      key={props.identifier ?? "back-menu"}
+      identifier={props.identifier}
+      label={props.accessibilityLabel}
+      accessibilityLabel={props.accessibilityLabel}
+      title={props.menu.title}
+      icon={props.icon}
+      onPress={props.onPress}
+      separateBackground={props.separateBackground ?? true}
+    >
+      {props.menu.status ? <Toolbar.Label>{props.menu.status}</Toolbar.Label> : null}
+      {renderMenuItems(props.menu.items)}
     </Toolbar.Menu>
   );
 }

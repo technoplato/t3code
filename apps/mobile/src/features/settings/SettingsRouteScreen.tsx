@@ -23,6 +23,7 @@ import { deriveProjectGroupLabel } from "@t3tools/client-runtime/state/project-g
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
+import { useUnreadNotifications } from "../agent-awareness/unreadNotifications";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SettingsRow } from "./components/SettingsRow";
@@ -115,6 +116,7 @@ function ConfiguredSettingsRouteScreen() {
   const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
   const { user } = useUser();
   const { savedConnectionsById } = useSavedRemoteConnections();
+  const unreadCount = useUnreadNotifications().length;
   const accountLabel = !isLoaded
     ? gt("Checking")
     : !isSignedIn
@@ -139,6 +141,17 @@ function ConfiguredSettingsRouteScreen() {
           label: gt("Notifications"),
           target: "SettingsNotifications",
         },
+        ...(Platform.OS === "ios"
+          ? [
+              {
+                id: "SettingsUnreadNotifications",
+                icon: "bell.badge" as const,
+                label: gt("Unread notifications"),
+                value: unreadCount > 0 ? String(unreadCount) : undefined,
+                target: "SettingsUnreadNotifications" as const,
+              },
+            ]
+          : []),
       ]}
     />
   );
@@ -147,9 +160,29 @@ function ConfiguredSettingsRouteScreen() {
 function LocalSettingsRouteScreen() {
   const gt = useGT();
   const { savedConnectionsById } = useSavedRemoteConnections();
+  const unreadCount = useUnreadNotifications().length;
   return (
     <SettingsList
-      connections={[environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length)]}
+      connections={[
+        environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length),
+        ...(Platform.OS === "ios"
+          ? [
+              {
+                id: "SettingsNotifications",
+                icon: "bell.badge" as const,
+                label: gt("Notifications"),
+                target: "SettingsNotifications" as const,
+              },
+              {
+                id: "SettingsUnreadNotifications",
+                icon: "bell.badge" as const,
+                label: gt("Unread notifications"),
+                value: unreadCount > 0 ? String(unreadCount) : undefined,
+                target: "SettingsUnreadNotifications" as const,
+              },
+            ]
+          : []),
+      ]}
     />
   );
 }

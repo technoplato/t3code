@@ -12,6 +12,7 @@ import {
   QUOTA_STALE_AFTER_MS,
   modelQuotaLine,
   mostRemainingChoice,
+  orderLoginsForPicker,
   providerQuota,
   providerQuotaForModel,
   quotaLineFor,
@@ -402,6 +403,44 @@ describe("most remaining order", () => {
         second: unknown,
       }),
     ).toEqual(["sooner", "later", "noReset", "first", "second", "spentSooner", "spentLater"]);
+  });
+
+  it("lists a picker's providers in the user's order and their logins running out first", () => {
+    const quotas: Record<string, ProviderQuotaLine> = {
+      "codex:full": available(90),
+      "claude:spent": exhausted(HOUR),
+      "claude:high": available(80),
+      "cursor:only": unknown,
+      "claude:unread": unknown,
+      "claude:low": available(12),
+      "codex:later": available(40, 30 * HOUR),
+      "codex:sooner": available(40, 3 * HOUR),
+      "grok:only": available(5),
+    };
+    const order = (providerOrder: ReadonlyArray<string> | undefined) =>
+      orderLoginsForPicker(Object.keys(quotas), {
+        driverOf: (id) => id.split(":")[0]!,
+        quotaOf: (id) => quotas[id]!,
+        providerOrder,
+      });
+    expect(order(["cursor", "claude", "gone"])).toEqual([
+      "cursor:only",
+      "claude:low",
+      "claude:high",
+      "claude:unread",
+      "claude:spent",
+      "codex:sooner",
+      "codex:later",
+      "codex:full",
+      "grok:only",
+    ]);
+    // Unarranged providers keep the order they came in.
+    expect([...new Set(order(undefined).map((id) => id.split(":")[0]))]).toEqual([
+      "codex",
+      "claude",
+      "cursor",
+      "grok",
+    ]);
   });
 
   it("chooses the login with the most known quota left", () => {

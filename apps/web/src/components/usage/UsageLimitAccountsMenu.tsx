@@ -1,8 +1,10 @@
 import {
+  hasCustomLimitLayoutOrder,
   isDefaultLimitAccountsView,
   LIMIT_ACCOUNT_SORTS,
   LimitAccountSort,
   type LimitAccountsView,
+  resetLimitLayoutOrder,
 } from "@t3tools/client-runtime/state/usage-limit-accounts";
 import * as Schema from "effect/Schema";
 import { msg, useGT, useMessages } from "gt-react";
@@ -14,6 +16,7 @@ import {
   MenuCheckboxItem,
   MenuGroup,
   MenuGroupLabel,
+  MenuItem,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
@@ -87,6 +90,14 @@ export function UsageLimitAccountsMenu({
             {gt("Empty weeks")}
           </MenuCheckboxItem>
         </MenuGroup>
+        {hasCustomLimitLayoutOrder(view) ? (
+          <>
+            <MenuSeparator />
+            <MenuItem onClick={() => onChange(resetLimitLayoutOrder(view))}>
+              {gt("Reset card order")}
+            </MenuItem>
+          </>
+        ) : null}
       </MenuPopup>
     </Menu>
   );

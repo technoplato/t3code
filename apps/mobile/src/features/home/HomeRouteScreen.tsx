@@ -40,6 +40,7 @@ import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmptyDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
+import { useThreadHistoryAction } from "../threads/useThreadHistoryMenu";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
 import { useThreadMultiSelect } from "../threads/useThreadMultiSelect";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
@@ -161,6 +162,8 @@ export function HomeRouteScreen() {
   const selectedProjectKey =
     resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
 
+  const historyAction = useThreadHistoryAction();
+
   if (layout.usesSplitView && !nativePrimaryColumn) {
     return (
       <WorkspaceListEmptyDetail
@@ -177,6 +180,10 @@ export function HomeRouteScreen() {
         <WorkspaceListHeader
           accessibilityLabel={gt("T3 Code, Threads")}
           onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
+          history={{
+            title: historyAction.accessibilityLabel,
+            onPress: historyAction.onPress,
+          }}
           search={{
             value: searchQuery,
             onChangeText: setSearchQuery,

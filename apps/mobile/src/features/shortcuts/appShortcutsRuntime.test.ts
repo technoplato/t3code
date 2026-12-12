@@ -6,6 +6,7 @@ vi.mock("../../connection/catalog", () => ({}));
 vi.mock("../../persistence/imperative", () => ({}));
 vi.mock("../../state/atom-registry", () => ({}));
 vi.mock("../../state/threads", () => ({ environmentThreadShells: {} }));
+vi.mock("../agent-awareness/unreadNotifications", () => ({ unreadNotificationsAtom: {} }));
 vi.mock("./appShortcuts", async () => {
   const { withRecentThreadShortcut } =
     await vi.importActual<typeof import("./appShortcuts")>("./appShortcuts");

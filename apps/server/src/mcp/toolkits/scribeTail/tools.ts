@@ -2,6 +2,7 @@ import { NodeId, OrchestratorMcpFailure, ProviderInstanceId, ThreadId } from "@t
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ScribeTailService from "../../../scribe/ScribeTailService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
@@ -49,7 +50,11 @@ const ScribeTailTool = Tool.make("t3_scribe_tail", {
   success: Schema.Union([ScribeTailStatusSchema, ScribeTailStopSchema, ScribeTailHelpSchema]),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
-  dependencies: [McpInvocationContext.McpInvocationContext, ScribeTailService.ScribeTailService],
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ScribeTailService.ScribeTailService,
+  ],
 })
   .annotate(Tool.Title, "Live-tail Scribe recording")
   .annotate(Tool.Strict, true)

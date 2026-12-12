@@ -1,7 +1,9 @@
 import {
   mostRemainingChoice,
+  orderLoginsForPicker,
   providerQuota,
   providerQuotaForModel,
+  quotaLineFor,
   sortByMostRemaining,
   type ProviderQuota,
   type ProviderQuotaLine,
@@ -188,6 +190,23 @@ export function loginQuotas(input: {
     );
   }
   return quotas;
+}
+
+/** The sheet's provider sections: the user's Usage provider order, logins running out first. */
+export function pickerGroupOrder(input: {
+  readonly groups: ReadonlyArray<ProviderGroup>;
+  readonly quotas: ReadonlyMap<string, ProviderQuota>;
+  readonly providerOrder: ReadonlyArray<string> | undefined;
+  readonly now: number;
+}): ReadonlyArray<ProviderGroup> {
+  return orderLoginsForPicker(input.groups, {
+    driverOf: (group) => group.models[0]?.providerDriver ?? group.providerKey,
+    quotaOf: (group) => {
+      const quota = input.quotas.get(group.providerKey);
+      return quota ? quotaLineFor(quota, null, input.now) : UNKNOWN_QUOTA;
+    },
+    providerOrder: input.providerOrder,
+  });
 }
 
 /** Moving to another login of the same model keeps the options already chosen for it. */

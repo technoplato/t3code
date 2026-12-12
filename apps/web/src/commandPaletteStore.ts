@@ -6,7 +6,9 @@ import {
   type CommandPaletteUiState,
   reduceCommandPaletteUiState,
 } from "./components/CommandPalette.logic";
+import { closeThreadHistoryMenu } from "./components/sidebar/threadHistoryMenuStore";
 import { getWorkspaceFocusRequestVersion } from "./lib/workspaceFocus";
+import { closeOpenModelPickers } from "./modelPickerVisibility";
 
 const INITIAL_STATE: CommandPaletteUiState = {
   open: false,
@@ -22,6 +24,10 @@ let returnFocus: { element: HTMLElement | null; href: string; focusRequest: numb
 export function dispatchCommandPalette(action: CommandPaletteUiAction): void {
   const state = useCommandPaletteStore.getState();
   const next = reduceCommandPaletteUiState(state, action);
+  if (next.open) {
+    closeThreadHistoryMenu();
+    closeOpenModelPickers();
+  }
   if (!state.open && next.open) {
     // The workspace turns inert before the popup mounts, which blurs the opener.
     returnFocus = {
@@ -31,6 +37,12 @@ export function dispatchCommandPalette(action: CommandPaletteUiAction): void {
     };
   }
   useCommandPaletteStore.setState(next, true);
+}
+
+/** Closes the palette when handing focus directly to another menu or overlay. */
+export function closeCommandPaletteWithoutReturnFocus(): void {
+  returnFocus = null;
+  dispatchCommandPalette({ _tag: "SetOpen", open: false });
 }
 
 /**

@@ -44,6 +44,7 @@ import { cn } from "../../lib/cn";
 import { deriveBottomControlInsets } from "../../lib/reserved-regions";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
+import { openThreadInNewWindow, supportsMultipleWindows } from "../../native/multiWindow";
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
 import {
   useDelegatedUnderParent,
@@ -93,6 +94,8 @@ const SECTION_LABEL_HEIGHT = 26;
 const ACTION_ICONS: Record<string, AppSymbolName> = {
   newTask: "square.and.pencil",
   newThread: "square.and.pencil",
+  newWindow: { ios: "macwindow.badge.plus", android: "desktop_windows" },
+  openThreadInNewWindow: { ios: "macwindow.badge.plus", android: "desktop_windows" },
   addProject: "folder.badge.plus",
   settings: "gearshape",
   appearance: "paintbrush",
@@ -100,6 +103,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   usage: "chart.bar.xaxis",
   archive: "archivebox",
   files: "doc.text",
+  artifacts: "photo.on.rectangle.angled",
   terminal: "terminal",
   review: PullRequestGlyph.pullRequest,
   copyThreadReference: "link",
@@ -306,6 +310,17 @@ export function CommandPalette(props: {
         searchTerms: ["new task", "chat", "create", "project"],
         run: () => runCommand("newTask"),
       },
+      ...(supportsMultipleWindows()
+        ? [
+            {
+              key: "newWindow",
+              kind: "action" as const,
+              title: gt("New window"),
+              searchTerms: ["window", "split", "multi", "open"],
+              run: () => runCommand("newWindow"),
+            },
+          ]
+        : []),
       {
         key: "addProject",
         kind: "action",
@@ -399,6 +414,11 @@ export function CommandPalette(props: {
     }
     if (activeThreadRef) {
       const threadActions = [
+        [
+          "artifacts",
+          gt("Artifacts & Media"),
+          ["images", "gallery", "code", "diagrams", "markdown", "media", "browser"],
+        ],
         ["files", gt("Go to file"), ["open", "files", "browse", "search"]],
         ["terminal", gt("Open terminal"), ["shell", "console"]],
         ["review", gt("Review changes"), ["diff", "git", "pull request"]],
@@ -413,6 +433,15 @@ export function CommandPalette(props: {
           run: () => runCommand(command),
         })),
       );
+      if (supportsMultipleWindows()) {
+        actions.push({
+          key: "openThreadInNewWindow",
+          kind: "action",
+          title: gt("Open in new window"),
+          searchTerms: ["window", "pop out", "split", "multi"],
+          run: () => void openThreadInNewWindow(activeThreadRef),
+        });
+      }
       if (canShareWithGuest) {
         actions.push({
           key: "shareWithGuest",

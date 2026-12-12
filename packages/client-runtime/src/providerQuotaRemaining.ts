@@ -274,6 +274,49 @@ function compareProviderQuota(left: ProviderQuotaLine, right: ProviderQuotaLine)
   return 0;
 }
 
+/** Least remaining first, then the earlier reset. Unread logins follow, and spent ones come last. */
+function compareRunningOut(left: ProviderQuotaLine, right: ProviderQuotaLine): number {
+  if (left._tag === "Remaining" && right._tag === "Remaining") {
+    return left.remainingPercent - right.remainingPercent || resetOrder(left) - resetOrder(right);
+  }
+  return compareProviderQuota(left, right);
+}
+
+/**
+ * The order a picker lists logins in: providers as the user arranged them on Usage (the rest keep
+ * their place after those), and each provider's logins by which runs out first. Stable for ties.
+ */
+export function orderLoginsForPicker<T>(
+  items: ReadonlyArray<T>,
+  input: {
+    readonly driverOf: (item: T) => string;
+    readonly quotaOf: (item: T) => ProviderQuotaLine;
+    readonly providerOrder: ReadonlyArray<string> | undefined;
+  },
+): ReadonlyArray<T> {
+  const placed = new Map((input.providerOrder ?? []).map((driver, index) => [driver, index]));
+  const seen = new Map<string, number>();
+  for (const item of items) {
+    const driver = input.driverOf(item);
+    if (!seen.has(driver)) seen.set(driver, seen.size);
+  }
+  return items
+    .map((item, index) => {
+      const driver = input.driverOf(item);
+      return { item, index, driver, quota: input.quotaOf(item) };
+    })
+    .sort((left, right) => {
+      if (left.driver !== right.driver) {
+        const [a, b] = [placed.get(left.driver), placed.get(right.driver)];
+        if (a !== undefined && b !== undefined) return a - b;
+        if (a !== undefined || b !== undefined) return a === undefined ? 1 : -1;
+        return seen.get(left.driver)! - seen.get(right.driver)!;
+      }
+      return compareRunningOut(left.quota, right.quota) || left.index - right.index;
+    })
+    .map((entry) => entry.item);
+}
+
 /** Stable: logins that compare equal keep the order they came in. */
 export function sortByMostRemaining<T>(
   items: ReadonlyArray<T>,

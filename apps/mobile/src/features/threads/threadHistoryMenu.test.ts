@@ -1,0 +1,341 @@
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2ThreadHistoryPreview,
+} from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { buildMobileThreadHistoryRows, buildThreadHistoryMenuItems } from "./threadHistoryMenu";
+
+const envA = EnvironmentId.make("env-a");
+const envB = EnvironmentId.make("env-b");
+const projA = ProjectId.make("proj-a");
+const projB = ProjectId.make("proj-b");
+const thread1 = ThreadId.make("thread-1");
+const thread2 = ThreadId.make("thread-2");
+const thread3 = ThreadId.make("thread-3");
+
+describe("buildThreadHistoryMenuItems", () => {
+  it("returns a disabled empty item when there are no visible history rows", () => {
+    const items = buildThreadHistoryMenuItems({
+      history: [],
+      shells: [],
+      hiddenThreadKeys: new Set(),
+      hidingAnywhere: false,
+      currentThread: null,
+      projects: [],
+      environmentLabelsById: new Map([[envA, "Mac Mini"]]),
+      onSelectThread: vi.fn(),
+    });
+    expect(items).toHaveLength(1);
+    const first = items[0]!;
+    expect("items" in first).toBe(false);
+    if (!("items" in first)) {
+      expect(first.title).toBe("No thread history yet");
+      expect(first.disabled).toBe(true);
+    }
+  });
+
+  it("renders recent threads with live titles, project/environment context, and opens the selected thread", () => {
+    const onSelectThread = vi.fn();
+    const items = buildThreadHistoryMenuItems({
+      history: [
+        {
+          environmentId: envA,
+          threadId: thread1,
+          projectId: projA,
+          title: "Current",
+          visitedAt: 3,
+        },
+        {
+          environmentId: envA,
+          threadId: thread2,
+          projectId: projA,
+          title: "Stale title",
+          visitedAt: 2,
+        },
+        {
+          environmentId: envB,
+          threadId: thread3,
+          projectId: projB,
+          title: "Older settled thread",
+          visitedAt: 1,
+        },
+      ],
+      shells: [
+        {
+          environmentId: envA,
+          id: thread1,
+          projectId: projA,
+          title: "Current",
+          archivedAt: null,
+          deletedAt: null,
+        },
+        {
+          environmentId: envA,
+          id: thread2,
+          projectId: projA,
+          title: "Live renamed title",
+          archivedAt: null,
+          deletedAt: null,
+        },
+      ],
+      hiddenThreadKeys: new Set(),
+      hidingAnywhere: false,
+      currentThread: { environmentId: envA, threadId: thread1 },
+      projects: [
+        { environmentId: envA, id: projA, title: "t3code" },
+        { environmentId: envB, id: projB, title: "scribe" },
+      ],
+      environmentLabelsById: new Map([
+        [envA, "Mac Mini"],
+        [envB, "Studio"],
+      ]),
+      onSelectThread,
+    });
+
+    expect(items).toHaveLength(2);
+    const first = items[0]!;
+    const second = items[1]!;
+    expect("items" in first || "items" in second).toBe(false);
+    if (!("items" in first) && !("items" in second)) {
+      expect(first.title).toBe("Live renamed title");
+      expect(first.subtitle).toBe("t3code · Mac Mini");
+      expect(second.title).toBe("Older settled thread");
+      expect(second.subtitle).toBe("scribe · Studio");
+
+      first.onPress();
+      expect(onSelectThread).toHaveBeenCalledWith({ environmentId: envA, threadId: thread2 });
+    }
+  });
+
+  it("omits environment label when only one environment exists", () => {
+    const items = buildThreadHistoryMenuItems({
+      history: [
+        { environmentId: envA, threadId: thread2, projectId: projA, title: "Task", visitedAt: 1 },
+      ],
+      shells: [],
+      hiddenThreadKeys: new Set(),
+      hidingAnywhere: false,
+      currentThread: null,
+      projects: [{ environmentId: envA, id: projA, title: "t3code" }],
+      environmentLabelsById: new Map([[envA, "Mac Mini"]]),
+      onSelectThread: vi.fn(),
+    });
+    const first = items[0]!;
+    if (!("items" in first)) {
+      expect(first.subtitle).toBe("t3code");
+    }
+  });
+
+  it("includes status, read/unread state, relative time, and latest preview snippet", () => {
+    const nowMs = Date.parse("2026-12-02T14:00:00.000Z");
+    const previews = new Map<string, OrchestrationV2ThreadHistoryPreview>([
+      [
+        threadKey({ environmentId: envA, threadId: thread1 }),
+        {
+          role: "assistant",
+          text: "Browser suppression now verifies the marker line-by-line.",
+          updatedAt: "2026-12-02T13:55:00.000Z",
+        },
+      ],
+      [
+        threadKey({ environmentId: envA, threadId: thread2 }),
+        {
+          role: "user",
+          text: "Install on iPhone and laptop next.",
+          updatedAt: "2026-12-02T13:59:00.000Z",
+        },
+      ],
+    ]);
+
+    const items = buildThreadHistoryMenuItems({
+      history: [
+        {
+          environmentId: envA,
+          threadId: thread1,
+          projectId: projA,
+          title: "Antigravity fix",
+          visitedAt: Date.parse("2026-12-02T13:50:00.000Z"),
+        },
+        {
+          environmentId: envA,
+          threadId: thread2,
+          projectId: projA,
+          title: "Deploy everywhere",
+          visitedAt: Date.parse("2026-12-02T13:59:10.000Z"),
+        },
+      ],
+      shells: [
+        {
+          environmentId: envA,
+          id: thread1,
+          projectId: projA,
+          title: "Antigravity fix",
+          archivedAt: null,
+          deletedAt: null,
+          runtime: null,
+          latestRun: {
+            runId: RunId.make("run-1"),
+            status: "completed",
+            startedAt: "2026-12-02T13:52:00.000Z",
+            completedAt: "2026-12-02T13:55:00.000Z",
+            requestedAt: "2026-12-02T13:52:00.000Z",
+            assistantMessageId: null,
+          },
+          lastVisitedAt: "2026-12-02T13:50:00.000Z",
+        },
+        {
+          environmentId: envA,
+          id: thread2,
+          projectId: projA,
+          title: "Deploy everywhere",
+          archivedAt: null,
+          deletedAt: null,
+          runtime: {
+            status: "running",
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+            providerName: "antigravity",
+            activeRunId: RunId.make("run-2"),
+            activityStartedAt: "2026-12-02T13:59:00.000Z",
+            lastError: null,
+            lastErrorClass: null,
+            lastErrorCode: null,
+            usageLimitResetAt: null,
+            updatedAt: "2026-12-02T13:59:00.000Z",
+          },
+          latestRun: {
+            runId: RunId.make("run-2"),
+            status: "running",
+            startedAt: "2026-12-02T13:59:00.000Z",
+            completedAt: null,
+            requestedAt: "2026-12-02T13:59:00.000Z",
+            assistantMessageId: null,
+          },
+          lastVisitedAt: "2026-12-02T13:59:10.000Z",
+        },
+      ],
+      hiddenThreadKeys: new Set(),
+      hidingAnywhere: false,
+      currentThread: null,
+      projects: [{ environmentId: envA, id: projA, title: "t3code" }],
+      environmentLabelsById: new Map([[envA, "Mac Mini"]]),
+      previewsByThreadKey: previews,
+      nowMs,
+      onSelectThread: vi.fn(),
+    });
+
+    expect(items).toHaveLength(2);
+    const first = items[0]!;
+    const second = items[1]!;
+    expect("items" in first || "items" in second).toBe(false);
+    if (!("items" in first) && !("items" in second)) {
+      expect(first.icon).toBe("checkmark.circle.fill");
+      expect(first.subtitle).toBe(
+        "Done · Unread · 5m · t3code\nBrowser suppression now verifies the marker line-by-line.",
+      );
+      expect(second.icon).toBe("clock");
+      expect(second.subtitle).toBe(
+        "Working · 1m · t3code\nYou: Install on iPhone and laptop next.",
+      );
+    }
+
+    const onOpenFullHistory = vi.fn();
+    const withShowAll = buildThreadHistoryMenuItems({
+      history: [
+        {
+          environmentId: envA,
+          threadId: thread1,
+          projectId: projA,
+          title: "Antigravity fix",
+          visitedAt: Date.parse("2026-12-02T13:50:00.000Z"),
+        },
+      ],
+      shells: [],
+      hiddenThreadKeys: new Set(),
+      hidingAnywhere: false,
+      currentThread: null,
+      projects: [{ environmentId: envA, id: projA, title: "t3code" }],
+      environmentLabelsById: new Map([[envA, "Mac Mini"]]),
+      nowMs,
+      onSelectThread: vi.fn(),
+      onOpenFullHistory,
+    });
+    expect(withShowAll).toHaveLength(2);
+    const showAllItem = withShowAll[1]!;
+    expect("items" in showAllItem).toBe(false);
+    if (!("items" in showAllItem)) {
+      expect(showAllItem.title).toBe("Show all");
+      showAllItem.onPress();
+      expect(onOpenFullHistory).toHaveBeenCalledTimes(1);
+    }
+
+    const sheetRows = buildMobileThreadHistoryRows({
+      history: [
+        {
+          environmentId: envA,
+          threadId: thread1,
+          projectId: projA,
+          title: "Antigravity fix",
+          visitedAt: Date.parse("2026-12-02T13:50:00.000Z"),
+        },
+      ],
+      shells: [
+        {
+          environmentId: envA,
+          id: thread1,
+          projectId: projA,
+          title: "Antigravity fix",
+          archivedAt: null,
+          deletedAt: null,
+          runtime: null,
+          latestRun: {
+            runId: RunId.make("run-1"),
+            status: "completed",
+            startedAt: "2026-12-02T13:52:00.000Z",
+            completedAt: "2026-12-02T13:55:00.000Z",
+            requestedAt: "2026-12-02T13:52:00.000Z",
+            assistantMessageId: null,
+          },
+          lastVisitedAt: "2026-12-02T13:50:00.000Z",
+        },
+      ],
+      hiddenThreadKeys: new Set(),
+      hidingAnywhere: false,
+      currentThread: null,
+      projects: [
+        {
+          environmentId: envA,
+          id: projA,
+          title: "t3code",
+          workspaceRoot: "/tmp/t3code",
+          faviconPath: null,
+          projectIcon: null,
+        },
+      ],
+      environmentLabelsById: new Map([
+        [envA, "Mac Mini"],
+        [envB, "Laptop"],
+      ]),
+      previewsByThreadKey: previews,
+      nowMs,
+    });
+    expect(sheetRows).toHaveLength(1);
+    expect(sheetRows[0]).toMatchObject({
+      title: "Antigravity fix",
+      context: "t3code · Mac Mini",
+      status: { kind: "done", label: "Done" },
+      readState: "unread",
+      summary: {
+        role: "assistant",
+        text: "Browser suppression now verifies the marker line-by-line.",
+      },
+      activityTimeLabel: "5m",
+      visitedTimeLabel: "10m",
+    });
+  });
+});

@@ -3,9 +3,11 @@ import { useEffect } from "react";
 import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
 
 import { cn } from "../../lib/cn";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { AppText } from "./AppText";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { GlassSurface } from "./GlassSurface";
+import { HoverEffect } from "./HoverEffect";
 
 export function Notice(props: {
   readonly message: string;
@@ -57,8 +59,13 @@ export function Notice(props: {
           accessibilityLabel={props.dismissLabel ?? gt("Dismiss message")}
           onPress={props.onDismiss}
           hitSlop={10}
-          className="min-h-6 min-w-6 items-center justify-center active:opacity-60"
+          className={
+            IS_RUNNING_ON_VISION
+              ? "min-h-11 min-w-11 items-center justify-center rounded-full active:opacity-60"
+              : "min-h-6 min-w-6 items-center justify-center active:opacity-60"
+          }
         >
+          <HoverEffect shape="circle" />
           <SymbolView
             name="xmark"
             size={14}

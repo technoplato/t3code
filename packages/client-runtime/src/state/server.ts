@@ -1908,6 +1908,26 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:guest-share:create",
       tag: WS_METHODS.guestShareCreate,
     }),
+    publishThreadShare: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:thread-share:publish",
+      tag: WS_METHODS.threadSharePublish,
+    }),
+    listThreadShares: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:thread-share:list",
+      tag: WS_METHODS.threadShareList,
+    }),
+    updateThreadShare: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:thread-share:update",
+      tag: WS_METHODS.threadShareUpdate,
+    }),
+    revokeThreadShare: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:thread-share:revoke",
+      tag: WS_METHODS.threadShareRevoke,
+    }),
+    getThreadShareFeedback: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:thread-share:feedback",
+      tag: WS_METHODS.threadShareFeedback,
+    }),
     // Off the config lane: answering a card must not queue behind settings
     // edits. One answer per card at a time.
     answerSecretRequest: createEnvironmentRpcCommand(runtime, {

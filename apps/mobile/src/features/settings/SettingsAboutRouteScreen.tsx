@@ -135,6 +135,7 @@ function AppSettingsSection() {
         target="SettingsClientStorage"
       />
       <SettingsRow icon="stethoscope" label={gt("Diagnostics")} target="SettingsDiagnostics" />
+      <SettingsRow icon="doc.text" label={gt("Changelog")} target="SettingsChangelog" />
       <SettingsRow
         icon="doc.on.doc"
         label={gt("Open source licenses")}

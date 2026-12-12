@@ -3,6 +3,7 @@ import type { ColorValue } from "react-native";
 import type { AppSymbolName } from "./AppSymbol";
 
 export interface AppBarAction {
+  readonly identifier?: string;
   readonly accessibilityLabel: string;
   readonly icon: AppSymbolName;
   readonly onPress: () => void;
@@ -19,6 +20,8 @@ export interface AppBarAction {
   readonly overflowOnly?: boolean;
   /** iOS: false shares one glass capsule with neighbouring items. Defaults to true. */
   readonly separateBackground?: boolean;
+  /** iOS: keeps a critical toolbar action visible instead of collapsing into overflow. */
+  readonly visibilityPriority?: "high" | "default";
 }
 
 export type AppBarMenuItem =
@@ -43,6 +46,7 @@ export type AppBarMenuItem =
     };
 
 export interface AppBarMenu {
+  readonly identifier?: string;
   readonly title: string;
   readonly icon: AppSymbolName;
   readonly status?: string;
@@ -74,10 +78,16 @@ export interface AppBarSearch {
   readonly onClose?: () => void;
 }
 
+export interface AppBarTitleMenu {
+  readonly title?: string;
+  readonly items: ReadonlyArray<AppBarMenuItem>;
+}
+
 export interface AppBarProps {
   readonly title: string;
   /** Android: replaces the title text, such as the brand title. iOS ignores it. */
   readonly titleContent?: ReactNode;
+  readonly titleMenu?: AppBarTitleMenu | undefined;
   readonly subtitle?: string | null;
   readonly actions?: ReadonlyArray<AppBarAction>;
   /**
@@ -95,6 +105,8 @@ export interface AppBarProps {
    * beside the page; shown even when the page opened with nothing beneath it.
    */
   readonly onBackToList?: () => void;
+  /** Menu opened by long-pressing the back button (e.g. thread history picker). */
+  readonly backMenu?: AppBarMenu | undefined;
   /**
    * iOS: a labelled compose button beside the sidebar button in split view. The Duo's column bar
    * and Android's sidebar compose on their own, so they ignore it.

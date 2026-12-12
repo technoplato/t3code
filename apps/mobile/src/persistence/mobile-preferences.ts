@@ -6,6 +6,14 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { SavedViewIdentity } from "@t3tools/client-runtime/saved-views";
+import {
+  THREAD_NAVIGATION_HISTORY_LIMIT,
+  ThreadVisit,
+} from "@t3tools/client-runtime/state/thread-navigation-history";
+import {
+  THREAD_SCROLL_POSITIONS_LIMIT,
+  ThreadScrollPositionEntry,
+} from "@t3tools/client-runtime/state/thread-scroll-position";
 import { LimitAccountsView } from "@t3tools/client-runtime/state/usage-limit-accounts";
 import {
   EnvironmentId,
@@ -21,6 +29,7 @@ import {
 } from "@t3tools/contracts";
 import {
   SidebarInboxSortOrder,
+  ThinkingVisibility,
   ToolCallVisibility,
   WorkLogScrollHeight,
 } from "@t3tools/contracts/settings";
@@ -73,6 +82,8 @@ const isIssueSavedView = Schema.is(IssueSavedView);
 /** How the thread settings sheet orders the provider logins that offer the selected model. */
 /** Agent thinking shows open until the person turns it off in Appearance. */
 export const EXPAND_THINKING_BY_DEFAULT = true;
+/** Linked images, GIFs, PDFs, and Markdown files preview inline until turned off. */
+export const EXPAND_INLINE_ASSETS_BY_DEFAULT = true;
 
 export const ThreadSettingsModelSort = Schema.Literals(["default", "mostRemaining"]);
 export type ThreadSettingsModelSort = typeof ThreadSettingsModelSort.Type;
@@ -182,14 +193,18 @@ export interface Preferences {
   readonly projectGroupingEnabled?: boolean;
   readonly projectGroupingMode?: SidebarProjectGroupingMode;
   readonly toolCallVisibility?: ToolCallVisibility;
+  readonly thinkingVisibility?: ThinkingVisibility;
   readonly expandThinkingByDefault?: boolean;
   readonly expandToolCallsByDefault?: boolean;
+  readonly expandInlineAssetsByDefault?: boolean;
   readonly workLogScrollHeight?: WorkLogScrollHeight;
   readonly workingShelfEnabled?: boolean;
   readonly inboxSortOrder?: SidebarInboxSortOrder;
   readonly threadSettingsModelSort?: ThreadSettingsModelSort;
   /** Sort, filters and manual order of the accounts on the usage Limits view. */
   readonly usageLimitAccounts?: LimitAccountsView;
+  /** Missing on an arrangement saved before it synced, which any server's copy then outranks. */
+  readonly usageLimitAccountsUpdatedAt?: number;
   readonly useLastProjectForNewThreads?: boolean;
   readonly lastThreadProject?: typeof ThreadProject.Type;
   readonly modelFavorites?: ReadonlyArray<{
@@ -202,6 +217,8 @@ export interface Preferences {
   readonly threadListFilters?: ThreadListFilters;
   readonly pullRequestListFilters?: PullRequestListPreferences;
   readonly workspaceSelections?: WorkspaceSelections;
+  readonly threadNavigationHistory?: ReadonlyArray<ThreadVisit>;
+  readonly threadScrollPositions?: ReadonlyArray<ThreadScrollPositionEntry>;
   readonly pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
   readonly issueSavedViews?: ReadonlyArray<IssueSavedView>;
 }
@@ -246,9 +263,12 @@ export class MobilePreferencesStore extends Context.Service<
 >()("@t3tools/mobile/persistence/mobile-preferences/MobilePreferencesStore") {}
 
 const isToolCallVisibility = Schema.is(ToolCallVisibility);
+const isThinkingVisibility = Schema.is(ThinkingVisibility);
 const isWorkLogScrollHeight = Schema.is(WorkLogScrollHeight);
 const isSidebarInboxSortOrder = Schema.is(SidebarInboxSortOrder);
 const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
+const isThreadVisit = Schema.is(ThreadVisit);
+const isThreadScrollPositionEntry = Schema.is(ThreadScrollPositionEntry);
 
 function sanitizePreferences(parsed: Preferences): Preferences {
   const preferences: {
@@ -281,13 +301,16 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     projectGroupingEnabled?: boolean;
     projectGroupingMode?: SidebarProjectGroupingMode;
     toolCallVisibility?: ToolCallVisibility;
+    thinkingVisibility?: ThinkingVisibility;
     expandThinkingByDefault?: boolean;
     expandToolCallsByDefault?: boolean;
+    expandInlineAssetsByDefault?: boolean;
     workLogScrollHeight?: WorkLogScrollHeight;
     workingShelfEnabled?: boolean;
     inboxSortOrder?: SidebarInboxSortOrder;
     threadSettingsModelSort?: ThreadSettingsModelSort;
     usageLimitAccounts?: LimitAccountsView;
+    usageLimitAccountsUpdatedAt?: number;
     useLastProjectForNewThreads?: boolean;
     lastThreadProject?: typeof ThreadProject.Type;
     modelFavorites?: Preferences["modelFavorites"];
@@ -297,6 +320,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListFilters?: ThreadListFilters;
     pullRequestListFilters?: PullRequestListPreferences;
     workspaceSelections?: WorkspaceSelections;
+    threadNavigationHistory?: ReadonlyArray<ThreadVisit>;
+    threadScrollPositions?: ReadonlyArray<ThreadScrollPositionEntry>;
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
     issueSavedViews?: ReadonlyArray<IssueSavedView>;
   } = {};
@@ -420,11 +445,17 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (isToolCallVisibility(parsed.toolCallVisibility)) {
     preferences.toolCallVisibility = parsed.toolCallVisibility;
   }
+  if (isThinkingVisibility(parsed.thinkingVisibility)) {
+    preferences.thinkingVisibility = parsed.thinkingVisibility;
+  }
   if (typeof parsed.expandThinkingByDefault === "boolean") {
     preferences.expandThinkingByDefault = parsed.expandThinkingByDefault;
   }
   if (typeof parsed.expandToolCallsByDefault === "boolean") {
     preferences.expandToolCallsByDefault = parsed.expandToolCallsByDefault;
+  }
+  if (typeof parsed.expandInlineAssetsByDefault === "boolean") {
+    preferences.expandInlineAssetsByDefault = parsed.expandInlineAssetsByDefault;
   }
   if (isWorkLogScrollHeight(parsed.workLogScrollHeight)) {
     preferences.workLogScrollHeight = parsed.workLogScrollHeight;
@@ -440,6 +471,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isLimitAccountsView(parsed.usageLimitAccounts)) {
     preferences.usageLimitAccounts = parsed.usageLimitAccounts;
+  }
+  if (typeof parsed.usageLimitAccountsUpdatedAt === "number") {
+    preferences.usageLimitAccountsUpdatedAt = parsed.usageLimitAccountsUpdatedAt;
   }
   if (typeof parsed.useLastProjectForNewThreads === "boolean") {
     preferences.useLastProjectForNewThreads = parsed.useLastProjectForNewThreads;
@@ -475,6 +509,16 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isWorkspaceSelections(parsed.workspaceSelections)) {
     preferences.workspaceSelections = parsed.workspaceSelections;
+  }
+  if (Array.isArray(parsed.threadNavigationHistory)) {
+    preferences.threadNavigationHistory = parsed.threadNavigationHistory
+      .filter(isThreadVisit)
+      .slice(0, THREAD_NAVIGATION_HISTORY_LIMIT);
+  }
+  if (Array.isArray(parsed.threadScrollPositions)) {
+    preferences.threadScrollPositions = parsed.threadScrollPositions
+      .filter(isThreadScrollPositionEntry)
+      .slice(0, THREAD_SCROLL_POSITIONS_LIMIT);
   }
   if (Array.isArray(parsed.pullRequestSavedViews)) {
     preferences.pullRequestSavedViews = parsed.pullRequestSavedViews.filter(isPullRequestSavedView);

@@ -33,7 +33,9 @@ import { ModelPickerSidebar } from "./ModelPickerSidebar";
 import { useQuotaCopy, useQuotaNow } from "./ModelPickerQuota";
 import {
   modelQuotaLine,
+  orderLoginsForPicker,
   providerQuota,
+  quotaLineFor,
   quotaTone,
   type ProviderQuota,
 } from "@t3tools/client-runtime/provider-quota-remaining";
@@ -57,6 +59,8 @@ import {
 import { ModelEsque } from "./providerIconUtils";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { registerModelPickerContent } from "../../modelPickerVisibility";
+import { localLimitAccountsView, useLatestLimitAccountsView } from "../usage/limitAccountsSync";
+import { readUsagePagePreferences } from "../usage/usagePagePreferences";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import {
   modelPickerJumpCommandForIndex,
@@ -385,18 +389,29 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     searchInputRef,
     keybindings: providedKeybindings,
     modelOptionsByInstance,
-    instanceEntries,
     getModelDisabledReason,
     onInstanceModelChange,
     onToggleModel,
     onRequestClose,
     onOpenProviderSetup,
   } = props;
+  const quotaNow = useQuotaNow();
+  // Read once per open: the Usage page saves it, and the picker never shows both at once.
+  const [localLimitAccounts] = useState(() => localLimitAccountsView(readUsagePagePreferences()));
+  const providerOrder = useLatestLimitAccountsView(localLimitAccounts)?.view.providerOrder;
+  const instanceEntries = orderLoginsForPicker(props.instanceEntries, {
+    driverOf: (entry) => entry.driverKind,
+    quotaOf: (entry) => quotaLineFor(providerQuota(entry.snapshot), null, quotaNow),
+    providerOrder,
+  });
   const [searchQuery, setSearchQuery] = useState("");
   const modelListRef = useRef<LegendListRef | null>(null);
   const pickerContentRef = useRef<HTMLDivElement>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes this picker's mount to global keydown handlers
-  useLayoutEffect(() => registerModelPickerContent(), []);
+  const closePickerFromGlobalShortcut = useEffectEvent(() => {
+    onRequestClose?.();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes this picker's mount and dismiss callback to global keydown handlers
+  useLayoutEffect(() => registerModelPickerContent(closePickerFromGlobalShortcut), []);
   const highlightedModelKeyRef = useRef<string | null>(null);
   const { favorites } = useEnvironmentModelPreferences(props.environmentId);
   const activeEntry = props.instanceEntries.find(
@@ -568,7 +583,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const canOpenProviderSetup = onOpenProviderSetup !== undefined;
 
   const entryByInstanceId = new Map(instanceEntries.map((entry) => [entry.instanceId, entry]));
-  const quotaNow = useQuotaNow();
   const quotaCopy = useQuotaCopy();
   const quotaByInstanceId = new Map<ProviderInstanceId, ProviderQuota>(
     instanceEntries.map((entry) => [entry.instanceId, providerQuota(entry.snapshot)]),
@@ -1159,7 +1173,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   }
                   return;
                 }
-                e.stopPropagation();
+                if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+                  e.stopPropagation();
+                }
               }}
               onMouseDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}

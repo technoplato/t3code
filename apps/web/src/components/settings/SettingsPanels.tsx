@@ -26,9 +26,14 @@ import {
   SidebarInboxSortOrder,
   SidebarProjectSortOrder,
   ScreenReaderAnnouncements,
+  ThinkingVisibility,
   ToolCallVisibility,
   WorkLogScrollHeight,
 } from "@t3tools/contracts/settings";
+import {
+  resolveGlobalThinkingVisibility,
+  resolveToolCallDisplay,
+} from "@t3tools/client-runtime/work-log/thinking-visibility";
 import {
   managedUpdatesDenial,
   managedUpdatesMessage,
@@ -40,6 +45,7 @@ import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
 import { AboutVersionTitle } from "./AboutVersionTitle";
+import { ChangelogEntriesList } from "./ChangelogSection";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
@@ -596,8 +602,17 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.toolCallVisibility !== DEFAULT_UNIFIED_SETTINGS.toolCallVisibility
       ? [gt("Tool calls in chat")]
       : []),
-    ...(settings.expandThinkingByDefault !== DEFAULT_UNIFIED_SETTINGS.expandThinkingByDefault
-      ? [gt("Expand thinking by default")]
+    ...(resolveGlobalThinkingVisibility({
+      thinkingVisibility: settings.thinkingVisibility,
+      toolCallVisibility: settings.toolCallVisibility,
+      expandThinkingByDefault: settings.expandThinkingByDefault,
+    }) !==
+    resolveGlobalThinkingVisibility({
+      thinkingVisibility: DEFAULT_UNIFIED_SETTINGS.thinkingVisibility,
+      toolCallVisibility: DEFAULT_UNIFIED_SETTINGS.toolCallVisibility,
+      expandThinkingByDefault: DEFAULT_UNIFIED_SETTINGS.expandThinkingByDefault,
+    })
+      ? [gt("Thinking in chat")]
       : []),
     ...(settings.expandToolCallsByDefault !== DEFAULT_UNIFIED_SETTINGS.expandToolCallsByDefault
       ? [gt("Expand tool calls by default")]
@@ -735,6 +750,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
       sideThreadOpenTarget: DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget,
       toolCallVisibility: DEFAULT_UNIFIED_SETTINGS.toolCallVisibility,
+      thinkingVisibility: DEFAULT_UNIFIED_SETTINGS.thinkingVisibility,
       expandThinkingByDefault: DEFAULT_UNIFIED_SETTINGS.expandThinkingByDefault,
       expandToolCallsByDefault: DEFAULT_UNIFIED_SETTINGS.expandToolCallsByDefault,
       workLogScrollHeight: DEFAULT_UNIFIED_SETTINGS.workLogScrollHeight,
@@ -1526,6 +1542,7 @@ export function ChatSettingsPanel() {
         <ToolCallVisibilityRow />
         <ExpandThinkingByDefaultRow />
         <ExpandToolCallsByDefaultRow />
+        <ExpandInlineAssetsByDefaultRow />
         <WorkLogScrollHeightRow />
       </SettingsSection>
 
@@ -1601,23 +1618,43 @@ const WORK_LOG_SCROLL_HEIGHT_LABELS: Record<WorkLogScrollHeight, string> = {
 
 const isWorkLogScrollHeight = Schema.is(WorkLogScrollHeight);
 
+const THINKING_VISIBILITY_LABELS: Record<ThinkingVisibility, string> = {
+  hidden: msg("Hidden", { $context: "thinking visibility state" }),
+  collapsed: msg("Collapsed", { $context: "thinking visibility state" }),
+  expanded: msg("Expanded", { $context: "thinking visibility state" }),
+};
+
+const isThinkingVisibility = Schema.is(ThinkingVisibility);
+
 function ExpandThinkingByDefaultRow() {
+  const messages = useMessages();
   const setting = useSearchableSetting();
   const gt = useGT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const effectiveThinking = resolveGlobalThinkingVisibility({
+    thinkingVisibility: settings.thinkingVisibility,
+    toolCallVisibility: settings.toolCallVisibility,
+    expandThinkingByDefault: settings.expandThinkingByDefault,
+  });
+  const defaultThinking = resolveGlobalThinkingVisibility({
+    thinkingVisibility: DEFAULT_UNIFIED_SETTINGS.thinkingVisibility,
+    toolCallVisibility: DEFAULT_UNIFIED_SETTINGS.toolCallVisibility,
+    expandThinkingByDefault: DEFAULT_UNIFIED_SETTINGS.expandThinkingByDefault,
+  });
   return (
     <SettingsRow
       {...setting("expand-thinking-by-default")}
       description={gt(
-        "Automatically expand agent thinking and reasoning traces instead of collapsing them behind a one-line preview. You can still click any trace to collapse it.",
+        "Hide thinking traces, show collapsed one-line previews, or open them automatically. Can also be overridden per thread.",
       )}
       resetAction={
-        settings.expandThinkingByDefault !== DEFAULT_UNIFIED_SETTINGS.expandThinkingByDefault ? (
+        effectiveThinking !== defaultThinking ? (
           <SettingResetButton
-            ariaLabel={gt("Reset expand thinking by default to default")}
+            ariaLabel={gt("Reset thinking in chat to default")}
             onClick={() =>
               updateSettings({
+                thinkingVisibility: DEFAULT_UNIFIED_SETTINGS.thinkingVisibility,
                 expandThinkingByDefault: DEFAULT_UNIFIED_SETTINGS.expandThinkingByDefault,
               })
             }
@@ -1625,11 +1662,28 @@ function ExpandThinkingByDefaultRow() {
         ) : null
       }
       control={
-        <Switch
-          checked={settings.expandThinkingByDefault}
-          onCheckedChange={(checked) => updateSettings({ expandThinkingByDefault: checked })}
-          aria-label={gt("Expand thinking by default")}
-        />
+        <Select
+          value={effectiveThinking}
+          onValueChange={(value) => {
+            if (isThinkingVisibility(value)) {
+              updateSettings({
+                thinkingVisibility: value,
+                expandThinkingByDefault: value === "expanded",
+              });
+            }
+          }}
+        >
+          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt("Thinking in chat")}>
+            <SelectValue>{messages(THINKING_VISIBILITY_LABELS[effectiveThinking])}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {ThinkingVisibility.literals.map((value) => (
+              <SelectItem key={value} value={value}>
+                {messages(THINKING_VISIBILITY_LABELS[value])}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
       }
     />
   );
@@ -1640,12 +1694,21 @@ function ExpandToolCallsByDefaultRow() {
   const gt = useGT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const toolCallDisplay = resolveToolCallDisplay(
+    settings.toolCallVisibility,
+    settings.expandToolCallsByDefault,
+  );
+  const toolCallsHidden = toolCallDisplay._tag !== "visible";
   return (
     <SettingsRow
       {...setting("expand-tool-calls-by-default")}
-      description={gt(
-        "Automatically expand tool call groups, each tool call and subagent group inside them, and completed turn summaries instead of collapsing them. You can still click any of them to collapse it.",
-      )}
+      description={
+        toolCallsHidden
+          ? gt("Tool calls are currently hidden by Tool calls in chat.")
+          : gt(
+              "Automatically expand tool call groups, each tool call and subagent group inside them, and completed turn summaries instead of collapsing them. You can still click any of them to collapse it.",
+            )
+      }
       resetAction={
         settings.expandToolCallsByDefault !== DEFAULT_UNIFIED_SETTINGS.expandToolCallsByDefault ? (
           <SettingResetButton
@@ -1660,9 +1723,45 @@ function ExpandToolCallsByDefaultRow() {
       }
       control={
         <Switch
-          checked={settings.expandToolCallsByDefault}
+          checked={toolCallDisplay._tag === "visible" && toolCallDisplay.expandByDefault}
+          disabled={toolCallsHidden}
           onCheckedChange={(checked) => updateSettings({ expandToolCallsByDefault: checked })}
           aria-label={gt("Expand tool calls by default")}
+        />
+      }
+    />
+  );
+}
+
+function ExpandInlineAssetsByDefaultRow() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...setting("expand-inline-assets-by-default")}
+      description={gt(
+        "Automatically show rich inline previews for linked images, GIFs, PDF first pages, and Markdown documents in chat. Can also be overridden per thread from the thread menu.",
+      )}
+      resetAction={
+        settings.expandInlineAssetsByDefault !==
+        DEFAULT_UNIFIED_SETTINGS.expandInlineAssetsByDefault ? (
+          <SettingResetButton
+            ariaLabel={gt("Reset expand inline previews by default to default")}
+            onClick={() =>
+              updateSettings({
+                expandInlineAssetsByDefault: DEFAULT_UNIFIED_SETTINGS.expandInlineAssetsByDefault,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          checked={settings.expandInlineAssetsByDefault}
+          onCheckedChange={(checked) => updateSettings({ expandInlineAssetsByDefault: checked })}
+          aria-label={gt("Expand inline previews by default")}
         />
       }
     />
@@ -2761,6 +2860,10 @@ export function AboutSettingsPanel() {
             }
           />
         )}
+      </SettingsSection>
+
+      <SettingsSection id="changelog" title={gt("Changelog")}>
+        <ChangelogEntriesList />
       </SettingsSection>
 
       <SettingsSection id="legal" title={gt("Legal")}>

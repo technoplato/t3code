@@ -1,28 +1,19 @@
-import type { ServerProviderUsageWindow } from "@t3tools/contracts";
-import type { LimitAccount, LimitPool } from "@t3tools/shared/usageLimits";
-import * as Schema from "effect/Schema";
+import {
+  LimitAccountSort,
+  LimitAccountsView,
+  type ServerProviderUsageWindow,
+  type SyncedLimitAccountsView,
+} from "@t3tools/contracts";
+import {
+  displayLimitWindows,
+  type LimitAccount,
+  type LimitPool,
+  type LimitPoolWindow,
+} from "@t3tools/shared/usageLimits";
 
-export const LimitAccountSort = Schema.Literals([
-  "reset",
-  "manual",
-  "sessionMostLeft",
-  "sessionMostUsed",
-  "weekMostLeft",
-  "weekMostUsed",
-  "weekSoonest",
-]);
-export type LimitAccountSort = typeof LimitAccountSort.Type;
+export { LimitAccountSort, LimitAccountsView };
 
 export const LIMIT_ACCOUNT_SORTS = LimitAccountSort.literals;
-
-/** How one client arranges the accounts on the Limits view. `order` holds account keys. */
-export const LimitAccountsView = Schema.Struct({
-  sort: LimitAccountSort,
-  hideEmptySessions: Schema.Boolean,
-  hideEmptyWeeks: Schema.Boolean,
-  order: Schema.Array(Schema.String),
-});
-export type LimitAccountsView = typeof LimitAccountsView.Type;
 
 export const DEFAULT_LIMIT_ACCOUNTS_VIEW: LimitAccountsView = {
   sort: "reset",
@@ -31,8 +22,53 @@ export const DEFAULT_LIMIT_ACCOUNTS_VIEW: LimitAccountsView = {
   order: [],
 };
 
+/** The newest arrangement among this device's saved one and the connected servers', or null when none has one. */
+export function latestLimitAccountsView(
+  candidates: ReadonlyArray<SyncedLimitAccountsView | null | undefined>,
+): SyncedLimitAccountsView | null {
+  let latest: SyncedLimitAccountsView | null = null;
+  for (const candidate of candidates) {
+    if (candidate && (latest === null || candidate.updatedAt > latest.updatedAt))
+      latest = candidate;
+  }
+  return latest;
+}
+
+/** Stamps a change so it outranks `latest` even when this device's clock runs behind the one that saved it. */
+export function stampLimitAccountsView(
+  view: LimitAccountsView,
+  latest: SyncedLimitAccountsView | null,
+  now: number,
+): SyncedLimitAccountsView {
+  return { view, updatedAt: Math.max(now, (latest?.updatedAt ?? 0) + 1) };
+}
+
+export function limitPoolWindowKey(window: Pick<LimitPoolWindow, "kind" | "id">): string {
+  return `${window.kind}:${window.id}`;
+}
+
+export function hasCustomLimitLayoutOrder(view: LimitAccountsView): boolean {
+  if ((view.providerOrder?.length ?? 0) > 0) return true;
+  if (!view.windowOrder) return false;
+  return Object.values(view.windowOrder).some((keys) => keys.length > 0);
+}
+
+export function resetLimitLayoutOrder(view: LimitAccountsView): LimitAccountsView {
+  return {
+    sort: view.sort,
+    hideEmptySessions: view.hideEmptySessions,
+    hideEmptyWeeks: view.hideEmptyWeeks,
+    order: view.order,
+  };
+}
+
 export function isDefaultLimitAccountsView(view: LimitAccountsView): boolean {
-  return view.sort === "reset" && !view.hideEmptySessions && !view.hideEmptyWeeks;
+  return (
+    view.sort === "reset" &&
+    !view.hideEmptySessions &&
+    !view.hideEmptyWeeks &&
+    !hasCustomLimitLayoutOrder(view)
+  );
 }
 
 export interface ArrangedLimitPool extends LimitPool {
@@ -80,6 +116,35 @@ const missingLast = (left: number | null, right: number | null, direction: 1 | -
     ? Number(left === null) - Number(right === null)
     : (left - right) * direction;
 
+function sortByKeyOrder<T>(
+  items: readonly T[],
+  order: readonly string[] | undefined,
+  keyOf: (item: T) => string,
+): readonly T[] {
+  if (!order || order.length === 0) return items;
+  const position = new Map(order.map((key, index) => [key, index]));
+  return [...items].sort((left, right) =>
+    missingLast(position.get(keyOf(left)) ?? null, position.get(keyOf(right)) ?? null, 1),
+  );
+}
+
+function moveKeyInOrder(
+  currentKeys: readonly string[],
+  savedOrder: readonly string[] | undefined,
+  activeKey: string,
+  overKey: string,
+): readonly string[] | null {
+  const from = currentKeys.indexOf(activeKey);
+  const to = currentKeys.indexOf(overKey);
+  if (from === -1 || to === -1 || activeKey === overKey) return null;
+  const next = [...currentKeys];
+  next.splice(from, 1);
+  next.splice(to, 0, activeKey);
+  const placed = new Set(next);
+  const preserved = (savedOrder ?? []).filter((key) => !placed.has(key));
+  return [...preserved, ...next];
+}
+
 function comparator(pool: LimitPool, view: LimitAccountsView) {
   const { sort } = view;
   if (sort === "reset") return null;
@@ -119,8 +184,8 @@ function sortedAccounts(pool: LimitPool, view: LimitAccountsView): readonly Limi
 }
 
 /**
- * Applies a client's sort and filters to pooled limits. Totals stay those of the whole pool:
- * a filter hides an account's column and rows, not its share of the quota.
+ * Applies a client's provider order, account sort, and filters to pooled limits. Totals stay
+ * those of the whole pool: a filter hides an account's column and rows, not its share of quota.
  */
 export function arrangeLimitPools(
   pools: readonly LimitPool[],
@@ -128,7 +193,8 @@ export function arrangeLimitPools(
   now: number,
   revealHidden = false,
 ): readonly ArrangedLimitPool[] {
-  return pools.map((pool) => {
+  const orderedPools = sortByKeyOrder(pools, view.providerOrder, (pool) => pool.driver);
+  return orderedPools.map((pool) => {
     const sorted = sortedAccounts(pool, view);
     const emptySessions = new Set(
       view.hideEmptySessions
@@ -159,6 +225,15 @@ export function arrangeLimitPools(
   });
 }
 
+/** Applies the provider's display window selection and the user's custom card order. */
+export function arrangeLimitPoolWindows(
+  pool: LimitPool,
+  view: LimitAccountsView,
+): readonly LimitPoolWindow[] {
+  const displayed = displayLimitWindows(pool);
+  return sortByKeyOrder(displayed, view.windowOrder?.[pool.driver], limitPoolWindowKey);
+}
+
 /**
  * Drops `activeKey` where `overKey` sits and switches to the manual order. Every pool's current
  * order is kept, so the move is the only thing that changes on screen.
@@ -180,5 +255,47 @@ export function moveLimitAccount(
     ...view,
     sort: "manual",
     order: [...view.order.filter((key) => !placed.has(key)), ...orders.flat()],
+  };
+}
+
+/** Drops `activeDriver` where `overDriver` sits, keeping unpresent providers' saved order. */
+export function moveLimitProvider(
+  pools: readonly LimitPool[],
+  view: LimitAccountsView,
+  activeDriver: string,
+  overDriver: string,
+): LimitAccountsView {
+  const current = sortByKeyOrder(pools, view.providerOrder, (pool) => pool.driver).map(
+    (pool) => pool.driver,
+  );
+  const nextOrder = moveKeyInOrder(current, view.providerOrder, activeDriver, overDriver);
+  if (!nextOrder) return view;
+  return {
+    ...view,
+    providerOrder: nextOrder,
+  };
+}
+
+/** Drops `activeWindowKey` where `overWindowKey` sits within `pool.driver`'s cards. */
+export function moveLimitWindow(
+  pool: LimitPool,
+  view: LimitAccountsView,
+  activeWindowKey: string,
+  overWindowKey: string,
+): LimitAccountsView {
+  const current = arrangeLimitPoolWindows(pool, view).map(limitPoolWindowKey);
+  const nextOrder = moveKeyInOrder(
+    current,
+    view.windowOrder?.[pool.driver],
+    activeWindowKey,
+    overWindowKey,
+  );
+  if (!nextOrder) return view;
+  return {
+    ...view,
+    windowOrder: {
+      ...view.windowOrder,
+      [pool.driver]: nextOrder,
+    },
   };
 }

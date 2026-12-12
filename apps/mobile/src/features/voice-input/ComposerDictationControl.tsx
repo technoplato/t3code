@@ -16,8 +16,10 @@ import Animated, {
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { HoverEffect } from "../../components/ui/HoverEffect";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { cn } from "../../lib/cn";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import type { VoiceComposerPresentation } from "./voiceInputPresentation";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 
@@ -31,7 +33,7 @@ const TOOLBAR_FLIP_TIMING = {
   easing: Easing.inOut(Easing.cubic),
   reduceMotion: ReduceMotion.System,
 } as const;
-const TOOLBAR_HALF_HEIGHT = 22;
+const TOOLBAR_HALF_HEIGHT = IS_RUNNING_ON_VISION ? 26 : 22;
 const TOOLBAR_PERSPECTIVE = 600;
 
 function toolbarFlip(fromDegrees: number, toDegrees: number): EntryExitAnimationFunction {
@@ -129,7 +131,13 @@ export function ComposerDictationToolbar(props: {
   const exiting = props.showsDictation ? DICTATION_TOOLBAR_EXITING : DRAFT_TOOLBAR_EXITING;
 
   return (
-    <View className="relative h-[44px] overflow-hidden">
+    <View
+      className={
+        IS_RUNNING_ON_VISION
+          ? "relative h-[52px] overflow-hidden"
+          : "relative h-[44px] overflow-hidden"
+      }
+    >
       {props.visible !== false ? (
         <Animated.View
           key={props.showsDictation ? "dictation" : "draft"}
@@ -264,58 +272,81 @@ function VoiceActionButton(props: {
   const variant = props.variant ?? "plain";
   const loading = props.loading === true;
   const large = props.size === "large";
-  const circleSize = Math.round((large ? 44 : 30) * scale);
+  const circleSize = Math.round((large ? 44 : IS_RUNNING_ON_VISION ? 42 : 30) * scale);
   const iconSize = Math.round(
     (variant === "primary" ? (large ? 20 : 16) : large ? 24 : 20) * scale,
   );
   const primaryStyle = useAnimatedStyle(() => ({
     opacity: withTiming(loading ? 0 : 1, DICTATION_TIMING),
   }));
+  const hoverShape = variant === "primary" && large ? "capsule" : "circle";
 
   return (
     <Pressable
       accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
       accessibilityState={{ busy: props.loading, disabled: props.disabled }}
-      className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
+      className={
+        IS_RUNNING_ON_VISION
+          ? "size-[52px] shrink-0 items-center justify-center rounded-full"
+          : "size-[44px] shrink-0 items-center justify-center active:opacity-70"
+      }
       disabled={props.disabled}
       onPress={props.onPress}
-      style={{
-        opacity: props.disabled && !props.loading ? 0.4 : 1,
+      style={({ pressed }) => ({
+        opacity: props.disabled && !props.loading ? 0.4 : pressed ? 0.72 : 1,
         // Matches ComposerActionButton so the circle stays concentric with the large composer corner.
         // An undefined width would still override the class's 44px width.
         ...(variant === "primary" && large ? { width: 62 } : null),
-      }}
+      })}
     >
-      <View
-        className={cn(
-          "items-center justify-center",
-          variant === "primary" ? "rounded-full bg-subtle" : "size-[44px]",
-        )}
-        style={variant === "primary" ? { width: circleSize, height: circleSize } : undefined}
-      >
-        {variant === "primary" ? (
-          <Animated.View
-            className="absolute inset-0 rounded-full bg-primary"
-            style={primaryStyle}
-          />
-        ) : null}
-        <View className="absolute inset-0 items-center justify-center">
-          {props.loading ? (
-            <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
-          ) : (
-            <SymbolView
-              name={props.icon}
-              size={iconSize}
-              weight={variant === "primary" ? "semibold" : "regular"}
-              tintColorClassName={
-                variant === "primary" ? "accent-primary-foreground" : "accent-icon"
-              }
-              type="monochrome"
-            />
-          )}
-        </View>
-      </View>
+      {({ pressed }) => (
+        <>
+          <HoverEffect shape={hoverShape} effect="highlight" enabled={!props.disabled} />
+          <View
+            pointerEvents="none"
+            className={cn(
+              "items-center justify-center",
+              variant === "primary"
+                ? "rounded-full bg-subtle"
+                : IS_RUNNING_ON_VISION
+                  ? cn(
+                      "rounded-full border border-border-subtle",
+                      pressed ? "bg-subtle-strong" : "bg-subtle",
+                    )
+                  : "size-[44px]",
+            )}
+            style={
+              variant === "primary" || IS_RUNNING_ON_VISION
+                ? { width: circleSize, height: circleSize }
+                : undefined
+            }
+          >
+            {variant === "primary" ? (
+              <Animated.View
+                pointerEvents="none"
+                className="absolute inset-0 rounded-full bg-primary"
+                style={primaryStyle}
+              />
+            ) : null}
+            <View pointerEvents="none" className="absolute inset-0 items-center justify-center">
+              {props.loading ? (
+                <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+              ) : (
+                <SymbolView
+                  name={props.icon}
+                  size={iconSize}
+                  weight={variant === "primary" ? "semibold" : "medium"}
+                  tintColorClassName={
+                    variant === "primary" ? "accent-primary-foreground" : "accent-icon"
+                  }
+                  type="monochrome"
+                />
+              )}
+            </View>
+          </View>
+        </>
+      )}
     </Pressable>
   );
 }
@@ -334,10 +365,15 @@ export function ComposerDictationError(props: {
       <Pressable
         accessibilityLabel={gt("Dismiss voice input error")}
         accessibilityRole="button"
-        className="size-7 items-center justify-center active:opacity-70"
+        className={
+          IS_RUNNING_ON_VISION
+            ? "size-11 items-center justify-center rounded-full active:opacity-70"
+            : "size-7 items-center justify-center active:opacity-70"
+        }
         hitSlop={8}
         onPress={props.onDismiss}
       >
+        <HoverEffect shape="circle" />
         <SymbolView
           name="xmark"
           size={12}

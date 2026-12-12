@@ -14,14 +14,23 @@ import {
   restrictToParentElement,
   restrictToVerticalAxis,
 } from "@dnd-kit/modifiers";
-import { rectSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sortable";
+import {
+  rectSortingStrategy,
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
   type ArrangedLimitPool,
   arrangeLimitPools,
+  arrangeLimitPoolWindows,
   DEFAULT_LIMIT_ACCOUNTS_VIEW,
   type LimitAccountsView,
+  limitPoolWindowKey,
   moveLimitAccount,
+  moveLimitProvider,
+  moveLimitWindow,
 } from "@t3tools/client-runtime/state/usage-limit-accounts";
 import {
   CHATGPT_USAGE_URL,
@@ -43,11 +52,11 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   ExternalLinkIcon,
+  GripVerticalIcon,
   TicketIcon,
 } from "lucide-react";
 import {
   createContext,
-  Fragment,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -93,6 +102,7 @@ const collideWithinGroup: CollisionDetection = (args) =>
 const restrictToGroupAxis: Modifier = (args) =>
   isSegmentId(args.active?.id) ? restrictToHorizontalAxis(args) : restrictToVerticalAxis(args);
 const ACCOUNT_DRAG_MODIFIERS = [restrictToGroupAxis, restrictToParentElement];
+const VERTICAL_DRAG_MODIFIERS = [restrictToVerticalAxis, restrictToParentElement];
 // useSensor memoizes on options identity; fresh options rebuild the DndContext and every segment.
 const MOUSE_DRAG = { activationConstraint: { distance: 6 } };
 const TOUCH_DRAG = { activationConstraint: { delay: 250, tolerance: 5 } };
@@ -745,19 +755,28 @@ function PoolWindowCard({
   now,
   label,
   description,
+  dragHandle,
 }: {
   readonly pool: LimitPoolWindow;
   readonly color: string;
   readonly now: number;
   readonly label?: string | null | undefined;
   readonly description?: string | undefined;
+  readonly dragHandle?: ReactNode;
 }) {
   const nextRefill = pool.resets.find((reset) => reset.restoresPercent > 0);
   return (
-    <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
+    <div className="relative grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 bg-background p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
       <div className="flex flex-col gap-1">
-        {label !== null ? (
-          <span className="text-sm font-medium text-foreground">{label ?? pool.label}</span>
+        {label !== null || dragHandle ? (
+          <div className="flex items-center gap-1.5">
+            {dragHandle}
+            {label !== null ? (
+              <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                {label ?? pool.label}
+              </span>
+            ) : null}
+          </div>
         ) : null}
         <span className="flex items-baseline gap-2">
           <span className="text-3xl font-semibold text-foreground tabular-nums">
@@ -780,6 +799,71 @@ function PoolWindowCard({
       {description ? (
         <p className="text-xs text-muted-foreground md:col-span-2">{description}</p>
       ) : null}
+    </div>
+  );
+}
+
+function SortablePoolWindowCard({
+  id,
+  pool,
+  color,
+  now,
+  label,
+  description,
+  movable,
+  onStep,
+}: {
+  readonly id: string;
+  readonly pool: LimitPoolWindow;
+  readonly color: string;
+  readonly now: number;
+  readonly label?: string | null | undefined;
+  readonly description?: string | undefined;
+  readonly movable: boolean;
+  readonly onStep: (delta: -1 | 1) => void;
+}) {
+  const gt = useGT();
+  const {
+    attributes,
+    listeners,
+    setActivatorNodeRef,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id, disabled: !movable });
+  const title = label ?? pool.label;
+  const dragHandle = movable ? (
+    <button
+      type="button"
+      ref={setActivatorNodeRef}
+      {...attributes}
+      {...listeners}
+      aria-label={gt("Reorder {item}", { item: title })}
+      onKeyDown={(event) => stepOnAltArrow(event, ["ArrowUp", "ArrowDown"], onStep)}
+      className="-ms-1.5 inline-flex size-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:cursor-grabbing"
+    >
+      <GripVerticalIcon className="size-3.5" aria-hidden="true" />
+    </button>
+  ) : null;
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Translate.toString(transform),
+        transition,
+        zIndex: isDragging ? 2 : undefined,
+      }}
+      className={cn(isDragging && "opacity-90")}
+    >
+      <PoolWindowCard
+        pool={pool}
+        color={color}
+        now={now}
+        label={label}
+        description={description}
+        dragHandle={dragHandle}
+      />
     </div>
   );
 }
@@ -821,22 +905,43 @@ function HiddenAccountsRow({
 
 function PoolSection({
   pool,
+  accountsView,
   now,
   hiddenRevealed,
   onToggleHidden,
+  onMoveWindow,
+  providerHandle,
 }: {
   readonly pool: ArrangedLimitPool;
+  readonly accountsView: LimitAccountsView;
   readonly now: number;
   readonly hiddenRevealed: boolean;
   readonly onToggleHidden: () => void;
+  readonly onMoveWindow: ((activeKey: string, overKey: string) => void) | null;
+  readonly providerHandle?: ReactNode;
 }) {
   const color = barColor(pool.driver);
   const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
-  const windows = displayLimitWindows(pool);
+  const windows = arrangeLimitPoolWindows(pool, accountsView);
+  const windowKeys = windows.map(limitPoolWindowKey);
   const m = useMessages();
+  const sensors = useSensors(
+    useSensor(MouseSensor, MOUSE_DRAG),
+    useSensor(TouchSensor, TOUCH_DRAG),
+  );
+  const popover = use(SegmentPopoverContext);
+  const stepWindow = (key: string, delta: -1 | 1) => {
+    const over = windowKeys[windowKeys.indexOf(key) + delta];
+    if (over !== undefined) onMoveWindow?.(key, over);
+  };
+  const handleWindowDragEnd = ({ active, over }: DragEndEvent) => {
+    if (over && active.id !== over.id) onMoveWindow?.(String(active.id), String(over.id));
+  };
+  const canReorderWindows = onMoveWindow !== null && windows.length > 1;
   return (
-    <section className="flex flex-col gap-3">
+    <section className="flex flex-col gap-3 rounded-lg bg-background">
       <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
+        {providerHandle}
         <ProviderInstanceIcon
           driverKind={pool.driver}
           displayName={label}
@@ -846,24 +951,106 @@ function PoolSection({
         />
         {label}
       </h2>
-      {windows.map((window) => {
-        const details =
-          pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined;
-        return (
-          <PoolWindowCard
-            key={`${window.kind}:${window.id}`}
-            pool={window}
-            color={color}
-            now={now}
-            label={details?.label}
-            description={details?.description}
-          />
-        );
-      })}
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        modifiers={VERTICAL_DRAG_MODIFIERS}
+        onDragStart={() => popover?.close()}
+        onDragEnd={handleWindowDragEnd}
+      >
+        <SortableContext items={windowKeys} strategy={verticalListSortingStrategy}>
+          <div className="flex flex-col gap-3">
+            {windows.map((window) => {
+              const key = limitPoolWindowKey(window);
+              const details =
+                pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined;
+              return (
+                <SortablePoolWindowCard
+                  key={key}
+                  id={key}
+                  pool={window}
+                  color={color}
+                  now={now}
+                  label={details?.label}
+                  description={details?.description}
+                  movable={canReorderWindows}
+                  onStep={(delta) => stepWindow(key, delta)}
+                />
+              );
+            })}
+          </div>
+        </SortableContext>
+      </DndContext>
       {pool.hidden.length > 0 ? (
         <HiddenAccountsRow pool={pool} revealed={hiddenRevealed} onToggle={onToggleHidden} />
       ) : null}
     </section>
+  );
+}
+
+function SortablePoolSection({
+  pool,
+  accountsView,
+  now,
+  hiddenRevealed,
+  movable,
+  onToggleHidden,
+  onMoveWindow,
+  onStep,
+}: {
+  readonly pool: ArrangedLimitPool;
+  readonly accountsView: LimitAccountsView;
+  readonly now: number;
+  readonly hiddenRevealed: boolean;
+  readonly movable: boolean;
+  readonly onToggleHidden: () => void;
+  readonly onMoveWindow: ((activeKey: string, overKey: string) => void) | null;
+  readonly onStep: (delta: -1 | 1) => void;
+}) {
+  const gt = useGT();
+  const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
+  const {
+    attributes,
+    listeners,
+    setActivatorNodeRef,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: pool.driver, disabled: !movable });
+  const providerHandle = movable ? (
+    <button
+      type="button"
+      ref={setActivatorNodeRef}
+      {...attributes}
+      {...listeners}
+      aria-label={gt("Reorder {item}", { item: label })}
+      onKeyDown={(event) => stepOnAltArrow(event, ["ArrowUp", "ArrowDown"], onStep)}
+      className="-ms-1 inline-flex size-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:cursor-grabbing"
+    >
+      <GripVerticalIcon className="size-3.5" aria-hidden="true" />
+    </button>
+  ) : null;
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Translate.toString(transform),
+        transition,
+        zIndex: isDragging ? 3 : undefined,
+      }}
+      className={cn(isDragging && "opacity-90")}
+    >
+      <PoolSection
+        pool={pool}
+        accountsView={accountsView}
+        now={now}
+        hiddenRevealed={hiddenRevealed}
+        onToggleHidden={onToggleHidden}
+        onMoveWindow={onMoveWindow}
+        providerHandle={providerHandle}
+      />
+    </div>
   );
 }
 
@@ -885,10 +1072,27 @@ export function UsageLimitsPooled({
   const [hiddenRevealed, setHiddenRevealed] = useState(false);
   const everyPool = collectLimitPools(collectLimitAccounts(presentations), now);
   const pools = arrangeLimitPools(everyPool, accountsView, now, hiddenRevealed);
+  const providerKeys = pools.map((pool) => pool.driver);
+  const sensors = useSensors(
+    useSensor(MouseSensor, MOUSE_DRAG),
+    useSensor(TouchSensor, TOUCH_DRAG),
+  );
   const moveAccount = onAccountsViewChange
     ? (activeKey: string, overKey: string) =>
         onAccountsViewChange(moveLimitAccount(everyPool, accountsView, activeKey, overKey))
     : null;
+  const moveProvider = onAccountsViewChange
+    ? (activeDriver: string, overDriver: string) =>
+        onAccountsViewChange(moveLimitProvider(everyPool, accountsView, activeDriver, overDriver))
+    : null;
+  const stepProvider = (driver: (typeof providerKeys)[number], delta: -1 | 1) => {
+    const over = providerKeys[providerKeys.indexOf(driver) + delta];
+    if (over !== undefined) moveProvider?.(driver, over);
+  };
+  const handleProviderDragEnd = ({ active, over }: DragEndEvent) => {
+    if (over && active.id !== over.id) moveProvider?.(String(active.id), String(over.id));
+  };
+  const canReorderProviders = moveProvider !== null && pools.length > 1;
   const notices = collectLimitNotices(presentations, m);
   const externalLinks = collectExternalUsageLinks(presentations, m);
   return (
@@ -900,16 +1104,38 @@ export function UsageLimitsPooled({
       ) : null}
       <SegmentPopoverContext value={segmentPopover}>
         <AccountMoveContext value={moveAccount}>
-          {pools.map((pool) => (
-            <Fragment key={pool.driver}>
-              <PoolSection
-                pool={pool}
-                now={now}
-                hiddenRevealed={hiddenRevealed}
-                onToggleHidden={() => setHiddenRevealed((revealed) => !revealed)}
-              />
-            </Fragment>
-          ))}
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            modifiers={VERTICAL_DRAG_MODIFIERS}
+            onDragStart={() => segmentPopover.close()}
+            onDragEnd={handleProviderDragEnd}
+          >
+            <SortableContext items={providerKeys} strategy={verticalListSortingStrategy}>
+              <div className="flex flex-col gap-8">
+                {pools.map((pool) => (
+                  <SortablePoolSection
+                    key={pool.driver}
+                    pool={pool}
+                    accountsView={accountsView}
+                    now={now}
+                    hiddenRevealed={hiddenRevealed}
+                    movable={canReorderProviders}
+                    onToggleHidden={() => setHiddenRevealed((revealed) => !revealed)}
+                    onMoveWindow={
+                      onAccountsViewChange
+                        ? (activeKey, overKey) =>
+                            onAccountsViewChange(
+                              moveLimitWindow(pool, accountsView, activeKey, overKey),
+                            )
+                        : null
+                    }
+                    onStep={(delta) => stepProvider(pool.driver, delta)}
+                  />
+                ))}
+              </div>
+            </SortableContext>
+          </DndContext>
         </AccountMoveContext>
       </SegmentPopoverContext>
       <Popover handle={segmentPopover} actionsRef={segmentPopoverActions}>

@@ -5,11 +5,19 @@ import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contract
 
 import { m } from "../../i18n/messages";
 import type { RecentThreadShortcut } from "../../persistence/imperative";
+import type {
+  UnreadNotificationItem,
+  UnreadNotificationKind,
+} from "../agent-awareness/unreadNotifications.logic";
 
 const MAX_RECENT_THREAD_SHORTCUTS = 3;
+const MAX_IOS_UNREAD_THREAD_SHORTCUTS = 3;
 
 const NEW_TASK_SHORTCUT_ID = "new-task";
 const NEW_TASK_SHORTCUT_HREF = "/new";
+
+export const UNREAD_NOTIFICATIONS_SHORTCUT_ID = "unread-notifications";
+export const UNREAD_NOTIFICATIONS_SHORTCUT_HREF = "/settings/unread-notifications";
 
 const SHORTCUT_ICON = "shortcut_icon";
 
@@ -70,7 +78,11 @@ export function shortcutHref(action: Action): string | null {
     return null;
   }
 
-  return href === NEW_TASK_SHORTCUT_HREF || THREAD_SHORTCUT_HREF_PATTERN.test(href) ? href : null;
+  return href === NEW_TASK_SHORTCUT_HREF ||
+    href === UNREAD_NOTIFICATIONS_SHORTCUT_HREF ||
+    THREAD_SHORTCUT_HREF_PATTERN.test(href)
+    ? href
+    : null;
 }
 
 export function withRecentThreadShortcut(
@@ -107,5 +119,73 @@ export function buildShortcutActions(recents: ReadonlyArray<RecentThreadShortcut
       icon: SHORTCUT_ICON,
       params: { href: threadShortcutHref(thread) },
     })),
+  ];
+}
+
+function iosUnreadKindIcon(kind: UnreadNotificationKind): Action["icon"] {
+  switch (kind) {
+    case "approval":
+      return "symbol:exclamationmark.shield";
+    case "input":
+      return "symbol:questionmark.bubble";
+    case "plan":
+      return "symbol:doc.text";
+    case "failure":
+      return "symbol:exclamationmark.circle";
+    case "completion":
+      return "symbol:checkmark.circle";
+  }
+}
+
+function iosUnreadKindLabel(kind: UnreadNotificationKind): string {
+  switch (kind) {
+    case "approval":
+      return m(msg("Approval needed"));
+    case "input":
+      return m(msg("Input needed"));
+    case "plan":
+      return m(msg("Plan ready"));
+    case "failure":
+      return m(msg("Thread failed"));
+    case "completion":
+      return m(msg("Thread completed"));
+  }
+}
+
+/**
+ * iOS Home Screen Quick Actions shown on long-press of the app icon:
+ * always offers "Unread notifications" (opening the dedicated Settings screen)
+ * plus up to 3 top unread threads for direct one-tap jumps.
+ */
+export function buildIosUnreadNotificationQuickActions(
+  unread: ReadonlyArray<UnreadNotificationItem>,
+): Action[] {
+  const count = unread.length;
+  const overviewSubtitle =
+    count > 0 ? m(msg("{count} unread", { count })) : m(msg("All caught up"));
+
+  return [
+    {
+      id: UNREAD_NOTIFICATIONS_SHORTCUT_ID,
+      title: m(msg("Unread notifications")),
+      subtitle: overviewSubtitle,
+      icon: "symbol:bell.badge",
+      params: { href: UNREAD_NOTIFICATIONS_SHORTCUT_HREF },
+    },
+    ...unread.slice(0, MAX_IOS_UNREAD_THREAD_SHORTCUTS).map((item): Action => {
+      const title =
+        item.title.length > 0
+          ? item.title
+          : m(msg("Thread", { $context: "fallback name for an untitled thread" }));
+      const statusLabel = iosUnreadKindLabel(item.kind);
+      const subtitle = item.projectTitle ? `${statusLabel} · ${item.projectTitle}` : statusLabel;
+      return {
+        id: `unread:${item.deepLink}`,
+        title,
+        subtitle,
+        icon: iosUnreadKindIcon(item.kind),
+        params: { href: item.deepLink },
+      };
+    }),
   ];
 }

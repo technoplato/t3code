@@ -2,12 +2,18 @@ import { useGT, useLocale, useMessages } from "gt-react-native";
 
 import { Toolbar } from "./Toolbar";
 import { AppActivityIndicator } from "./AppActivityIndicator";
-import type { HeaderBarButtonMailSearchToolbarItem, SearchBarCommands } from "react-native-screens";
+import type {
+  HeaderBarButtonMailSearchToolbarItem,
+  SearchBarCommands,
+  StackHeaderMenuElementIOS,
+  StackHeaderMenuIOS,
+} from "react-native-screens";
 import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
 import { use, useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { View } from "react-native";
-import { createNativeHeaderMenu } from "./nativeHeaderMenu.ios";
+import { createNativeHeaderBackMenuButton, createNativeHeaderMenu } from "./nativeHeaderMenu.ios";
 import { ScreenHeaderButton } from "./ScreenHeaderButton";
+import { AllowInteractivePop } from "../../native/AllowInteractivePop";
 import { NativeStackScreenOptions, useScreenOptionsWriter } from "../../native/StackHeader";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useDeviceType } from "../../native/native-layout-metrics";
@@ -20,7 +26,7 @@ import {
   NATIVE_MAIL_SEARCH_TOOLBAR_SUPPORTED,
 } from "../../features/layout/native-mail-search-toolbar";
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
-import type { AppBarMenu, AppBarMenuItem, AppBarProps } from "./AppBar.types";
+import type { AppBarMenu, AppBarMenuItem, AppBarProps, AppBarTitleMenu } from "./AppBar.types";
 import type { AppSymbolName } from "./AppSymbol";
 import { useNativeMailSearchToolbar } from "../../native/use-native-mail-search-toolbar";
 import { useControlTheme } from "./useControlTheme";
@@ -42,6 +48,47 @@ function mailMenuItems(items: ReadonlyArray<AppBarMenuItem>): MailMenu["items"] 
           onPress: item.onPress,
         },
   );
+}
+
+function iosTitleMenuElements(
+  items: ReadonlyArray<AppBarMenuItem>,
+  prefix: string,
+): StackHeaderMenuElementIOS[] {
+  return items.map((item, index): StackHeaderMenuElementIOS => {
+    const id = `${prefix}:${item.id}:${index}`;
+    if ("items" in item) {
+      return {
+        id,
+        type: "menu",
+        title: item.title,
+        icon: item.icon ? { type: "sfSymbol", name: item.icon } : undefined,
+        displayInline: item.inline,
+        children: iosTitleMenuElements(item.items, id),
+      };
+    }
+    return {
+      id,
+      type: "menuItem",
+      itemType: "action",
+      title: item.title,
+      subtitle: item.subtitle,
+      icon: item.icon ? { type: "sfSymbol", name: item.icon } : undefined,
+      disabled: item.disabled,
+      destructive: item.destructive,
+      state: item.selected ? "on" : "off",
+      onPress: item.disabled ? undefined : item.onPress,
+    };
+  });
+}
+
+function iosTitleMenu(menu: AppBarTitleMenu | undefined): StackHeaderMenuIOS | undefined {
+  if (!menu || menu.items.length === 0) return undefined;
+  return {
+    id: "title-menu",
+    type: "menu",
+    title: menu.title,
+    children: iosTitleMenuElements(menu.items, "title-menu"),
+  };
 }
 
 export function AppBar(props: AppBarProps) {
@@ -85,6 +132,20 @@ export function AppBar(props: AppBarProps) {
       : props.guardBack && props.onBack
         ? props.onBack
         : null;
+  const defaultBackAction =
+    props.onBack ??
+    props.onBackToList ??
+    (navigation?.canGoBack() ? () => navigation.goBack() : undefined);
+  const customBack =
+    rootBack ??
+    (props.backMenu &&
+    props.onClose === undefined &&
+    splitBack === null &&
+    !listBeside &&
+    defaultBackAction
+      ? defaultBackAction
+      : null);
+  const replacingSystemBack = customBack !== null && rootBack === null && !props.guardBack;
   const compose =
     layout.usesSplitView && !(usesNativeWorkspaceColumns && isDuoDevice(deviceType))
       ? props.onCompose
@@ -119,32 +180,40 @@ export function AppBar(props: AppBarProps) {
     isDuoDevice(deviceType) &&
     props.onClose === undefined &&
     (props.actions?.length ?? 0) + trailingMenus.length > 1;
-  const actions = groupTrailing ? [] : (props.actions ?? []);
+  const pinnedActions = (props.actions ?? []).filter(
+    (action) => action.visibilityPriority === "high",
+  );
+  const overflowableActions = (props.actions ?? []).filter(
+    (action) => action.visibilityPriority !== "high",
+  );
+  const actions = groupTrailing ? pinnedActions : (props.actions ?? []);
   const visibleMenus: ReadonlyArray<AppBarMenu> = groupTrailing
-    ? [
-        {
-          title: gt("More actions"),
-          icon: "ellipsis",
-          items: [
-            ...(props.actions ?? []).map((action) => ({
-              id: action.accessibilityLabel,
-              title: action.accessibilityLabel,
-              icon: iosIcon(action.icon),
-              subtitle: action.subtitle,
-              disabled: action.disabled || action.loading,
-              selected: action.selected,
-              destructive: action.destructive,
-              onPress: action.onPress,
-            })),
-            ...trailingMenus.map((menu) => ({
-              id: menu.title,
-              title: menu.title,
-              icon: iosIcon(menu.icon),
-              items: menu.items,
-            })),
-          ],
-        },
-      ]
+    ? overflowableActions.length === 0 && trailingMenus.length <= 1
+      ? trailingMenus
+      : [
+          {
+            title: gt("More actions"),
+            icon: "ellipsis",
+            items: [
+              ...overflowableActions.map((action) => ({
+                id: action.accessibilityLabel,
+                title: action.accessibilityLabel,
+                icon: iosIcon(action.icon),
+                subtitle: action.subtitle,
+                disabled: action.disabled || action.loading,
+                selected: action.selected,
+                destructive: action.destructive,
+                onPress: action.onPress,
+              })),
+              ...trailingMenus.map((menu) => ({
+                id: menu.title,
+                title: menu.title,
+                icon: iosIcon(menu.icon),
+                items: menu.items,
+              })),
+            ],
+          },
+        ]
     : trailingMenus;
   // Where the mail toolbar isn't used, the Duo keeps search at the bottom of the pane like its
   // workspace lists; elsewhere inline search is a button in the bar.
@@ -153,6 +222,7 @@ export function AppBar(props: AppBarProps) {
     !compactSearch &&
     NATIVE_MAIL_SEARCH_TOOLBAR_SUPPORTED &&
     isDuoDevice(deviceType);
+  const nativeTitleMenu = iosTitleMenu(props.titleMenu);
   if (props.embedded || props.sheet) return null;
   return (
     <>
@@ -163,11 +233,13 @@ export function AppBar(props: AppBarProps) {
           headerBackVisible:
             props.onClose === undefined &&
             splitBack === null &&
+            customBack === null &&
             !listBeside &&
             !(props.guardBack && props.onBack),
           ...(props.guardBack ? { gestureEnabled: false } : undefined),
           title: props.title,
           unstable_headerSubtitle: props.subtitle || undefined,
+          unstable_headerTitleMenu: nativeTitleMenu,
           ...(props.matchSearchSurface
             ? { contentStyle: { backgroundColor: themeVariables["--color-sheet-solid"] } }
             : undefined),
@@ -216,6 +288,7 @@ export function AppBar(props: AppBarProps) {
             : undefined),
         }}
       />
+      {replacingSystemBack ? <AllowInteractivePop enabled /> : null}
       {props.onClose ? (
         <Toolbar placement="left">
           <Toolbar.Button
@@ -224,17 +297,41 @@ export function AppBar(props: AppBarProps) {
             onPress={props.onClose}
           />
         </Toolbar>
-      ) : rootBack || splitBack || sidebarToggle || compose ? (
+      ) : customBack || splitBack || sidebarToggle || compose ? (
         <Toolbar placement="left">
-          {rootBack ? (
-            <ScreenHeaderButton
-              accessibilityLabel={gt("Back")}
-              icon="chevron.left"
-              onPress={rootBack}
-              separateBackground
-            />
+          {customBack ? (
+            props.backMenu ? (
+              createNativeHeaderBackMenuButton({
+                accessibilityLabel: gt("Back"),
+                icon: "chevron.left",
+                onPress: customBack,
+                menu: props.backMenu,
+                separateBackground: true,
+                identifier: "thread-back-history",
+              })
+            ) : (
+              <ScreenHeaderButton
+                accessibilityLabel={gt("Back")}
+                icon="chevron.left"
+                onPress={customBack}
+                separateBackground
+              />
+            )
           ) : null}
-          {splitBack ? <ScreenHeaderButton {...splitBack} /> : null}
+          {splitBack ? (
+            props.backMenu ? (
+              createNativeHeaderBackMenuButton({
+                accessibilityLabel: splitBack.accessibilityLabel,
+                icon: splitBack.icon,
+                onPress: splitBack.onPress,
+                menu: props.backMenu,
+                separateBackground: splitBack.separateBackground ?? true,
+                identifier: "thread-split-back-history",
+              })
+            ) : (
+              <ScreenHeaderButton {...splitBack} />
+            )
+          ) : null}
           {sidebarToggle ? (
             <ScreenHeaderButton
               axisBehavior={usesNativeWorkspaceColumns ? "horizontalOnly" : undefined}
@@ -263,7 +360,7 @@ export function AppBar(props: AppBarProps) {
         <Toolbar placement="right">
           {actions.map(({ loading, ...action }) =>
             loading ? (
-              <Toolbar.Custom key={action.accessibilityLabel}>
+              <Toolbar.Custom key={action.identifier ?? action.accessibilityLabel}>
                 <View
                   accessibilityLabel={action.accessibilityLabel}
                   className="size-9 items-center justify-center"
@@ -273,7 +370,7 @@ export function AppBar(props: AppBarProps) {
               </Toolbar.Custom>
             ) : (
               <ScreenHeaderButton
-                key={action.accessibilityLabel}
+                key={action.identifier ?? action.accessibilityLabel}
                 {...action}
                 icon={iosIcon(action.icon)}
                 separateBackground={action.separateBackground ?? true}
@@ -330,4 +427,5 @@ export type {
   AppBarMenuItem,
   AppBarProps,
   AppBarSearch,
+  AppBarTitleMenu,
 } from "./AppBar.types";

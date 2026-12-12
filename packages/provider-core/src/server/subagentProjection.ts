@@ -99,6 +99,8 @@ export function makeSubagentChildThread(input: {
     autoSettleDisabledAt: null,
     // A guest link belongs to the thread it was made for.
     guestShare: null,
+    // Subagents are spawned by the parent run, not opened directly by the user.
+    opens: null,
     lastVisitedAt: null,
     deletedAt: null,
   };

@@ -3,15 +3,21 @@ import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
 import {
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import { useLocation, useRouter, type AnyRouter } from "@tanstack/react-router";
 
 import { moveWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
+import {
+  closeCommandPaletteWithoutReturnFocus,
+  useCommandPaletteStore,
+} from "../commandPaletteStore";
 import { isElectron } from "../env";
 import {
   releaseThreadUndoShortcut,
@@ -29,7 +35,7 @@ import { isEditableFocused } from "../lib/editableFocus";
 import { registerDesktopSidebarControl } from "../lib/desktopControlBridge";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
-import { isModelPickerOpen } from "../modelPickerVisibility";
+import { closeOpenModelPickers, isModelPickerOpen } from "../modelPickerVisibility";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { cn, isMacPlatform } from "../lib/utils";
@@ -44,6 +50,8 @@ import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
+import { ThreadHistoryMenuFallback } from "./sidebar/ThreadHistoryMenu";
+import { closeThreadHistoryMenu, toggleThreadHistoryMenu } from "./sidebar/threadHistoryMenuStore";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
@@ -156,12 +164,25 @@ export function registerNavigationHistoryCommands(router: AnyRouter): () => void
       "navigation.back": (event) => {
         event.preventDefault();
         event.stopPropagation();
+        closeThreadHistoryMenu();
+        closeOpenModelPickers();
         window.history.back();
       },
       "navigation.forward": (event) => {
         event.preventDefault();
         event.stopPropagation();
+        closeThreadHistoryMenu();
+        closeOpenModelPickers();
         window.history.forward();
+      },
+      "navigation.history": (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        if (isCommandPaletteOpen() || useCommandPaletteStore.getState().open) {
+          flushSync(() => closeCommandPaletteWithoutReturnFocus());
+        }
+        toggleThreadHistoryMenu("shortcut");
       },
     },
     {
@@ -379,12 +400,13 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
     };
   }, [keybindings, router, showSidebar, toggleSidebar, usagePageOpen]);
 
+  const controlRef = useRef<HTMLDivElement>(null);
   // The control lives as long as the shell, so it carries the shell's commands. Created
   // once so re-renders never re-register them.
-  const [appShellCommandsRef] = useState(
-    () => (node: HTMLDivElement | null) =>
-      node === null ? undefined : registerAppShellCommands(router, node),
-  );
+  const [appShellCommandsRef] = useState(() => (node: HTMLDivElement | null) => {
+    controlRef.current = node;
+    return node === null ? undefined : registerAppShellCommands(router, node);
+  });
 
   return (
     <div
@@ -416,6 +438,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
           </TooltipPopup>
         </Tooltip>
       ) : null}
+      <ThreadHistoryMenuFallback anchorRef={controlRef} />
     </div>
   );
 }

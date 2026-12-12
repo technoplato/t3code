@@ -297,6 +297,7 @@ export function threadTerminalMenu(
 ): AppBarMenu | null {
   if (!props.canOpenTerminal) return null;
   return {
+    identifier: "thread-terminal",
     title: resolve(msg("Terminal")),
     icon: "terminal",
     separateBackground: false,
@@ -358,6 +359,7 @@ export function useThreadGitMenuDefinition(props: ThreadGitMenuProps): AppBarMen
   // A plain folder that tracks repositories has no branch of its own; its turns still have diffs.
   const repositoriesOnly = !model.isRepo && props.tracksRepositories === true;
   return {
+    identifier: "thread-git",
     title: gt("Git controls"),
     icon: "point.topleft.down.curvedto.point.bottomright.up",
     separateBackground: false,

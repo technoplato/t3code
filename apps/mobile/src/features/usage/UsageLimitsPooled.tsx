@@ -6,13 +6,16 @@ import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/prov
 import {
   type ArrangedLimitPool,
   arrangeLimitPools,
+  arrangeLimitPoolWindows,
   type LimitAccountsView,
+  limitPoolWindowKey,
   moveLimitAccount,
+  moveLimitProvider,
+  moveLimitWindow,
 } from "@t3tools/client-runtime/state/usage-limit-accounts";
 import {
   collectLimitAccounts,
   collectLimitPools,
-  displayLimitWindows,
   paceRemainingPercent,
   remainingPercent,
   type LimitAccount,
@@ -24,7 +27,7 @@ import {
   cursorUsageWindowDetails,
 } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
-import { Fragment, type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Pressable, View } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import Reanimated from "react-native-reanimated";
@@ -42,11 +45,16 @@ import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { environmentPresentations } from "../../state/presentation";
 import { refillLabel, ResetCredits, resetLabels } from "./UsageLimitsSection";
 import {
+  reportVariableSlotHeight,
   type Slot,
   type SlotDrag,
   useSlotDrag,
   useSlotGesture,
   useSlotStyle,
+  useVariableSlotDrag,
+  useVariableSlotGesture,
+  useVariableSlotStyle,
+  type VariableSlotDrag,
 } from "./usageAccountReorder";
 import { usageProviderKind, useProviderColors } from "./usageProviders";
 
@@ -194,6 +202,83 @@ function DragScope({ children }: { readonly children: (drag: SlotDrag) => ReactN
   return children(useSlotDrag());
 }
 
+/** Owns one variable-height drag's values. A new `key` after each drop resets offsets cleanly. */
+function VariableDragScope({
+  count,
+  gap,
+  maxStep,
+  children,
+}: {
+  readonly count: number;
+  readonly gap: number;
+  readonly maxStep: number;
+  readonly children: (drag: VariableSlotDrag) => ReactNode;
+}) {
+  return children(useVariableSlotDrag(count, gap, maxStep));
+}
+
+function VariableSlot({
+  drag,
+  index,
+  count,
+  onDrop,
+  onStep,
+  title,
+  movable,
+  className,
+  children,
+}: {
+  readonly drag: VariableSlotDrag;
+  readonly index: number;
+  readonly count: number;
+  readonly onDrop: (from: number, to: number) => void;
+  readonly onStep: (delta: -1 | 1) => void;
+  readonly title: string;
+  readonly movable: boolean;
+  readonly className?: string;
+  readonly children: (handle: ReactNode) => ReactNode;
+}) {
+  const gt = useGT();
+  const gesture = useVariableSlotGesture(drag, index, count, onDrop);
+  const style = useVariableSlotStyle(drag, index, count);
+  const canMoveUp = movable && index > 0;
+  const canMoveDown = movable && index < count - 1;
+  const handle = movable ? (
+    <GestureDetector gesture={gesture}>
+      <View
+        collapsable={false}
+        accessible
+        accessibilityRole="adjustable"
+        accessibilityLabel={gt("Reorder {item}", { item: title })}
+        accessibilityActions={[
+          ...(canMoveUp ? [{ name: "decrement", label: gt("Move up") }] : []),
+          ...(canMoveDown ? [{ name: "increment", label: gt("Move down") }] : []),
+        ]}
+        onAccessibilityAction={({ nativeEvent }) => {
+          if (nativeEvent.actionName === "decrement" && canMoveUp) onStep(-1);
+          if (nativeEvent.actionName === "increment" && canMoveDown) onStep(1);
+        }}
+        className="min-h-[44px] w-11 items-center justify-center"
+      >
+        <SymbolView
+          name="line.3.horizontal"
+          size={18}
+          tintColorClassName="accent-foreground-muted"
+        />
+      </View>
+    </GestureDetector>
+  ) : null;
+  return (
+    <Reanimated.View
+      style={style}
+      className={className}
+      onLayout={(event) => reportVariableSlotHeight(drag, index, event.nativeEvent.layout.height)}
+    >
+      {children(handle)}
+    </Reanimated.View>
+  );
+}
+
 /** A column that slides aside for a dragged neighbour but cannot be lifted itself. */
 function ShiftSlot(props: {
   readonly drag: SlotDrag;
@@ -285,6 +370,7 @@ function PoolWindowCard({
   label,
   description,
   wide,
+  dragHandle,
   onMoveAccount,
 }: {
   readonly pool: LimitPoolWindow;
@@ -294,6 +380,7 @@ function PoolWindowCard({
   readonly label?: string | null;
   readonly description?: string;
   readonly wide: boolean;
+  readonly dragHandle?: ReactNode;
   readonly onMoveAccount: (activeKey: string, overKey: string) => void;
 }) {
   const navigation = useNavigation();
@@ -332,8 +419,8 @@ function PoolWindowCard({
     });
   const summary = (
     <>
-      <View className={wide ? "gap-1" : "flex-row items-start justify-between gap-3"}>
-        <View className="gap-1">
+      <View className={wide ? "gap-1" : "flex-row items-start justify-between gap-2"}>
+        <View className="min-w-0 flex-1 gap-1">
           {label !== null ? (
             <Text className="text-sm font-t3-medium text-foreground">{label ?? pool.label}</Text>
           ) : null}
@@ -348,7 +435,14 @@ function PoolWindowCard({
             </Text>
           </View>
         </View>
-        {pool.pace ? (
+        {!wide && (pool.pace || dragHandle) ? (
+          <View className="-mr-2 -mt-2 flex-row items-center gap-1">
+            {pool.pace ? (
+              <Text className="text-xs text-foreground-tertiary">{m(PACE_LABEL[pool.pace])}</Text>
+            ) : null}
+            {dragHandle}
+          </View>
+        ) : wide && pool.pace ? (
           <Text className="text-xs text-foreground-tertiary">{m(PACE_LABEL[pool.pace])}</Text>
         ) : null}
       </View>
@@ -622,6 +716,7 @@ function PoolWindowCard({
           {bar}
           {inlineLabels ? null : legend}
         </View>
+        {dragHandle ? <View className="-mr-2 shrink-0">{dragHandle}</View> : null}
       </View>
     );
   }
@@ -674,6 +769,106 @@ function HiddenAccountsRow({
   );
 }
 
+const PROVIDER_SECTION_GAP = 24;
+const PROVIDER_CARD_GAP = 12;
+
+function ProviderPoolSection({
+  pool,
+  accountsView,
+  color,
+  now,
+  environmentIds,
+  wide,
+  hiddenRevealed,
+  providerHandle,
+  onToggleHidden,
+  onMoveAccount,
+  onMoveWindow,
+}: {
+  readonly pool: ArrangedLimitPool;
+  readonly accountsView: LimitAccountsView;
+  readonly color: string;
+  readonly now: number;
+  readonly environmentIds: readonly string[] | null;
+  readonly wide: boolean;
+  readonly hiddenRevealed: boolean;
+  readonly providerHandle: ReactNode;
+  readonly onToggleHidden: () => void;
+  readonly onMoveAccount: (activeKey: string, overKey: string) => void;
+  readonly onMoveWindow: (activeKey: string, overKey: string) => void;
+}) {
+  const m = useMessages();
+  const [cardDrops, setCardDrops] = useState(0);
+  const windows = arrangeLimitPoolWindows(pool, accountsView);
+  const dropWindow = (from: number, to: number) => {
+    const [active, over] = [windows[from], windows[to]];
+    if (!active || !over) return;
+    setCardDrops((count) => count + 1);
+    onMoveWindow(limitPoolWindowKey(active), limitPoolWindowKey(over));
+  };
+  return (
+    <View className="gap-3">
+      <View className="flex-row items-center justify-between gap-2 pl-1">
+        <View className="min-w-0 flex-1 flex-row items-center gap-2">
+          <ProviderIcon provider={pool.driver} size={18} />
+          <Text
+            numberOfLines={1}
+            className="min-w-0 flex-1 text-base font-t3-medium text-foreground"
+          >
+            {providerClients.get(pool.driver)?.label ?? pool.driver}
+          </Text>
+        </View>
+        {providerHandle}
+      </View>
+      <View className="gap-3">
+        <VariableDragScope
+          key={cardDrops}
+          count={windows.length}
+          gap={PROVIDER_CARD_GAP}
+          maxStep={96}
+        >
+          {(drag) =>
+            windows.map((window, index) => {
+              const details =
+                pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined;
+              const title = details?.label ?? window.label;
+              return (
+                <VariableSlot
+                  key={limitPoolWindowKey(window)}
+                  drag={drag}
+                  index={index}
+                  count={windows.length}
+                  onDrop={dropWindow}
+                  onStep={(delta) => dropWindow(index, index + delta)}
+                  title={title}
+                  movable={windows.length > 1}
+                >
+                  {(cardHandle) => (
+                    <PoolWindowCard
+                      pool={window}
+                      color={color}
+                      now={now}
+                      environmentIds={environmentIds}
+                      label={details?.label}
+                      description={details?.description}
+                      wide={wide}
+                      dragHandle={cardHandle}
+                      onMoveAccount={onMoveAccount}
+                    />
+                  )}
+                </VariableSlot>
+              );
+            })
+          }
+        </VariableDragScope>
+      </View>
+      {pool.hidden.length > 0 ? (
+        <HiddenAccountsRow pool={pool} revealed={hiddenRevealed} onToggle={onToggleHidden} />
+      ) : null}
+    </View>
+  );
+}
+
 export function UsageLimitsSection({
   now,
   failedLabels,
@@ -695,15 +890,23 @@ export function UsageLimitsSection({
       ? presentations
       : new Map([...presentations].filter(([id]) => selectedEnvironmentIds.has(id)));
   const [hiddenRevealed, setHiddenRevealed] = useState(false);
+  const [providerDrops, setProviderDrops] = useState(0);
   const everyPool = collectLimitPools(collectLimitAccounts(selected), now);
   const pools = arrangeLimitPools(everyPool, accountsView, now, hiddenRevealed);
   const moveAccount = (activeKey: string, overKey: string) =>
     onAccountsViewChange(moveLimitAccount(everyPool, accountsView, activeKey, overKey));
+  const dropProvider = (from: number, to: number) => {
+    const [active, over] = [pools[from], pools[to]];
+    if (!active || !over) return;
+    setProviderDrops((count) => count + 1);
+    onAccountsViewChange(moveLimitProvider(everyPool, accountsView, active.driver, over.driver));
+  };
   const m = useMessages();
   const notices = collectLimitNotices(selected, m);
   const externalLinks = collectExternalUsageLinks(selected, m);
   const colors = useProviderColors();
   const gt = useGT();
+  const environmentIds = selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds];
   return (
     <View className="gap-6">
       {pools.length === 0 &&
@@ -716,49 +919,51 @@ export function UsageLimitsSection({
             : gt("No provider on the selected environments reports subscription limits.")}
         </Text>
       ) : null}
-      {pools.map((pool) => {
-        const windows = displayLimitWindows(pool);
-        return (
-          <Fragment key={pool.driver}>
-            <View className="gap-3">
-              <View className="flex-row items-center gap-2 px-1">
-                <ProviderIcon provider={pool.driver} size={18} />
-                <Text className="text-base font-t3-medium text-foreground">
-                  {providerClients.get(pool.driver)?.label ?? pool.driver}
-                </Text>
-              </View>
-              {windows.map((window) => {
-                const details =
-                  pool.driver === "cursor"
-                    ? cursorUsageWindowDetails(window.id, pool, m)
-                    : undefined;
-                return (
-                  <PoolWindowCard
-                    key={`${window.kind}:${window.id}`}
-                    pool={window}
-                    color={colors[usageProviderKind(pool.driver) ?? "codex"]}
-                    now={now}
-                    environmentIds={
-                      selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds]
-                    }
-                    label={details?.label}
-                    description={details?.description}
-                    wide={wide}
-                    onMoveAccount={moveAccount}
-                  />
-                );
-              })}
-              {pool.hidden.length > 0 ? (
-                <HiddenAccountsRow
-                  pool={pool}
-                  revealed={hiddenRevealed}
-                  onToggle={() => setHiddenRevealed((revealed) => !revealed)}
-                />
-              ) : null}
-            </View>
-          </Fragment>
-        );
-      })}
+      {pools.length > 0 ? (
+        <View className="gap-6">
+          <VariableDragScope
+            key={providerDrops}
+            count={pools.length}
+            gap={PROVIDER_SECTION_GAP}
+            maxStep={120}
+          >
+            {(drag) =>
+              pools.map((pool, index) => (
+                <VariableSlot
+                  key={pool.driver}
+                  drag={drag}
+                  index={index}
+                  count={pools.length}
+                  onDrop={dropProvider}
+                  onStep={(delta) => dropProvider(index, index + delta)}
+                  title={providerClients.get(pool.driver)?.label ?? pool.driver}
+                  movable={pools.length > 1}
+                >
+                  {(providerHandle) => (
+                    <ProviderPoolSection
+                      pool={pool}
+                      accountsView={accountsView}
+                      color={colors[usageProviderKind(pool.driver) ?? "codex"]}
+                      now={now}
+                      environmentIds={environmentIds}
+                      wide={wide}
+                      hiddenRevealed={hiddenRevealed}
+                      providerHandle={providerHandle}
+                      onToggleHidden={() => setHiddenRevealed((revealed) => !revealed)}
+                      onMoveAccount={moveAccount}
+                      onMoveWindow={(activeKey, overKey) =>
+                        onAccountsViewChange(
+                          moveLimitWindow(pool, accountsView, activeKey, overKey),
+                        )
+                      }
+                    />
+                  )}
+                </VariableSlot>
+              ))
+            }
+          </VariableDragScope>
+        </View>
+      ) : null}
       {externalLinks.map((link) => (
         <View key={link.url} className="gap-3 rounded-xl border border-border-subtle p-4">
           <Text className="text-base font-t3-medium text-foreground">{link.label}</Text>

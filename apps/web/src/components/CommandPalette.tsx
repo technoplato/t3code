@@ -82,6 +82,7 @@ import {
   PlugIcon,
   SquarePenIcon,
   TextSearchIcon,
+  LayersIcon,
   UserPlusIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
@@ -269,6 +270,8 @@ import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
+import { openThreadShareDialog, openThreadShareManager } from "./chat/threadShareDialogState";
+import { openThreadArtifactsDialog } from "./chat/threadArtifactsDialogState";
 import { openUseInAnotherApp } from "./mcp/UseInAnotherAppDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { settingsForThisPlatform, SETTINGS_SECTION_LABELS } from "./settings/settingsSearch";
@@ -1530,6 +1533,40 @@ function OpenCommandPaletteDialog(props: {
       icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
       run: async () => {
         useRightPanelStore.getState().open(threadRef, "pull-requests");
+      },
+    });
+  }
+
+  if (activeThread !== null) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:browse-thread-artifacts",
+      searchTerms: ["artifacts", "media", "images", "gallery", "code", "diagrams", "markdown"],
+      title: gt("Artifacts & Media"),
+      icon: <LayersIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openThreadArtifactsDialog(threadRef);
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:share-thread-link",
+      searchTerms: ["share", "link", "og", "public", "cloudflare", "instantdb", "threads"],
+      title: gt("Share link"),
+      icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openThreadShareDialog(threadRef);
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:manage-shared-links",
+      searchTerms: ["share", "manage", "revoke", "kill", "links", "threads"],
+      title: gt("Manage shared links"),
+      icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openThreadShareManager(threadRef);
       },
     });
   }

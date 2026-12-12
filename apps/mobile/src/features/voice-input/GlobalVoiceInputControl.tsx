@@ -17,15 +17,17 @@ import { FullWindowOverlay } from "react-native-screens";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { HoverEffect } from "../../components/ui/HoverEffect";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { cn } from "../../lib/cn";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { CompactVoiceWaveform, DictationElapsedTime } from "./ComposerDictationControl";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
-const PILL_HEIGHT = 36;
-const COLLAPSED_WIDTH = 64;
-const EXPANDED_MAX_WIDTH = 280;
+const PILL_HEIGHT = IS_RUNNING_ON_VISION ? 48 : 36;
+const COLLAPSED_WIDTH = IS_RUNNING_ON_VISION ? 80 : 64;
+const EXPANDED_MAX_WIDTH = IS_RUNNING_ON_VISION ? 320 : 280;
 const IOS_BOTTOM_CHROME_CLEARANCE = 64;
 const MORPH_TIMING = {
   duration: 260,
@@ -128,10 +130,11 @@ function EdgeDictationPill(props: {
               })}
               accessibilityHint={gt("Shows dictation controls")}
               accessibilityRole="button"
-              className="flex-1 flex-row items-center justify-center gap-1.5 active:opacity-70"
+              className="flex-1 flex-row items-center justify-center gap-1.5 rounded-l-full active:opacity-70"
               hitSlop={{ top: 6, bottom: 6, left: 6 }}
               onPress={() => setExpanded(true)}
             >
+              <HoverEffect shape="capsule" effect="highlight" />
               {isError ? (
                 <SymbolView
                   name="exclamationmark.circle"
@@ -165,12 +168,17 @@ function EdgeDictationPill(props: {
                 isError ? gt("Dismiss voice input error") : gt("Cancel dictation")
               }
               accessibilityRole="button"
-              className="size-[30px] items-center justify-center active:opacity-70"
+              className={
+                IS_RUNNING_ON_VISION
+                  ? "size-[40px] items-center justify-center rounded-full active:opacity-70"
+                  : "size-[30px] items-center justify-center active:opacity-70"
+              }
               onPress={voice.cancel}
             >
+              <HoverEffect shape="circle" effect="highlight" />
               <SymbolView
                 name="xmark"
-                size={13}
+                size={IS_RUNNING_ON_VISION ? 16 : 13}
                 tintColorClassName="accent-icon-muted"
                 type="monochrome"
               />
@@ -179,9 +187,10 @@ function EdgeDictationPill(props: {
               accessibilityLabel={isError ? (presentation.statusLabel ?? label) : label}
               accessibilityHint={gt("Hides dictation controls")}
               accessibilityRole="button"
-              className="min-w-0 flex-1 justify-center self-stretch active:opacity-70"
+              className="min-w-0 flex-1 justify-center self-stretch rounded-lg active:opacity-70"
               onPress={() => setExpanded(false)}
             >
+              <HoverEffect shape="rect" cornerRadius={8} effect="highlight" />
               <Text
                 className={cn(
                   "text-xs",
@@ -202,13 +211,25 @@ function EdgeDictationPill(props: {
                 <Pressable
                   accessibilityLabel={gt("Finish dictation")}
                   accessibilityRole="button"
-                  className="size-[30px] items-center justify-center active:opacity-70"
+                  className={
+                    IS_RUNNING_ON_VISION
+                      ? "size-[40px] items-center justify-center rounded-full active:opacity-70"
+                      : "size-[30px] items-center justify-center active:opacity-70"
+                  }
                   onPress={voice.stop}
                 >
-                  <View className="size-[24px] items-center justify-center rounded-full bg-primary">
+                  <HoverEffect shape="circle" effect="highlight" />
+                  <View
+                    pointerEvents="none"
+                    className={
+                      IS_RUNNING_ON_VISION
+                        ? "size-[32px] items-center justify-center rounded-full bg-primary"
+                        : "size-[24px] items-center justify-center rounded-full bg-primary"
+                    }
+                  >
                     <SymbolView
                       name="checkmark"
-                      size={12}
+                      size={IS_RUNNING_ON_VISION ? 15 : 12}
                       weight="semibold"
                       tintColorClassName="accent-primary-foreground"
                       type="monochrome"
@@ -223,7 +244,11 @@ function EdgeDictationPill(props: {
                     openSettings ? gt("Open microphone settings") : gt("Retry dictation")
                   }
                   accessibilityRole="button"
-                  className="size-[30px] items-center justify-center active:opacity-70"
+                  className={
+                    IS_RUNNING_ON_VISION
+                      ? "size-[40px] items-center justify-center rounded-full active:opacity-70"
+                      : "size-[30px] items-center justify-center active:opacity-70"
+                  }
                   onPress={() => {
                     if (!openSettings) {
                       void voice.session.retry();
@@ -233,13 +258,22 @@ function EdgeDictationPill(props: {
                     void Linking.openSettings();
                   }}
                 >
-                  <SymbolView name="mic" size={16} tintColorClassName="accent-icon" />
+                  <HoverEffect shape="circle" effect="highlight" />
+                  <SymbolView
+                    name="mic"
+                    size={IS_RUNNING_ON_VISION ? 18 : 16}
+                    tintColorClassName="accent-icon"
+                  />
                 </Pressable>
               ) : null
             ) : (
               <View
                 accessibilityLabel={presentation.statusLabel ?? undefined}
-                className="size-[30px] items-center justify-center"
+                className={
+                  IS_RUNNING_ON_VISION
+                    ? "size-[40px] items-center justify-center"
+                    : "size-[30px] items-center justify-center"
+                }
               >
                 <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
               </View>

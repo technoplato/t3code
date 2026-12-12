@@ -5,16 +5,75 @@ import {
   type TimelineEntriesInput,
   type TimelineEntriesProjection,
 } from "../session-logic";
+import type { ChatMessage } from "../types";
 
-function sameInput(left: TimelineEntriesInput, right: TimelineEntriesInput): boolean {
+function sameRefArray<T>(
+  left: ReadonlyArray<T> | undefined,
+  right: ReadonlyArray<T> | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (!Object.is(left[index], right[index])) return false;
+  }
+  return true;
+}
+
+function sameChatMessages(
+  left: ReadonlyArray<ChatMessage> | undefined,
+  right: ReadonlyArray<ChatMessage> | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (a === b) continue;
+    if (
+      a === undefined ||
+      b === undefined ||
+      a.id !== b.id ||
+      a.role !== b.role ||
+      a.text !== b.text ||
+      a.createdAt !== b.createdAt ||
+      a.updatedAt !== b.updatedAt ||
+      a.streaming !== b.streaming ||
+      a.runId !== b.runId ||
+      !sameRefArray(a.attachments, b.attachments)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameStringMap(
+  left: ReadonlyMap<string, string> | undefined,
+  right: ReadonlyMap<string, string> | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.size !== right.size) return false;
+  for (const [key, value] of left) {
+    if (right.get(key) !== value) return false;
+  }
+  return true;
+}
+
+// Derived arrays (e.g. filtered turn items or anchored feedback messages) can be
+// rebuilt during render; comparing them by content keeps the render-phase state
+// update below from repeating in a loop.
+export function sameTimelineEntriesInput(
+  left: TimelineEntriesInput,
+  right: TimelineEntriesInput,
+): boolean {
   return (
-    left.visibleTurnItems === right.visibleTurnItems &&
-    left.optimisticMessages === right.optimisticMessages &&
-    left.anchoredMessages === right.anchoredMessages &&
-    left.attachmentUrlById === right.attachmentUrlById &&
-    left.attempts === right.attempts &&
-    left.nodes === right.nodes &&
-    left.plans === right.plans
+    sameRefArray(left.visibleTurnItems, right.visibleTurnItems) &&
+    sameRefArray(left.optimisticMessages, right.optimisticMessages) &&
+    sameChatMessages(left.anchoredMessages, right.anchoredMessages) &&
+    sameStringMap(left.attachmentUrlById, right.attachmentUrlById) &&
+    sameRefArray(left.attempts, right.attempts) &&
+    sameRefArray(left.nodes, right.nodes) &&
+    sameRefArray(left.plans, right.plans)
   );
 }
 
@@ -32,7 +91,7 @@ export function useIncrementalTimelineEntries(
     projection: deriveTimelineEntriesFromVisibleTurnItemsWithState(input),
   }));
   const reusable = state.threadKey === threadKey && state.locale === locale;
-  if (reusable && sameInput(state.projection.input, input)) {
+  if (reusable && sameTimelineEntriesInput(state.projection.input, input)) {
     return state.projection.entries;
   }
   const projection = deriveTimelineEntriesFromVisibleTurnItemsWithState(

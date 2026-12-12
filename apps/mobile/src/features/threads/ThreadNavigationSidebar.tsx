@@ -92,6 +92,7 @@ import {
 } from "./threadListV2";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { useThreadHistoryAction } from "./useThreadHistoryMenu";
 
 type SidebarListItem =
   | ThreadListV2ListItem
@@ -630,11 +631,26 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         );
     }
   };
+  const historyAction = useThreadHistoryAction(
+    props.selectedThreadKey
+      ? (() => {
+          const selected = threads.find(
+            (candidate) =>
+              scopedThreadKey(candidate.environmentId, candidate.id) === props.selectedThreadKey,
+          );
+          return selected ? { environmentId: selected.environmentId, threadId: selected.id } : null;
+        })()
+      : null,
+  );
   const header = (
     <WorkspaceListHeader
       accessibilityLabel={gt("{appName}, Threads", { appName: "T3 Code" })}
       onOpenEnvironments={props.onOpenEnvironmentSettings}
       onOpenSettings={props.onOpenSettings}
+      history={{
+        title: historyAction.accessibilityLabel,
+        onPress: historyAction.onPress,
+      }}
       search={{
         value: props.searchQuery,
         onChangeText: props.onSearchQueryChange,

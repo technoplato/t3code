@@ -24,6 +24,8 @@ import { environmentServerConfigsAtom } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { readEnvironmentScope } from "../../state/session";
 import { clearComposerDraft } from "../../state/use-composer-drafts";
+import { removeMobileThreadVisit } from "../../state/thread-navigation-history";
+import { removeMobileThreadScrollPosition } from "../../state/thread-scroll-positions";
 import {
   environmentThreadShells,
   steadyNavigationThreadShellsAtom,
@@ -268,7 +270,14 @@ function useThreadActionExecutor(
         if (action === "archive" || action === "unarchive" || action === "delete") {
           refreshArchivedThreadsForEnvironment(thread.environmentId);
         }
-        if (action === "delete") clearComposerDraft(key);
+        if (action === "delete") {
+          clearComposerDraft(key);
+          removeMobileThreadVisit({ environmentId: thread.environmentId, threadId: thread.id });
+          removeMobileThreadScrollPosition({
+            environmentId: thread.environmentId,
+            threadId: thread.id,
+          });
+        }
         onCompleted?.(action, thread);
         return true;
       },
@@ -1182,6 +1191,14 @@ export function useThreadListActions(): {
               if (result._tag === "Success") {
                 for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
                 clearComposerDraft(key);
+                removeMobileThreadVisit({
+                  environmentId: thread.environmentId,
+                  threadId: thread.id,
+                });
+                removeMobileThreadScrollPosition({
+                  environmentId: thread.environmentId,
+                  threadId: thread.id,
+                });
                 touchedEnvironments.add(thread.environmentId);
                 return { ok: true as const, error: null };
               }

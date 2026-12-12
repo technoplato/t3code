@@ -4,7 +4,9 @@ import { useGT } from "gt-react-native";
 import { use, useState, type ReactNode } from "react";
 import { View } from "react-native";
 
+import type { AppBarMenu } from "./AppBar.types";
 import type { AppSymbolName } from "./AppSymbol";
+import { findAppBarMenuItem, menuActionsFromAppBarItems } from "./menuActionItems";
 import { NativeAppBar } from "./NativeAppBar.android";
 import { IconButton } from "./IconButton";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
@@ -46,6 +48,7 @@ export function AndroidScreenHeader(props: {
   readonly leading?: ReactNode;
   readonly trailing?: ReactNode;
   readonly onBack?: () => void;
+  readonly backMenu?: AppBarMenu | undefined;
   readonly embedded?: boolean;
   readonly hideBottomBorder?: boolean;
 }) {
@@ -82,12 +85,36 @@ export function AndroidScreenHeader(props: {
           props.onBack || props.leading ? (
             <View collapsable={false} className="flex-row items-center">
               {props.onBack ? (
-                <IconButton
-                  accessibilityLabel={gt("Navigate up")}
-                  icon="arrow.left"
-                  tintColorClassName="accent-header-foreground"
-                  onPress={props.onBack}
-                />
+                props.backMenu && props.backMenu.items.length > 0 ? (
+                  <AndroidAnchoredMenu
+                    title={props.backMenu.title}
+                    actions={menuActionsFromAppBarItems(props.backMenu.items)}
+                    onPressAction={({ nativeEvent }) => {
+                      const action = findAppBarMenuItem(
+                        props.backMenu?.items ?? [],
+                        nativeEvent.event,
+                      );
+                      if (action && !action.disabled) action.onPress();
+                    }}
+                  >
+                    {(open) => (
+                      <IconButton
+                        accessibilityLabel={gt("Navigate up")}
+                        icon="arrow.left"
+                        tintColorClassName="accent-header-foreground"
+                        onPress={props.onBack}
+                        onLongPress={open}
+                      />
+                    )}
+                  </AndroidAnchoredMenu>
+                ) : (
+                  <IconButton
+                    accessibilityLabel={gt("Navigate up")}
+                    icon="arrow.left"
+                    tintColorClassName="accent-header-foreground"
+                    onPress={props.onBack}
+                  />
+                )
               ) : null}
 
               {props.leading}

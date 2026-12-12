@@ -1085,7 +1085,7 @@ export function renderViewerHtml(input: {
         var showForm = share.allowComments && state.session.authenticated && state.openCommentFor === m.sourceMessageId;
         var formHtml = showForm
           ? '<form class="comment-form" data-comment-form="' + esc(m.sourceMessageId) + '">' +
-              '<input type="text" name="body" placeholder="Add an anchored note for Michael…" maxlength="1000" required />' +
+              '<input type="text" name="body" placeholder="Add an anchored note…" maxlength="1000" required />' +
               '<button type="submit" class="btn primary">Post</button>' +
             "</form>"
           : "";

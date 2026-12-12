@@ -533,15 +533,25 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "expand-thinking-by-default",
-    title: msg("Expand thinking by default"),
+    title: msg("Thinking in chat"),
     to: "/settings/chat",
-    searchTerms: [msg("thinking reasoning thought trace open expanded activity work log")],
+    searchTerms: [
+      msg("thinking reasoning thought trace hidden collapsed open expanded activity work log"),
+    ],
   },
   {
     id: "expand-tool-calls-by-default",
     title: msg("Expand tool calls by default"),
     to: "/settings/chat",
     searchTerms: [msg("tool calls work log activity worked for open expanded groups")],
+  },
+  {
+    id: "expand-inline-assets-by-default",
+    title: msg("Expand inline previews by default"),
+    to: "/settings/chat",
+    searchTerms: [
+      msg("inline preview images gif pdf markdown document link asset expand by default"),
+    ],
   },
   {
     id: "work-log-scroll-height",
@@ -1023,6 +1033,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Diagnostics"),
     to: "/settings/maintenance",
     searchTerms: [msg("logs traces processes resource history failures spans cpu memory")],
+  },
+  {
+    id: "changelog",
+    title: msg("Changelog"),
+    to: "/settings/about",
+    searchTerms: [msg("changelog release notes whats new updates history custom build")],
   },
   {
     id: "open-source-licenses",

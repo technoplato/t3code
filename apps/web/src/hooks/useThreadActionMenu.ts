@@ -2,6 +2,8 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
+import { openThreadShareDialog } from "../components/chat/threadShareDialogState";
+import { openThreadArtifactsDialog } from "../components/chat/threadArtifactsDialogState";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -26,6 +28,11 @@ import {
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { canOpenThreadInNewWindow, openThreadInNewWindow } from "../lib/openThreadInNewWindow";
+import {
+  handleThreadWorkLogMenuAction,
+  readThreadWorkLogMenuState,
+} from "../lib/threadWorkLogMenu";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadEnvironment } from "../state/threads";
@@ -141,6 +148,7 @@ export function useThreadActionMenu(input: {
       const items = buildThreadActionMenuItems({
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
         canFind: onFind !== undefined,
+        canOpenInNewWindow: canOpenThreadInNewWindow(),
         branch: thread.branch ?? null,
         projectFilter: null,
         isPinned: thread.pinnedAt != null,
@@ -154,6 +162,7 @@ export function useThreadActionMenu(input: {
         snoozePresets,
         canShareWithGuest,
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+        ...readThreadWorkLogMenuState(threadRef),
       });
       const clicked = await settlePromise(() => api.contextMenu.show(items, position));
       if (clicked._tag === "Failure" || clicked.value === null) return;
@@ -166,6 +175,9 @@ export function useThreadActionMenu(input: {
           m(msg("Thread action unavailable")),
           new Error(m(msg("This connection cannot change threads."))),
         );
+        return;
+      }
+      if (handleThreadWorkLogMenuAction(action, threadRef)) {
         return;
       }
       if (action.startsWith("snooze:")) {
@@ -198,6 +210,13 @@ export function useThreadActionMenu(input: {
         case "find":
           onFind?.(threadRef);
           return;
+        case "open-in-new-window": {
+          const result = await settlePromise(() => openThreadInNewWindow(threadRef));
+          if (result._tag === "Failure") {
+            failureToast(m(msg("Failed to open window")), squashAtomCommandFailure(result));
+          }
+          return;
+        }
         case "project-settings": {
           const project = projects.find(
             (candidate) =>
@@ -269,6 +288,12 @@ export function useThreadActionMenu(input: {
         }
         case "mark-unread":
           markThreadUnread(threadRef);
+          return;
+        case "artifacts":
+          openThreadArtifactsDialog(threadRef);
+          return;
+        case "share-link":
+          openThreadShareDialog(threadRef);
           return;
         case "share-guest":
           openGuestShareDialog(threadRef);

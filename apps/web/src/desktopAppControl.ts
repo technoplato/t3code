@@ -41,6 +41,7 @@ export interface DesktopControlThreadSummary {
 }
 
 export interface DesktopControlSettingsSnapshot {
+  readonly thinkingVisibility?: "hidden" | "collapsed" | "expanded" | null;
   readonly expandThinkingByDefault: boolean;
   readonly expandToolCallsByDefault: boolean;
   readonly workLogScrollHeight: WorkLogScrollHeight;
@@ -58,6 +59,11 @@ export interface DesktopAppControlDependencies {
     readonly text: string;
     readonly itemId: string;
   } | null;
+  readonly sendMessageToThread?: (
+    ref: ScopedThreadRef,
+    text: string,
+    mode: "auto" | "steer",
+  ) => Promise<boolean>;
   readonly getSettings: () => DesktopControlSettingsSnapshot;
   readonly updateSettings: (patch: Partial<DesktopControlSettingsSnapshot>) => Promise<void>;
   readonly getChatControl: () => DesktopChatControlHandle | null;
@@ -639,28 +645,44 @@ export async function handleDesktopAppControlRequest(
 
       case "set-thinking": {
         const mode = argString(args, "mode") ?? "toggle";
-        const current = dependencies.getSettings().expandThinkingByDefault;
-        const next =
-          mode === "on" || mode === "true" || mode === "expand"
-            ? true
-            : mode === "off" || mode === "false" || mode === "collapse"
-              ? false
-              : mode === "toggle"
-                ? !current
-                : null;
-        if (next === null) {
+        const currentSettings = dependencies.getSettings();
+        const currentVisibility =
+          currentSettings.thinkingVisibility ??
+          (currentSettings.expandThinkingByDefault ? "expanded" : "collapsed");
+        const nextVisibility =
+          mode === "on" || mode === "true" || mode === "expand" || mode === "expanded"
+            ? ("expanded" as const)
+            : mode === "off" || mode === "false" || mode === "collapse" || mode === "collapsed"
+              ? ("collapsed" as const)
+              : mode === "hide" || mode === "hidden"
+                ? ("hidden" as const)
+                : mode === "toggle"
+                  ? currentVisibility === "expanded"
+                    ? ("collapsed" as const)
+                    : ("expanded" as const)
+                  : null;
+        if (nextVisibility === null) {
           return fail(
             request,
             "invalid-request",
-            `Unknown set-thinking mode "${mode}". Expected on, off, or toggle.`,
+            `Unknown set-thinking mode "${mode}". Expected on, off, hidden, or toggle.`,
           );
         }
-        await dependencies.updateSettings({ expandThinkingByDefault: next });
+        const nextExpanded = nextVisibility === "expanded";
+        await dependencies.updateSettings({
+          thinkingVisibility: nextVisibility,
+          expandThinkingByDefault: nextExpanded,
+        });
         return ok(
           request,
-          next ? "Thinking expanded by default" : "Thinking collapsed by default",
+          nextVisibility === "expanded"
+            ? "Thinking expanded by default"
+            : nextVisibility === "hidden"
+              ? "Thinking hidden by default"
+              : "Thinking collapsed by default",
           {
-            expandThinkingByDefault: next,
+            thinkingVisibility: nextVisibility,
+            expandThinkingByDefault: nextExpanded,
           },
         );
       }
@@ -830,18 +852,71 @@ export async function handleDesktopAppControlRequest(
             "send-message requires a non-empty text argument.",
           );
         }
+        const rawMode = argString(args, "mode");
+        const mode = rawMode === "steer" ? "steer" : "auto";
+        const threadId = argString(args, "threadId");
+        const environmentId = argString(args, "environmentId");
+        const preview = text.length > 60 ? `${text.slice(0, 59)}…` : text;
+
+        if (threadId !== null) {
+          const match = dependencies
+            .readThreads()
+            .find(
+              (thread) =>
+                thread.id === threadId &&
+                (environmentId === null || thread.environmentId === environmentId),
+            );
+          const targetRef: ScopedThreadRef | null = match
+            ? { environmentId: match.environmentId, threadId: match.id }
+            : environmentId !== null
+              ? { environmentId: environmentId as EnvironmentId, threadId: threadId as ThreadId }
+              : null;
+          if (targetRef === null) {
+            return fail(request, "not-found", `No thread matched threadId "${threadId}".`);
+          }
+          let sent = false;
+          if (dependencies.sendMessageToThread) {
+            sent = await dependencies.sendMessageToThread(targetRef, text, mode);
+          } else {
+            const chat = dependencies.getChatControl();
+            const activeRef = chat?.getActiveThreadRef() ?? null;
+            if (
+              chat !== null &&
+              activeRef !== null &&
+              activeRef.threadId === targetRef.threadId &&
+              activeRef.environmentId === targetRef.environmentId
+            ) {
+              sent = await chat.sendMessage(text, mode);
+            }
+          }
+          if (!sent) {
+            return fail(
+              request,
+              "command-failed",
+              `Could not send message to thread "${targetRef.threadId}".`,
+            );
+          }
+          return ok(request, `Sent message: “${preview}”`, {
+            threadRef: targetRef,
+            mode,
+            chars: text.length,
+          });
+        }
+
         const chat = dependencies.getChatControl();
         if (chat === null) {
           return fail(request, "command-failed", "No chat thread is currently open.");
         }
-        const rawMode = argString(args, "mode");
-        const mode = rawMode === "steer" ? "steer" : "auto";
         const sent = await chat.sendMessage(text, mode);
         if (!sent) {
           return fail(request, "command-failed", "Could not send message to the active thread.");
         }
-        const preview = text.length > 60 ? `${text.slice(0, 59)}…` : text;
-        return ok(request, `Sent message: “${preview}”`, { mode, chars: text.length });
+        const activeRef = chat.getActiveThreadRef();
+        return ok(request, `Sent message: “${preview}”`, {
+          ...(activeRef ? { threadRef: activeRef } : {}),
+          mode,
+          chars: text.length,
+        });
       }
 
       case "stop-thread": {

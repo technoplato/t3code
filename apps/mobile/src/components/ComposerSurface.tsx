@@ -15,7 +15,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAdaptiveWorkspaceLayout } from "../features/layout/AdaptiveWorkspaceLayout";
 import { useSidebarWorkspaceTabs } from "../features/layout/workspace/useSystemWorkspaceTabBar";
 import { useAndroidFloatingTabs } from "../features/settings/appearance/AppearancePreferencesProvider";
-import { compactEditorInsets } from "../features/threads/compactEditorInsets";
+import {
+  compactEditorInsets,
+  resolveCompactComposerLayout,
+} from "../features/threads/compactEditorInsets";
 import {
   useDeviceType,
   useDuoBottomBarInset,
@@ -41,10 +44,19 @@ function collapsedEditorInset(text: ScaledTextRole): number {
 }
 
 const EXPANDED_EDITOR_INSET = 14;
-// Room under the expanded editor for the toolbar row.
-const EXPANDED_EDITOR_BOTTOM = 52;
 
-export function useCompactComposerEditor(text: ScaledTextRole, value: string, animate: boolean) {
+export interface CompactComposerEditorOptions {
+  readonly forceExpanded?: boolean;
+  readonly forceCollapsed?: boolean;
+  readonly middleInset?: number;
+}
+
+export function useCompactComposerEditor(
+  text: ScaledTextRole,
+  value: string,
+  animate: boolean,
+  options?: CompactComposerEditorOptions,
+) {
   const [contentSize, setContentSize] = useState({ width: 0, height: 0 });
   const [compactWidth, setCompactWidth] = useState(0);
   const contentHeight = contentSize.height;
@@ -53,21 +65,25 @@ export function useCompactComposerEditor(text: ScaledTextRole, value: string, an
   const editorWidth = useSharedValue(0);
   const inset =
     Platform.OS === "android" ? COLLAPSED_EDITOR_DEFAULT_INSET : collapsedEditorInset(text);
-  const minimum = Math.max(INLINE_EDITOR_HEIGHT, Math.ceil(text.lineHeight) + 2 * inset);
-  const height = Math.max(
-    minimum,
-    Math.min(text.lineHeight * 4 + 2 * inset, contentHeight + 2 * inset),
-  );
-  // A line that fits the expanded editor may still overflow its compact slot.
-  // Compare its measured width too so widening cannot trigger a collapse loop.
-  const isExpanded =
-    value.length > 0 &&
-    (contentHeight > text.lineHeight * 1.5 ||
-      (compactWidth > 0 && contentSize.width > compactWidth));
-  const compactRowHeight = Math.max(44, minimum);
-  const compactBottom = (compactRowHeight - minimum) / 2;
+  const layout = resolveCompactComposerLayout({
+    lineHeight: text.lineHeight,
+    inset,
+    valueLength: value.length,
+    contentWidth: contentSize.width,
+    contentHeight,
+    compactWidth,
+    forceExpanded: options?.forceExpanded,
+    forceCollapsed: options?.forceCollapsed,
+    middleInset: options?.middleInset,
+  });
+  const {
+    editorHeight: height,
+    compactRowHeight,
+    compactBottom,
+    isExpanded,
+    expandedRowHeight,
+  } = layout;
   const isRTL = I18nManager.isRTL;
-  const expandedRowHeight = height + EXPANDED_EDITOR_BOTTOM;
   const expansion = useDerivedValue(() => {
     const target = isExpanded ? 1 : 0;
     return animate
@@ -76,7 +92,7 @@ export function useCompactComposerEditor(text: ScaledTextRole, value: string, an
           reduceMotion: ReduceMotion.System,
         })
       : target;
-  });
+  }, [animate, isExpanded]);
   const editorStyle = useAnimatedStyle(() => {
     const compactInsets = compactEditorInsets({
       slotX: editorX.value,
@@ -99,12 +115,16 @@ export function useCompactComposerEditor(text: ScaledTextRole, value: string, an
       // Snapping the far edge keeps the line from rewrapping while the near edge moves.
       right: isExpanded ? EXPANDED_EDITOR_INSET : compactInsets.right,
     };
-  });
-  const containerStyle = useAnimatedStyle(() => ({
-    height: compactRowHeight + (expandedRowHeight - compactRowHeight) * expansion.value,
-  }));
+  }, [compactBottom, height, isExpanded, isRTL]);
+  const containerStyle = useAnimatedStyle(
+    () => ({
+      height: compactRowHeight + (expandedRowHeight - compactRowHeight) * expansion.value,
+    }),
+    [compactRowHeight, expandedRowHeight],
+  );
   return {
     isExpanded,
+    editorHeight: height,
     containerStyle,
     // The expanded toolbar takes the row the text is leaving; reveal it once the text has lifted.
     // An entering animation hides it from its first frame, which a shared-value opacity cannot.
@@ -129,7 +149,8 @@ export function useCompactComposerEditor(text: ScaledTextRole, value: string, an
     },
     editorProps: {
       singleLineCentered: !isExpanded,
-      scrollEnabled: Platform.OS === "android" || contentHeight >= text.lineHeight * 4,
+      scrollEnabled:
+        Platform.OS === "android" || (value.length > 0 && contentHeight >= text.lineHeight * 4),
       contentInsetVertical: inset,
       onContentSizeChange: (size: { width: number; height: number }) => {
         setContentSize(size);
@@ -165,7 +186,6 @@ const composerHeightTransition: LayoutAnimationFunction = (values) => {
 const COMPOSER_LAYOUT_TRANSITION = Platform.OS === "android" ? undefined : composerHeightTransition;
 // Share of the one-row composer the draft keeps; a long model name truncates first.
 export const INLINE_EDITOR_MIN_WIDTH = "40%";
-const INLINE_EDITOR_HEIGHT = 36;
 
 const AnimatedGlassSurface = Animated.createAnimatedComponent(GlassSurface);
 

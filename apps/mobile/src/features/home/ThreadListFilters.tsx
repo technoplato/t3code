@@ -2,6 +2,8 @@ import { useGT } from "gt-react-native";
 import { Pressable, ScrollView } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Chip } from "../../components/ui/Chip";
+import { HoverEffect } from "../../components/ui/HoverEffect";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -128,6 +130,7 @@ export function ThreadListFilters(props: {
           hitSlop={6}
           onPress={props.onStartMultiSelect}
         >
+          <HoverEffect shape="rect" cornerRadius={16} />
           <Chip
             label={gt("Select", { $context: "verb, start selecting multiple threads" })}
             icon="checkmark.circle"
@@ -142,13 +145,18 @@ export function ThreadListFilters(props: {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt("Reset thread filters")}
-          className="h-8 w-8 items-center justify-center"
+          className={
+            IS_RUNNING_ON_VISION
+              ? "h-11 w-11 items-center justify-center rounded-full"
+              : "h-8 w-8 items-center justify-center"
+          }
           onPress={() => {
             props.onEnvironmentChange(null);
             props.onProjectChange(null);
             props.onInboxSortOrderChange("recent");
           }}
         >
+          <HoverEffect shape="circle" />
           <SymbolView name="xmark.circle.fill" size={18} tintColorClassName="accent-icon-muted" />
         </Pressable>
       ) : null}

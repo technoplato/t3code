@@ -76,7 +76,16 @@ vi.mock("../../state/presentation", () => ({
 vi.mock("../../state/server", () => ({
   environmentServerConfigsAtom: "server-configs",
 }));
-vi.mock("../../state/preferences", () => ({ mobilePreferencesAtom: "mobile-preferences" }));
+vi.mock("../../state/preferences", () => ({
+  mobilePreferencesAtom: "mobile-preferences",
+  saveMobilePreferences: { run: vi.fn() },
+}));
+vi.mock("../../state/thread-navigation-history", () => ({
+  removeMobileThreadVisit: vi.fn(),
+}));
+vi.mock("../../state/thread-scroll-positions", () => ({
+  removeMobileThreadScrollPosition: vi.fn(),
+}));
 vi.mock("../../state/atom-registry", async () => {
   const { AsyncResult, AtomRegistry } = await import("effect/reactivity");
   const registry = AtomRegistry.make();

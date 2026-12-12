@@ -1,11 +1,12 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
-    "modules": ["T3NativeControlsModule", "T3KeyboardCommandsModule"],
+    "modules": ["T3NativeControlsModule", "T3KeyboardCommandsModule", "T3ApplePushModule"],
     "appDelegateSubscribers": [
       "T3WorkspaceOrientationSubscriber",
       "T3MenuDismissTouchGateSubscriber",
-      "T3BackgroundGraceSubscriber"
+      "T3BackgroundGraceSubscriber",
+      "T3ApplePushSubscriber"
     ]
   },
   "android": {

@@ -11,6 +11,7 @@ import { isDuoDevice } from "../lib/device-type";
 import { useMobileNavigationTheme } from "../lib/useMobileNavigationTheme";
 import { useDeviceType, useNativeLayoutMetrics } from "./native-layout-metrics";
 import { HeaderItemsWidthContext } from "./header-items-width";
+import { isNativeHeaderTitleMenuSupported, NativeHeaderTitleMenu } from "./NativeHeaderTitleMenu";
 import {
   SearchBar,
   Stack,
@@ -40,6 +41,7 @@ type Options = NativeStackNavigationOptions & {
   readonly unstable_headerSubtitle?: string;
   readonly headerSubtitleStyle?: { color?: string; fontSize?: number; fontFamily?: string };
   readonly unstable_headerCenterItems?: () => NativeStackHeaderItem[];
+  readonly unstable_headerTitleMenu?: StackHeaderMenuIOS;
   readonly unstable_headerToolbarItems?: () => ToolbarItem[];
 };
 
@@ -116,7 +118,11 @@ function convertItems(items: NativeStackHeaderItem[], prefix: string): HeaderIte
           render: () => item.element,
           hidesSharedBackground: item.hidesSharedBackground,
         };
-      case "menu":
+      case "menu": {
+        const menuOnPress =
+          "onPress" in item && typeof item.onPress === "function"
+            ? (item.onPress as () => void)
+            : undefined;
         return {
           type: "item",
           id,
@@ -124,12 +130,14 @@ function convertItems(items: NativeStackHeaderItem[], prefix: string): HeaderIte
           title: item.label || item.accessibilityLabel || undefined,
           axisBehavior: item.axisBehavior,
           icon: convertIcon(item.icon),
+          onPress: item.disabled ? undefined : menuOnPress,
           menu: item.disabled ? undefined : convertMenu(item.menu, `${id}:menu`),
           disabled: item.disabled,
           variant: item.variant,
           tintColor: item.tintColor,
           hidesSharedBackground: item.hidesSharedBackground,
         };
+      }
       case "button":
         return {
           type: "item",
@@ -332,13 +340,27 @@ export function V5StackHeader(props: {
     subtitleFontSize: options.headerSubtitleStyle?.fontSize,
     subtitleFontColor: options.headerSubtitleStyle?.color,
   };
+  const subtitle = options.unstable_headerSubtitle ?? options.headerSubtitle;
+  // On iOS 27, UINavigationItem.titleMenuProvider gives the title control layout priority over
+  // trailing bar items, collapsing even high-priority items (like History) into an overflow menu
+  // whenever the thread title is longer than ~15–20 chars. Hosting the title menu inside titleView
+  // keeps the native UIMenu interaction while letting the title truncate beside trailing actions.
+  const usesNativeTitleMenuView =
+    !isValidElement(titleElement) &&
+    options.unstable_headerTitleMenu !== undefined &&
+    Boolean(title) &&
+    isNativeHeaderTitleMenuSupported();
+  const preferredTitleMenuWidth = Math.max(
+    200,
+    Math.min(480, Math.round((nativeMetrics?.width ?? 402) - 120)),
+  );
   return (
     <HeaderItemsWidthContext value={itemsWidth}>
       <Stack.HeaderConfig
         hidden={options.headerShown === false}
         transparent={options.headerTransparent}
         title={title}
-        subtitle={options.unstable_headerSubtitle ?? options.headerSubtitle}
+        subtitle={usesNativeTitleMenuView ? undefined : subtitle}
         backButtonHidden={options.headerBackVisible === false}
         ios={{
           navigationItemStyle: options.unstable_navigationItemStyle,
@@ -380,7 +402,25 @@ export function V5StackHeader(props: {
           trailingItems: trailing,
           titleItem: isValidElement(titleElement)
             ? { id: "title", render: () => titleElement }
-            : undefined,
+            : usesNativeTitleMenuView && title && options.unstable_headerTitleMenu
+              ? {
+                  id: "title-menu-view",
+                  render: () => (
+                    <NativeHeaderTitleMenu
+                      title={title}
+                      subtitle={subtitle}
+                      menu={options.unstable_headerTitleMenu!}
+                      alignment={
+                        options.unstable_navigationItemStyle === "editor" ? "leading" : "center"
+                      }
+                      preferredWidth={preferredTitleMenuWidth}
+                      titleColor={titleStyle?.color}
+                      subtitleColor={options.headerSubtitleStyle?.color}
+                    />
+                  ),
+                }
+              : undefined,
+          titleMenu: usesNativeTitleMenuView ? undefined : options.unstable_headerTitleMenu,
           largeTitleEnabled: options.headerLargeTitle,
           backButtonDisplayMode: options.headerBackButtonDisplayMode ?? "minimal",
           backButtonMenuEnabled: options.headerBackButtonMenuEnabled ?? true,

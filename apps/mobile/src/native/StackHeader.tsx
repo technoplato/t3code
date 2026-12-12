@@ -30,6 +30,7 @@ export type AppNativeStackNavigationOptions = Omit<
   readonly unstable_headerLeftItems?: unknown;
   readonly unstable_headerRightItems?: unknown;
   readonly unstable_headerSubtitle?: unknown;
+  readonly unstable_headerTitleMenu?: unknown;
   readonly unstable_headerToolbarItems?: unknown;
   readonly unstable_navigationItemStyle?: unknown;
   readonly unstable_headerMinimizationBehavior?: unknown;
@@ -193,6 +194,7 @@ export function NativeStackScreenOptions(props: {
   const tabActivity = use(NativeWorkspaceTabActivityContext);
   const tabActive = tabActivity ? tabActivity.active || tabActivity.headerOnly === true : true;
   const lastAppliedOptionsSignatureRef = useRef<string | undefined>(undefined);
+  const lastAppliedWriterRef = useRef<typeof setOptions>(null);
   const latestOptionFunctionsRef = useRef(new Map<string, (...args: unknown[]) => unknown>());
   const optionFunctionWrappersRef = useRef(new Map<string, (...args: unknown[]) => unknown>());
 
@@ -213,15 +215,20 @@ export function NativeStackScreenOptions(props: {
       : undefined;
     if (!tabActive) {
       lastAppliedOptionsSignatureRef.current = undefined;
+      lastAppliedWriterRef.current = null;
       return;
     }
     if (!setOptions || !normalizedOptions) {
       return;
     }
     const signature = optionsSignature([stableOptions, props.optionsVersion]);
-    if (lastAppliedOptionsSignatureRef.current === signature) {
+    if (
+      lastAppliedWriterRef.current === setOptions &&
+      lastAppliedOptionsSignatureRef.current === signature
+    ) {
       return;
     }
+    lastAppliedWriterRef.current = setOptions;
     lastAppliedOptionsSignatureRef.current = signature;
     // React Navigation keeps a screen's descriptor while its options are shallowly equal. The
     // stabilized factories keep their identity, so one whose output changed needs a new wrapper

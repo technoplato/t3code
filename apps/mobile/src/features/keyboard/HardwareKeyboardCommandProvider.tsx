@@ -22,6 +22,7 @@ import {
   workspaceHasColumns,
 } from "../layout/workspace/workspace-selection-store";
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
+import { openNewWindow, supportsMultipleWindows } from "../../native/multiWindow";
 import { useThreadShell } from "../../state/entities";
 import type { GitActionProgress } from "../../state/use-vcs-action-state";
 import { GitActionProgressOverlay } from "../threads/GitActionProgressOverlay";
@@ -113,6 +114,7 @@ export function HardwareKeyboardCommandProvider({
   const enabledCommands = useMemo(() => {
     const commands = new Set<HardwareKeyboardCommand>(getRegisteredHardwareKeyboardCommands());
     commands.add("newTask");
+    if (supportsMultipleWindows()) commands.add("newWindow");
     commands.add("commandPalette");
     if (pathname !== "/" && !pathname.startsWith("/threads/")) {
       for (const command of commands) {
@@ -122,6 +124,7 @@ export function HardwareKeyboardCommandProvider({
     if (pathname !== "/" || navigation.canGoBack()) commands.add("back");
     if (activeThreadRef !== null) {
       commands.add("files");
+      commands.add("artifacts");
       commands.add("terminal");
       commands.add("review");
       if (pathname.split("/")[4] !== "terminal") commands.add("copyThreadReference");
@@ -164,6 +167,10 @@ export function HardwareKeyboardCommandProvider({
         navigation.dispatch(selectWorkspaceDetail({ name: "Thread", params: { draft: {} } }));
         return;
       }
+      if (command === "newWindow") {
+        void openNewWindow();
+        return;
+      }
       if (command === "back") {
         // Beside a visible list, the first detail page has nothing to go back to.
         if (Platform.OS === "ios" && workspaceHasColumns() && firstWorkspaceDetailOpen(navigation))
@@ -180,6 +187,12 @@ export function HardwareKeyboardCommandProvider({
       if (!thread) return;
       if (command === "files" && !/\/files(?:\/|$)/.test(pathname)) {
         navigation.navigate("ThreadFiles", thread);
+      }
+      if (command === "artifacts") {
+        navigation.navigate("ThreadArtifacts", {
+          environmentId: String(thread.environmentId),
+          threadId: String(thread.threadId),
+        });
       }
       if (command === "terminal" && !/\/terminal(?:\/|$)/.test(pathname)) {
         navigation.navigate("ThreadTerminal", thread);

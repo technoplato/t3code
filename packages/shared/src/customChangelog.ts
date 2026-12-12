@@ -18,6 +18,39 @@ export interface ChangelogRelease {
  */
 export const CUSTOM_CHANGELOG: ReadonlyArray<ChangelogRelease> = [
   {
+    id: "2026-12-11-artifact-browser-inline-previews-strict-history",
+    date: "2026-12-11",
+    title:
+      "Thread Artifact Browser, Swipeable Gallery, Rich Inline Previews & Strict Visit History",
+    changes: [
+      {
+        kind: "added",
+        summary:
+          "Added a filterable Artifacts & Media browser across desktop, web, and mobile (Images, Code, Diagrams, Markdown) with search, prev/next stepping, live workspace file previews, and jump-to-message links.",
+      },
+      {
+        kind: "added",
+        summary:
+          "Widened image viewing across iOS and web/desktop so tapping any image lets you swipe or arrow through every image in the entire chat, with sliding-window preloading on iOS.",
+      },
+      {
+        kind: "added",
+        summary:
+          "Added global and per-thread Inline previews (on by default) to render linked images/GIFs, first-page PDF previews (native PDFKit on iOS), and compressed Markdown docs inline in chat.",
+      },
+      {
+        kind: "fixed",
+        summary:
+          "Fixed History showing unvisited threads and subagent screens so History only lists threads you explicitly opened.",
+      },
+      {
+        kind: "fixed",
+        summary:
+          "Expanded the mobile composer automatically when pasting or attaching images with media placed below the text input line so the prompt box stays easy to tap.",
+      },
+    ],
+  },
+  {
     id: "2026-12-10-swipe-back-scroll-memory-history-sheet",
     date: "2026-12-10",
     title: "Swipe-Back, Cross-Device Scroll Memory, New-Answer Landing & History Sheet",

@@ -24,6 +24,12 @@ import {
   commandProgramName,
 } from "@t3tools/client-runtime/work-log/command-label";
 import {
+  isThinkingShown,
+  resolveGlobalThinkingVisibility,
+  resolveWorkLogDisplay,
+  shouldAutoExpandWorkContainer,
+} from "@t3tools/client-runtime/work-log/thinking-visibility";
+import {
   commandlessCommandLabel,
   genericCommandStatusLabel,
   liveActivityToolStatus,
@@ -71,7 +77,7 @@ import {
   type TurnItemId,
 } from "@t3tools/contracts";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/shell";
-import type { ToolCallVisibility } from "@t3tools/contracts/settings";
+import type { ThinkingVisibility, ToolCallVisibility } from "@t3tools/contracts/settings";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -1637,6 +1643,8 @@ function timelineRowEntries(
     MessagesTimelineRowsInput,
     | "timelineEntries"
     | "toolCallVisibility"
+    | "thinkingVisibility"
+    | "expandThinkingByDefault"
     | "revealedMessageId"
     | "isWorking"
     | "latestRun"
@@ -1645,6 +1653,12 @@ function timelineRowEntries(
   >,
 ) {
   const visibility = input.toolCallVisibility ?? "showAll";
+  const thinkingVisibility = resolveGlobalThinkingVisibility({
+    thinkingVisibility: input.thinkingVisibility,
+    toolCallVisibility: visibility,
+    expandThinkingByDefault: input.expandThinkingByDefault,
+  });
+  const showThinking = thinkingVisibility !== "hidden";
   const entries = input.timelineEntries;
   let shown = entries;
   if (visibility === "zen") {
@@ -1658,6 +1672,9 @@ function timelineRowEntries(
     const retainedReplyIds = retainedAssistantReplyEntryIds(entries);
     shown = entries.filter((entry, index) => {
       if (entry.kind !== "message") {
+        if (entry.kind === "work" && entry.entry.itemType === "reasoning") {
+          return showThinking;
+        }
         return workShownAsFinalAnswerOnly(entry, input.pendingApprovalRequestIds);
       }
       const { message } = entry;
@@ -1671,11 +1688,14 @@ function timelineRowEntries(
           (answeringRunId === null || message.runId !== answeringRunId))
       );
     });
-  } else if (visibility !== "showAll") {
-    shown = entries.filter(
-      (entry) =>
-        entry.kind !== "work" || !workEntryHiddenByToolCallVisibility(entry.entry, visibility),
-    );
+  } else if (visibility !== "showAll" || !showThinking) {
+    shown = entries.filter((entry) => {
+      if (entry.kind !== "work") return true;
+      if (entry.entry.itemType === "reasoning") return showThinking;
+      return (
+        visibility === "showAll" || !workEntryHiddenByToolCallVisibility(entry.entry, visibility)
+      );
+    });
   }
   return withoutSubagentDelegationRows(settleSupersededReasoning(shown));
 }
@@ -1689,6 +1709,8 @@ function deriveTimelineTurnFolds(
     | "runlessWorkActive"
     | "runningRunId"
     | "toolCallVisibility"
+    | "thinkingVisibility"
+    | "expandThinkingByDefault"
     | "revealedMessageId"
   >,
 ) {
@@ -1735,12 +1757,19 @@ export function deriveMessagesTimelineRows(
     availableRevertTurnCounts?: ReadonlySet<number> | undefined;
     worktreeSetup?: WorktreeSetupSnapshot | null;
     toolCallVisibility?: ToolCallVisibility;
+    thinkingVisibility?: ThinkingVisibility;
     expandThinkingByDefault?: boolean;
     expandToolCallsByDefault?: boolean;
     revealedMessageId?: MessageId | null;
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {
+  const workLogDisplay = resolveWorkLogDisplay({
+    toolCallVisibility: input.toolCallVisibility,
+    thinkingVisibility: input.thinkingVisibility,
+    expandThinkingByDefault: input.expandThinkingByDefault,
+    expandToolCallsByDefault: input.expandToolCallsByDefault,
+  });
   const timelineEntries = timelineRowEntries(input);
   const embeddedResultRunIds = new Set<RunId>();
   for (const entry of timelineEntries) {
@@ -1819,28 +1848,38 @@ export function deriveMessagesTimelineRows(
         }
       }
     }
-    if (input.expandToolCallsByDefault === true) return true;
-    if (input.expandThinkingByDefault !== true) return false;
+    let hasNonReasoningWork = false;
+    let hasExpandableReasoning = false;
     for (const entryId of fold.hiddenEntryIds) {
       const entry = timelineEntryById.get(entryId);
-      if (
-        entry?.kind === "work" &&
-        entry.entry.itemType === "reasoning" &&
-        (entry.entry.detail?.trim() ?? "") !== ""
-      ) {
-        return true;
+      if (entry?.kind === "work") {
+        if (entry.entry.itemType === "reasoning") {
+          if ((entry.entry.detail?.trim() ?? "") !== "") {
+            hasExpandableReasoning = true;
+          }
+        } else {
+          hasNonReasoningWork = true;
+        }
+      } else if (entry !== undefined) {
+        hasNonReasoningWork = true;
       }
     }
-    return false;
+    return shouldAutoExpandWorkContainer(workLogDisplay, {
+      hasNonReasoningWork,
+      hasExpandableReasoning,
+    });
   };
   const isWorkGroupExpanded = (groupId: string, entries: ReadonlyArray<WorkLogEntry>): boolean => {
     if (input.expandedWorkGroupIds?.has(groupId)) return true;
     if (input.collapsedWorkGroupIds?.has(groupId)) return false;
-    if (input.expandToolCallsByDefault === true) return true;
-    return (
-      input.expandThinkingByDefault === true &&
-      entries.some((entry) => entry.itemType === "reasoning" && (entry.detail?.trim() ?? "") !== "")
-    );
+    return shouldAutoExpandWorkContainer(workLogDisplay, {
+      hasNonReasoningWork: entries.some((entry) => entry.itemType !== "reasoning"),
+      hasExpandableReasoning:
+        isThinkingShown(workLogDisplay.thinking) &&
+        entries.some(
+          (entry) => entry.itemType === "reasoning" && (entry.detail?.trim() ?? "") !== "",
+        ),
+    });
   };
   const collapsedEntryIds = new Set<string>();
   const collapsedFoldMemberIds = new Set<string>();
@@ -2680,6 +2719,8 @@ export function timelineTurnFoldRunIdsByEntryId(
     | "runlessWorkActive"
     | "runningRunId"
     | "toolCallVisibility"
+    | "thinkingVisibility"
+    | "expandThinkingByDefault"
     | "revealedMessageId"
   >,
 ): ReadonlyMap<string, RunId> {

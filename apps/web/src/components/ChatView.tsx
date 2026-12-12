@@ -330,6 +330,10 @@ import {
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
+import {
+  buildThreadArtifactsAndGallery,
+  widenExpandedImagePreviewToThread,
+} from "./chat/threadImageGallery";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
@@ -400,9 +404,27 @@ import { ChatRightPanel } from "./chat/ChatRightPanel";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import { ThreadNow } from "./chat/ThreadNow";
-import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
+import {
+  threadRuntimeIsActive,
+  type EnvironmentThreadShell,
+  type ThreadStructure,
+} from "@t3tools/client-runtime/state/shell";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
 import { useTimelineFollow } from "./chat/useTimelineFollow";
+import { readTimelinePosition } from "./chat/timelineScrollAnchoring";
+import {
+  classifyThreadOpeningLifecycle,
+  resolveThreadOpeningTarget,
+  type ThreadOpeningAssistantMessage,
+  type ThreadOpeningLifecycleState,
+  type ThreadScrollPositionEntry,
+} from "@t3tools/client-runtime/state/thread-scroll-position";
+import { isThreadWokeUnseen, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  readMergedThreadScrollPosition,
+  recordThreadScrollPosition,
+} from "../threadScrollPositions";
+import { useUiStateStore } from "../uiStateStore";
 import {
   type EnvironmentUnavailableState,
   useSystemComposerBanners,
@@ -418,6 +440,58 @@ import {
 
 const EMPTY_PROVIDERS: ServerProvider[] = [];
 const EMPTY_PROVIDER_MODELS: ServerProvider["models"] = [];
+
+function currentEpochMs(): number {
+  return Date.now();
+}
+
+function classifyWebOpeningLifecycle(
+  shell: EnvironmentThreadShell | null,
+  lastVisitedAt: string | null | undefined,
+): ThreadOpeningLifecycleState {
+  if (shell === null) return "done";
+  const nowIso = new Date(currentEpochMs()).toISOString();
+  const wokeAt = threadWokeAt(shell, { now: nowIso });
+  const wokeUnseen = isThreadWokeUnseen({
+    wokeAt,
+    settled: shell.settledOverride === "settled",
+    lastVisitedAt,
+    latestRunCompletedAt: shell.latestRun?.completedAt ?? null,
+  });
+  return classifyThreadOpeningLifecycle({
+    hasPendingApprovals: shell.hasPendingApprovals,
+    hasPendingUserInput: shell.hasPendingUserInput,
+    pendingSubagentRequest: shell.pendingSubagentRequest,
+    pendingGuestMessageCount: shell.pendingGuestMessageCount,
+    runtimeStatus: shell.runtime?.status ?? null,
+    runtimeLastErrorClass: shell.runtime?.lastErrorClass ?? null,
+    latestRun: shell.latestRun,
+    lastVisitedAt,
+    wokeUnseen,
+  });
+}
+
+function readInitialThreadLastVisitedAt(
+  key: string,
+  shellLastVisitedAt: string | null | undefined,
+): { readonly value: string | null | undefined; readonly captured: boolean } {
+  const localVisitedAt = useUiStateStore.getState().threadLastVisitedAtById[key];
+  if (shellLastVisitedAt === undefined) {
+    return { value: localVisitedAt ?? undefined, captured: false };
+  }
+  if (shellLastVisitedAt === null) {
+    return { value: localVisitedAt ?? null, captured: true };
+  }
+  if (!localVisitedAt) {
+    return { value: shellLastVisitedAt, captured: true };
+  }
+  const shellMs = Date.parse(shellLastVisitedAt);
+  const localMs = Date.parse(localVisitedAt);
+  if (Number.isFinite(localMs) && (!Number.isFinite(shellMs) || localMs > shellMs)) {
+    return { value: localVisitedAt, captured: true };
+  }
+  return { value: shellLastVisitedAt, captured: true };
+}
 const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 
@@ -2213,6 +2287,139 @@ export default function ChatView(props: ChatViewProps) {
     return result;
   };
 
+  const [openingScrollMeta, setOpeningScrollMeta] = useState<{
+    readonly threadKey: string;
+    readonly lastVisitedAt: string | null | undefined;
+    readonly lifecycle: ThreadOpeningLifecycleState;
+    readonly lastVisitedCaptured: boolean;
+    readonly savedScrollPosition: ThreadScrollPositionEntry | null;
+  }>(() => {
+    const initialVisited = readInitialThreadLastVisitedAt(
+      routeThreadKey,
+      serverThread?.lastVisitedAt,
+    );
+    return {
+      threadKey: routeThreadKey,
+      lastVisitedAt: initialVisited.value,
+      lifecycle: classifyWebOpeningLifecycle(serverThread, initialVisited.value),
+      lastVisitedCaptured: serverThread !== null,
+      savedScrollPosition:
+        isServerThread && !embedded ? readMergedThreadScrollPosition(routeThreadRef) : null,
+    };
+  });
+  let currentOpeningScrollMeta = openingScrollMeta;
+  if (currentOpeningScrollMeta.threadKey !== routeThreadKey) {
+    const initialVisited = readInitialThreadLastVisitedAt(
+      routeThreadKey,
+      serverThread?.lastVisitedAt,
+    );
+    currentOpeningScrollMeta = {
+      threadKey: routeThreadKey,
+      lastVisitedAt: initialVisited.value,
+      lifecycle: classifyWebOpeningLifecycle(serverThread, initialVisited.value),
+      lastVisitedCaptured: serverThread !== null,
+      savedScrollPosition:
+        isServerThread && !embedded ? readMergedThreadScrollPosition(routeThreadRef) : null,
+    };
+    setOpeningScrollMeta(currentOpeningScrollMeta);
+  } else if (!currentOpeningScrollMeta.lastVisitedCaptured && serverThread !== null) {
+    const initialVisited = readInitialThreadLastVisitedAt(
+      routeThreadKey,
+      serverThread.lastVisitedAt,
+    );
+    currentOpeningScrollMeta = {
+      ...currentOpeningScrollMeta,
+      lastVisitedAt: initialVisited.value,
+      lifecycle: classifyWebOpeningLifecycle(serverThread, initialVisited.value),
+      lastVisitedCaptured: true,
+      savedScrollPosition:
+        currentOpeningScrollMeta.savedScrollPosition ??
+        (isServerThread && !embedded ? readMergedThreadScrollPosition(routeThreadRef) : null),
+    };
+    setOpeningScrollMeta(currentOpeningScrollMeta);
+  }
+
+  const openingDetailBehindShell = isDetailBehindShell(
+    activeLatestRun,
+    activeThreadShell?.latestRun ?? null,
+  );
+  const openingStartAtEnd = (() => {
+    const localPos = readTimelinePosition(routeThreadKey);
+    const remotePos = currentOpeningScrollMeta.savedScrollPosition;
+    const localUpdatedAt = localPos?.updatedAt ?? -1;
+    const remoteUpdatedAt = remotePos?.updatedAt ?? -1;
+    const remoteIsNewer = remotePos !== null && remoteUpdatedAt > localUpdatedAt;
+    const savedForTarget: ThreadScrollPositionEntry | null = remoteIsNewer
+      ? remotePos
+      : localPos !== undefined
+        ? {
+            environmentId: routeThreadRef.environmentId,
+            threadId: routeThreadRef.threadId,
+            atEnd: localPos.atEnd,
+            updatedAt: Math.max(0, localUpdatedAt),
+          }
+        : remotePos;
+    if (!embedded && isServerThread) {
+      if (openingDetailBehindShell) {
+        const shellRun = activeThreadShell?.latestRun ?? null;
+        const completedAtMs = shellRun?.completedAt ? Date.parse(shellRun.completedAt) : Number.NaN;
+        const visitedAtMs = currentOpeningScrollMeta.lastVisitedAt
+          ? Date.parse(currentOpeningScrollMeta.lastVisitedAt)
+          : Number.NaN;
+        const shellHasUnseenCompletion =
+          currentOpeningScrollMeta.lifecycle === "done" &&
+          shellRun?.status !== "interrupted" &&
+          shellRun?.status !== "cancelled" &&
+          shellRun?.status !== "failed" &&
+          Number.isFinite(completedAtMs) &&
+          (currentOpeningScrollMeta.lastVisitedAt === null ||
+            (Number.isFinite(visitedAtMs) && completedAtMs > visitedAtMs));
+        if (shellHasUnseenCompletion) return false;
+      } else {
+        const assistantMessages: Array<ThreadOpeningAssistantMessage> = [];
+        for (const entry of timelineEntries) {
+          if (entry.kind === "message" && entry.message.role === "assistant") {
+            assistantMessages.push({
+              id: entry.message.id,
+              runId: entry.message.runId,
+              createdAt: entry.message.createdAt,
+            });
+          }
+        }
+        const target = resolveThreadOpeningTarget({
+          hasExplicitJump: false,
+          lifecycle: currentOpeningScrollMeta.lifecycle,
+          latestRun: activeActivityRun
+            ? {
+                runId: activeActivityRun.runId,
+                startedAt: activeActivityRun.startedAt,
+                completedAt: activeActivityRun.completedAt,
+                status: activeActivityRun.status,
+              }
+            : (serverThread?.latestRun ?? null),
+          lastVisitedAt: currentOpeningScrollMeta.lastVisitedAt,
+          assistantMessages,
+          savedScrollPosition: savedForTarget,
+          detailBehindShell: openingDetailBehindShell,
+        });
+        if (
+          target.kind === "new-answer" ||
+          target.kind === "woke-answer" ||
+          target.kind === "remembered"
+        ) {
+          return false;
+        }
+        if (target.kind === "end") {
+          return true;
+        }
+      }
+    }
+    if (remoteIsNewer) {
+      return remotePos.atEnd;
+    }
+    return localPos?.atEnd !== false;
+  })();
+
   const {
     showScrollToBottom,
     timelineLiveFollowEnabled,
@@ -2242,7 +2449,22 @@ export default function ChatView(props: ChatViewProps) {
     timelineAnchorMessageId,
     setTimelineAnchor,
     historyControls: threadHistoryControls,
+    startAtEnd: openingStartAtEnd,
   });
+
+  const recordSyncedScrollAtEnd = () => {
+    if (!isServerThread || embedded) return;
+    recordThreadScrollPosition({
+      environmentId: routeThreadRef.environmentId,
+      threadId: routeThreadRef.threadId,
+      atEnd: true,
+      updatedAt: currentEpochMs(),
+    });
+  };
+  const anchorNewTurnWithScrollSync: typeof anchorNewTurn = (...args) => {
+    recordSyncedScrollAtEnd();
+    return anchorNewTurn(...args);
+  };
 
   useFocusComposerOnThreadOpen(
     activeThreadRef,
@@ -3158,7 +3380,7 @@ export default function ChatView(props: ChatViewProps) {
     setFeedbackSubmissionsByThreadKey,
     setThreadError,
     setKeepFullHistory,
-    anchorNewTurn,
+    anchorNewTurn: anchorNewTurnWithScrollSync,
     acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
@@ -3311,7 +3533,27 @@ export default function ChatView(props: ChatViewProps) {
     if (hasNewMessage && timelineLiveFollowEnabled) scrollToEnd(true);
   }, [routeThreadKey, pendingGuestMessageKey, timelineLiveFollowEnabled, scrollToEnd]);
   const onExpandTimelineImage = (preview: ExpandedImagePreview) => {
-    openExpandedImagePreview(routeThreadKey, preview);
+    const selected = preview.images[preview.index];
+    if (!selected || selected.type === "video") {
+      openExpandedImagePreview(routeThreadKey, preview);
+      return;
+    }
+    const workEntries = timelineEntries.flatMap((entry) =>
+      entry.kind === "work" ? [entry.entry] : [],
+    );
+    const { expandedImages } = buildThreadArtifactsAndGallery({
+      environmentId,
+      threadId: isServerThread ? threadId : undefined,
+      workspaceRoot: activeWorktreePath ?? activeProject?.workspaceRoot ?? null,
+      messages: timelineMessages,
+      turnItems: serverVisibleTurnItems.filter(isCompleteTurnItemRow).map((entry) => entry.item),
+      workEntries,
+      attachmentUrlById: timelineAttachmentUrlById,
+    });
+    openExpandedImagePreview(
+      routeThreadKey,
+      widenExpandedImagePreviewToThread(preview, expandedImages),
+    );
   };
   const onExpandTimelineImageStable = useStableCallback(onExpandTimelineImage);
   const queuedRunsControl =
@@ -3801,6 +4043,10 @@ export default function ChatView(props: ChatViewProps) {
                   hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
+                  syncScrollThreadRef={isServerThread && !embedded ? routeThreadRef : null}
+                  openingLastVisitedAt={currentOpeningScrollMeta.lastVisitedAt}
+                  openingLifecycle={currentOpeningScrollMeta.lifecycle}
+                  openingSavedScrollPosition={currentOpeningScrollMeta.savedScrollPosition}
                   {...(threadHistoryControls === undefined
                     ? {}
                     : { historyControls: threadHistoryControls })}
@@ -3811,7 +4057,10 @@ export default function ChatView(props: ChatViewProps) {
                 <ScrollToEndButton
                   bottom={scrollToEndClearance + 4}
                   summary={scrollToEndSummary}
-                  onScrollToEnd={() => scrollToEnd(true)}
+                  onScrollToEnd={() => {
+                    recordSyncedScrollAtEnd();
+                    scrollToEnd(true);
+                  }}
                 />
               )}
             </div>

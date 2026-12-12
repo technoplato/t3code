@@ -127,4 +127,123 @@ describe("UsageLimitsPooled account order", () => {
       order: ["desk:claude_late", "desk:claude_soon"],
     });
   });
+
+  it("drags a provider section and a card handle to persist custom layout order", async () => {
+    const providers: ServerProvider[] = [
+      {
+        ...claude("claude_main", "Claude Main", "2026-10-25T19:00:00.000Z"),
+        usageLimits: {
+          checkedAt,
+          windows: [
+            {
+              id: "five_hour",
+              kind: "session",
+              label: "Session",
+              usedPercent: 20,
+              resetsAt: "2026-10-25T19:00:00.000Z",
+            },
+            {
+              id: "seven_day",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: 40,
+              resetsAt: "2026-10-30T19:00:00.000Z",
+            },
+          ],
+        },
+      },
+      {
+        ...managedChatGpt("cursor_main", "Cursor Main"),
+        driver: ProviderDriverKind.make("cursor"),
+        usageLimits: {
+          checkedAt,
+          windows: [
+            {
+              id: "autoPercentUsed",
+              kind: "monthly",
+              label: "Auto",
+              usedPercent: 10,
+            },
+          ],
+        },
+      },
+    ];
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: { providers },
+        },
+      ],
+    ]);
+    const onAccountsViewChange = vi.fn();
+    await using screen = await render(
+      <UsageLimitsPooled
+        presentations={presentations}
+        now={Date.parse(checkedAt)}
+        onAccountsViewChange={onAccountsViewChange}
+      />,
+    );
+
+    const verticalDrag = async (
+      source: HTMLElement,
+      target: HTMLElement,
+      targetNode: HTMLElement,
+    ) => {
+      const from = source.getBoundingClientRect();
+      const to = target.getBoundingClientRect();
+      const mouse = (type: string, clientY: number) =>
+        new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: from.x + from.width / 2,
+          clientY,
+        });
+      const step = to.y < from.y ? -10 : 10;
+      source.dispatchEvent(mouse("mousedown", from.y + from.height / 2));
+      document.dispatchEvent(mouse("mousemove", from.y + from.height / 2 + step));
+      document.dispatchEvent(mouse("mousemove", to.y + to.height / 2));
+      await vi.waitFor(() =>
+        expect(targetNode.style.transform).toMatch(/translate3d\([^,]+,\s*-?[1-9]/),
+      );
+      document.dispatchEvent(mouse("mouseup", to.y + to.height / 2));
+    };
+
+    // Drag the Weekly card up onto the Session card inside Claude.
+    const weeklyHandle = screen
+      .getByRole("button", { name: "Reorder Weekly" })
+      .element() as HTMLElement;
+    const sessionHandle = screen
+      .getByRole("button", { name: "Reorder Session" })
+      .element() as HTMLElement;
+    const sessionCardWrapper = sessionHandle.closest(".rounded-lg")!.parentElement as HTMLElement;
+    await verticalDrag(weeklyHandle, sessionHandle, sessionCardWrapper);
+
+    expect(onAccountsViewChange).toHaveBeenLastCalledWith({
+      sort: "reset",
+      hideEmptySessions: false,
+      hideEmptyWeeks: false,
+      order: [],
+      windowOrder: { claudeAgent: ["weekly:seven_day", "session:five_hour"] },
+    });
+
+    // Drag Cursor provider up onto Claude provider.
+    const cursorHandle = screen
+      .getByRole("button", { name: "Reorder Cursor" })
+      .element() as HTMLElement;
+    const claudeHandle = screen
+      .getByRole("button", { name: "Reorder Claude" })
+      .element() as HTMLElement;
+    const claudeSectionWrapper = claudeHandle.closest("section")!.parentElement as HTMLElement;
+    await verticalDrag(cursorHandle, claudeHandle, claudeSectionWrapper);
+
+    expect(onAccountsViewChange).toHaveBeenLastCalledWith({
+      sort: "reset",
+      hideEmptySessions: false,
+      hideEmptyWeeks: false,
+      order: [],
+      providerOrder: ["cursor", "claudeAgent"],
+    });
+  });
 });

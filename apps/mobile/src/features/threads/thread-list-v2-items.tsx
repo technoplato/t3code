@@ -56,6 +56,7 @@ import { useNowAfter } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { copyThreadReference } from "../../lib/copyThreadReference";
+import { openThreadInNewWindow, supportsMultipleWindows } from "../../native/multiWindow";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useEnvironmentScope } from "../../state/session";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
@@ -1103,10 +1104,20 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       isRegeneratingTitle,
     ],
   );
+  const canOpenInNewWindow = supportsMultipleWindows();
   const menuActions = useMemo<MenuAction[]>(() => {
     const nested = Platform.OS === "ios";
     const localized = (action: MenuAction): MenuAction => ({ ...action, title: m(action.title) });
     const direct: MenuAction[] = [
+      ...(canOpenInNewWindow
+        ? [
+            {
+              id: "open-in-new-window",
+              title: gt("Open in new window"),
+              image: "macwindow.badge.plus",
+            },
+          ]
+        : []),
       ...(thread.branch
         ? [
             {
@@ -1118,6 +1129,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         : []),
       { id: "copy-thread", title: gt("Copy thread"), image: "text.bubble" },
       { id: "copy-thread-id", title: gt("Copy thread ID"), image: "doc.on.doc" },
+      { id: "share-link", title: gt("Share link"), image: "square.and.arrow.up" },
       ...(canShareWithGuest
         ? [{ id: "share-guest", title: gt("Share with guest"), image: "person.badge.plus" }]
         : []),
@@ -1209,6 +1221,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     );
   }, [
     autoSettleMenuItems,
+    canOpenInNewWindow,
     canShareWithGuest,
     canUnsettle,
     pinMenuItems,
@@ -1225,6 +1238,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   ]);
   const handleMenuAction = useCallback(
     ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
+      if (nativeEvent.event === "open-in-new-window") {
+        void openThreadInNewWindow({
+          environmentId: thread.environmentId,
+          threadId: thread.id,
+        });
+        return;
+      }
       if (nativeEvent.event === "select") {
         onStartMultiSelect?.(thread);
         return;
@@ -1263,6 +1283,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       }
       if (nativeEvent.event === "copy-thread-id") {
         copyTextWithHaptic(thread.id, { target: "thread-id" });
+      }
+      if (nativeEvent.event === "share-link") {
+        navigation.navigate("ThreadShare", {
+          environmentId: thread.environmentId,
+          threadId: thread.id,
+        });
       }
       if (nativeEvent.event === "share-guest") {
         navigation.navigate("ThreadGuestShare", {

@@ -6,7 +6,7 @@ import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
 import { useLocale } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -39,6 +39,7 @@ import {
   installAgentNotificationNavigation,
   setAgentNotificationPathname,
 } from "./features/agent-awareness/notificationNavigation";
+import { installDirectApplePush } from "./features/agent-awareness/directPush";
 import {
   installAppShortcuts,
   republishAppShortcuts,
@@ -53,10 +54,12 @@ import { RootStack, rootPathnameFromState, workspaceLocationFromState } from "./
 import { I18nProvider } from "./i18n/I18nProvider";
 import { DEFAULT_LOCALE } from "./i18n/locales";
 import { appAtomRegistry } from "./state/atom-registry";
+import { startMobileThreadNavigationHistorySync } from "./state/thread-navigation-history";
+import { startMobileThreadScrollPositionSync } from "./state/thread-scroll-positions";
 import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-drafts";
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
-import { OverlayPortalHost } from "./components/ui/OverlayPortal";
+import { OverlayPortalHost, OverlayPortalProvider } from "./components/ui/OverlayPortal";
 import { shouldHandleAppLink, restoreDraftLinkState } from "./lib/appLinking";
 import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
 import { takeScheduledTaskNewLink } from "./features/settings/scheduled-task-editor-state";
@@ -65,6 +68,7 @@ import {
   startDevAutoConnect,
   withoutPairingTarget,
 } from "./features/connection/devAutoConnect";
+import { installBootstrapPairing } from "./features/connection/bootstrapPairing";
 import {
   resolvePendingNewTaskPromptLink,
   takeNewTaskPromptLink,
@@ -100,13 +104,20 @@ import {
   recordWorkspaceSelections,
   settingsLinkPage,
 } from "./features/layout/workspace/workspace-selection-store";
-import { workspaceDetailLinkAction } from "./features/layout/workspace/workspace-detail-selection";
+import {
+  type SelectWorkspaceDetailAction,
+  workspaceDetailLinkAction,
+} from "./features/layout/workspace/workspace-detail-selection";
+import { startOpeningDetail } from "./features/layout/workspace/useSelectWorkspaceDetail";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
+import { clearSceneSplashScreens } from "./native/multiWindow";
 import {
   attachRootNavigation,
   flushRootNavigationQueue,
   linkToRootPath,
   rootNavigationRef,
+  selectRootWorkspaceDetail,
+  whenRootNavigationReady,
 } from "./lib/rootNavigation";
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
@@ -175,8 +186,35 @@ function appLinkAction(href: string): NavigationAction {
   return appLinking.getActionFromState(state, linkingConfig) ?? CommonActions.reset(state);
 }
 
+function isSelectWorkspaceDetailAction(
+  action: NavigationAction,
+): action is NavigationAction & SelectWorkspaceDetailAction {
+  return action.type === "SELECT_WORKSPACE_DETAIL" && "payload" in action && action.payload != null;
+}
+
 function linkToAppPath(href: string): void {
-  linkToRootPath(href, appLinkAction);
+  if (!href.startsWith("/")) {
+    linkToRootPath(href, appLinkAction);
+    return;
+  }
+  whenRootNavigationReady(() => {
+    const action = appLinkAction(href);
+    if (isSelectWorkspaceDetailAction(action)) {
+      const { detail, sheet } = action.payload;
+      startOpeningDetail(detail);
+      selectRootWorkspaceDetail(detail, sheet, () => {
+        rootNavigationRef.dispatch({
+          target: rootNavigationRef.getRootState()?.key,
+          ...action,
+        });
+      });
+      return;
+    }
+    rootNavigationRef.dispatch({
+      target: rootNavigationRef.getRootState()?.key,
+      ...action,
+    });
+  });
 }
 
 const Navigation = createStaticNavigation(RootStack);
@@ -213,15 +251,19 @@ const appServiceDisposers = [
     pendingThreadIdsAtom: threadEnvironment.pendingThreadIdsAtom,
   }),
   installAppearanceRuntime(),
+  startMobileThreadNavigationHistorySync(),
+  startMobileThreadScrollPositionSync(),
   installSubscriptionUsageRefresh(),
   installPermissionUpdateNotice(),
   installThreadOutboxDelivery(),
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
+  installDirectApplePush(),
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),
   installShowcaseCapture(rootPathnameFromState),
+  installBootstrapPairing(),
 ];
 disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {
   for (const dispose of appServiceDisposers) dispose();
@@ -258,7 +300,18 @@ function SplashScreenCoordinator() {
     hidden.current = true;
     settleLaunchSplashHomeRows();
     void SplashScreen.hide();
+    void clearSceneSplashScreens();
   }, [isReady, shellCachesRead, homeRowsPending, waitEnded]);
+
+  return null;
+}
+
+function SecondarySceneSplashDismiss() {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses any splash overlay attached to a secondary iPad scene on mount
+  useEffect(() => {
+    void SplashScreen.hide();
+    void clearSceneSplashScreens();
+  }, []);
 
   return null;
 }
@@ -269,20 +322,27 @@ function QuickActionsLanguage() {
   const publishedLocale = useRef(DEFAULT_LOCALE);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the launcher keeps quick action titles from the last publish, so a language switch republishes them
   useEffect(() => {
-    if (Platform.OS !== "android" || publishedLocale.current === locale) return;
+    if (
+      (Platform.OS !== "android" && Platform.OS !== "ios") ||
+      publishedLocale.current === locale
+    ) {
+      return;
+    }
     publishedLocale.current = locale;
     republishAppShortcuts();
   }, [locale]);
   return null;
 }
 
-export default function App() {
+export default function App(props: Record<string, unknown>) {
+  const isPrimaryScene = props.isPrimaryScene !== false;
+  const initialUrl = typeof props.initialUrl === "string" ? props.initialUrl : undefined;
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
       <CloudAuthProvider>
         <AppearancePreferencesProvider>
           <I18nProvider>
-            <AppContent />
+            <AppContent initialUrl={initialUrl} isPrimaryScene={isPrimaryScene} />
           </I18nProvider>
         </AppearancePreferencesProvider>
       </CloudAuthProvider>
@@ -290,9 +350,54 @@ export default function App() {
   );
 }
 
-function AppContent() {
+function AppContent(props: {
+  readonly initialUrl?: string | undefined;
+  readonly isPrimaryScene: boolean;
+}) {
+  const { initialUrl, isPrimaryScene } = props;
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
+  const sceneLinking = useMemo(() => {
+    if (isPrimaryScene && !initialUrl) return appLinking;
+    if (isPrimaryScene) {
+      return {
+        ...appLinking,
+        getInitialURL: async () =>
+          initialUrl ?? (await Linking.getInitialURL()) ?? (await launchWorkspaceURL()),
+      };
+    }
+    return {
+      ...appLinking,
+      getInitialURL: async () => initialUrl ?? null,
+      // Secondary scenes keep their own navigation; incoming OS links route to the primary scene.
+      subscribe: () => () => {},
+      getActionFromState: (
+        state: Parameters<typeof getActionFromState>[0],
+        options: Parameters<typeof getActionFromState>[1],
+      ): ReturnType<typeof getActionFromState> =>
+        (workspaceDetailLinkAction(state) as ReturnType<typeof getActionFromState>) ??
+        getActionFromState(state, options),
+    };
+  }, [initialUrl, isPrimaryScene]);
+
+  const attachSceneNavigation = useCallback(
+    (navigation: Parameters<typeof attachRootNavigation>[0]) =>
+      attachRootNavigation(navigation, { primary: isPrimaryScene }),
+    [isPrimaryScene],
+  );
+
+  const handleSceneNavigationReady = useCallback(() => {
+    if (!isPrimaryScene) return;
+    handleNavigationReady();
+  }, [isPrimaryScene]);
+
+  const handleSceneNavigationStateChange = useCallback(
+    (state: NavigationState | undefined) => {
+      if (!isPrimaryScene) return;
+      handleNavigationStateChange(state);
+    },
+    [isPrimaryScene],
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- matches the Android navigation bar to the app theme, as StatusBar does for the status bar
   useEffect(() => {
@@ -304,30 +409,32 @@ function AppContent() {
 
   return (
     <>
-      <SplashScreenCoordinator />
-      <QuickActionsLanguage />
-      <SubscriptionUsageCoordinator />
-      <ConnectDeviceApprovalCoordinator />
+      {isPrimaryScene ? <SplashScreenCoordinator /> : <SecondarySceneSplashDismiss />}
+      {isPrimaryScene ? <QuickActionsLanguage /> : null}
+      {isPrimaryScene ? <SubscriptionUsageCoordinator /> : null}
+      {isPrimaryScene ? <ConnectDeviceApprovalCoordinator /> : null}
       <GestureHandlerRootView className="flex-1">
         <KeyboardProvider statusBarTranslucent>
           <SafeAreaProvider>
-            <StatusBar barStyle={themeAppearance === "dark" ? "light-content" : "dark-content"} />
-            {/* native-stack needs the theme's dark flag to select dark native headers. */}
-            <GlobalVoiceInputControl>
-              <NativeLayoutMetricsProvider>
-                <Navigation
-                  ref={attachRootNavigation}
-                  linking={appLinking}
-                  onReady={handleNavigationReady}
-                  theme={navigationTheme}
-                  onStateChange={handleNavigationStateChange}
-                />
-                <Dialog.Host />
-                <ThreadArrangementHost />
-                <ProjectChipIconRasterizer />
-              </NativeLayoutMetricsProvider>
-            </GlobalVoiceInputControl>
-            <OverlayPortalHost />
+            <OverlayPortalProvider>
+              <StatusBar barStyle={themeAppearance === "dark" ? "light-content" : "dark-content"} />
+              {/* native-stack needs the theme's dark flag to select dark native headers. */}
+              <GlobalVoiceInputControl>
+                <NativeLayoutMetricsProvider>
+                  <Navigation
+                    ref={attachSceneNavigation}
+                    linking={sceneLinking}
+                    onReady={handleSceneNavigationReady}
+                    theme={navigationTheme}
+                    onStateChange={handleSceneNavigationStateChange}
+                  />
+                  <Dialog.Host />
+                  <ThreadArrangementHost />
+                  {isPrimaryScene ? <ProjectChipIconRasterizer /> : null}
+                </NativeLayoutMetricsProvider>
+              </GlobalVoiceInputControl>
+              <OverlayPortalHost />
+            </OverlayPortalProvider>
           </SafeAreaProvider>
         </KeyboardProvider>
       </GestureHandlerRootView>

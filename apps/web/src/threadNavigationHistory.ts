@@ -1,69 +1,128 @@
 import { threadKey } from "@t3tools/client-runtime/state/entities";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
-import * as Schema from "effect/Schema";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  EMPTY_THREAD_NAVIGATION_HISTORY,
+  mergeThreadNavigationHistories,
+  resolveThreadHistoryRows,
+  shellOpensToThreadVisits,
+  THREAD_NAVIGATION_HISTORY_LIMIT,
+  THREAD_VISIT_DWELL_MS,
+  ThreadNavigationHistory,
+  withoutThreadVisit,
+  withThreadVisit,
+  type ThreadVisit,
+  type ThreadVisitDetails,
+} from "@t3tools/client-runtime/state/thread-navigation-history";
+import {
+  AuthSettingsWriteScope,
+  type EnvironmentId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useState } from "react";
 
-import { writeLocalStorageValue } from "./hooks/useLocalStorage";
+import { environmentCatalog } from "./connection/catalog";
+import {
+  readLocalStorageValue,
+  subscribeLocalStorageKey,
+  writeLocalStorageValue,
+} from "./hooks/useLocalStorage";
+import { appAtomRegistry } from "./rpc/atomRegistry";
+import { environmentSummaries } from "./state/presentation";
+import { serverEnvironment } from "./state/server";
+import { environmentSession, readEnvironmentScope, sessionHasScope } from "./state/session";
 
 export const THREAD_NAVIGATION_HISTORY_STORAGE_KEY = "t3code:thread-history:v1";
-export const THREAD_NAVIGATION_HISTORY_LIMIT = 30;
-// Long enough that a route passing over a thread on its way elsewhere is not a visit.
-const THREAD_VISIT_DWELL_MS = 400;
 
-const ThreadVisit = Schema.Struct({
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  // Kept with the title so a thread the shell no longer lists still has a row to show.
-  projectId: ProjectId,
-  title: Schema.String,
-  visitedAt: Schema.Number,
-});
-export type ThreadVisit = typeof ThreadVisit.Type;
-export type ThreadVisitDetails = Omit<ThreadVisit, "visitedAt">;
+export {
+  EMPTY_THREAD_NAVIGATION_HISTORY,
+  mergeThreadNavigationHistories,
+  resolveThreadHistoryRows,
+  shellOpensToThreadVisits,
+  THREAD_NAVIGATION_HISTORY_LIMIT,
+  ThreadNavigationHistory,
+  withoutThreadVisit,
+  withThreadVisit,
+  type ThreadVisit,
+  type ThreadVisitDetails,
+};
 
-export const ThreadNavigationHistory = Schema.Array(ThreadVisit);
-export const EMPTY_THREAD_NAVIGATION_HISTORY: ReadonlyArray<ThreadVisit> = Object.freeze([]);
-
-function isSameThread(left: ScopedThreadRef, right: ScopedThreadRef): boolean {
-  return left.environmentId === right.environmentId && left.threadId === right.threadId;
+function readConnectedServerHistories(): ReadonlyArray<ReadonlyArray<ThreadVisit>> {
+  const connectedIds = appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom);
+  const histories: Array<ReadonlyArray<ThreadVisit>> = [];
+  for (const environmentId of connectedIds) {
+    const history = appAtomRegistry.get(
+      serverEnvironment.settingsValueAtom(environmentId),
+    )?.threadNavigationHistory;
+    if (history !== undefined && history.length > 0) {
+      histories.push(history);
+    }
+  }
+  return histories;
 }
 
-/** Moves the thread to the top, most recent first. */
-export function withThreadVisit(
-  history: ReadonlyArray<ThreadVisit>,
-  visit: ThreadVisitDetails,
-  visitedAt: number,
-): ReadonlyArray<ThreadVisit> {
-  const head = history[0];
-  // A thread already on top is being re-read, such as for a new title, not visited again.
-  const entry = {
-    environmentId: visit.environmentId,
-    threadId: visit.threadId,
-    projectId: visit.projectId,
-    title: visit.title,
-    visitedAt: head !== undefined && isSameThread(head, visit) ? head.visitedAt : visitedAt,
-  };
-  return [entry, ...history.filter((other) => !isSameThread(other, visit))].slice(
-    0,
-    THREAD_NAVIGATION_HISTORY_LIMIT,
-  );
+function syncRecordedThreadVisits(
+  entry: ThreadVisit,
+  localHistory: ReadonlyArray<ThreadVisit>,
+): void {
+  const connectedIds = appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom);
+  if (connectedIds.length === 0) return;
+
+  let mergedSeed: ReadonlyArray<ThreadVisit> | null = null;
+  for (const environmentId of connectedIds) {
+    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) continue;
+    const serverHistory = appAtomRegistry.get(
+      serverEnvironment.settingsValueAtom(environmentId),
+    )?.threadNavigationHistory;
+    const shouldSeed = serverHistory !== undefined && serverHistory.length === 0;
+    const visits = shouldSeed
+      ? (mergedSeed ??= mergeThreadNavigationHistories([
+          localHistory,
+          ...readConnectedServerHistories(),
+        ]))
+      : [entry];
+    if (visits.length === 0) continue;
+    void runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateSettings,
+      { environmentId, input: { patch: { recordThreadNavigationVisits: visits } } },
+      { reportFailure: false },
+    );
+  }
 }
 
-export function withoutThreadVisit(
-  history: ReadonlyArray<ThreadVisit>,
-  ref: ScopedThreadRef,
-): ReadonlyArray<ThreadVisit> {
-  return history.filter((entry) => !isSameThread(entry, ref));
+function syncRemovedThreadVisit(ref: ScopedThreadRef): void {
+  const connectedIds = appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom);
+  for (const environmentId of connectedIds) {
+    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) continue;
+    void runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateSettings,
+      { environmentId, input: { patch: { removeThreadNavigationVisit: ref } } },
+      { reportFailure: false },
+    );
+  }
 }
 
 function recordThreadVisit(visit: ThreadVisitDetails): void {
+  let updatedHistory: ReadonlyArray<ThreadVisit> | null = null;
+  const now = Date.now();
   writeLocalStorageValue(
     THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
-    (history) => withThreadVisit(history, visit, Date.now()),
+    (history) => {
+      updatedHistory = withThreadVisit(history, visit, now);
+      return updatedHistory;
+    },
     EMPTY_THREAD_NAVIGATION_HISTORY,
     ThreadNavigationHistory,
   );
+  const nextHistory =
+    updatedHistory ?? withThreadVisit(EMPTY_THREAD_NAVIGATION_HISTORY, visit, now);
+  const entry = nextHistory[0];
+  if (entry !== undefined) {
+    syncRecordedThreadVisits(entry, nextHistory);
+  }
 }
 
 /**
@@ -77,6 +136,75 @@ export function removeThreadVisit(ref: ScopedThreadRef): void {
     EMPTY_THREAD_NAVIGATION_HISTORY,
     ThreadNavigationHistory,
   );
+  syncRemovedThreadVisit(ref);
+}
+
+const attemptedHistorySeedGenerations = new Map<EnvironmentId, number>();
+
+const threadNavigationHistorySyncTargetsAtom = Atom.make((get) =>
+  [...get(environmentCatalog.catalogValueAtom).entries.keys()].flatMap((environmentId) => {
+    const generation = Option.match(
+      AsyncResult.value(get(environmentCatalog.stateAtom(environmentId))),
+      {
+        onNone: () => null,
+        onSome: (connection) => (connection.phase === "connected" ? connection.generation : null),
+      },
+    );
+    const settings = get(serverEnvironment.settingsValueAtom(environmentId));
+    const canWrite = sessionHasScope(
+      get(environmentSession.sessionStateAtom(environmentId)),
+      AuthSettingsWriteScope,
+    );
+    return generation === null || settings === null
+      ? []
+      : [{ environmentId, generation, canWrite, history: settings.threadNavigationHistory }];
+  }),
+).pipe(Atom.withLabel("web-thread-navigation-history-sync-targets"));
+
+function seedEmptyServersWithThreadNavigationHistory(): void {
+  const targets = appAtomRegistry.get(threadNavigationHistorySyncTargetsAtom);
+  if (targets.length === 0) return;
+
+  const localHistory = readLocalStorageValue(
+    THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
+    EMPTY_THREAD_NAVIGATION_HISTORY,
+    ThreadNavigationHistory,
+  );
+  const seed = mergeThreadNavigationHistories([
+    localHistory,
+    ...targets.map((target) => target.history),
+  ]);
+  if (seed.length === 0) return;
+
+  for (const { environmentId, generation, canWrite, history } of targets) {
+    if (!canWrite || history.length > 0) continue;
+    if (attemptedHistorySeedGenerations.get(environmentId) === generation) continue;
+    attemptedHistorySeedGenerations.set(environmentId, generation);
+    void runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateSettings,
+      { environmentId, input: { patch: { recordThreadNavigationVisits: seed } } },
+      { reportFailure: false },
+    );
+  }
+}
+
+/** Seeds connected servers that have no saved history yet, once per connection. */
+export function startThreadNavigationHistorySync(): () => void {
+  const unsubscribes = [
+    appAtomRegistry.subscribe(
+      threadNavigationHistorySyncTargetsAtom,
+      seedEmptyServersWithThreadNavigationHistory,
+    ),
+    subscribeLocalStorageKey(
+      THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
+      seedEmptyServersWithThreadNavigationHistory,
+    ),
+  ];
+  seedEmptyServersWithThreadNavigationHistory();
+  return () => {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+  };
 }
 
 /**
@@ -111,38 +239,4 @@ export function useRecordThreadVisit(visit: ThreadVisitDetails | null, shown: bo
     );
     return () => clearTimeout(timer);
   }, [arrivedKey, environmentId, threadId, projectId, title]);
-}
-
-/**
- * The history rows to show, most recent first. A listed thread shows its live title; one the
- * shell leaves out (an older settled thread) shows the title it had when visited.
- */
-export function resolveThreadHistoryRows(input: {
-  history: ReadonlyArray<ThreadVisit>;
-  shells: ReadonlyArray<
-    Pick<
-      EnvironmentThreadShell,
-      "environmentId" | "id" | "projectId" | "title" | "archivedAt" | "deletedAt"
-    >
-  >;
-  hiddenThreadKeys: ReadonlySet<string>;
-  hidingAnywhere: boolean;
-  currentThread: ScopedThreadRef | null;
-}): ReadonlyArray<ThreadVisitDetails> {
-  const shellByKey = new Map(
-    input.shells.map((shell) => [
-      threadKey({ environmentId: shell.environmentId, threadId: shell.id }),
-      shell,
-    ]),
-  );
-  return input.history.flatMap((entry) => {
-    if (input.currentThread !== null && isSameThread(entry, input.currentThread)) return [];
-    const key = threadKey(entry);
-    if (input.hiddenThreadKeys.has(key)) return [];
-    const shell = shellByKey.get(key);
-    // An unlisted thread's tags are unknown, so while any environment hides threads it stays out.
-    if (shell === undefined) return input.hidingAnywhere ? [] : [entry];
-    if (shell.deletedAt !== null || shell.archivedAt !== null) return [];
-    return [{ ...entry, projectId: shell.projectId, title: shell.title }];
-  });
 }

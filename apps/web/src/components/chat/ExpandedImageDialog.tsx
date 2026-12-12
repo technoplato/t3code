@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
+import { memo, useRef, useState, type KeyboardEvent, type ReactNode, type TouchEvent } from "react";
 import { flushSync } from "react-dom";
 import { T, useGT } from "gt-react";
 import {
@@ -107,15 +107,37 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     if (target?.isConnected) target.focus({ preventScroll: true, focusVisible });
   };
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const swipeStartRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const imageCount = preview.images.length;
   const index =
     imageCount > 0 ? (((preview.index + imageOffset) % imageCount) + imageCount) % imageCount : 0;
   const item = preview.images[index];
-  const source: MediaActionSource = item?.actionsSource ?? {
+  const lazyImageAsset =
+    item && item.type !== "video" && item.src === null ? item.actionsSource?.asset : undefined;
+  const lazyAssetUrl = useAssetUrlState(
+    lazyImageAsset?.environmentId ?? null,
+    lazyImageAsset?.resource ?? null,
+  );
+  const resolvedImageSrc =
+    item?.src !== null
+      ? (item?.src ?? null)
+      : lazyImageAsset && lazyAssetUrl._tag === "Success"
+        ? lazyAssetUrl.url + (item?.srcFragment ?? "")
+        : null;
+  const imageLoading =
+    item?.type !== "video" &&
+    item?.src === null &&
+    lazyImageAsset !== undefined &&
+    lazyAssetUrl._tag === "Loading";
+  const baseSource: MediaActionSource = item?.actionsSource ?? {
     kind: item?.type === "video" ? "video" : "image",
     name: item?.name ?? gt("Media"),
-    src: item?.src ?? null,
+    src: resolvedImageSrc,
   };
+  const source: MediaActionSource =
+    baseSource.src === null && resolvedImageSrc !== null
+      ? { ...baseSource, src: resolvedImageSrc }
+      : baseSource;
   const openFile = source.onOpenFile;
   const actionsSource: MediaActionSource = openFile
     ? {
@@ -129,6 +151,27 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
 
   const navigateImage = (direction: -1 | 1) => {
     setImageOffset((current) => current + direction);
+  };
+
+  const onTouchStart = (event: TouchEvent<HTMLDivElement>) => {
+    if (preview.images.length <= 1 || event.touches.length !== 1) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const touch = event.touches[0];
+    swipeStartRef.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
+  };
+
+  const onTouchEnd = (event: TouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start || preview.images.length <= 1 || event.changedTouches.length === 0) return;
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) < 48 || Math.abs(dx) <= Math.abs(dy) * 1.3) return;
+    navigateImage(dx < 0 ? 1 : -1);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -188,6 +231,8 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         bottomStickOnMobile={false}
         className="row-start-1 h-full max-h-[92vh] w-[92vw] max-w-[92vw] items-center justify-center overflow-visible [--media-width:92vw] [--media-height:min(calc((100vh-var(--native-titlebar-height,0px))*0.86),calc(100vh-var(--native-titlebar-height,0px)-160px))] sm:[--media-width:calc(92vw-96px)]"
         onKeyDown={onKeyDown}
+        onTouchStart={onTouchStart}
+        onTouchEnd={onTouchEnd}
         initialFocus={closeButtonRef}
         finalFocus={() => returnFocus.target}
         onClick={(event) => {
@@ -232,7 +277,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                   className="h-[min(var(--media-height),40rem)] w-[min(var(--media-width),42rem)] transition-opacity duration-140 ease-out starting:opacity-0 rounded-lg border border-border/70 bg-background p-4 text-xs leading-5 shadow-2xl motion-reduce:transition-none"
                 />
               ) : null
-            ) : item.src === null || failedImageSrc === item.src ? (
+            ) : imageLoading ? (
+              <ExpandedMediaFailure>
+                <p>{gt("Loading image…")}</p>
+              </ExpandedMediaFailure>
+            ) : resolvedImageSrc === null || failedImageSrc === resolvedImageSrc ? (
               <ExpandedMediaFailure>
                 <p>
                   {openOriginalLink
@@ -244,11 +293,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
             ) : (
               <ZoomableImage
                 ref={zoomableImageRef}
-                key={`${index}:${item.src}`}
-                src={item.src}
+                key={`${index}:${resolvedImageSrc}`}
+                src={resolvedImageSrc}
                 name={item.name}
                 mimeType={itemMimeType(item)}
-                onError={() => setFailedImageSrc(item.src)}
+                onError={() => setFailedImageSrc(resolvedImageSrc)}
               />
             )}
             <div className="mt-2 flex max-w-[var(--media-width)] items-center justify-center gap-1.5 text-xs text-white/80 max-sm:px-10">

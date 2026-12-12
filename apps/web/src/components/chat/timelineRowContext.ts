@@ -28,7 +28,11 @@ import { type ChatFileAttachment } from "../../types";
 import { type ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { type AssistantCitationTarget } from "./AssistantCitationSource";
 import { type MessagesTimelineRow, type WorkGroupScrollAnchor } from "./MessagesTimeline.logic";
-import { type TimestampFormat, type WorkLogScrollHeight } from "@t3tools/contracts/settings";
+import {
+  type ThinkingVisibility,
+  type TimestampFormat,
+  type WorkLogScrollHeight,
+} from "@t3tools/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 
@@ -110,7 +114,17 @@ export interface TimelineRowSharedState {
   workGroupViewState: WorkGroupViewState;
   expandedWorkGroupIds: ReadonlySet<string>;
   expandThinkingByDefault: boolean;
+  thinkingVisibility: ThinkingVisibility;
+  globalThinkingVisibility: ThinkingVisibility;
+  thinkingDisclosureEpoch: number;
+  onSetThreadThinkingVisibility?: ((visibility: ThinkingVisibility) => void) | undefined;
+  onSetGlobalThinkingVisibility?: ((visibility: ThinkingVisibility) => void) | undefined;
   expandToolCallsByDefault: boolean;
+  globalExpandToolCallsByDefault: boolean;
+  toolCallDisclosureEpoch: number;
+  expandInlineAssetsByDefault: boolean;
+  onSetThreadToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
+  onSetGlobalToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
   workLogScrollHeight: WorkLogScrollHeight;
 }
 

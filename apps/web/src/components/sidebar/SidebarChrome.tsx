@@ -1,7 +1,7 @@
 import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { T, useGT } from "gt-react";
-import { memo } from "react";
+import { memo, useEffect, useRef } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
@@ -39,6 +39,7 @@ import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { ThreadHistoryMenuButton } from "./ThreadHistoryMenu";
+import { setThreadHistoryMenuOpen, useThreadHistoryMenuState } from "./threadHistoryMenuStore";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
@@ -138,6 +139,8 @@ export function SidebarBrandWidthProbe({
   );
 }
 
+const BACK_HISTORY_LONG_PRESS_MS = 350;
+
 function HistoryNavigationButton({
   direction,
   onBackdrop,
@@ -147,6 +150,7 @@ function HistoryNavigationButton({
 }) {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const enabled = useCanNavigateHistory(direction);
+  const historyMenuOpen = useThreadHistoryMenuState().open;
   const gt = useGT();
   const label = direction === "back" ? gt("Go back") : gt("Go forward");
   const shortcutLabel = shortcutLabelForCommand(
@@ -154,8 +158,48 @@ function HistoryNavigationButton({
     direction === "back" ? "navigation.back" : "navigation.forward",
   );
   const Icon = direction === "back" ? ArrowLeftIcon : ArrowRightIcon;
+  const longPressTimerRef = useRef<number | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels any pending back-button long-press timer when the button unmounts
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (direction !== "back" || !enabled || event.button !== 0) return;
+    suppressNextClickRef.current = false;
+    clearLongPressTimer();
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      suppressNextClickRef.current = true;
+      setThreadHistoryMenuOpen(true, "trigger");
+    }, BACK_HISTORY_LONG_PRESS_MS);
+  };
+
+  const handleClick = () => {
+    clearLongPressTimer();
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    navigateHistory(direction);
+  };
+
   return (
-    <Tooltip>
+    <Tooltip disabled={direction === "back" && historyMenuOpen}>
       <TooltipTrigger
         render={
           <Button
@@ -165,7 +209,11 @@ function HistoryNavigationButton({
               onBackdrop && "relative top-auto translate-y-0",
             )}
             disabled={!enabled}
-            onClick={() => navigateHistory(direction)}
+            onClick={handleClick}
+            onPointerCancel={clearLongPressTimer}
+            onPointerDown={handlePointerDown}
+            onPointerLeave={clearLongPressTimer}
+            onPointerUp={clearLongPressTimer}
             size="icon-sm"
             variant={onBackdrop ? "media-navigation" : "ghost"}
           />

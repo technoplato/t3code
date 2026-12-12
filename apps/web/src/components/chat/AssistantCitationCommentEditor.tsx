@@ -71,10 +71,13 @@ export function AssistantCitationCommentEditor({
     <div
       data-citation-comment-editor="true"
       onKeyDown={(event) => {
-        event.stopPropagation();
+        if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+          event.stopPropagation();
+        }
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
           event.preventDefault();
+          event.stopPropagation();
           if (speech.state.phase !== "idle") speech.cancel();
           else onCancel();
         }
@@ -102,6 +105,7 @@ export function AssistantCitationCommentEditor({
             event.keyCode !== 229
           ) {
             event.preventDefault();
+            event.stopPropagation();
             if (event.metaKey || event.ctrlKey) {
               submitAndSend();
             } else {

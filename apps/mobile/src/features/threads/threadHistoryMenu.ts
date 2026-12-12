@@ -1,0 +1,397 @@
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
+import { hasUnseenRunFailure } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  resolveThreadHistoryRows,
+  type ThreadHistoryRowShell,
+  type ThreadVisit,
+} from "@t3tools/client-runtime/state/thread-navigation-history";
+import type {
+  EnvironmentId,
+  OrchestrationV2ThreadHistoryPreview,
+  ScopedThreadRef,
+} from "@t3tools/contracts";
+import { msg } from "gt-react-native";
+
+import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
+import { m, type MessageResolver } from "../../i18n/messages";
+import { relativeTime } from "../../lib/time";
+import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "./threadListV2";
+
+export type MobileThreadHistoryStatusKind =
+  | "working"
+  | "waiting"
+  | "approval"
+  | "input"
+  | "request"
+  | "limited"
+  | "failed"
+  | "stopped"
+  | "done";
+
+export interface MobileThreadHistoryRow {
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadHistoryRowShell["id"];
+  readonly title: string;
+  readonly project: Pick<
+    EnvironmentProject,
+    "environmentId" | "id" | "title" | "workspaceRoot" | "faviconPath" | "projectIcon"
+  > | null;
+  readonly context: string | null;
+  readonly status: {
+    readonly kind: MobileThreadHistoryStatusKind;
+    readonly label: string;
+  } | null;
+  readonly readState: "unread" | "read" | null;
+  readonly summary: {
+    readonly role: "user" | "assistant";
+    readonly text: string;
+  } | null;
+  readonly activityTimestamp: string | null;
+  readonly activityTimeLabel: string | null;
+  readonly visitedTimeLabel: string | null;
+}
+
+export type MobileThreadHistoryShell = ThreadHistoryRowShell &
+  Partial<
+    Pick<
+      EnvironmentThreadShell,
+      | "hasPendingApprovals"
+      | "hasPendingUserInput"
+      | "pendingSubagentRequest"
+      | "pendingGuestMessageCount"
+      | "runtime"
+      | "blockedOnThreadWait"
+      | "latestRun"
+      | "lastVisitedAt"
+      | "goal"
+      | "updatedAt"
+      | "source"
+    >
+  >;
+
+const MAX_MOBILE_PREVIEW_CHARS = 180;
+const VISITED_TIME_DIFF_MS = 60_000;
+
+function trimPreviewSnippet(text: string): string {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= MAX_MOBILE_PREVIEW_CHARS) return cleaned;
+  const slice = cleaned.slice(0, MAX_MOBILE_PREVIEW_CHARS);
+  const lastSpace = slice.lastIndexOf(" ");
+  const cut =
+    lastSpace >= Math.floor(MAX_MOBILE_PREVIEW_CHARS * 0.65) ? slice.slice(0, lastSpace) : slice;
+  return `${cut.replace(/[,;:\-\s]+$/, "")}…`;
+}
+
+function resolveMobileHistoryItemDetails(
+  shell: MobileThreadHistoryShell | undefined,
+  preview: OrchestrationV2ThreadHistoryPreview | undefined,
+  visitedAt: number,
+  nowMs: number,
+  resolve: MessageResolver,
+): {
+  readonly icon: string;
+  readonly status: MobileThreadHistoryRow["status"];
+  readonly readState: "unread" | "read" | null;
+  readonly statusParts: ReadonlyArray<string>;
+  readonly activityTimestamp: string | null;
+  readonly timeLabel: string | null;
+  readonly visitedTimeLabel: string | null;
+  readonly summaryData: MobileThreadHistoryRow["summary"];
+  readonly summary: string | null;
+} {
+  let icon = "bubble.left";
+  let status: MobileThreadHistoryRow["status"] = null;
+  let readState: "unread" | "read" | null = null;
+  const statusParts: string[] = [];
+
+  if (shell !== undefined && shell.runtime !== undefined) {
+    const statusInput = {
+      hasPendingApprovals: shell.hasPendingApprovals ?? false,
+      hasPendingUserInput: shell.hasPendingUserInput ?? false,
+      pendingSubagentRequest: shell.pendingSubagentRequest ?? null,
+      pendingGuestMessageCount: shell.pendingGuestMessageCount ?? 0,
+      runtime: shell.runtime ?? null,
+      blockedOnThreadWait: shell.blockedOnThreadWait ?? false,
+      latestRun: shell.latestRun ?? null,
+      lastVisitedAt: shell.lastVisitedAt,
+    };
+    const rowStatus = resolveThreadListV2RowStatus(statusInput);
+    const isUnread = threadHasUnseenCompletion(statusInput) || hasUnseenRunFailure(statusInput);
+
+    if (rowStatus === "working") {
+      icon = "clock";
+      const label = resolve(
+        shell.goal?.status === "active"
+          ? msg("Goal", { $context: "thread status, working toward a goal" })
+          : msg("Working", { $context: "thread status" }),
+      );
+      status = { kind: "working", label };
+      statusParts.push(label);
+    } else if (rowStatus === "waiting") {
+      icon = "clock";
+      const label = resolve(msg("Waiting", { $context: "thread status" }));
+      status = { kind: "waiting", label };
+      statusParts.push(label);
+    } else if (rowStatus === "approval") {
+      icon = "questionmark.circle";
+      const label = resolve(msg("Approval", { $context: "thread status: needs approval" }));
+      status = { kind: "approval", label };
+      statusParts.push(label);
+    } else if (rowStatus === "input") {
+      icon = "questionmark.circle";
+      const label = resolve(msg("Input", { $context: "thread status: needs user input" }));
+      status = { kind: "input", label };
+      statusParts.push(label);
+    } else if (rowStatus === "request") {
+      icon = "person.crop.circle.badge.questionmark";
+      const label = resolve(msg("Request", { $context: "thread status: guest request" }));
+      status = { kind: "request", label };
+      statusParts.push(label);
+    } else if (rowStatus === "limited") {
+      icon = "exclamationmark.circle";
+      const label = resolve(msg("Limited", { $context: "thread status: usage limited" }));
+      status = { kind: "limited", label };
+      statusParts.push(label);
+    } else if (rowStatus === "failed") {
+      icon = "exclamationmark.circle";
+      const label = resolve(msg("Failed", { $context: "thread status" }));
+      status = { kind: "failed", label };
+      statusParts.push(label);
+    } else if (
+      shell.latestRun?.status === "interrupted" ||
+      shell.latestRun?.status === "cancelled"
+    ) {
+      icon = "stop.circle";
+      const label = resolve(msg("Stopped", { $context: "thread status" }));
+      status = { kind: "stopped", label };
+      statusParts.push(label);
+    } else if (shell.latestRun != null || preview !== undefined) {
+      icon = isUnread ? "checkmark.circle.fill" : "checkmark.circle";
+      const label = resolve(msg("Done", { $context: "thread status" }));
+      status = { kind: "done", label };
+      statusParts.push(label);
+    }
+
+    if (isUnread) {
+      readState = "unread";
+      statusParts.push(resolve(msg("Unread", { $context: "thread history read status" })));
+    } else if (rowStatus !== "working" && rowStatus !== "waiting") {
+      readState = "read";
+      statusParts.push(resolve(msg("Read", { $context: "thread history read status" })));
+    }
+  } else if (preview !== undefined) {
+    icon = "checkmark.circle";
+    const doneLabel = resolve(msg("Done", { $context: "thread status" }));
+    status = { kind: "done", label: doneLabel };
+    readState = "read";
+    statusParts.push(doneLabel, resolve(msg("Read", { $context: "thread history read status" })));
+  }
+
+  const visitedIso =
+    Number.isFinite(visitedAt) && visitedAt > 1_000_000_000_000
+      ? new Date(visitedAt).toISOString()
+      : null;
+  const activityTimestamp =
+    shell?.latestRun?.completedAt ?? preview?.updatedAt ?? shell?.updatedAt ?? visitedIso;
+  const timeLabel =
+    activityTimestamp !== null ? relativeTime(activityTimestamp, nowMs, resolve) : null;
+  const activityMs = activityTimestamp !== null ? Date.parse(activityTimestamp) : Number.NaN;
+  const showVisitedTime =
+    visitedIso !== null &&
+    (!Number.isFinite(activityMs) || Math.abs(visitedAt - activityMs) >= VISITED_TIME_DIFF_MS);
+  const visitedTimeLabel =
+    showVisitedTime && visitedIso !== null ? relativeTime(visitedIso, nowMs, resolve) : null;
+
+  let summaryData: MobileThreadHistoryRow["summary"] = null;
+  let summary: string | null = null;
+  if (preview !== undefined && preview.text.trim().length > 0) {
+    const snippet = trimPreviewSnippet(preview.text);
+    summaryData = { role: preview.role, text: snippet };
+    summary =
+      preview.role === "user"
+        ? resolve(
+            msg("You: {text}", {
+              text: snippet,
+              $context: "prefix before user's latest prompt in history",
+            }),
+          )
+        : snippet;
+  } else if (shell?.source?.lastError) {
+    const snippet = trimPreviewSnippet(shell.source.lastError);
+    summaryData = { role: "assistant", text: snippet };
+    summary = snippet;
+  }
+
+  return {
+    icon,
+    status,
+    readState,
+    statusParts,
+    activityTimestamp,
+    timeLabel,
+    visitedTimeLabel,
+    summaryData,
+    summary,
+  };
+}
+
+export function buildMobileThreadHistoryRows(
+  input: {
+    readonly history: ReadonlyArray<ThreadVisit>;
+    readonly shells: ReadonlyArray<MobileThreadHistoryShell>;
+    readonly hiddenThreadKeys: ReadonlySet<string>;
+    readonly hidingAnywhere: boolean;
+    readonly currentThread: ScopedThreadRef | null;
+    readonly projects: ReadonlyArray<
+      Pick<
+        EnvironmentProject,
+        "environmentId" | "id" | "title" | "workspaceRoot" | "faviconPath" | "projectIcon"
+      >
+    >;
+    readonly environmentLabelsById: ReadonlyMap<EnvironmentId, string>;
+    readonly previewsByThreadKey?: ReadonlyMap<string, OrchestrationV2ThreadHistoryPreview>;
+    readonly nowMs?: number;
+  },
+  resolve: MessageResolver = m,
+): ReadonlyArray<MobileThreadHistoryRow> {
+  const rows = resolveThreadHistoryRows({
+    history: input.history,
+    shells: input.shells,
+    hiddenThreadKeys: input.hiddenThreadKeys,
+    hidingAnywhere: input.hidingAnywhere,
+    currentThread: input.currentThread,
+  });
+
+  const nowMs = input.nowMs ?? Date.now();
+  const showEnvironmentLabel = input.environmentLabelsById.size > 1;
+  return rows.map((row) => {
+    const key = threadKey(row);
+    const project =
+      input.projects.find(
+        (candidate) =>
+          candidate.environmentId === row.environmentId && candidate.id === row.projectId,
+      ) ?? null;
+    const preview = input.previewsByThreadKey?.get(key);
+    const details = resolveMobileHistoryItemDetails(
+      row.shell,
+      preview,
+      row.visitedAt,
+      nowMs,
+      resolve,
+    );
+    const contextParts = [
+      project?.title,
+      showEnvironmentLabel ? input.environmentLabelsById.get(row.environmentId) : null,
+    ].filter((part): part is string => Boolean(part));
+    return {
+      key,
+      environmentId: row.environmentId,
+      threadId: row.threadId,
+      title: row.title,
+      project,
+      context: contextParts.length > 0 ? contextParts.join(" · ") : null,
+      status: details.status,
+      readState: details.readState,
+      summary: details.summaryData,
+      activityTimestamp: details.activityTimestamp,
+      activityTimeLabel: details.timeLabel,
+      visitedTimeLabel: details.visitedTimeLabel,
+    };
+  });
+}
+
+export function buildThreadHistoryMenuItems(
+  input: {
+    readonly history: ReadonlyArray<ThreadVisit>;
+    readonly shells: ReadonlyArray<MobileThreadHistoryShell>;
+    readonly hiddenThreadKeys: ReadonlySet<string>;
+    readonly hidingAnywhere: boolean;
+    readonly currentThread: ScopedThreadRef | null;
+    readonly projects: ReadonlyArray<Pick<EnvironmentProject, "environmentId" | "id" | "title">>;
+    readonly environmentLabelsById: ReadonlyMap<EnvironmentId, string>;
+    readonly previewsByThreadKey?: ReadonlyMap<string, OrchestrationV2ThreadHistoryPreview>;
+    readonly nowMs?: number;
+    readonly onSelectThread: (ref: ScopedThreadRef) => void;
+    readonly onOpenFullHistory?: () => void;
+  },
+  resolve: MessageResolver = m,
+): ReadonlyArray<AppBarMenuItem> {
+  const rows = resolveThreadHistoryRows({
+    history: input.history,
+    shells: input.shells,
+    hiddenThreadKeys: input.hiddenThreadKeys,
+    hidingAnywhere: input.hidingAnywhere,
+    currentThread: input.currentThread,
+  });
+
+  if (rows.length === 0) {
+    return [
+      {
+        id: "thread-history:empty",
+        title: resolve(msg("No thread history yet")),
+        disabled: true,
+        onPress: () => {},
+      },
+    ];
+  }
+
+  const nowMs = input.nowMs ?? Date.now();
+  const showEnvironmentLabel = input.environmentLabelsById.size > 1;
+  const threadItems: AppBarMenuItem[] = rows.map((row) => {
+    const key = threadKey(row);
+    const project =
+      input.projects.find(
+        (candidate) =>
+          candidate.environmentId === row.environmentId && candidate.id === row.projectId,
+      ) ?? null;
+    const preview = input.previewsByThreadKey?.get(key);
+    const details = resolveMobileHistoryItemDetails(
+      row.shell,
+      preview,
+      row.visitedAt,
+      nowMs,
+      resolve,
+    );
+    const meta = [
+      ...details.statusParts,
+      details.timeLabel,
+      project?.title,
+      showEnvironmentLabel ? input.environmentLabelsById.get(row.environmentId) : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const subtitle =
+      details.summary !== null
+        ? meta.length > 0
+          ? `${meta}\n${details.summary}`
+          : details.summary
+        : meta;
+
+    return {
+      id: `thread-history:${key}`,
+      title: row.title,
+      subtitle: subtitle || undefined,
+      icon: details.icon,
+      onPress: () =>
+        input.onSelectThread({
+          environmentId: row.environmentId,
+          threadId: row.threadId,
+        }),
+    };
+  });
+
+  if (input.onOpenFullHistory) {
+    threadItems.push({
+      id: "thread-history:show-all",
+      title: resolve(msg("Show all")),
+      icon: "clock.arrow.circlepath",
+      onPress: input.onOpenFullHistory,
+    });
+  }
+  return threadItems;
+}

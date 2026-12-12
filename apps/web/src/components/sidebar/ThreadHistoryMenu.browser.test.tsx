@@ -1,0 +1,335 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2ThreadHistoryPreview,
+} from "@t3tools/contracts";
+import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import { render } from "../../../test/render";
+import {
+  dispatchCommandPalette,
+  useCommandPaletteMount,
+  useCommandPaletteStore,
+} from "../../commandPaletteStore";
+import { installCommandPaletteCommands } from "../../shortcuts/commandPaletteCommands";
+import {
+  THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
+  type ThreadVisit,
+} from "../../threadNavigationHistory";
+import { registerNavigationHistoryCommands } from "../AppSidebarLayout";
+import { ThreadHistoryMenuButton } from "./ThreadHistoryMenu";
+import { resetThreadHistoryMenuStateForTests } from "./threadHistoryMenuStore";
+
+const envId = EnvironmentId.make("env-1");
+const projectId = ProjectId.make("proj-1");
+const threadA = ThreadId.make("thread-a");
+const threadB = ThreadId.make("thread-b");
+
+const state = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  shells: [] as EnvironmentThreadShell[],
+  previews: {} as Record<string, OrchestrationV2ThreadHistoryPreview>,
+}));
+
+vi.mock(import("@tanstack/react-router"), async (original) => ({
+  ...(await original()),
+  useNavigate: (() => state.navigate) as never,
+}));
+
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  const { compileResolvedKeybindingsConfig: compile } = await import("@t3tools/shared/keybindings");
+  const compiled = compile([
+    { key: "mod+y", command: "navigation.history", when: "!terminalFocus" },
+  ]);
+  return { ...actual, primaryServerKeybindingsAtom: EffectAtom.make(compiled) };
+});
+
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  useProjects: (() => [{ environmentId: envId, id: projectId, title: "t3code" }]) as never,
+  useQuietThreadShells: () => state.shells,
+  useServerConfigs: () => new Map(),
+  useHiddenThreadKeys: () => new Set<string>(),
+  useAnyEnvironmentHiding: () => false,
+}));
+
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironments: () => ({ environments: [{ environmentId: envId }] }) as never,
+}));
+
+vi.mock(import("../CommandPaletteLookups"), () => ({
+  useEnvironmentLookups: (() => ({ projectEnvironmentLocationById: new Map() })) as never,
+}));
+
+vi.mock(import("../ProjectFavicon"), () => ({
+  ProjectFavicon: (() => null) as never,
+}));
+
+vi.mock(import("../../state/orchestration"), () => ({
+  orchestrationEnvironment: {
+    threadHistoryPreviews: () => Atom.make(AsyncResult.success(state.previews)),
+  } as never,
+}));
+
+function makeShell(
+  id: ThreadId,
+  title: string,
+  overrides: Partial<EnvironmentThreadShell> = {},
+): EnvironmentThreadShell {
+  return {
+    environmentId: envId,
+    id,
+    projectId,
+    title,
+    providerInstanceId: ProviderInstanceId.make("antigravity"),
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("antigravity"),
+      model: "gemini-4-neon",
+    },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+    forkedFrom: null,
+    linkOrigin: null,
+    delegatedFrom: null,
+    activeProviderThreadId: null,
+    latestRun: {
+      runId: RunId.make(`run-${id}`),
+      status: "completed",
+      startedAt: "2026-12-02T13:50:00.000Z",
+      completedAt: "2026-12-02T13:58:00.000Z",
+      requestedAt: "2026-12-02T13:50:00.000Z",
+      assistantMessageId: null,
+    },
+    runtime: null,
+    latestUserMessageAt: "2026-12-02T13:50:00.000Z",
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    pendingBackgroundTasks: [],
+    providerInstanceHistory: [],
+    goal: null,
+    itemCount: 2,
+    visibleItemCount: 2,
+    createdAt: "2026-12-02T13:45:00.000Z",
+    updatedAt: "2026-12-02T13:58:00.000Z",
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    unsettledAt: null,
+    snoozedUntil: null,
+    snoozedAt: null,
+    pinnedAt: null,
+    pinOrderKey: null,
+    activeOrderKey: null,
+    pullRequests: [],
+    lastVisitedAt: "2026-12-02T13:59:00.000Z",
+    deletedAt: null,
+    source: {
+      lastError: null,
+      pendingRuntimeRequest: null,
+    } as unknown as EnvironmentThreadShell["source"],
+    ...overrides,
+  };
+}
+
+function setup() {
+  vi.clearAllMocks();
+  resetThreadHistoryMenuStateForTests();
+  const history: ThreadVisit[] = [
+    {
+      environmentId: envId,
+      threadId: threadA,
+      projectId,
+      title: "Fix Antigravity session open",
+      visitedAt: Date.parse("2026-12-02T13:50:00.000Z"),
+    },
+    {
+      environmentId: envId,
+      threadId: threadB,
+      projectId,
+      title: "Build iPad multi-window",
+      visitedAt: Date.parse("2026-12-02T13:40:00.000Z"),
+    },
+  ];
+  window.localStorage.setItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY, JSON.stringify(history));
+  state.shells = [
+    makeShell(threadA, "Fix Antigravity session open", {
+      lastVisitedAt: "2026-12-02T13:50:00.000Z",
+    }),
+    makeShell(threadB, "Build iPad multi-window", {
+      latestRun: {
+        runId: RunId.make("run-b"),
+        status: "running",
+        startedAt: "2026-12-02T13:59:00.000Z",
+        completedAt: null,
+        requestedAt: "2026-12-02T13:59:00.000Z",
+        assistantMessageId: null,
+      },
+      runtime: {
+        status: "running",
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+        providerName: "antigravity",
+        activeRunId: RunId.make("run-b"),
+        activityStartedAt: "2026-12-02T13:59:00.000Z",
+        lastError: null,
+        lastErrorClass: null,
+        lastErrorCode: null,
+        usageLimitResetAt: null,
+        updatedAt: "2026-12-02T13:59:00.000Z",
+      },
+    }),
+  ];
+  state.previews = {
+    [threadA]: {
+      role: "assistant",
+      text: "Browser suppression now matches the marker line-by-line.",
+      updatedAt: "2026-12-02T13:58:00.000Z",
+    },
+    [threadB]: {
+      role: "user",
+      text: "Add long-press open in new window on iPad.",
+      updatedAt: "2026-12-02T13:59:00.000Z",
+    },
+  };
+}
+
+describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
+  it("opens on Mod+Y, shows summary/status/read state, and navigates via arrow keys and Enter", async () => {
+    setup();
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const _compiled = compileResolvedKeybindingsConfig([
+      { key: "mod+y", command: "navigation.history", when: "!terminalFocus" },
+    ]);
+    expect(_compiled).toHaveLength(1);
+
+    await using screen = await render(<ThreadHistoryMenuButton onBackdrop={false} />, {
+      router: "/",
+    });
+    using _commands = { [Symbol.dispose]: registerNavigationHistoryCommands(screen.router!) };
+
+    await userEvent.keyboard("{Control>}y{/Control}");
+
+    await expect
+      .element(screen.getByText("Browser suppression now matches the marker line-by-line."))
+      .toBeVisible();
+    await expect.element(screen.getByText("Unread")).toBeVisible();
+    await expect.element(screen.getByText("Done")).toBeVisible();
+    await expect.element(screen.getByText("Working")).toBeVisible();
+    await expect
+      .element(screen.getByText(/You:\s*Add long-press open in new window on iPad\./))
+      .toBeVisible();
+
+    const items = document.querySelectorAll<HTMLElement>('[role="menuitem"]');
+    expect(items).toHaveLength(2);
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(items[0]);
+    });
+
+    await userEvent.keyboard("{ArrowDown}");
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(items[1]);
+    });
+
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => {
+      expect(state.navigate).toHaveBeenCalledWith({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: envId, threadId: threadB },
+      });
+    });
+  });
+
+  it("toggles closed when pressing Mod+Y while open", async () => {
+    setup();
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(<ThreadHistoryMenuButton onBackdrop={false} />, {
+      router: "/",
+    });
+    using _commands = { [Symbol.dispose]: registerNavigationHistoryCommands(screen.router!) };
+
+    await userEvent.keyboard("{Control>}y{/Control}");
+    await expect.element(screen.getByText("Recent threads")).toBeVisible();
+
+    await userEvent.keyboard("{Control>}y{/Control}");
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-thread-history-menu]")).toBeNull();
+    });
+  });
+
+  it("switches cleanly between Command Palette and Thread History from inside an input box", async () => {
+    setup();
+    useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const paletteKeybindings = compileResolvedKeybindingsConfig([
+      { key: "mod+k", command: "commandPalette.toggle", when: "!terminalFocus" },
+    ]);
+
+    function Shell() {
+      useCommandPaletteMount();
+      return (
+        <>
+          <ThreadHistoryMenuButton onBackdrop={false} />
+          <input aria-label="Search input" />
+        </>
+      );
+    }
+
+    await using screen = await render(<Shell />, { router: "/" });
+    using commands = new DisposableStack();
+    commands.defer(registerNavigationHistoryCommands(screen.router!));
+    commands.defer(
+      installCommandPaletteCommands(screen.router!, { keybindings: () => paletteKeybindings }),
+    );
+
+    const input = screen.getByRole("textbox", { name: "Search input" });
+    await userEvent.click(input);
+    await expect.element(input).toHaveFocus();
+
+    dispatchCommandPalette({ _tag: "ToggleMode", mode: "command" });
+    expect(useCommandPaletteStore.getState().open).toBe(true);
+
+    // Mod+Y from inside the input closes Command Palette and opens Thread History.
+    await userEvent.keyboard("{Control>}y{/Control}");
+    expect(useCommandPaletteStore.getState().open).toBe(false);
+    await expect.element(screen.getByText("Recent threads")).toBeVisible();
+
+    // Mod+K while Thread History is open closes Thread History and opens Command Palette.
+    await userEvent.keyboard("{Control>}k{/Control}");
+    expect(useCommandPaletteStore.getState().open).toBe(true);
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-thread-history-menu]")).toBeNull();
+    });
+  });
+
+  it("opens only the clicked owner when both sidebar and chat-header History buttons are mounted", async () => {
+    setup();
+    await using screen = await render(
+      <div>
+        <ThreadHistoryMenuButton owner="trigger" onBackdrop={false} />
+        <ThreadHistoryMenuButton owner="chat-header" align="end" onBackdrop={false} />
+      </div>,
+      { router: "/" },
+    );
+
+    const buttons = screen.getByRole("button", { name: "History" }).elements();
+    expect(buttons).toHaveLength(2);
+    await userEvent.click(buttons[1]!);
+
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll("[data-thread-history-menu]")).toHaveLength(1);
+    });
+  });
+});

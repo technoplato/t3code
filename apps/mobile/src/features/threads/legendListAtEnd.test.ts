@@ -63,6 +63,7 @@ function createFeedList(scroll: number, rowsLength = contentSize - insetBottom) 
       didFinishInitialScroll: true,
       scroll,
       scrollLength,
+      refScroller: { current: { isScrollInRange: () => false } },
       scheduledWork: { cancel: () => {}, has: () => false },
       props: {
         data: [{}],
@@ -103,5 +104,36 @@ describe("patched LegendList end detection in the thread feed", () => {
 
     expect(values.get("isFollowingEnd")).toBe(false);
     expect(values.get("isWithinMaintainScrollAtEndThreshold")).toBe(false);
+  });
+
+  it("does not credit layout growth to re-arm end following after an upward scroll", () => {
+    const grownContentSize = 2400;
+    const rowsLength = grownContentSize - insetBottom;
+    // User scrolled 120pt up from the end while expanded thinking/tool rows grew total content by 250pt.
+    const { ctx, values } = createFeedList(grownContentSize - scrollLength - 120, rowsLength);
+    checkAtBottom(ctx);
+    Object.assign(ctx.state, {
+      scrollBufferDirection: -1,
+      userScrollContentSize: grownContentSize - 250,
+    });
+    settleUserScroll(ctx);
+
+    expect(values.get("isFollowingEnd")).toBe(false);
+    expect(values.get("isWithinMaintainScrollAtEndThreshold")).toBe(false);
+  });
+
+  it("still credits growth when scrolling down toward a streaming end", () => {
+    const grownContentSize = 2400;
+    const rowsLength = grownContentSize - insetBottom;
+    const { ctx, values } = createFeedList(grownContentSize - scrollLength - 120, rowsLength);
+    checkAtBottom(ctx);
+    Object.assign(ctx.state, {
+      scrollBufferDirection: 1,
+      userScrollContentSize: grownContentSize - 250,
+    });
+    settleUserScroll(ctx);
+
+    expect(values.get("isFollowingEnd")).toBe(true);
+    expect(values.get("isWithinMaintainScrollAtEndThreshold")).toBe(true);
   });
 });

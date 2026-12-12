@@ -11,13 +11,54 @@ import {
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
-import { EXPAND_THINKING_BY_DEFAULT } from "../../persistence/mobile-preferences";
-import { mobilePreferencesAtom } from "../../state/preferences";
+import {
+  resolveGlobalThinkingVisibility,
+  resolveThreadInlineAssetsExpansion,
+  resolveThreadThinkingDisplay,
+  resolveThreadToolCallExpansion,
+  resolveToolCallDisplay,
+  shouldExpandToolCallsByDefault,
+} from "@t3tools/client-runtime/work-log/thinking-visibility";
+import {
+  EXPAND_INLINE_ASSETS_BY_DEFAULT,
+  EXPAND_THINKING_BY_DEFAULT,
+} from "../../persistence/mobile-preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { useMobileThreadInlineAssetsPreference } from "../../state/thread-inline-assets";
+import {
+  useMobileThreadThinkingDisclosureEpoch,
+  useMobileThreadThinkingPreference,
+} from "../../state/thread-thinking";
+import {
+  markMobileGlobalToolCallsChange,
+  setMobileThreadToolCallsExpanded,
+  useMobileThreadToolCallDisclosureEpoch,
+  useMobileThreadToolCallExpansionPreference,
+} from "../../state/thread-tool-calls";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
 import { useChildThreadInputs, useThreadReportedModelSelection } from "../../state/entities";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
-import { useFocusEffect, useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useNavigation, useRoute } from "@react-navigation/native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import {
+  classifyThreadOpeningLifecycle,
+  resolveThreadOpeningTarget,
+  THREAD_SCROLL_SYNC_DEBOUNCE_MS,
+  threadScrollAnchorFromViewItems,
+  type ThreadOpeningAssistantMessage,
+  type ThreadOpeningLifecycleState,
+  type ThreadScrollPositionEntry,
+} from "@t3tools/client-runtime/state/thread-scroll-position";
+import {
+  readMergedMobileThreadScrollPosition,
+  recordMobileThreadScrollPosition,
+} from "../../state/thread-scroll-positions";
+import {
+  useAdaptiveWorkspaceLayout,
+  useWorkspacePaneState,
+} from "../layout/AdaptiveWorkspaceLayout";
+import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import {
   effectiveSnoozed,
   threadWokeAt,
@@ -45,7 +86,6 @@ import {
 } from "../../lib/reserved-regions";
 import type {
   EnvironmentId,
-  MessageId,
   RuntimeRequestId,
   ScopedThreadRef,
   ServerConfig as T3ServerConfig,
@@ -77,7 +117,7 @@ import {
   type ProviderSubagentStatus,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
-import { isProviderNativeSubagentThread } from "@t3tools/contracts";
+import { isProviderNativeSubagentThread, MessageId } from "@t3tools/contracts";
 import type { QueuedRunEdit } from "../../state/queued-run-edit";
 import type { FollowUpBehavior } from "../../lib/followUpBehavior";
 import type { ActiveTurnComposerAction } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -86,6 +126,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -235,6 +276,26 @@ import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
 
+function currentEpochMs(): number {
+  return Date.now();
+}
+
+function extractAssistantFeedMessages(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+): ReadonlyArray<ThreadOpeningAssistantMessage> {
+  const result: Array<ThreadOpeningAssistantMessage> = [];
+  for (const entry of feed) {
+    if (entry.type === "message" && entry.message.role === "assistant") {
+      result.push({
+        id: entry.message.id,
+        runId: entry.message.runId,
+        createdAt: entry.message.createdAt,
+      });
+    }
+  }
+  return result;
+}
+
 export interface ThreadDetailScreenProps {
   readonly header?: React.ReactNode;
   readonly draftMode?: {
@@ -255,6 +316,9 @@ export interface ThreadDetailScreenProps {
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
   readonly contentPresentation: ThreadContentPresentation;
+  /** True while the detail feed is still syncing or behind the live thread shell. */
+  readonly detailSyncing?: boolean;
+  readonly detailBehindShell?: boolean;
   readonly screenTone: StatusTone;
   readonly connectionError: string | null;
   readonly environmentLabel: string | null;
@@ -343,6 +407,7 @@ export interface ThreadDetailScreenProps {
   readonly onSubmitUserInput: () => Promise<unknown>;
   readonly onDismissUserInput: () => Promise<unknown>;
   readonly showContent?: boolean;
+  readonly suppressVisitTracking?: boolean;
 }
 
 // iOS questions overlay the controls; Android questions stack with child approvals.
@@ -442,6 +507,14 @@ function ThreadDetailBody(
   const [composerOwnsKeyboard, setComposerOwnsKeyboard] = useState(false);
   if (sidebarSearchActive && composerOwnsKeyboard) setComposerOwnsKeyboard(false);
   const navigation = useNavigation();
+  const route = useRoute();
+  const { layout, revealPrimarySidebar } = useAdaptiveWorkspaceLayout();
+  const { panes } = useWorkspacePaneState();
+  const goBack = useWorkspaceBackNavigation();
+  const navState = navigation.getState();
+  const routeIndex = navState?.routes.findIndex((candidate) => candidate.key === route.key) ?? -1;
+  const canGoBack = routeIndex > 0 || navigation.canGoBack();
+  const threadBelow = routeIndex > 0 && navState?.routes[routeIndex - 1]?.name === "Thread";
   const openLinkedThread = useOpenLinkedThread();
   const openInspector = useOpenThreadInspector();
   const { session: voiceInputSession } = useGlobalVoiceInput();
@@ -527,12 +600,50 @@ function ThreadDetailBody(
   const toolCallVisibility = AsyncResult.isSuccess(preferences)
     ? (preferences.value.toolCallVisibility ?? "showAll")
     : "showAll";
-  const expandThinkingByDefault = AsyncResult.isSuccess(preferences)
-    ? (preferences.value.expandThinkingByDefault ?? EXPAND_THINKING_BY_DEFAULT)
-    : false;
-  const expandToolCallsByDefault = AsyncResult.isSuccess(preferences)
+  const globalThinkingVisibility = AsyncResult.isSuccess(preferences)
+    ? resolveGlobalThinkingVisibility({
+        thinkingVisibility: preferences.value.thinkingVisibility,
+        toolCallVisibility,
+        expandThinkingByDefault: preferences.value.expandThinkingByDefault,
+        defaultExpanded: EXPAND_THINKING_BY_DEFAULT,
+      })
+    : "collapsed";
+  const threadThinkingPreference = useMobileThreadThinkingPreference(selectedThreadKey);
+  const thinkingDisclosureEpoch = useMobileThreadThinkingDisclosureEpoch(selectedThreadKey);
+  const thinkingVisibility = resolveThreadThinkingDisplay(
+    threadThinkingPreference,
+    globalThinkingVisibility,
+  )._tag;
+  const expandThinkingByDefault = thinkingVisibility === "expanded";
+  const preferredExpandToolCallsByDefault = AsyncResult.isSuccess(preferences)
     ? (preferences.value.expandToolCallsByDefault ?? false)
     : false;
+  const globalExpandToolCallsByDefault = shouldExpandToolCallsByDefault(
+    resolveToolCallDisplay(toolCallVisibility, preferredExpandToolCallsByDefault),
+  );
+  const threadToolCallPreference = useMobileThreadToolCallExpansionPreference(selectedThreadKey);
+  const toolCallDisclosureEpoch = useMobileThreadToolCallDisclosureEpoch(selectedThreadKey);
+  const toolCallsVisible = toolCallVisibility !== "hideAll" && toolCallVisibility !== "zen";
+  const expandToolCallsByDefault =
+    toolCallsVisible &&
+    resolveThreadToolCallExpansion(threadToolCallPreference, globalExpandToolCallsByDefault)
+      .expanded;
+  const globalExpandInlineAssetsByDefault = AsyncResult.isSuccess(preferences)
+    ? (preferences.value.expandInlineAssetsByDefault ?? EXPAND_INLINE_ASSETS_BY_DEFAULT)
+    : EXPAND_INLINE_ASSETS_BY_DEFAULT;
+  const threadInlineAssetsPreference = useMobileThreadInlineAssetsPreference(selectedThreadKey);
+  const expandInlineAssetsByDefault = resolveThreadInlineAssetsExpansion(
+    threadInlineAssetsPreference,
+    globalExpandInlineAssetsByDefault,
+  ).expanded;
+  const savePreferences = useAtomCommand(saveMobilePreferences, { reportFailure: false });
+  const handleSetThreadToolCallsExpanded = (expanded: boolean) => {
+    setMobileThreadToolCallsExpanded(selectedThreadKey, expanded, globalExpandToolCallsByDefault);
+  };
+  const handleSetGlobalToolCallsExpanded = (expanded: boolean) => {
+    markMobileGlobalToolCallsChange(selectedThreadKey);
+    void savePreferences({ expandToolCallsByDefault: expanded });
+  };
   const workLogScrollHeight = AsyncResult.isSuccess(preferences)
     ? (preferences.value.workLogScrollHeight ?? "default")
     : "default";
@@ -573,6 +684,8 @@ function ThreadDetailBody(
   };
   const [anchorMessageId, setAnchorMessageId] = useState<MessageId | null>(null);
   const [isAtEnd, setIsAtEnd] = useState(true);
+  const isAtEndRef = useRef(true);
+  const [endFollowResetEpoch, setEndFollowResetEpoch] = useState(0);
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
@@ -965,34 +1078,254 @@ function ThreadDetailBody(
   const jump = useSyncExternalStore(subscribeThreadMessageJump, () =>
     pendingThreadMessageJump(selectedThreadKey),
   );
-  const jumpMessageId = jump?.messageId ?? null;
-  const jumpMessageLoaded =
-    jumpMessageId !== null &&
-    selectedThreadFeed.some((entry) => threadFeedEntryMatchesJumpId(entry, jumpMessageId));
+  // Capture the pre-visit watermark, lifecycle state, and synced scroll target once per thread
+  // mount before `threadVisitTracker` advances `lastVisitedAt` or clears an unseen wake.
+  const [openingState, setOpeningState] = useState<{
+    readonly lastVisitedAt: string | null | undefined;
+    readonly lifecycle: ThreadOpeningLifecycleState;
+    readonly savedScrollPosition: ThreadScrollPositionEntry | null;
+    readonly resolved: boolean;
+    readonly autoJump: {
+      readonly kind: "new-answer" | "woke-answer" | "remembered";
+      readonly messageId: MessageId;
+      readonly from: number | null;
+    } | null;
+  }>(() => {
+    const nowIso = new Date().toISOString();
+    const initialWokeAt = threadWokeAt(props.selectedThread, { now: nowIso });
+    const initialWokeUnseen = isThreadWokeUnseen({
+      wokeAt: initialWokeAt,
+      settled: props.selectedThread.settledOverride === "settled",
+      lastVisitedAt: props.selectedThread.lastVisitedAt,
+      latestRunCompletedAt: props.selectedThread.latestRun?.completedAt ?? null,
+    });
+    return {
+      lastVisitedAt: props.selectedThread.lastVisitedAt,
+      lifecycle: classifyThreadOpeningLifecycle({
+        hasPendingApprovals: props.selectedThread.hasPendingApprovals,
+        hasPendingUserInput: props.selectedThread.hasPendingUserInput,
+        pendingSubagentRequest: props.selectedThread.pendingSubagentRequest,
+        pendingGuestMessageCount: props.selectedThread.pendingGuestMessageCount,
+        runtimeStatus: props.selectedThread.runtime?.status ?? null,
+        runtimeLastErrorClass: props.selectedThread.runtime?.lastErrorClass ?? null,
+        latestRun: props.selectedThread.latestRun,
+        lastVisitedAt: props.selectedThread.lastVisitedAt,
+        wokeUnseen: initialWokeUnseen,
+      }),
+      savedScrollPosition: props.draftMode
+        ? null
+        : readMergedMobileThreadScrollPosition({
+            environmentId: props.environmentId,
+            threadId: props.selectedThread.id,
+          }),
+      resolved: Boolean(props.draftMode),
+      autoJump: null,
+    };
+  });
+  // Never resolve against a stale cached feed while the live shell is ahead: wait for sync so
+  // `new-answer` lands on the real unread message instead of a previously read cached turn.
+  const detailReadyForOpening =
+    contentPresentationKind === "ready" && !props.detailSyncing && !props.detailBehindShell;
+  if (!openingState.resolved && !props.draftMode && detailReadyForOpening) {
+    const target = resolveThreadOpeningTarget({
+      hasExplicitJump: jump !== null,
+      lifecycle: openingState.lifecycle,
+      latestRun: props.selectedThread.latestRun,
+      lastVisitedAt: openingState.lastVisitedAt,
+      assistantMessages: extractAssistantFeedMessages(selectedThreadFeed),
+      savedScrollPosition: openingState.savedScrollPosition,
+      detailBehindShell: props.detailBehindShell,
+    });
+    setOpeningState({
+      ...openingState,
+      resolved: true,
+      autoJump:
+        target.kind === "new-answer" ||
+        target.kind === "woke-answer" ||
+        target.kind === "remembered"
+          ? {
+              kind: target.kind,
+              messageId: MessageId.make(target.itemId),
+              from: target.from,
+            }
+          : null,
+    });
+  }
+  if (jump !== null && openingState.autoJump !== null) {
+    setOpeningState({ ...openingState, resolved: true, autoJump: null });
+  }
+  const activeJump = jump ?? openingState.autoJump;
+  const activeJumpMessageId = activeJump?.messageId ?? null;
+  const activeJumpLoaded =
+    activeJumpMessageId !== null &&
+    selectedThreadFeed.some((entry) => threadFeedEntryMatchesJumpId(entry, activeJumpMessageId));
   const historyForJump = props.historyControls;
+  if (
+    jump === null &&
+    openingState.autoJump !== null &&
+    !activeJumpLoaded &&
+    contentPresentationKind === "ready" &&
+    !historyForJump?.loading &&
+    (!historyForJump?.hasMoreHistory || historyForJump.error !== null)
+  ) {
+    setOpeningState({ ...openingState, autoJump: null });
+  }
   // History down to the message in one request; another page if it is not
   // there yet.
   const loadEarlierForJump = useEffectEvent(() => {
-    if (jumpMessageId !== null) historyForJump?.onLoadThrough(jumpMessageId);
+    if (activeJumpMessageId !== null) historyForJump?.onLoadThrough(activeJumpMessageId);
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests earlier history from the server until the jump target message loads, or ends the jump
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests earlier history from the server until the jump or scroll-restore target loads, or finishes an explicit jump
   useEffect(() => {
-    if (jumpMessageId === null || jumpMessageLoaded || contentPresentationKind !== "ready") return;
+    if (activeJumpMessageId === null || activeJumpLoaded || contentPresentationKind !== "ready")
+      return;
     if (historyForJump?.loading) return;
     if (!historyForJump?.hasMoreHistory || historyForJump.error !== null) {
-      finishThreadMessageJump(selectedThreadKey);
+      if (jump !== null) {
+        finishThreadMessageJump(selectedThreadKey);
+      }
       return;
     }
     loadEarlierForJump();
   }, [
+    activeJumpLoaded,
+    activeJumpMessageId,
     contentPresentationKind,
     historyForJump?.error,
     historyForJump?.hasMoreHistory,
     historyForJump?.loading,
-    jumpMessageId,
-    jumpMessageLoaded,
+    jump,
     selectedThreadKey,
   ]);
+
+  // Cross-device scroll position persistence: only records after the user moves the feed
+  // (or after a new-answer landing settles), and flushes immediately on blur/unmount/switch.
+  const scrollSaveDirtyRef = useRef(false);
+  const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearScrollSaveTimer = () => {
+    if (scrollSaveTimerRef.current !== null) {
+      clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
+  };
+  const persistCurrentScrollPosition = (mode: "measure" | "end") => {
+    clearScrollSaveTimer();
+    if (props.draftMode) return;
+    if (mode === "end") {
+      scrollSaveDirtyRef.current = false;
+      recordMobileThreadScrollPosition({
+        environmentId: props.environmentId,
+        threadId: props.selectedThread.id,
+        atEnd: true,
+        updatedAt: currentEpochMs(),
+      });
+      return;
+    }
+    const listState = listRef.current?.getState();
+    const atEnd = listState
+      ? listState.isAtEnd || listState.distanceFromEnd <= 12
+      : isAtEndRef.current;
+    if (atEnd) {
+      scrollSaveDirtyRef.current = false;
+      recordMobileThreadScrollPosition({
+        environmentId: props.environmentId,
+        threadId: props.selectedThread.id,
+        atEnd: true,
+        updatedAt: currentEpochMs(),
+      });
+      return;
+    }
+    const view = feedViewReaderRef.current?.();
+    const anchor = view ? threadScrollAnchorFromViewItems(view.items) : null;
+    if (anchor === null) return;
+    scrollSaveDirtyRef.current = false;
+    recordMobileThreadScrollPosition({
+      environmentId: props.environmentId,
+      threadId: props.selectedThread.id,
+      atEnd: false,
+      itemId: anchor.itemId,
+      from: anchor.from,
+      updatedAt: currentEpochMs(),
+    });
+  };
+  const flushDirtyScrollPosition = useEffectEvent(() => {
+    clearScrollSaveTimer();
+    if (!scrollSaveDirtyRef.current) return;
+    persistCurrentScrollPosition("measure");
+  });
+  const scheduleScrollPositionSave = (options?: { readonly ignoreActiveJump?: boolean }) => {
+    if (props.draftMode || (!options?.ignoreActiveJump && activeJump !== null)) return;
+    clearScrollSaveTimer();
+    scrollSaveTimerRef.current = setTimeout(() => {
+      scrollSaveTimerRef.current = null;
+      if (!scrollSaveDirtyRef.current) return;
+      persistCurrentScrollPosition("measure");
+    }, THREAD_SCROLL_SYNC_DEBOUNCE_MS);
+  };
+  const handleFeedUserScroll = () => {
+    if (props.draftMode) return;
+    scrollSaveDirtyRef.current = true;
+    scheduleScrollPositionSave();
+  };
+  const handleFeedScrollActivity = () => {
+    if (props.draftMode || !scrollSaveDirtyRef.current) return;
+    scheduleScrollPositionSave();
+  };
+  const handleIsAtEndChange = (nextIsAtEnd: boolean) => {
+    isAtEndRef.current = nextIsAtEnd;
+    setIsAtEnd(nextIsAtEnd);
+  };
+  const handleJumpedToMessage = () => {
+    const landedKind = jump === null ? openingState.autoJump?.kind : null;
+    if (jump !== null) {
+      finishThreadMessageJump(selectedThreadKey);
+    }
+    if (openingState.autoJump !== null) {
+      setOpeningState((current) =>
+        current.autoJump === null ? current : { ...current, autoJump: null },
+      );
+    }
+    // Persist a new-answer or woke-answer landing once settled so leaving without scrolling still
+    // remembers the top of the answer instead of jumping to the bottom on next open.
+    if ((landedKind === "new-answer" || landedKind === "woke-answer") && !props.draftMode) {
+      scrollSaveDirtyRef.current = true;
+      scheduleScrollPositionSave({ ignoreActiveJump: true });
+    }
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes any unsaved scroll position when the thread screen blurs
+  useEffect(() => navigation.addListener("blur", () => flushDirtyScrollPosition()), [navigation]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes any unsaved scroll position synchronously before this thread body unmounts
+  useLayoutEffect(() => {
+    return () => {
+      flushDirtyScrollPosition();
+    };
+  }, []);
+
+  // Fallback horizontal swipe-back on iOS for the two layouts where UIKit has no native pop
+  // transition to run: a root thread with no Home below it, or split-view with sidebar hidden.
+  const fallbackSwipeBackAction =
+    Platform.OS === "ios" && !props.draftMode
+      ? layout.usesSplitView && !panes.primarySidebarVisible && !threadBelow
+        ? "reveal-sidebar"
+        : !layout.usesSplitView && !canGoBack
+          ? "go-back"
+          : null
+      : null;
+  // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
+  const fallbackSwipeBackGesture = Gesture.Pan()
+    .enabled(fallbackSwipeBackAction !== null)
+    .activeOffsetX(28)
+    .failOffsetY([-16, 16])
+    .runOnJS(true)
+    .onEnd((event) => {
+      if (event.translationX >= 72 || (event.translationX >= 36 && event.velocityX >= 500)) {
+        if (fallbackSwipeBackAction === "reveal-sidebar") {
+          revealPrimarySidebar();
+        } else if (fallbackSwipeBackAction === "go-back") {
+          goBack();
+        }
+      }
+    });
   // A queued-run edit, question or approval owns the composer, and its send carries no fresh session.
   const freshSessionAvailable =
     !props.draftMode &&
@@ -1265,10 +1598,12 @@ function ThreadDetailBody(
     }
   };
   const showContent = props.showContent ?? true;
+  const isSubagentThread = props.selectedThread.lineage.relationshipToParent === "subagent";
   // Showing the thread counts as viewing it, before its live shell arrives too.
+  // Skip inspector previews and subagent threads so they do not record top-level opens.
   useAtomMount(
     threadVisitTracker(
-      showContent && !props.draftMode
+      showContent && !props.draftMode && !props.suppressVisitTracking && !isSubagentThread
         ? { environmentId: props.environmentId, threadId: props.selectedThread.id }
         : null,
     ),
@@ -1407,6 +1742,10 @@ function ThreadDetailBody(
     const followSubmission =
       contentPresentationKind === "ready" &&
       (dismissingKeyboard || nextAnchorMessageId === messageId);
+    if (followSubmission) {
+      setEndFollowResetEpoch((current) => current + 1);
+      persistCurrentScrollPosition("end");
+    }
     if (dismissingKeyboard || followSubmission) {
       // Commit the optimistic row before UIKit chooses the closing scroll offset.
       requestAnimationFrame(() => {
@@ -1491,6 +1830,8 @@ function ThreadDetailBody(
   };
 
   const scrollToEnd = () => {
+    setEndFollowResetEpoch((current) => current + 1);
+    persistCurrentScrollPosition("end");
     void scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false }).catch(() => {
       freeze.set(false);
     });
@@ -1507,10 +1848,18 @@ function ThreadDetailBody(
     request?: ThreadMessageStepRequest,
   ) => {
     const outcome = messageStepRef.current?.step(direction, request) ?? "none";
-    if (outcome === "end") scrollToEnd();
+    if (outcome === "end") {
+      scrollToEnd();
+    } else if (outcome === "row") {
+      scrollSaveDirtyRef.current = true;
+      scheduleScrollPositionSave();
+    }
     return outcome;
   };
-  const handleSettleMessageStep = () => messageStepRef.current?.settle();
+  const handleSettleMessageStep = () => {
+    messageStepRef.current?.settle();
+    if (scrollSaveDirtyRef.current) scheduleScrollPositionSave();
+  };
   useHardwareKeyboardCommand(
     props.draftMode ? NO_KEYBOARD_COMMANDS : MESSAGE_STEP_KEYBOARD_COMMANDS,
     (command) => {
@@ -1551,6 +1900,48 @@ function ThreadDetailBody(
     feedTouchStartRef.current = null;
   };
 
+  const floatingWorkingControl = (
+    <FloatingWorkingControl
+      colorScheme={isDarkMode ? "dark" : "light"}
+      positioned={questionInFlow ? "overlay" : "in-flow"}
+      status={floatingStatus}
+      extensionStatus={
+        floatingStatus !== null && floatingStatus.kind === "goal" ? extensionStatus : null
+      }
+      lift={floatingControlLift}
+      devicePreview={
+        devicePreviews.length > 0
+          ? { count: devicePreviews.length, onPress: openDevicePreview }
+          : null
+      }
+      browserPreview={
+        browserTabs.tabs.length > 0
+          ? { count: browserTabs.tabs.length, onPress: () => openBrowserPreview() }
+          : null
+      }
+      showScrollToEnd={showScrollToEndButton}
+      onScrollToEnd={handleScrollToEnd}
+      onStepMessage={handleStepMessage}
+      onSettleMessageStep={handleSettleMessageStep}
+      agents={agentsSegment}
+      onOpenAgents={() => {
+        Keyboard.dismiss();
+        navigation.navigate("ThreadAgents", {
+          environmentId: props.environmentId,
+          threadId: props.selectedThread.id,
+        });
+      }}
+      queuedCount={queuedCount}
+      onOpenQueue={() => {
+        Keyboard.dismiss();
+        navigation.navigate("ThreadQueue", {
+          environmentId: props.environmentId,
+          threadId: props.selectedThread.id,
+        });
+      }}
+    />
+  );
+
   return (
     <View className="flex-1" onLayout={handleScreenLayout} onTouchStart={recordClientViewGesture}>
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
@@ -1561,98 +1952,117 @@ function ThreadDetailBody(
           draftViewportHeight,
         )
       ) : showContent ? (
-        <View
-          style={{ flex: 1 }}
-          onTouchStart={handleFeedTouchStart}
-          onTouchMove={handleFeedTouchMove}
-          onTouchEnd={handleFeedTouchEnd}
-          onTouchCancel={handleFeedTouchCancel}
-        >
+        <GestureDetector gesture={fallbackSwipeBackGesture}>
           <View
-            pointerEvents="none"
-            className={
-              Platform.OS === "android"
-                ? "absolute inset-0 bg-thread-canvas"
-                : "absolute inset-0 bg-screen"
-            }
-          />
-          <RenderErrorBoundary
-            key={selectedThreadKey}
-            resetKeys={[props.threadCwd]}
-            renderFallback={(fallback) => (
-              <RenderFailureView
-                {...fallback}
-                title={gt("The conversation couldn't be displayed")}
-                bottomInset={estimatedOverlayHeight}
-              />
-            )}
+            style={{ flex: 1 }}
+            onTouchStart={handleFeedTouchStart}
+            onTouchMove={handleFeedTouchMove}
+            onTouchEnd={handleFeedTouchEnd}
+            onTouchCancel={handleFeedTouchCancel}
           >
-            <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
-              <ColumnWidth width={columnWidth}>
-                <ThreadFeed
-                  toolCallVisibility={toolCallVisibility}
-                  expandThinkingByDefault={expandThinkingByDefault}
-                  expandToolCallsByDefault={expandToolCallsByDefault}
-                  workLogScrollHeight={workLogScrollHeight}
-                  environmentId={props.environmentId}
-                  threadId={props.selectedThread.id}
-                  detailRef={props.selectedThreadDetailRef}
-                  workspaceRoot={props.threadCwd}
-                  feed={props.selectedThreadFeed}
-                  pendingHandoff={props.pendingHandoff}
-                  statusLines={statusLines}
-                  worktreeSetup={props.worktreeSetup}
-                  preparingWorktree={
-                    props.creationState?.kind === "preparing" &&
-                    props.creationState.preparingWorktree &&
-                    !props.worktreeSetup
-                  }
-                  queuedMessages={props.queuedMessages}
-                  dispatchingMessageId={props.dispatchingMessageId}
-                  // A native subagent has no composer to edit a pending message in;
-                  // Cancel on the edit banner would discard it.
-                  onEditPendingMessage={
-                    isProviderSubagent || pendingMessageEditBlocked
-                      ? null
-                      : handleEditPendingMessage
-                  }
-                  contentPresentation={props.contentPresentation}
-                  threadTitle={props.selectedThread.title}
-                  latestRun={props.activityRun}
-                  activeWorkStartedAt={props.activeWorkStartedAt}
-                  runlessWorkActive={props.runlessWorkActive ?? false}
-                  listRef={listRef}
-                  freeze={freeze}
-                  anchorMessageId={anchorMessageId}
-                  jump={jumpMessageLoaded ? jump : null}
-                  onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
-                  messageStepRef={messageStepRef}
-                  viewReaderRef={feedViewReaderRef}
-                  contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
-                  keyboardOffset={composerKeyboardOffset}
-                  sendingWithKeyboard={sendingWithKeyboard}
-                  fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
-                  contentBottomInset={
-                    questionInFlow
-                      ? 0
-                      : estimatedOverlayHeight +
-                        (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP)
-                  }
-                  contentMaxWidth={contentMaxWidth}
-                  historyControls={props.historyControls}
-                  contentSideInsets={deriveContentSideInsets(nativeMetrics)}
-                  layoutVariant={layoutVariant}
-                  usesAutomaticContentInsets={props.usesAutomaticContentInsets}
-                  onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
-                  onIsAtEndChange={setIsAtEnd}
-                  skills={selectedProviderSkills}
-                  onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
-                  onUseArtifactTemplate={handleUseArtifactTemplate}
+            <View
+              pointerEvents="none"
+              className={
+                Platform.OS === "android"
+                  ? "absolute inset-0 bg-thread-canvas"
+                  : "absolute inset-0 bg-screen"
+              }
+            />
+            <RenderErrorBoundary
+              key={selectedThreadKey}
+              resetKeys={[props.threadCwd]}
+              renderFallback={(fallback) => (
+                <RenderFailureView
+                  {...fallback}
+                  title={gt("The conversation couldn't be displayed")}
+                  bottomInset={estimatedOverlayHeight}
                 />
-              </ColumnWidth>
-            </WorkspaceMutationIdProvider>
-          </RenderErrorBoundary>
-        </View>
+              )}
+            >
+              <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
+                <ColumnWidth width={columnWidth}>
+                  <ThreadFeed
+                    toolCallVisibility={toolCallVisibility}
+                    thinkingVisibility={thinkingVisibility}
+                    thinkingDisclosureEpoch={thinkingDisclosureEpoch}
+                    toolCallDisclosureEpoch={toolCallDisclosureEpoch}
+                    expandThinkingByDefault={expandThinkingByDefault}
+                    expandToolCallsByDefault={expandToolCallsByDefault}
+                    expandInlineAssetsByDefault={expandInlineAssetsByDefault}
+                    globalExpandToolCallsByDefault={globalExpandToolCallsByDefault}
+                    onSetThreadToolCallsExpanded={
+                      toolCallsVisible ? handleSetThreadToolCallsExpanded : undefined
+                    }
+                    onSetGlobalToolCallsExpanded={
+                      toolCallsVisible ? handleSetGlobalToolCallsExpanded : undefined
+                    }
+                    workLogScrollHeight={workLogScrollHeight}
+                    environmentId={props.environmentId}
+                    threadId={props.selectedThread.id}
+                    detailRef={props.selectedThreadDetailRef}
+                    workspaceRoot={props.threadCwd}
+                    feed={props.selectedThreadFeed}
+                    pendingHandoff={props.pendingHandoff}
+                    statusLines={statusLines}
+                    worktreeSetup={props.worktreeSetup}
+                    preparingWorktree={
+                      props.creationState?.kind === "preparing" &&
+                      props.creationState.preparingWorktree &&
+                      !props.worktreeSetup
+                    }
+                    queuedMessages={props.queuedMessages}
+                    dispatchingMessageId={props.dispatchingMessageId}
+                    // A native subagent has no composer to edit a pending message in;
+                    // Cancel on the edit banner would discard it.
+                    onEditPendingMessage={
+                      isProviderSubagent || pendingMessageEditBlocked
+                        ? null
+                        : handleEditPendingMessage
+                    }
+                    contentPresentation={props.contentPresentation}
+                    threadTitle={props.selectedThread.title}
+                    latestRun={props.activityRun}
+                    activeWorkStartedAt={props.activeWorkStartedAt}
+                    runlessWorkActive={props.runlessWorkActive ?? false}
+                    listRef={listRef}
+                    freeze={freeze}
+                    anchorMessageId={anchorMessageId}
+                    jump={activeJumpLoaded ? activeJump : null}
+                    jumpPending={
+                      activeJump !== null || (!openingState.resolved && !props.draftMode)
+                    }
+                    endFollowResetEpoch={endFollowResetEpoch}
+                    onJumpedToMessage={handleJumpedToMessage}
+                    onUserScroll={handleFeedUserScroll}
+                    onScrollActivity={handleFeedScrollActivity}
+                    messageStepRef={messageStepRef}
+                    viewReaderRef={feedViewReaderRef}
+                    contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
+                    keyboardOffset={composerKeyboardOffset}
+                    sendingWithKeyboard={sendingWithKeyboard}
+                    fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
+                    contentBottomInset={
+                      questionInFlow
+                        ? 0
+                        : estimatedOverlayHeight +
+                          (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP)
+                    }
+                    contentMaxWidth={contentMaxWidth}
+                    historyControls={props.historyControls}
+                    contentSideInsets={deriveContentSideInsets(nativeMetrics)}
+                    layoutVariant={layoutVariant}
+                    usesAutomaticContentInsets={props.usesAutomaticContentInsets}
+                    onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
+                    onIsAtEndChange={handleIsAtEndChange}
+                    skills={selectedProviderSkills}
+                    onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
+                    onUseArtifactTemplate={handleUseArtifactTemplate}
+                  />
+                </ColumnWidth>
+              </WorkspaceMutationIdProvider>
+            </RenderErrorBoundary>
+          </View>
+        </GestureDetector>
       ) : (
         <View className="flex-1" />
       )}
@@ -1720,51 +2130,24 @@ function ThreadDetailBody(
                       ]
               }
             >
+              {/* When bottom-anchored (!questionInFlow), render FloatingWorkingControl in-flow above
+                the measured composer overlay so its buttons sit 100% inside every ancestor UIView's
+                bounds (required for visionOS eye-gaze targeting) without affecting composer height. */}
+              {!questionInFlow ? (
+                <View
+                  pointerEvents="box-none"
+                  className="w-full self-center"
+                  style={{ maxWidth: contentMaxWidth }}
+                >
+                  {floatingWorkingControl}
+                </View>
+              ) : null}
               {/* No paddingTop here: the overlay's measured height becomes the
                 list's bottom inset, so any padding above the pill/composer
                 pushes the resting content floor up by the same amount. */}
               <View onLayout={handleComposerOverlayLayout} className="w-full">
                 <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
-                  <FloatingWorkingControl
-                    colorScheme={isDarkMode ? "dark" : "light"}
-                    status={floatingStatus}
-                    extensionStatus={
-                      floatingStatus !== null && floatingStatus.kind === "goal"
-                        ? extensionStatus
-                        : null
-                    }
-                    lift={floatingControlLift}
-                    devicePreview={
-                      devicePreviews.length > 0
-                        ? { count: devicePreviews.length, onPress: openDevicePreview }
-                        : null
-                    }
-                    browserPreview={
-                      browserTabs.tabs.length > 0
-                        ? { count: browserTabs.tabs.length, onPress: () => openBrowserPreview() }
-                        : null
-                    }
-                    showScrollToEnd={showScrollToEndButton}
-                    onScrollToEnd={handleScrollToEnd}
-                    onStepMessage={handleStepMessage}
-                    onSettleMessageStep={handleSettleMessageStep}
-                    agents={agentsSegment}
-                    onOpenAgents={() => {
-                      Keyboard.dismiss();
-                      navigation.navigate("ThreadAgents", {
-                        environmentId: props.environmentId,
-                        threadId: props.selectedThread.id,
-                      });
-                    }}
-                    queuedCount={queuedCount}
-                    onOpenQueue={() => {
-                      Keyboard.dismiss();
-                      navigation.navigate("ThreadQueue", {
-                        environmentId: props.environmentId,
-                        threadId: props.selectedThread.id,
-                      });
-                    }}
-                  />
+                  {questionInFlow ? floatingWorkingControl : null}
                   <ComposerPanels
                     className="w-full"
                     style={Platform.OS === "android" ? composerPanelsHeightStyle : undefined}

@@ -77,8 +77,10 @@ final class T3NativeVideoPresentation: NSObject, AVPlayerViewControllerDelegate,
     }
     // AVKit exposes programmatic inline-to-full-screen entry through this selector.
     // This is the same guarded entry point used by expo-video's enterFullscreen().
+    // On Vision Pro, present AVPlayerViewController directly so visionOS owns spatial playback.
     let enterFullScreen = NSSelectorFromString("enterFullScreenAnimated:completionHandler:")
-    if let source = sources.view(for: sourceIdentifier), source.window != nil,
+    if !T3VisionRuntime.isRunningOnVision,
+      let source = sources.view(for: sourceIdentifier), source.window != nil,
       controller.responds(to: enterFullScreen) {
       // AVKit owns the transition from its inline view to full screen. Using a
       // separate UIKit zoom transition prevents its native Close action from exiting.

@@ -65,6 +65,8 @@ import {
   type TimelineWorkEntry,
 } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, TimelineRowTimestamp } from "./TimelineRowParts";
+import { ThinkingExpansionQuickActions } from "./ThinkingExpansionQuickActions";
+import { ToolCallExpansionQuickActions } from "./ToolCallExpansionQuickActions";
 import {
   failedToolIconClassName,
   toolIconAcceptsTint,
@@ -319,9 +321,23 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     hasReasoningDetail &&
     (ctx.expandedWorkGroupIds.has(workGroupId(workEntry.id)) ||
       groupView?.leadingReasoningEntryIds.has(workEntry.id) === true);
-  const [expandedOverride, setExpandedOverride] = useState<boolean | null>(() =>
-    readDisclosureOverride(viewState, workEntry.id),
-  );
+  const activeDisclosureEpoch = isReasoning
+    ? ctx.thinkingDisclosureEpoch
+    : ctx.toolCallDisclosureEpoch;
+  const [overrideState, setOverrideState] = useState<{
+    epoch: number;
+    value: boolean | null;
+  }>(() => ({
+    epoch: activeDisclosureEpoch,
+    value: readDisclosureOverride(viewState, workEntry.id),
+  }));
+  if (overrideState.epoch !== activeDisclosureEpoch) {
+    setOverrideState({
+      epoch: activeDisclosureEpoch,
+      value: readDisclosureOverride(viewState, workEntry.id),
+    });
+  }
+  const expandedOverride = overrideState.value;
   const noticeMessage =
     workEntry.structuredPayload?.type === "system_notice"
       ? workEntry.structuredPayload.message
@@ -525,7 +541,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     } else {
       props.onToggleEntry?.(!next);
     }
-    setExpandedOverride(next);
+    setOverrideState({ epoch: activeDisclosureEpoch, value: next });
   };
   const expandedBody =
     expanded && !isReasoning
@@ -664,6 +680,13 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               createdAt={workEntry.createdAt}
               timestampFormat={timestampFormat}
             />
+          ) : null}
+          {isReasoning && expanded ? <ThinkingExpansionQuickActions /> : null}
+          {!isReasoning &&
+          canExpandProjectedItem &&
+          noticeMessage === null &&
+          workEntry.projectedItem?.item.type !== "notification" ? (
+            <ToolCallExpansionQuickActions currentlyExpanded={expanded} />
           ) : null}
           {createdThread ? (
             <button

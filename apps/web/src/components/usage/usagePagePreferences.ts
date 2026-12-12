@@ -10,6 +10,8 @@ const UsagePagePreferencesSchema = Schema.Struct({
   windowDays: Schema.Literals([1, 7, 30, 90]),
   hiddenProviders: Schema.optional(Schema.Array(UsageProviderKind)),
   limitAccounts: Schema.optional(LimitAccountsView),
+  // Missing on an arrangement saved before it synced, which any server's copy then outranks.
+  limitAccountsUpdatedAt: Schema.optional(Schema.Number),
 });
 export type UsagePagePreferences = typeof UsagePagePreferencesSchema.Type;
 

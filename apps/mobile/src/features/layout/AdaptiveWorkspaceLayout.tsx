@@ -54,6 +54,7 @@ import {
   isWorkspaceListPath,
   nativeInspectorColumnWidth,
 } from "../../lib/layout";
+import { attachRootWorkspaceDetailSelector } from "../../lib/rootNavigation";
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjects } from "../../state/entities";
@@ -951,6 +952,12 @@ function AdaptiveWorkspaceLayoutContent(
     setNativeInspectorWidth: (width: number) =>
       setNativeInspectorWidthFraction(inspectorWidthFor(width / viewportWidth) / viewportWidth),
   });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- exposes the mounted workspace detail selector so notification taps and Quick Actions switch threads identically to sidebar selection
+  useEffect(() => {
+    const selectDetail = actions.selectDetail;
+    if (!selectDetail) return;
+    return attachRootWorkspaceDetailSelector(selectDetail);
+  }, [actions]);
   const contextValue = useMemo(
     () => ({ ...actions, layout, nativeInspectorWidth, workspacePageWidth }),
     [actions, layout, nativeInspectorWidth, workspacePageWidth],

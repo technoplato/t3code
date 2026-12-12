@@ -10,6 +10,8 @@ import { Paths } from "expo-file-system";
 import { Image, Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "./ui/AppText";
+import { HoverEffect } from "./ui/HoverEffect";
+import { IS_RUNNING_ON_VISION } from "../native/vision";
 import { MaterializedPreviewKey, materializedPreviewAtom } from "../lib/composerImagePreview";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import {
@@ -335,14 +337,19 @@ export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={gt("Remove {name}", { name: attachment.name })}
-                className="absolute h-[22px] w-[22px] items-center justify-center rounded-[11px] bg-black/55"
+                className={
+                  IS_RUNNING_ON_VISION
+                    ? "absolute h-[30px] w-[30px] items-center justify-center rounded-full bg-black/55"
+                    : "absolute h-[22px] w-[22px] items-center justify-center rounded-[11px] bg-black/55"
+                }
                 style={{
                   top: removeButtonPlacement === "gutter" ? 0 : 4,
                   right: removeButtonPlacement === "gutter" ? 0 : 4,
                 }}
-                hitSlop={6}
+                hitSlop={IS_RUNNING_ON_VISION ? 10 : 6}
                 onPress={() => props.onRemove(attachment.id)}
               >
+                <HoverEffect shape="circle" />
                 <SymbolView
                   name="xmark"
                   size={9}

@@ -2,7 +2,9 @@ import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { Pressable } from "react-native";
 import { AppActivityIndicator } from "./AppActivityIndicator";
 import { AppText } from "./AppText";
+import { HoverEffect } from "./HoverEffect";
 import { cn } from "../../lib/cn";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 
 export interface ButtonProps {
   readonly label: string;
@@ -38,11 +40,18 @@ export function Button(props: ButtonProps) {
       onPress={props.onPress}
       className={cn(
         "flex-row items-center justify-center gap-2 rounded-full active:opacity-70",
-        props.size === "compact" ? "min-h-10 px-5" : "min-h-[44px] px-6 android:min-h-[48px]",
+        props.size === "compact"
+          ? IS_RUNNING_ON_VISION
+            ? "min-h-[44px] px-5"
+            : "min-h-10 px-5"
+          : IS_RUNNING_ON_VISION
+            ? "min-h-[52px] px-6"
+            : "min-h-[44px] px-6 android:min-h-[48px]",
         props.fullWidth ? "w-full" : "self-start",
         disabled ? "bg-subtle-strong" : containerClassName,
       )}
     >
+      <HoverEffect shape="capsule" enabled={!disabled} />
       {props.loading ? (
         <AppActivityIndicator colorClassName="accent-foreground-muted" />
       ) : props.icon ? (

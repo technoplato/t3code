@@ -2,8 +2,10 @@ import type { ReactNode } from "react";
 import { Platform, Pressable, View } from "react-native";
 
 import { cn } from "../../lib/cn";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { AppText as Text } from "./AppText";
+import { HoverEffect } from "./HoverEffect";
 import { NavigationRow } from "./NavigationRow";
 
 /** A picker row in a grouped list; the first and last rows round the group's corners. */
@@ -56,8 +58,16 @@ export function SelectionRow(props: {
         )}
         disabled={props.disabled}
         onPress={props.onPress}
-        style={{ opacity: props.disabled ? 0.45 : 1 }}
+        style={({ pressed }) => ({
+          opacity: props.disabled ? 0.45 : pressed ? 0.78 : 1,
+        })}
       >
+        <HoverEffect
+          shape="rect"
+          cornerRadius={12}
+          effect="highlight"
+          enabled={IS_RUNNING_ON_VISION && !props.disabled}
+        />
         {props.icon ? (
           <SymbolView
             name={props.icon}

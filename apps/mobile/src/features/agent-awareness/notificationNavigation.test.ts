@@ -8,13 +8,19 @@ import {
   routeAgentNotificationResponseOnce,
 } from "./notificationPayload";
 
-function responseWithData(data: Record<string, unknown>, identifier = "notification-1") {
+function responseWithData(
+  data: Record<string, unknown>,
+  identifier = "notification-1",
+  options?: { readonly date?: number; readonly threadIdentifier?: string },
+) {
   return {
     notification: {
+      date: options?.date ?? 1_700_000_000,
       request: {
         identifier,
         content: {
           data,
+          ...(options?.threadIdentifier ? { threadIdentifier: options.threadIdentifier } : {}),
         },
       },
     },
@@ -152,7 +158,7 @@ describe("routeAgentNotificationResponseOnce", () => {
 
     expect(navigate).not.toHaveBeenCalled();
     expect(clearLastResponse).toHaveBeenCalledOnce();
-    expect(handledResponseIds.has("notification-1")).toBe(true);
+    expect(handledResponseIds.size).toBe(1);
   });
 
   it("does not navigate twice when the initial and listener responses refer to one notification", () => {
@@ -175,5 +181,53 @@ describe("routeAgentNotificationResponseOnce", () => {
     });
 
     expect(navigations).toEqual(["/threads/env/thread"]);
+  });
+
+  it("navigates again when a later notification for the same thread reuses the same APNs collapse identifier", () => {
+    const handledResponseIds = new Set<string>();
+    const navigations: Array<string> = [];
+
+    routeAgentNotificationResponseOnce({
+      handledResponseIds,
+      response: responseWithData(
+        { environmentId: "env", threadId: "thread-b" },
+        "t3:collapse-thread-b",
+        { date: 1_700_000_100 },
+      ),
+      navigate: (deepLink) => navigations.push(deepLink),
+    });
+
+    // User switches to another thread; a second notification for thread-b arrives later with the same collapseId.
+    routeAgentNotificationResponseOnce({
+      handledResponseIds,
+      response: responseWithData(
+        { environmentId: "env", threadId: "thread-b" },
+        "t3:collapse-thread-b",
+        { date: 1_700_000_250 },
+      ),
+      navigate: (deepLink) => navigations.push(deepLink),
+    });
+
+    expect(navigations).toEqual(["/threads/env/thread-b", "/threads/env/thread-b"]);
+  });
+
+  it("extracts deep links from nested body payloads and threadIdentifier fallback", () => {
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({
+          body: {
+            environmentId: "env-1",
+            threadId: "thread-2",
+            deepLink: "/threads/env-1/thread-2",
+          },
+        }),
+      ),
+    ).toBe("/threads/env-1/thread-2");
+
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({}, "notif-fallback", { threadIdentifier: "env-1/thread-3" }),
+      ),
+    ).toBe("/threads/env-1/thread-3");
   });
 });

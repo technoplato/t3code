@@ -1,6 +1,7 @@
 import { useGT } from "gt-react-native";
 import { type RefObject, use, useRef, useState } from "react";
-import { Keyboard, type TextInputInstance, View } from "react-native";
+import { Keyboard, Pressable, type TextInputInstance, View } from "react-native";
+import { AppText as Text } from "./AppText";
 import { useHardwareBack } from "../../lib/backHandler";
 import { useToolbarLayout } from "./useToolbarLayout";
 import { BottomSheetContext } from "./BottomSheetContext";
@@ -118,6 +119,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
 
   if (inWorkspace) {
     const menu = props.menus?.[0];
+    const historyAction = props.actions?.[0];
     const icon = typeof menu?.icon === "string" ? menu.icon : menu?.icon.android;
     return (
       <WorkspaceAppBar
@@ -131,6 +133,14 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
                 field: searchField,
                 onOpen: openSearch,
                 onClose: closeSearch,
+              }
+            : undefined
+        }
+        history={
+          historyAction
+            ? {
+                accessibilityLabel: historyAction.accessibilityLabel,
+                onPress: historyAction.onPress,
               }
             : undefined
         }
@@ -184,12 +194,42 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
         optionsVersion={props.optionsVersion}
       />
     );
+  const titleMenu =
+    props.titleMenu && props.titleMenu.items.length > 0 ? props.titleMenu : undefined;
+  const titleContent =
+    props.titleContent ??
+    (titleMenu ? (
+      <AndroidAnchoredMenu
+        actions={menuActionsFromAppBarItems(titleMenu.items)}
+        title={titleMenu.title}
+        onPressAction={({ nativeEvent }) => selectMenuItem(titleMenu.items, nativeEvent.event)}
+      >
+        {(open) => (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={props.title}
+            accessibilityHint={gt("Long press for thread actions")}
+            onLongPress={open}
+          >
+            <Text className="text-base font-bold text-header-foreground" numberOfLines={1}>
+              {props.title}
+            </Text>
+            {props.subtitle ? (
+              <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                {props.subtitle}
+              </Text>
+            ) : null}
+          </Pressable>
+        )}
+      </AndroidAnchoredMenu>
+    ) : undefined);
   const header = (
     <AndroidScreenHeader
       title={props.title}
-      titleContent={props.titleContent}
-      subtitle={props.subtitle}
+      titleContent={titleContent}
+      subtitle={titleContent ? undefined : props.subtitle}
       onBack={props.onClose ? undefined : props.onBack}
+      backMenu={props.onClose ? undefined : props.backMenu}
       leading={
         (props.onClose ? (
           <AndroidHeaderIconButton

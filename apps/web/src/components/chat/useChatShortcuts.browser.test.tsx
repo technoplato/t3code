@@ -5,6 +5,11 @@ import { userEvent } from "vite-plus/test/browser";
 
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { render } from "../../../test/render";
+import {
+  dispatchCommandPalette,
+  useCommandPaletteMount,
+  useCommandPaletteStore,
+} from "../../commandPaletteStore";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { useChatShortcuts } from "./useChatShortcuts";
 
@@ -244,4 +249,56 @@ it("runs right panel commands from inside a side chat pane, but not thread comma
   await userEvent.keyboard("q");
 
   expect(ran).toEqual(["toggle", "close", "toggle"]);
+});
+
+function ChatWithOpenCommandPalette(props: { ran: string[] }) {
+  useCommandPaletteMount();
+  const open = useCommandPaletteStore((state) => state.open);
+  useChatShortcuts({
+    enabled: true,
+    keybindings: [
+      ctrlShift("m", "modelPicker.toggle"),
+      ctrlShift("e", "composer.effort"),
+      ctrlShift("x", "thread.stop"),
+    ],
+    scriptKeybindings: [],
+    getShortcutContext: () => shortcutContext,
+    threadFindActive: false,
+    composerRef: {
+      current: {
+        toggleModelPicker: () => props.ran.push("modelPicker"),
+        openControl: (control) => props.ran.push(control),
+      } as Partial<ChatComposerHandle> as ChatComposerHandle,
+    },
+    branchToolbarRef: { current: null },
+    closeThreadFind: () => {},
+    commands: {
+      "thread.stop": () => void props.ran.push("stop"),
+    },
+    fallback: () => undefined,
+  });
+  return open ? (
+    <div data-command-palette="true">
+      <input aria-label="Palette search" />
+    </div>
+  ) : null;
+}
+
+it("closes the command palette when a composer menu shortcut is pressed, while still blocking thread actions", async () => {
+  useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
+  const ran: string[] = [];
+  await using screen = await render(<ChatWithOpenCommandPalette ran={ran} />, options);
+  dispatchCommandPalette({ _tag: "ToggleMode", mode: "command" });
+  const input = screen.getByRole("textbox", { name: "Palette search" });
+  await expect.element(input).toBeVisible();
+  await userEvent.click(input);
+  expect(useCommandPaletteStore.getState().open).toBe(true);
+
+  await userEvent.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
+  expect(ran).toEqual([]);
+  expect(useCommandPaletteStore.getState().open).toBe(true);
+
+  await userEvent.keyboard("{Control>}{Shift>}M{/Shift}{/Control}");
+  expect(ran).toEqual(["modelPicker"]);
+  expect(useCommandPaletteStore.getState().open).toBe(false);
 });

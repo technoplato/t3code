@@ -15,13 +15,25 @@ import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
   type AssistantCitation,
   type EnvironmentId,
-  type MessageId,
+  MessageId,
   type OrchestrationV2TurnItem,
   type RunAttemptId,
+  type ScopedThreadRef,
   type ServerProviderSkill,
   type RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  resolveThreadOpeningTarget,
+  THREAD_SCROLL_SYNC_DEBOUNCE_MS,
+  threadScrollAnchorFromViewItems,
+  type ThreadOpeningAssistantMessage,
+  type ThreadOpeningLifecycleState,
+  type ThreadScrollPositionEntry,
+} from "@t3tools/client-runtime/state/thread-scroll-position";
+import type { ThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
+import { readTimelineView } from "../../lib/clientViewReporter";
+import { recordThreadScrollPosition } from "../../threadScrollPositions";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -132,6 +144,7 @@ import {
   WorkGroupToggleTimelineRow,
 } from "./TimelineWorkGroupRows";
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
+import { resetReasoningDisclosures, resetToolCallDisclosures } from "./TimelineWorkEntryRow.logic";
 import { UserMessageRow } from "./TimelineUserMessageRow";
 import {
   AssistantTimelineRow,
@@ -152,7 +165,48 @@ import {
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
+import {
+  resolveGlobalThinkingVisibility,
+  resolveThreadInlineAssetsExpansion,
+  resolveThreadThinkingDisplay,
+  resolveThreadToolCallExpansion,
+  resolveToolCallDisplay,
+  shouldExpandToolCallsByDefault,
+} from "@t3tools/client-runtime/work-log/thinking-visibility";
 import { useClientSettings } from "../../hooks/useSettings";
+import { useThreadInlineAssetsPreference } from "../../threadInlineAssetsStore";
+import {
+  setGlobalThinkingVisibility,
+  useThreadThinkingDisclosureEpoch,
+  useThreadThinkingPreference,
+  useThreadThinkingStore,
+} from "../../threadThinkingStore";
+import {
+  setGlobalToolCallsExpanded,
+  useThreadToolCallDisclosureEpoch,
+  useThreadToolCallExpansionPreference,
+  useThreadToolCallStore,
+} from "../../threadToolCallStore";
+
+function currentEpochMs(): number {
+  return Date.now();
+}
+
+function extractAssistantTimelineMessages(
+  entries: ReadonlyArray<TimelineEntry>,
+): ReadonlyArray<ThreadOpeningAssistantMessage> {
+  const result: Array<ThreadOpeningAssistantMessage> = [];
+  for (const entry of entries) {
+    if (entry.kind === "message" && entry.message.role === "assistant") {
+      result.push({
+        id: entry.message.id,
+        runId: entry.message.runId,
+        createdAt: entry.message.createdAt,
+      });
+    }
+  }
+  return result;
+}
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -343,6 +397,14 @@ interface MessagesTimelineProps {
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
+  /** Server thread ref for syncing scroll positions across devices. */
+  syncScrollThreadRef?: ScopedThreadRef | null;
+  /** Pre-visit watermark captured before ThreadVisitWatermark marks this open visited. */
+  openingLastVisitedAt?: string | null | undefined;
+  /** Pre-visit lifecycle classification captured when this thread opened. */
+  openingLifecycle?: ThreadOpeningLifecycleState | undefined;
+  /** Cross-device synced scroll position snapshotted when this thread opened. */
+  openingSavedScrollPosition?: ThreadScrollPositionEntry | null;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -436,6 +498,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
+  syncScrollThreadRef = null,
+  openingLastVisitedAt,
+  openingLifecycle,
+  openingSavedScrollPosition = null,
 }: MessagesTimelineProps) {
   const gt = useGT();
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
@@ -575,14 +641,21 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
   };
 
+  const viewportRef = useRef<TimelineViewport | null>(null);
+  const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
+
   const preserveDisclosurePosition = (
     anchorKey: string,
     reveal?: { readonly entryId?: string | undefined; readonly contentKey?: string | undefined },
+    options?: { readonly releaseFollow?: boolean },
   ) => {
     const list = listRef.current;
     disclosureRevealRef.current = null;
     // An anchor ends end-follow until the reader scrolls, so a streaming turn keeps the live end.
     if (!list || (isWorking && list.getState().isFollowingEnd)) return;
+    if (options?.releaseFollow) {
+      navigateTimeline();
+    }
     if (reveal) {
       disclosureRevealRef.current = {
         key: anchorKey,
@@ -596,10 +669,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
     list.anchorVisibleContent({ key: anchorKey });
   };
 
+  const anchorForBulkExpansion = () => {
+    const list = listRef.current;
+    if (!list || (isWorking && list.getState().isFollowingEnd)) return;
+    navigateTimeline();
+    list.cancelScroll();
+    list.anchorVisibleContent();
+  };
+
   // Turn and attempt folds reveal later rows rather than growing their own row.
   const onToggleTurnFold = (runId: RunId, currentlyExpanded?: boolean) => {
-    preserveDisclosurePosition(`turn-fold:${runId}`);
     const shouldExpand = !(currentlyExpanded ?? expandedRunIds.has(runId));
+    preserveDisclosurePosition(`turn-fold:${runId}`, undefined, { releaseFollow: shouldExpand });
     setExpandedRunIds((existing) => {
       if (shouldExpand ? existing.has(runId) : !existing.has(runId)) return existing;
       const next = new Set(existing);
@@ -617,11 +698,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
   const onToggleWorkGroup = (groupId: string, anchorKey: string, currentlyExpanded?: boolean) => {
     const isExpanded = currentlyExpanded ?? expandedWorkGroupIds.has(groupId);
+    const shouldExpand = !isExpanded;
     preserveDisclosurePosition(
       anchorKey,
       isExpanded ? undefined : { contentKey: `${groupId}:details` },
+      { releaseFollow: shouldExpand },
     );
-    const shouldExpand = !isExpanded;
     setExpandedWorkGroupIds((existing) => {
       if (shouldExpand ? existing.has(groupId) : !existing.has(groupId)) return existing;
       const next = new Set(existing);
@@ -638,7 +720,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
   };
   const onToggleAttemptFold = (attemptId: RunAttemptId) => {
-    preserveDisclosurePosition(`attempt-fold:${attemptId}`);
+    const shouldExpand = !expandedAttemptIds.has(attemptId);
+    preserveDisclosurePosition(`attempt-fold:${attemptId}`, undefined, {
+      releaseFollow: shouldExpand,
+    });
     setExpandedAttemptIds((existing) => {
       const next = new Set(existing);
       if (next.has(attemptId)) {
@@ -696,24 +781,252 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
 
   const preferredToolCallVisibility = useClientSettings((settings) => settings.toolCallVisibility);
-  const expandThinkingByDefault = useClientSettings((settings) => settings.expandThinkingByDefault);
-  const expandToolCallsByDefault = useClientSettings(
+  const preferredThinkingVisibility = useClientSettings((settings) => settings.thinkingVisibility);
+  const globalExpandThinkingByDefault = useClientSettings(
+    (settings) => settings.expandThinkingByDefault,
+  );
+  const globalThinkingVisibility = resolveGlobalThinkingVisibility({
+    thinkingVisibility: preferredThinkingVisibility,
+    toolCallVisibility: preferredToolCallVisibility,
+    expandThinkingByDefault: globalExpandThinkingByDefault,
+  });
+  const threadThinkingPreference = useThreadThinkingPreference(citationThreadRef);
+  const storeThinkingDisclosureEpoch = useThreadThinkingDisclosureEpoch(citationThreadRef);
+  const resolvedThinkingDisplay = resolveThreadThinkingDisplay(
+    threadThinkingPreference,
+    globalThinkingVisibility,
+  );
+  const thinkingVisibility =
+    findActive && preferredToolCallVisibility === "zen" && preferredThinkingVisibility === null
+      ? "collapsed"
+      : resolvedThinkingDisplay._tag;
+  const expandThinkingByDefault = thinkingVisibility === "expanded";
+  const [appliedThinkingState, setAppliedThinkingState] = useState({
+    identity: listIdentityKey,
+    effective: thinkingVisibility,
+    storeEpoch: storeThinkingDisclosureEpoch,
+    disclosureEpoch: 0,
+  });
+  let thinkingDisclosureEpoch = appliedThinkingState.disclosureEpoch;
+  if (appliedThinkingState.identity !== listIdentityKey) {
+    setAppliedThinkingState({
+      identity: listIdentityKey,
+      effective: thinkingVisibility,
+      storeEpoch: storeThinkingDisclosureEpoch,
+      disclosureEpoch: appliedThinkingState.disclosureEpoch,
+    });
+  } else if (
+    appliedThinkingState.effective !== thinkingVisibility ||
+    appliedThinkingState.storeEpoch !== storeThinkingDisclosureEpoch
+  ) {
+    const reconciled = resetReasoningDisclosures({
+      timelineEntries,
+      workGroupViewState,
+      expandedWorkGroupIds: paintedExpandedWorkGroupIds,
+      collapsedWorkGroupIds: paintedCollapsedWorkGroupIds,
+      expandedWorkEntryIds: paintedExpandedWorkEntryIds,
+      collapsedRunIds: paintedCollapsedRunIds,
+      expandThinkingByDefault,
+    });
+    paintedExpandedWorkGroupIds = reconciled.expandedWorkGroupIds;
+    paintedCollapsedWorkGroupIds = reconciled.collapsedWorkGroupIds;
+    paintedExpandedWorkEntryIds = reconciled.expandedWorkEntryIds;
+    paintedCollapsedRunIds = reconciled.collapsedRunIds;
+    setExpandedWorkGroupIds(paintedExpandedWorkGroupIds);
+    setCollapsedWorkGroupIds(paintedCollapsedWorkGroupIds);
+    setExpandedWorkEntryIds(paintedExpandedWorkEntryIds);
+    setCollapsedRunIds(paintedCollapsedRunIds);
+    thinkingDisclosureEpoch = appliedThinkingState.disclosureEpoch + 1;
+    setAppliedThinkingState({
+      identity: listIdentityKey,
+      effective: thinkingVisibility,
+      storeEpoch: storeThinkingDisclosureEpoch,
+      disclosureEpoch: thinkingDisclosureEpoch,
+    });
+  }
+  const preferredExpandToolCallsByDefault = useClientSettings(
     (settings) => settings.expandToolCallsByDefault,
   );
+  const preferredExpandInlineAssetsByDefault = useClientSettings(
+    (settings) => settings.expandInlineAssetsByDefault,
+  );
+  const threadInlineAssetsPreference = useThreadInlineAssetsPreference(citationThreadRef);
+  const expandInlineAssetsByDefault = resolveThreadInlineAssetsExpansion(
+    threadInlineAssetsPreference,
+    preferredExpandInlineAssetsByDefault,
+  ).expanded;
   const workLogScrollHeight = useClientSettings((settings) => settings.workLogScrollHeight);
   const screenReaderAnnouncements = useClientSettings(
     (settings) => settings.screenReaderAnnouncements,
   );
   const toolCallVisibility =
     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
+  const threadToolCallPreference = useThreadToolCallExpansionPreference(citationThreadRef);
+  const storeToolCallDisclosureEpoch = useThreadToolCallDisclosureEpoch(citationThreadRef);
+  const resolvedToolCallExpansion = resolveThreadToolCallExpansion(
+    threadToolCallPreference,
+    preferredExpandToolCallsByDefault,
+  );
+  const expandToolCallsByDefault = shouldExpandToolCallsByDefault(
+    resolveToolCallDisplay(toolCallVisibility, resolvedToolCallExpansion.expanded),
+  );
+  const [appliedToolCallState, setAppliedToolCallState] = useState({
+    identity: listIdentityKey,
+    effective: expandToolCallsByDefault,
+    storeEpoch: storeToolCallDisclosureEpoch,
+    disclosureEpoch: 0,
+  });
+  let toolCallDisclosureEpoch = appliedToolCallState.disclosureEpoch;
+  if (appliedToolCallState.identity !== listIdentityKey) {
+    setAppliedToolCallState({
+      identity: listIdentityKey,
+      effective: expandToolCallsByDefault,
+      storeEpoch: storeToolCallDisclosureEpoch,
+      disclosureEpoch: appliedToolCallState.disclosureEpoch,
+    });
+  } else if (
+    appliedToolCallState.effective !== expandToolCallsByDefault ||
+    appliedToolCallState.storeEpoch !== storeToolCallDisclosureEpoch
+  ) {
+    const reconciled = resetToolCallDisclosures({
+      timelineEntries,
+      workGroupViewState,
+      expandedWorkGroupIds: paintedExpandedWorkGroupIds,
+      collapsedWorkGroupIds: paintedCollapsedWorkGroupIds,
+      expandedWorkEntryIds: paintedExpandedWorkEntryIds,
+      collapsedRunIds: paintedCollapsedRunIds,
+      expandToolCallsByDefault,
+    });
+    paintedExpandedWorkGroupIds = reconciled.expandedWorkGroupIds;
+    paintedCollapsedWorkGroupIds = reconciled.collapsedWorkGroupIds;
+    paintedExpandedWorkEntryIds = reconciled.expandedWorkEntryIds;
+    paintedCollapsedRunIds = reconciled.collapsedRunIds;
+    setExpandedWorkGroupIds(paintedExpandedWorkGroupIds);
+    setCollapsedWorkGroupIds(paintedCollapsedWorkGroupIds);
+    setExpandedWorkEntryIds(paintedExpandedWorkEntryIds);
+    setCollapsedRunIds(paintedCollapsedRunIds);
+    toolCallDisclosureEpoch = appliedToolCallState.disclosureEpoch + 1;
+    setAppliedToolCallState({
+      identity: listIdentityKey,
+      effective: expandToolCallsByDefault,
+      storeEpoch: storeToolCallDisclosureEpoch,
+      disclosureEpoch: toolCallDisclosureEpoch,
+    });
+  }
   const jump = useSyncExternalStore(subscribeThreadMessageJump, () =>
     pendingThreadMessageJump(routeThreadKey),
   );
-  const jumpMessageId = jump?.messageId ?? null;
+  const { findOpenAtOpening } = identityChanged ? { findOpenAtOpening: findOpen } : listState;
+  const [openingAutoState, setOpeningAutoState] = useState<{
+    readonly identity: string;
+    readonly resolved: boolean;
+    readonly autoJump: {
+      readonly kind: "new-answer" | "woke-answer" | "remembered";
+      readonly jump: ThreadMessageJump;
+    } | null;
+    readonly preferEndOverLocal: boolean;
+  }>({
+    identity: listIdentityKey,
+    resolved: false,
+    autoJump: null,
+    preferEndOverLocal: false,
+  });
+  let currentOpeningAuto = openingAutoState;
+  if (currentOpeningAuto.identity !== listIdentityKey) {
+    currentOpeningAuto = {
+      identity: listIdentityKey,
+      resolved: false,
+      autoJump: null,
+      preferEndOverLocal: false,
+    };
+    setOpeningAutoState(currentOpeningAuto);
+  }
+  if (
+    !currentOpeningAuto.resolved &&
+    !syncing &&
+    !detailBehindShell &&
+    timelineEntries.length > 0
+  ) {
+    if (citationRequest !== null || findOpenAtOpening || jump !== null) {
+      currentOpeningAuto = {
+        identity: listIdentityKey,
+        resolved: true,
+        autoJump: null,
+        preferEndOverLocal: false,
+      };
+      setOpeningAutoState(currentOpeningAuto);
+    } else {
+      const localUpdatedAt = rememberedPosition?.updatedAt ?? -1;
+      const remoteUpdatedAt = openingSavedScrollPosition?.updatedAt ?? -1;
+      const remoteIsNewer = openingSavedScrollPosition !== null && remoteUpdatedAt > localUpdatedAt;
+      const savedForTarget: ThreadScrollPositionEntry | null = remoteIsNewer
+        ? openingSavedScrollPosition
+        : rememberedPosition !== undefined && syncScrollThreadRef !== null
+          ? {
+              environmentId: syncScrollThreadRef.environmentId,
+              threadId: syncScrollThreadRef.threadId,
+              atEnd: rememberedPosition.atEnd,
+              updatedAt: Math.max(0, localUpdatedAt),
+            }
+          : openingSavedScrollPosition;
+      const target = resolveThreadOpeningTarget({
+        hasExplicitJump: false,
+        lifecycle: openingLifecycle,
+        latestRun: latestRun
+          ? {
+              runId: latestRun.runId,
+              startedAt: latestRun.startedAt,
+              completedAt: latestRun.completedAt,
+              status: latestRun.status,
+            }
+          : null,
+        lastVisitedAt: openingLastVisitedAt,
+        assistantMessages: extractAssistantTimelineMessages(timelineEntries),
+        savedScrollPosition: savedForTarget,
+        detailBehindShell,
+      });
+      const preferEndOverLocal =
+        target.kind === "end" &&
+        rememberedPosition?.atEnd === false &&
+        ((remoteIsNewer && openingSavedScrollPosition?.atEnd === true) ||
+          openingLifecycle === "needs-action" ||
+          openingLifecycle === "failed-unread" ||
+          openingLifecycle === "working");
+      currentOpeningAuto = {
+        identity: listIdentityKey,
+        resolved: true,
+        autoJump:
+          target.kind === "new-answer" ||
+          target.kind === "woke-answer" ||
+          target.kind === "remembered"
+            ? {
+                kind: target.kind,
+                jump: {
+                  threadKey: routeThreadKey,
+                  messageId: MessageId.make(target.itemId),
+                  from: target.from,
+                  at: currentEpochMs(),
+                },
+              }
+            : null,
+        preferEndOverLocal,
+      };
+      setOpeningAutoState(currentOpeningAuto);
+    }
+  }
+  if (jump !== null && currentOpeningAuto.autoJump !== null) {
+    currentOpeningAuto = { ...currentOpeningAuto, autoJump: null };
+    setOpeningAutoState(currentOpeningAuto);
+  }
+  const activeJump = jump ?? currentOpeningAuto.autoJump?.jump ?? null;
+  const activeJumpMessageId = activeJump?.messageId ?? null;
+  const effectiveRememberedPosition = currentOpeningAuto.preferEndOverLocal
+    ? undefined
+    : rememberedPosition;
   // The turn a jump unfolded stays open after the jump finishes.
   const [revealedJumpMessageId, setRevealedJumpMessageId] = useState<MessageId | null>(null);
-  if (jumpMessageId !== null && revealedJumpMessageId !== jumpMessageId) {
-    setRevealedJumpMessageId(jumpMessageId);
+  if (activeJumpMessageId !== null && revealedJumpMessageId !== activeJumpMessageId) {
+    setRevealedJumpMessageId(activeJumpMessageId);
   }
   const revealedMessageId = citationRequest?.citation.messageId ?? revealedJumpMessageId;
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
@@ -725,6 +1038,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
         isWorking,
         runlessWorkActive,
         toolCallVisibility,
+        thinkingVisibility,
         revealedMessageId,
       })
     : null;
@@ -775,6 +1089,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
         isWorking,
         runlessWorkActive,
         toolCallVisibility,
+        thinkingVisibility,
         revealedMessageId,
       })
     ).get(citedEntry.id);
@@ -852,6 +1167,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     availableRevertTurnCounts,
     worktreeSetup,
     toolCallVisibility,
+    thinkingVisibility,
     expandThinkingByDefault,
     expandToolCallsByDefault,
     revealedMessageId,
@@ -875,8 +1191,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const minimapItems = deriveTimelineMinimapItems(rows);
   const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
   const restoreRowIndex =
-    restoringThreadPosition && rememberedPosition?.atEnd === false
-      ? rows.findIndex((row) => row.id === rememberedPosition.rowId)
+    restoringThreadPosition && effectiveRememberedPosition?.atEnd === false
+      ? rows.findIndex((row) => row.id === effectiveRememberedPosition.rowId)
       : -1;
   const restoringAlwaysRender =
     restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined;
@@ -893,14 +1209,45 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const nextOpening = nextListOpening(listOpening, !showsEmptyState, listIdentityKey);
   if (nextOpening !== listOpening) setListOpening(nextOpening);
   const listOpenedOn = nextOpening.mounted ? nextOpening.identity : null;
-  const viewportRef = useRef<TimelineViewport | null>(null);
-  const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
+  const previousExpansionStateRef = useRef({
+    identity: listIdentityKey,
+    thinkingVisibility,
+    expandToolCallsByDefault,
+    workLogScrollHeight,
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases end-follow when thinking, tool-call, or scroll-height settings expand an idle timeline
+  useLayoutEffect(() => {
+    const previous = previousExpansionStateRef.current;
+    previousExpansionStateRef.current = {
+      identity: listIdentityKey,
+      thinkingVisibility,
+      expandToolCallsByDefault,
+      workLogScrollHeight,
+    };
+    if (previous.identity !== listIdentityKey) return;
+    const heightRank = { default: 0, tall: 1, full: 2 } as const;
+    const expanded =
+      (previous.thinkingVisibility !== "expanded" && thinkingVisibility === "expanded") ||
+      (!previous.expandToolCallsByDefault && expandToolCallsByDefault) ||
+      heightRank[workLogScrollHeight] > heightRank[previous.workLogScrollHeight];
+    const list = listRef.current;
+    if (expanded && list && !(isWorking && list.getState().isFollowingEnd)) {
+      viewportRef.current?.navigate({ releasesFollow: true });
+    }
+  }, [
+    expandToolCallsByDefault,
+    isWorking,
+    listIdentityKey,
+    listRef,
+    thinkingVisibility,
+    viewportRef,
+    workLogScrollHeight,
+  ]);
   const restoreReady = restoringThreadPosition && rows.length > 0;
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore
   // must land before paint, after LegendList's own layout effects applied the
-  // new data. A citation request that arrives mid-restore takes over.
-  const { findOpenAtOpening } = identityChanged ? { findOpenAtOpening: findOpen } : listState;
+  // new data. A citation or opening jump that arrives mid-restore takes over.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores LegendList's scroll position for the shown thread before paint, after the list's own layout
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -911,18 +1258,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
       viewport,
       listIdentityKey,
       listOpenedOn,
-      rememberedPosition,
-      citationPending: citationRequest !== null,
+      rememberedPosition: effectiveRememberedPosition,
+      citationPending: citationRequest !== null || activeJump !== null,
       releaseForFind: findOpenAtOpening,
       onPositioned: setPositionedThreadKey,
     });
   }, [
+    activeJump,
     citationRequest,
+    effectiveRememberedPosition,
     findOpenAtOpening,
     listIdentityKey,
     listOpenedOn,
     listRef,
-    rememberedPosition,
     restoreReady,
     viewportRef,
   ]);
@@ -1114,12 +1462,127 @@ const ConversationTimeline = memo(function ConversationTimeline({
     }
     return isAtEnd;
   };
+  // Cross-device scroll sync: only persists after genuine user navigation (or after a
+  // new-answer opening landing), debounced while scrolling and flushed on thread switch/unload.
+  const crossDeviceScrollDirtyRef = useRef(false);
+  const crossDeviceScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearCrossDeviceScrollTimer = () => {
+    if (crossDeviceScrollTimerRef.current !== null) {
+      clearTimeout(crossDeviceScrollTimerRef.current);
+      crossDeviceScrollTimerRef.current = null;
+    }
+  };
+  const persistCrossDeviceScroll = useStableCallback(
+    (targetRef: ScopedThreadRef | null, mode: "measure" | "end") => {
+      clearCrossDeviceScrollTimer();
+      if (targetRef === null) return;
+      if (mode === "end") {
+        crossDeviceScrollDirtyRef.current = false;
+        recordThreadScrollPosition({
+          environmentId: targetRef.environmentId,
+          threadId: targetRef.threadId,
+          atEnd: true,
+          updatedAt: currentEpochMs(),
+        });
+        return;
+      }
+      const state = listRef.current?.getState?.();
+      const isAtEnd = resolveTimelineIsAtEnd(state);
+      if (isAtEnd === true) {
+        crossDeviceScrollDirtyRef.current = false;
+        recordThreadScrollPosition({
+          environmentId: targetRef.environmentId,
+          threadId: targetRef.threadId,
+          atEnd: true,
+          updatedAt: currentEpochMs(),
+        });
+        return;
+      }
+      const scrollNode = listRef.current?.getScrollableNode?.();
+      if (!scrollNode) return;
+      const anchor = threadScrollAnchorFromViewItems(readTimelineView(scrollNode).items);
+      if (anchor === null) return;
+      crossDeviceScrollDirtyRef.current = false;
+      recordThreadScrollPosition({
+        environmentId: targetRef.environmentId,
+        threadId: targetRef.threadId,
+        atEnd: false,
+        itemId: anchor.itemId,
+        from: anchor.from,
+        updatedAt: currentEpochMs(),
+      });
+    },
+  );
+  const scheduleCrossDeviceScrollSave = useStableCallback(
+    (options?: { readonly ignoreActiveJump?: boolean }) => {
+      if (
+        syncScrollThreadRef === null ||
+        restoringThreadPosition ||
+        (!options?.ignoreActiveJump && activeJump !== null)
+      ) {
+        return;
+      }
+      clearCrossDeviceScrollTimer();
+      const targetRef = syncScrollThreadRef;
+      crossDeviceScrollTimerRef.current = setTimeout(() => {
+        crossDeviceScrollTimerRef.current = null;
+        if (!crossDeviceScrollDirtyRef.current) return;
+        persistCrossDeviceScroll(targetRef, "measure");
+      }, THREAD_SCROLL_SYNC_DEBOUNCE_MS);
+    },
+  );
+  const markCrossDeviceScrollDirty = useStableCallback(() => {
+    if (
+      syncScrollThreadRef === null ||
+      restoringThreadPosition ||
+      activeJump !== null ||
+      citationPositioning
+    ) {
+      return;
+    }
+    crossDeviceScrollDirtyRef.current = true;
+    scheduleCrossDeviceScrollSave();
+  });
+  const syncScrollEnvironmentId = syncScrollThreadRef?.environmentId ?? null;
+  const syncScrollThreadId = syncScrollThreadRef?.threadId ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes any unsaved cross-device scroll position on thread switch, unmount, or page hide
+  useLayoutEffect(() => {
+    crossDeviceScrollDirtyRef.current = false;
+    if (crossDeviceScrollTimerRef.current !== null) {
+      clearTimeout(crossDeviceScrollTimerRef.current);
+      crossDeviceScrollTimerRef.current = null;
+    }
+    if (syncScrollEnvironmentId === null || syncScrollThreadId === null) return;
+    const targetRef: ScopedThreadRef = {
+      environmentId: syncScrollEnvironmentId,
+      threadId: syncScrollThreadId,
+    };
+    const onPageHide = () => {
+      if (crossDeviceScrollDirtyRef.current) {
+        persistCrossDeviceScroll(targetRef, "measure");
+      }
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      if (crossDeviceScrollDirtyRef.current) {
+        persistCrossDeviceScroll(targetRef, "measure");
+      } else if (crossDeviceScrollTimerRef.current !== null) {
+        clearTimeout(crossDeviceScrollTimerRef.current);
+        crossDeviceScrollTimerRef.current = null;
+      }
+    };
+  }, [persistCrossDeviceScroll, syncScrollEnvironmentId, syncScrollThreadId]);
+
   // A follow release without a scroll after it would leave the position
   // remembered as following.
   const rememberReleasedPosition = () => {
     const last = lastRememberedRef.current;
     if (last && listRef.current?.getState().data === last.data) {
       rememberTimelinePosition(last.threadKey, last.position, false);
+    }
+    if (crossDeviceScrollDirtyRef.current) {
+      scheduleCrossDeviceScrollSave();
     }
   };
 
@@ -1128,6 +1591,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     const isAtEnd = rememberPosition(liveFollowEnabled && !anchoredEndSpace);
     if (isAtEnd !== undefined && !citationPositioning) {
       onIsAtEndChange(isAtEnd);
+    }
+    if (crossDeviceScrollDirtyRef.current) {
+      scheduleCrossDeviceScrollSave();
     }
     scheduleMinimapRefresh();
   };
@@ -1228,7 +1694,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onToggleAttemptFold,
     onToggleWorkGroup,
     onToggleWorkEntry: (anchorKey, collapsed, entryId) => {
-      preserveDisclosurePosition(anchorKey, collapsed ? undefined : { entryId });
+      preserveDisclosurePosition(anchorKey, collapsed ? undefined : { entryId }, {
+        releaseFollow: !collapsed,
+      });
       if (entryId !== undefined) {
         setExpandedWorkEntryIds((existing) => {
           if (collapsed ? !existing.has(entryId) : existing.has(entryId)) return existing;
@@ -1260,7 +1728,45 @@ const ConversationTimeline = memo(function ConversationTimeline({
     workGroupViewState,
     expandedWorkGroupIds: paintedExpandedWorkGroupIds,
     expandThinkingByDefault,
+    thinkingVisibility,
+    globalThinkingVisibility,
+    thinkingDisclosureEpoch,
+    onSetThreadThinkingVisibility: citationThreadRef
+      ? (visibility) => {
+          if (visibility === "expanded") anchorForBulkExpansion();
+          useThreadThinkingStore
+            .getState()
+            .setThreadThinkingVisibility(citationThreadRef, visibility, globalThinkingVisibility);
+        }
+      : undefined,
+    onSetGlobalThinkingVisibility: citationThreadRef
+      ? (visibility) => {
+          if (visibility === "expanded") anchorForBulkExpansion();
+          setGlobalThinkingVisibility(visibility, citationThreadRef);
+        }
+      : undefined,
     expandToolCallsByDefault,
+    globalExpandToolCallsByDefault: preferredExpandToolCallsByDefault,
+    toolCallDisclosureEpoch,
+    expandInlineAssetsByDefault,
+    onSetThreadToolCallsExpanded: citationThreadRef
+      ? (expanded) => {
+          if (expanded) anchorForBulkExpansion();
+          useThreadToolCallStore
+            .getState()
+            .setThreadToolCallsExpanded(
+              citationThreadRef,
+              expanded,
+              preferredExpandToolCallsByDefault,
+            );
+        }
+      : undefined,
+    onSetGlobalToolCallsExpanded: citationThreadRef
+      ? (expanded) => {
+          if (expanded) anchorForBulkExpansion();
+          setGlobalToolCallsExpanded(expanded, citationThreadRef);
+        }
+      : undefined,
     workLogScrollHeight,
   };
   const compactionAwaitingRow =
@@ -1369,6 +1875,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     const stopRememberingRelease = viewport?.onFollowReleased(rememberReleasedPosition);
     const stopDisclosureReveal = viewport?.subscribe(() => {
       disclosureRevealRef.current = null;
+      markCrossDeviceScrollDirty();
     });
     let contentSizeFrame: number | null = null;
     // LegendList lays rows out from layout effects; the next frame sees them settled.
@@ -1427,15 +1934,31 @@ const ConversationTimeline = memo(function ConversationTimeline({
     contentInsetEndAdjustment,
   });
 
+  const handleOpeningAutoJumpComplete = useStableCallback(() => {
+    const landedKind = currentOpeningAuto.autoJump?.kind ?? null;
+    setOpeningAutoState((current) =>
+      current.autoJump === null ? current : { ...current, autoJump: null },
+    );
+    if (
+      (landedKind === "new-answer" || landedKind === "woke-answer") &&
+      syncScrollThreadRef !== null
+    ) {
+      crossDeviceScrollDirtyRef.current = true;
+      scheduleCrossDeviceScrollSave({ ignoreActiveJump: true });
+    }
+  });
+
   useTimelineMessageJump({
-    jump,
-    rowIndex: jumpMessageId === null ? -1 : messageJumpRowIndex(rows, jumpMessageId),
+    jump: activeJump,
+    rowIndex: activeJumpMessageId === null ? -1 : messageJumpRowIndex(rows, activeJumpMessageId),
     // After the opening restore, which would otherwise pull the list back.
     listReady: findListReady && !restoringThreadPosition,
     listRef,
     viewport: timelineViewportElement,
     history: historyControls,
     navigate: navigateTimeline,
+    silent: jump === null,
+    ...(jump === null ? { onComplete: handleOpeningAutoJumpComplete } : {}),
   });
 
   useThreadFindNavigation({
@@ -1572,7 +2095,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
               renderItem={renderItem}
               estimatedItemSize={90}
               initialScrollAtEnd={
-                !findActive && citationRequest === null && rememberedPosition?.atEnd !== false
+                !findActive &&
+                citationRequest === null &&
+                activeJump === null &&
+                effectiveRememberedPosition?.atEnd !== false
               }
               // Legend needs a data refresh to mount new pins without a scroll event.
               dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
@@ -1582,7 +2108,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
               contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
               maintainScrollAtEnd={
                 citationPositioning ||
-                (restoringThreadPosition && rememberedPosition?.atEnd === false) ||
+                activeJump !== null ||
+                (restoringThreadPosition && effectiveRememberedPosition?.atEnd === false) ||
                 anchoredEndSpace ||
                 !liveFollowEnabled ||
                 fullscreenAppRowId !== null
@@ -1594,7 +2121,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
               maintainVisibleContentPosition={
                 findActive ||
                 citationPositioning ||
-                (restoringThreadPosition && rememberedPosition?.atEnd === false)
+                activeJump !== null ||
+                (restoringThreadPosition && effectiveRememberedPosition?.atEnd === false)
                   ? false
                   : maintainVisibleContentPosition
               }
@@ -1603,7 +2131,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
               // Near the top, earlier turns load by themselves. Not while the list restores a
               // position or lands a linked message, whose place the new rows would move.
               onStartReached={() => {
-                if (restoringThreadPosition || jump !== null || !historyControls?.hasMoreHistory) {
+                if (
+                  restoringThreadPosition ||
+                  activeJump !== null ||
+                  !historyControls?.hasMoreHistory
+                ) {
                   return;
                 }
                 if (historyControls.loading || historyControls.error !== null) return;

@@ -14,6 +14,7 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { registerCommands } from "../../shortcuts/dispatcher";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
 it("keeps each registry image when adding a model from another ACP agent", async () => {
@@ -342,4 +343,64 @@ it("keeps the touch keyboard down while choosing a provider", async () => {
   await page.getByRole("button", { name: /^Claude/ }).click();
   await expect.element(page.getByRole("option", { name: /Claude model/ })).toBeVisible();
   await expect.element(search).not.toHaveFocus();
+});
+
+it("lets Mod+Y and Mod+K bubble out of the model picker search input", async () => {
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [{ slug: "codex", name: "Codex model", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const [codex] = entries;
+  const triggered: string[] = [];
+  const keybindings = compileResolvedKeybindingsConfig([
+    { key: "mod+y", command: "navigation.history", when: "!terminalFocus" },
+    { key: "mod+k", command: "commandPalette.toggle", when: "!terminalFocus" },
+  ]);
+  using _commands = {
+    [Symbol.dispose]: registerCommands(
+      {
+        "navigation.history": (event) => {
+          event.preventDefault();
+          triggered.push("navigation.history");
+        },
+        "commandPalette.toggle": (event) => {
+          event.preventDefault();
+          triggered.push("commandPalette.toggle");
+        },
+      },
+      { keybindings: () => keybindings },
+    ),
+  };
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={codex!.instanceId}
+      model="codex"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={() => {}}
+    />,
+  );
+  await screen.getByRole("button", { name: "Choose model" }).click();
+  const search = page.getByPlaceholder("Search models...");
+  await expect.element(search).toHaveFocus();
+
+  await userEvent.keyboard("{Control>}y{/Control}{Control>}k{/Control}");
+
+  expect(triggered).toEqual(["navigation.history", "commandPalette.toggle"]);
 });

@@ -113,6 +113,8 @@ const thread = {
   id: "thread",
   title: "Test thread",
   archivedAt: null as string | null,
+  lastVisitedAt: null as string | null,
+  settledOverride: null as "settled" | null,
   hasPendingApprovals: false,
   hasPendingUserInput: false,
   pendingRequestId: "request-1",
@@ -171,9 +173,9 @@ function toV2ThreadShell(input: typeof thread) {
       ? DateTime.makeUnsafe(latestTurn.completedAt)
       : undefined,
     archivedAt: input.archivedAt ? DateTime.makeUnsafe(input.archivedAt) : null,
-    settledOverride: null,
+    settledOverride: input.settledOverride,
     settledAt: null,
-    lastVisitedAt: null,
+    lastVisitedAt: input.lastVisitedAt ? DateTime.makeUnsafe(input.lastVisitedAt) : null,
     deletedAt: null,
   };
 }
@@ -452,4 +454,58 @@ it("opening a thread or removing its environment closes only its in-app toasts, 
   state.inApp = false;
   app.changeSettings();
   expect(state.closeToast.mock.calls.slice(3)).toEqual([["one-other"]]);
+});
+
+it("closes desktop notifications and decrements badge when threads are read or resolved on another device", async () => {
+  await using app = setup();
+  state.shells.set("one", shell({ id: "first" }, { id: "second" }));
+  app.start();
+
+  const firstCompleted = {
+    id: "first",
+    latestTurn: { turnId: "turn-1", state: "completed", completedAt: "2026-09-13T07:01:00.000Z" },
+  };
+  const secondApproval = {
+    id: "second",
+    hasPendingApprovals: true,
+    pendingRequestId: "req-2",
+  };
+  state.shells.set("one", shell(firstCompleted, secondApproval));
+  expect(TestNotification.sent).toHaveLength(2);
+  expect(state.badge).toHaveBeenLastCalledWith(2);
+
+  const [firstNotification, secondNotification] = TestNotification.sent;
+
+  // Reading the first thread on another device closes only its notification and drops the badge to 1.
+  state.shells.set(
+    "one",
+    shell({ ...firstCompleted, lastVisitedAt: "2026-09-13T07:02:00.000Z" }, secondApproval),
+  );
+  expect(firstNotification!.close).toHaveBeenCalledTimes(1);
+  expect(secondNotification!.close).not.toHaveBeenCalled();
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+
+  // Resolving the approval on another device closes the remaining notification and clears the badge.
+  state.shells.set(
+    "one",
+    shell(
+      { ...firstCompleted, lastVisitedAt: "2026-09-13T07:02:00.000Z" },
+      { id: "second", hasPendingApprovals: false },
+    ),
+  );
+  expect(secondNotification!.close).toHaveBeenCalledTimes(1);
+  expect(state.badge).toHaveBeenLastCalledWith(0);
+});
+
+it("does not notify completions that arrive already read on another device", async () => {
+  await using app = setup();
+  app.start();
+  state.shells.set(
+    "one",
+    shell({
+      latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:05:00.000Z" },
+      lastVisitedAt: "2026-09-13T07:05:01.000Z",
+    }),
+  );
+  expect(TestNotification.sent).toHaveLength(0);
 });

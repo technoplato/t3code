@@ -4,12 +4,48 @@ import {
   type NavigationContainerRef,
 } from "@react-navigation/native";
 
+import type {
+  WorkspaceDetail,
+  WorkspaceDetailSheet,
+} from "../features/layout/workspace/workspace-detail-selection";
+
 /**
  * The app's single navigation container. Work that outlives a screen (a draft
  * route's branch checkout, notification taps, quick actions, Connect
  * onboarding) navigates through it instead of mounting hooks in the navigator.
  */
 export const rootNavigationRef = createNavigationContainerRef<ReactNavigation.RootParamList>();
+
+type RootWorkspaceDetailSelector = (detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => void;
+let rootWorkspaceDetailSelector: RootWorkspaceDetailSelector | null = null;
+
+/**
+ * Registers the primary AdaptiveWorkspaceLayout's `selectDetail` callback so notification taps
+ * and Home Screen Quick Actions switch threads through the exact same path as sidebar row taps
+ * (closing open inspectors/overlays, switching tabs, and preloading thread state).
+ */
+export function attachRootWorkspaceDetailSelector(
+  selector: RootWorkspaceDetailSelector,
+): () => void {
+  rootWorkspaceDetailSelector = selector;
+  return () => {
+    if (rootWorkspaceDetailSelector === selector) rootWorkspaceDetailSelector = null;
+  };
+}
+
+export function selectRootWorkspaceDetail(
+  detail: WorkspaceDetail,
+  sheet: WorkspaceDetailSheet | undefined,
+  fallback: () => void,
+): void {
+  whenRootNavigationReady(() => {
+    if (rootWorkspaceDetailSelector) {
+      rootWorkspaceDetailSelector(detail, sheet);
+      return;
+    }
+    fallback();
+  });
+}
 
 /**
  * Ref callback for the container. Android activity replacement mounts the new
@@ -18,8 +54,12 @@ export const rootNavigationRef = createNavigationContainerRef<ReactNavigation.Ro
  */
 export function attachRootNavigation(
   navigation: NavigationContainerRef<ReactNavigation.RootParamList> | null,
+  options?: { readonly primary?: boolean },
 ): () => void {
-  rootNavigationRef.current = navigation;
+  const primary = options?.primary ?? true;
+  if (primary || rootNavigationRef.current === null) {
+    rootNavigationRef.current = navigation;
+  }
   return () => {
     if (rootNavigationRef.current === navigation) rootNavigationRef.current = null;
   };

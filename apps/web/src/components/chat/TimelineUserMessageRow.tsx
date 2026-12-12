@@ -58,6 +58,7 @@ import {
 } from "./SnapShotAttachmentDetails";
 import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
 import { MessageCopyButton } from "./MessageCopyButton";
+import { MessageShareButton } from "./ThreadShareControls";
 import { promptLinkFor } from "../promptLinks/copyPromptLink";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { formatBytes } from "../../lib/formatBytes";
@@ -95,6 +96,7 @@ import {
   resolvePreviewAnnotationImage,
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
+import { TimelineInlineAssetPreviews } from "./TimelineInlineAssetPreviews";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -374,6 +376,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
                 <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
               )}
               <MessageCopyButton text={text} variant="ghost" />
+              <MessageShareButton threadRef={ctx.threadRef} messageId={row.message.id} />
               {promptLink !== null && (
                 <MessageCopyButton
                   text={promptLink}
@@ -1260,6 +1263,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
           </div>
         </div>
       ) : null}
+      {hasVisibleBody ? <TimelineInlineAssetPreviews markdown={props.text} /> : null}
       {showCollapseControl ? (
         <div className="mt-1.5 flex items-center justify-end gap-2" data-user-message-footer="true">
           {showCollapseControl ? (

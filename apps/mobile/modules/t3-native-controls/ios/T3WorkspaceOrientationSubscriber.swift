@@ -11,7 +11,8 @@ public final class T3WorkspaceOrientationSubscriber: ExpoAppDelegateSubscriber {
   }
 
   public func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-    if UIDevice.current.userInterfaceIdiom == .pad {
+    let idiom = window?.traitCollection.userInterfaceIdiom ?? UIDevice.current.userInterfaceIdiom
+    if idiom == .pad || T3VisionRuntime.isRunningOnVision {
       let orientations = Bundle.main.object(forInfoDictionaryKey: "UISupportedInterfaceOrientations~ipad") as? [String] ?? []
       return orientations == ["UIInterfaceOrientationPortrait"] ? .portrait : .all
     }

@@ -16,11 +16,13 @@ import {
 import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
 
 import { cn } from "../lib/cn";
+import { IS_RUNNING_ON_VISION } from "../native/vision";
 import { AppText as Text } from "./ui/AppText";
 import { SymbolView } from "./ui/AppSymbol";
+import { HoverEffect } from "./ui/HoverEffect";
 import { useAndroidControlSizing } from "./ui/useAndroidControlSizing";
 
-const COMPOSER_TOOLBAR_GAP = 8;
+const COMPOSER_TOOLBAR_GAP = IS_RUNNING_ON_VISION ? 14 : 8;
 const COMPOSER_TOOLBAR_FADE_WIDTH = 18;
 const COMPOSER_TOOLBAR_SCROLL_EPSILON = 4;
 const INLINE_CONTROL_LABEL_ENTERING = FadeIn.duration(160);
@@ -66,11 +68,16 @@ export function ComposerInlineControl(props: {
         accessibilityState={
           props.static ? undefined : { disabled: props.disabled, selected: props.selected }
         }
-        className="h-[44px] flex-row items-center gap-2 rounded-xl px-2 active:bg-subtle"
+        className={
+          IS_RUNNING_ON_VISION
+            ? "h-[48px] flex-row items-center gap-2 rounded-xl px-3 active:bg-subtle"
+            : "h-[44px] flex-row items-center gap-2 rounded-xl px-2 active:bg-subtle"
+        }
         disabled={props.disabled || props.static}
         onPress={props.onPress}
         style={{ opacity: props.disabled ? 0.45 : 1 }}
       >
+        <HoverEffect shape="rect" cornerRadius={12} enabled={!props.disabled && !props.static} />
         {props.renderIcon ? (
           <View
             className="size-4 shrink-0 items-center justify-center"
@@ -145,7 +152,9 @@ export function ComposerToolbarRow(props: {
 }) {
   return (
     <View
-      className="flex-row items-center gap-1.5"
+      className={
+        IS_RUNNING_ON_VISION ? "flex-row items-center gap-3" : "flex-row items-center gap-1.5"
+      }
       style={[
         {
           paddingBottom: props.paddingBottom ?? 8,
@@ -295,21 +304,32 @@ export function ComposerActionButton(props: {
   readonly onTouchStart?: PressableProps["onTouchStart"];
 }) {
   const { scale, smallIconSize } = useAndroidControlSizing();
-  const circleSize = Math.round((props.size === "large" ? 44 : 30) * scale);
+  const baseCircleSize = props.size === "large" ? 44 : IS_RUNNING_ON_VISION ? 38 : 30;
+  const circleSize = Math.round(baseCircleSize * scale);
   const fadeIcon = props.disabled === true && props.variant !== "danger";
   return (
     <Pressable
       accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled }}
-      className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
+      className={
+        IS_RUNNING_ON_VISION
+          ? "size-[52px] shrink-0 items-center justify-center rounded-full active:opacity-70"
+          : "size-[44px] shrink-0 items-center justify-center active:opacity-70"
+      }
       style={props.size === "large" ? { width: 62 } : undefined}
       disabled={props.disabled}
       onPress={props.onPress}
       onLongPress={props.onLongPress}
       onTouchStart={props.onTouchStart}
     >
+      <HoverEffect
+        shape={props.size === "large" ? "capsule" : "circle"}
+        effect="highlight"
+        enabled={!props.disabled}
+      />
       <View
+        pointerEvents="none"
         style={{ width: circleSize, height: circleSize }}
         className={cn(
           "items-center justify-center rounded-full",
@@ -323,6 +343,7 @@ export function ComposerActionButton(props: {
         {/* Fade the icon as one layer: a translucent tint, or opacity on a Tabler icon (which
             copies it onto every path), stacks where the SVG strokes overlap. */}
         <View
+          pointerEvents="none"
           className={fadeIcon ? "opacity-38" : undefined}
           needsOffscreenAlphaCompositing={fadeIcon}
         >
@@ -379,9 +400,15 @@ export function ComposerToolbarButton(props: {
       disabled={props.disabled}
       onPress={props.onPress}
       className={cn(
-        "h-[44px] max-w-[172px] flex-row items-center justify-center rounded-full border active:opacity-70 android:h-[48px]",
+        IS_RUNNING_ON_VISION
+          ? "h-[48px] max-w-[172px] flex-row items-center justify-center rounded-full border active:opacity-70"
+          : "h-[44px] max-w-[172px] flex-row items-center justify-center rounded-full border active:opacity-70 android:h-[48px]",
         variant === "primary" && "shadow-lg shadow-adaptive-black-a10-a25 disabled:shadow-none",
-        isCircle ? "w-[44px] android:w-[48px]" : "gap-2 px-3.5 android:min-w-[48px]",
+        isCircle
+          ? IS_RUNNING_ON_VISION
+            ? "w-[48px]"
+            : "w-[44px] android:w-[48px]"
+          : "gap-2 px-3.5 android:min-w-[48px]",
         variant === "primary"
           ? props.disabled
             ? "bg-subtle-strong"
@@ -414,6 +441,7 @@ export function ComposerToolbarButton(props: {
         props.style,
       ]}
     >
+      <HoverEffect shape={isCircle ? "circle" : "capsule"} enabled={!props.disabled} />
       {props.iconNode ? (
         <View className="h-4 w-4 items-center justify-center">{props.iconNode}</View>
       ) : props.icon ? (

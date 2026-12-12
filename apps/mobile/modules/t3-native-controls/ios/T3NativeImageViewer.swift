@@ -53,7 +53,7 @@ final class T3NativeImageViewer: NSObject {
       if let placeholder { viewer.setImage(placeholder, at: index, full: false) }
     }
     presenter.present(T3ImageViewerNavigation(viewer: viewer), animated: false) { viewer.animateIn() }
-    for index in urls.indices { load(index, retry: false) }
+    loadNearby()
   }
 
   /// Delivers a URL that was still resolving when the gallery opened, or nil when it never will.
@@ -64,7 +64,9 @@ final class T3NativeImageViewer: NSObject {
       return
     }
     urls[index] = url
-    load(index, retry: false)
+    if isPreloadNearCurrent(index) {
+      load(index, retry: false)
+    }
   }
 
   func dismiss() {
@@ -109,20 +111,32 @@ final class T3NativeImageViewer: NSObject {
     }
   }
 
-  /// Every original downloads up front, but a decoded one costs far more memory than its file,
-  /// so only pages next to the current one decode, and pages further away fall back to their thumbnail.
+  /// Downloads originals in a sliding window around the current page so large thread galleries
+  /// open immediately without downloading every image up front; only immediate neighbours stay decoded.
   private func show(page index: Int) {
     currentIndex = index
+    for (other, task) in loads where !isPreloadNearCurrent(other) {
+      task.cancel()
+      loads[other] = nil
+    }
     for other in decoded where !isNearCurrent(other) {
       decoded.remove(other)
       controller?.release(at: other, placeholder: placeholders[other])
     }
     // Queued decodes for pages paged past are skipped before they start.
     for (other, task) in decodes where !isNearCurrent(other) { task.cancel() }
+    loadNearby()
     for near in files.indices where isNearCurrent(near) { decode(near) }
   }
 
+  private func loadNearby() {
+    for near in urls.indices where isPreloadNearCurrent(near) && files[near] == nil {
+      load(near, retry: false)
+    }
+  }
+
   private func isNearCurrent(_ index: Int) -> Bool { abs(index - currentIndex) <= 1 }
+  private func isPreloadNearCurrent(_ index: Int) -> Bool { abs(index - currentIndex) <= 2 }
 
   private func decode(_ index: Int) {
     guard !finished, let file = file(at: index), !decoded.contains(index), decodes[index] == nil else { return }
@@ -196,14 +210,16 @@ final class T3NativeImageViewer: NSObject {
       if area > best?.area ?? 0 { best = (image, area) }
     }
     if let best, best.area >= view.bounds.width * view.bounds.height / 2 { return best.image }
-    return snapshot(view, scale: view.window?.screen.scale ?? 2)
+    let displayScale = view.traitCollection.displayScale > 0 ? view.traitCollection.displayScale : 2
+    return snapshot(view, scale: displayScale)
   }
 
   private static func render(_ view: UIView) -> UIImage? {
-    let screen = view.window?.screen.bounds.size ?? CGSize(width: 1024, height: 1024)
-    let fit = min(screen.width / max(view.bounds.width, 1), screen.height / max(view.bounds.height, 1))
+    let viewport = view.window?.bounds.size ?? CGSize(width: 1024, height: 1024)
+    let fit = min(viewport.width / max(view.bounds.width, 1), viewport.height / max(view.bounds.height, 1))
+    let displayScale = view.traitCollection.displayScale > 0 ? view.traitCollection.displayScale : 2
     // The thumbnail was shown again after the open transition, in a frame not yet on screen.
-    return snapshot(view, scale: max(1, fit) * (view.window?.screen.scale ?? 2), afterScreenUpdates: true)
+    return snapshot(view, scale: max(1, fit) * displayScale, afterScreenUpdates: true)
   }
 
   private static func snapshot(_ view: UIView, scale: CGFloat, afterScreenUpdates: Bool = false) -> UIImage? {
@@ -405,7 +421,8 @@ private final class T3ImageViewerPage: UIView, UIScrollViewDelegate {
     scroll.contentSize = imageView.frame.size
     // Enough to fill the screen and then some, or to see the original's pixels.
     let fill = max(bounds.width / imageView.frame.width, bounds.height / imageView.frame.height)
-    let pixels = 1 / fit / (window?.screen.scale ?? 2)
+    let displayScale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
+    let pixels = 1 / fit / displayScale
     scroll.maximumZoomScale = max(3, fill * 1.5, pixels)
     centerImage()
   }
@@ -893,7 +910,9 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
   }
 
   private func confirmSaved() {
-    UINotificationFeedbackGenerator().notificationOccurred(.success)
+    if !T3VisionRuntime.isRunningOnVision {
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
     UIAccessibility.post(notification: .announcement, argument: "Saved to Photos")
     saveItem.image = UIImage(systemName: "checkmark")
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
@@ -924,11 +943,13 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
   }
 
   override var keyCommands: [UIKeyCommand]? {
-    [
-      UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape)),
-      UIKeyCommand(input: UIKeyCommand.inputLeftArrow, modifierFlags: [], action: #selector(handlePrevious)),
-      UIKeyCommand(input: UIKeyCommand.inputRightArrow, modifierFlags: [], action: #selector(handleNext)),
-    ]
+    let close = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
+    close.discoverabilityTitle = "Close Image Viewer"
+    let previous = UIKeyCommand(input: UIKeyCommand.inputLeftArrow, modifierFlags: [], action: #selector(handlePrevious))
+    previous.discoverabilityTitle = "Previous Image"
+    let next = UIKeyCommand(input: UIKeyCommand.inputRightArrow, modifierFlags: [], action: #selector(handleNext))
+    next.discoverabilityTitle = "Next Image"
+    return [close, previous, next]
   }
 
   @objc private func handleEscape() { close() }

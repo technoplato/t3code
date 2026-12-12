@@ -171,6 +171,8 @@ interface TimelineFollowInput {
   readonly setTimelineAnchor: Dispatch<SetStateAction<TimelineAnchor>>;
   /** Earlier history a step back loads when it reaches the start of what is loaded. */
   readonly historyControls?: ChatListHistory | undefined;
+  /** Overrides whether a newly opened thread starts pinned to the end (e.g. synced scroll or new answer). */
+  readonly startAtEnd?: boolean | undefined;
 }
 
 /**
@@ -194,16 +196,17 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     timelineAnchorMessageId,
     setTimelineAnchor,
     historyControls,
+    startAtEnd,
   } = input;
-  const [visitState, setVisit] = useState<TimelineFollowVisit>({
+  const [visitState, setVisit] = useState<TimelineFollowVisit>(() => ({
     threadKey: activeThreadKey,
-    followEnd: true,
-  });
+    followEnd: startAtEnd ?? readTimelinePosition(routeThreadKey)?.atEnd !== false,
+  }));
   let visit = visitState;
   if (visit.threadKey !== activeThreadKey) {
     visit = {
       threadKey: activeThreadKey,
-      followEnd: readTimelinePosition(routeThreadKey)?.atEnd !== false,
+      followEnd: startAtEnd ?? readTimelinePosition(routeThreadKey)?.atEnd !== false,
     };
     setVisit(visit);
   }
@@ -242,8 +245,12 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     if (visitScrollRef.current?.visit !== visit) {
       visitScrollRef.current = createVisitScrollState(visit, (shownVisit) => {
         // A debounce that outlived its visit must not overwrite the current one's pill.
-        if (visitScrollRef.current?.visit === shownVisit)
+        if (
+          visitScrollRef.current?.visit === shownVisit &&
+          resolveTimelineIsAtEnd(legendListRef.current?.getState()) !== true
+        ) {
           setPill({ visit: shownVisit, show: true });
+        }
       });
     }
     return visitScrollRef.current;
@@ -586,21 +593,30 @@ export function useTimelineFollow(input: TimelineFollowInput) {
   const onIsAtEndChange = (isAtEnd: boolean) => {
     const scroll = visitScroll();
     if (!isAtEnd && readFollow().mode === "following") {
-      scroll.showScrollDebouncer.cancel();
-      setShowScrollToBottom(false);
+      // On an idle, unanchored thread whose end fell off-screen (e.g. expanded thoughts/tool
+      // calls or a stalled initial scroll), reveal the jump-to-bottom button after the settle
+      // debounce instead of hiding it forever.
+      if (activeRunningTurnId === null && timelineAnchorMessageId === null) {
+        scroll.showScrollDebouncer.maybeExecute();
+      } else {
+        scroll.showScrollDebouncer.cancel();
+        setShowScrollToBottom(false);
+      }
       return;
     }
     const { before, after } = followStore.dispatch(visit, {
       type: isAtEnd ? "reachedEnd" : "leftEnd",
     });
-    if (after === before) return;
     if (after.mode === "following") {
-      setTimelineAnchor(releaseChatTimelineAnchor);
       scroll.showScrollDebouncer.cancel();
       setShowScrollToBottom(false);
-    } else {
-      scroll.showScrollDebouncer.maybeExecute();
+      if (after !== before) {
+        setTimelineAnchor(releaseChatTimelineAnchor);
+      }
+      return;
     }
+    if (after === before) return;
+    scroll.showScrollDebouncer.maybeExecute();
   };
   const onIsAtEndChangeStable = useStableCallback(onIsAtEndChange);
 

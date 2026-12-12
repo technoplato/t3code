@@ -5401,7 +5401,7 @@ describe("default expansion settings", () => {
     expect(collapsedFold.some((row) => row.kind === "work-toggle")).toBe(false);
   });
 
-  it("expands tool call groups and folds when expandToolCallsByDefault is enabled and honors collapse overrides", () => {
+  it("expands tool call groups and folds when expandToolCallsByDefault is enabled without forcing reasoning-only folds open", () => {
     const rows = deriveMessagesTimelineRows({
       timelineEntries,
       latestRun,
@@ -5410,13 +5410,15 @@ describe("default expansion settings", () => {
       supportsConversationRollback: false,
       expandToolCallsByDefault: true,
     });
+    const thoughtFold = rows.find((row) => row.kind === "turn-fold" && row.runId === runThought);
     const toolsFold = rows.find((row) => row.kind === "turn-fold" && row.runId === runTools);
     const toggles = rows.filter((row) => row.kind === "work-toggle");
+    expect(thoughtFold).toMatchObject({ expanded: false });
     expect(toolsFold).toMatchObject({ expanded: true });
-    expect(toggles.length).toBe(2);
-    expect(toggles.every((row) => row.expanded)).toBe(true);
+    expect(toggles.length).toBe(1);
+    expect(toggles[0]).toMatchObject({ expanded: true });
 
-    const collapsedToolGroup = toggles[1]!;
+    const collapsedToolGroup = toggles[0]!;
     const afterCollapse = deriveMessagesTimelineRows({
       timelineEntries,
       latestRun,
@@ -5432,7 +5434,7 @@ describe("default expansion settings", () => {
       ),
     ).toMatchObject({ expanded: false });
 
-    // Zen hides tool calls outright, so the setting has nothing to open.
+    // Legacy Zen (no explicit thinkingVisibility) hides both tool calls and thinking.
     const zen = deriveMessagesTimelineRows({
       timelineEntries,
       latestRun,
@@ -5443,6 +5445,53 @@ describe("default expansion settings", () => {
       toolCallVisibility: "zen",
     });
     expect(zen.map((row) => row.kind).filter((kind) => kind !== "message")).toEqual([]);
+
+    // Explicit thinkingVisibility="expanded" in Zen reveals and expands thinking while keeping tool calls hidden.
+    const zenWithExpandedThinking = deriveMessagesTimelineRows({
+      timelineEntries,
+      latestRun,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      toolCallVisibility: "zen",
+      thinkingVisibility: "expanded",
+    });
+    expect(
+      zenWithExpandedThinking.some(
+        (row) =>
+          row.kind === "work" && row.groupedEntries.some((entry) => entry.itemType === "reasoning"),
+      ),
+    ).toBe(true);
+    expect(
+      zenWithExpandedThinking.some(
+        (row) =>
+          row.kind === "work" &&
+          row.groupedEntries.some((entry) => entry.itemType === "command_execution"),
+      ),
+    ).toBe(false);
+
+    // Explicit thinkingVisibility="hidden" in showAll hides thinking while keeping tool calls visible.
+    const hiddenThinking = deriveMessagesTimelineRows({
+      timelineEntries,
+      latestRun,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      toolCallVisibility: "showAll",
+      thinkingVisibility: "hidden",
+      expandToolCallsByDefault: true,
+    });
+    expect(
+      hiddenThinking.some(
+        (row) =>
+          row.kind === "work" && row.groupedEntries.some((entry) => entry.itemType === "reasoning"),
+      ),
+    ).toBe(false);
+    expect(
+      hiddenThinking.find((row) => row.kind === "turn-fold" && row.runId === runTools),
+    ).toMatchObject({
+      expanded: true,
+    });
   });
 
   it("keeps a settled turn fold open when the user already expanded a thinking trace or work group inside it", () => {

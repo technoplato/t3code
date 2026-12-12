@@ -48,9 +48,55 @@ interface NotificationState extends ThreadNotificationObservation {
   readonly subagentRequest: PendingSubagentRequest | null;
   readonly thread: EnvironmentThreadShell;
   readonly status: SidebarThreadStatus;
+  readonly lastVisitedAt: number | null;
+  readonly runCompletedAt: number | null;
 }
 
 type ToastId = ReturnType<typeof toastManager.add>;
+
+interface TrackedNotificationMetadata {
+  readonly kind: ThreadNotificationKind;
+  readonly requestId: string | null;
+  readonly notifiedAt: number | null;
+}
+
+interface PendingDesktopNotification extends TrackedNotificationMetadata {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly notification: Notification;
+}
+
+interface OpenThreadToast extends TrackedNotificationMetadata {
+  readonly id: ToastId;
+}
+
+function isThreadNotificationResolved(
+  entry: TrackedNotificationMetadata,
+  state: NotificationState | undefined,
+): boolean {
+  if (!state) return true;
+  if (state.thread.archivedAt !== null || state.raw.settledOverride === "settled") return true;
+  if (entry.kind === "completion") {
+    if (state.status === "working") return true;
+    if (
+      state.lastVisitedAt !== null &&
+      (entry.notifiedAt === null || state.lastVisitedAt >= entry.notifiedAt)
+    ) {
+      return true;
+    }
+    return !state.settled && state.attention === null;
+  }
+  if (state.attention === null) return true;
+  if (
+    entry.requestId === null &&
+    state.lastVisitedAt !== null &&
+    entry.notifiedAt !== null &&
+    state.lastVisitedAt >= entry.notifiedAt
+  ) {
+    return true;
+  }
+  return false;
+}
 
 interface WatchedEnvironment {
   unsubscribe: () => void;
@@ -67,33 +113,42 @@ export function startThreadNotifications(
   registry: AtomRegistry.AtomRegistry,
   router: AnyRouter,
 ): () => void {
-  const pending = new Map<
-    string,
-    { environmentId: EnvironmentId; threadId: ThreadId; notification: Notification }
-  >();
+  const pending = new Map<string, PendingDesktopNotification>();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
 
   const trackNotification = (
     environmentId: EnvironmentId,
-    threadId: ThreadId,
+    state: NotificationState,
+    kind: ThreadNotificationKind,
     notification: Notification,
   ) => {
     pending.get(notification.tag)?.notification.close();
-    pending.set(notification.tag, { environmentId, threadId, notification });
+    pending.set(notification.tag, {
+      environmentId,
+      threadId: state.thread.id,
+      notification,
+      kind,
+      requestId: state.requestId,
+      notifiedAt: state.completedAt ?? state.runCompletedAt,
+    });
     setNotificationBadge(pending.size);
   };
-  // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
-  const openToasts = new Map<string, Array<ToastId>>();
+  // Toast ids by thread key, so hiding, opening, remote-reading, or removing its environment closes them.
+  const openToasts = new Map<string, Array<OpenThreadToast>>();
   const forgetToast = (key: string, toastId: ToastId) => {
-    const remaining = (openToasts.get(key) ?? []).filter((id) => id !== toastId);
+    const remaining = (openToasts.get(key) ?? []).filter((entry) => entry.id !== toastId);
     if (remaining.length === 0) openToasts.delete(key);
     else openToasts.set(key, remaining);
   };
-  const closeToasts = (shouldClose: (key: string) => boolean) => {
-    for (const [key, toastIds] of openToasts) {
-      if (!shouldClose(key)) continue;
-      for (const toastId of toastIds) toastManager.close(toastId);
-      openToasts.delete(key);
+  const closeToasts = (shouldClose: (key: string, entry: OpenThreadToast) => boolean) => {
+    for (const [key, entries] of openToasts) {
+      const kept: Array<OpenThreadToast> = [];
+      for (const entry of entries) {
+        if (shouldClose(key, entry)) toastManager.close(entry.id);
+        else kept.push(entry);
+      }
+      if (kept.length === 0) openToasts.delete(key);
+      else openToasts.set(key, kept);
     }
   };
   const activeThread = () =>
@@ -106,6 +161,31 @@ export function startThreadNotifications(
     if (environmentId === undefined || threadId === undefined) return;
     const opened = threadKey({ environmentId, threadId });
     closeToasts((key) => key === opened);
+    const tag = threadNotificationTag(environmentId, threadId);
+    const entry = pending.get(tag);
+    if (entry) {
+      entry.notification.close();
+      pending.delete(tag);
+      setNotificationBadge(pending.size);
+    }
+  };
+  const closeResolvedForEnvironment = (
+    environmentId: EnvironmentId,
+    states: ReadonlyMap<ThreadId, NotificationState>,
+  ) => {
+    const count = pending.size;
+    for (const [tag, entry] of pending) {
+      if (entry.environmentId !== environmentId) continue;
+      if (!isThreadNotificationResolved(entry, states.get(entry.threadId))) continue;
+      entry.notification.close();
+      pending.delete(tag);
+    }
+    if (count !== pending.size) setNotificationBadge(pending.size);
+    closeToasts((key, entry) => {
+      const parsed = parseThreadKey(key);
+      if (parsed.environmentId !== environmentId) return false;
+      return isThreadNotificationResolved(entry, states.get(parsed.threadId));
+    });
   };
   // A notification shown before the tag filter turned on must not stay on screen. While hiding,
   // one whose thread left the live list (archived) cannot be judged, so it closes too.
@@ -199,7 +279,15 @@ export function startThreadNotifications(
           },
         },
       });
-      openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
+      openToasts.set(toastKey, [
+        ...(openToasts.get(toastKey) ?? []),
+        {
+          id: toastId,
+          kind,
+          requestId: state.requestId,
+          notifiedAt: state.completedAt ?? state.runCompletedAt,
+        },
+      ]);
       return;
     }
     if (
@@ -217,7 +305,7 @@ export function startThreadNotifications(
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
       });
-      trackNotification(environmentId, thread.id, notification);
+      trackNotification(environmentId, state, kind, notification);
       notification.addEventListener("click", () => {
         notification.close();
         window.focus();
@@ -285,8 +373,10 @@ export function startThreadNotifications(
       const completed = status === "ready" && thread.latestRun?.status === "completed";
       const settled = completed && !monitorHoldsWakeCompletion(rawThread);
       const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
-      const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
-      const state = {
+      const runCompletedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
+      const parsedLastVisitedAt = Date.parse(thread.lastVisitedAt ?? "");
+      const lastVisitedAt = Number.isFinite(parsedLastVisitedAt) ? parsedLastVisitedAt : null;
+      const state: NotificationState = {
         raw: rawThread,
         subagentRequest,
         thread,
@@ -294,7 +384,9 @@ export function startThreadNotifications(
         attention,
         requestId,
         settled,
-        completedAt: settled ? completedAt : null,
+        completedAt: settled ? runCompletedAt : null,
+        runCompletedAt,
+        lastVisitedAt,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);
@@ -303,11 +395,16 @@ export function startThreadNotifications(
     entry.reconnecting = false;
     entry.previous = next;
     entry.gate.retain(new Set(next.keys()));
+    closeResolvedForEnvironment(environmentId, next);
     const now = Date.now();
     for (const [prior, state] of changed) {
+      const completionAlreadyVisited =
+        state.completedAt !== null &&
+        state.lastVisitedAt !== null &&
+        state.lastVisitedAt >= state.completedAt;
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
-        quiet: state.raw.latestRunStopRequested === true,
+        quiet: state.raw.latestRunStopRequested === true || completionAlreadyVisited,
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }

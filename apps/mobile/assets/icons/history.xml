@@ -1,0 +1,7 @@
+<!-- Material Icons history (Apache-2.0) as fill-only vector for Expo UI Compose Icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#000000"
+        android:pathData="M13,3 A9,9 0 0,0 4,12 L1,12 L4.89,15.89 L4.96,16.03 L9,12 L6,12 A7,7 0 1,1 8.06,16.94 L6.64,18.36 A9,9 0 1,0 13,3 Z M12,8 L12,13 L16.28,15.54 L17,14.33 L13.5,12.25 L13.5,8 L12,8 Z" />
+</vector>

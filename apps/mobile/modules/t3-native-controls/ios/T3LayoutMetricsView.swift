@@ -18,15 +18,18 @@ final class T3LayoutMetricsView: ExpoView {
     // Xcode 27.0 has Swift 6.4 but the 27.0 SDK (UIKit 9127.0.84), so gate on the SDK.
     #if canImport(UIKit, _version: 9127.0.85)
     if #available(iOS 27.1, *) {
-      hasHinge = nil
-      addInteraction(UIHingeInteraction { [weak self] _, update in
-        guard let self, self.window != nil else { return }
-        // Capability survives temporary detachment and does not follow the hinge angle.
-        let hasHinge = self.hasHinge == true || update.hinge != nil
-        guard self.hasHinge != hasHinge else { return }
-        self.hasHinge = hasHinge
-        self.publishMetrics()
-      })
+      // Vision Pro and iPad never have a foldable hinge; avoid waiting 250ms before publishing initial metrics.
+      if !T3VisionRuntime.isRunningOnVision && traitCollection.userInterfaceIdiom != .pad {
+        hasHinge = nil
+        addInteraction(UIHingeInteraction { [weak self] _, update in
+          guard let self, self.window != nil else { return }
+          // Capability survives temporary detachment and does not follow the hinge angle.
+          let hasHinge = self.hasHinge == true || update.hinge != nil
+          guard self.hasHinge != hasHinge else { return }
+          self.hasHinge = hasHinge
+          self.publishMetrics()
+        })
+      }
       registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (view: T3LayoutMetricsView, _: UITraitCollection) in
         view.publishMetrics()
       }

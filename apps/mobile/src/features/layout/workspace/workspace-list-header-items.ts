@@ -27,6 +27,8 @@ function toNativeHeaderMenuItems(items: ReadonlyArray<AppBarMenuItem>): NativeHe
           type: "action" as const,
           label: item.title,
           description: item.subtitle,
+          icon: item.icon ? sfSymbolIcon(item.icon) : undefined,
+          disabled: item.disabled,
           onPress: item.onPress,
           state: item.selected ? ("on" as const) : undefined,
         },
@@ -35,6 +37,10 @@ function toNativeHeaderMenuItems(items: ReadonlyArray<AppBarMenuItem>): NativeHe
 
 /** The sidebar column's bar items, as native header items so the title can size around them. */
 export function createWorkspaceListHeaderItems(input: {
+  readonly history?: {
+    readonly title: string;
+    readonly onPress: () => void;
+  };
   readonly filter: {
     readonly accessibilityLabel: string;
     readonly icon: string;
@@ -46,6 +52,19 @@ export function createWorkspaceListHeaderItems(input: {
 }): NativeStackHeaderItem[] {
   const resolve = input.resolve ?? m;
   return [
+    ...(input.history
+      ? [
+          withNativeGlassHeaderItem({
+            type: "button",
+            axisBehavior: "horizontalOnly",
+            label: input.history.title,
+            accessibilityLabel: input.history.title,
+            icon: sfSymbolIcon("clock.arrow.circlepath"),
+            visibilityPriority: "high",
+            onPress: input.history.onPress,
+          }),
+        ]
+      : []),
     withNativeGlassHeaderItem({
       type: "menu",
       axisBehavior: "horizontalOnly",

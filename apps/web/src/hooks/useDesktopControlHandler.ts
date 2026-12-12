@@ -6,8 +6,10 @@ import { getClientSettings, updateClientSettings } from "./useSettings";
 import { getDesktopChatControl, getDesktopSidebarControl } from "../lib/desktopControlBridge";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProjects, readThreadShells } from "../state/entities";
-import { environmentThreadDetails } from "../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../state/threads";
+import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { newMessageId } from "../lib/utils";
 
 function readLatestAssistantMessageForThread(ref: ScopedThreadRef): {
   readonly text: string;
@@ -28,6 +30,9 @@ function readLatestAssistantMessageForThread(ref: ScopedThreadRef): {
 
 export function useDesktopControlHandler() {
   const router = useRouter();
+  const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
 
   const handle = (request: DesktopAppControlRequest) =>
     handleDesktopAppControlRequest(request, {
@@ -50,9 +55,34 @@ export function useDesktopControlHandler() {
       readThreads: readThreadShells,
       readProjects,
       readLatestAssistantMessage: readLatestAssistantMessageForThread,
+      sendMessageToThread: async (ref, text, mode) => {
+        const thread = readThreadShells().find(
+          (candidate) =>
+            candidate.id === ref.threadId && candidate.environmentId === ref.environmentId,
+        );
+        const result = await startThreadTurn({
+          environmentId: ref.environmentId,
+          input: {
+            threadId: ref.threadId,
+            message: {
+              messageId: newMessageId(),
+              role: "user",
+              text,
+              attachments: [],
+            },
+            ...(thread?.modelSelection ? { modelSelection: thread.modelSelection } : {}),
+            runtimeMode: thread?.runtimeMode ?? "approval-required",
+            interactionMode: thread?.interactionMode ?? "default",
+            dispatchMode: mode,
+            createdAt: new Date().toISOString(),
+          },
+        });
+        return result._tag === "Success";
+      },
       getSettings: () => {
         const settings = getClientSettings();
         return {
+          thinkingVisibility: settings.thinkingVisibility,
           expandThinkingByDefault: settings.expandThinkingByDefault,
           expandToolCallsByDefault: settings.expandToolCallsByDefault,
           workLogScrollHeight: settings.workLogScrollHeight,

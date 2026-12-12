@@ -43,6 +43,7 @@ import {
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle";
 import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestShareBar";
 import { LinkRequestCard } from "./LinkRequestCard";
+import { ThreadInlineAssetPreviews } from "./ThreadInlineAssetPreviews";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import {
@@ -84,7 +85,11 @@ import {
   type ScheduledTaskId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import type { ToolCallVisibility, WorkLogScrollHeight } from "@t3tools/contracts/settings";
+import type {
+  ThinkingVisibility,
+  ToolCallVisibility,
+  WorkLogScrollHeight,
+} from "@t3tools/contracts/settings";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import { hasThreadLinks, hostedThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { PROMPT_LINK_MAX_PROMPT_LENGTH } from "@t3tools/shared/promptLinks";
@@ -176,7 +181,7 @@ import {
   sentImageHandoff,
   type SentImageHandoff,
 } from "../../lib/sentImageHandoff";
-import { messageImageGallery } from "./messageImageGallery";
+import { messageImageGallery, threadFeedImageGallery } from "./messageImageGallery";
 import { MARKDOWN_IMAGE_MAX_WIDTH, resolveMarkdownImageDisplaySize } from "./markdownImageSize";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { inlineFilePreviewKind, isPdfFile } from "../../lib/filePreview";
@@ -243,6 +248,8 @@ import {
   threadFeedCompactionLabels,
   failedFeedRunIds,
   deriveThreadFeedPresentation,
+  resetMobileReasoningDisclosures,
+  resetMobileToolCallDisclosures,
   threadFeedRunIsUnsettled,
   isContextCompactionActivityGroup,
   isContextHandoffActivityGroup,
@@ -358,6 +365,9 @@ import { loopbackUrlForDevice } from "../browser/browserTabs";
 import { useOpenLocalPreview } from "../browser/useOpenLocalPreview";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import {
+  classifyThreadFeedEndState,
+  didWorkLogGeometryExpand,
+  THREAD_FEED_FOLLOW_STALL_DEBOUNCE_MS,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD,
 } from "./threadFeedEndFollow";
@@ -392,8 +402,15 @@ export interface ThreadFeedHistoryControls {
 
 export interface ThreadFeedProps {
   readonly toolCallVisibility?: ToolCallVisibility;
+  readonly thinkingVisibility?: ThinkingVisibility;
+  readonly thinkingDisclosureEpoch?: number;
+  readonly toolCallDisclosureEpoch?: number;
   readonly expandThinkingByDefault?: boolean;
   readonly expandToolCallsByDefault?: boolean;
+  readonly expandInlineAssetsByDefault?: boolean;
+  readonly globalExpandToolCallsByDefault?: boolean;
+  readonly onSetThreadToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
+  readonly onSetGlobalToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
   readonly workLogScrollHeight?: WorkLogScrollHeight;
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly preparingWorktree?: boolean;
@@ -422,7 +439,15 @@ export interface ThreadFeedProps {
    * `onJumpedToMessage`. A new object jumps again, even to the same message.
    */
   readonly jump?: { readonly messageId: MessageId; readonly from: number | null } | null;
+  /** True while earlier history is still loading for an opening jump so the feed stays hidden. */
+  readonly jumpPending?: boolean;
+  /** Bumped when the user explicitly jumps back to the end (scroll-to-end button or message send). */
+  readonly endFollowResetEpoch?: number;
   readonly onJumpedToMessage?: () => void;
+  /** Called when the user actively initiates a scroll (drag, status-bar tap, accessibility scroll). */
+  readonly onUserScroll?: () => void;
+  /** Called on scroll ticks so debounced scroll persistence waits for momentum to settle. */
+  readonly onScrollActivity?: () => void;
   /** Receives the steps that move the feed from one message to the next. */
   readonly messageStepRef?: RefObject<ThreadMessageStepControl | null>;
   /** Receives the reader of the rows that show, for the client view report. */
@@ -480,6 +505,36 @@ function UserMessageCopyButton(props: {
     >
       {button}
     </Menu>
+  );
+}
+
+function MessageShareActionButton(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly messageId: MessageId;
+  readonly iconColor: ColorValue;
+  readonly buttonSize: number;
+  readonly iconSize: number;
+}) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt("Share message")}
+      hitSlop={8}
+      style={{ width: props.buttonSize, height: props.buttonSize }}
+      className="items-center justify-center"
+      onPress={() => {
+        navigation.navigate("ThreadShare", {
+          environmentId: props.environmentId,
+          threadId: props.threadId,
+          messageId: props.messageId,
+        });
+      }}
+    >
+      <SymbolView name="square.and.arrow.up" size={props.iconSize} tintColor={props.iconColor} />
+    </Pressable>
   );
 }
 
@@ -2029,6 +2084,10 @@ function renderFeedEntry(
     readonly expandedWorkRows: Record<string, boolean>;
     readonly expandThinkingByDefault: boolean;
     readonly expandToolCallsByDefault: boolean;
+    readonly expandInlineAssetsByDefault: boolean;
+    readonly globalExpandToolCallsByDefault: boolean;
+    readonly onSetThreadToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
+    readonly onSetGlobalToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
     readonly workLogScrollHeight: WorkLogScrollHeight;
     readonly workRowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
     readonly workGroupScrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
@@ -2241,6 +2300,13 @@ function renderFeedEntry(
         hasFailure={entry.hasFailure}
         shimmer={entry.shimmer}
         thought={entry.thought}
+        globalExpandToolCallsByDefault={props.globalExpandToolCallsByDefault}
+        onSetThreadToolCallsExpanded={
+          entry.summaryKind !== "reasoning" ? props.onSetThreadToolCallsExpanded : undefined
+        }
+        onSetGlobalToolCallsExpanded={
+          entry.summaryKind !== "reasoning" ? props.onSetGlobalToolCallsExpanded : undefined
+        }
         trailing={
           entry.checkpointSummary ? (
             <TurnDiffStat
@@ -2634,6 +2700,18 @@ function renderFeedEntry(
               ) : null}
             </View>
           ) : null}
+          {bubbleBodyVisible && renderedText.trim().length > 0 ? (
+            <View style={{ width: props.duoColumns ? "85%" : props.userBubbleMaxWidth }}>
+              <ThreadInlineAssetPreviews
+                markdown={renderedText}
+                enabled={props.expandInlineAssetsByDefault}
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                workspaceRoot={props.workspaceRoot}
+                onPressPreview={props.onPressPreview}
+              />
+            </View>
+          ) : null}
           {bubbleBodyVisible ? (
             <View className="mt-1 flex-row items-center justify-end gap-1 pr-0.5">
               {foldRowId !== null && senderRef ? (
@@ -2707,6 +2785,16 @@ function renderFeedEntry(
                   tintColor={iconSubtleColor}
                 />
               ) : null}
+              {!entry.pendingMessage ? (
+                <MessageShareActionButton
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                  messageId={message.id}
+                  iconColor={iconSubtleColor}
+                  buttonSize={28}
+                  iconSize={13}
+                />
+              ) : null}
             </View>
           ) : null}
         </Animated.View>
@@ -2744,6 +2832,18 @@ function renderFeedEntry(
             />
           </MarkdownImageAvailableWidthContext>
         ) : null}
+        {renderedText.trim().length > 0 ? (
+          <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
+            <ThreadInlineAssetPreviews
+              markdown={renderedText}
+              enabled={props.expandInlineAssetsByDefault}
+              environmentId={props.environmentId}
+              threadId={props.threadId}
+              workspaceRoot={props.workspaceRoot}
+              onPressPreview={props.onPressPreview}
+            />
+          </MarkdownImageAvailableWidthContext>
+        ) : null}
         <MessageAttachmentList
           attachments={attachments}
           environmentId={props.environmentId}
@@ -2762,6 +2862,14 @@ function renderFeedEntry(
               accessibilityLabel={m(msg("Copy message"))}
               text={renderedText}
               tintColor={iconSubtleColor}
+              buttonSize={props.replyActionSize.button}
+              iconSize={props.replyActionSize.icon}
+            />
+            <MessageShareActionButton
+              environmentId={props.environmentId}
+              threadId={props.threadId}
+              messageId={message.id}
+              iconColor={iconSubtleColor}
               buttonSize={props.replyActionSize.button}
               iconSize={props.replyActionSize.icon}
             />
@@ -2800,6 +2908,9 @@ function renderFeedEntry(
       groupExpandedByUser={groupExpandedByUser}
       expandThinkingByDefault={props.expandThinkingByDefault}
       expandToolCallsByDefault={props.expandToolCallsByDefault}
+      globalExpandToolCallsByDefault={props.globalExpandToolCallsByDefault}
+      onSetThreadToolCallsExpanded={props.onSetThreadToolCallsExpanded}
+      onSetGlobalToolCallsExpanded={props.onSetGlobalToolCallsExpanded}
       workLogScrollHeight={props.workLogScrollHeight}
       rowSizing={props.workRowSizing}
       scrollPositions={props.workGroupScrollPositions}
@@ -3123,6 +3234,9 @@ function useThreadFeedPresentation(
       feedCache,
       {
         toolCallVisibility: props.toolCallVisibility ?? "showAll",
+        ...(props.thinkingVisibility !== undefined
+          ? { thinkingVisibility: props.thinkingVisibility }
+          : {}),
         revealedMessageId,
         expandThinkingByDefault: props.expandThinkingByDefault ?? false,
         expandToolCallsByDefault: props.expandToolCallsByDefault ?? false,
@@ -3310,6 +3424,57 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     collapsedTurnIds,
     revealedMessageId,
   } = interactionState;
+  const effectiveThinkingKey = `${props.thinkingVisibility ?? (props.expandThinkingByDefault ? "expanded" : "collapsed")}:${props.thinkingDisclosureEpoch ?? 0}`;
+  const [appliedThinkingState, setAppliedThinkingState] = useState({
+    threadId: props.threadId,
+    key: effectiveThinkingKey,
+  });
+  if (appliedThinkingState.threadId !== props.threadId) {
+    setAppliedThinkingState({ threadId: props.threadId, key: effectiveThinkingKey });
+  } else if (appliedThinkingState.key !== effectiveThinkingKey) {
+    const reconciled = resetMobileReasoningDisclosures({
+      feed: props.feed,
+      expandedWorkGroups,
+      expandedWorkRows,
+      collapsedTurnIds,
+      expandThinkingByDefault:
+        props.thinkingVisibility !== undefined
+          ? props.thinkingVisibility === "expanded"
+          : (props.expandThinkingByDefault ?? false),
+    });
+    setInteractionState((current) => ({
+      ...current,
+      expandedWorkGroups: reconciled.expandedWorkGroups,
+      expandedWorkRows: reconciled.expandedWorkRows,
+      collapsedTurnIds: reconciled.collapsedTurnIds,
+    }));
+    setAppliedThinkingState({ threadId: props.threadId, key: effectiveThinkingKey });
+  }
+  const effectiveToolCallsKey = `${props.expandToolCallsByDefault ? "expanded" : "collapsed"}:${props.toolCallDisclosureEpoch ?? 0}`;
+  const [appliedToolCallsState, setAppliedToolCallsState] = useState({
+    threadId: props.threadId,
+    key: effectiveToolCallsKey,
+  });
+  if (appliedToolCallsState.threadId !== props.threadId) {
+    setAppliedToolCallsState({ threadId: props.threadId, key: effectiveToolCallsKey });
+  } else if (appliedToolCallsState.key !== effectiveToolCallsKey) {
+    const reconciled = resetMobileToolCallDisclosures({
+      feed: props.feed,
+      expandedWorkGroups,
+      expandedWorkRows,
+      expandedTurnIds,
+      collapsedTurnIds,
+      expandToolCallsByDefault: props.expandToolCallsByDefault ?? false,
+    });
+    setInteractionState((current) => ({
+      ...current,
+      expandedWorkGroups: reconciled.expandedWorkGroups,
+      expandedWorkRows: reconciled.expandedWorkRows,
+      expandedTurnIds: reconciled.expandedTurnIds,
+      collapsedTurnIds: reconciled.collapsedTurnIds,
+    }));
+    setAppliedToolCallsState({ threadId: props.threadId, key: effectiveToolCallsKey });
+  }
   const markdownLinkRequest = useRef<AbortController | null>(null);
   const onInlinePlaybackStart = () => {
     markdownLinkRequest.current?.abort();
@@ -3957,8 +4122,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     copiedRowId,
     expandedWorkGroups,
     expandedWorkRows,
+    thinkingVisibility: props.thinkingVisibility,
+    thinkingDisclosureEpoch: props.thinkingDisclosureEpoch ?? 0,
+    toolCallDisclosureEpoch: props.toolCallDisclosureEpoch ?? 0,
     expandThinkingByDefault: props.expandThinkingByDefault ?? false,
     expandToolCallsByDefault: props.expandToolCallsByDefault ?? false,
+    globalExpandToolCallsByDefault: props.globalExpandToolCallsByDefault ?? false,
     workLogScrollHeight: props.workLogScrollHeight ?? "default",
     workRowSizing,
     iconSubtleColor,
@@ -3984,18 +4153,60 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
+  const showingUnavailablePlaceholder =
+    props.contentPresentation.kind === "unavailable" && props.queuedMessages.length === 0;
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const followStallTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const metricsStateRef = useRef({ settling, feedThreadKey, onIsAtEndChange });
+  const clearFollowStallTimer = () => {
+    if (followStallTimer.current !== null) {
+      clearTimeout(followStallTimer.current);
+      followStallTimer.current = null;
+    }
+  };
   const reportMetrics = (ready: boolean) => {
     const state = listRef.current?.getState();
     if (!state) return;
-    // A feed opening at a linked message stays hidden until that jump lands, not at the end
-    // it starts from; the jump reveals it.
-    if (settling && ready && !props.jump && (state.distanceFromEnd <= 2 || !state.isFollowingEnd)) {
+    // A feed opening at a linked message or remembered position stays hidden until that jump
+    // lands, not at the end it starts from; the jump reveals it.
+    if (
+      settling &&
+      ready &&
+      !props.jump &&
+      !props.jumpPending &&
+      (state.distanceFromEnd <= 2 || !state.isFollowingEnd)
+    ) {
       setLandedListKey(feedThreadKey);
     }
-    // Offset 0 before the first positioning, and the gaps while rows measure in, are not the
-    // user leaving the end; only a scroll away stops end following.
-    onIsAtEndChange?.(settling || state.isAtEnd || state.isFollowingEnd);
+    const endState = classifyThreadFeedEndState({
+      settling,
+      isAtEnd: state.isAtEnd,
+      isFollowingEnd: state.isFollowingEnd,
+    });
+    if (endState === "at-end") {
+      clearFollowStallTimer();
+      onIsAtEndChange?.(true);
+      return;
+    }
+    if (endState === "away") {
+      clearFollowStallTimer();
+      onIsAtEndChange?.(false);
+      return;
+    }
+    // Offset 0 before initial positioning and 1-frame streaming gaps catch up immediately;
+    // if end following stays stalled off the end (e.g. expanded thoughts or tool calls),
+    // reveal the jump-to-bottom and message-step buttons after the settle window.
+    if (followStallTimer.current === null) {
+      const scheduledThreadKey = feedThreadKey;
+      followStallTimer.current = setTimeout(() => {
+        followStallTimer.current = null;
+        const current = metricsStateRef.current;
+        if (current.feedThreadKey !== scheduledThreadKey || current.settling) return;
+        const latest = listRef.current?.getState();
+        if (!latest || latest.isAtEnd) return;
+        current.onIsAtEndChange?.(false);
+      }, THREAD_FEED_FOLLOW_STALL_DEBOUNCE_MS);
+    }
   };
   const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -4003,11 +4214,21 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       event.nativeEvent.contentOffset.y + (usesNativeAutomaticInsets ? barInset : 0) > 6,
     );
     handleMetricsChange();
+    props.onScrollActivity?.();
     // Not a gesture: a streaming reply scrolls the feed too.
     touchClientView();
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the list's end state to report it to the parent
   useLayoutEffect(() => {
+    if (
+      metricsStateRef.current.feedThreadKey !== feedThreadKey &&
+      followStallTimer.current !== null
+    ) {
+      clearTimeout(followStallTimer.current);
+      followStallTimer.current = null;
+    }
+    metricsStateRef.current = { settling, feedThreadKey, onIsAtEndChange };
+    if (showingUnavailablePlaceholder) return;
     const state = listRef.current?.getState();
     if (!state) return;
     handleMetricsChange();
@@ -4021,11 +4242,19 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     return () => {
       for (const stop of stops) stop();
     };
-  }, [listRef, handleMetricsChange]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the landing fallback timer when the feed unmounts
+  }, [
+    listRef,
+    handleMetricsChange,
+    settling,
+    feedThreadKey,
+    onIsAtEndChange,
+    showingUnavailablePlaceholder,
+  ]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending feed timers when the feed unmounts
   useEffect(
     () => () => {
       if (landingFallback.current !== null) clearTimeout(landingFallback.current);
+      if (followStallTimer.current !== null) clearTimeout(followStallTimer.current);
     },
     [],
   );
@@ -4111,6 +4340,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     ? presentedFeed.findIndex((entry) => threadFeedEntryMatchesJumpId(entry, jumpToMessageId))
     : null;
   const jumpLanding = useRef<ThreadFeedJumpLanding | null>(null);
+  const [holdOffEndAfterJumpKey, setHoldOffEndAfterJumpKey] = useState<string | null>(null);
+  const [lastEndFollowResetEpoch, setLastEndFollowResetEpoch] = useState(
+    props.endFollowResetEpoch ?? 0,
+  );
+  if ((props.endFollowResetEpoch ?? 0) !== lastEndFollowResetEpoch) {
+    setLastEndFollowResetEpoch(props.endFollowResetEpoch ?? 0);
+    if (holdOffEndAfterJumpKey !== null) setHoldOffEndAfterJumpKey(null);
+  }
+  if (props.sendingWithKeyboard && holdOffEndAfterJumpKey !== null) {
+    setHoldOffEndAfterJumpKey(null);
+  }
   const landJump = useEffectEvent((index: number, from: number | null) => {
     const list = listRef.current;
     if (!list) return;
@@ -4122,6 +4362,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       listContentInsetTop,
       onLanded: () => {
         if (listRef.current !== list) return;
+        // Keep LegendList's end-maintenance paused after landing on a new answer or remembered
+        // position until the user explicitly scrolls or jumps back to the end.
+        setHoldOffEndAfterJumpKey(feedThreadKey);
         // The feed opened hidden; it shows once it is where the link points.
         setLandedListKey(feedThreadKey);
         props.onJumpedToMessage?.();
@@ -4146,6 +4389,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     messageStepper.clearLanded();
     messageStepPaging.cancel();
     jumpLanding.current?.release();
+    if (holdOffEndAfterJumpKey !== null) setHoldOffEndAfterJumpKey(null);
+    props.onUserScroll?.();
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the history paging each committed history state, so a tapped step waiting on a page takes it once it lands
   useLayoutEffect(() => {
@@ -4155,7 +4400,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // the feed opens or lands a linked message, whose position the new rows would move.
   const handleStartReached = () => {
     const history = props.historyControls;
-    if (settling || jumpReady || !history?.hasMoreHistory) return;
+    if (settling || jumpReady || props.jumpPending || !history?.hasMoreHistory) return;
     if (history.loading || history.error !== null) return;
     messageStepPaging.prefetch();
   };
@@ -4311,6 +4556,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (disclosureMotionRef.current && !disclosureMotionRef.current.playing) {
       settleDisclosureAfterLayout();
     }
+    handleMetricsChange();
   };
 
   const onCopyWorkRow = (rowId: string, value: string) => {
@@ -4398,7 +4644,20 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
 
   const onPressPreview = (source: FilePreviewSource) => {
     markdownLinkRequest.current?.abort();
-    openPreview(markdownLinkScope, { file: source });
+    const widenedSource =
+      source.kind === "image"
+        ? {
+            ...source,
+            gallery: threadFeedImageGallery(props.feed, {
+              environmentId: props.environmentId,
+              threadId: props.threadId,
+              workspaceRoot: props.workspaceRoot,
+              queuedMessages: props.queuedMessages,
+              extraGallery: source.gallery,
+            }),
+          }
+        : source;
+    openPreview(markdownLinkScope, { file: widenedSource });
   };
 
   const expandThinkingByDefault = props.expandThinkingByDefault ?? false;
@@ -4482,9 +4741,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     windowHeight,
   ).workGroupMaxHeight;
   const hasHtmlRenders = presentedFeed.some((entry) => entry.type === "html-render");
+  const thinkingVisibilityProp = props.thinkingVisibility;
+  const thinkingDisclosureEpochProp = props.thinkingDisclosureEpoch ?? 0;
+  const toolCallDisclosureEpochProp = props.toolCallDisclosureEpoch ?? 0;
   const previousRowGeometry = useRef({
     textSizeKey,
     contentWidth,
+    thinkingVisibility: thinkingVisibilityProp,
+    thinkingDisclosureEpoch: thinkingDisclosureEpochProp,
+    toolCallDisclosureEpoch: toolCallDisclosureEpochProp,
     expandThinkingByDefault,
     expandToolCallsByDefault,
     workLogScrollHeight,
@@ -4496,6 +4761,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (
       previous.textSizeKey === textSizeKey &&
       previous.contentWidth === contentWidth &&
+      previous.thinkingVisibility === thinkingVisibilityProp &&
+      previous.thinkingDisclosureEpoch === thinkingDisclosureEpochProp &&
+      previous.toolCallDisclosureEpoch === toolCallDisclosureEpochProp &&
       previous.expandThinkingByDefault === expandThinkingByDefault &&
       previous.expandToolCallsByDefault === expandToolCallsByDefault &&
       previous.workLogScrollHeight === workLogScrollHeight &&
@@ -4505,29 +4773,57 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     previousRowGeometry.current = {
       textSizeKey,
       contentWidth,
+      thinkingVisibility: thinkingVisibilityProp,
+      thinkingDisclosureEpoch: thinkingDisclosureEpochProp,
+      toolCallDisclosureEpoch: toolCallDisclosureEpochProp,
       expandThinkingByDefault,
       expandToolCallsByDefault,
       workLogScrollHeight,
       workGroupMaxHeight,
     };
+    const list = listRef.current;
+    const working = props.activeWorkStartedAt !== null || props.runlessWorkActive === true;
+    if (
+      list &&
+      didWorkLogGeometryExpand(previous, {
+        thinkingVisibility: thinkingVisibilityProp,
+        expandThinkingByDefault,
+        expandToolCallsByDefault,
+        workLogScrollHeight,
+      }) &&
+      !(working && list.getState().isFollowingEnd)
+    ) {
+      list.cancelScroll();
+      list.anchorVisibleContent();
+    }
     if (
       previous.textSizeKey !== textSizeKey ||
+      previous.thinkingVisibility !== thinkingVisibilityProp ||
+      previous.thinkingDisclosureEpoch !== thinkingDisclosureEpochProp ||
+      previous.toolCallDisclosureEpoch !== toolCallDisclosureEpochProp ||
       previous.expandThinkingByDefault !== expandThinkingByDefault ||
       previous.expandToolCallsByDefault !== expandToolCallsByDefault ||
       previous.workLogScrollHeight !== workLogScrollHeight ||
       previous.workGroupMaxHeight !== workGroupMaxHeight ||
       hasHtmlRenders
     ) {
-      listRef.current?.clearCaches({ mode: "sizes" });
+      list?.clearCaches({ mode: "sizes" });
+      handleMetricsChange();
     }
   }, [
     textSizeKey,
     contentWidth,
+    thinkingVisibilityProp,
+    thinkingDisclosureEpochProp,
+    toolCallDisclosureEpochProp,
     expandThinkingByDefault,
     expandToolCallsByDefault,
     workLogScrollHeight,
     workGroupMaxHeight,
     hasHtmlRenders,
+    props.activeWorkStartedAt,
+    props.runlessWorkActive,
+    handleMetricsChange,
     listRef,
   ]);
 
@@ -4584,6 +4880,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             expandedWorkRows,
             expandThinkingByDefault,
             expandToolCallsByDefault,
+            expandInlineAssetsByDefault: props.expandInlineAssetsByDefault ?? true,
+            globalExpandToolCallsByDefault: props.globalExpandToolCallsByDefault ?? false,
+            onSetThreadToolCallsExpanded: props.onSetThreadToolCallsExpanded,
+            onSetGlobalToolCallsExpanded: props.onSetGlobalToolCallsExpanded,
             workLogScrollHeight,
             workRowSizing,
             workGroupScrollPositions,
@@ -4675,7 +4975,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             keyboardOffset={props.keyboardOffset}
             {...(usesNativeAutomaticInsets ? { contentInset: { top: anchorTopInset } } : {})}
             freeze={props.freeze}
-            maintainScrollAtEnd={jumpReady ? false : THREAD_FEED_MAINTAIN_SCROLL_AT_END}
+            maintainScrollAtEnd={
+              jumpReady || props.jumpPending || holdOffEndAfterJumpKey === feedThreadKey
+                ? false
+                : THREAD_FEED_MAINTAIN_SCROLL_AT_END
+            }
             maintainScrollAtEndThreshold={THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD}
             maintainVisibleContentPosition
             data={groupedFeed}
@@ -4703,7 +5007,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             drawDistance={500}
             {...(retainedMediaRowId ? { alwaysRender: { keys: [retainedMediaRowId] } } : {})}
             keyboardShouldPersistTaps="always"
-            keyboardDismissMode="none"
+            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
             // Android scrolls a tapped selectable message into view when it takes focus, which reads
             // as a user scroll and drops end following before the keyboard closes.
             scrollsChildToFocus={false}
@@ -4720,6 +5024,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               setLoadedListKey(feedThreadKey);
               reportMetrics(true);
               // Never leave the feed hidden if end following stalls short of the end.
+              if (landingFallback.current !== null) clearTimeout(landingFallback.current);
               landingFallback.current = setTimeout(() => setLandedListKey(feedThreadKey), 1000);
             }}
             onLayout={handleMetricsChange}

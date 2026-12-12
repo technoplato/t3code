@@ -65,8 +65,6 @@ export function IssueCommentComposer(props: {
   const textStyle = useComposerTextStyle(bodyText);
   const chrome = useComposerChrome();
   const [focused, setFocused] = useState(false);
-  // Animate only while typing, as the thread composer does; a restored draft lands in place.
-  const compactEditor = useCompactComposerEditor(bodyText, draft, Platform.OS === "ios" && focused);
   const voiceInput = useVoiceInputController({
     ownerKey: props.ownerKey,
     label: props.label,
@@ -81,6 +79,13 @@ export function IssueCommentComposer(props: {
     voiceInput.elapsedSeconds,
   );
   const dictating = voicePresentation.statusKind === "active";
+  // Animate only while typing or toggling dictation; a restored draft lands in place.
+  const compactEditor = useCompactComposerEditor(
+    bodyText,
+    draft,
+    Platform.OS === "ios" && (focused || dictating),
+    { forceCollapsed: dictating },
+  );
   const locked = props.posting || voiceInput.blocksSubmission;
   const canSend = props.blocked === null && !locked && draft.trim().length > 0;
 

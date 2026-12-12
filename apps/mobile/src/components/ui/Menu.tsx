@@ -4,6 +4,7 @@ import {
   isValidElement,
   useMemo,
   useRef,
+  useState,
   type ComponentProps,
   type ReactElement,
 } from "react";
@@ -12,6 +13,7 @@ import { withUniwind } from "uniwind";
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { withMenuActionIconColors } from "../../lib/menu-action-colors";
 import type { MenuProps } from "./Menu.types";
+import { MenuInteractionHighlightContext } from "./RowPressable";
 
 const ThemedMenuView = withUniwind(
   function NativeMenuView({
@@ -46,6 +48,7 @@ export function Menu(props: MenuProps) {
   const isDarkMode = themeAppearance === "dark";
   const menuPress = useRef({ isPreparing: false, isOpen: false, suppressPress: false });
   const pendingPress = useRef<(() => void) | null>(null);
+  const [menuHighlighted, setMenuHighlighted] = useState(false);
 
   const { className: _className, ...menuProps } = props;
   let children = menuProps.children;
@@ -58,6 +61,9 @@ export function Menu(props: MenuProps) {
         menuPress.current.isPreparing = false;
         menuPress.current.suppressPress = menuPress.current.isOpen;
         pendingPress.current = null;
+        if (!menuPress.current.isOpen) {
+          setMenuHighlighted(false);
+        }
         child.props.onTouchStart?.(event);
       },
       onPress: (event) => {
@@ -78,6 +84,7 @@ export function Menu(props: MenuProps) {
     /* oxlint-enable react/refs */
     menuProps.onMenuInteractionStart = () => {
       menuPress.current.isPreparing = true;
+      setMenuHighlighted(true);
       props.onMenuInteractionStart?.();
     };
     menuProps.onOpenMenu = () => {
@@ -85,11 +92,13 @@ export function Menu(props: MenuProps) {
       menuPress.current.isOpen = true;
       menuPress.current.suppressPress = true;
       pendingPress.current = null;
+      setMenuHighlighted(true);
       props.onOpenMenu?.();
     };
     menuProps.onCloseMenu = () => {
       menuPress.current.isPreparing = false;
       menuPress.current.isOpen = false;
+      setMenuHighlighted(false);
       // Keep cancellation through finger-up even if the menu dismisses first.
       const press = pendingPress.current;
       pendingPress.current = null;
@@ -106,7 +115,13 @@ export function Menu(props: MenuProps) {
       destructiveIconColorClassName="accent-danger-foreground"
       themeVariant={isDarkMode ? "dark" : "light"}
     >
-      {children}
+      {props.shouldOpenOnLongPress ? (
+        <MenuInteractionHighlightContext value={menuHighlighted}>
+          {children}
+        </MenuInteractionHighlightContext>
+      ) : (
+        children
+      )}
     </ThemedMenuView>
   );
 }

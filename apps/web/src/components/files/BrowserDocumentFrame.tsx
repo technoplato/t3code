@@ -71,6 +71,7 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "preview.toggle",
   "navigation.back",
   "navigation.forward",
+  "navigation.history",
   "thread.previous",
   "thread.next",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,

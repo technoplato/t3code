@@ -1,5 +1,6 @@
 import { Pressable } from "react-native";
 
+import { HoverEffect } from "./HoverEffect";
 import type { PaneListItemProps } from "./PaneListItem.types";
 export type { PaneListItemProps } from "./PaneListItem.types";
 
@@ -16,6 +17,7 @@ export function PaneListItem(props: PaneListItemProps) {
       }
       onPress={props.onPress}
     >
+      <HoverEffect shape="rect" cornerRadius={12} />
       {props.children}
     </Pressable>
   );

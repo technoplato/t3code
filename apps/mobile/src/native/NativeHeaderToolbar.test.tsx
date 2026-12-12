@@ -259,3 +259,91 @@ it("isolates toolbar handlers and ignores retained actions after their toolbar u
   second.onPress?.();
   expect(onPress).not.toHaveBeenCalled();
 });
+
+it("wires both primary onPress and long-press menu items on a menu button", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot(document.createElement("div"));
+  const onBack = vi.fn();
+  const onSelect = vi.fn();
+  const render = (tag: string) =>
+    act(() =>
+      root!.render(
+        <NativeHeaderToolbar placement="left">
+          <NativeHeaderToolbar.Menu
+            label="Back"
+            accessibilityLabel="Back"
+            title="History"
+            icon="chevron.left"
+            onPress={() => onBack(tag)}
+          >
+            <NativeHeaderToolbar.MenuAction onPress={() => onSelect(tag)}>
+              Previous thread
+            </NativeHeaderToolbar.MenuAction>
+          </NativeHeaderToolbar.Menu>
+        </NativeHeaderToolbar>,
+      ),
+    );
+
+  render("first");
+  const item = harness.renderedItems[0] as
+    | (Extract<NativeStackHeaderItem, { type: "menu" }> & { onPress?: () => void })
+    | undefined;
+  expect(item?.type).toBe("menu");
+  expect(item?.label).toBe("Back");
+  expect(item?.menu.title).toBe("History");
+  expect(typeof item?.onPress).toBe("function");
+
+  item?.onPress?.();
+  const firstAction = item?.menu.items[0];
+  if (firstAction?.type === "action") firstAction.onPress();
+  expect(onBack).toHaveBeenCalledWith("first");
+  expect(onSelect).toHaveBeenCalledWith("first");
+
+  render("second");
+  item?.onPress?.();
+  expect(onBack).toHaveBeenLastCalledWith("second");
+});
+
+it("reapplies toolbar items when the navigation options writer changes without clearing them", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot(document.createElement("div"));
+  let latestItems: NativeStackHeaderItem[] = [];
+  const makeNav = () => ({
+    setOptions(options: HeaderOptions) {
+      if (options.unstable_headerRightItems) {
+        latestItems = options.unstable_headerRightItems();
+      }
+    },
+  });
+  const navA = makeNav();
+  const navB = makeNav();
+  const renderWithNav = (nav: ReturnType<typeof makeNav>) =>
+    act(() =>
+      root!.render(
+        <NavigationContext value={nav as never}>
+          <NativeHeaderToolbar placement="right">
+            <NativeHeaderToolbar.Button
+              identifier="thread-history"
+              label="History"
+              icon="clock.arrow.circlepath"
+              onPress={() => {}}
+            />
+          </NativeHeaderToolbar>
+        </NavigationContext>,
+      ),
+    );
+
+  renderWithNav(navA);
+  expect(latestItems).toHaveLength(1);
+  expect(latestItems[0]?.type === "button" ? latestItems[0].identifier : null).toBe(
+    "thread-history",
+  );
+
+  // Switching writer runs the toolbar cleanup (`() => []`); NativeStackScreenOptions must still
+  // write the items to the new writer even though the options signature itself did not change.
+  renderWithNav(navB);
+  expect(latestItems).toHaveLength(1);
+  expect(latestItems[0]?.type === "button" ? latestItems[0].identifier : null).toBe(
+    "thread-history",
+  );
+});

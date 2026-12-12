@@ -4,6 +4,7 @@ import { Platform, Pressable, StyleSheet, View, type AccessibilityActionEvent } 
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { runOnJS } from "react-native-reanimated";
 import { cn } from "../../lib/cn";
+import { HoverEffect } from "../../components/ui/HoverEffect";
 
 const ACCESSIBILITY_RESIZE_STEP = 24;
 
@@ -71,6 +72,7 @@ export function WorkspacePaneDivider(props: WorkspacePaneDividerProps) {
         }}
         onAccessibilityAction={handleAccessibilityAction}
       >
+        <HoverEffect shape="capsule" />
         <View
           className={cn(
             "h-full self-center bg-border opacity-70",

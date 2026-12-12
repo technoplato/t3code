@@ -19,6 +19,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { Badge } from "../ui/badge";
@@ -44,6 +45,9 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
+import { ThreadShareHeaderButton } from "./ThreadShareControls";
+import { ThreadArtifactsHeaderButton } from "./ThreadArtifactsDialog";
+import { ThreadHistoryMenuButton } from "../sidebar/ThreadHistoryMenu";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -206,7 +210,53 @@ export const ChatHeader = memo(function ChatHeader({
     onFind: onFindInThread,
     canShareWithGuest,
   });
+  const titleLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const titleLongPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const titleLongPressOpenedRef = useRef(false);
+  const cancelTitleLongPress = () => {
+    if (titleLongPressTimerRef.current !== null) {
+      clearTimeout(titleLongPressTimerRef.current);
+      titleLongPressTimerRef.current = null;
+    }
+    titleLongPressStartRef.current = null;
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any pending title long-press timer on unmount
+  useEffect(
+    () => () => {
+      if (titleLongPressTimerRef.current !== null) {
+        clearTimeout(titleLongPressTimerRef.current);
+        titleLongPressTimerRef.current = null;
+      }
+      titleLongPressStartRef.current = null;
+    },
+    [],
+  );
+  const handleTitlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return;
+    cancelTitleLongPress();
+    titleLongPressOpenedRef.current = false;
+    const button = event.currentTarget;
+    titleLongPressStartRef.current = { x: event.clientX, y: event.clientY };
+    titleLongPressTimerRef.current = setTimeout(() => {
+      titleLongPressTimerRef.current = null;
+      titleLongPressStartRef.current = null;
+      titleLongPressOpenedRef.current = true;
+      const rect = button.getBoundingClientRect();
+      openMenu({ x: rect.left, y: rect.bottom + 4 });
+    }, 400);
+  };
+  const handleTitlePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const start = titleLongPressStartRef.current;
+    if (!start) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) {
+      cancelTitleLongPress();
+    }
+  };
   const openMenuFromTitle = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (titleLongPressOpenedRef.current) {
+      titleLongPressOpenedRef.current = false;
+      return;
+    }
     if (isTrailingDoubleClick(event.detail)) return;
     const rect = event.currentTarget.getBoundingClientRect();
     openMenu({ x: rect.left, y: rect.bottom + 4 });
@@ -361,6 +411,11 @@ export const ChatHeader = memo(function ChatHeader({
                     type="button"
                     aria-label={gt("Thread actions for {title}", { title: activeThreadTitle })}
                     aria-haspopup="menu"
+                    onPointerDown={handleTitlePointerDown}
+                    onPointerMove={handleTitlePointerMove}
+                    onPointerUp={cancelTitleLongPress}
+                    onPointerCancel={cancelTitleLongPress}
+                    onPointerLeave={cancelTitleLongPress}
                     onClick={openMenuFromTitle}
                     onDoubleClick={canOperateThread ? handleTitleDoubleClick : undefined}
                     className="group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -411,6 +466,9 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      <ThreadHistoryMenuButton owner="chat-header" align="end" onBackdrop={false} />
+      {isServerThread ? <ThreadArtifactsHeaderButton threadRef={activeThreadRef} /> : null}
+      {isServerThread ? <ThreadShareHeaderButton threadRef={activeThreadRef} /> : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

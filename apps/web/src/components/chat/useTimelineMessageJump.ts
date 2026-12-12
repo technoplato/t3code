@@ -45,6 +45,10 @@ export function useTimelineMessageJump(input: {
     | undefined;
   /** Lets go of the live follow, which would pull the list back to the end. */
   readonly navigate: () => void;
+  /** Skip the highlight flash for silent opening restores / new-answer landings. */
+  readonly silent?: boolean;
+  /** Overrides `finishThreadMessageJump` when the caller manages its own jump state. */
+  readonly onComplete?: () => void;
 }) {
   const { jump, rowIndex, listReady, history } = input;
   const land = useEffectEvent((index: number, target: ThreadMessageJump) => {
@@ -54,8 +58,14 @@ export function useTimelineMessageJump(input: {
     let cancelled = false;
     let frame: number | null = null;
     const finish = () => {
-      finishThreadMessageJump(target.threadKey);
-      flashJumpTarget(input.viewport, target.messageId);
+      if (input.onComplete) {
+        input.onComplete();
+      } else {
+        finishThreadMessageJump(target.threadKey);
+      }
+      if (!input.silent) {
+        flashJumpTarget(input.viewport, target.messageId);
+      }
     };
     // True once the scroll that puts `from` of the row's height above the top edge of the list's
     // scroll node is on its way; the view report measures from that edge. False while the row
@@ -110,6 +120,13 @@ export function useTimelineMessageJump(input: {
     };
   });
   const loadThrough = useEffectEvent((target: MessageId) => history?.onLoadEarlier(target));
+  const completeExhausted = useEffectEvent((threadKey: string) => {
+    if (input.onComplete) {
+      input.onComplete();
+    } else {
+      finishThreadMessageJump(threadKey);
+    }
+  });
   const historyLoading = history?.loading === true;
   const historyExhausted =
     history === undefined || !history.hasMoreHistory || history.error !== null;
@@ -120,7 +137,7 @@ export function useTimelineMessageJump(input: {
     if (rowIndex >= 0) return land(rowIndex, jump);
     if (historyLoading) return;
     if (historyExhausted) {
-      finishThreadMessageJump(jump.threadKey);
+      completeExhausted(jump.threadKey);
       return;
     }
     loadThrough(jump.messageId);

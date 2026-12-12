@@ -11,10 +11,12 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { GlassSurface } from "../../components/ui/GlassSurface";
+import { HoverEffect } from "../../components/ui/HoverEffect";
 import { Menu } from "../../components/ui/Menu";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { cn } from "../../lib/cn";
 import { MOBILE_SHAPE } from "../../lib/designTokens";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import {
   useDeviceType,
   useDuoBottomBarInset,
@@ -293,9 +295,13 @@ export function ThreadSelectionActionBar(props: {
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={gt("Snooze selected threads")}
-                  className="flex-row items-center gap-1.5 rounded-full bg-primary px-3 py-1.5"
+                  className={cn(
+                    "flex-row items-center gap-1.5 rounded-full bg-primary",
+                    IS_RUNNING_ON_VISION ? "min-h-11 px-4 py-2" : "px-3 py-1.5",
+                  )}
                   style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}
                 >
+                  <HoverEffect shape="capsule" />
                   <SymbolView
                     name="clock"
                     size={14}
@@ -327,11 +333,13 @@ export function ThreadSelectionActionBar(props: {
                 void props.onSettleThreads(targets);
               }}
               className={cn(
-                "flex-row items-center gap-1.5 rounded-full bg-subtle px-3 py-1.5",
+                "flex-row items-center gap-1.5 rounded-full bg-subtle",
+                IS_RUNNING_ON_VISION ? "min-h-11 px-4 py-2" : "px-3 py-1.5",
                 !canSettle && "opacity-45",
               )}
               style={({ pressed }) => ({ opacity: canSettle && pressed ? 0.7 : undefined })}
             >
+              <HoverEffect shape="capsule" enabled={canSettle} />
               <SymbolView
                 name="checkmark.circle"
                 size={14}
@@ -353,9 +361,13 @@ export function ThreadSelectionActionBar(props: {
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={gt("More selection actions")}
-                  className="h-8 w-8 items-center justify-center rounded-full bg-subtle"
+                  className={cn(
+                    "items-center justify-center rounded-full bg-subtle",
+                    IS_RUNNING_ON_VISION ? "h-11 w-11" : "h-8 w-8",
+                  )}
                   style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
                 >
+                  <HoverEffect shape="circle" />
                   <SymbolView name="ellipsis.circle" size={17} tintColorClassName="accent-icon" />
                 </Pressable>
               </Menu>
@@ -365,9 +377,13 @@ export function ThreadSelectionActionBar(props: {
               accessibilityRole="button"
               accessibilityLabel={gt("Exit selection mode")}
               onPress={props.onExit}
-              className="h-8 w-8 items-center justify-center rounded-full bg-subtle"
+              className={cn(
+                "items-center justify-center rounded-full bg-subtle",
+                IS_RUNNING_ON_VISION ? "h-11 w-11" : "h-8 w-8",
+              )}
               style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
             >
+              <HoverEffect shape="circle" />
               <SymbolView name="xmark" size={14} tintColorClassName="accent-icon-muted" />
             </Pressable>
           </View>

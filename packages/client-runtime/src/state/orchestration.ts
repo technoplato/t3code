@@ -4,6 +4,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   type EnvironmentId,
   type ThreadId,
+  type OrchestrationV2ThreadHistoryPreview,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationGetTurnDiffResult,
   type OrchestrationV2GetTurnItemInput,
@@ -120,6 +121,32 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
             { title, projectId: null } satisfies OrchestrationV2ThreadLinkMetadata,
           ]),
         );
+      }),
+    }),
+    threadHistoryPreviews: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:thread-history-previews",
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+      refreshTrigger: refreshThreadLookup,
+      execute: Effect.fn("orchestration.threadHistoryPreviews")(function* (input: {
+        readonly threadIds: ReadonlyArray<ThreadId>;
+      }) {
+        if (input.threadIds.length === 0) {
+          return {} as Record<ThreadId, OrchestrationV2ThreadHistoryPreview>;
+        }
+        const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+        const session = yield* SubscriptionRef.get(supervisor.session);
+        if (Option.isNone(session)) {
+          return yield* new EnvironmentRpcUnavailableError({
+            environmentId: supervisor.target.environmentId,
+            ...translatableMessage(msg("The environment has no session.")),
+          });
+        }
+        const config = yield* session.value.initialConfig;
+        if (config.threadHistoryPreviews !== true) {
+          return {} as Record<ThreadId, OrchestrationV2ThreadHistoryPreview>;
+        }
+        return yield* request(ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPreviews, input);
       }),
     }),
     threadTranscript: createEnvironmentCommand(runtime, {

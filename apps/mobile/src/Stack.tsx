@@ -71,6 +71,9 @@ import { ThreadPullRequestsSheet } from "./features/threads/ThreadPullRequestsSh
 import { ThreadAgentsSheet } from "./features/threads/ThreadAgentsSheet";
 import { LinkedThreadSheet } from "./features/threads/LinkedThreadSheet";
 import { ThreadGuestShareSheet } from "./features/threads/ThreadGuestShareSheet";
+import { ThreadHistorySheet } from "./features/threads/ThreadHistorySheet";
+import { ThreadShareSheet } from "./features/threads/ThreadShareSheet";
+import { ThreadArtifactsSheet } from "./features/threads/ThreadArtifactsSheet";
 import { ThreadBackgroundWorkSheet } from "./features/threads/ThreadBackgroundWorkSheet";
 import { ThreadQueueSheet } from "./features/threads/ThreadQueueControl";
 import {
@@ -140,7 +143,9 @@ import { SettingsProjectOverviewRouteScreen } from "./features/settings/Settings
 import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
 import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
 import { SettingsAboutRouteScreen } from "./features/settings/SettingsAboutRouteScreen";
+import { SettingsChangelogRouteScreen } from "./features/settings/SettingsChangelogRouteScreen";
 import { SettingsNotificationsRouteScreen } from "./features/settings/SettingsNotificationsRouteScreen";
+import { SettingsUnreadNotificationsRouteScreen } from "./features/settings/SettingsUnreadNotificationsRouteScreen";
 import { SettingsRouteScreen } from "./features/settings/SettingsRouteScreen";
 import { SettingsLabsRouteScreen } from "./features/settings/ThreadSettingsSections";
 import { SettingsEnvironmentFilterProvider } from "./features/settings/settings-environment-filter";
@@ -179,6 +184,7 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   SettingsProviderAccounts: msg("Providers"),
   SettingsEnvironmentMaintenance: msg("Maintenance"),
   SettingsNotifications: msg("Notifications"),
+  SettingsUnreadNotifications: msg("Unread notifications"),
   SettingsThreads: msg("Threads"),
   SettingsAbout: msg("About"),
   SettingsEnvironmentNew: msg("Add Environment"),
@@ -199,6 +205,7 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   SettingsScheduledTaskThread: msg("Destination"),
   SettingsClientStorage: msg("Client Storage"),
   SettingsDiagnostics: msg("Diagnostics"),
+  SettingsChangelog: msg("Changelog"),
   SettingsUsageAccount: msg("Account"),
   SettingsOpenSourceLicenses: msg("Open source licenses"),
   SettingsOpenSourceLicense: msg("License notice"),
@@ -210,6 +217,8 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   NewTaskRepositories: msg("Repositories"),
   AddProject: msg("Add project"),
   ThreadFiles: msg("Files"),
+  ThreadHistory: msg("History", { $context: "button that lists recently opened threads" }),
+  ThreadArtifacts: msg("Artifacts & Media"),
   SettingsLegal: msg("Legal"),
   ConnectOnboarding: msg("Set up {product}", { product: "T3 Connect" }),
   Connections: msg("Environments"),
@@ -295,6 +304,11 @@ const SETTINGS_SCREENS = {
   SettingsNotifications: createNativeStackScreen({
     screen: SettingsNotificationsRouteScreen,
     linking: "settings/notifications",
+    options: settingsPage(),
+  }),
+  SettingsUnreadNotifications: createNativeStackScreen({
+    screen: SettingsUnreadNotificationsRouteScreen,
+    linking: "settings/unread-notifications",
     options: settingsPage(),
   }),
   SettingsThreads: createNativeStackScreen({
@@ -403,6 +417,11 @@ const SETTINGS_SCREENS = {
   SettingsDiagnostics: createNativeStackScreen({
     screen: SettingsDiagnosticsRouteScreen,
     linking: "settings/diagnostics",
+    options: settingsPage(),
+  }),
+  SettingsChangelog: createNativeStackScreen({
+    screen: SettingsChangelogRouteScreen,
+    linking: "settings/changelog",
     options: settingsPage(),
   }),
   // These params snapshot the tap time, local filters, and freshly aggregated pools.
@@ -792,6 +811,14 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: ThreadAgentsSheet,
       options: sheetRoute({ detent: 0.5, androidMaxDetent: 0.9 }),
     }),
+    ThreadHistory: createNativeStackScreen({
+      screen: ThreadHistorySheet,
+      options: sheetRoute({ detent: "full", android: "card", itemStyle: "editor" }),
+    }),
+    ThreadArtifacts: createNativeStackScreen({
+      screen: ThreadArtifactsSheet,
+      options: sheetRoute({ detent: "full", android: "card", itemStyle: "editor" }),
+    }),
     LinkedThread: createNativeStackScreen({
       screen: LinkedThreadSheet,
       options: sheetRoute({ detent: 0.9, android: "fullScreen" }),
@@ -804,6 +831,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadGuestShare: createNativeStackScreen({
       screen: ThreadGuestShareSheet,
       options: sheetRoute({ detent: 0.5 }),
+    }),
+    ThreadShare: createNativeStackScreen({
+      screen: ThreadShareSheet,
+      options: sheetRoute({ detent: 0.85 }),
     }),
     GitOverview: createNativeStackScreen({
       screen: GitOverviewSheet,

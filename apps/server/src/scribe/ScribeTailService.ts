@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Spawns the local `scribe tail` process and coalesces speech batches on wall-clock timers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -220,9 +221,12 @@ export function selectHydrogenProvider(
       readonly driverKind: string;
       readonly canRunChildTask: boolean;
       readonly models: ReadonlyArray<{ readonly id: string }>;
-      readonly quota?: {
-        readonly windows?: ReadonlyArray<{ readonly remainingPercent?: number | null }>;
-      };
+      readonly quota?:
+        | {
+            readonly windows?: ReadonlyArray<{ readonly remainingPercent?: number | null }> | null;
+          }
+        | null
+        | undefined;
     }>;
   },
   requestedModel?: string,
@@ -566,9 +570,18 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
       });
 
       const childThreadId = delegated.childThreadId;
-      const childThreadLink = delegated.link;
+      if (!childThreadId) {
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "Delegated Scribe tail subagent did not return a childThreadId.",
+        });
+      }
+      const childThreadLink = delegated.link ?? String(childThreadId);
       const tailArgs = ["tail", "--recording", recording, "--lines", "0", "--json"];
       const proc = spawnTail(scribeBin, tailArgs);
+
+      const context = yield* Effect.context<never>();
+      const runFork = Effect.runForkWith(context);
 
       let watcherRef: ActiveWatcher | undefined;
       const coalescer = createBatchCoalescer<ScribeTailRecord>({
@@ -581,7 +594,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
           const last = batch[batch.length - 1];
           current.lastSpeechAt = last?.at ?? new Date().toISOString();
           const message = formatSpeechBatchMessage(batch, current.state);
-          Effect.runFork(
+          runFork(
             orchestrator
               .sendToThread(current.scope, {
                 threadId: current.childThreadId,

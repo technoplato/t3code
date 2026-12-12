@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { fakeTimers, render } from "../../../test/render";
+import { navigateHistory, useCanNavigateHistory } from "../../navigationHistory";
 import { useQuietThreadShells } from "../../state/entities";
 import { makeThreadFixture } from "../../test-fixtures";
 import {
@@ -14,6 +15,7 @@ import { SidebarProvider } from "../ui/sidebar";
 import { SidebarBrandWidthProbe, SidebarChromeHeader } from "./SidebarChrome";
 
 vi.mock("../../state/entities", { spy: true });
+vi.mock("../../navigationHistory", { spy: true });
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-one");
 
@@ -50,6 +52,8 @@ async function setup() {
     async [Symbol.asyncDispose]() {
       localStorage.removeItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY);
       vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useCanNavigateHistory).mockReset();
+      vi.mocked(navigateHistory).mockReset();
       await page.viewport(viewport.width, viewport.height);
     },
   };
@@ -139,6 +143,34 @@ describe("sidebar header thread history", () => {
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(page.getByRole("menuitem", { name: "Settled thread" })).toHaveFocus();
     await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(screen.router!.state.location.pathname).toBe("/environment-one/thread-settled"),
+    );
+  });
+
+  it("opens thread history on long press of Go back without navigating back", async () => {
+    await using _fixture = await setup();
+    vi.mocked(useCanNavigateHistory).mockImplementation((direction) => direction === "back");
+    vi.mocked(navigateHistory).mockImplementation(() => {});
+    await using screen = await render(header(true));
+    const backButton = page.getByRole("button", { name: "Go back", exact: true }).element();
+    {
+      using _timers = fakeTimers();
+      backButton.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+      vi.advanceTimersByTime(360);
+    }
+
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    expect(rowTitles().map((text) => text ?? "")).toEqual([
+      expect.stringContaining("Live thread"),
+      expect.stringContaining("Settled thread"),
+    ]);
+
+    backButton.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    backButton.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    expect(navigateHistory).not.toHaveBeenCalled();
+
+    await userEvent.click(page.getByRole("menuitem", { name: /Settled thread/ }));
     await vi.waitFor(() =>
       expect(screen.router!.state.location.pathname).toBe("/environment-one/thread-settled"),
     );

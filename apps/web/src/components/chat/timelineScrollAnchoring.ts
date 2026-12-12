@@ -117,6 +117,7 @@ export interface RememberedTimelinePosition {
   readonly offsetWithinRow: number;
   readonly scrollOffset: number;
   readonly atEnd: boolean;
+  readonly updatedAt?: number;
   readonly disclosures?: {
     readonly runs: ReadonlySet<RunId>;
     readonly collapsedRuns?: ReadonlySet<RunId>;
@@ -146,6 +147,7 @@ export function rememberTimelinePosition(
   rememberedTimelinePositions.set(threadKey, {
     ...position,
     atEnd: liveFollowEnabled || position.atEnd,
+    updatedAt: position.updatedAt ?? Date.now(),
   });
   if (rememberedTimelinePositions.size > 100) {
     const oldest = rememberedTimelinePositions.keys().next().value;

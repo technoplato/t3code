@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { NavigationState } from "@react-navigation/native";
 
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+
 import type { RecentThreadShortcut } from "../../persistence/imperative";
+import type { UnreadNotificationItem } from "../agent-awareness/unreadNotifications.logic";
 import {
   activeThreadRef,
+  buildIosUnreadNotificationQuickActions,
   buildShortcutActions,
   shortcutHref,
+  UNREAD_NOTIFICATIONS_SHORTCUT_HREF,
   withRecentThreadShortcut,
 } from "./appShortcuts";
 
@@ -43,6 +48,13 @@ describe("buildShortcutActions", () => {
 describe("shortcutHref", () => {
   it("accepts exactly the destinations shortcuts can produce", () => {
     expect(shortcutHref({ id: "x", title: "x", params: { href: "/new" } })).toBe("/new");
+    expect(
+      shortcutHref({
+        id: "x",
+        title: "x",
+        params: { href: UNREAD_NOTIFICATIONS_SHORTCUT_HREF },
+      }),
+    ).toBe("/settings/unread-notifications");
     expect(shortcutHref({ id: "x", title: "x", params: { href: "/threads/env-1/thread-2" } })).toBe(
       "/threads/env-1/thread-2",
     );
@@ -94,5 +106,36 @@ describe("launcher shortcut ids", () => {
     const a = buildShortcutActions([{ environmentId: "a-b", threadId: "c", title: "x" }]);
     const b = buildShortcutActions([{ environmentId: "a", threadId: "b-c", title: "x" }]);
     expect(a[1]?.id).not.toBe(b[1]?.id);
+  });
+});
+
+describe("buildIosUnreadNotificationQuickActions", () => {
+  it("always exposes Unread notifications first and includes up to 3 top unread threads", () => {
+    const empty = buildIosUnreadNotificationQuickActions([]);
+    expect(empty).toHaveLength(1);
+    expect(empty[0]?.params?.href).toBe("/settings/unread-notifications");
+    expect(empty[0]?.icon).toBe("symbol:bell.badge");
+
+    const unread: UnreadNotificationItem[] = [1, 2, 3, 4].map((index) => ({
+      environmentId: EnvironmentId.make("env-1"),
+      threadId: ThreadId.make(`thread-${index}`),
+      title: `Task ${index}`,
+      preview: null,
+      kind: index === 1 ? "approval" : "completion",
+      timestampMs: 1_700_000_000 + index,
+      projectTitle: "t3code",
+      environmentLabel: "M5",
+      deepLink: `/threads/env-1/thread-${index}`,
+      canMarkRead: index !== 1,
+    }));
+
+    const actions = buildIosUnreadNotificationQuickActions(unread);
+    expect(actions).toHaveLength(4);
+    expect(actions[0]?.params?.href).toBe("/settings/unread-notifications");
+    expect(actions[0]?.subtitle).toBe("4 unread");
+    expect(actions[1]?.title).toBe("Task 1");
+    expect(actions[1]?.icon).toBe("symbol:exclamationmark.shield");
+    expect(actions[1]?.params?.href).toBe("/threads/env-1/thread-1");
+    expect(actions[3]?.params?.href).toBe("/threads/env-1/thread-3");
   });
 });

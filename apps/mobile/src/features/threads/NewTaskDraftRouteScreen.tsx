@@ -38,6 +38,7 @@ import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorksp
 
 import { ThreadScreenFallback } from "./ThreadScreenHost";
 import { NewTaskDraftScreen } from "./NewTaskDraftScreen";
+import { useThreadHistoryAction, useThreadHistoryMenu } from "./useThreadHistoryMenu";
 
 import type { NewTaskDraftRouteParams } from "./thread-route-state";
 export type { NewTaskDraftRouteParams } from "./thread-route-state";
@@ -95,6 +96,8 @@ export function NewTaskDraftRouteScreen({ route }: StaticScreenProps<NewTaskDraf
   const gt = useGT();
   const currentRoute = useRoute();
   const goBack = useWorkspaceBackNavigation();
+  const historyAction = useThreadHistoryAction();
+  const historyMenu = useThreadHistoryMenu();
   const params = route.params ?? {};
   const draftId = Array.isArray(params.draftId) ? params.draftId[0] : params.draftId;
   const projects = useProjects();
@@ -203,7 +206,16 @@ export function NewTaskDraftRouteScreen({ route }: StaticScreenProps<NewTaskDraf
   return (
     <>
       {preparingBranch ? (
-        <ThreadScreenFallback header={<AppBar title={gt("New thread")} onBack={goBack} />}>
+        <ThreadScreenFallback
+          header={
+            <AppBar
+              title={gt("New thread")}
+              onBack={goBack}
+              backMenu={historyMenu}
+              actions={[historyAction]}
+            />
+          }
+        >
           <View className="flex-1 items-center justify-center bg-screen">
             <Text className="text-foreground">
               <T>Switching branch...</T>

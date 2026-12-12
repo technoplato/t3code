@@ -76,6 +76,17 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
         onOpen: openSearch,
         onClose: closeSearch,
       }}
+      actions={
+        connectionState.hasConnections && props.history
+          ? [
+              {
+                accessibilityLabel: props.history.title,
+                icon: "clock",
+                onPress: props.history.onPress,
+              },
+            ]
+          : undefined
+      }
       menus={
         connectionState.hasConnections
           ? [

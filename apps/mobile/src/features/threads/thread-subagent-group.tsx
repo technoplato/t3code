@@ -33,6 +33,7 @@ import { WorkLogBlock } from "./work-log-layout";
 
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
+import { ToolCallExpansionQuickActions } from "./ToolCallExpansionQuickActions";
 
 type SubagentItem = Extract<OrchestrationV2TurnItem, { type: "subagent" }>;
 type AgentTiming = Pick<OrchestrationV2Subagent, "status" | "startedAt" | "completedAt">;
@@ -107,6 +108,7 @@ export function ThreadSubagentGroup(props: {
   readonly anchorKey: string;
   readonly expandedRows: Readonly<Record<string, boolean>>;
   readonly expandToolCallsByDefault?: boolean | undefined;
+  readonly globalExpandToolCallsByDefault?: boolean | undefined;
   readonly iconSubtleColor: ColorValue;
   readonly onToggleRow: (
     rowId: string,
@@ -114,6 +116,8 @@ export function ThreadSubagentGroup(props: {
     groupId?: string,
     currentlyExpanded?: boolean,
   ) => void;
+  readonly onSetThreadToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
+  readonly onSetGlobalToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -159,50 +163,58 @@ export function ThreadSubagentGroup(props: {
   return (
     <WorkLogBlock>
       {grouped ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt("{label}, {summary}", { label, summary })}
-          accessibilityState={{ expanded }}
-          // Without the current state, the first tap on a group the setting opened would open it again.
-          onPress={() => props.onToggleRow(props.anchorKey, props.anchorKey, undefined, expanded)}
-          className="min-h-14 flex-row items-center gap-3 rounded-lg py-2 active:bg-subtle"
-        >
-          <View className="flex-row items-center">
-            {agents.slice(0, 3).map((agent, index) => (
-              <View key={agent.item.id} style={{ marginLeft: index === 0 ? 0 : -7 }}>
-                <SubagentAvatar item={agent.item} config={configOf(agent.item)} />
-              </View>
-            ))}
-            {agents.length > 3 ? (
-              <View className="-ml-2 h-7 w-7 items-center justify-center rounded-full border border-border bg-card">
-                <Text className="text-2xs text-foreground-muted">+{agents.length - 3}</Text>
-              </View>
-            ) : null}
-          </View>
-          <View className="min-w-0 flex-1 gap-0.5">
-            <Text numberOfLines={1} className="font-t3-medium text-sm text-foreground">
-              {label}
-            </Text>
-            <Text
-              numberOfLines={1}
-              className={cn(
-                "text-2xs text-foreground-muted",
-                agents.some((agent) => isActiveSubagentStatus(agent.status))
-                  ? "text-adaptive-sky-600-400"
-                  : agents.some((agent) => agent.status === "failed") &&
-                      "text-adaptive-rose-600-400",
-              )}
-            >
-              {summary}
-            </Text>
-          </View>
-          <SubagentElapsed agents={agents} />
-          <SymbolView
-            name={expanded ? "chevron.up" : "chevron.down"}
-            size={11}
-            tintColor={props.iconSubtleColor}
+        <View className="flex-row items-center gap-1.5">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("{label}, {summary}", { label, summary })}
+            accessibilityState={{ expanded }}
+            // Without the current state, the first tap on a group the setting opened would open it again.
+            onPress={() => props.onToggleRow(props.anchorKey, props.anchorKey, undefined, expanded)}
+            className="min-h-14 min-w-0 flex-1 flex-row items-center gap-3 rounded-lg py-2 active:bg-subtle"
+          >
+            <View className="flex-row items-center">
+              {agents.slice(0, 3).map((agent, index) => (
+                <View key={agent.item.id} style={{ marginLeft: index === 0 ? 0 : -7 }}>
+                  <SubagentAvatar item={agent.item} config={configOf(agent.item)} />
+                </View>
+              ))}
+              {agents.length > 3 ? (
+                <View className="-ml-2 h-7 w-7 items-center justify-center rounded-full border border-border bg-card">
+                  <Text className="text-2xs text-foreground-muted">+{agents.length - 3}</Text>
+                </View>
+              ) : null}
+            </View>
+            <View className="min-w-0 flex-1 gap-0.5">
+              <Text numberOfLines={1} className="font-t3-medium text-sm text-foreground">
+                {label}
+              </Text>
+              <Text
+                numberOfLines={1}
+                className={cn(
+                  "text-2xs text-foreground-muted",
+                  agents.some((agent) => isActiveSubagentStatus(agent.status))
+                    ? "text-adaptive-sky-600-400"
+                    : agents.some((agent) => agent.status === "failed") &&
+                        "text-adaptive-rose-600-400",
+                )}
+              >
+                {summary}
+              </Text>
+            </View>
+            <SubagentElapsed agents={agents} />
+            <SymbolView
+              name={expanded ? "chevron.up" : "chevron.down"}
+              size={11}
+              tintColor={props.iconSubtleColor}
+            />
+          </Pressable>
+          <ToolCallExpansionQuickActions
+            currentlyExpanded={expanded}
+            globalExpandToolCallsByDefault={props.globalExpandToolCallsByDefault}
+            onSetThreadToolCallsExpanded={props.onSetThreadToolCallsExpanded}
+            onSetGlobalToolCallsExpanded={props.onSetGlobalToolCallsExpanded}
           />
-        </Pressable>
+        </View>
       ) : null}
       {!grouped || expanded ? (
         <View className="mb-1 gap-px rounded-xl border border-border bg-card/30 p-1">

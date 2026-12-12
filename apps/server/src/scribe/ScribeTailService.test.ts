@@ -124,7 +124,10 @@ describe("ScribeTailService", () => {
         const firstBatchDelivered = yield* Deferred.make<void>();
         const sentMessages: Array<{ threadId: ThreadId; message: string }> = [];
         const cancelledTasks: Array<NodeId> = [];
-        const delegatedTargets: Array<{ providerInstanceId?: string; model?: string }> = [];
+        const delegatedTargets: Array<{
+          providerInstanceId?: string | undefined;
+          model?: string | undefined;
+        }> = [];
         const syncedContexts: Array<{ name: string; flags: ReadonlyArray<string> }> = [];
         let killed = false;
         let lineCallback: ((line: string) => void) | undefined;

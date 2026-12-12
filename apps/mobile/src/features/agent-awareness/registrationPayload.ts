@@ -1,10 +1,14 @@
 import type { RelayDeviceRegistrationRequest } from "@t3tools/contracts/relay";
 
 import type { Preferences } from "../../persistence/mobile-preferences";
+import { getAppleApsEnvironment } from "./applePushNative";
 import { supportsAgentAwarenessPush } from "./capabilities";
 
-// Development builds use sandbox APNs; distribution builds use production APNs.
+// Prefer the embedded provisioning profile's `aps-environment` so Release builds signed with a
+// Development profile accurately report "sandbox" instead of "production".
 export function resolveApsEnvironment(appVariant: unknown): "sandbox" | "production" {
+  const embedded = getAppleApsEnvironment();
+  if (embedded) return embedded;
   return appVariant === "development" ? "sandbox" : "production";
 }
 

@@ -25,8 +25,15 @@ const SETTINGS_SEARCH_TERMS = {
   SettingsNotifications: [
     msg("push", { $context: "settings search keyword" }),
     msg("alerts", { $context: "settings search keyword" }),
+    msg("unread", { $context: "settings search keyword" }),
     msg("live activity", { $context: "settings search keyword" }),
     msg("agent activity", { $context: "settings search keyword" }),
+  ],
+  SettingsUnreadNotifications: [
+    msg("unread", { $context: "settings search keyword" }),
+    msg("notifications", { $context: "settings search keyword" }),
+    msg("alerts", { $context: "settings search keyword" }),
+    msg("inbox", { $context: "settings search keyword" }),
   ],
   SettingsAppearance: [
     msg("theme", { $context: "settings search keyword" }),
@@ -168,6 +175,8 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsAbout: [
     msg("version", { $context: "settings search keyword" }),
+    msg("changelog", { $context: "settings search keyword" }),
+    msg("release notes", { $context: "settings search keyword" }),
     msg("diagnostics", { $context: "settings search keyword" }),
     msg("client storage", { $context: "settings search keyword" }),
     msg("cache", { $context: "settings search keyword" }),

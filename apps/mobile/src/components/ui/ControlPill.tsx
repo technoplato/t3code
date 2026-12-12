@@ -1,8 +1,10 @@
 import { type ComponentProps, type ReactNode, useRef } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { cn } from "../../lib/cn";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { SymbolView } from "./AppSymbol";
 import { AppText as Text } from "./AppText";
+import { HoverEffect } from "./HoverEffect";
 import { IconButton } from "./IconButton";
 import { Button } from "./Button";
 import { useAndroidControlSizing } from "./useAndroidControlSizing";
@@ -52,10 +54,16 @@ export function ControlPill(props: {
     variant === "circle" || variant === "danger" || (variant === "primary" && !props.label);
   const containerClassName = cn(
     isCircle
-      ? "h-[44px] w-[44px] items-center justify-center rounded-full android:h-[48px] android:w-[48px]"
+      ? IS_RUNNING_ON_VISION
+        ? "h-[48px] w-[48px] items-center justify-center rounded-full"
+        : "h-[44px] w-[44px] items-center justify-center rounded-full android:h-[48px] android:w-[48px]"
       : variant === "primary"
-        ? "h-[44px] flex-row items-center justify-center gap-2 rounded-full px-5 android:h-[48px]"
-        : "h-[44px] flex-row items-center justify-center gap-2 rounded-full px-3.5 android:h-[48px]",
+        ? IS_RUNNING_ON_VISION
+          ? "h-[48px] flex-row items-center justify-center gap-2 rounded-full px-5"
+          : "h-[44px] flex-row items-center justify-center gap-2 rounded-full px-5 android:h-[48px]"
+        : IS_RUNNING_ON_VISION
+          ? "h-[48px] flex-row items-center justify-center gap-2 rounded-full px-4"
+          : "h-[44px] flex-row items-center justify-center gap-2 rounded-full px-3.5 android:h-[48px]",
     variant === "primary"
       ? props.disabled
         ? "bg-subtle-strong"
@@ -126,7 +134,15 @@ export function ControlPill(props: {
       onPressOut={props.activateOnPressIn ? handlePressOut : undefined}
       disabled={props.disabled}
       className={containerClassName}
+      style={({ pressed }) => ({
+        opacity: props.disabled ? 0.45 : pressed ? 0.68 : 1,
+      })}
     >
+      <HoverEffect
+        shape={isCircle ? "circle" : "capsule"}
+        effect="highlight"
+        enabled={!props.disabled}
+      />
       {props.iconNode ? (
         <View className="h-4 w-4 items-center justify-center">{props.iconNode}</View>
       ) : props.icon ? (

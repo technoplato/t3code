@@ -2,6 +2,7 @@ import { Pressable } from "react-native";
 import type { FloatingActionButtonProps } from "./FloatingActionButton.types";
 import { AppText } from "./AppText";
 import { SymbolView } from "./AppSymbol";
+import { HoverEffect } from "./HoverEffect";
 import { cn } from "../../lib/cn";
 
 export function FloatingActionButton(props: FloatingActionButtonProps) {
@@ -17,6 +18,7 @@ export function FloatingActionButton(props: FloatingActionButtonProps) {
       )}
       style={props.style}
     >
+      <HoverEffect shape="rect" cornerRadius={16} />
       <SymbolView
         name={props.icon}
         size={24}

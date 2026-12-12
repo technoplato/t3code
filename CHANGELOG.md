@@ -2,6 +2,19 @@
 
 All notable changes to this custom T3 Code fork are documented in this file and surfaced in **Settings → About → Changelog** across desktop, web, and mobile.
 
+## 2026-12-11 — Thread Artifact Browser, Full-Thread Swipeable Gallery, Rich Inline Previews & Strict Visit History
+
+### Added
+
+- Added **Artifacts & Media** browser across desktop, web, iPhone, iPad, and Apple Vision Pro (reachable from the chat header, thread menu, sidebar menu, and Command Palette) with category filters (`All`, `Images`, `Code`, `Diagrams`, `Markdown`), search filtering, prev/next artifact stepping, live workspace file previews, and jump-to-message navigation.
+- Added full-thread swipeable image gallery across iOS and web/desktop: tapping any image in chat opens every image in the conversation with left/right swipe & arrow stepping and sliding-window preloading on iOS.
+- Added per-thread and global **Inline previews** (`expandInlineAssetsByDefault`, on by default, configurable in Appearance/Chat settings and per thread in the thread menu) to richly preview linked images/GIFs, PDF first pages (native iOS `PDFKit` thumbnails & web PDF preview), and compressed Markdown documents inline in chat.
+
+### Fixed
+
+- Fixed History showing unvisited threads and subagent screens: subagent projections no longer inherit parent `opens`, subagent threads are excluded from History and visit tracking, and History now reflects only screens explicitly visited by the user.
+- Fixed mobile and mobile-web composer image paste/drag layout: pasting or attaching media now expands the composer with attachments embedded below the text line so the prompt box remains clickable.
+
 ## 2026-12-10 — Swipe-Back, Cross-Device Scroll Memory, New-Answer Landing & Full History Sheet
 
 ### Added

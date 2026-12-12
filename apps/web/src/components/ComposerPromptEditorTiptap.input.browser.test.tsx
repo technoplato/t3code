@@ -400,6 +400,91 @@ it.each([
 );
 
 it.each([false, true])(
+  "leaves Mod+Y to an app command instead of redoing while keeping Mod+Shift+Z redo (rich text: %s)",
+  async (richTextEnabled) => {
+    const openHistory = vi.fn((event: KeyboardEvent) => {
+      event.preventDefault();
+    });
+    using _commands = {
+      [Symbol.dispose]: registerCommands(
+        { "navigation.history": openHistory },
+        {
+          keybindings: () => [
+            {
+              command: "navigation.history",
+              shortcut: {
+                key: "y",
+                metaKey: false,
+                ctrlKey: false,
+                shiftKey: false,
+                altKey: false,
+                modKey: true,
+              },
+            },
+          ],
+        },
+      ),
+    };
+    await using screen = await mountEditor("", richTextEnabled);
+    const { editor } = screen;
+    await act(async () => {
+      editor.commands.focus("end");
+    });
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor.view.dom));
+    await userEvent.keyboard("hello");
+    expect(serializeEditorDoc(editor.state.doc).value).toBe("hello");
+
+    const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    await userEvent.keyboard(`{${modifier}>}z{/${modifier}}`);
+    expect(serializeEditorDoc(editor.state.doc).value).toBe("");
+
+    await userEvent.keyboard(`{${modifier}>}y{/${modifier}}`);
+    expect(openHistory).toHaveBeenCalledTimes(1);
+    expect(serializeEditorDoc(editor.state.doc).value).toBe("");
+
+    await userEvent.keyboard(`{${modifier}>}{Shift>}z{/Shift}{/${modifier}}`);
+    expect(serializeEditorDoc(editor.state.doc).value).toBe("hello");
+  },
+);
+
+it("leaves Mod+Shift+S to an app command instead of striking text in the rich-text composer", async () => {
+  const openMenu = vi.fn((event: KeyboardEvent) => {
+    event.preventDefault();
+  });
+  using _commands = {
+    [Symbol.dispose]: registerCommands(
+      { "thread.settle": openMenu },
+      {
+        keybindings: () => [
+          {
+            command: "thread.settle",
+            shortcut: {
+              key: "s",
+              metaKey: false,
+              ctrlKey: false,
+              shiftKey: true,
+              altKey: false,
+              modKey: true,
+            },
+          },
+        ],
+      },
+    ),
+  };
+  await using screen = await mountEditor("word", true);
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.focus();
+    editor.commands.setTextSelection({ from: 1, to: 5 });
+  });
+  await vi.waitFor(() => expect(document.activeElement).toBe(editor.view.dom));
+  const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+  await userEvent.keyboard(`{${modifier}>}{Shift>}s{/Shift}{/${modifier}}`);
+  expect(openMenu).toHaveBeenCalledTimes(1);
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("word");
+});
+
+it.each([false, true])(
   "composes an umlaut without wrapping the preedit text (rich text: %s)",
   async (richTextEnabled) => {
     // The middle dot stands in for the provisional text shown by the Compose key.

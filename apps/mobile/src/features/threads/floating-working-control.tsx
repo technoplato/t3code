@@ -23,19 +23,23 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ControlPill } from "../../components/ui/ControlPill";
+import { HoverEffect } from "../../components/ui/HoverEffect";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { BrowserPreviewButton } from "../browser/browser-preview-button";
 import { DevicePreviewButton } from "../devices/device-preview-button";
 import type { FloatingStatusAction, FloatingWorkingStatus } from "./floating-working-status";
 import type { ChatListStepOutcome } from "@t3tools/shared/chatList";
+import {
+  resolveFloatingWorkingControlHorizontalLayout,
+  resolveFloatingWorkingControlMetrics,
+} from "./floating-working-control-layout";
 import type { ThreadMessageStepDirection, ThreadMessageStepRequest } from "./thread-message-step";
 import { createMessageStepScrub, type MessageStepScrub } from "./thread-message-step-scrub";
 import { ShimmeringWorkContent } from "./thread-work-log";
 
-const CONTROL_HEIGHT = 38.5;
-const CONTROL_GAP = 8;
-const COMPOSER_CAPSULE_INSET = 6;
+const METRICS = resolveFloatingWorkingControlMetrics(IS_RUNNING_ON_VISION);
 const GLASS_MERGE_SPACING = 12;
 const CONTROL_ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
 const CONTROL_EXITING = FadeOut.duration(120).reduceMotion(ReduceMotion.System);
@@ -44,10 +48,6 @@ const CONTROL_TIMING = {
   easing: Easing.out(Easing.cubic),
   reduceMotion: ReduceMotion.System,
 } as const;
-const CONTROL_ROW_GAP = 14;
-const MESSAGE_STEP_BUTTON_WIDTH = 40;
-// The pair of step buttons and the gap that sets it apart from the scroll button.
-const MESSAGE_STEPS_WIDTH = MESSAGE_STEP_BUTTON_WIDTH * 2 + 16;
 const NO_SETTLE = () => {};
 // A held arrow hears the finger's distance in steps this size, so a slow drag stays quiet.
 const MESSAGE_STEP_DISTANCE_BUCKET_PT = 8;
@@ -61,6 +61,10 @@ const MESSAGE_STEP_HAPTICS = {
 };
 const LABEL_ENTERING = FadeIn.duration(160).delay(80).reduceMotion(ReduceMotion.System);
 const LABEL_EXITING = FadeOut.duration(100).reduceMotion(ReduceMotion.System);
+const SCROLL_TO_END_ICON = {
+  ios: "arrow.down.to.line",
+  android: "keyboard_arrow_down",
+} as const;
 
 // Expo reapplies glass after layout or reattachment, restoring material UIKit can lose behind visible labels.
 const UniwindGlassView = withUniwind(GlassView, {
@@ -76,8 +80,7 @@ function settleWidth(next: number) {
   return (current: number) => (Math.abs(current - next) < 1 ? current : next);
 }
 
-const CONTROL_OVERLAY_OFFSET = CONTROL_HEIGHT + CONTROL_GAP - COMPOSER_CAPSULE_INSET;
-export const FLOATING_WORKING_CONTROL_COVERAGE = CONTROL_OVERLAY_OFFSET + CONTROL_GAP;
+export const FLOATING_WORKING_CONTROL_COVERAGE = METRICS.coverage;
 
 export function FloatingWorkingControl(props: {
   readonly colorScheme: "light" | "dark";
@@ -99,6 +102,11 @@ export function FloatingWorkingControl(props: {
   readonly queuedCount: number;
   readonly onOpenQueue: () => void;
   readonly lift?: SharedValue<number>;
+  /**
+   * "in-flow" renders directly inside a bottom-anchored parent so the buttons stay inside every
+   * ancestor UIView's bounds (critical for visionOS out-of-process eye-gaze targeting).
+   */
+  readonly positioned?: "overlay" | "in-flow";
 }) {
   const gt = useGT();
   const { width: windowWidth } = useWindowDimensions();
@@ -124,10 +132,11 @@ export function FloatingWorkingControl(props: {
   const hasAgents = agents !== null;
   const { onStepMessage } = props;
   const onSettleMessageStep = props.onSettleMessageStep ?? NO_SETTLE;
-  const stepsWidth = onStepMessage ? MESSAGE_STEPS_WIDTH : 0;
-  // Only reserve the scroll and step buttons' slot while they are visible.
-  const reservedWidth = props.showScrollToEnd ? CONTROL_HEIGHT + 32 + stepsWidth : 16;
-  const controlSeparation = (CONTROL_ROW_GAP + CONTROL_HEIGHT + stepsWidth) / 2;
+  const { reservedWidth, controlSeparation } = resolveFloatingWorkingControlHorizontalLayout({
+    metrics: METRICS,
+    showScrollToEnd: props.showScrollToEnd,
+    hasStepButtons: onStepMessage !== undefined,
+  });
   const availableLabelWidth = Math.max(
     0,
     Math.min(overlayWidth, windowWidth) -
@@ -149,9 +158,12 @@ export function FloatingWorkingControl(props: {
   }, [props.showScrollToEnd, separationProgress]);
 
   const lift = props.lift;
-  const liftStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: -(lift?.value ?? 0) }],
-  }));
+  const inFlow = props.positioned === "in-flow";
+  const liftStyle = useAnimatedStyle(() =>
+    inFlow
+      ? { marginBottom: METRICS.bottomGap + (lift?.value ?? 0) }
+      : { transform: [{ translateY: -(lift?.value ?? 0) }] },
+  );
   const arrowTransformStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: -controlSeparation * (1 - separationProgress.value) }],
   }));
@@ -207,16 +219,17 @@ export function FloatingWorkingControl(props: {
     hasQueue ||
     hasAgents ||
     hasPreview;
+  const rowHeightClass = IS_RUNNING_ON_VISION ? "h-[56px]" : "h-11";
   const statusContent =
     props.status !== null ? (
       <View
         pointerEvents={statusInteractive ? "box-none" : "none"}
-        className="h-11 items-center justify-center overflow-hidden"
+        className={`${rowHeightClass} items-center justify-center overflow-hidden`}
       >
-        <Animated.View className="h-11" style={capsuleSizerStyle} />
+        <Animated.View className={rowHeightClass} style={capsuleSizerStyle} />
         <View
           pointerEvents={statusInteractive ? "box-none" : "none"}
-          className="absolute h-11 items-center justify-center"
+          className={`absolute ${rowHeightClass} items-center justify-center`}
           style={{ width: labelWidth }}
         >
           <FloatingStatusLabel
@@ -243,9 +256,12 @@ export function FloatingWorkingControl(props: {
           onPress={extensionStatus.onPress}
           onLayout={(event) => setExtensionWidth(settleWidth(event.nativeEvent.layout.width))}
           style={{ maxWidth: availableLabelWidth * 0.5 }}
-          className="h-11 flex-row items-center px-3 active:opacity-70"
+          className={`${rowHeightClass} flex-row items-center rounded-full px-3 active:opacity-70`}
         >
-          {hasStatus ? <View className="absolute left-0 h-4 w-px bg-border" /> : null}
+          <HoverEffect shape="capsule" effect="highlight" />
+          {hasStatus ? (
+            <View pointerEvents="none" className="absolute left-0 h-4 w-px bg-border" />
+          ) : null}
           <Text className="shrink font-t3-medium text-xs text-foreground" numberOfLines={1}>
             {extensionStatus.label}
           </Text>
@@ -254,7 +270,7 @@ export function FloatingWorkingControl(props: {
       {actions.length > 0 ? (
         <View
           onLayout={(event) => setActionWidth(settleWidth(event.nativeEvent.layout.width))}
-          className="h-11 flex-row items-center"
+          className={`${rowHeightClass} flex-row items-center`}
         >
           {actions.map((action) => (
             <Fragment key={action.label}>
@@ -265,8 +281,9 @@ export function FloatingWorkingControl(props: {
                 accessibilityState={{ disabled: action.disabled }}
                 disabled={action.disabled}
                 onPress={action.onPress}
-                className={`h-11 items-center justify-center px-3 active:opacity-70 ${action.disabled ? "opacity-50" : ""}`}
+                className={`${rowHeightClass} items-center justify-center rounded-full px-3 active:opacity-70 ${action.disabled ? "opacity-50" : ""}`}
               >
+                <HoverEffect shape="capsule" effect="highlight" enabled={!action.disabled} />
                 <Text className="font-t3-medium text-xs text-foreground" numberOfLines={1}>
                   {action.label}
                 </Text>
@@ -277,7 +294,7 @@ export function FloatingWorkingControl(props: {
       ) : null}
       {hasPreview ? (
         <View
-          className="h-11 flex-row items-center"
+          className={`${rowHeightClass} flex-row items-center`}
           onLayout={(event) => setPreviewWidth(settleWidth(event.nativeEvent.layout.width))}
         >
           {hasStatus ? <View className="h-4 w-px bg-border" /> : null}
@@ -296,9 +313,12 @@ export function FloatingWorkingControl(props: {
           accessibilityHint={gt("Opens this turn's subagents")}
           onPress={props.onOpenAgents}
           onLayout={(event) => setAgentsWidth(settleWidth(event.nativeEvent.layout.width))}
-          className="h-11 flex-row items-center gap-1.5 px-3 active:opacity-70"
+          className={`${rowHeightClass} flex-row items-center gap-1.5 rounded-full px-3 active:opacity-70`}
         >
-          {hasStatus || hasPreview ? <View className="absolute left-0 h-4 w-px bg-border" /> : null}
+          <HoverEffect shape="capsule" effect="highlight" />
+          {hasStatus || hasPreview ? (
+            <View pointerEvents="none" className="absolute left-0 h-4 w-px bg-border" />
+          ) : null}
           <SymbolView name="person.2" size={13} tintColorClassName="accent-foreground" />
           <Text className="font-t3-medium text-xs tabular-nums" numberOfLines={1}>
             {agents.label}
@@ -315,10 +335,11 @@ export function FloatingWorkingControl(props: {
           onPress={props.onOpenQueue}
           onLayout={(event) => setQueueWidth(settleWidth(event.nativeEvent.layout.width))}
           style={{ maxWidth: Math.min(overlayWidth, windowWidth) * 0.45 }}
-          className="h-11 flex-row items-center gap-2 px-3 active:opacity-70"
+          className={`${rowHeightClass} flex-row items-center gap-2 rounded-full px-3 active:opacity-70`}
         >
+          <HoverEffect shape="capsule" effect="highlight" />
           {hasStatus || hasPreview || hasAgents ? (
-            <View className="absolute left-0 h-4 w-px bg-border" />
+            <View pointerEvents="none" className="absolute left-0 h-4 w-px bg-border" />
           ) : null}
           <SymbolView name="list.number" size={13} tintColorClassName="accent-foreground" />
           <Text className="shrink font-t3-medium text-xs tabular-nums" numberOfLines={1}>
@@ -332,13 +353,96 @@ export function FloatingWorkingControl(props: {
   return (
     <Animated.View
       pointerEvents="box-none"
-      className="absolute left-0 right-0 z-20 items-center"
-      style={[{ top: -CONTROL_OVERLAY_OFFSET }, liftStyle]}
+      className={inFlow ? "z-20 w-full items-center" : "absolute left-0 right-0 z-20 items-center"}
+      style={inFlow ? liftStyle : [{ top: -METRICS.overlayOffset }, liftStyle]}
       onLayout={(event) => setOverlayWidth(event.nativeEvent.layout.width)}
       entering={useGlass || extensionOnly || reducedMotion ? undefined : CONTROL_ENTERING}
       exiting={useGlass || extensionOnly || reducedMotion ? undefined : CONTROL_EXITING}
     >
-      {hasCapsule && useGlass ? (
+      {IS_RUNNING_ON_VISION ? (
+        hasCapsule ? (
+          <View
+            pointerEvents="box-none"
+            className="flex-row items-center"
+            style={{ gap: METRICS.rowGap }}
+          >
+            <Animated.View
+              pointerEvents={capsuleInteractive ? "box-none" : "none"}
+              style={[{ height: METRICS.buttonSize }, capsuleStyle]}
+              className="items-center justify-center rounded-full"
+            >
+              {useGlass ? (
+                <UniwindGlassView
+                  pointerEvents="none"
+                  colorScheme={props.colorScheme}
+                  glassEffectStyle="regular"
+                  isInteractive={false}
+                  className="absolute inset-0 rounded-full"
+                />
+              ) : (
+                <View
+                  pointerEvents="none"
+                  className="absolute inset-0 rounded-full border border-border bg-glass-fallback shadow-md shadow-black/10"
+                />
+              )}
+              <View
+                pointerEvents="none"
+                className="absolute inset-0 rounded-full border border-border-subtle"
+              />
+              {capsuleContent}
+            </Animated.View>
+
+            <Animated.View
+              pointerEvents={props.showScrollToEnd ? "box-none" : "none"}
+              accessibilityElementsHidden={!props.showScrollToEnd}
+              importantForAccessibility={props.showScrollToEnd ? "auto" : "no-hide-descendants"}
+              className="flex-row items-center"
+              style={[arrowTransformStyle, arrowContentStyle]}
+            >
+              {onStepMessage ? (
+                <MessageStepButtons
+                  colorScheme={props.colorScheme}
+                  disabled={!props.showScrollToEnd}
+                  onStep={onStepMessage}
+                  onSettle={onSettleMessageStep}
+                  useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
+                  visible={props.showScrollToEnd}
+                />
+              ) : null}
+              <VisionCircularControlShell
+                colorScheme={props.colorScheme}
+                useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
+                visible={props.showScrollToEnd}
+              >
+                <VisionScrollToEndButton
+                  disabled={!props.showScrollToEnd}
+                  onPress={props.onScrollToEnd}
+                />
+              </VisionCircularControlShell>
+            </Animated.View>
+          </View>
+        ) : (
+          <View pointerEvents="box-none" className="flex-row items-center">
+            {onStepMessage ? (
+              <MessageStepButtons
+                colorScheme={props.colorScheme}
+                disabled={false}
+                onStep={onStepMessage}
+                onSettle={onSettleMessageStep}
+                useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
+                visible
+              />
+            ) : null}
+            <VisionCircularControlShell
+              colorScheme={props.colorScheme}
+              useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
+              visible
+            >
+              <VisionScrollToEndButton onPress={props.onScrollToEnd} />
+            </VisionCircularControlShell>
+          </View>
+        )
+      ) : hasCapsule && useGlass ? (
         <UniwindGlassContainer
           spacing={GLASS_MERGE_SPACING}
           pointerEvents="box-none"
@@ -431,7 +535,7 @@ export function FloatingWorkingControl(props: {
               activateOnPressIn
               className="h-11 w-11 border border-border bg-glass-fallback shadow-md shadow-black/10"
               disabled={!props.showScrollToEnd}
-              icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
+              icon={SCROLL_TO_END_ICON}
               onPress={props.onScrollToEnd}
             />
           </Animated.View>
@@ -472,7 +576,7 @@ export function FloatingWorkingControl(props: {
             accessibilityLabel={gt("Scroll to end")}
             activateOnPressIn
             className="h-11 w-11 border border-border bg-glass-fallback shadow-md shadow-black/10"
-            icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
+            icon={SCROLL_TO_END_ICON}
             onPress={props.onScrollToEnd}
           />
         </View>
@@ -619,7 +723,8 @@ function StatusLabelRow(props: {
   readonly onPress?: () => void;
 }) {
   const reducedMotion = useReducedMotion();
-  const rowClassName = `h-11 flex-row items-center px-4 ${props.className ?? ""}`;
+  const rowHeightClass = IS_RUNNING_ON_VISION ? "h-[56px]" : "h-11";
+  const rowClassName = `${rowHeightClass} flex-row items-center px-4 ${props.className ?? ""}`;
   return (
     <Animated.View
       className="absolute max-w-full"
@@ -631,9 +736,10 @@ function StatusLabelRow(props: {
         <Pressable
           accessibilityLabel={props.accessibilityLabel}
           accessibilityRole={props.accessibilityRole}
-          className={`${rowClassName} active:opacity-70`}
+          className={`${rowClassName} rounded-full active:opacity-70`}
           onPress={props.onPress}
         >
+          <HoverEffect shape="capsule" effect="highlight" />
           {props.children}
         </Pressable>
       ) : (
@@ -645,6 +751,105 @@ function StatusLabelRow(props: {
   );
 }
 
+/**
+ * Vision Pro circular control shell: keeps the non-interactive Liquid Glass and subtle hairline
+ * contrast ring as background siblings BEHIND the front-most 56pt Pressable so out-of-process
+ * eye-gaze raycasting hits the button directly and renders a crisp circular highlight.
+ */
+function VisionCircularControlShell(props: {
+  readonly colorScheme: "light" | "dark";
+  readonly visible: boolean;
+  readonly useGlass: boolean;
+  readonly children: ReactNode;
+}) {
+  return (
+    <View
+      pointerEvents={props.visible ? "box-none" : "none"}
+      style={{ width: METRICS.buttonSize, height: METRICS.buttonSize }}
+      className="items-center justify-center rounded-full"
+    >
+      {props.useGlass ? (
+        <UniwindGlassView
+          pointerEvents="none"
+          colorScheme={props.colorScheme}
+          glassEffectStyle={{ style: props.visible ? "regular" : "none", animate: true }}
+          isInteractive={false}
+          className="absolute inset-0 rounded-full"
+        />
+      ) : (
+        <View
+          pointerEvents="none"
+          className="absolute inset-0 rounded-full border border-border bg-glass-fallback shadow-md shadow-black/10"
+        />
+      )}
+      <View
+        pointerEvents="none"
+        className="absolute inset-0 rounded-full border border-border-subtle"
+      />
+      {props.children}
+    </View>
+  );
+}
+
+function VisionScrollToEndButton(props: {
+  readonly disabled?: boolean;
+  readonly onPress: () => void;
+}) {
+  const gt = useGT();
+  const activatedOnPressInRef = useRef(false);
+  const handlePressIn = () => {
+    activatedOnPressInRef.current = true;
+    props.onPress();
+  };
+  const handlePressOut = () => {
+    setTimeout(() => {
+      activatedOnPressInRef.current = false;
+    }, 0);
+  };
+  const handlePress = () => {
+    if (activatedOnPressInRef.current) return;
+    props.onPress();
+  };
+  return (
+    <Pressable
+      collapsable={false}
+      accessibilityLabel={gt("Scroll to end")}
+      accessibilityRole="button"
+      disabled={props.disabled}
+      onPress={handlePress}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
+      style={({ pressed }) => ({
+        width: METRICS.buttonSize,
+        height: METRICS.buttonSize,
+        opacity: props.disabled ? 0.45 : pressed ? 0.72 : 1,
+      })}
+      className="items-center justify-center rounded-full"
+    >
+      {({ pressed }) => (
+        <>
+          <HoverEffect shape="circle" effect="highlight" enabled={!props.disabled} />
+          {pressed ? (
+            <View
+              pointerEvents="none"
+              className="absolute inset-0 rounded-full bg-subtle-strong opacity-60"
+            />
+          ) : null}
+          <View pointerEvents="none" className="items-center justify-center">
+            <SymbolView
+              name={SCROLL_TO_END_ICON}
+              size={METRICS.navIconSize}
+              weight="semibold"
+              tintColorClassName="accent-icon"
+              type="monochrome"
+            />
+          </View>
+        </>
+      )}
+    </Pressable>
+  );
+}
+
 function ScrollToEndButton(props: { readonly disabled?: boolean; readonly onPress: () => void }) {
   const gt = useGT();
   return (
@@ -653,7 +858,7 @@ function ScrollToEndButton(props: { readonly disabled?: boolean; readonly onPres
       activateOnPressIn
       className="h-11 w-11 bg-transparent"
       disabled={props.disabled}
-      icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
+      icon={SCROLL_TO_END_ICON}
       onPress={props.onPress}
     />
   );
@@ -664,7 +869,10 @@ function ScrollToEndButton(props: { readonly disabled?: boolean; readonly onPres
  * away from the arrow, and a double tap then hold starts faster still.
  */
 function MessageStepButtons(props: {
+  readonly colorScheme?: "light" | "dark";
   readonly disabled?: boolean;
+  readonly useGlass?: boolean;
+  readonly visible?: boolean;
   readonly onStep: (
     direction: ThreadMessageStepDirection,
     request: ThreadMessageStepRequest,
@@ -684,6 +892,27 @@ function MessageStepButtons(props: {
   }, [scrub, disabled]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops the scrub's repeat timer when the arrows unmount
   useEffect(() => () => scrub.dispose(), [scrub]);
+
+  if (IS_RUNNING_ON_VISION) {
+    const colorScheme = props.colorScheme ?? "dark";
+    const useGlass = props.useGlass ?? NATIVE_LIQUID_GLASS_SUPPORTED;
+    const visible = props.visible ?? !disabled;
+    return (
+      <View
+        pointerEvents={visible ? "box-none" : "none"}
+        className="flex-row items-center"
+        style={{ gap: METRICS.stepPairGap, marginRight: METRICS.navGroupGap }}
+      >
+        <VisionCircularControlShell colorScheme={colorScheme} useGlass={useGlass} visible={visible}>
+          <MessageStepButton direction="previous" disabled={disabled} scrub={scrub} />
+        </VisionCircularControlShell>
+        <VisionCircularControlShell colorScheme={colorScheme} useGlass={useGlass} visible={visible}>
+          <MessageStepButton direction="next" disabled={disabled} scrub={scrub} />
+        </VisionCircularControlShell>
+      </View>
+    );
+  }
+
   return (
     <View className="h-11 flex-row items-center">
       <MessageStepButton direction="previous" disabled={disabled} scrub={scrub} />
@@ -705,9 +934,23 @@ function MessageStepButton(props: {
   const originX = useSharedValue(0);
   const originY = useSharedValue(0);
   const lastBucket = useSharedValue(0);
+  const pressedProgress = useSharedValue(0);
   const handleBegin = () => scrub.begin(direction);
   const handleDistance = (distancePt: number) => scrub.setDistance(distancePt);
   const handleEnd = () => scrub.end();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pressed highlight if the button disables mid-pinch
+  useEffect(() => {
+    if (props.disabled) {
+      pressedProgress.set(0);
+    }
+  }, [props.disabled, pressedProgress]);
+  const pressedOverlayStyle = useAnimatedStyle(() => ({
+    opacity: pressedProgress.value * 0.55,
+  }));
+  const pressedContentStyle = useAnimatedStyle(() => ({
+    opacity: 1 - pressedProgress.value * 0.28,
+    transform: [{ scale: 1 - pressedProgress.value * 0.06 }],
+  }));
   // A pan never activates while the finger rests, so the press runs from begin to finalize and
   // reads the drag from raw touches. Every option is named: the worklets Babel plugin rejects a
   // spread in a gesture's options.
@@ -721,6 +964,7 @@ function MessageStepButton(props: {
       originX.set(event.absoluteX);
       originY.set(event.absoluteY);
       lastBucket.set(0);
+      pressedProgress.set(1);
       runOnJS(handleBegin)();
     },
     onTouchesMove: (event) => {
@@ -737,6 +981,7 @@ function MessageStepButton(props: {
     },
     onFinalize: () => {
       "worklet";
+      pressedProgress.set(0);
       runOnJS(handleEnd)();
     },
   });
@@ -753,15 +998,41 @@ function MessageStepButton(props: {
           if (typeof event.nativeEvent.identifier === "number") return;
           scrub.press(direction);
         }}
-        style={{ width: MESSAGE_STEP_BUTTON_WIDTH }}
-        className="h-11 items-center justify-center active:opacity-70"
+        style={{
+          width: METRICS.stepButtonWidth,
+          height: METRICS.buttonSize,
+        }}
+        className={
+          IS_RUNNING_ON_VISION
+            ? "items-center justify-center rounded-full"
+            : "h-11 items-center justify-center active:opacity-70"
+        }
       >
-        <SymbolView
-          name={previous ? "chevron.up" : "chevron.down"}
-          size={smallIconSize}
-          tintColorClassName="accent-icon"
-          type="monochrome"
+        <HoverEffect
+          shape={IS_RUNNING_ON_VISION ? "circle" : "capsule"}
+          effect="highlight"
+          enabled={!props.disabled}
         />
+        {IS_RUNNING_ON_VISION ? (
+          <Animated.View
+            pointerEvents="none"
+            className="absolute inset-0 rounded-full bg-subtle-strong"
+            style={pressedOverlayStyle}
+          />
+        ) : null}
+        <Animated.View
+          pointerEvents="none"
+          className="items-center justify-center"
+          style={pressedContentStyle}
+        >
+          <SymbolView
+            name={previous ? "chevron.up" : "chevron.down"}
+            size={IS_RUNNING_ON_VISION ? METRICS.navIconSize : smallIconSize}
+            weight={IS_RUNNING_ON_VISION ? "semibold" : undefined}
+            tintColorClassName="accent-icon"
+            type="monochrome"
+          />
+        </Animated.View>
       </Pressable>
     </GestureDetector>
   );

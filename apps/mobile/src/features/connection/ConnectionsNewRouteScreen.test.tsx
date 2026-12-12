@@ -9,6 +9,8 @@ const { Children, harness } = vi.hoisted(() => ({
     // The app-wide error slot other features (composer sends, branch refreshes) write to.
     pendingConnectionError: null as string | null,
     connectPress: vi.fn(),
+    runningOnVision: false,
+    clipboardText: "",
   },
 }));
 
@@ -38,11 +40,25 @@ vi.mock("expo-camera", () => ({
   CameraView: () => null,
   useCameraPermissions: () => [null, vi.fn()],
 }));
+vi.mock("expo-clipboard", () => ({
+  getStringAsync: vi.fn(async () => harness.clipboardText),
+}));
 vi.mock("expo-haptics", () => ({
   notificationAsync: vi.fn(async () => {}),
   NotificationFeedbackType: { Success: "success", Error: "error" },
 }));
 vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress?: () => void }) => (
+    <button type="button" onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../../native/vision", () => ({
+  IS_RUNNING_ON_VISION: false,
+  isRunningOnVision: () => harness.runningOnVision,
+}));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("../../components/ui/AppText", () => ({
@@ -152,6 +168,40 @@ it("splits a pasted pairing link and preserves the code during address edits", (
       expect(code.value).toBe("replacement-code");
     }
   } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("replaces the QR camera card with clipboard pairing paste on Apple Vision Pro", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("__DEV__", false);
+  harness.pendingConnectionError = null;
+  harness.runningOnVision = true;
+  harness.clipboardText = "https://dev.tail.ts.net/pair#token=vision-pairing-token";
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    act(() => root.render(<ConnectionsNewRouteScreen route={{ params: undefined }} />));
+    expect(container.textContent).toContain("Paste a pairing URL");
+    expect(container.textContent).not.toContain("Scan QR");
+
+    const pasteButton = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Paste pairing URL"),
+    );
+    expect(pasteButton).toBeDefined();
+
+    await act(async () => {
+      pasteButton!.click();
+    });
+
+    const address = container.querySelector<HTMLInputElement>('input[aria-label="Address"]')!;
+    const code = container.querySelector<HTMLInputElement>('input[aria-label="Code"]')!;
+    expect(address.value).toBe("https://dev.tail.ts.net");
+    expect(code.value).toBe("vision-pairing-token");
+  } finally {
+    harness.runningOnVision = false;
+    harness.clipboardText = "";
     act(() => root.unmount());
   }
 });

@@ -35,3 +35,24 @@ it.each(["combobox", "menu"] as const)(
     await expect.element(field).toHaveValue("project");
   },
 );
+
+it("lets modifier shortcuts bubble out of MenuSearchInput while keeping plain typing contained", async () => {
+  const bubbledKeys: string[] = [];
+  const onContainerKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    bubbledKeys.push(`${event.ctrlKey ? "Ctrl+" : ""}${event.metaKey ? "Meta+" : ""}${event.key}`);
+  };
+  await using screen = await render(
+    <div onKeyDown={onContainerKeyDown}>
+      <MenuSearchInput aria-label="Search options" />
+    </div>,
+    { router: false /* input keydown propagation does not involve navigation */ },
+  );
+  const field = screen.getByRole("textbox", { name: "Search options" });
+  await userEvent.click(field);
+  await userEvent.keyboard("a");
+  await userEvent.keyboard("{Control>}y{/Control}{Control>}k{/Control}");
+
+  expect(bubbledKeys).toContain("Ctrl+y");
+  expect(bubbledKeys).toContain("Ctrl+k");
+  expect(bubbledKeys).not.toContain("a");
+});

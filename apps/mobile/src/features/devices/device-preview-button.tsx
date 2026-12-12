@@ -3,6 +3,8 @@ import { Pressable, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { HoverEffect } from "../../components/ui/HoverEffect";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 
 export function DevicePreviewButton(props: {
   readonly count: number;
@@ -21,10 +23,15 @@ export function DevicePreviewButton(props: {
       onPress={props.onPress}
       className={
         compact
-          ? "size-11 shrink-0 items-center justify-center rounded-full active:bg-subtle"
-          : "h-11 shrink-0 flex-row items-center justify-center gap-2 rounded-full px-4 active:bg-subtle"
+          ? IS_RUNNING_ON_VISION
+            ? "size-[56px] shrink-0 items-center justify-center rounded-full active:bg-subtle"
+            : "size-11 shrink-0 items-center justify-center rounded-full active:bg-subtle"
+          : IS_RUNNING_ON_VISION
+            ? "h-[56px] shrink-0 flex-row items-center justify-center gap-2 rounded-full px-4 active:bg-subtle"
+            : "h-11 shrink-0 flex-row items-center justify-center gap-2 rounded-full px-4 active:bg-subtle"
       }
     >
+      <HoverEffect shape={compact ? "circle" : "capsule"} effect="highlight" />
       <SymbolView
         name={{ ios: "iphone", android: "smartphone" }}
         size={20}
@@ -46,7 +53,10 @@ export function DevicePreviewButton(props: {
           </T>
         </AppText>
       ) : props.count > 1 ? (
-        <View className="absolute right-1.5 top-1.5 min-w-4 items-center rounded-full bg-primary px-1">
+        <View
+          pointerEvents="none"
+          className="absolute right-1.5 top-1.5 min-w-4 items-center rounded-full bg-primary px-1"
+        >
           <AppText className="text-2xs font-t3-bold text-primary-foreground">{props.count}</AppText>
         </View>
       ) : null}

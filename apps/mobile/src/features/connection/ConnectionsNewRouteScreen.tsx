@@ -1,10 +1,12 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { T, useGT } from "gt-react-native";
 import { ListRow } from "../../components/ui/ListRow";
+import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAuth } from "@clerk/expo";
 import { CameraView, useCameraPermissions } from "expo-camera";
+import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import {
   StackActions,
@@ -26,7 +28,7 @@ import { AppText as Text, AppTextInput, type AppTextInputProps } from "../../com
 import { FrostedCutout } from "../../components/ui/FrostedCutout";
 import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
-import { SymbolView } from "../../components/ui/AppSymbol";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { CloudEnvironmentRows } from "./CloudEnvironmentRows";
 import { autoConnectReport, devAutoConnectAttemptAtom } from "./devAutoConnect";
@@ -35,6 +37,7 @@ import { splitEnvironmentSections } from "./environmentSections";
 import { leaveSettingsPage } from "../settings/settings-navigation";
 import { workspaceHasColumns } from "../layout/workspace/workspace-selection-store";
 import { m } from "../../i18n/messages";
+import { isRunningOnVision } from "../../native/vision";
 
 type ConnectionsNewRouteParams = {
   readonly mode?: string;
@@ -73,6 +76,7 @@ function PairingForm({
   readonly routeFor: EnvironmentId | undefined;
   readonly linked: { readonly label: string; readonly host: string | null } | null;
 }) {
+  const runningOnVision = isRunningOnVision();
   const gt = useGT();
   const { connectionPairingUrl, onChangeConnectionPairingUrl, onConnectPress } =
     useRemoteConnections();
@@ -121,6 +125,31 @@ function PairingForm({
   const handleCodeChange = (value: string) => {
     setCodeInput(value);
     clearError();
+  };
+
+  const handlePastePairingUrl = async () => {
+    const pasted = (await Clipboard.getStringAsync()).trim();
+    if (!pasted) {
+      setSubmitError(gt("Clipboard is empty. Copy a pairing URL from `t3 pair` and try again."));
+      return;
+    }
+    try {
+      const pairingUrl = extractPairingUrlFromQrPayload(pasted);
+      const { host, code } = parsePairingUrl(pairingUrl);
+      setHostInput(host);
+      setCodeInput(code);
+      onChangeConnectionPairingUrl(pairingUrl);
+      clearError();
+    } catch {
+      const parsed = parsePairingUrl(pasted);
+      if (parsed.host) {
+        setHostInput(parsed.host);
+        if (parsed.code) setCodeInput(parsed.code);
+        clearError();
+        return;
+      }
+      setSubmitError(gt("Clipboard text was not recognized as a pairing URL or server address."));
+    }
   };
 
   const handleScanPress = async () => {
@@ -229,17 +258,25 @@ function PairingForm({
         }}
       >
         <View collapsable={false} className="gap-6.5">
-          <PairingScanCard
-            cameraActive={cameraPermission?.granted === true && screenFocused && !scanComplete}
-            onScan={handleQrScan}
-            onScanPress={() => {
-              void handleScanPress();
-            }}
-          />
+          {runningOnVision ? (
+            <VisionPairingPasteCard
+              onPastePress={() => {
+                void handlePastePairingUrl();
+              }}
+            />
+          ) : (
+            <PairingScanCard
+              cameraActive={cameraPermission?.granted === true && screenFocused && !scanComplete}
+              onScan={handleQrScan}
+              onScanPress={() => {
+                void handleScanPress();
+              }}
+            />
+          )}
 
           <View collapsable={false} className="gap-2">
             <Text className="px-4 text-sm font-t3-medium text-foreground-muted">
-              <T>Or enter it</T>
+              {runningOnVision ? <T>Server details</T> : <T>Or enter it</T>}
             </Text>
             <View
               collapsable={false}
@@ -290,6 +327,46 @@ function PairingForm({
         </View>
       </ScrollView>
     </SettingsScreen>
+  );
+}
+
+const CLIPBOARD_SYMBOL: AppSymbolName = { ios: "doc.on.clipboard", android: "content_paste" };
+
+function VisionPairingPasteCard(props: { readonly onPastePress: () => void }) {
+  const gt = useGT();
+  return (
+    <View
+      collapsable={false}
+      className="gap-4 rounded-[26px] border-continuous border border-border-subtle bg-grouped-card p-5"
+    >
+      <View className="flex-row items-center gap-3.5">
+        <View className="size-11 items-center justify-center rounded-2xl bg-subtle">
+          <SymbolView
+            name={CLIPBOARD_SYMBOL}
+            size={22}
+            tintColorClassName="accent-icon"
+            type="monochrome"
+          />
+        </View>
+        <View className="min-w-0 flex-1 gap-1">
+          <Text className="text-base font-t3-semibold text-foreground">
+            <T>Paste a pairing URL</T>
+          </Text>
+          <Text className="text-sm leading-normal text-foreground-muted">
+            {gt(
+              "Copy a pairing URL from {command} or desktop Connections settings, or sign in with T3 Connect below.",
+              { command: "t3 pair" },
+            )}
+          </Text>
+        </View>
+      </View>
+      <Button
+        icon={CLIPBOARD_SYMBOL}
+        label={gt("Paste pairing URL")}
+        tone="primary"
+        onPress={props.onPastePress}
+      />
+    </View>
   );
 }
 

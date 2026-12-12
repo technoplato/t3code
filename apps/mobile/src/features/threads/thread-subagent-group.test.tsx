@@ -8,6 +8,9 @@ import type { ThreadFeedActivity } from "../../lib/threadActivity";
 
 type Children = { children?: ReactNode };
 
+vi.mock("expo-haptics", () => ({
+  selectionAsync: () => Promise.resolve(),
+}));
 vi.mock("react-native", () => ({
   View: ({ children }: Children) => <div>{children}</div>,
   Pressable: (props: Children & { accessibilityRole?: string; onPress?: () => void }) => (

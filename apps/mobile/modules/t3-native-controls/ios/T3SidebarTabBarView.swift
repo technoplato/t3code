@@ -134,7 +134,8 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   private func layoutCompose(alongside frame: CGRect) {
     guard showsCompose, frame.height > 0 else { return }
     let row = convert(frame, from: tabBar)
-    let size = row.height + 8
+    let minSize: CGFloat = T3VisionRuntime.isRunningOnVision ? 52 : 0
+    let size = max(row.height + 8, minSize)
     composeButton.frame = CGRect(x: row.maxX + 16, y: row.midY - size / 2, width: size, height: size)
   }
 

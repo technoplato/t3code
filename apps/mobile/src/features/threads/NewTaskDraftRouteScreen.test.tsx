@@ -67,6 +67,21 @@ vi.mock("./NewTaskDraftScreen", () => ({
     return <p>draft on {props.initialProjectRef.branch}</p>;
   },
 }));
+vi.mock("./useThreadHistoryMenu", () => ({
+  useThreadHistoryAction: () => ({
+    identifier: "thread-history",
+    accessibilityLabel: "History",
+    icon: "clock.arrow.circlepath",
+    visibilityPriority: "high",
+    separateBackground: false,
+    onPress: () => undefined,
+  }),
+  useThreadHistoryMenu: () => ({
+    title: "History",
+    icon: "clock.arrow.circlepath",
+    items: [],
+  }),
+}));
 vi.mock("./new-task-context-presentation", () => ({
   resolveNewTaskBranchWorktreePath: () => null,
 }));

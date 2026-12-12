@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 const SCRATCH_ROOT = "/home/user/.t3/scratch";
 
@@ -82,7 +82,11 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
 });
 
 import { render } from "../../../test/render";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { useThreadThinkingStore } from "../../threadThinkingStore";
+import { useThreadToolCallStore } from "../../threadToolCallStore";
 import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
@@ -116,6 +120,17 @@ function setup(input: {
   state.folder = input.folder;
   state.pullRequests = input.pullRequests ?? [];
   useRightPanelStore.setState({ threadPanelVisibilityByThreadKey: {} });
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  useThreadThinkingStore.setState({
+    overrideByThreadKey: {},
+    disclosureEpochByThreadKey: {},
+    globalDisclosureEpoch: 0,
+  });
+  useThreadToolCallStore.setState({
+    overrideByThreadKey: {},
+    disclosureEpochByThreadKey: {},
+    globalDisclosureEpoch: 0,
+  });
   const anchor = document.createElement("div");
   document.body.append(anchor);
   return {
@@ -214,4 +229,51 @@ it("offers no Initialize Git before the server config says where No project live
   await expect
     .element(page.getByRole("button", { name: "Initialize Git" }))
     .not.toBeInTheDocument();
+});
+
+it("toggles thinking visibility for the thread and globally from Thread Details", async () => {
+  using fixture = setup({
+    workspaceRoot: SCRATCH_ROOT,
+    folder: `${SCRATCH_ROOT}/thread`,
+  });
+  await using _screen = await render(<Panel fixture={fixture} />);
+
+  const toggle = page.getByRole("button", { name: /^Thinking\s*(Collapsed|Expanded|Hidden)$/ });
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  expect(getClientSettings().expandThinkingByDefault).toBe(false);
+  expect(useThreadThinkingStore.getState().overrideByThreadKey["environment:thread"]).toBe(
+    "expanded",
+  );
+
+  await page.getByRole("button", { name: "Thinking visibility options" }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Follow global default" })).toBeVisible();
+  const expandedItems = page.getByRole("menuitemcheckbox", { name: "Expanded" });
+  await expandedItems.nth(1).click();
+  expect(getClientSettings().thinkingVisibility).toBe("expanded");
+  expect(getClientSettings().expandThinkingByDefault).toBe(true);
+  expect(
+    useThreadThinkingStore.getState().overrideByThreadKey["environment:thread"],
+  ).toBeUndefined();
+
+  await userEvent.keyboard("{Escape}");
+
+  const toolCallsToggle = page.getByRole("button", { name: /^Tool calls\s*(Collapsed|Expanded)$/ });
+  await expect.element(toolCallsToggle).toHaveAttribute("aria-pressed", "false");
+
+  await toolCallsToggle.click();
+  await expect.element(toolCallsToggle).toHaveAttribute("aria-pressed", "true");
+  expect(getClientSettings().expandToolCallsByDefault).toBe(false);
+  expect(useThreadToolCallStore.getState().overrideByThreadKey["environment:thread"]).toBe(true);
+
+  await page.getByRole("button", { name: "Tool call expansion options" }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Follow global default" })).toBeVisible();
+  const expandedToolItems = page.getByRole("menuitemcheckbox", { name: "Expanded" });
+  await expandedToolItems.nth(1).click();
+  expect(getClientSettings().expandToolCallsByDefault).toBe(true);
+  expect(
+    useThreadToolCallStore.getState().overrideByThreadKey["environment:thread"],
+  ).toBeUndefined();
 });

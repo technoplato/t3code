@@ -1,4 +1,4 @@
-function dataFromNotificationResponse(response: unknown): Record<string, unknown> | null {
+function contentFromNotificationResponse(response: unknown): Record<string, unknown> | null {
   if (typeof response !== "object" || response === null) {
     return null;
   }
@@ -11,14 +11,23 @@ function dataFromNotificationResponse(response: unknown): Record<string, unknown
     return null;
   }
   const content = (request as { readonly content?: unknown }).content;
-  if (typeof content !== "object" || content === null) {
-    return null;
-  }
-  const data = (content as { readonly data?: unknown }).data;
+  return typeof content === "object" && content !== null
+    ? (content as Record<string, unknown>)
+    : null;
+}
+
+function dataFromNotificationResponse(response: unknown): Record<string, unknown> | null {
+  const content = contentFromNotificationResponse(response);
+  const data = content?.data;
   return typeof data === "object" && data !== null ? (data as Record<string, unknown>) : null;
 }
 
-function identifierFromNotificationResponse(response: unknown): string | null {
+function nestedBodyFromData(data: Record<string, unknown> | null): Record<string, unknown> | null {
+  const body = data?.body;
+  return typeof body === "object" && body !== null ? (body as Record<string, unknown>) : null;
+}
+
+function dedupeKeyFromNotificationResponse(response: unknown): string | null {
   if (typeof response !== "object" || response === null) {
     return null;
   }
@@ -31,7 +40,16 @@ function identifierFromNotificationResponse(response: unknown): string | null {
     return null;
   }
   const identifier = (request as { readonly identifier?: unknown }).identifier;
-  return typeof identifier === "string" ? identifier : null;
+  if (typeof identifier !== "string" || identifier.length === 0) {
+    return null;
+  }
+  // APNs collapse IDs reuse `request.identifier` across later alerts for the same thread, so
+  // include the delivery timestamp and action identifier to deduplicate only the same tap.
+  const date = (notification as { readonly date?: unknown }).date;
+  const datePart = typeof date === "number" || typeof date === "string" ? String(date) : "";
+  const actionId = (response as { readonly actionIdentifier?: unknown }).actionIdentifier;
+  const actionPart = typeof actionId === "string" ? actionId : "";
+  return `${identifier}::${datePart}::${actionPart}`;
 }
 
 function encodeThreadDeepLink(input: {
@@ -82,19 +100,37 @@ export function threadDeepLinkOnScreen(pathname: string): string | null {
 }
 
 export function extractAgentNotificationDeepLink(response: unknown): string | null {
+  const content = contentFromNotificationResponse(response);
   const data = dataFromNotificationResponse(response);
-  const deepLink = data?.deepLink;
-  if (typeof deepLink === "string") {
-    const normalizedDeepLink = normalizeThreadDeepLink(deepLink);
-    if (normalizedDeepLink) {
-      return normalizedDeepLink;
+  const body = nestedBodyFromData(data);
+
+  for (const candidate of [data?.deepLink, body?.deepLink]) {
+    if (typeof candidate === "string") {
+      const normalizedDeepLink = normalizeThreadDeepLink(candidate);
+      if (normalizedDeepLink) {
+        return normalizedDeepLink;
+      }
     }
   }
 
-  const environmentId = data?.environmentId;
-  const threadId = data?.threadId;
-  if (typeof environmentId === "string" && typeof threadId === "string") {
-    return encodeThreadDeepLink({ environmentId, threadId });
+  for (const source of [data, body]) {
+    const environmentId = source?.environmentId;
+    const threadId = source?.threadId;
+    if (typeof environmentId === "string" && typeof threadId === "string") {
+      return encodeThreadDeepLink({ environmentId, threadId });
+    }
+  }
+
+  const threadIdentifier = content?.threadIdentifier;
+  if (typeof threadIdentifier === "string") {
+    const slashIndex = threadIdentifier.indexOf("/");
+    if (slashIndex > 0 && slashIndex < threadIdentifier.length - 1) {
+      const environmentId = threadIdentifier.slice(0, slashIndex);
+      const threadId = threadIdentifier.slice(slashIndex + 1);
+      if (!threadId.includes("/")) {
+        return encodeThreadDeepLink({ environmentId, threadId });
+      }
+    }
   }
   return null;
 }
@@ -104,15 +140,15 @@ export function routeAgentNotificationResponseOnce(input: {
   readonly response: unknown;
   readonly navigate: (deepLink: string) => void;
 }): void {
-  const responseId = identifierFromNotificationResponse(input.response);
-  if (responseId && input.handledResponseIds.has(responseId)) {
+  const responseKey = dedupeKeyFromNotificationResponse(input.response);
+  if (responseKey && input.handledResponseIds.has(responseKey)) {
     return;
   }
   const deepLink = extractAgentNotificationDeepLink(input.response);
   if (deepLink) {
     input.navigate(deepLink);
   }
-  if (responseId) {
-    input.handledResponseIds.add(responseId);
+  if (responseKey) {
+    input.handledResponseIds.add(responseKey);
   }
 }

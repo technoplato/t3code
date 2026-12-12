@@ -4,10 +4,19 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  arrangeLimitPoolWindows,
   arrangeLimitPools,
   DEFAULT_LIMIT_ACCOUNTS_VIEW,
+  hasCustomLimitLayoutOrder,
+  isDefaultLimitAccountsView,
   type LimitAccountsView,
+  limitPoolWindowKey,
   moveLimitAccount,
+  moveLimitProvider,
+  moveLimitWindow,
+  resetLimitLayoutOrder,
+  latestLimitAccountsView,
+  stampLimitAccountsView,
 } from "./usageLimitAccounts.ts";
 
 const NOW = Date.parse("2026-09-03T12:00:00.000Z");
@@ -147,5 +156,126 @@ describe("moveLimitAccount", () => {
       "fresh",
     ]);
     expect(moveLimitAccount(pools, view({}), "fresh", "gone")).toEqual(view({}));
+  });
+});
+
+describe("provider and card ordering", () => {
+  const multiProviderPools = collectLimitPools(
+    [
+      account("claude-1", [
+        session(10, 2),
+        week(20, 48),
+        {
+          id: "seven_day_sonnet",
+          kind: "weekly",
+          label: "Weekly · Sonnet",
+          usedPercent: 30,
+          resetsAt: at(48),
+        },
+      ]),
+      {
+        ...account("cursor-1", [
+          { id: "autoPercentUsed", kind: "monthly", label: "Auto", usedPercent: 15 },
+          { id: "apiPercentUsed", kind: "monthly", label: "API", usedPercent: 45 },
+        ]),
+        driver: ProviderDriverKind.make("cursor"),
+      },
+      {
+        ...account("codex-1", [session(5, 1)]),
+        driver: ProviderDriverKind.make("codex"),
+      },
+    ],
+    NOW,
+  );
+
+  it("orders providers by providerOrder and leaves unplaced providers after them", () => {
+    const arranged = arrangeLimitPools(
+      multiProviderPools,
+      view({ providerOrder: ["cursor", "absent"] }),
+      NOW,
+    );
+    expect(arranged.map((pool) => pool.driver)).toEqual(["cursor", "claudeAgent", "codex"]);
+  });
+
+  it("moves a provider while preserving hidden providers and leaving account sort untouched", () => {
+    const initial = view({ sort: "weekMostLeft", providerOrder: ["absent"] });
+    const moved = moveLimitProvider(multiProviderPools, initial, "codex", "claudeAgent");
+    expect(moved).toEqual({
+      ...initial,
+      providerOrder: ["absent", "codex", "claudeAgent", "cursor"],
+    });
+    expect(arrangeLimitPools(multiProviderPools, moved, NOW).map((p) => p.driver)).toEqual([
+      "codex",
+      "claudeAgent",
+      "cursor",
+    ]);
+    expect(moveLimitProvider(multiProviderPools, initial, "codex", "unknown")).toEqual(initial);
+  });
+
+  it("orders and moves cards within a single provider without affecting other providers", () => {
+    const claudePool = multiProviderPools.find((pool) => pool.driver === "claudeAgent")!;
+    expect(arrangeLimitPoolWindows(claudePool, view({})).map(limitPoolWindowKey)).toEqual([
+      "session:five_hour",
+      "weekly:seven_day",
+      "weekly:seven_day_sonnet",
+    ]);
+
+    const moved = moveLimitWindow(
+      claudePool,
+      view({ windowOrder: { claudeAgent: ["weekly:hidden"], cursor: ["monthly:apiPercentUsed"] } }),
+      "weekly:seven_day_sonnet",
+      "session:five_hour",
+    );
+    expect(moved.windowOrder).toEqual({
+      claudeAgent: [
+        "weekly:hidden",
+        "weekly:seven_day_sonnet",
+        "session:five_hour",
+        "weekly:seven_day",
+      ],
+      cursor: ["monthly:apiPercentUsed"],
+    });
+    expect(arrangeLimitPoolWindows(claudePool, moved).map(limitPoolWindowKey)).toEqual([
+      "weekly:seven_day_sonnet",
+      "session:five_hour",
+      "weekly:seven_day",
+    ]);
+  });
+
+  it("tracks and resets custom layout order independently of account filters", () => {
+    const custom = view({
+      hideEmptyWeeks: true,
+      providerOrder: ["cursor"],
+      windowOrder: { claudeAgent: ["weekly:seven_day"] },
+    });
+    expect(hasCustomLimitLayoutOrder(custom)).toBe(true);
+    expect(isDefaultLimitAccountsView(view({ providerOrder: ["cursor"] }))).toBe(false);
+    const reset = resetLimitLayoutOrder(custom);
+    expect(hasCustomLimitLayoutOrder(reset)).toBe(false);
+    expect(reset).toEqual({
+      sort: "reset",
+      hideEmptySessions: false,
+      hideEmptyWeeks: true,
+      order: [],
+    });
+  });
+});
+
+describe("syncing the arrangement", () => {
+  const manual = { ...DEFAULT_LIMIT_ACCOUNTS_VIEW, providerOrder: ["cursor", "claudeAgent"] };
+
+  it("shows the newest of the device's and the servers' arrangements", () => {
+    const device = { view: DEFAULT_LIMIT_ACCOUNTS_VIEW, updatedAt: 0 };
+    const server = { view: manual, updatedAt: 200 };
+    expect(latestLimitAccountsView([device, null, server, undefined])).toBe(server);
+    expect(latestLimitAccountsView([device, null])).toBe(device);
+    expect(latestLimitAccountsView([null])).toBeNull();
+  });
+
+  it("stamps a change past the newest one even when this clock is behind", () => {
+    const server = { view: DEFAULT_LIMIT_ACCOUNTS_VIEW, updatedAt: 500 };
+    expect(stampLimitAccountsView(manual, server, 100)).toEqual({ view: manual, updatedAt: 501 });
+    expect(stampLimitAccountsView(manual, server, 900).updatedAt).toBe(900);
+    expect(stampLimitAccountsView(manual, null, 900).updatedAt).toBe(900);
   });
 });

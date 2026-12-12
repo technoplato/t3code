@@ -650,14 +650,18 @@ function ThreadRenameInput(props: {
   const settledRef = useRef(false);
   const gt = useGT();
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    event.stopPropagation();
+    if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.stopPropagation();
+    }
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
+      event.stopPropagation();
       settledRef.current = true;
       props.onCommit();
     } else if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       settledRef.current = true;
       props.onCancel();
     }

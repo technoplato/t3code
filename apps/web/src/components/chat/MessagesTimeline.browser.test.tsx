@@ -37,7 +37,8 @@ import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { ChangedFilesCard } from "./ChangedFilesTree";
 import { CommandOutputPanel } from "./CommandOutputPanel";
-import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
+import { useThreadThinkingStore } from "../../threadThinkingStore";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { MessagesTimeline } from "./MessagesTimeline";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../../lib/workspaceFocus";
@@ -304,8 +305,19 @@ describe("MessagesTimeline work rows", () => {
     });
   });
 
-  it("keeps the worked-for heading in place when expanded at the bottom", async () => {
-    const props = baseProps();
+  it("keeps the worked-for heading in place and releases follow when expanded at the bottom", async () => {
+    const navigations: TimelineNavigation[] = [];
+    const atEndReports: boolean[] = [];
+    const props = {
+      ...baseProps(),
+      onIsAtEndChange: (isAtEnd: boolean) => {
+        atEndReports.push(isAtEnd);
+      },
+      onViewportAttach: (viewport: Parameters<NonNullable<TimelineProps["onViewportAttach"]>>[0]) =>
+        viewport.subscribe((navigation) => {
+          navigations.push(navigation);
+        }),
+    };
     const runId = RunId.make("completed-run");
     const container = document.createElement("div");
     // Keep the heading on screen so Playwright does not scroll it before clicking.
@@ -335,6 +347,8 @@ describe("MessagesTimeline work rows", () => {
       expect(heading.element().checkVisibility({ opacityProperty: true })).toBe(true);
     });
     expect(viewport.scrollTop).toBeGreaterThan(0);
+    navigations.length = 0;
+    atEndReports.length = 0;
     const top = heading.element().getBoundingClientRect().top;
     const height = viewport.scrollHeight;
     using _timers = fakeTimers();
@@ -346,6 +360,8 @@ describe("MessagesTimeline work rows", () => {
       expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeGreaterThan(
         500,
       );
+      expect(navigations).toContainEqual({ source: "command", releasesFollow: true });
+      expect(atEndReports.at(-1)).toBe(false);
     });
   });
 
@@ -481,6 +497,56 @@ describe("MessagesTimeline work rows", () => {
     expect(output).toBeDefined();
     expect(output!.closest('[role="button"]')).toBeNull();
     expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")).toContain(output);
+  });
+
+  it("toggles thinking expansion for the thread and globally from an expanded thinking trace", async () => {
+    setup();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, expandThinkingByDefault: true });
+    useThreadThinkingStore.setState({
+      overrideByThreadKey: {},
+      disclosureEpochByThreadKey: {},
+      globalDisclosureEpoch: 0,
+    });
+    onTestFinished(() => {
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      useThreadThinkingStore.setState({
+        overrideByThreadKey: {},
+        disclosureEpochByThreadKey: {},
+        globalDisclosureEpoch: 0,
+      });
+    });
+
+    await using _screen = await renderTimeline([
+      work("reasoning-1", {
+        label: "Thought",
+        tone: "thinking",
+        itemType: "reasoning",
+        detail: "First line preview\n\nTRACE_BODY_MARKER",
+      }),
+    ]);
+
+    const rowToggle = () =>
+      document.querySelector<HTMLElement>('[data-work-entry-id="reasoning-1"] [role="button"]');
+    await vi.waitFor(() => expect(rowToggle()?.getAttribute("aria-expanded")).toBe("true"));
+    await expect.element(page.getByText("TRACE_BODY_MARKER")).toBeVisible();
+
+    await page.getByRole("button", { name: "Collapse thinking in this thread by default" }).click();
+    await vi.waitFor(() => expect(rowToggle()?.getAttribute("aria-expanded")).toBe("false"));
+    expect(getClientSettings().expandThinkingByDefault).toBe(true);
+    await expect
+      .element(page.getByRole("button", { name: "Collapse thinking in this thread by default" }))
+      .not.toBeInTheDocument();
+
+    // Manually expanding the trace offers expanding thinking in this thread again.
+    await click(rowToggle()!);
+    await vi.waitFor(() => expect(rowToggle()?.getAttribute("aria-expanded")).toBe("true"));
+    await page.getByRole("button", { name: "Expand thinking in this thread by default" }).click();
+    await vi.waitFor(() => expect(rowToggle()?.getAttribute("aria-expanded")).toBe("true"));
+
+    // Collapsing globally updates the client setting and immediately collapses the trace.
+    await page.getByRole("button", { name: "Collapse thinking globally by default" }).click();
+    await vi.waitFor(() => expect(rowToggle()?.getAttribute("aria-expanded")).toBe("false"));
+    expect(getClientSettings().expandThinkingByDefault).toBe(false);
   });
 
   it("opens tool calls and subagent groups without a click while expand tool calls is on", async () => {
