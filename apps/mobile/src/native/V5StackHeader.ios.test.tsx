@@ -9,6 +9,7 @@ const bridge = vi.hoisted(() => ({
   title: undefined as string | undefined,
   subtitle: undefined as string | undefined,
   nativeTitleMenuSupported: true,
+  lastTitleMenuPreferredWidth: undefined as number | undefined,
 }));
 
 vi.mock("react-native", () => ({ StyleSheet: { flatten: (style: unknown) => style } }));
@@ -25,7 +26,10 @@ vi.mock("./native-layout-metrics", () => ({
 }));
 vi.mock("./NativeHeaderTitleMenu", () => ({
   isNativeHeaderTitleMenuSupported: () => bridge.nativeTitleMenuSupported,
-  NativeHeaderTitleMenu: () => null,
+  NativeHeaderTitleMenu: (props: { readonly preferredWidth?: number }) => {
+    bridge.lastTitleMenuPreferredWidth = props.preferredWidth;
+    return null;
+  },
 }));
 vi.mock("react-native-screens", () => ({
   Stack: {
@@ -206,6 +210,61 @@ it("renders titleMenu via custom titleItem instead of native titleMenuProvider s
       "thread-git",
       "thread-terminal",
     ]);
+    // Render titleItem to verify it receives a bounded preferredWidth that fits beside bar items.
+    bridge.lastTitleMenuPreferredWidth = undefined;
+    const titleNode = ios?.titleItem && "render" in ios.titleItem ? ios.titleItem.render() : null;
+    act(() => root.render(titleNode));
+    expect(bridge.lastTitleMenuPreferredWidth).toBe(140);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("preserves submenu icons inside native overflow menus", () => {
+  bridge.ios = undefined;
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const onPress = vi.fn();
+  try {
+    act(() =>
+      root.render(
+        <V5StackHeader
+          canGoBack
+          options={{
+            unstable_headerRightItems: () => [
+              {
+                type: "menu",
+                identifier: "app-bar-more-actions",
+                label: "More actions",
+                icon: { type: "sfSymbol", name: "ellipsis" as never },
+                menu: {
+                  title: "More actions",
+                  items: [
+                    {
+                      type: "submenu",
+                      label: "Terminal",
+                      icon: { type: "sfSymbol", name: "terminal" as never },
+                      items: [{ type: "action", label: "Open new terminal", onPress }],
+                    },
+                  ],
+                },
+              },
+            ],
+          }}
+        />,
+      ),
+    );
+    const trailing = (bridge.ios as StackHeaderConfigProps["ios"])?.trailingItems;
+    const overflow = trailing?.[0];
+    if (!overflow || overflow.type !== "item" || "render" in overflow) {
+      throw new Error("Expected native overflow menu item");
+    }
+    const submenu = overflow.menu?.children?.[0];
+    expect(submenu?.type).toBe("menu");
+    if (submenu?.type === "menu") {
+      expect(submenu.icon).toEqual({ type: "sfSymbol", name: "terminal" });
+    }
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

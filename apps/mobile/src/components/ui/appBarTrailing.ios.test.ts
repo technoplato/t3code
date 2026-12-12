@@ -1,0 +1,226 @@
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import type { AppBarAction, AppBarMenu } from "./AppBar.types";
+import type { AppSymbolName } from "./AppSymbol";
+import {
+  computePreferredTitleMenuWidth,
+  resolveIosAppBarTrailing,
+  resolveIosBarWidth,
+} from "./appBarTrailing.ios";
+
+const resolveIcon = (icon: AppSymbolName) => (typeof icon === "string" ? icon : icon.ios);
+
+function threadBarInputs() {
+  const noop = vi.fn();
+  const actions: AppBarAction[] = [
+    {
+      identifier: "thread-history",
+      accessibilityLabel: "History",
+      icon: "clock.arrow.circlepath",
+      visibilityPriority: "high",
+      separateBackground: false,
+      onPress: noop,
+    },
+    {
+      identifier: "thread-artifacts",
+      accessibilityLabel: "Artifacts & Media",
+      icon: "photo.on.rectangle.angled",
+      separateBackground: false,
+      onPress: noop,
+    },
+    {
+      identifier: "thread-files",
+      accessibilityLabel: "Open files",
+      icon: "folder",
+      separateBackground: false,
+      onPress: noop,
+    },
+  ];
+  const menus: AppBarMenu[] = [
+    {
+      identifier: "thread-git",
+      title: "Git controls",
+      icon: "point.topleft.down.curvedto.point.bottomright.up",
+      separateBackground: false,
+      items: [{ id: "git-review", title: "Review changes", onPress: noop }],
+    },
+    {
+      identifier: "thread-terminal",
+      title: "Terminal",
+      icon: "terminal",
+      separateBackground: false,
+      items: [{ id: "terminal-new", title: "Open new terminal", onPress: noop }],
+    },
+  ];
+  return { actions, menus };
+}
+
+describe("resolveIosAppBarTrailing", () => {
+  it.each([375, 390, 402, 440])(
+    "pins History and overflows all other thread controls on portrait iPhone (%ipt)",
+    (barWidth) => {
+      const { actions, menus } = threadBarInputs();
+      const result = resolveIosAppBarTrailing({
+        actions,
+        menus,
+        barWidth,
+        leadingCount: 1,
+        reservedTrailingCount: 0,
+        hasTitle: true,
+        forceOverflowAll: false,
+        moreActionsTitle: "More actions",
+        resolveIcon,
+      });
+
+      expect(result.visibleActions.map((item) => item.identifier)).toEqual(["thread-history"]);
+      expect(result.visibleMenus).toHaveLength(1);
+      const overflow = result.visibleMenus[0]!;
+      expect(overflow.identifier).toBe("app-bar-more-actions");
+      expect(overflow.icon).toBe("ellipsis");
+      expect(overflow.separateBackground).toBe(false);
+      expect(overflow.items.map((item) => item.id)).toEqual([
+        "thread-artifacts",
+        "thread-files",
+        "thread-git",
+        "thread-terminal",
+      ]);
+    },
+  );
+
+  it("unpacks extra controls progressively as horizontal room grows and drops overflow once all fit", () => {
+    const { actions, menus } = threadBarInputs();
+
+    // 460pt, 1 leading -> 3 slots: History + Artifacts + More actions (Files, Git, Terminal)
+    const medium = resolveIosAppBarTrailing({
+      actions,
+      menus,
+      barWidth: 460,
+      leadingCount: 1,
+      reservedTrailingCount: 0,
+      hasTitle: true,
+      forceOverflowAll: false,
+      moreActionsTitle: "More actions",
+      resolveIcon,
+    });
+    expect(medium.visibleActions.map((item) => item.identifier)).toEqual([
+      "thread-history",
+      "thread-artifacts",
+    ]);
+    expect(medium.visibleMenus.map((menu) => menu.identifier)).toEqual(["app-bar-more-actions"]);
+    expect(medium.visibleMenus[0]?.items.map((item) => item.id)).toEqual([
+      "thread-files",
+      "thread-git",
+      "thread-terminal",
+    ]);
+
+    // 520pt, 1 leading -> 4 slots: History + Artifacts + Files + More actions (Git, Terminal)
+    const mediumWide = resolveIosAppBarTrailing({
+      actions,
+      menus,
+      barWidth: 520,
+      leadingCount: 1,
+      reservedTrailingCount: 0,
+      hasTitle: true,
+      forceOverflowAll: false,
+      moreActionsTitle: "More actions",
+      resolveIcon,
+    });
+    expect(mediumWide.visibleActions.map((item) => item.identifier)).toEqual([
+      "thread-history",
+      "thread-artifacts",
+      "thread-files",
+    ]);
+    expect(mediumWide.visibleMenus.map((menu) => menu.identifier)).toEqual([
+      "app-bar-more-actions",
+    ]);
+    expect(mediumWide.visibleMenus[0]?.items.map((item) => item.id)).toEqual([
+      "thread-git",
+      "thread-terminal",
+    ]);
+
+    // 750pt (landscape iPhone) or 814pt (iPad split) -> all 5 direct, no overflow menu
+    const wide = resolveIosAppBarTrailing({
+      actions,
+      menus,
+      barWidth: 814,
+      leadingCount: 2,
+      reservedTrailingCount: 0,
+      hasTitle: true,
+      forceOverflowAll: false,
+      moreActionsTitle: "More actions",
+      resolveIcon,
+    });
+    expect(wide.visibleActions.map((item) => item.identifier)).toEqual([
+      "thread-history",
+      "thread-artifacts",
+      "thread-files",
+    ]);
+    expect(wide.visibleMenus.map((menu) => menu.identifier)).toEqual([
+      "thread-git",
+      "thread-terminal",
+    ]);
+  });
+
+  it("never wraps a single non-high item in an ellipsis menu", () => {
+    const { actions } = threadBarInputs();
+    const result = resolveIosAppBarTrailing({
+      actions: actions.slice(0, 2),
+      menus: [],
+      barWidth: 320,
+      leadingCount: 1,
+      reservedTrailingCount: 0,
+      hasTitle: true,
+      forceOverflowAll: false,
+      moreActionsTitle: "More actions",
+      resolveIcon,
+    });
+
+    expect(result.visibleActions.map((item) => item.identifier)).toEqual([
+      "thread-history",
+      "thread-artifacts",
+    ]);
+    expect(result.visibleMenus).toEqual([]);
+  });
+
+  it("keeps Duo forceOverflowAll collapsing all non-high items while pinning History", () => {
+    const { actions, menus } = threadBarInputs();
+    const result = resolveIosAppBarTrailing({
+      actions,
+      menus,
+      barWidth: 900,
+      leadingCount: 1,
+      reservedTrailingCount: 0,
+      hasTitle: true,
+      forceOverflowAll: true,
+      moreActionsTitle: "More actions",
+      resolveIcon,
+    });
+
+    expect(result.visibleActions.map((item) => item.identifier)).toEqual(["thread-history"]);
+    expect(result.visibleMenus.map((menu) => menu.identifier)).toEqual(["app-bar-more-actions"]);
+  });
+});
+
+describe("resolveIosBarWidth and computePreferredTitleMenuWidth", () => {
+  it("subtracts the inspector width in split view and computes exact remaining title width", () => {
+    const splitWidth = resolveIosBarWidth({
+      windowWidth: 1194,
+      horizontalSafeArea: 0,
+      usesSplitView: true,
+      contentPaneWidth: 814,
+      auxiliaryPaneVisible: true,
+      inspectorWidth: 320,
+      ownsInspectorBar: false,
+    });
+    expect(splitWidth).toBe(494);
+
+    // 402pt iPhone with Back (1) + [More | History] (2) -> 402 - 32 - 24 - 48 - 112 = 186pt
+    expect(
+      computePreferredTitleMenuWidth({
+        barWidth: 402,
+        leadingCount: 1,
+        trailingCount: 2,
+      }),
+    ).toBe(186);
+  });
+});

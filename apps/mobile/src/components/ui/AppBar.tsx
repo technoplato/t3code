@@ -10,15 +10,18 @@ import type {
 } from "react-native-screens";
 import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
 import { use, useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { View } from "react-native";
+import { useWindowDimensions, View } from "react-native";
 import { createNativeHeaderBackMenuButton, createNativeHeaderMenu } from "./nativeHeaderMenu.ios";
 import { ScreenHeaderButton } from "./ScreenHeaderButton";
 import { AllowInteractivePop } from "../../native/AllowInteractivePop";
 import { NativeStackScreenOptions, useScreenOptionsWriter } from "../../native/StackHeader";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
-import { useDeviceType } from "../../native/native-layout-metrics";
+import { useDeviceType, useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { isDuoDevice } from "../../lib/device-type";
-import { useAdaptiveWorkspaceLayout } from "../../features/layout/AdaptiveWorkspaceLayout";
+import {
+  useAdaptiveWorkspaceLayout,
+  useWorkspacePaneState,
+} from "../../features/layout/AdaptiveWorkspaceLayout";
 import { useSidebarToggle } from "../../features/layout/useSidebarToggle";
 import { InspectorCloseContext } from "../../features/layout/inspector-bar-store";
 import {
@@ -26,7 +29,8 @@ import {
   NATIVE_MAIL_SEARCH_TOOLBAR_SUPPORTED,
 } from "../../features/layout/native-mail-search-toolbar";
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
-import type { AppBarMenu, AppBarMenuItem, AppBarProps, AppBarTitleMenu } from "./AppBar.types";
+import type { AppBarMenuItem, AppBarProps, AppBarTitleMenu } from "./AppBar.types";
+import { resolveIosAppBarTrailing, resolveIosBarWidth } from "./appBarTrailing.ios";
 import type { AppSymbolName } from "./AppSymbol";
 import { useNativeMailSearchToolbar } from "../../native/use-native-mail-search-toolbar";
 import { useControlTheme } from "./useControlTheme";
@@ -97,8 +101,11 @@ export function AppBar(props: AppBarProps) {
   const locale = useLocale();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const deviceType = useDeviceType();
+  const nativeMetrics = useNativeLayoutMetrics();
+  const windowDimensions = useWindowDimensions();
   const headerId = useId();
-  const { layout } = useAdaptiveWorkspaceLayout();
+  const { layout, nativeInspectorWidth } = useAdaptiveWorkspaceLayout();
+  const { panes } = useWorkspacePaneState();
   const sidebarToggle = useSidebarToggle();
   const closeInspector = use(InspectorCloseContext);
   const setOptions = useScreenOptionsWriter();
@@ -173,48 +180,49 @@ export function AppBar(props: AppBarProps) {
     (search.compactToolbar ?? !layout.usesSplitView) &&
     usesNativeMailSearchToolbar;
   const trailingMenus = compactSearch ? (menus?.slice(1) ?? []) : (menus ?? []);
+  const headerBackVisible =
+    props.onClose === undefined &&
+    splitBack === null &&
+    customBack === null &&
+    !listBeside &&
+    !(props.guardBack && props.onBack);
+  const leadingCount = props.onClose
+    ? 1
+    : (customBack ? 1 : 0) +
+      (splitBack ? 1 : 0) +
+      (sidebarToggle ? 1 : 0) +
+      (compose ? 1 : 0) +
+      (headerBackVisible && navigation?.canGoBack() ? 1 : 0);
+  const reservedTrailingCount =
+    (props.trailing ? 1 : 0) + (props.confirm ? 1 : 0) + (closeInspector ? 1 : 0);
+  const barWidth = resolveIosBarWidth({
+    windowWidth: nativeMetrics?.width ?? windowDimensions.width,
+    horizontalSafeArea: (nativeMetrics?.safeArea.left ?? 0) + (nativeMetrics?.safeArea.right ?? 0),
+    usesSplitView: layout.usesSplitView,
+    contentPaneWidth: panes.contentPaneWidth,
+    auxiliaryPaneVisible: panes.auxiliaryPaneVisible,
+    inspectorWidth: nativeInspectorWidth || (panes.auxiliaryPaneWidth ?? 0),
+    ownsInspectorBar,
+  });
   // The Duo's vertical bar never overflows: items that don't fit slide under the workspace tabs,
-  // and a Live Activity pushes them down further. More than one tool shares one menu there.
-  const groupTrailing =
+  // and a Live Activity pushes them down further. Elsewhere, preserve room for the title (and
+  // title menu) by keeping high-priority items (like History) pinned and overflowing the rest.
+  const forceOverflowAll =
     usesNativeWorkspaceColumns &&
     isDuoDevice(deviceType) &&
     props.onClose === undefined &&
     (props.actions?.length ?? 0) + trailingMenus.length > 1;
-  const pinnedActions = (props.actions ?? []).filter(
-    (action) => action.visibilityPriority === "high",
-  );
-  const overflowableActions = (props.actions ?? []).filter(
-    (action) => action.visibilityPriority !== "high",
-  );
-  const actions = groupTrailing ? pinnedActions : (props.actions ?? []);
-  const visibleMenus: ReadonlyArray<AppBarMenu> = groupTrailing
-    ? overflowableActions.length === 0 && trailingMenus.length <= 1
-      ? trailingMenus
-      : [
-          {
-            title: gt("More actions"),
-            icon: "ellipsis",
-            items: [
-              ...overflowableActions.map((action) => ({
-                id: action.accessibilityLabel,
-                title: action.accessibilityLabel,
-                icon: iosIcon(action.icon),
-                subtitle: action.subtitle,
-                disabled: action.disabled || action.loading,
-                selected: action.selected,
-                destructive: action.destructive,
-                onPress: action.onPress,
-              })),
-              ...trailingMenus.map((menu) => ({
-                id: menu.title,
-                title: menu.title,
-                icon: iosIcon(menu.icon),
-                items: menu.items,
-              })),
-            ],
-          },
-        ]
-    : trailingMenus;
+  const { visibleActions: actions, visibleMenus } = resolveIosAppBarTrailing({
+    actions: props.actions ?? [],
+    menus: trailingMenus,
+    barWidth,
+    leadingCount,
+    reservedTrailingCount,
+    hasTitle: Boolean(props.title) || props.titleMenu !== undefined,
+    forceOverflowAll,
+    moreActionsTitle: gt("More actions"),
+    resolveIcon: iosIcon,
+  });
   // Where the mail toolbar isn't used, the Duo keeps search at the bottom of the pane like its
   // workspace lists; elsewhere inline search is a button in the bar.
   const duoBottomSearch =
@@ -230,12 +238,7 @@ export function AppBar(props: AppBarProps) {
         optionsVersion={[props.optionsVersion, compactSearch ? menu : undefined, locale]}
         options={{
           headerShown: true,
-          headerBackVisible:
-            props.onClose === undefined &&
-            splitBack === null &&
-            customBack === null &&
-            !listBeside &&
-            !(props.guardBack && props.onBack),
+          headerBackVisible,
           ...(props.guardBack ? { gestureEnabled: false } : undefined),
           title: props.title,
           unstable_headerSubtitle: props.subtitle || undefined,

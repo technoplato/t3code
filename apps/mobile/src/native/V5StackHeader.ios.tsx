@@ -9,6 +9,14 @@ import { StyleSheet } from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { isDuoDevice } from "../lib/device-type";
 import { useMobileNavigationTheme } from "../lib/useMobileNavigationTheme";
+import {
+  useAdaptiveWorkspaceLayout,
+  useWorkspacePaneState,
+} from "../features/layout/adaptive-workspace-context";
+import {
+  computePreferredTitleMenuWidth,
+  resolveIosBarWidth,
+} from "../components/ui/appBarTrailing.ios";
 import { useDeviceType, useNativeLayoutMetrics } from "./native-layout-metrics";
 import { HeaderItemsWidthContext } from "./header-items-width";
 import { isNativeHeaderTitleMenuSupported, NativeHeaderTitleMenu } from "./NativeHeaderTitleMenu";
@@ -72,6 +80,7 @@ function convertMenu(menu: MenuInput, id: string): StackHeaderMenuIOS {
         {
           ...convertMenu({ items: item.items }, childId),
           title: "label" in item ? item.label : item.title,
+          icon: "icon" in item ? convertIcon(item.icon) : undefined,
           displayInline:
             "inline" in item
               ? item.inline
@@ -173,6 +182,8 @@ export function V5StackHeader(props: {
   const theme = useMobileNavigationTheme();
   const nativeMetrics = useNativeLayoutMetrics();
   const deviceType = useDeviceType();
+  const { layout, nativeInspectorWidth } = useAdaptiveWorkspaceLayout();
+  const { panes } = useWorkspacePaneState();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const searchRef = useRef<SearchBarCommands>(null);
   const itemProps = { tintColor: options.headerTintColor, canGoBack: props.canGoBack };
@@ -350,10 +361,31 @@ export function V5StackHeader(props: {
     options.unstable_headerTitleMenu !== undefined &&
     Boolean(title) &&
     isNativeHeaderTitleMenuSupported();
-  const preferredTitleMenuWidth = Math.max(
-    200,
-    Math.min(480, Math.round((nativeMetrics?.width ?? 402) - 120)),
+  const titleBarWidth = resolveIosBarWidth({
+    windowWidth: nativeMetrics?.width ?? 402,
+    horizontalSafeArea: (nativeMetrics?.safeArea.left ?? 0) + (nativeMetrics?.safeArea.right ?? 0),
+    usesSplitView: props.column === "detail" && layout.usesSplitView,
+    contentPaneWidth: props.column === "detail" ? panes.contentPaneWidth : 0,
+    auxiliaryPaneVisible: props.column === "detail" && panes.auxiliaryPaneVisible,
+    inspectorWidth: nativeInspectorWidth || (panes.auxiliaryPaneWidth ?? 0),
+    ownsInspectorBar: false,
+  });
+  const leadingButtonCount =
+    (props.canGoBack && options.headerBackVisible !== false ? 1 : 0) +
+    leading.filter((item) => item.type !== "spacer").length;
+  const trailingButtonCount =
+    (searchButton ? 1 : 0) +
+    trailing.filter((item) => item.type !== "spacer" && item.id !== "dismiss-keyboard").length;
+  const fixedSpacerWidth = [...leading, ...trailing].reduce(
+    (width, item) => width + (item.type === "spacer" && item.sizing === "fixed" ? item.width : 0),
+    0,
   );
+  const preferredTitleMenuWidth = computePreferredTitleMenuWidth({
+    barWidth: titleBarWidth,
+    leadingCount: leadingButtonCount,
+    trailingCount: trailingButtonCount,
+    fixedSpacerWidth,
+  });
   return (
     <HeaderItemsWidthContext value={itemsWidth}>
       <Stack.HeaderConfig
