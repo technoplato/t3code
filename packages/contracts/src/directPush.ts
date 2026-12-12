@@ -16,12 +16,33 @@ export const DirectPushRegisterDeviceRequest = Schema.Struct({
   apsEnvironment: DirectPushApsEnvironment,
   pushToken: TrimmedNonEmptyString,
   notificationsEnabled: Schema.Boolean,
+  liveActivitiesEnabled: Schema.optional(Schema.Boolean),
+  liveActivityPushToStartToken: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   notifyOnCompletion: Schema.optional(Schema.Boolean),
   notifyOnApproval: Schema.optional(Schema.Boolean),
   notifyOnInput: Schema.optional(Schema.Boolean),
   notifyOnFailure: Schema.optional(Schema.Boolean),
 });
 export type DirectPushRegisterDeviceRequest = typeof DirectPushRegisterDeviceRequest.Type;
+
+export const DirectPushRegisterLiveActivityRequest = Schema.Struct({
+  deviceId: TrimmedNonEmptyString,
+  activityId: Schema.optional(TrimmedNonEmptyString),
+  activityPushToken: Schema.NullOr(TrimmedNonEmptyString),
+  bundleId: Schema.optional(TrimmedNonEmptyString),
+  apsEnvironment: Schema.optional(DirectPushApsEnvironment),
+  label: Schema.optional(TrimmedNonEmptyString),
+  platform: Schema.optional(DirectPushPlatform),
+});
+export type DirectPushRegisterLiveActivityRequest =
+  typeof DirectPushRegisterLiveActivityRequest.Type;
+
+export const DirectPushRegisterLiveActivityResponse = Schema.Struct({
+  ok: Schema.Literal(true),
+  apnsConfigured: Schema.Boolean,
+});
+export type DirectPushRegisterLiveActivityResponse =
+  typeof DirectPushRegisterLiveActivityResponse.Type;
 
 export const DirectPushRegisterDeviceResponse = Schema.Struct({
   ok: Schema.Literal(true),
@@ -47,6 +68,8 @@ export const DirectPushDeviceSummary = Schema.Struct({
   bundleId: TrimmedNonEmptyString,
   apsEnvironment: DirectPushApsEnvironment,
   notificationsEnabled: Schema.Boolean,
+  liveActivitiesEnabled: Schema.optional(Schema.Boolean),
+  hasLiveActivityToken: Schema.optional(Schema.Boolean),
   updatedAt: IsoDateTime,
   lastSuccessAt: Schema.NullOr(IsoDateTime),
   lastError: Schema.NullOr(Schema.String),
@@ -64,7 +87,7 @@ export const DirectPushStatusResponse = Schema.Struct({
 export type DirectPushStatusResponse = typeof DirectPushStatusResponse.Type;
 
 export const DirectPushTestRequest = Schema.Struct({
-  kind: Schema.Literals(["alert", "clear"]),
+  kind: Schema.Literals(["alert", "clear", "live-activity"]),
   threadId: Schema.optional(ThreadId),
   title: Schema.optional(TrimmedNonEmptyString),
   body: Schema.optional(TrimmedNonEmptyString),

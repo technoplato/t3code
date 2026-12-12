@@ -45,6 +45,13 @@ import {
 } from "../agent-awareness/liveActivityPreferences";
 import { requestAgentNotificationPermission } from "../agent-awareness/notificationPermissions";
 import {
+  getDirectApplePushState,
+  refreshDirectApplePushRegistration,
+  subscribeDirectApplePushState,
+} from "../agent-awareness/directPush";
+import { setDirectAppleLiveActivitiesEnabled } from "../agent-awareness/directLiveActivity";
+import { useUnreadNotifications } from "../agent-awareness/unreadNotifications";
+import {
   agentAwarenessNotificationsReady,
   getAgentAwarenessRegistrationStatus,
   refreshAgentAwarenessRegistration,
@@ -187,9 +194,125 @@ function useNotificationsReady(): boolean {
   );
 }
 
+function DirectPushSettingsNotificationsRouteScreen() {
+  const gt = useGT();
+  const m = useMessages();
+  const insets = useSafeAreaInsets();
+  const unreadCount = useUnreadNotifications().length;
+  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const notificationStatus = useAtomValue(notificationStatusAtom);
+  const setNotificationStatus = useAtomSet(notificationStatusAtom);
+  const directPush = useSyncExternalStore(
+    subscribeDirectApplePushState,
+    getDirectApplePushState,
+    getDirectApplePushState,
+  );
+  const agentAwarenessPlatform = resolveAgentAwarenessPlatformPresentation(Platform.OS, m);
+  const liveActivitiesEnabled = AsyncResult.isSuccess(preferencesResult)
+    ? preferencesResult.value.liveActivitiesEnabled !== false
+    : true;
+  const [liveActivityUpdating, setLiveActivityUpdating] = useState(false);
+
+  const handleToggle = async (enabled: boolean) => {
+    if (!enabled) {
+      Dialog.alert(
+        gt("Disable notifications"),
+        gt("Open system Settings to disable notifications for {product}.", { product: "T3 Code" }),
+        [
+          { text: gt("Cancel"), style: "cancel" },
+          { text: gt("Open Settings"), onPress: () => void Linking.openSettings() },
+        ],
+      );
+      return;
+    }
+
+    const result = await settleAsyncResult(() =>
+      runtime.runPromiseExit(requestAgentNotificationPermission),
+    );
+    if (result._tag === "Failure") {
+      Dialog.alert(
+        gt("Notifications unavailable"),
+        gt("Could not request notification permission."),
+      );
+      return;
+    }
+    if (result.value.type === "granted") {
+      setNotificationStatus("enabled");
+      await refreshDirectApplePushRegistration({ promptIfUndetermined: true, force: true });
+      return;
+    }
+    setNotificationStatus("disabled");
+    if (result.value.type === "denied" && !result.value.canAskAgain) {
+      Dialog.alert(
+        gt("Notifications disabled"),
+        gt("Notifications were denied for this app. Open Settings to enable them."),
+        [
+          { text: gt("Cancel"), style: "cancel" },
+          { text: gt("Open Settings"), onPress: () => void Linking.openSettings() },
+        ],
+      );
+    }
+  };
+
+  const handleLiveActivitiesToggle = async (enabled: boolean) => {
+    if (liveActivityUpdating) return;
+    setLiveActivityUpdating(true);
+    setDirectAppleLiveActivitiesEnabled(enabled);
+    await settleAsyncResult(() => runtime.runPromiseExit(saveLocalPreference(enabled)));
+    setLiveActivityUpdating(false);
+  };
+
+  return (
+    <SettingsScreen title={gt("Notifications")}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        showsVerticalScrollIndicator={false}
+        className="flex-1"
+        contentContainerClassName="gap-6 px-5 pt-4"
+        contentContainerStyle={{
+          paddingBottom: Math.max(insets.bottom, 18) + 18,
+        }}
+      >
+        <SettingsSection title={gt("Agent activity")}>
+          {Platform.OS === "ios" ? (
+            <SettingsRow
+              icon="bell.badge"
+              label={gt("Unread notifications")}
+              value={unreadCount > 0 ? String(unreadCount) : gt("None")}
+              target="SettingsUnreadNotifications"
+            />
+          ) : null}
+          <SettingsSwitchRow
+            icon="bell.badge"
+            label={gt("Device Notifications")}
+            disabled={!directPush.supported || notificationStatus === "checking"}
+            subtitle={agentAwarenessPlatform.subtitle}
+            value={
+              directPush.supported &&
+              (notificationStatus === "enabled" || directPush.permissionGranted)
+            }
+            onValueChange={(enabled) => void handleToggle(enabled)}
+          />
+          <SettingsSwitchRow
+            icon="bolt.circle"
+            label={gt("Live Activity Updates")}
+            disabled={!directPush.supported || liveActivityUpdating}
+            subtitle={agentAwarenessPlatform.subtitle}
+            value={directPush.supported && liveActivitiesEnabled}
+            onValueChange={(enabled) => void handleLiveActivitiesToggle(enabled)}
+          />
+        </SettingsSection>
+      </ScrollView>
+    </SettingsScreen>
+  );
+}
+
 export function SettingsNotificationsRouteScreen() {
   const gt = useGT();
   if (!hasCloudPublicConfig()) {
+    if (Platform.OS === "ios" && supportsAgentAwarenessPush()) {
+      return <DirectPushSettingsNotificationsRouteScreen />;
+    }
     return (
       <SettingsScreen title={gt("Notifications")}>
         <ScrollView
@@ -210,6 +333,7 @@ export function SettingsNotificationsRouteScreen() {
 function ConfiguredSettingsNotificationsRouteScreen() {
   const gt = useGT();
   const m = useMessages();
+  const unreadCount = useUnreadNotifications().length;
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const agentAwarenessPushAvailable = supportsAgentAwarenessPush();
   const agentAwarenessPlatform = resolveAgentAwarenessPlatformPresentation(Platform.OS, m);
@@ -563,6 +687,14 @@ function ConfiguredSettingsNotificationsRouteScreen() {
         }}
       >
         <SettingsSection title={gt("Agent activity")}>
+          {Platform.OS === "ios" ? (
+            <SettingsRow
+              icon="bell.badge"
+              label={gt("Unread notifications")}
+              value={unreadCount > 0 ? String(unreadCount) : gt("None")}
+              target="SettingsUnreadNotifications"
+            />
+          ) : null}
           <SettingsSwitchRow
             icon="bell.badge"
             label={gt("Device Notifications")}

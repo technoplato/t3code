@@ -20,6 +20,14 @@ export const layer = HttpApiBuilder.group(
         }),
       )
       .handle(
+        "registerLiveActivity",
+        Effect.fn("environment.directPush.registerLiveActivity")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          return yield* push.registerLiveActivity(args.payload);
+        }),
+      )
+      .handle(
         "unregisterDevice",
         Effect.fn("environment.directPush.unregisterDevice")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);

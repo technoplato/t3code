@@ -1,3 +1,4 @@
+import { addPushToStartTokenListener } from "expo-widgets";
 import AgentActivity, { type AgentActivityProps } from "../../widgets/AgentActivity";
 
 export function dismissEndedAgentLiveActivities() {
@@ -10,4 +11,17 @@ export function getAgentLiveActivities() {
 
 export function startAgentLiveActivity(props: AgentActivityProps, staleDate?: Date) {
   return AgentActivity.start(props, undefined, staleDate);
+}
+
+export function addAgentLiveActivityPushToStartTokenListener(listener: (token: string) => void): {
+  remove: () => void;
+} {
+  try {
+    return addPushToStartTokenListener((event) => {
+      const token = event?.activityPushToStartToken?.trim();
+      if (token) listener(token);
+    });
+  } catch {
+    return { remove: () => {} };
+  }
 }

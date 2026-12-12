@@ -87,6 +87,45 @@ index 4c474bb2730376c8e182159c096a6031da4864de..f4e2464de5fe0583cd0e893ee4639648
  }
  export declare class NativeLiveActivity extends SharedObject<LiveActivityEvents> {
      getId(): string;
+diff --git a/bundle/layout-registry-stub.ts b/bundle/layout-registry-stub.ts
+index 8e31d52988062a57a2909352431fb47122bb1c0f..09d78304d9981f05f13250bf9c553052b16e8b8a 100644
+--- a/bundle/layout-registry-stub.ts
++++ b/bundle/layout-registry-stub.ts
+@@ -4,6 +4,7 @@ type WidgetRegistryEntry = {
+ };
+ 
+ const widgets: Record<string, WidgetRegistryEntry> = {};
++const liveActivities: Record<string, { layout: string }> = {};
+ const noopWidget = {
+   reload() {},
+   updateTimeline() {},
+@@ -19,6 +20,7 @@ const noopLiveActivityFactory = {
+   getInstances() {
+     return [];
+   },
++  dismissEnded() {},
+ };
+ 
+ export function createWidget(name: string, layout: string, initialProps?: Record<string, unknown>) {
+@@ -29,7 +31,10 @@ export function createWidget(name: string, layout: string, initialProps?: Record
+   return noopWidget;
+ }
+ 
+-export function createLiveActivity() {
++export function createLiveActivity(name?: string, layout?: string) {
++  if (typeof name === 'string' && typeof layout === 'string') {
++    liveActivities[name] = { layout };
++  }
+   return noopLiveActivityFactory;
+ }
+ 
+@@ -67,5 +72,6 @@ export function after(date: Date) {
+ export function __expoWidgetsGetLayoutRegistry() {
+   return {
+     widgets: { ...widgets },
++    liveActivities: { ...liveActivities },
+   };
+ }
 diff --git a/ios/LiveActivityFactory.swift b/ios/LiveActivityFactory.swift
 index 29e4f1566d188665e301d32bc1ad85640f83e68c..629e547d8604757e89dd571eab7ad43f7c649cdb 100644
 --- a/ios/LiveActivityFactory.swift
@@ -116,9 +155,18 @@ index 29e4f1566d188665e301d32bc1ad85640f83e68c..629e547d8604757e89dd571eab7ad43f
        let initialState = LiveActivityAttributes.ContentState(name: name, props: props)
        let activity = try Activity.request(
 diff --git a/ios/Widgets/Utils.swift b/ios/Widgets/Utils.swift
-index 76b2199c2d3f879463fed5d2bd49038b0428a2e7..6cb52c3de4ad9696bc0c51ad62401cce96f405e7 100644
+index 76b2199c2d3f879463fed5d2bd49038b0428a2e7..f0c2e9c4054822a2a753ef730cf3f0b6c7b40a0e 100644
 --- a/ios/Widgets/Utils.swift
 +++ b/ios/Widgets/Utils.swift
+@@ -77,7 +77,7 @@ public func evaluateLayout(
+ }
+ 
+ func getLiveActivityNodes(forName name: String, props: String? = nil, environment: [String: Any]) -> [String: Any] {
+-  let layout = WidgetsStorage.getString(forKey: "__expo_widgets_live_activity_\(name)_layout") ?? ""
++  let layout = WidgetsLayoutRegistry.liveActivityLayout(for: name) ?? ""
+   let propsDict = props.flatMap { props in
+     props.data(using: .utf8).flatMap {
+       try? JSONSerialization.jsonObject(with: $0, options: []) as? [String: Any]
 @@ -125,6 +125,10 @@ func getLiveActivityEnvironment(for environment: EnvironmentValues, in context:
      "isStale": context.isStale
    ]
@@ -233,6 +281,72 @@ index 4d135c4e4eb1f846315654ed9d835a935d120d42..dae47445b27516fa2464a25b68bddc8f
      if #available(iOS 18.0, *) {
        LiveActivityBanner(context: context, nodes: nodes)
      } else if let node = nodes["banner"] as? [String: Any] {
+diff --git a/ios/Widgets/WidgetsLayoutRegistry.swift b/ios/Widgets/WidgetsLayoutRegistry.swift
+index 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b..2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c 100644
+--- a/ios/Widgets/WidgetsLayoutRegistry.swift
++++ b/ios/Widgets/WidgetsLayoutRegistry.swift
+@@ -11,7 +11,7 @@ public enum WidgetsLayoutRegistry {
+        !layout.isEmpty {
+       return layout
+     }
+-    if let embeddedWidget = embeddedWidgets[name],
++    if let embeddedWidget = embeddedRegistry.widgets[name],
+        !embeddedWidget.layout.isEmpty {
+       return embeddedWidget.layout
+     }
+@@ -22,27 +22,46 @@ public enum WidgetsLayoutRegistry {
+     if let props = WidgetsStorage.getDictionary(forKey: "__expo_widgets_\(name)_initial_props") {
+       return props
+     }
+-    return embeddedWidgets[name]?.initialProps
++    return embeddedRegistry.widgets[name]?.initialProps
+   }
+ 
+-  private static let embeddedWidgets: [String: EmbeddedWidget] = {
++  public static func liveActivityLayout(for name: String) -> String? {
++    if let layout = WidgetsStorage.getString(forKey: "__expo_widgets_live_activity_\(name)_layout"),
++       !layout.isEmpty {
++      return layout
++    }
++    if let layout = embeddedRegistry.liveActivities[name],
++       !layout.isEmpty {
++      return layout
++    }
++    return nil
++  }
++
++  private static let embeddedRegistry: (widgets: [String: EmbeddedWidget], liveActivities: [String: String]) = {
+     guard let bundleURL = Bundle.main.url(forResource: "ExpoWidgets", withExtension: "bundle"),
+           let bundle = Bundle(url: bundleURL),
+           let registryURL = bundle.url(
+             forResource: "ExpoWidgetsLayoutRegistry",
+             withExtension: "json"
+           ),
+           let data = try? Data(contentsOf: registryURL),
+-          let registry = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+-          let widgets = registry["widgets"] as? [String: [String: Any]] else {
+-      return [:]
++          let registry = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
++      return (widgets: [:], liveActivities: [:])
+     }
+ 
+-    return widgets.compactMapValues { widget in
++    let rawWidgets = registry["widgets"] as? [String: [String: Any]] ?? [:]
++    let widgets = rawWidgets.compactMapValues { widget -> EmbeddedWidget? in
+       guard let layout = widget["layout"] as? String else {
+         return nil
+       }
+       return EmbeddedWidget(layout: layout, initialProps: widget["initialProps"] as? [String: Any])
+     }
++
++    let rawLiveActivities = registry["liveActivities"] as? [String: [String: Any]] ?? [:]
++    let liveActivities = rawLiveActivities.compactMapValues { entry -> String? in
++      entry["layout"] as? String
++    }
++
++    return (widgets: widgets, liveActivities: liveActivities)
+   }()
+ }
 diff --git a/ios/WidgetsModule.swift b/ios/WidgetsModule.swift
 index 285136b3774e531b35c1a3e832506f93f61654be..d36eac46f435a78afda1724d92d685f3fb19406b 100644
 --- a/ios/WidgetsModule.swift
@@ -248,6 +362,117 @@ index 285136b3774e531b35c1a3e832506f93f61654be..d36eac46f435a78afda1724d92d685f3
      }
  
      Class("LiveActivity", LiveActivity.self) {
+diff --git a/scripts/build-layout-registry.mjs b/scripts/build-layout-registry.mjs
+index 3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d..4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e 100644
+--- a/scripts/build-layout-registry.mjs
++++ b/scripts/build-layout-registry.mjs
+@@ -36,9 +36,12 @@ async function main() {
+ 
+   await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
+ 
+-  const expectedWidgets = await readExpectedWidgets(projectRoot, resolvedConfigPath);
+-  if (expectedWidgets.length === 0) {
+-    await writeRegistry(outputPath, { widgets: {} });
++  const { expectedWidgets, expectedLiveActivities } = await readExpectedLayouts(
++    projectRoot,
++    resolvedConfigPath
++  );
++  if (expectedWidgets.length === 0 && expectedLiveActivities.length === 0) {
++    await writeRegistry(outputPath, { widgets: {}, liveActivities: {} });
+     return;
+   }
+ 
+@@ -48,30 +51,38 @@ async function main() {
+   const importsPath = path.join(buildDir, 'ExpoWidgetsLayoutRegistry.imports.js');
+   const bundlePath = path.join(buildDir, 'ExpoWidgetsLayoutRegistry.bundle');
+ 
+-  await fs.promises.writeFile(importsPath, createImportsSource(expectedWidgets));
++  await fs.promises.writeFile(
++    importsPath,
++    createImportsSource([...expectedWidgets, ...expectedLiveActivities])
++  );
+   await fs.promises.rm(bundlePath, { force: true });
+ 
+   await bundleRegistryEntry({ projectRoot, platform, entryPath: registryEntryPath, bundlePath });
+ 
+   const capturedLayouts = await evaluateRegistryBundle(bundlePath);
+-  const registry = createLayoutRegistry(expectedWidgets, capturedLayouts);
++  const registry = createLayoutRegistry(expectedWidgets, expectedLiveActivities, capturedLayouts);
+   await writeRegistry(outputPath, registry);
+ }
+ 
+-async function readExpectedWidgets(projectRoot, configPath) {
++async function readExpectedLayouts(projectRoot, configPath) {
+   if (!fs.existsSync(configPath)) {
+-    return [];
++    return { expectedWidgets: [], expectedLiveActivities: [] };
+   }
+ 
+   const contents = await fs.promises.readFile(configPath, 'utf8');
+   const config = JSON.parse(contents);
+-  return (config.widgets ?? [])
+-    .filter((widget) => widget?.initialLayout != null)
+-    .map((widget) => ({
+-      name: widget.name,
+-      initialLayout: widget.initialLayout,
+-      initialLayoutFile: path.resolve(projectRoot, widget.initialLayout),
+-    }));
++  const normalize = (entries) =>
++    (entries ?? [])
++      .filter((entry) => entry?.initialLayout != null)
++      .map((entry) => ({
++        name: entry.name,
++        initialLayout: entry.initialLayout,
++        initialLayoutFile: path.resolve(projectRoot, entry.initialLayout),
++      }));
++  return {
++    expectedWidgets: normalize(config.widgets),
++    expectedLiveActivities: normalize(config.liveActivities),
++  };
+ }
+ 
+ function createImportsSource(expectedWidgets) {
+@@ -123,8 +134,8 @@ async function writeRegistry(outputPath, registry) {
+   await fs.promises.writeFile(outputPath, `${JSON.stringify(registry, null, 2)}\n`);
+ }
+ 
+-function createLayoutRegistry(expectedWidgets, capturedLayouts) {
+-  const registry = { widgets: {} };
++function createLayoutRegistry(expectedWidgets, expectedLiveActivities, capturedLayouts) {
++  const registry = { widgets: {}, liveActivities: {} };
+   const captured = capturedLayouts?.widgets ?? {};
+   const capturedNames = new Set(Object.keys(captured));
+ 
+@@ -151,6 +162,29 @@ function createLayoutRegistry(expectedWidgets, capturedLayouts) {
+     );
+   }
+ 
++  const capturedLive = capturedLayouts?.liveActivities ?? {};
++  const capturedLiveNames = new Set(Object.keys(capturedLive));
++
++  for (const liveActivity of expectedLiveActivities) {
++    const capturedEntry = capturedLive[liveActivity.name];
++    const layout = capturedEntry?.layout;
++    if (typeof layout !== 'string' || layout.length === 0) {
++      throw new Error(
++        `Expected ${JSON.stringify(liveActivity.initialLayout)} to register ${JSON.stringify(
++          liveActivity.name
++        )} with createLiveActivity.`
++      );
++    }
++    registry.liveActivities[liveActivity.name] = { layout };
++    capturedLiveNames.delete(liveActivity.name);
++  }
++
++  if (capturedLiveNames.size > 0) {
++    throw new Error(
++      `Unexpected Expo live activity layout registration for ${JSON.stringify([...capturedLiveNames][0])}.`
++    );
++  }
++
+   return registry;
+ }
+ 
 diff --git a/src/ExpoWidgets.ts b/src/ExpoWidgets.ts
 index db1500090738cca841ded2967078b8c594bac738..6863dc94a3bb61196920489e3f10f21b77c0cce9 100644
 --- a/src/ExpoWidgets.ts

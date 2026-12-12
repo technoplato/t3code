@@ -6,13 +6,21 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type { DirectPushApsEnvironment } from "@t3tools/contracts";
+import type { DirectLiveActivityAggregate } from "@t3tools/shared/agentAwareness";
 
 const APNS_JWT_MAX_AGE_SECONDS = 45 * 60;
 const APNS_REQUEST_TIMEOUT_MS = 10_000;
+const APNS_LIVE_ACTIVITY_MAX_BYTES = 3_900;
 const APNS_HOSTS: Record<DirectPushApsEnvironment, string> = {
   sandbox: "https://api.sandbox.push.apple.com",
   production: "https://api.push.apple.com",
 };
+
+const APNS_LIVE_ACTIVITY_NAME = "AgentActivity";
+
+export function directPushLiveActivityTopic(bundleId: string): string {
+  return `${bundleId}.push-type.liveactivity`;
+}
 
 export interface DirectApnsConfig {
   readonly teamId: string;
@@ -44,6 +52,20 @@ export interface DirectApnsClearInput {
   readonly threadId: string;
   readonly badge: number;
   readonly collapseId: string;
+}
+
+export interface DirectApnsLiveActivityUpdateInput {
+  readonly timestampSeconds: number;
+  readonly staleDateSeconds: number;
+  readonly aggregate: DirectLiveActivityAggregate;
+  readonly activityName?: string;
+}
+
+export interface DirectApnsLiveActivityEndInput {
+  readonly timestampSeconds: number;
+  readonly dismissalDateSeconds: number;
+  readonly aggregate: DirectLiveActivityAggregate;
+  readonly activityName?: string;
 }
 
 function expandHomePath(filePath: string): string {
@@ -104,6 +126,63 @@ export function buildDirectApnsClearPayload(input: DirectApnsClearInput): Record
       environmentId: input.environmentId,
       threadId: input.threadId,
       collapseId: input.collapseId,
+    },
+  };
+}
+
+function serializeLiveActivityPropsForApns(
+  aggregate: DirectLiveActivityAggregate,
+  maxBytes = APNS_LIVE_ACTIVITY_MAX_BYTES,
+): string {
+  // Trim trailing rows if serialized payload would ever approach Apple's 4,096-byte Live Activity cap.
+  for (let rowCount = aggregate.activities.length; rowCount >= 0; rowCount -= 1) {
+    const candidate: DirectLiveActivityAggregate = {
+      ...aggregate,
+      activities: aggregate.activities.slice(0, rowCount),
+    };
+    const serialized = JSON.stringify(candidate);
+    if (Buffer.byteLength(JSON.stringify({ props: serialized }), "utf8") <= maxBytes) {
+      return serialized;
+    }
+  }
+  return JSON.stringify({
+    title: aggregate.title,
+    subtitle: aggregate.subtitle,
+    activeCount: aggregate.activeCount,
+    updatedAt: aggregate.updatedAt,
+    ...(aggregate.urlScheme ? { urlScheme: aggregate.urlScheme } : {}),
+    activities: [],
+  });
+}
+
+export function buildDirectApnsLiveActivityUpdatePayload(
+  input: DirectApnsLiveActivityUpdateInput,
+): Record<string, unknown> {
+  return {
+    aps: {
+      timestamp: Math.floor(input.timestampSeconds),
+      event: "update",
+      "stale-date": Math.floor(input.staleDateSeconds),
+      "content-state": {
+        name: input.activityName ?? APNS_LIVE_ACTIVITY_NAME,
+        props: serializeLiveActivityPropsForApns(input.aggregate),
+      },
+    },
+  };
+}
+
+export function buildDirectApnsLiveActivityEndPayload(
+  input: DirectApnsLiveActivityEndInput,
+): Record<string, unknown> {
+  return {
+    aps: {
+      timestamp: Math.floor(input.timestampSeconds),
+      event: "end",
+      "dismissal-date": Math.floor(input.dismissalDateSeconds),
+      "content-state": {
+        name: input.activityName ?? APNS_LIVE_ACTIVITY_NAME,
+        props: serializeLiveActivityPropsForApns(input.aggregate),
+      },
     },
   };
 }
@@ -196,8 +275,9 @@ export interface DirectApnsTransport {
     readonly config: DirectApnsConfig;
     readonly apsEnvironment: DirectPushApsEnvironment;
     readonly bundleId: string;
+    readonly apnsTopic?: string;
     readonly deviceToken: string;
-    readonly pushType: "alert" | "background";
+    readonly pushType: "alert" | "background" | "liveactivity";
     readonly priority: "5" | "10";
     readonly collapseId?: string;
     readonly payload: Record<string, unknown>;
@@ -253,7 +333,7 @@ export function createNodeDirectApnsTransport(): DirectApnsTransport {
         ":method": "POST",
         ":path": `/3/device/${encodeURIComponent(input.deviceToken)}`,
         authorization: `bearer ${jwt}`,
-        "apns-topic": input.bundleId,
+        "apns-topic": input.apnsTopic ?? input.bundleId,
         "apns-push-type": input.pushType,
         "apns-priority": input.priority,
         ...(input.collapseId ? { "apns-collapse-id": input.collapseId } : {}),

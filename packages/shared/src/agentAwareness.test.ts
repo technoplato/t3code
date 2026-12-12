@@ -9,7 +9,7 @@ import type {
 import { ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { projectThreadAwarenessV2 } from "./agentAwareness.ts";
+import { buildDirectLiveActivityAggregate, projectThreadAwarenessV2 } from "./agentAwareness.ts";
 
 const NOW = "2026-05-22T12:00:00.000Z";
 
@@ -264,5 +264,119 @@ describe("projectThreadAwarenessV2", () => {
         }),
       }),
     ).toMatchObject({ phase: "running", headline: "Agent is working" });
+  });
+});
+
+describe("buildDirectLiveActivityAggregate", () => {
+  const nowMs = Date.parse("2026-05-22T12:05:00.000Z");
+  const recentUtc = DateTime.makeUnsafe("2026-05-22T12:03:00.000Z");
+  const olderUtc = DateTime.makeUnsafe("2026-05-22T11:30:00.000Z");
+  const visitedAfterUtc = DateTime.makeUnsafe("2026-05-22T12:04:00.000Z");
+
+  const makeThread = (
+    id: string,
+    overrides: Partial<
+      Parameters<typeof buildDirectLiveActivityAggregate>[0]["items"][number]["thread"]
+    > = {},
+  ) => ({
+    id: id as ThreadId,
+    lineage: {
+      rootThreadId: id as ThreadId,
+      parentThreadId: null,
+      relationshipToParent: null,
+    },
+    title: `Task ${id}`,
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    status: "running" as const,
+    pendingRuntimeRequest: null,
+    settledOverride: null,
+    updatedAt: recentUtc,
+    archivedAt: null,
+    deletedAt: null,
+    hasActionableProposedPlan: false,
+    lastVisitedAt: null,
+    latestRunCompletedAt: null,
+    snoozedAt: null,
+    snoozedUntil: null,
+    ...overrides,
+  });
+
+  it("orders attention > failed > working > recent unread completed and excludes read/stale/settled completions", () => {
+    const aggregate = buildDirectLiveActivityAggregate({
+      nowMs,
+      urlScheme: "xyz.pisspoursoftware.harness.t3",
+      items: [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          projectTitle: "t3code",
+          thread: makeThread("done-unread", {
+            status: "completed",
+            latestRunCompletedAt: recentUtc,
+          }),
+        },
+        {
+          environmentId: "env-1" as EnvironmentId,
+          projectTitle: "t3code",
+          thread: makeThread("done-read", {
+            status: "completed",
+            latestRunCompletedAt: recentUtc,
+            lastVisitedAt: visitedAfterUtc,
+          }),
+        },
+        {
+          environmentId: "env-1" as EnvironmentId,
+          projectTitle: "t3code",
+          thread: makeThread("done-stale", {
+            status: "completed",
+            latestRunCompletedAt: olderUtc,
+            updatedAt: olderUtc,
+          }),
+        },
+        {
+          environmentId: "env-1" as EnvironmentId,
+          projectTitle: "t3code",
+          thread: makeThread("working-1", { status: "running" }),
+        },
+        {
+          environmentId: "env-1" as EnvironmentId,
+          projectTitle: "t3code",
+          thread: makeThread("failed-unread", {
+            status: "failed",
+            latestRunCompletedAt: recentUtc,
+          }),
+        },
+        {
+          environmentId: "env-1" as EnvironmentId,
+          projectTitle: "t3code",
+          thread: makeThread("approval-1", {
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("req-1"),
+              kind: "command",
+              createdAt: recentUtc,
+            },
+          }),
+        },
+        {
+          environmentId: "env-1" as EnvironmentId,
+          projectTitle: "t3code",
+          thread: makeThread("plan-1", {
+            status: "completed",
+            hasActionableProposedPlan: true,
+            latestRunCompletedAt: recentUtc,
+          }),
+        },
+      ],
+    });
+
+    expect(aggregate.urlScheme).toBe("xyz.pisspoursoftware.harness.t3");
+    expect(aggregate.activeCount).toBe(3);
+    expect(aggregate.subtitle).toBe("2 agents need attention");
+    expect(aggregate.activities.map((row) => [row.threadId, row.phase, row.status])).toEqual([
+      ["approval-1", "waiting_for_approval", "Approval"],
+      ["plan-1", "waiting_for_input", "Input"],
+      ["failed-unread", "failed", "Failed"],
+      ["working-1", "running", "Working"],
+      ["done-unread", "completed", "Done"],
+    ]);
   });
 });

@@ -69,6 +69,7 @@ export interface AgentActivityProps {
   readonly subtitle: string;
   readonly activeCount: number;
   readonly updatedAt: string;
+  readonly urlScheme?: string;
   readonly activities: ReadonlyArray<AgentActivityRowProps>;
 }
 
@@ -174,11 +175,12 @@ function AgentActivity(
   const showCompactGlyph = !attentionRow && !failedRow && !allDone && !environment.isStale;
   const summary = attentionSuffix || activeLabel;
 
-  // Widget taps target the containing app, so its production scheme is safe in every build.
+  // Widget taps target the containing app; fork builds pass their bundle-id scheme so taps never jump to upstream.
   const deepLinkRow = attentionRow ?? row0;
+  const deepLinkScheme = props.urlScheme || "t3code";
   const deepLink =
     deepLinkRow && deepLinkRow.deepLink.startsWith("/") && !deepLinkRow.deepLink.startsWith("//")
-      ? `t3code://${deepLinkRow.deepLink.slice(1)}`
+      ? `${deepLinkScheme}://${deepLinkRow.deepLink.slice(1)}`
       : null;
   const linkModifiers = deepLink ? [widgetURL(deepLink)] : [];
 

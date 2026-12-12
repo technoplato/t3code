@@ -208,3 +208,233 @@ function headlineForPhase(phase: AgentAwarenessPhase): string {
       return "Update delayed";
   }
 }
+
+export interface DirectLiveActivityRow {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly projectTitle: string;
+  readonly threadTitle: string;
+  readonly modelTitle: string;
+  readonly phase: AgentAwarenessPhase;
+  readonly status: string;
+  readonly updatedAt: string;
+  readonly deepLink: string;
+}
+
+export interface DirectLiveActivityAggregate {
+  readonly title: string;
+  readonly subtitle: string;
+  readonly activeCount: number;
+  readonly updatedAt: string;
+  readonly urlScheme?: string;
+  readonly activities: ReadonlyArray<DirectLiveActivityRow>;
+}
+
+export type DirectLiveActivityThreadInput = ProjectThreadAwarenessV2Input["thread"] &
+  Pick<
+    OrchestrationV2ThreadShell,
+    | "archivedAt"
+    | "deletedAt"
+    | "hasActionableProposedPlan"
+    | "lastVisitedAt"
+    | "latestRunCompletedAt"
+    | "snoozedAt"
+    | "snoozedUntil"
+  >;
+
+const DEFAULT_LIVE_ACTIVITY_RECENT_OUTCOME_MS = 10 * 60_000;
+const DEFAULT_LIVE_ACTIVITY_MAX_ROWS = 5;
+
+function agentAwarenessPhaseStatus(phase: AgentAwarenessPhase): string {
+  switch (phase) {
+    case "starting":
+      return "Starting";
+    case "running":
+      return "Working";
+    case "waiting_for_approval":
+      return "Approval";
+    case "waiting_for_input":
+      return "Input";
+    case "completed":
+      return "Done";
+    case "failed":
+      return "Failed";
+    case "stale":
+      return "Out of date";
+  }
+}
+
+function isAgentAwarenessActivePhase(phase: AgentAwarenessPhase): boolean {
+  return (
+    phase === "starting" ||
+    phase === "running" ||
+    phase === "waiting_for_approval" ||
+    phase === "waiting_for_input"
+  );
+}
+
+function truncateLiveActivityField(value: string, maxChars: number): string {
+  const normalized = value.replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+function liveActivityPhasePriority(phase: AgentAwarenessPhase): number {
+  if (phase === "waiting_for_approval" || phase === "waiting_for_input") return 0;
+  if (phase === "failed") return 1;
+  if (phase === "running" || phase === "starting") return 2;
+  return 3;
+}
+
+function isThreadSnoozedAt(
+  thread: Pick<DirectLiveActivityThreadInput, "snoozedUntil">,
+  atMs: number,
+): boolean {
+  return thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > atMs;
+}
+
+/**
+ * Projects live & recently-finished unread threads across one or more environments into the
+ * exact aggregate shape consumed by `AgentActivity` (iOS Live Activities and Home Screen widget).
+ */
+export function buildDirectLiveActivityAggregate(input: {
+  readonly items: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly projectTitle: string;
+    readonly thread: DirectLiveActivityThreadInput;
+    readonly pendingSubagentRequest?: SubagentRequestAwareness | null;
+  }>;
+  readonly nowMs: number;
+  readonly urlScheme?: string;
+  readonly recentOutcomeWindowMs?: number;
+  readonly maxRows?: number;
+}): DirectLiveActivityAggregate {
+  const recentOutcomeWindowMs =
+    input.recentOutcomeWindowMs ?? DEFAULT_LIVE_ACTIVITY_RECENT_OUTCOME_MS;
+  const maxRows = input.maxRows ?? DEFAULT_LIVE_ACTIVITY_MAX_ROWS;
+  const rows: Array<DirectLiveActivityRow & { readonly sortUpdatedMs: number }> = [];
+  let activeCount = 0;
+  let attentionCount = 0;
+
+  for (const item of input.items) {
+    const { thread, environmentId } = item;
+    if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
+    if (!isListedThreadLineage(thread.lineage)) continue;
+
+    let projected = projectThreadAwarenessV2({
+      environmentId,
+      project: { title: item.projectTitle },
+      thread,
+      pendingSubagentRequest: item.pendingSubagentRequest ?? null,
+    });
+
+    // Surface actionable proposed plans as waiting_for_input even after the run finishes.
+    if (
+      thread.hasActionableProposedPlan &&
+      thread.settledOverride !== "settled" &&
+      thread.pendingRuntimeRequest === null &&
+      (projected === null || projected.phase === "completed")
+    ) {
+      projected = {
+        environmentId,
+        threadId: thread.id,
+        projectTitle: item.projectTitle,
+        threadTitle: thread.title,
+        phase: "waiting_for_input",
+        headline: headlineForPhase("waiting_for_input"),
+        modelTitle: thread.modelSelection.model,
+        updatedAt: DateTime.formatIso(thread.updatedAt),
+        deepLink: buildAgentAwarenessDeepLink({ environmentId, threadId: thread.id }),
+      };
+    }
+
+    if (projected === null) continue;
+
+    const isActive = isAgentAwarenessActivePhase(projected.phase);
+    if (!isActive) {
+      if (thread.latestRunStopRequested === true || thread.settledOverride === "settled") continue;
+      if (isThreadSnoozedAt(thread, input.nowMs)) continue;
+      const completedAtMs =
+        thread.latestRunCompletedAt != null
+          ? DateTime.toEpochMillis(thread.latestRunCompletedAt)
+          : DateTime.toEpochMillis(thread.updatedAt);
+      const snoozedAtMs =
+        thread.snoozedAt != null ? DateTime.toEpochMillis(thread.snoozedAt) : null;
+      if (
+        (snoozedAtMs === null || completedAtMs >= snoozedAtMs) &&
+        isThreadSnoozedAt(thread, completedAtMs)
+      ) {
+        continue;
+      }
+      const lastVisitedAtMs =
+        thread.lastVisitedAt != null ? DateTime.toEpochMillis(thread.lastVisitedAt) : null;
+      if (lastVisitedAtMs !== null && lastVisitedAtMs >= completedAtMs) continue;
+      if (input.nowMs - completedAtMs > recentOutcomeWindowMs) continue;
+    } else {
+      activeCount += 1;
+      if (projected.phase === "waiting_for_approval" || projected.phase === "waiting_for_input") {
+        attentionCount += 1;
+      }
+    }
+
+    const updatedMs = Date.parse(projected.updatedAt);
+    rows.push({
+      environmentId: projected.environmentId,
+      threadId: projected.threadId,
+      projectTitle: truncateLiveActivityField(projected.projectTitle || "T3 Code", 48),
+      threadTitle: truncateLiveActivityField(projected.threadTitle || "Untitled thread", 80),
+      modelTitle: truncateLiveActivityField(projected.modelTitle || "", 40),
+      phase: projected.phase,
+      status: agentAwarenessPhaseStatus(projected.phase),
+      updatedAt: projected.updatedAt,
+      deepLink: projected.deepLink,
+      sortUpdatedMs: Number.isFinite(updatedMs) ? updatedMs : input.nowMs,
+    });
+  }
+
+  rows.sort((a, b) => {
+    const priorityDiff = liveActivityPhasePriority(a.phase) - liveActivityPhasePriority(b.phase);
+    if (priorityDiff !== 0) return priorityDiff;
+    const timeDiff = b.sortUpdatedMs - a.sortUpdatedMs;
+    if (timeDiff !== 0) return timeDiff;
+    return a.threadId.localeCompare(b.threadId);
+  });
+
+  const activities: Array<DirectLiveActivityRow> = rows.slice(0, maxRows).map((row) => ({
+    environmentId: row.environmentId,
+    threadId: row.threadId,
+    projectTitle: row.projectTitle,
+    threadTitle: row.threadTitle,
+    modelTitle: row.modelTitle,
+    phase: row.phase,
+    status: row.status,
+    updatedAt: row.updatedAt,
+    deepLink: row.deepLink,
+  }));
+
+  const hasFailure = activities.some((row) => row.phase === "failed");
+  const subtitle =
+    attentionCount > 0
+      ? `${attentionCount} ${attentionCount === 1 ? "agent needs" : "agents need"} attention`
+      : activeCount > 0
+        ? `${activeCount} active ${activeCount === 1 ? "agent" : "agents"}`
+        : hasFailure
+          ? "Agent work failed"
+          : activities.length > 0
+            ? "Agent work completed"
+            : "No active agents";
+
+  const newestUpdatedMs = rows.reduce((max, row) => Math.max(max, row.sortUpdatedMs), 0);
+  const updatedAt = DateTime.formatIso(
+    DateTime.makeUnsafe(newestUpdatedMs > 0 ? newestUpdatedMs : input.nowMs),
+  );
+
+  return {
+    title: "T3 Code",
+    subtitle,
+    activeCount,
+    updatedAt,
+    ...(input.urlScheme ? { urlScheme: input.urlScheme } : {}),
+    activities,
+  };
+}

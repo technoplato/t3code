@@ -73,6 +73,8 @@ import {
 import {
   DirectPushRegisterDeviceRequest,
   DirectPushRegisterDeviceResponse,
+  DirectPushRegisterLiveActivityRequest,
+  DirectPushRegisterLiveActivityResponse,
   DirectPushStatusResponse,
   DirectPushTestRequest,
   DirectPushTestResponse,
@@ -1108,6 +1110,14 @@ class EnvironmentDirectPushHttpApi extends HttpApiGroup.make("directPush")
       headers: OptionalBearerHeaders,
       payload: DirectPushRegisterDeviceRequest,
       success: DirectPushRegisterDeviceResponse,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("registerLiveActivity", "/api/v1/push/live-activities/register", {
+      headers: OptionalBearerHeaders,
+      payload: DirectPushRegisterLiveActivityRequest,
+      success: DirectPushRegisterLiveActivityResponse,
       error: EnvironmentScopedOperationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )

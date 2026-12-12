@@ -9,6 +9,8 @@ import {
   type DirectPushPlatform,
   type DirectPushRegisterDeviceRequest,
   type DirectPushRegisterDeviceResponse,
+  type DirectPushRegisterLiveActivityRequest,
+  type DirectPushRegisterLiveActivityResponse,
   type DirectPushStatusResponse,
   type DirectPushTestRequest,
   type DirectPushTestResponse,
@@ -18,6 +20,12 @@ import {
   type OrchestrationV2ThreadShell,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  buildDirectLiveActivityAggregate,
+  type DirectLiveActivityAggregate,
+  subagentAwaitsUser,
+  type SubagentRequestAwareness,
+} from "@t3tools/shared/agentAwareness";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
@@ -37,14 +45,20 @@ import { forkParked } from "../serverActivation.ts";
 import {
   buildDirectApnsAlertPayload,
   buildDirectApnsClearPayload,
+  buildDirectApnsLiveActivityEndPayload,
+  buildDirectApnsLiveActivityUpdatePayload,
   createNodeDirectApnsTransport,
   type DirectApnsConfig,
   type DirectApnsTransport,
   directPushCollapseId,
+  directPushLiveActivityTopic,
   loadDirectApnsConfig,
 } from "./DirectApnsClient.ts";
 
 export type DirectPushAlertKind = "completion" | "approval" | "input" | "failure";
+
+const LIVE_ACTIVITY_STALE_AFTER_SECONDS = 10 * 60;
+const LIVE_ACTIVITY_DONE_DISMISSAL_SECONDS = 5 * 60;
 
 interface StoredDirectPushDevice {
   readonly deviceId: string;
@@ -54,6 +68,12 @@ interface StoredDirectPushDevice {
   readonly apsEnvironment: DirectPushApsEnvironment;
   readonly pushToken: string;
   readonly notificationsEnabled: boolean;
+  readonly liveActivitiesEnabled: boolean;
+  readonly liveActivityToken: string | null;
+  readonly liveActivityId: string | null;
+  readonly liveActivityPushToStartToken: string | null;
+  readonly liveActivityServerActive: boolean;
+  readonly liveActivityLastSignature: string | null;
   readonly notifyOnCompletion: boolean;
   readonly notifyOnApproval: boolean;
   readonly notifyOnInput: boolean;
@@ -301,6 +321,7 @@ function shouldObserveEvent(event: Pick<OrchestrationV2DomainEvent, "type">): bo
     case "runtime-request.updated":
     case "subagent.updated":
     case "turn-item.updated":
+    case "thread.metadata-updated":
     case "thread.visited":
     case "thread.visit-recorded":
     case "thread.archived":
@@ -313,8 +334,64 @@ function shouldObserveEvent(event: Pick<OrchestrationV2DomainEvent, "type">): bo
   }
 }
 
+function liveActivityAggregateSignature(aggregate: DirectLiveActivityAggregate): string {
+  return JSON.stringify({
+    activeCount: aggregate.activeCount,
+    subtitle: aggregate.subtitle,
+    activities: aggregate.activities.map((row) => [
+      row.threadId,
+      row.phase,
+      row.status,
+      row.threadTitle,
+      row.projectTitle,
+    ]),
+  });
+}
+
+function collectPendingSubagentRequestsByTopLevelThread(
+  shells: ReadonlyArray<OrchestrationV2ThreadShell>,
+): ReadonlyMap<ThreadId, SubagentRequestAwareness> {
+  const byId = new Map<ThreadId, OrchestrationV2ThreadShell>(shells.map((s) => [s.id, s]));
+  const result = new Map<ThreadId, SubagentRequestAwareness>();
+
+  for (const shell of shells) {
+    if (shell.archivedAt !== null || shell.deletedAt !== null) continue;
+    if (!subagentAwaitsUser(shell)) continue;
+    const requestId = shell.pendingRuntimeRequest?.id;
+    if (!requestId) continue;
+
+    // Walk up subagent/side-chat ancestors to the top-level listed thread.
+    const seen = new Set<ThreadId>([shell.id]);
+    let current: OrchestrationV2ThreadShell | undefined = shell;
+    while (
+      current &&
+      (current.lineage.relationshipToParent === "subagent" || current.lineage.sideChat === true)
+    ) {
+      const parentId = current.lineage.parentThreadId;
+      if (!parentId || seen.has(parentId)) {
+        current = undefined;
+        break;
+      }
+      seen.add(parentId);
+      current = byId.get(parentId);
+    }
+    if (!current || !isListedThreadLineage(current.lineage)) continue;
+
+    const existing = result.get(current.id);
+    if (!existing || DateTime.isGreaterThan(shell.updatedAt, existing.updatedAt)) {
+      result.set(current.id, {
+        requestId,
+        updatedAt: shell.updatedAt,
+        waitsForInput: shell.pendingRuntimeRequest?.kind === "user_input",
+      });
+    }
+  }
+
+  return result;
+}
+
 function deviceWantsAlertKind(device: StoredDirectPushDevice, kind: DirectPushAlertKind): boolean {
-  if (!device.notificationsEnabled) return false;
+  if (!device.notificationsEnabled || device.pushToken.trim().length === 0) return false;
   switch (kind) {
     case "completion":
       return device.notifyOnCompletion;
@@ -327,15 +404,59 @@ function deviceWantsAlertKind(device: StoredDirectPushDevice, kind: DirectPushAl
   }
 }
 
+function normalizeStoredDevice(
+  raw: Partial<StoredDirectPushDevice> & { readonly deviceId: string },
+): StoredDirectPushDevice {
+  return {
+    deviceId: raw.deviceId,
+    label: raw.label ?? "iOS device",
+    platform: raw.platform ?? "ios",
+    bundleId: raw.bundleId ?? "",
+    apsEnvironment: raw.apsEnvironment ?? "sandbox",
+    pushToken: raw.pushToken ?? "",
+    notificationsEnabled: raw.notificationsEnabled ?? false,
+    liveActivitiesEnabled: raw.liveActivitiesEnabled ?? true,
+    liveActivityToken:
+      typeof raw.liveActivityToken === "string" && raw.liveActivityToken.trim().length > 0
+        ? raw.liveActivityToken.trim()
+        : null,
+    liveActivityId:
+      typeof raw.liveActivityId === "string" && raw.liveActivityId.trim().length > 0
+        ? raw.liveActivityId.trim()
+        : null,
+    liveActivityPushToStartToken:
+      typeof raw.liveActivityPushToStartToken === "string" &&
+      raw.liveActivityPushToStartToken.trim().length > 0
+        ? raw.liveActivityPushToStartToken.trim()
+        : null,
+    liveActivityServerActive: raw.liveActivityServerActive === true,
+    liveActivityLastSignature:
+      typeof raw.liveActivityLastSignature === "string" ? raw.liveActivityLastSignature : null,
+    notifyOnCompletion: raw.notifyOnCompletion ?? true,
+    notifyOnApproval: raw.notifyOnApproval ?? true,
+    notifyOnInput: raw.notifyOnInput ?? true,
+    notifyOnFailure: raw.notifyOnFailure ?? true,
+    updatedAt: raw.updatedAt ?? "1970-01-01T00:00:00.000Z",
+    lastSuccessAt: raw.lastSuccessAt ?? null,
+    lastError: raw.lastError ?? null,
+  };
+}
+
 function readPersistedState(statePath: string): PersistedDirectPushState {
   if (!NodeFS.existsSync(statePath)) return EMPTY_STATE;
   try {
     const parsed = JSON.parse(
       NodeFS.readFileSync(statePath, "utf8"),
     ) as Partial<PersistedDirectPushState>;
+    const rawDevices = parsed.devices && typeof parsed.devices === "object" ? parsed.devices : {};
+    const devices: Record<string, StoredDirectPushDevice> = {};
+    for (const [id, entry] of Object.entries(rawDevices)) {
+      if (!entry || typeof entry !== "object") continue;
+      devices[id] = normalizeStoredDevice({ ...entry, deviceId: entry.deviceId ?? id });
+    }
     return {
       version: 1,
-      devices: parsed.devices && typeof parsed.devices === "object" ? parsed.devices : {},
+      devices,
       activeAlerts:
         parsed.activeAlerts && typeof parsed.activeAlerts === "object" ? parsed.activeAlerts : {},
       lastNotifiedKeyByThread:
@@ -368,6 +489,9 @@ export class DirectPushService extends Context.Service<
     readonly registerDevice: (
       input: DirectPushRegisterDeviceRequest,
     ) => Effect.Effect<DirectPushRegisterDeviceResponse>;
+    readonly registerLiveActivity: (
+      input: DirectPushRegisterLiveActivityRequest,
+    ) => Effect.Effect<DirectPushRegisterLiveActivityResponse>;
     readonly unregisterDevice: (deviceId: string) => Effect.Effect<void>;
     readonly getStatus: Effect.Effect<DirectPushStatusResponse>;
     readonly sendTest: (input: DirectPushTestRequest) => Effect.Effect<DirectPushTestResponse>;
@@ -412,19 +536,25 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   const sendToDeviceWithAutoEnv = Effect.fn("DirectPushService.sendToDevice")(function* (input: {
     readonly config: DirectApnsConfig;
     readonly device: StoredDirectPushDevice;
-    readonly pushType: "alert" | "background";
+    readonly deviceToken?: string;
+    readonly apnsTopic?: string;
+    readonly tokenKind?: "alert" | "live-activity";
+    readonly pushType: "alert" | "background" | "liveactivity";
     readonly priority: "5" | "10";
     readonly collapseId?: string;
     readonly payload: Record<string, unknown>;
   }): Effect.fn.Return<DirectPushDeliveryOutcome> {
     const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const targetToken = input.deviceToken ?? input.device.pushToken;
+    const tokenKind = input.tokenKind ?? "alert";
     let usedEnvironment: DirectPushApsEnvironment = input.device.apsEnvironment;
     let result = yield* Effect.promise(() =>
       transport.send({
         config: input.config,
         apsEnvironment: usedEnvironment,
         bundleId: input.device.bundleId,
-        deviceToken: input.device.pushToken,
+        ...(input.apnsTopic ? { apnsTopic: input.apnsTopic } : {}),
+        deviceToken: targetToken,
         pushType: input.pushType,
         priority: input.priority,
         ...(input.collapseId ? { collapseId: input.collapseId } : {}),
@@ -441,7 +571,8 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
           config: input.config,
           apsEnvironment: alternate,
           bundleId: input.device.bundleId,
-          deviceToken: input.device.pushToken,
+          ...(input.apnsTopic ? { apnsTopic: input.apnsTopic } : {}),
+          deviceToken: targetToken,
           pushType: input.pushType,
           priority: input.priority,
           ...(input.collapseId ? { collapseId: input.collapseId } : {}),
@@ -456,7 +587,34 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
 
     const currentDevice = state.devices[input.device.deviceId];
     if (currentDevice) {
-      if (!result.ok && result.status === 410) {
+      if (tokenKind === "live-activity") {
+        const tokenDead =
+          !result.ok &&
+          (result.status === 410 || (result.status === 400 && result.reason === "BadDeviceToken"));
+        state = {
+          ...state,
+          devices: {
+            ...state.devices,
+            [input.device.deviceId]: {
+              ...currentDevice,
+              apsEnvironment: usedEnvironment,
+              ...(tokenDead
+                ? {
+                    liveActivityToken: null,
+                    liveActivityId: null,
+                    liveActivityServerActive: false,
+                    liveActivityLastSignature: null,
+                  }
+                : {}),
+              lastSuccessAt: result.ok ? nowIso : currentDevice.lastSuccessAt,
+              lastError: result.ok
+                ? null
+                : `${result.status}:${result.reason ?? "apns_liveactivity_failed"}`,
+            },
+          },
+        };
+        saveState();
+      } else if (!result.ok && result.status === 410) {
         const { [input.device.deviceId]: _removed, ...restDevices } = state.devices;
         state = { ...state, devices: restDevices };
         saveState();
@@ -540,7 +698,9 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   }) {
     const config = resolveApnsConfig();
     if (!config) return [] as ReadonlyArray<DirectPushDeliveryOutcome>;
-    const targets = Object.values(state.devices).filter((device) => device.notificationsEnabled);
+    const targets = Object.values(state.devices).filter(
+      (device) => device.notificationsEnabled && device.pushToken.trim().length > 0,
+    );
     if (targets.length === 0) return [] as ReadonlyArray<DirectPushDeliveryOutcome>;
     const payload = buildDirectApnsClearPayload({
       environmentId: input.environmentId,
@@ -561,6 +721,169 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       { concurrency: 4 },
     );
   });
+
+  const sendLiveActivityEndForDevice = Effect.fn("DirectPushService.sendLiveActivityEnd")(
+    function* (input: {
+      readonly config: DirectApnsConfig;
+      readonly device: StoredDirectPushDevice;
+      readonly aggregate: DirectLiveActivityAggregate;
+      readonly nowMs: number;
+      readonly immediate?: boolean;
+    }): Effect.fn.Return<DirectPushDeliveryOutcome | null> {
+      const token = input.device.liveActivityToken;
+      if (!token || !input.device.bundleId) return null;
+      const nowSec = Math.floor(input.nowMs / 1_000);
+      const dismissalDateSeconds =
+        input.immediate || input.aggregate.activities.length === 0
+          ? 1
+          : nowSec + LIVE_ACTIVITY_DONE_DISMISSAL_SECONDS;
+      const payload = buildDirectApnsLiveActivityEndPayload({
+        timestampSeconds: nowSec,
+        dismissalDateSeconds,
+        aggregate: input.aggregate,
+      });
+      const outcome = yield* sendToDeviceWithAutoEnv({
+        config: input.config,
+        device: input.device,
+        deviceToken: token,
+        apnsTopic: directPushLiveActivityTopic(input.device.bundleId),
+        tokenKind: "live-activity",
+        pushType: "liveactivity",
+        priority: "10",
+        payload,
+      });
+      if (outcome.ok) {
+        const current = state.devices[input.device.deviceId];
+        if (current && current.liveActivityToken === token) {
+          state = {
+            ...state,
+            devices: {
+              ...state.devices,
+              [input.device.deviceId]: {
+                ...current,
+                liveActivityToken: null,
+                liveActivityId: null,
+                liveActivityServerActive: false,
+                liveActivityLastSignature: null,
+              },
+            },
+          };
+          saveState();
+        }
+      }
+      return outcome;
+    },
+  );
+
+  const syncLiveActivities = Effect.fn("DirectPushService.syncLiveActivities")(
+    function* (options?: {
+      readonly onlyDeviceId?: string;
+      readonly force?: boolean;
+    }): Effect.fn.Return<ReadonlyArray<DirectPushDeliveryOutcome>> {
+      const config = resolveApnsConfig();
+      if (!config) return [] as ReadonlyArray<DirectPushDeliveryOutcome>;
+
+      const targets = Object.values(state.devices).filter(
+        (device) =>
+          device.liveActivitiesEnabled &&
+          device.liveActivityToken !== null &&
+          device.bundleId.trim().length > 0 &&
+          (options?.onlyDeviceId === undefined || device.deviceId === options.onlyDeviceId),
+      );
+      if (targets.length === 0) return [] as ReadonlyArray<DirectPushDeliveryOutcome>;
+
+      const environmentId = yield* serverEnvironment.getEnvironmentId;
+      const nowMs = (yield* DateTime.now).epochMilliseconds;
+      const nowSec = Math.floor(nowMs / 1_000);
+
+      const shellSnapshot = yield* threads.getShellSnapshot({ location: "active" }).pipe(
+        Effect.orElseSucceed(() => ({
+          threads: [] as ReadonlyArray<OrchestrationV2ThreadShell>,
+        })),
+      );
+      const projectSnapshot = yield* projects.snapshot.pipe(
+        Effect.orElseSucceed(() => ({ projects: [] })),
+      );
+      const projectTitleById = new Map(projectSnapshot.projects.map((p) => [p.id, p.title]));
+      const subagentWaitsByParent = collectPendingSubagentRequestsByTopLevelThread(
+        shellSnapshot.threads,
+      );
+
+      const items = shellSnapshot.threads.map((thread) => ({
+        environmentId,
+        projectTitle: projectTitleById.get(thread.projectId) ?? "T3 Code",
+        thread,
+        pendingSubagentRequest: subagentWaitsByParent.get(thread.id) ?? null,
+      }));
+
+      const outcomes: Array<DirectPushDeliveryOutcome> = [];
+      for (const device of targets) {
+        const liveToken = device.liveActivityToken;
+        if (!liveToken) continue;
+
+        const aggregate = buildDirectLiveActivityAggregate({
+          items,
+          nowMs,
+          urlScheme: device.bundleId,
+        });
+        const signature = liveActivityAggregateSignature(aggregate);
+
+        if (aggregate.activeCount > 0) {
+          if (!options?.force && device.liveActivityLastSignature === signature) {
+            continue;
+          }
+          const payload = buildDirectApnsLiveActivityUpdatePayload({
+            timestampSeconds: nowSec,
+            staleDateSeconds: nowSec + LIVE_ACTIVITY_STALE_AFTER_SECONDS,
+            aggregate,
+          });
+          const outcome = yield* sendToDeviceWithAutoEnv({
+            config,
+            device,
+            deviceToken: liveToken,
+            apnsTopic: directPushLiveActivityTopic(device.bundleId),
+            tokenKind: "live-activity",
+            pushType: "liveactivity",
+            priority: "10",
+            payload,
+          });
+          outcomes.push(outcome);
+          if (outcome.ok) {
+            const current = state.devices[device.deviceId];
+            if (current && current.liveActivityToken === liveToken) {
+              state = {
+                ...state,
+                devices: {
+                  ...state.devices,
+                  [device.deviceId]: {
+                    ...current,
+                    liveActivityServerActive: true,
+                    liveActivityLastSignature: signature,
+                  },
+                },
+              };
+              saveState();
+            }
+          }
+          continue;
+        }
+
+        // Only end when THIS server actually drove updates for this token (so an idle second Mac
+        // does not dismiss a Live Activity actively driven by another Mac).
+        if (device.liveActivityServerActive || options?.force) {
+          const outcome = yield* sendLiveActivityEndForDevice({
+            config,
+            device,
+            aggregate,
+            nowMs,
+          });
+          if (outcome) outcomes.push(outcome);
+        }
+      }
+
+      return outcomes;
+    },
+  );
 
   const processThreadUnsafe = Effect.fn("DirectPushService.processThread")(function* (
     threadId: ThreadId,
@@ -586,72 +909,74 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       nowMs,
     });
 
-    if (decision.action === "none") return;
+    if (decision.action !== "none") {
+      const environmentId = yield* serverEnvironment.getEnvironmentId;
+      const collapseId = directPushCollapseId(environmentId, threadId);
 
-    const environmentId = yield* serverEnvironment.getEnvironmentId;
-    const collapseId = directPushCollapseId(environmentId, threadId);
-
-    if (decision.action === "clear") {
-      if (!existingAlert) return;
-      const { [threadId]: _cleared, ...remainingAlerts } = state.activeAlerts;
-      state = { ...state, activeAlerts: remainingAlerts };
-      saveState();
-      const badge = Object.keys(state.activeAlerts).length;
-      const outcomes = yield* fanOutClear({
-        environmentId,
-        threadId,
-        collapseId: existingAlert.collapseId,
-        badge,
-      });
-      yield* Effect.logDebug("direct APNs read cleanup delivered", {
-        threadId,
-        badge,
-        delivered: outcomes.filter((o) => o.ok).length,
-        failed: outcomes.filter((o) => !o.ok).length,
-      });
-      return;
+      if (decision.action === "clear") {
+        if (existingAlert) {
+          const { [threadId]: _cleared, ...remainingAlerts } = state.activeAlerts;
+          state = { ...state, activeAlerts: remainingAlerts };
+          saveState();
+          const badge = Object.keys(state.activeAlerts).length;
+          const outcomes = yield* fanOutClear({
+            environmentId,
+            threadId,
+            collapseId: existingAlert.collapseId,
+            badge,
+          });
+          yield* Effect.logDebug("direct APNs read cleanup delivered", {
+            threadId,
+            badge,
+            delivered: outcomes.filter((o) => o.ok).length,
+            failed: outcomes.filter((o) => !o.ok).length,
+          });
+        }
+      } else if (decision.action === "alert" && decision.alert) {
+        const alertRecord: StoredThreadAlert = {
+          threadId,
+          kind: decision.alert.kind,
+          alertKey: decision.alert.alertKey,
+          collapseId,
+          notifiedAtMs: nowMs,
+          completedAtMs: decision.alert.completedAtMs,
+        };
+        state = {
+          ...state,
+          activeAlerts: {
+            ...state.activeAlerts,
+            [threadId]: alertRecord,
+          },
+          lastNotifiedKeyByThread: {
+            ...state.lastNotifiedKeyByThread,
+            [threadId]: decision.alert.alertKey,
+          },
+        };
+        saveState();
+        const badge = Object.keys(state.activeAlerts).length;
+        const outcomes = yield* fanOutAlert({
+          environmentId,
+          threadId,
+          kind: decision.alert.kind,
+          title: decision.alert.title,
+          subtitle: decision.alert.subtitle,
+          body: decision.alert.body,
+          collapseId,
+          badge,
+        });
+        yield* Effect.logInfo("direct APNs alert delivered", {
+          threadId,
+          kind: decision.alert.kind,
+          badge,
+          delivered: outcomes.filter((o) => o.ok).length,
+          failed: outcomes.filter((o) => !o.ok).length,
+        });
+      }
     }
 
-    if (decision.action === "alert" && decision.alert) {
-      const alertRecord: StoredThreadAlert = {
-        threadId,
-        kind: decision.alert.kind,
-        alertKey: decision.alert.alertKey,
-        collapseId,
-        notifiedAtMs: nowMs,
-        completedAtMs: decision.alert.completedAtMs,
-      };
-      state = {
-        ...state,
-        activeAlerts: {
-          ...state.activeAlerts,
-          [threadId]: alertRecord,
-        },
-        lastNotifiedKeyByThread: {
-          ...state.lastNotifiedKeyByThread,
-          [threadId]: decision.alert.alertKey,
-        },
-      };
-      saveState();
-      const badge = Object.keys(state.activeAlerts).length;
-      const outcomes = yield* fanOutAlert({
-        environmentId,
-        threadId,
-        kind: decision.alert.kind,
-        title: decision.alert.title,
-        subtitle: decision.alert.subtitle,
-        body: decision.alert.body,
-        collapseId,
-        badge,
-      });
-      yield* Effect.logInfo("direct APNs alert delivered", {
-        threadId,
-        kind: decision.alert.kind,
-        badge,
-        delivered: outcomes.filter((o) => o.ok).length,
-        failed: outcomes.filter((o) => !o.ok).length,
-      });
-    }
+    // Live Activities track active/starting/waiting/completed/failed transitions even when no
+    // notification alert fired (e.g. a thread entering `running` or renaming).
+    yield* syncLiveActivities();
   });
 
   const worker = yield* makeDrainableWorker((threadId: ThreadId) =>
@@ -670,14 +995,26 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   const registerDevice = Effect.fn("DirectPushService.registerDevice")(function* (
     input: DirectPushRegisterDeviceRequest,
   ): Effect.fn.Return<DirectPushRegisterDeviceResponse> {
-    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const now = yield* DateTime.now;
+    const nowIso = DateTime.formatIso(now);
     const existing = state.devices[input.deviceId];
     // Deduplicate if the exact same APNs push token was re-registered under a new deviceId (e.g. reinstall).
     const nextDevices: Record<string, StoredDirectPushDevice> = {};
     for (const [id, dev] of Object.entries(state.devices)) {
-      if (id !== input.deviceId && dev.pushToken === input.pushToken) continue;
+      if (
+        id !== input.deviceId &&
+        input.pushToken.length > 0 &&
+        dev.pushToken === input.pushToken
+      ) {
+        continue;
+      }
       nextDevices[id] = dev;
     }
+    const nextLiveActivitiesEnabled =
+      input.liveActivitiesEnabled ?? existing?.liveActivitiesEnabled ?? true;
+    const disabledLiveActivitiesWithToken =
+      !nextLiveActivitiesEnabled && existing !== undefined && existing.liveActivityToken !== null;
+
     nextDevices[input.deviceId] = {
       deviceId: input.deviceId,
       label: input.label,
@@ -686,6 +1023,19 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       apsEnvironment: input.apsEnvironment,
       pushToken: input.pushToken,
       notificationsEnabled: input.notificationsEnabled,
+      liveActivitiesEnabled: nextLiveActivitiesEnabled,
+      liveActivityToken: nextLiveActivitiesEnabled ? (existing?.liveActivityToken ?? null) : null,
+      liveActivityId: nextLiveActivitiesEnabled ? (existing?.liveActivityId ?? null) : null,
+      liveActivityPushToStartToken:
+        input.liveActivityPushToStartToken !== undefined
+          ? input.liveActivityPushToStartToken
+          : (existing?.liveActivityPushToStartToken ?? null),
+      liveActivityServerActive: nextLiveActivitiesEnabled
+        ? (existing?.liveActivityServerActive ?? false)
+        : false,
+      liveActivityLastSignature: nextLiveActivitiesEnabled
+        ? (existing?.liveActivityLastSignature ?? null)
+        : null,
       notifyOnCompletion: input.notifyOnCompletion ?? true,
       notifyOnApproval: input.notifyOnApproval ?? true,
       notifyOnInput: input.notifyOnInput ?? true,
@@ -696,18 +1046,114 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
     };
     state = { ...state, devices: nextDevices };
     saveState();
+
     const apnsConfig = resolveApnsConfig();
+    if (disabledLiveActivitiesWithToken && apnsConfig && existing) {
+      yield* sendLiveActivityEndForDevice({
+        config: apnsConfig,
+        device: existing,
+        aggregate: {
+          title: "T3 Code",
+          subtitle: "No active agents",
+          activeCount: 0,
+          updatedAt: nowIso,
+          urlScheme: existing.bundleId,
+          activities: [],
+        },
+        nowMs: now.epochMilliseconds,
+        immediate: true,
+      });
+    }
+
     yield* Effect.logInfo("registered direct APNs push device", {
       deviceId: input.deviceId,
       label: input.label,
       platform: input.platform,
       apsEnvironment: input.apsEnvironment,
+      liveActivitiesEnabled: nextLiveActivitiesEnabled,
       apnsConfigured: apnsConfig !== null,
     });
     return {
       ok: true as const,
       apnsConfigured: apnsConfig !== null,
       deviceCount: Object.keys(state.devices).length,
+    };
+  });
+
+  const registerLiveActivity = Effect.fn("DirectPushService.registerLiveActivity")(function* (
+    input: DirectPushRegisterLiveActivityRequest,
+  ): Effect.fn.Return<DirectPushRegisterLiveActivityResponse> {
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const existing = state.devices[input.deviceId];
+    const nextToken = input.activityPushToken;
+
+    if (!existing) {
+      if (nextToken && input.bundleId) {
+        state = {
+          ...state,
+          devices: {
+            ...state.devices,
+            [input.deviceId]: {
+              deviceId: input.deviceId,
+              label: input.label ?? "iOS device",
+              platform: input.platform ?? "ios",
+              bundleId: input.bundleId,
+              apsEnvironment: input.apsEnvironment ?? "sandbox",
+              pushToken: "",
+              notificationsEnabled: false,
+              liveActivitiesEnabled: true,
+              liveActivityToken: nextToken,
+              liveActivityId: input.activityId ?? null,
+              liveActivityPushToStartToken: null,
+              liveActivityServerActive: false,
+              liveActivityLastSignature: null,
+              notifyOnCompletion: true,
+              notifyOnApproval: true,
+              notifyOnInput: true,
+              notifyOnFailure: true,
+              updatedAt: nowIso,
+              lastSuccessAt: null,
+              lastError: null,
+            },
+          },
+        };
+        saveState();
+      }
+    } else {
+      const tokenChanged = existing.liveActivityToken !== nextToken;
+      state = {
+        ...state,
+        devices: {
+          ...state.devices,
+          [input.deviceId]: {
+            ...existing,
+            bundleId: input.bundleId ?? existing.bundleId,
+            apsEnvironment: input.apsEnvironment ?? existing.apsEnvironment,
+            liveActivityToken: nextToken,
+            liveActivityId: nextToken ? (input.activityId ?? existing.liveActivityId) : null,
+            liveActivityServerActive:
+              nextToken && !tokenChanged ? existing.liveActivityServerActive : false,
+            liveActivityLastSignature:
+              nextToken && !tokenChanged ? existing.liveActivityLastSignature : null,
+            updatedAt: nowIso,
+          },
+        },
+      };
+      saveState();
+    }
+
+    const apnsConfig = resolveApnsConfig();
+    if (nextToken && apnsConfig) {
+      yield* syncLiveActivities({ onlyDeviceId: input.deviceId });
+    }
+    yield* Effect.logInfo("updated direct APNs Live Activity token", {
+      deviceId: input.deviceId,
+      hasToken: nextToken !== null,
+      apnsConfigured: apnsConfig !== null,
+    });
+    return {
+      ok: true as const,
+      apnsConfigured: apnsConfig !== null,
     };
   });
 
@@ -729,6 +1175,8 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       bundleId: dev.bundleId,
       apsEnvironment: dev.apsEnvironment,
       notificationsEnabled: dev.notificationsEnabled,
+      liveActivitiesEnabled: dev.liveActivitiesEnabled,
+      hasLiveActivityToken: dev.liveActivityToken !== null,
       updatedAt: dev.updatedAt,
       lastSuccessAt: dev.lastSuccessAt,
       lastError: dev.lastError,
@@ -754,23 +1202,25 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
     const threadId = (input.threadId ?? ("test-thread" as ThreadId)) as ThreadId;
     const collapseId = directPushCollapseId(environmentId, threadId);
     const deliveries =
-      input.kind === "clear"
-        ? yield* fanOutClear({
-            environmentId,
-            threadId,
-            collapseId,
-            badge: input.badge ?? 0,
-          })
-        : yield* fanOutAlert({
-            environmentId,
-            threadId,
-            kind: "completion",
-            title: input.title ?? "Thread completed",
-            subtitle: "T3 Code",
-            body: input.body ?? "Direct APNs test notification from your personal Apple key.",
-            collapseId,
-            badge: input.badge ?? Math.max(1, Object.keys(state.activeAlerts).length),
-          });
+      input.kind === "live-activity"
+        ? yield* syncLiveActivities({ force: true })
+        : input.kind === "clear"
+          ? yield* fanOutClear({
+              environmentId,
+              threadId,
+              collapseId,
+              badge: input.badge ?? 0,
+            })
+          : yield* fanOutAlert({
+              environmentId,
+              threadId,
+              kind: "completion",
+              title: input.title ?? "Thread completed",
+              subtitle: "T3 Code",
+              body: input.body ?? "Direct APNs test notification from your personal Apple key.",
+              collapseId,
+              badge: input.badge ?? Math.max(1, Object.keys(state.activeAlerts).length),
+            });
     return {
       apnsConfigured: true,
       deliveries: [...deliveries],
@@ -805,6 +1255,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
 
   return DirectPushService.of({
     registerDevice,
+    registerLiveActivity,
     unregisterDevice,
     getStatus,
     sendTest,

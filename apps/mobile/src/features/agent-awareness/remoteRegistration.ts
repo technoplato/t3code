@@ -46,7 +46,7 @@ import {
   getAgentLiveActivities,
   startAgentLiveActivity,
 } from "./agentLiveActivity";
-import { resolveCloudPublicConfig } from "../cloud/publicConfig";
+import { hasCloudPublicConfig, resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { supportsAgentAwarenessPush } from "./capabilities";
 import { makeRelayDeviceRegistrationRequest, resolveApsEnvironment } from "./registrationPayload";
 
@@ -143,7 +143,26 @@ export function subscribeAgentAwarenessRegistrationStatus(listener: () => void):
   };
 }
 let activeLiveActivityRegistrationRetry: ReturnType<typeof setTimeout> | null = null;
+let directLiveActivityArmer:
+  | ((input: {
+      readonly environmentId: EnvironmentId;
+      readonly threadTitle: string;
+      readonly projectTitle: string;
+    }) => void)
+  | null = null;
 let relayTokenProvider: (() => Promise<string | null>) | null = null;
+
+export function setDirectLiveActivityArmer(
+  armer:
+    | ((input: {
+        readonly environmentId: EnvironmentId;
+        readonly threadTitle: string;
+        readonly projectTitle: string;
+      }) => void)
+    | null,
+): void {
+  directLiveActivityArmer = armer;
+}
 let relayTokenProviderIdentity: string | null = null;
 let deviceRegistrationGeneration = 0;
 let activeDeviceRegistration: {
@@ -500,7 +519,13 @@ export function armAgentAwarenessLiveActivityForLocalWork(input: {
   readonly threadTitle: string;
   readonly projectTitle: string;
 }): void {
-  if (!canRegisterRemoteLiveActivities() || !relayTokenProvider) {
+  if (!canRegisterRemoteLiveActivities()) {
+    return;
+  }
+  if (!relayTokenProvider) {
+    if (!hasCloudPublicConfig()) {
+      directLiveActivityArmer?.(input);
+    }
     return;
   }
   if (!environmentPublishesAgentActivity(input.environmentId)) {

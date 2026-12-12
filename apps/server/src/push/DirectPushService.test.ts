@@ -24,9 +24,12 @@ import * as ProjectService from "../project/ProjectService.ts";
 import {
   buildDirectApnsAlertPayload,
   buildDirectApnsClearPayload,
+  buildDirectApnsLiveActivityEndPayload,
+  buildDirectApnsLiveActivityUpdatePayload,
   type DirectApnsConfig,
   type DirectApnsTransport,
   directPushCollapseId,
+  directPushLiveActivityTopic,
   signDirectApnsJwt,
 } from "./DirectApnsClient.ts";
 import * as DirectPushService from "./DirectPushService.ts";
@@ -157,7 +160,8 @@ describe("DirectPushService", () => {
           const sent: Array<{
             readonly deviceToken: string;
             readonly apsEnvironment: "sandbox" | "production";
-            readonly pushType: "alert" | "background";
+            readonly apnsTopic?: string;
+            readonly pushType: "alert" | "background" | "liveactivity";
             readonly payload: Record<string, unknown>;
           }> = [];
 
@@ -166,6 +170,7 @@ describe("DirectPushService", () => {
               sent.push({
                 deviceToken: req.deviceToken,
                 apsEnvironment: req.apsEnvironment,
+                ...(req.apnsTopic ? { apnsTopic: req.apnsTopic } : {}),
                 pushType: req.pushType,
                 payload: req.payload,
               });
@@ -202,6 +207,12 @@ describe("DirectPushService", () => {
             Layer.provide(
               Layer.mock(ThreadManagement.ThreadManagementService)({
                 getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+                getShellSnapshot: () =>
+                  Effect.succeed({
+                    snapshotSequence: 1,
+                    threads: [...shells.values()],
+                    archivedThreads: [],
+                  } as never),
                 streamDomainEvents: Stream.empty,
               }),
             ),
@@ -303,6 +314,231 @@ describe("DirectPushService", () => {
               (clearsAfterB[3]?.payload.aps as { readonly badge?: number } | undefined)?.badge,
               0,
             );
+          }).pipe(Effect.provide(layer));
+        } finally {
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it("builds valid APNs liveactivity update/end payloads under 4 KB with stringified props", () => {
+    const aggregate = {
+      title: "T3 Code",
+      subtitle: "1 active agent",
+      activeCount: 1,
+      updatedAt: "2026-12-06T00:05:00.000Z",
+      urlScheme: "xyz.pisspoursoftware.harness.t3",
+      activities: [
+        {
+          environmentId: ENV_ID,
+          threadId: THREAD_A,
+          projectTitle: "t3code",
+          threadTitle: "Fix live activities",
+          modelTitle: "gpt-5.4",
+          phase: "running" as const,
+          status: "Working",
+          updatedAt: "2026-12-06T00:05:00.000Z",
+          deepLink: `/threads/${ENV_ID}/${THREAD_A}`,
+        },
+      ],
+    };
+    const updatePayload = buildDirectApnsLiveActivityUpdatePayload({
+      timestampSeconds: 1_765_000_000,
+      staleDateSeconds: 1_765_000_600,
+      aggregate,
+    });
+    const updateAps = updatePayload.aps as Record<string, unknown>;
+    assert.strictEqual(updateAps.event, "update");
+    assert.strictEqual(updateAps["stale-date"], 1_765_000_600);
+    const contentState = updateAps["content-state"] as { name: string; props: string };
+    assert.strictEqual(contentState.name, "AgentActivity");
+    assert.strictEqual(JSON.parse(contentState.props).urlScheme, "xyz.pisspoursoftware.harness.t3");
+    assert.isBelow(Buffer.byteLength(JSON.stringify(updatePayload), "utf8"), 4096);
+
+    const endPayload = buildDirectApnsLiveActivityEndPayload({
+      timestampSeconds: 1_765_000_100,
+      dismissalDateSeconds: 1_765_000_400,
+      aggregate: { ...aggregate, activeCount: 0, subtitle: "Agent work completed" },
+    });
+    assert.strictEqual((endPayload.aps as Record<string, unknown>).event, "end");
+    assert.strictEqual(
+      (endPayload.aps as Record<string, unknown>)["dismissal-date"],
+      1_765_000_400,
+    );
+    assert.strictEqual(
+      directPushLiveActivityTopic("xyz.pisspoursoftware.harness.t3"),
+      "xyz.pisspoursoftware.harness.t3.push-type.liveactivity",
+    );
+  });
+
+  it.effect(
+    "pushes APNs liveactivity updates and ends cleanly when active threads finish, without clobbering idle devices",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "t3-direct-push-live-activity-"),
+        );
+        try {
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [
+              THREAD_A,
+              makeShell({
+                id: THREAD_A,
+                title: "Ship Live Activities",
+                status: "running",
+                latestRunCompletedAt: null,
+                updatedAt: T1,
+              }),
+            ],
+          ]);
+
+          const sent: Array<{
+            readonly deviceToken: string;
+            readonly apnsTopic?: string;
+            readonly pushType: "alert" | "background" | "liveactivity";
+            readonly payload: Record<string, unknown>;
+          }> = [];
+          let rejectLiveToken = false;
+
+          const fakeTransport: DirectApnsTransport = {
+            send: async (req) => {
+              sent.push({
+                deviceToken: req.deviceToken,
+                ...(req.apnsTopic ? { apnsTopic: req.apnsTopic } : {}),
+                pushType: req.pushType,
+                payload: req.payload,
+              });
+              if (rejectLiveToken && req.pushType === "liveactivity") {
+                return { ok: false, status: 410, reason: "Unregistered", apnsId: null };
+              }
+              return { ok: true, status: 200, reason: null, apnsId: "apns-la" };
+            },
+          };
+
+          const fakeConfig: DirectApnsConfig = {
+            teamId: "4EC72DECN9",
+            keyId: "Z3FFD294T4",
+            privateKeyPem: "fake",
+            source: "test",
+          };
+
+          const layer = Layer.effect(
+            DirectPushService.DirectPushService,
+            DirectPushService.makeWithOptions({
+              transport: fakeTransport,
+              loadConfig: () => fakeConfig,
+              startedAtMs: DateTime.toEpochMillis(T0),
+            }),
+          ).pipe(
+            Layer.provide(ServerConfig.layerTest(tmpDir, { prefix: "t3-direct-push-" })),
+            Layer.provide(NodeServices.layer),
+            Layer.provide(
+              Layer.mock(ServerEnvironment.ServerEnvironment)({
+                getEnvironmentId: Effect.succeed(ENV_ID),
+              }),
+            ),
+            Layer.provide(
+              Layer.mock(ThreadManagement.ThreadManagementService)({
+                getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+                getShellSnapshot: () =>
+                  Effect.succeed({
+                    snapshotSequence: 1,
+                    threads: [...shells.values()],
+                    archivedThreads: [],
+                  } as never),
+                streamDomainEvents: Stream.empty,
+              }),
+            ),
+            Layer.provide(
+              Layer.mock(ProjectService.ProjectService)({
+                snapshot: Effect.succeed({
+                  projects: [{ id: PROJECT_ID, title: "t3code" } as never],
+                } as never),
+              }),
+            ),
+          );
+
+          yield* Effect.gen(function* () {
+            const service = yield* DirectPushService.DirectPushService;
+            yield* service.registerDevice({
+              deviceId: "iphone-la",
+              label: "Michael's iPhone",
+              platform: "ios",
+              bundleId: "xyz.pisspoursoftware.harness.t3",
+              apsEnvironment: "sandbox",
+              pushToken: "alert-token-1",
+              notificationsEnabled: true,
+              liveActivitiesEnabled: true,
+            });
+
+            // Registering a Live Activity push token immediately syncs the running thread.
+            yield* service.registerLiveActivity({
+              deviceId: "iphone-la",
+              activityId: "act-1",
+              activityPushToken: "live-token-1",
+            });
+            const updates = sent.filter((item) => item.pushType === "liveactivity");
+            assert.strictEqual(updates.length, 1);
+            assert.strictEqual(updates[0]?.deviceToken, "live-token-1");
+            assert.strictEqual(
+              updates[0]?.apnsTopic,
+              "xyz.pisspoursoftware.harness.t3.push-type.liveactivity",
+            );
+            assert.strictEqual(
+              (updates[0]?.payload.aps as Record<string, unknown> | undefined)?.event,
+              "update",
+            );
+
+            // Re-processing unchanged state does NOT send duplicate Live Activity pushes.
+            yield* service.processThread(THREAD_A);
+            assert.strictEqual(sent.filter((item) => item.pushType === "liveactivity").length, 1);
+
+            // Thread completes -> sends APNs `end` event and clears the ended activity token.
+            shells.set(
+              THREAD_A,
+              makeShell({
+                id: THREAD_A,
+                title: "Ship Live Activities",
+                status: "completed",
+                latestRunCompletedAt: T2,
+                updatedAt: T2,
+              }),
+            );
+            yield* service.processThread(THREAD_A);
+            const afterEnd = sent.filter((item) => item.pushType === "liveactivity");
+            assert.strictEqual(afterEnd.length, 2);
+            assert.strictEqual(
+              (afterEnd[1]?.payload.aps as Record<string, unknown> | undefined)?.event,
+              "end",
+            );
+            const statusAfterEnd = yield* service.getStatus;
+            assert.strictEqual(statusAfterEnd.devices[0]?.hasLiveActivityToken, false);
+
+            // Registering a new token while this server has 0 active threads does NOT send `end`
+            // (so an idle second Mac never kills an active card driven by another server).
+            yield* service.registerLiveActivity({
+              deviceId: "iphone-la",
+              activityId: "act-2",
+              activityPushToken: "live-token-idle",
+            });
+            assert.strictEqual(sent.filter((item) => item.pushType === "liveactivity").length, 2);
+
+            // A 410 on a Live Activity token clears only the live token, keeping the device intact.
+            rejectLiveToken = true;
+            shells.set(
+              THREAD_A,
+              makeShell({
+                id: THREAD_A,
+                title: "Second task",
+                status: "running",
+                latestRunCompletedAt: null,
+                updatedAt: T3,
+              }),
+            );
+            yield* service.processThread(THREAD_A);
+            const statusAfter410 = yield* service.getStatus;
+            assert.strictEqual(statusAfter410.devices.length, 1);
+            assert.strictEqual(statusAfter410.devices[0]?.hasLiveActivityToken, false);
           }).pipe(Effect.provide(layer));
         } finally {
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });
