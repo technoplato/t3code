@@ -4536,6 +4536,7 @@
   "918cd5477d0c0e9b": "Mostrar el mensaje completo",
   "513b0929ca7dde1b": "Entrada de la herramienta\n{input}",
   "c6e000ea79ae6a2b": "{status, select, inProgress {Leyendo el hilo “{title}”} completed {Leyó el hilo “{title}”} failed {No se pudo leer el hilo “{title}”} declined {Se rechazó leer el hilo “{title}”} stopped {Se dejó de leer el hilo “{title}”} other {Leyendo el hilo “{title}”}}",
+  "abf3e4f47ed52b85": "{duration} después",
   "93435595c79fd659": "Se alcanzó el límite de uso. Vuelve a intentarlo después de {resetTime}.",
   "5a2d803b3ea43f18": "Se alcanzó el límite de uso.",
   "1afc4f46bc0675aa": "{label}, falló la llamada a herramienta",

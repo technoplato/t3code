@@ -4527,6 +4527,7 @@
   "918cd5477d0c0e9b": "メッセージ全体を表示",
   "513b0929ca7dde1b": "ツールの入力\n{input}",
   "c6e000ea79ae6a2b": "{status, select, inProgress {スレッド「{title}」を読み取っています} completed {スレッド「{title}」を読み取りました} failed {スレッド「{title}」を読み取れませんでした} declined {スレッド「{title}」の読み取りは拒否されました} stopped {スレッド「{title}」の読み取りを中止しました} other {スレッド「{title}」を読み取っています}}",
+  "abf3e4f47ed52b85": "{duration}後",
   "93435595c79fd659": "使用量の上限に達しました。{resetTime} 以降に再試行してください。",
   "5a2d803b3ea43f18": "使用量の上限に達しました。",
   "1afc4f46bc0675aa": "{label}、ツール呼び出しに失敗しました",

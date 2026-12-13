@@ -99,10 +99,15 @@ function getTimestampFormatter(
   return formatter;
 }
 
-function formatTime(date: Date, timestampFormat: TimestampFormat, timeZone?: string): string {
+function formatTime(
+  date: Date,
+  timestampFormat: TimestampFormat,
+  timeZone?: string,
+  includeSeconds = false,
+): string {
   return timeZone
-    ? getTimestampFormatter(timestampFormat, false, timeZone).format(date)
-    : getTimestampFormatter(timestampFormat, false).format(wallClockAsUtc(date));
+    ? getTimestampFormatter(timestampFormat, includeSeconds, timeZone).format(date)
+    : getTimestampFormatter(timestampFormat, includeSeconds).format(wallClockAsUtc(date));
 }
 
 export function resolveHour12(timestampFormat: TimestampFormat): boolean {
@@ -175,10 +180,14 @@ export function formatFullTimestamp(isoDate: string, timestampFormat: TimestampF
   );
 }
 
-export function formatShortTimestamp(isoDate: string, timestampFormat: TimestampFormat): string {
+export function formatShortTimestamp(
+  isoDate: string,
+  timestampFormat: TimestampFormat,
+  includeSeconds = false,
+): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
-  return formatTime(date, timestampFormat);
+  return formatTime(date, timestampFormat, undefined, includeSeconds);
 }
 
 const dateTimeFormatterCache = new Map<TimestampFormat, Intl.DateTimeFormat>();

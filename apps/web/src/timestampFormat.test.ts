@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   formatChatTimestampTooltip,
   formatDayAwareTimestamp,
+  formatShortTimestamp,
   formatUpcomingTimestamp,
 } from "./timestampFormat";
 
@@ -84,5 +85,12 @@ describe("timestamps after the system time zone changes", () => {
     expect(formatChatTimestampTooltip(monthEnd, "12-hour")).toBe(
       `${timeIn(monthEnd, "Asia/Bangkok")}, 1st November 2026`,
     );
+  });
+
+  it("formats short timestamps with seconds when requested", () => {
+    const sample = "2026-12-13T14:27:04.439Z";
+    using _zone = useTimeZone("America/New_York");
+    expect(formatShortTimestamp(sample, "24-hour", true)).toBe("09:27:04");
+    expect(formatShortTimestamp(sample, "12-hour", true)).toMatch(/^9:27:04\sAM$/i);
   });
 });

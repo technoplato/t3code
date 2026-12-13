@@ -4537,6 +4537,7 @@
   "918cd5477d0c0e9b": "Afficher le message complet",
   "513b0929ca7dde1b": "Entrée de l’outil\n{input}",
   "c6e000ea79ae6a2b": "{status, select, inProgress {Lecture du fil « {title} »} completed {Fil « {title} » lu} failed {Impossible de lire le fil « {title} »} declined {Refus de lire le fil « {title} »} stopped {Arrêt de la lecture du fil « {title} »} other {Lecture du fil « {title} »}}",
+  "abf3e4f47ed52b85": "{duration} plus tard",
   "93435595c79fd659": "Limite d’utilisation atteinte. Réessayez après {resetTime}.",
   "5a2d803b3ea43f18": "Limite d’utilisation atteinte.",
   "1afc4f46bc0675aa": "{label}, échec de l’appel d’outil",

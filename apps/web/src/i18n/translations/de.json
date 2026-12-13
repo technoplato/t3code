@@ -4539,6 +4539,7 @@
   "918cd5477d0c0e9b": "Vollständige Nachricht anzeigen",
   "513b0929ca7dde1b": "Tool-Eingabe\n{input}",
   "c6e000ea79ae6a2b": "{status, select, inProgress {Thread „{title}“ wird gelesen} completed {Thread „{title}“ gelesen} failed {Thread „{title}“ konnte nicht gelesen werden} declined {Lesen von Thread „{title}“ abgelehnt} stopped {Lesen von Thread „{title}“ abgebrochen} other {Thread „{title}“ wird gelesen}}",
+  "abf3e4f47ed52b85": "{duration} später",
   "93435595c79fd659": "Nutzungslimit erreicht. Versuche es nach {resetTime} erneut.",
   "5a2d803b3ea43f18": "Nutzungslimit erreicht.",
   "1afc4f46bc0675aa": "{label}, Tool-Aufruf fehlgeschlagen",

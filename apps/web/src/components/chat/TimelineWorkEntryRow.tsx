@@ -27,9 +27,14 @@ import {
   turnItemHasDetail,
   turnItemNeedsDetailFetch,
 } from "@t3tools/client-runtime/work-log/item-detail";
+import {
+  deriveReasoningThoughtMeta,
+  parseReasoningTimestampMs,
+} from "@t3tools/client-runtime/work-log/reasoning-timeline";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { claudeSkillInvocation } from "@t3tools/shared/toolActivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { memo, use, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, memo, use, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   workEntryDisplayIndicatesToolFailure,
   workEntrySignalsSevereFailure,
@@ -43,6 +48,7 @@ import { McpSignInAction } from "./McpSignInAction";
 import * as DateTime from "effect/DateTime";
 import { ChevronRightIcon, CircleAlertIcon, XIcon, RotateCcwIcon } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { observeResize } from "../../lib/observeResize";
 import { useThreadShell } from "../../state/entities";
@@ -54,7 +60,11 @@ import {
 } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
 import type { MessageResolver } from "~/i18n/messages";
-import { formatUpcomingTimestamp } from "../../timestampFormat";
+import {
+  formatChatTimestampTooltip,
+  formatShortTimestamp,
+  formatUpcomingTimestamp,
+} from "../../timestampFormat";
 import { FetchedToolOutput, V2ItemInspector } from "./V2ItemInspector";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
 import {
@@ -210,28 +220,143 @@ export function ReasoningTraceContent({
 }) {
   const ctx = use(TimelineRowCtx);
   const { isWorking, latestRunId } = use(TimelineRowActivityCtx);
+  const gt = useGT();
+  const messages = useMessages();
   const isStreaming = (entry: TimelineWorkEntry) =>
     isWorking && entry.runId === latestRunId && entry.toolLifecycleStatus === "inProgress";
+  const thoughtsMeta = deriveReasoningThoughtMeta(
+    entries.map((entry) => {
+      const item = entry.projectedItem?.item;
+      return {
+        startedAtMs:
+          item !== undefined
+            ? item.startedAt !== null
+              ? DateTime.toEpochMillis(item.startedAt)
+              : null
+            : parseReasoningTimestampMs(entry.createdAt),
+        completedAtMs:
+          item !== undefined && item.completedAt !== null
+            ? DateTime.toEpochMillis(item.completedAt)
+            : null,
+        fallbackAtMs:
+          item !== undefined
+            ? DateTime.toEpochMillis(item.updatedAt)
+            : parseReasoningTimestampMs(entry.createdAt),
+        live: isStreaming(entry),
+      };
+    }),
+  );
+
   return (
     <WorkLogDetails
       followLive={entries.some(isStreaming)}
       scrollHeight={nestedInScrollGroup ? "full" : ctx.workLogScrollHeight}
     >
-      {entries.map((entry) => (
-        <ChatMarkdown
-          key={entry.id}
-          className="text-foreground"
-          text={entry.detail ?? ""}
-          cwd={ctx.markdownCwd}
-          threadRef={ctx.threadRef ?? undefined}
-          skills={ctx.skills}
-          isStreaming={isStreaming(entry)}
-          headingLevelOffset={MESSAGE_HEADING_LEVEL}
-          onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-          onImageExpand={ctx.onImageExpand}
-          lineBreaks
-        />
-      ))}
+      <div className="flex flex-col">
+        {entries.map((entry, index) => {
+          const meta = thoughtsMeta[index]!;
+          const nextMeta = thoughtsMeta[index + 1];
+          const isFirst = index === 0;
+          const isLast = index === entries.length - 1;
+          const hasGapBefore = meta.gapBeforeMs !== null;
+          const hasGapAfter = nextMeta !== undefined && nextMeta.gapBeforeMs !== null;
+          const clockIso = meta.clockAtMs !== null ? new Date(meta.clockAtMs).toISOString() : null;
+          const clockLabel =
+            clockIso !== null ? formatShortTimestamp(clockIso, ctx.timestampFormat, true) : "";
+          const durationLabel =
+            meta.durationMs !== null ? formatDuration(meta.durationMs, messages) : "";
+          const metaLine =
+            clockLabel && durationLabel
+              ? `${clockLabel} · ${durationLabel}`
+              : clockLabel || durationLabel;
+          const hasMetaLine = metaLine.length > 0;
+          const tooltipText =
+            clockIso !== null
+              ? formatChatTimestampTooltip(clockIso, ctx.timestampFormat, messages)
+              : "";
+
+          return (
+            <Fragment key={entry.id}>
+              {hasGapBefore && meta.gapBeforeMs !== null ? (
+                <div className="relative ms-0.5 flex items-center ps-3 pt-0.5 pb-2.5">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -start-[0.5px] top-1 flex flex-col gap-0.75"
+                  >
+                    <span className="size-[2px] rounded-full bg-muted-foreground/35" />
+                    <span className="size-[2px] rounded-full bg-muted-foreground/35" />
+                    <span className="size-[2px] rounded-full bg-muted-foreground/35" />
+                  </span>
+                  <span className="text-2xs leading-4 tabular-nums text-muted-foreground/80 select-none">
+                    {gt("{duration} later", {
+                      duration: formatDuration(meta.gapBeforeMs, messages),
+                      $context: "elapsed pause between consecutive model thoughts, e.g. 53s later",
+                    })}
+                  </span>
+                </div>
+              ) : null}
+              <div
+                className={cn(
+                  "relative ms-0.5 ps-3",
+                  isLast ? "pb-0" : hasGapAfter ? "pb-2" : "pb-3.5",
+                )}
+                data-reasoning-thought=""
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "pointer-events-none absolute start-0 w-px bg-muted-foreground/30",
+                    isFirst || hasGapBefore ? (hasMetaLine ? "top-[8px]" : "top-[10px]") : "top-0",
+                    isLast ? "bottom-1" : hasGapAfter ? "bottom-0.5" : "bottom-0",
+                  )}
+                />
+                <span
+                  aria-hidden="true"
+                  data-live={meta.live ? "true" : undefined}
+                  className={cn(
+                    "pointer-events-none absolute -start-[2px] size-[5px] rounded-full",
+                    hasMetaLine ? "top-[5.5px]" : "top-[7.5px]",
+                    meta.live ? "bg-foreground" : "bg-muted-foreground",
+                  )}
+                />
+                {hasMetaLine ? (
+                  tooltipText ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <span className="inline-block text-2xs leading-4 tabular-nums text-muted-foreground select-none" />
+                        }
+                      >
+                        {metaLine}
+                      </TooltipTrigger>
+                      <TooltipPopup>{tooltipText}</TooltipPopup>
+                    </Tooltip>
+                  ) : (
+                    <div className="text-2xs leading-4 tabular-nums text-muted-foreground select-none">
+                      {metaLine}
+                    </div>
+                  )
+                ) : null}
+                <ChatMarkdown
+                  className={cn(
+                    "text-secondary-label [&_strong]:text-foreground [&_:is(h1,h2,h3,h4,h5,h6)]:my-1.5 [&_:is(h1,h2,h3,h4,h5,h6)]:text-sm",
+                    hasMetaLine && "mt-0.5",
+                  )}
+                  text={entry.detail ?? ""}
+                  cwd={ctx.markdownCwd}
+                  threadRef={ctx.threadRef ?? undefined}
+                  skills={ctx.skills}
+                  isStreaming={meta.live}
+                  headingLevelOffset={MESSAGE_HEADING_LEVEL}
+                  onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+                  onImageExpand={ctx.onImageExpand}
+                  lineBreaks
+                />
+              </div>
+            </Fragment>
+          );
+        })}
+      </div>
     </WorkLogDetails>
   );
 }

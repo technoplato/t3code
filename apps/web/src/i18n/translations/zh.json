@@ -4543,6 +4543,7 @@
   "918cd5477d0c0e9b": "显示完整消息",
   "513b0929ca7dde1b": "工具输入\n{input}",
   "c6e000ea79ae6a2b": "{status, select, inProgress {正在读取会话“{title}”} completed {已读取会话“{title}”} failed {读取会话“{title}”失败} declined {已拒绝读取会话“{title}”} stopped {已停止读取会话“{title}”} other {正在读取会话“{title}”}}",
+  "abf3e4f47ed52b85": "{duration}后",
   "93435595c79fd659": "已达到用量限制。请在 {resetTime} 后重试。",
   "5a2d803b3ea43f18": "已达到用量上限。",
   "1afc4f46bc0675aa": "{label}，工具调用失败",

@@ -236,7 +236,10 @@ import {
   type LayoutVariant,
 } from "../../lib/layout";
 import { uuidv4 } from "../../lib/uuid";
-import { resolveNativeMarkdownTypography } from "../../lib/appearancePreferences";
+import {
+  resolveMarkdownFontSizes,
+  resolveNativeMarkdownTypography,
+} from "../../lib/appearancePreferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
 import {
@@ -371,7 +374,10 @@ import {
   THREAD_FEED_MAINTAIN_SCROLL_AT_END,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD,
 } from "./threadFeedEndFollow";
-import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
+import {
+  useClockTimeWithSecondsFormatter,
+  useMessageTimeFormatter,
+} from "./useMessageTimeFormatter";
 
 const WIDE_MARKDOWN_BLOCK_OPTIONS = {
   // iOS blockquotes and selectable text measure separately; definite bubble width matches UIKit's drawing width.
@@ -1346,6 +1352,7 @@ interface MarkdownLinkHandlers {
 interface MarkdownStyleSets {
   readonly user: MarkdownStyleSet;
   readonly assistant: MarkdownStyleSet;
+  readonly reasoning: MarkdownStyleSet;
 }
 
 interface MarkdownStyleSet {
@@ -1642,10 +1649,15 @@ function MarkdownDetailsFold(props: {
 
 function useMarkdownStyles(): MarkdownStyleSets {
   const { appearance } = useAppearancePreferences();
+  const markdownFontSizes = resolveMarkdownFontSizes(appearance.baseFontSize);
   const nativeMarkdownTypography = resolveNativeMarkdownTypography(appearance.baseFontSize);
+  const reasoningFontSize = markdownFontSizes.s;
+  const reasoningLineHeight = Math.round(reasoningFontSize * 1.43);
   const theme = useUniwindTheme();
   const markdownBodyColor = theme["--color-md-body"];
   const markdownStrongColor = theme["--color-md-strong"];
+  const markdownReasoningBodyColor = theme["--color-foreground-secondary"];
+  const markdownReasoningMutedColor = theme["--color-foreground-tertiary"];
   const markdownLinkColor = theme["--color-md-link"];
   const markdownBlockquoteBorder = theme["--color-md-blockquote-border"];
   const markdownCodeBg = theme["--color-md-code-bg"];
@@ -1705,6 +1717,35 @@ function useMarkdownStyles(): MarkdownStyleSets {
         fontSize: nativeMarkdownTypography.fontSize,
         lineHeight: nativeMarkdownTypography.lineHeight,
         headingFontSizes: nativeMarkdownTypography.headingFontSizes,
+        fontFamily: regularFontFamily,
+        headingFontFamily: boldFontFamily,
+        boldFontFamily,
+      },
+    },
+    reasoning: {
+      nativeTextStyle: {
+        color: markdownReasoningBodyColor,
+        strongColor: markdownStrongColor,
+        mutedColor: markdownReasoningMutedColor,
+        linkColor: markdownLinkColor,
+        inlineCodeColor: markdownInlineCodeText,
+        codeColor: markdownCodeText,
+        codeBackgroundColor: markdownCodeBg,
+        codeBlockBackgroundColor: markdownCodeBg,
+        fileTextColor: markdownCodeText,
+        quoteMarkerColor: markdownBlockquoteBorder,
+        dividerColor: markdownHrColor,
+        contextChipBorderColor,
+        fontSize: reasoningFontSize,
+        lineHeight: reasoningLineHeight,
+        headingFontSizes: [
+          reasoningFontSize,
+          reasoningFontSize,
+          reasoningFontSize,
+          reasoningFontSize,
+          reasoningFontSize,
+          reasoningFontSize,
+        ],
         fontFamily: regularFontFamily,
         headingFontFamily: boldFontFamily,
         boldFontFamily,
@@ -2079,6 +2120,7 @@ function renderFeedEntry(
     readonly onOpenSetupDetails: () => void;
     readonly pendingFoldMessageId: string | null;
     readonly formatMessageTime: (input: string) => string;
+    readonly formatThoughtClock: (timestampMs: number) => string;
     readonly copiedRowId: string | null;
     readonly expandedWorkGroups: Record<string, boolean>;
     readonly expandedWorkRows: Record<string, boolean>;
@@ -2115,6 +2157,7 @@ function renderFeedEntry(
     readonly markdownLinkHandlers: MarkdownLinkHandlers;
     readonly renderMarkdownImage: MarkdownImageRenderer;
     readonly renderViewedImage: MarkdownImageRenderer;
+    readonly renderAssistantMarkdown: (text: string) => ReactNode;
     readonly renderReasoning: (text: string) => ReactNode;
     readonly iconSubtleColor: string | import("react-native").ColorValue;
     readonly replyActionSize: { readonly button: number; readonly icon: number };
@@ -2919,7 +2962,9 @@ function renderFeedEntry(
       themeAppearance={props.themeAppearance}
       onCopyRow={props.onCopyWorkRow}
       onToggleRow={props.onToggleWorkRow}
+      formatThoughtClock={props.formatThoughtClock}
       renderImage={props.renderViewedImage}
+      renderMarkdown={props.renderAssistantMarkdown}
       renderReasoning={props.renderReasoning}
       onPressPreview={props.onPressPreview}
     />
@@ -3345,6 +3390,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const gt = useGT();
   const m = useMessages();
   const formatMessageTime = useMessageTimeFormatter();
+  const formatThoughtClock = useClockTimeWithSecondsFormatter();
   const { listRef, onIsAtEndChange, onHeaderMaterialVisibilityChange } = props;
   const workflowOpening = useWorkflowOpening(props.detailRef);
   const guestShare = useThreadGuestShare(props.detailRef);
@@ -4085,11 +4131,21 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     ) : null;
   };
   const markdownStyles = useMarkdownStyles();
-  const renderReasoning = (text: string) => (
+  const renderAssistantMarkdown = (text: string) => (
     <AssistantMarkdownContent
       markdown={text}
       environmentId={props.environmentId}
       markdownStyles={markdownStyles.assistant}
+      linkHandlers={markdownLinkHandlers}
+      renderImage={renderMarkdownImage}
+      skills={props.skills}
+    />
+  );
+  const renderReasoning = (text: string) => (
+    <AssistantMarkdownContent
+      markdown={text}
+      environmentId={props.environmentId}
+      markdownStyles={markdownStyles.reasoning}
       linkHandlers={markdownLinkHandlers}
       renderImage={renderMarkdownImage}
       skills={props.skills}
@@ -4115,6 +4171,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     reduceMotion,
     onCiteAssistantText: props.onCiteAssistantText,
     formatMessageTime,
+    formatThoughtClock,
     worktreeSetup: props.worktreeSetup,
     preparingWorktree: props.preparingWorktree,
     dispatchingMessageId: props.dispatchingMessageId,
@@ -4864,6 +4921,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             m,
             userMessageGrouping: info.item.userMessageGrouping,
             formatMessageTime,
+            formatThoughtClock,
             environmentId: props.environmentId,
             dispatchingMessageId: props.dispatchingMessageId,
             pendingFoldMessageId,
@@ -4902,6 +4960,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             markdownLinkHandlers,
             renderMarkdownImage,
             renderViewedImage,
+            renderAssistantMarkdown,
             renderReasoning,
             iconSubtleColor,
             replyActionSize,

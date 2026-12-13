@@ -1,4 +1,5 @@
 import { Button } from "../../components/ui/Button";
+import { ThreadReasoningLedger } from "./ThreadReasoningLedger";
 import { ThreadSubagentGroup } from "./thread-subagent-group";
 import { ToolCallExpansionQuickActions } from "./ToolCallExpansionQuickActions";
 import {
@@ -516,7 +517,9 @@ interface ThreadWorkLogProps {
     groupId?: string,
     currentlyExpanded?: boolean,
   ) => void;
+  readonly formatThoughtClock: (timestampMs: number) => string;
   readonly renderImage: MarkdownImageRenderer;
+  readonly renderMarkdown: (text: string) => ReactNode;
   readonly renderReasoning: (text: string) => ReactNode;
   readonly onPressPreview: (source: FilePreviewSource) => void;
 }
@@ -563,7 +566,9 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
       onSetGlobalToolCallsExpanded={props.onSetGlobalToolCallsExpanded}
       onCopyRow={props.onCopyRow}
       onToggleRow={props.onToggleRow}
+      formatThoughtClock={props.formatThoughtClock}
       renderImage={props.renderImage}
+      renderMarkdown={props.renderMarkdown}
       renderReasoning={props.renderReasoning}
       onPressPreview={props.onPressPreview}
       themeAppearance={props.themeAppearance}
@@ -581,7 +586,7 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
         environmentId={props.environmentId}
         workspaceRoot={props.workspaceRoot}
         markdown={plan.markdown}
-        renderMarkdown={props.renderReasoning}
+        renderMarkdown={props.renderMarkdown}
       />
     );
   }
@@ -599,6 +604,7 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
         <ThreadReasoningGroup
           activities={props.activities}
           edgeFadeColor={props.edgeFadeColor}
+          formatThoughtClock={props.formatThoughtClock}
           maxHeight={heights.reasoningMaxHeight}
           renderReasoning={props.renderReasoning}
         />
@@ -633,6 +639,7 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
 function ThreadReasoningGroup(props: {
   readonly activities: ReadonlyArray<ThreadFeedActivity>;
   readonly edgeFadeColor: string;
+  readonly formatThoughtClock: (timestampMs: number) => string;
   readonly maxHeight: number | undefined;
   readonly renderReasoning: (text: string) => ReactNode;
 }) {
@@ -653,9 +660,11 @@ function ThreadReasoningGroup(props: {
   if (props.maxHeight === undefined) {
     return (
       <View className="py-1">
-        {props.activities.map((row) => (
-          <View key={row.id}>{props.renderReasoning(row.workEntry.detail ?? "")}</View>
-        ))}
+        <ThreadReasoningLedger
+          activities={props.activities}
+          formatClock={props.formatThoughtClock}
+          renderReasoning={props.renderReasoning}
+        />
       </View>
     );
   }
@@ -678,9 +687,11 @@ function ThreadReasoningGroup(props: {
           contentHeight.set(height);
         }}
       >
-        {props.activities.map((row) => (
-          <View key={row.id}>{props.renderReasoning(row.workEntry.detail ?? "")}</View>
-        ))}
+        <ThreadReasoningLedger
+          activities={props.activities}
+          formatClock={props.formatThoughtClock}
+          renderReasoning={props.renderReasoning}
+        />
       </Animated.ScrollView>
       <Animated.View
         pointerEvents="none"
@@ -1434,7 +1445,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             contentContainerStyle={{ paddingRight: 8 }}
           >
             {reasoning ? (
-              props.renderReasoning(reasoning.text)
+              <ThreadReasoningLedger
+                activities={[row]}
+                formatClock={props.formatThoughtClock}
+                renderReasoning={props.renderReasoning}
+              />
             ) : call ? (
               [
                 call.command ? (

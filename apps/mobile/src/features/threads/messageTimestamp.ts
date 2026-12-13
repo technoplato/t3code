@@ -4,6 +4,12 @@ function buildFormatters(timeZone: string) {
   return {
     timeZone,
     time: new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone }),
+    timeWithSeconds: new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZone,
+    }),
     date: new Intl.DateTimeFormat(undefined, { month: "numeric", day: "numeric", timeZone }),
     dateWithYear: new Intl.DateTimeFormat(undefined, {
       month: "numeric",
@@ -61,5 +67,40 @@ export function createMessageTimeFormatter(is24Hour: boolean | undefined, locale
       };
     }
     return formatMessageTimestamp(input, nowMs, cached.formatter);
+  };
+}
+
+/** Time with seconds and no date prefix, used for consecutive thought timestamps. */
+export function formatClockTimeWithSeconds(
+  input: number | string,
+  timeFormatter?: Intl.DateTimeFormat,
+): string {
+  const timestamp = typeof input === "number" ? input : Date.parse(input);
+  if (!Number.isFinite(timestamp)) return "";
+  const f = currentFormatters();
+  return (timeFormatter ?? f.timeWithSeconds).format(timestamp);
+}
+
+/** `is24Hour` overrides the locale's hour cycle with the system clock preference when known. */
+export function createClockTimeWithSecondsFormatter(
+  is24Hour: boolean | undefined,
+  locale?: string,
+) {
+  let cached: { timeZone: string; formatter: Intl.DateTimeFormat } | null = null;
+  return (input: number | string): string => {
+    const { timeZone } = currentFormatters();
+    if (cached?.timeZone !== timeZone) {
+      cached = {
+        timeZone,
+        formatter: new Intl.DateTimeFormat(locale, {
+          hour: "numeric",
+          minute: "2-digit",
+          second: "2-digit",
+          timeZone,
+          ...(is24Hour === undefined ? {} : { hourCycle: is24Hour ? "h23" : "h12" }),
+        }),
+      };
+    }
+    return formatClockTimeWithSeconds(input, cached.formatter);
   };
 }

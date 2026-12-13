@@ -1,14 +1,17 @@
 import { requireNativeModule } from "expo";
 import { useEffect, useMemo, useState } from "react";
 import { AppState, Platform } from "react-native";
-import { createMessageTimeFormatter } from "./messageTimestamp";
+import {
+  createClockTimeWithSecondsFormatter,
+  createMessageTimeFormatter,
+} from "./messageTimestamp";
 
 function systemUses24HourClock() {
   if (Platform.OS !== "android") return undefined;
   return requireNativeModule<{ is24HourFormat(): boolean }>("T3NativeControls").is24HourFormat();
 }
 
-export function useMessageTimeFormatter() {
+function useSystem24HourClock() {
   const [is24Hour, setIs24Hour] = useState(systemUses24HourClock);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh the native clock preference when Android returns to the foreground.
   useEffect(() => {
@@ -18,5 +21,15 @@ export function useMessageTimeFormatter() {
     });
     return () => subscription.remove();
   }, []);
+  return is24Hour;
+}
+
+export function useMessageTimeFormatter() {
+  const is24Hour = useSystem24HourClock();
   return useMemo(() => createMessageTimeFormatter(is24Hour), [is24Hour]);
+}
+
+export function useClockTimeWithSecondsFormatter() {
+  const is24Hour = useSystem24HourClock();
+  return useMemo(() => createClockTimeWithSecondsFormatter(is24Hour), [is24Hour]);
 }

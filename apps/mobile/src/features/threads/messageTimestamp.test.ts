@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { createMessageTimeFormatter, formatMessageTimestamp } from "./messageTimestamp";
+import {
+  createClockTimeWithSecondsFormatter,
+  createMessageTimeFormatter,
+  formatMessageTimestamp,
+} from "./messageTimestamp";
 
 describe("formatMessageTimestamp", () => {
   const now = new Date(2026, 10, 8, 20, 0).getTime();
@@ -60,5 +64,15 @@ describe("createMessageTimeFormatter", () => {
     expect(format24(new Date(2026, 0, 1, 0, 7).toISOString(), now)).toBe("00:07");
     const format12 = createMessageTimeFormatter(false, "en-GB");
     expect(format12(new Date(2026, 0, 1, 15, 7).toISOString(), now)).toMatch(/^3:07\spm$/i);
+  });
+});
+
+describe("createClockTimeWithSecondsFormatter", () => {
+  it("formats time with seconds and omits date prefixes even for older days", () => {
+    const older = new Date(2025, 3, 12, 9, 27, 4).getTime();
+    const format24 = createClockTimeWithSecondsFormatter(true, "en-US");
+    expect(format24(older)).toBe("09:27:04");
+    const format12 = createClockTimeWithSecondsFormatter(false, "en-US");
+    expect(format12(older)).toMatch(/^9:27:04\sAM$/i);
   });
 });
