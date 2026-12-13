@@ -12245,9 +12245,13 @@
       "v": "v"
     }
   ],
+  "410cef5a4a65f0e7": "Oläst",
+  "5674c91004a2819e": "Snoozad",
   "1b3c661cb0d03101": "Historik",
   "18e5d384232d5c66": "Historik ({shortcut})",
-  "410cef5a4a65f0e7": "Oläst",
+  "139a15039325c2c5": "Filtrera senaste trådar",
+  "f2073ee43b5d0816": "Alla",
+  "54a915ad4421ceb7": "Inga trådar matchar dessa filter",
   "d4ac1765af9c42f5": "Läst",
   "4fc855d44bbc0be7": "Du:",
   "fc5b47e8401ae5cd": "Besökt {time}",

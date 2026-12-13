@@ -1,3 +1,9 @@
+import {
+  EMPTY_THREAD_HISTORY_FILTERS,
+  toggleThreadHistoryFilter,
+  type ThreadHistoryFilterKey,
+  type ThreadHistoryFilterSelection,
+} from "@t3tools/client-runtime/state/thread-navigation-history";
 import { useSyncExternalStore } from "react";
 
 import { closeOpenModelPickers } from "../../modelPickerVisibility";
@@ -9,6 +15,7 @@ interface ThreadHistoryMenuState {
   readonly open: boolean;
   readonly owner: ThreadHistoryMenuOwner;
   readonly openToken: number;
+  readonly filters: ThreadHistoryFilterSelection;
 }
 
 const listeners = new Set<() => void>();
@@ -17,6 +24,7 @@ let state: ThreadHistoryMenuState = {
   open: false,
   owner: "trigger",
   openToken: 0,
+  filters: EMPTY_THREAD_HISTORY_FILTERS,
 };
 
 function notify() {
@@ -59,6 +67,7 @@ function openThreadHistoryMenu(
 ): void {
   closeOpenModelPickers();
   state = {
+    ...state,
     open: true,
     owner: resolveOpenOwner(source === "shortcut" ? null : source),
     openToken: state.openToken + 1,
@@ -97,9 +106,31 @@ export function setThreadHistoryMenuOpen(
   }
 }
 
+export function toggleThreadHistoryMenuFilter(key: ThreadHistoryFilterKey): void {
+  state = {
+    ...state,
+    filters: toggleThreadHistoryFilter(state.filters, key),
+  };
+  notify();
+}
+
+export function clearThreadHistoryMenuFilters(): void {
+  if (state.filters.length === 0) return;
+  state = {
+    ...state,
+    filters: EMPTY_THREAD_HISTORY_FILTERS,
+  };
+  notify();
+}
+
 export function resetThreadHistoryMenuStateForTests(): void {
   triggerElements.clear();
-  state = { open: false, owner: "trigger", openToken: 0 };
+  state = {
+    open: false,
+    owner: "trigger",
+    openToken: 0,
+    filters: EMPTY_THREAD_HISTORY_FILTERS,
+  };
   notify();
 }
 

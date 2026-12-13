@@ -330,12 +330,58 @@ describe("buildThreadHistoryMenuItems", () => {
       context: "t3code · Mac Mini",
       status: { kind: "done", label: "Done" },
       readState: "unread",
+      isSnoozed: false,
       summary: {
         role: "assistant",
         text: "Browser suppression now verifies the marker line-by-line.",
       },
       activityTimeLabel: "5m",
       visitedTimeLabel: "10m",
+    });
+
+    const snoozedRows = buildMobileThreadHistoryRows({
+      history: [
+        {
+          environmentId: envA,
+          threadId: thread1,
+          projectId: projA,
+          title: "Snoozed thread",
+          visitedAt: Date.parse("2026-12-02T13:50:00.000Z"),
+        },
+      ],
+      shells: [
+        {
+          environmentId: envA,
+          id: thread1,
+          projectId: projA,
+          title: "Snoozed thread",
+          archivedAt: null,
+          deletedAt: null,
+          runtime: null,
+          latestRun: {
+            runId: RunId.make("run-1"),
+            status: "completed",
+            startedAt: "2026-12-02T13:52:00.000Z",
+            completedAt: "2026-12-02T13:55:00.000Z",
+            requestedAt: "2026-12-02T13:52:00.000Z",
+            assistantMessageId: null,
+          },
+          lastVisitedAt: "2026-12-02T13:56:00.000Z",
+          snoozedAt: "2026-12-02T13:57:00.000Z",
+          snoozedUntil: "2026-12-02T18:00:00.000Z",
+        },
+      ],
+      hiddenThreadKeys: new Set(),
+      hidingAnywhere: false,
+      currentThread: null,
+      projects: [],
+      environmentLabelsById: new Map([[envA, "Mac Mini"]]),
+      nowMs,
+    });
+    expect(snoozedRows[0]).toMatchObject({
+      status: { kind: "done", label: "Done" },
+      readState: "read",
+      isSnoozed: true,
     });
   });
 });

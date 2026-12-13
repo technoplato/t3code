@@ -1,5 +1,9 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { hasUnseenRunFailure, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  effectiveSnoozed,
+  hasUnseenRunFailure,
+  threadWokeAt,
+} from "@t3tools/client-runtime/state/thread-settled";
 import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts";
 import { msg } from "gt-react";
 
@@ -39,6 +43,7 @@ export interface ThreadHistorySummary {
 export interface ThreadHistoryItemPresentation {
   readonly status: ThreadHistoryStatusBadge | null;
   readonly readState: "unread" | "read" | null;
+  readonly isSnoozed: boolean;
   readonly summary: ThreadHistorySummary | null;
   readonly activityTimestamp: string | null;
   readonly visitedTimestamp: string | null;
@@ -86,6 +91,7 @@ export function resolveThreadHistoryItemPresentation(
 
   let status: ThreadHistoryStatusBadge | null = null;
   let readState: "unread" | "read" | null = null;
+  const isSnoozed = shell !== undefined ? effectiveSnoozed(shell, { now: nowIso }) : false;
 
   if (shell !== undefined) {
     const lastVisitedAt = resolveThreadLastVisitedAt(shell.lastVisitedAt, localLastVisitedAt);
@@ -214,6 +220,7 @@ export function resolveThreadHistoryItemPresentation(
   return {
     status,
     readState,
+    isSnoozed,
     summary,
     activityTimestamp,
     visitedTimestamp,

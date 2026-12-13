@@ -12247,9 +12247,13 @@
       "v": "v"
     }
   ],
+  "410cef5a4a65f0e7": "Unread",
+  "5674c91004a2819e": "Snoozed",
   "1b3c661cb0d03101": "History",
   "18e5d384232d5c66": "History ({shortcut})",
-  "410cef5a4a65f0e7": "Unread",
+  "139a15039325c2c5": "Filter recent threads",
+  "f2073ee43b5d0816": "All",
+  "54a915ad4421ceb7": "No threads match these filters",
   "d4ac1765af9c42f5": "Read",
   "4fc855d44bbc0be7": "You:",
   "fc5b47e8401ae5cd": "Visited {time}",

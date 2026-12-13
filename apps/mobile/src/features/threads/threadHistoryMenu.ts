@@ -3,7 +3,10 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { hasUnseenRunFailure } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  effectiveSnoozed,
+  hasUnseenRunFailure,
+} from "@t3tools/client-runtime/state/thread-settled";
 import {
   resolveThreadHistoryRows,
   type ThreadHistoryRowShell,
@@ -47,6 +50,7 @@ export interface MobileThreadHistoryRow {
     readonly label: string;
   } | null;
   readonly readState: "unread" | "read" | null;
+  readonly isSnoozed: boolean;
   readonly summary: {
     readonly role: "user" | "assistant";
     readonly text: string;
@@ -62,15 +66,20 @@ export type MobileThreadHistoryShell = ThreadHistoryRowShell &
       EnvironmentThreadShell,
       | "hasPendingApprovals"
       | "hasPendingUserInput"
+      | "pendingUserInputAt"
       | "pendingSubagentRequest"
       | "pendingGuestMessageCount"
       | "runtime"
       | "blockedOnThreadWait"
       | "latestRun"
+      | "latestUserMessageAt"
       | "lastVisitedAt"
       | "goal"
       | "updatedAt"
       | "source"
+      | "snoozedUntil"
+      | "snoozedAt"
+      | "settledOverride"
     >
   >;
 
@@ -97,6 +106,7 @@ function resolveMobileHistoryItemDetails(
   readonly icon: string;
   readonly status: MobileThreadHistoryRow["status"];
   readonly readState: "unread" | "read" | null;
+  readonly isSnoozed: boolean;
   readonly statusParts: ReadonlyArray<string>;
   readonly activityTimestamp: string | null;
   readonly timeLabel: string | null;
@@ -108,6 +118,26 @@ function resolveMobileHistoryItemDetails(
   let status: MobileThreadHistoryRow["status"] = null;
   let readState: "unread" | "read" | null = null;
   const statusParts: string[] = [];
+  const nowIso = new Date(nowMs).toISOString();
+  const isSnoozed =
+    shell !== undefined &&
+    shell.snoozedUntil != null &&
+    effectiveSnoozed(
+      {
+        hasPendingApprovals: shell.hasPendingApprovals ?? false,
+        hasPendingUserInput: shell.hasPendingUserInput ?? false,
+        pendingUserInputAt: shell.pendingUserInputAt,
+        pendingSubagentRequest: shell.pendingSubagentRequest ?? null,
+        pendingGuestMessageCount: shell.pendingGuestMessageCount ?? 0,
+        runtime: shell.runtime ?? null,
+        latestRun: shell.latestRun ?? null,
+        latestUserMessageAt: shell.latestUserMessageAt,
+        source: shell.source,
+        snoozedUntil: shell.snoozedUntil,
+        snoozedAt: shell.snoozedAt,
+      },
+      { now: nowIso },
+    );
 
   if (shell !== undefined && shell.runtime !== undefined) {
     const statusInput = {
@@ -227,10 +257,15 @@ function resolveMobileHistoryItemDetails(
     summary = snippet;
   }
 
+  if (isSnoozed) {
+    statusParts.push(resolve(msg("Snoozed", { $context: "thread state" })));
+  }
+
   return {
     icon,
     status,
     readState,
+    isSnoozed,
     statusParts,
     activityTimestamp,
     timeLabel,
@@ -297,6 +332,7 @@ export function buildMobileThreadHistoryRows(
       context: contextParts.length > 0 ? contextParts.join(" · ") : null,
       status: details.status,
       readState: details.readState,
+      isSnoozed: details.isSnoozed,
       summary: details.summaryData,
       activityTimestamp: details.activityTimestamp,
       activityTimeLabel: details.timeLabel,

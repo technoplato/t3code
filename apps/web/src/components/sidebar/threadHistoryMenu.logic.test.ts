@@ -194,9 +194,28 @@ describe("resolveThreadHistoryItemPresentation", () => {
 
     expect(presentation.status).toEqual({ kind: "failed", label: "Failed", startedAt: null });
     expect(presentation.readState).toBe("unread");
+    expect(presentation.isSnoozed).toBe(false);
     expect(presentation.summary).toEqual({
       role: "status",
       text: "Provider session failed to open",
     });
+  });
+
+  it("reports isSnoozed when the thread is actively snoozed", () => {
+    const presentation = resolveThreadHistoryItemPresentation({
+      shell: makeShell({
+        lastVisitedAt: "2026-12-02T13:59:00.000Z",
+        snoozedAt: "2026-12-02T13:59:00.000Z",
+        snoozedUntil: "2026-12-02T18:00:00.000Z",
+      }),
+      preview: undefined,
+      visitedAt: Date.parse("2026-12-02T13:59:00.000Z"),
+      localLastVisitedAt: undefined,
+      nowIso: "2026-12-02T14:00:00.000Z",
+    });
+
+    expect(presentation.status).toEqual({ kind: "done", label: "Done", startedAt: null });
+    expect(presentation.readState).toBe("read");
+    expect(presentation.isSnoozed).toBe(true);
   });
 });

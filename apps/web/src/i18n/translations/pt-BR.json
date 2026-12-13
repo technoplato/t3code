@@ -12237,9 +12237,13 @@
       "v": "v"
     }
   ],
+  "410cef5a4a65f0e7": "Não lido",
+  "5674c91004a2819e": "Adiada",
   "1b3c661cb0d03101": "Histórico",
   "18e5d384232d5c66": "Histórico ({shortcut})",
-  "410cef5a4a65f0e7": "Não lido",
+  "139a15039325c2c5": "Filtrar threads recentes",
+  "f2073ee43b5d0816": "Todos",
+  "54a915ad4421ceb7": "Nenhuma thread corresponde a estes filtros",
   "d4ac1765af9c42f5": "Lido",
   "4fc855d44bbc0be7": "Você:",
   "fc5b47e8401ae5cd": "Visitado {time}",

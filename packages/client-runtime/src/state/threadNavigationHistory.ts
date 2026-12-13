@@ -164,3 +164,152 @@ export function resolveThreadHistoryRows<
     return [{ ...entry, projectId: shell.projectId, title: shell.title, shell }];
   });
 }
+
+export type ThreadHistoryFilterKey = "done" | "unread" | "working" | "snoozed";
+
+const THREAD_HISTORY_FILTER_KEYS: ReadonlyArray<ThreadHistoryFilterKey> = Object.freeze([
+  "done",
+  "unread",
+  "working",
+  "snoozed",
+]);
+
+export type ThreadHistoryFilterSelection = ReadonlyArray<ThreadHistoryFilterKey>;
+
+export const EMPTY_THREAD_HISTORY_FILTERS: ThreadHistoryFilterSelection = Object.freeze([]);
+
+export interface ThreadHistoryFilterSubject {
+  readonly statusKind:
+    | "preparing"
+    | "working"
+    | "waiting"
+    | "approval"
+    | "input"
+    | "request"
+    | "limited"
+    | "failed"
+    | "woke"
+    | "stopped"
+    | "done"
+    | null;
+  readonly readState: "unread" | "read" | null;
+  readonly isSnoozed: boolean;
+}
+
+export interface ThreadHistoryFilterCounts {
+  readonly total: number;
+  readonly done: number;
+  readonly unread: number;
+  readonly working: number;
+  readonly snoozed: number;
+}
+
+const WORK_STATUS_FILTER_KEYS: ReadonlySet<ThreadHistoryFilterKey> = new Set(["done", "working"]);
+
+function isWorkingStatusKind(statusKind: ThreadHistoryFilterSubject["statusKind"]): boolean {
+  return statusKind === "working" || statusKind === "preparing" || statusKind === "waiting";
+}
+
+function normalizeFilterSelection(
+  selection: ReadonlyArray<ThreadHistoryFilterKey>,
+): ThreadHistoryFilterSelection {
+  if (selection.length === 0) return EMPTY_THREAD_HISTORY_FILTERS;
+  const active = new Set(selection);
+  return THREAD_HISTORY_FILTER_KEYS.filter((key) => active.has(key));
+}
+
+/** Toggles one history filter key independently while preserving canonical key order. */
+export function toggleThreadHistoryFilter(
+  selection: ThreadHistoryFilterSelection,
+  key: ThreadHistoryFilterKey,
+): ThreadHistoryFilterSelection {
+  const next = new Set(selection);
+  if (next.has(key)) {
+    next.delete(key);
+  } else {
+    next.add(key);
+  }
+  return normalizeFilterSelection([...next]);
+}
+
+/**
+ * Faceted multi-filter: independent axes (status, unread, snoozed) intersect (AND),
+ * while mutually exclusive work states (`done`, `working`) union (OR).
+ */
+export function matchesThreadHistoryFilter(
+  subject: ThreadHistoryFilterSubject,
+  selection: ThreadHistoryFilterSelection,
+): boolean {
+  if (selection.length === 0) return true;
+
+  const active = new Set(selection);
+  const wantDone = active.has("done");
+  const wantWorking = active.has("working");
+  if (wantDone || wantWorking) {
+    const matchesStatus =
+      (wantDone && subject.statusKind === "done") ||
+      (wantWorking && isWorkingStatusKind(subject.statusKind));
+    if (!matchesStatus) return false;
+  }
+
+  if (active.has("unread") && subject.readState !== "unread") {
+    return false;
+  }
+
+  if (active.has("snoozed") && !subject.isSnoozed) {
+    return false;
+  }
+
+  return true;
+}
+
+export function filterThreadHistoryItems<T>(
+  items: ReadonlyArray<T>,
+  selection: ThreadHistoryFilterSelection,
+  getSubject: (item: T) => ThreadHistoryFilterSubject,
+): ReadonlyArray<T> {
+  if (selection.length === 0) return items;
+  return items.filter((item) => matchesThreadHistoryFilter(getSubject(item), selection));
+}
+
+/**
+ * Computes live faceted counts for each top-level filter chip: each chip's count reflects how many
+ * threads match that chip combined with active filters on the other orthogonal axes.
+ */
+export function countThreadHistoryFilterMatches<T>(
+  items: ReadonlyArray<T>,
+  selection: ThreadHistoryFilterSelection,
+  getSubject: (item: T) => ThreadHistoryFilterSubject,
+): ThreadHistoryFilterCounts {
+  const subjects = items.map(getSubject);
+  const active = new Set(selection);
+
+  const countForKey = (key: ThreadHistoryFilterKey): number => {
+    const probe: ThreadHistoryFilterKey[] = [key];
+    if (WORK_STATUS_FILTER_KEYS.has(key)) {
+      if (active.has("unread")) probe.push("unread");
+      if (active.has("snoozed")) probe.push("snoozed");
+    } else if (key === "unread") {
+      if (active.has("done")) probe.push("done");
+      if (active.has("working")) probe.push("working");
+      if (active.has("snoozed")) probe.push("snoozed");
+    } else if (key === "snoozed") {
+      if (active.has("done")) probe.push("done");
+      if (active.has("working")) probe.push("working");
+      if (active.has("unread")) probe.push("unread");
+    }
+    let count = 0;
+    for (const subject of subjects) {
+      if (matchesThreadHistoryFilter(subject, probe)) count += 1;
+    }
+    return count;
+  };
+
+  return {
+    total: subjects.length,
+    done: countForKey("done"),
+    unread: countForKey("unread"),
+    working: countForKey("working"),
+    snoozed: countForKey("snoozed"),
+  };
+}

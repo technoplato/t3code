@@ -1,7 +1,12 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  countThreadHistoryFilterMatches,
+  filterThreadHistoryItems,
+  type ThreadHistoryFilterKey,
+} from "@t3tools/client-runtime/state/thread-navigation-history";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
-import { useGT } from "gt-react-native";
+import { msg, useGT, useMessages } from "gt-react-native";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -10,10 +15,51 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
+import { useBarOverlap } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import {
+  clearMobileThreadHistoryFilters,
+  toggleMobileThreadHistoryFilter,
+  useMobileThreadHistoryFilters,
+} from "./threadHistoryFilterStore";
 import type { MobileThreadHistoryRow, MobileThreadHistoryStatusKind } from "./threadHistoryMenu";
 import { useThreadHistoryRows } from "./useThreadHistoryMenu";
+
+const HISTORY_FILTER_OPTIONS = [
+  {
+    key: "done" as const,
+    label: msg("Done", { $context: "thread status" }),
+    icon: "checkmark.circle" as AppSymbolName,
+    iconSize: 12,
+  },
+  {
+    key: "unread" as const,
+    label: msg("Unread", { $context: "thread history read status" }),
+    icon: "circle.fill" as AppSymbolName,
+    iconSize: 7,
+  },
+  {
+    key: "working" as const,
+    label: msg("Working", { $context: "thread status" }),
+    icon: "clock" as AppSymbolName,
+    iconSize: 12,
+  },
+  {
+    key: "snoozed" as const,
+    label: msg("Snoozed", { $context: "thread state" }),
+    icon: "alarm" as AppSymbolName,
+    iconSize: 12,
+  },
+] as const;
+
+function mobileRowFilterSubject(row: MobileThreadHistoryRow) {
+  return {
+    statusKind: row.status?.kind ?? null,
+    readState: row.readState,
+    isSnoozed: row.isSnoozed,
+  };
+}
 
 export type ThreadHistorySheetParams = {
   readonly environmentId?: string;
@@ -155,8 +201,8 @@ function ThreadHistoryCard(props: {
         ) : null}
       </View>
 
-      {/* Row 2: Semantic status pill + Unread/Read pill */}
-      {row.status || row.readState ? (
+      {/* Row 2: Semantic status pill + Unread/Read pill + Snoozed pill */}
+      {row.status || row.readState || row.isSnoozed ? (
         <View className="flex-row flex-wrap items-center gap-1.5 pl-[32px]">
           {row.status && statusStyle ? (
             <View
@@ -185,6 +231,14 @@ function ThreadHistoryCard(props: {
             <View className="rounded-full bg-subtle px-2 py-0.5">
               <Text className="text-2xs text-foreground-muted">
                 {gt("Read", { $context: "thread history read status" })}
+              </Text>
+            </View>
+          ) : null}
+          {row.isSnoozed ? (
+            <View className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5">
+              <SymbolView name="alarm" size={11} tintColorClassName="accent-foreground-muted" />
+              <Text className="text-2xs font-t3-medium text-foreground-secondary">
+                {gt("Snoozed", { $context: "thread state" })}
               </Text>
             </View>
           ) : null}
@@ -230,8 +284,10 @@ export function ThreadHistorySheet({
   route,
 }: StaticScreenProps<ThreadHistorySheetParams | undefined>) {
   const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const barOverlap = useBarOverlap();
   const selectDetail = useSelectWorkspaceDetail();
   const params = route.params;
   const currentThread: ScopedThreadRef | null =
@@ -243,6 +299,20 @@ export function ThreadHistorySheet({
       : null;
 
   const rows = useThreadHistoryRows(currentThread);
+  const selectedFilters = useMobileThreadHistoryFilters();
+  const counts = countThreadHistoryFilterMatches(rows, selectedFilters, mobileRowFilterSubject);
+  const filteredRows = filterThreadHistoryItems(rows, selectedFilters, mobileRowFilterSubject);
+  const isAllActive = selectedFilters.length === 0;
+
+  const handleToggleFilter = (key: ThreadHistoryFilterKey) => {
+    void Haptics.selectionAsync();
+    toggleMobileThreadHistoryFilter(key);
+  };
+
+  const handleClearFilters = () => {
+    void Haptics.selectionAsync();
+    clearMobileThreadHistoryFilters();
+  };
 
   const handleSelectThread = (ref: ScopedThreadRef) => {
     selectDetail({
@@ -260,36 +330,141 @@ export function ThreadHistorySheet({
         title={gt("History", { $context: "button that lists recently opened threads" })}
         onClose={() => navigation.goBack()}
       />
-      {rows.length === 0 ? (
-        <ScrollView
-          className="flex-1"
-          contentInsetAdjustmentBehavior="automatic"
-          contentContainerStyle={{
-            flexGrow: 1,
-            justifyContent: "center",
-            paddingHorizontal: 24,
-            paddingBottom: Math.max(insets.bottom, 18) + 18,
-          }}
-        >
-          <Text className="text-center text-sm text-foreground-muted">
-            {gt("No thread history yet")}
-          </Text>
-        </ScrollView>
-      ) : (
-        <ScrollView
-          className="flex-1"
-          contentInsetAdjustmentBehavior="automatic"
-          showsVerticalScrollIndicator
-          contentContainerClassName="gap-2.5 px-4 pt-3"
-          contentContainerStyle={{
-            paddingBottom: Math.max(insets.bottom, 20) + 16,
-          }}
-        >
-          {rows.map((row) => (
-            <ThreadHistoryCard key={row.key} row={row} onSelect={handleSelectThread} />
-          ))}
-        </ScrollView>
-      )}
+      <View className="flex-1 bg-sheet" style={{ paddingTop: barOverlap }}>
+        {rows.length > 0 ? (
+          <View className="border-b border-border pt-1 pb-2.5">
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerClassName="flex-row items-center gap-2 px-4"
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: isAllActive }}
+                onPress={handleClearFilters}
+                className={cn(
+                  "min-h-[34px] flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
+                  isAllActive
+                    ? "border-primary bg-primary"
+                    : "border-border bg-card active:opacity-80",
+                )}
+              >
+                <Text
+                  className={cn(
+                    "text-xs",
+                    isAllActive
+                      ? "font-t3-semibold text-primary-foreground"
+                      : "font-t3-medium text-foreground",
+                  )}
+                >
+                  {gt("All", { $context: "thread history filter" })}
+                </Text>
+                <Text
+                  className={cn(
+                    "text-2xs tabular-nums",
+                    isAllActive ? "text-primary-foreground/80" : "text-foreground-muted",
+                  )}
+                >
+                  {counts.total}
+                </Text>
+              </Pressable>
+
+              {HISTORY_FILTER_OPTIONS.map((option) => {
+                const active = selectedFilters.includes(option.key);
+                const count = counts[option.key];
+                return (
+                  <Pressable
+                    key={option.key}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: active }}
+                    onPress={() => handleToggleFilter(option.key)}
+                    className={cn(
+                      "min-h-[34px] flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
+                      active
+                        ? "border-primary bg-primary"
+                        : "border-border bg-card active:opacity-80",
+                    )}
+                  >
+                    <SymbolView
+                      name={active ? "checkmark" : option.icon}
+                      size={active ? 11 : option.iconSize}
+                      tintColorClassName={
+                        active
+                          ? "accent-primary-foreground"
+                          : option.key === "unread" && count > 0
+                            ? "accent-info"
+                            : "accent-foreground-secondary"
+                      }
+                    />
+                    <Text
+                      className={cn(
+                        "text-xs",
+                        active
+                          ? "font-t3-semibold text-primary-foreground"
+                          : "font-t3-medium text-foreground",
+                      )}
+                    >
+                      {m(option.label)}
+                    </Text>
+                    <Text
+                      className={cn(
+                        "text-2xs tabular-nums",
+                        active ? "text-primary-foreground/80" : "text-foreground-muted",
+                      )}
+                    >
+                      {count}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        {filteredRows.length === 0 ? (
+          <ScrollView
+            className="flex-1"
+            contentInsetAdjustmentBehavior="never"
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: "center",
+              alignItems: "center",
+              gap: 12,
+              paddingHorizontal: 24,
+              paddingBottom: Math.max(insets.bottom, 18) + 18,
+            }}
+          >
+            <Text className="text-center text-sm text-foreground-muted">
+              {rows.length === 0
+                ? gt("No thread history yet")
+                : gt("No threads match these filters")}
+            </Text>
+            {rows.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={handleClearFilters}
+                className="rounded-full border border-border bg-card px-4 py-2 active:opacity-75"
+              >
+                <Text className="text-xs font-t3-medium text-foreground">{gt("Show all")}</Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
+        ) : (
+          <ScrollView
+            className="flex-1"
+            contentInsetAdjustmentBehavior="never"
+            showsVerticalScrollIndicator
+            contentContainerClassName="gap-2.5 px-4 pt-3"
+            contentContainerStyle={{
+              paddingBottom: Math.max(insets.bottom, 20) + 16,
+            }}
+          >
+            {filteredRows.map((row) => (
+              <ThreadHistoryCard key={row.key} row={row} onSelect={handleSelectThread} />
+            ))}
+          </ScrollView>
+        )}
+      </View>
     </ScreenContent>
   );
 }

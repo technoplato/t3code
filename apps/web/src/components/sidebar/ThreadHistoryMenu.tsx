@@ -3,6 +3,11 @@ import { toServerClock } from "@t3tools/client-runtime/clock";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/models";
 import {
+  countThreadHistoryFilterMatches,
+  filterThreadHistoryItems,
+  type ThreadHistoryFilterKey,
+} from "@t3tools/client-runtime/state/thread-navigation-history";
+import {
   EnvironmentId,
   ThreadId,
   type OrchestrationV2ThreadHistoryPreview,
@@ -11,9 +16,10 @@ import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import {
   AlarmClockIcon,
+  CheckIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
@@ -67,14 +73,59 @@ import {
   type ThreadHistoryStatusBadge,
 } from "./threadHistoryMenu.logic";
 import {
+  clearThreadHistoryMenuFilters,
   closeThreadHistoryMenu,
   registerThreadHistoryTrigger,
   setThreadHistoryMenuOpen,
+  toggleThreadHistoryMenuFilter,
   type ThreadHistoryMenuTriggerOwner,
   useThreadHistoryMenuState,
 } from "./threadHistoryMenuStore";
 
 const HISTORY_POPUP_CLASS_NAME = "w-[26rem] max-w-[calc(100vw-2rem)]";
+
+const WEB_HISTORY_FILTER_OPTIONS = [
+  { key: "done" as const, label: msg("Done", { $context: "thread status" }) },
+  { key: "unread" as const, label: msg("Unread", { $context: "thread history read status" }) },
+  { key: "working" as const, label: msg("Working", { $context: "thread status" }) },
+  { key: "snoozed" as const, label: msg("Snoozed", { $context: "thread state" }) },
+] as const;
+
+function HistoryFilterChipIcon({
+  filterKey,
+  active,
+  count,
+}: {
+  filterKey: ThreadHistoryFilterKey;
+  active: boolean;
+  count: number;
+}) {
+  if (active) {
+    return <CheckIcon aria-hidden="true" className="size-3 shrink-0" />;
+  }
+  switch (filterKey) {
+    case "done":
+      return (
+        <CircleCheckIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+      );
+    case "unread":
+      return (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            count > 0 ? "bg-primary" : "bg-muted-foreground/60",
+          )}
+        />
+      );
+    case "working":
+      return <ClockIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />;
+    case "snoozed":
+      return (
+        <AlarmClockIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+      );
+  }
+}
 
 const PreviewTargetsSchema = Schema.fromJsonString(
   Schema.Array(Schema.Tuple([EnvironmentId, Schema.Array(ThreadId)])),
@@ -353,6 +404,9 @@ function ThreadHistoryMenuContent({ shortcutLabel }: { shortcutLabel: string | n
   );
   const previewsByThreadKey = useAtomValue(threadHistoryPreviewsByTargetsAtom(previewTargetsKey));
 
+  const selectedFilters = useThreadHistoryMenuState().filters;
+  const isAllActive = selectedFilters.length === 0;
+
   const header = (
     <div className="mb-1 flex items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
       <span className="font-medium text-muted-foreground text-xs">
@@ -377,143 +431,244 @@ function ThreadHistoryMenuContent({ shortcutLabel }: { shortcutLabel: string | n
     );
   }
 
+  const preparedRows = rows.map((row) => {
+    const key = threadKey(row);
+    const project =
+      projects.find(
+        (candidate) =>
+          candidate.environmentId === row.environmentId && candidate.id === row.projectId,
+      ) ?? null;
+    const context = [
+      project?.title,
+      // One environment needs no naming.
+      environments.length > 1 ? projectEnvironmentLocationById.get(row.environmentId)?.label : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    const presentation = resolveThreadHistoryItemPresentation(
+      {
+        shell: row.shell,
+        preview: previewsByThreadKey.get(key),
+        visitedAt: row.visitedAt,
+        localLastVisitedAt: localLastVisitedById[key],
+        nowIso,
+      },
+      messages,
+    );
+    const activityTimeLabel =
+      presentation.activityTimestamp !== null
+        ? formatRelativeTimeLabel(presentation.activityTimestamp, nowMs, messages)
+        : null;
+    const visitedTimeLabel =
+      presentation.showVisitedTime && presentation.visitedTimestamp !== null
+        ? formatRelativeTimeLabel(presentation.visitedTimestamp, nowMs, messages)
+        : null;
+
+    return {
+      key,
+      row,
+      project,
+      context,
+      presentation,
+      activityTimeLabel,
+      visitedTimeLabel,
+    };
+  });
+
+  const rowFilterSubject = (entry: (typeof preparedRows)[number]) => ({
+    statusKind: entry.presentation.status?.kind ?? null,
+    readState: entry.presentation.readState,
+    isSnoozed: entry.presentation.isSnoozed,
+  });
+
+  const counts = countThreadHistoryFilterMatches(preparedRows, selectedFilters, rowFilterSubject);
+  const filteredRows = filterThreadHistoryItems(preparedRows, selectedFilters, rowFilterSubject);
+
   return (
     <>
       {header}
-      <div className="flex flex-col gap-0.5">
-        {rows.map((row) => {
-          const key = threadKey(row);
-          const project =
-            projects.find(
-              (candidate) =>
-                candidate.environmentId === row.environmentId && candidate.id === row.projectId,
-            ) ?? null;
-          const context = [
-            project?.title,
-            // One environment needs no naming.
-            environments.length > 1
-              ? projectEnvironmentLocationById.get(row.environmentId)?.label
-              : null,
-          ]
-            .filter(Boolean)
-            .join(" · ");
-
-          const presentation = resolveThreadHistoryItemPresentation(
-            {
-              shell: row.shell,
-              preview: previewsByThreadKey.get(key),
-              visitedAt: row.visitedAt,
-              localLastVisitedAt: localLastVisitedById[key],
-              nowIso,
-            },
-            messages,
-          );
-          const isUnread = presentation.readState === "unread";
-          const activityTimeLabel =
-            presentation.activityTimestamp !== null
-              ? formatRelativeTimeLabel(presentation.activityTimestamp, nowMs, messages)
-              : null;
-          const visitedTimeLabel =
-            presentation.showVisitedTime && presentation.visitedTimestamp !== null
-              ? formatRelativeTimeLabel(presentation.visitedTimestamp, nowMs, messages)
-              : null;
-
+      <div
+        className="mb-1 flex flex-wrap items-center gap-1 border-b border-border/60 px-2 pt-0.5 pb-2"
+        role="group"
+        aria-label={gt("Filter recent threads")}
+      >
+        <button
+          type="button"
+          aria-pressed={isAllActive}
+          onClick={clearThreadHistoryMenuFilters}
+          className={cn(
+            "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+            isAllActive
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-border/80 bg-background/60 text-foreground hover:bg-muted/70",
+          )}
+        >
+          <span>{gt("All", { $context: "thread history filter" })}</span>
+          <span
+            className={cn(
+              "tabular-nums",
+              isAllActive ? "text-primary-foreground/80" : "text-muted-foreground",
+            )}
+          >
+            {counts.total}
+          </span>
+        </button>
+        {WEB_HISTORY_FILTER_OPTIONS.map((option) => {
+          const active = selectedFilters.includes(option.key);
+          const count = counts[option.key];
           return (
-            <MenuItem
-              key={key}
-              variant="card"
-              onClick={() => {
-                closeThreadHistoryMenu();
-                void navigate({
-                  to: "/$environmentId/$threadId",
-                  params: buildThreadRouteParams(row),
-                });
-              }}
+            <button
+              key={option.key}
+              type="button"
+              role="checkbox"
+              aria-checked={active}
+              onClick={() => toggleThreadHistoryMenuFilter(option.key)}
+              className={cn(
+                "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                active
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border/80 bg-background/60 text-foreground hover:bg-muted/70",
+              )}
             >
-              <div className="flex min-w-0 items-center gap-2">
-                {project ? (
-                  <ProjectFavicon project={project} className="size-4 shrink-0" />
-                ) : (
-                  <MessageSquareIcon
-                    aria-hidden="true"
-                    className="size-4 shrink-0 text-muted-foreground"
-                  />
+              <HistoryFilterChipIcon filterKey={option.key} active={active} count={count} />
+              <span>{messages(option.label)}</span>
+              <span
+                className={cn(
+                  "tabular-nums",
+                  active ? "text-primary-foreground/80" : "text-muted-foreground",
                 )}
-                {isUnread ? (
-                  <span
-                    aria-hidden="true"
-                    className="size-2 shrink-0 rounded-full bg-primary ring-2 ring-background"
-                  />
-                ) : null}
-                <span
-                  className={cn(
-                    "min-w-0 flex-1 truncate text-sm leading-snug text-foreground",
-                    isUnread ? "font-semibold" : "font-medium",
-                  )}
-                >
-                  {row.title}
-                </span>
-                {activityTimeLabel ? (
-                  <span className="shrink-0 tabular-nums text-2xs text-muted-foreground group-data-highlighted/history-item:text-foreground/85 group-focus/history-item:text-foreground/85">
-                    {activityTimeLabel}
-                  </span>
-                ) : null}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 pl-6">
-                {presentation.status ? (
-                  <HistoryStatusBadge
-                    environmentId={row.environmentId}
-                    status={presentation.status}
-                    isUnread={isUnread}
-                  />
-                ) : null}
-                {presentation.readState === "unread" ? (
-                  <span className="inline-flex shrink-0 items-center rounded-full bg-primary/16 px-1.5 py-0.5 text-2xs font-semibold leading-none text-primary dark:bg-primary/28">
-                    {gt("Unread", { $context: "thread history read status" })}
-                  </span>
-                ) : presentation.readState === "read" ? (
-                  <span className="inline-flex shrink-0 items-center rounded-full bg-muted/65 px-1.5 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85 group-focus/history-item:bg-foreground/10 group-focus/history-item:text-foreground/85">
-                    {gt("Read", { $context: "thread history read status" })}
-                  </span>
-                ) : null}
-              </div>
-
-              {presentation.summary ? (
-                <p className="line-clamp-3 pl-6 text-xs leading-relaxed text-muted-foreground group-data-highlighted/history-item:text-foreground/90 group-focus/history-item:text-foreground/90">
-                  {presentation.summary.role === "user" ? (
-                    <>
-                      <span className="font-medium text-foreground/80">
-                        {gt("You:", { $context: "prefix before user's latest prompt in history" })}
-                      </span>{" "}
-                      {presentation.summary.text}
-                    </>
-                  ) : (
-                    presentation.summary.text
-                  )}
-                </p>
-              ) : null}
-
-              {context || visitedTimeLabel ? (
-                <div className="flex min-w-0 items-center justify-between gap-2 pl-6 text-2xs text-muted-foreground/85 group-data-highlighted/history-item:text-foreground/80 group-focus/history-item:text-foreground/80">
-                  <span className="min-w-0 truncate">{context}</span>
-                  {visitedTimeLabel ? (
-                    <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
-                      <ClockIcon aria-hidden="true" className="size-2.5 shrink-0 opacity-75" />
-                      <span>
-                        {gt("Visited {time}", {
-                          time: visitedTimeLabel,
-                          $context: "relative time when the user last viewed a thread",
-                        })}
-                      </span>
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-            </MenuItem>
+              >
+                {count}
+              </span>
+            </button>
           );
         })}
       </div>
+      {filteredRows.length === 0 ? (
+        <div className="flex flex-col items-center gap-2 px-3 py-5 text-center">
+          <span className="text-muted-foreground text-xs">
+            {gt("No threads match these filters")}
+          </span>
+          <button
+            type="button"
+            onClick={clearThreadHistoryMenuFilters}
+            className="inline-flex cursor-pointer items-center rounded-full border border-border bg-background px-2.5 py-1 text-2xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            {gt("Show all")}
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-0.5">
+          {filteredRows.map(
+            ({ key, row, project, context, presentation, activityTimeLabel, visitedTimeLabel }) => {
+              const isUnread = presentation.readState === "unread";
+              return (
+                <MenuItem
+                  key={key}
+                  variant="card"
+                  onClick={() => {
+                    closeThreadHistoryMenu();
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(row),
+                    });
+                  }}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    {project ? (
+                      <ProjectFavicon project={project} className="size-4 shrink-0" />
+                    ) : (
+                      <MessageSquareIcon
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-muted-foreground"
+                      />
+                    )}
+                    {isUnread ? (
+                      <span
+                        aria-hidden="true"
+                        className="size-2 shrink-0 rounded-full bg-primary ring-2 ring-background"
+                      />
+                    ) : null}
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 truncate text-sm leading-snug text-foreground",
+                        isUnread ? "font-semibold" : "font-medium",
+                      )}
+                    >
+                      {row.title}
+                    </span>
+                    {activityTimeLabel ? (
+                      <span className="shrink-0 tabular-nums text-2xs text-muted-foreground group-data-highlighted/history-item:text-foreground/85 group-focus/history-item:text-foreground/85">
+                        {activityTimeLabel}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                    {presentation.status ? (
+                      <HistoryStatusBadge
+                        environmentId={row.environmentId}
+                        status={presentation.status}
+                        isUnread={isUnread}
+                      />
+                    ) : null}
+                    {presentation.readState === "unread" ? (
+                      <span className="inline-flex shrink-0 items-center rounded-full bg-primary/16 px-1.5 py-0.5 text-2xs font-semibold leading-none text-primary dark:bg-primary/28">
+                        {gt("Unread", { $context: "thread history read status" })}
+                      </span>
+                    ) : presentation.readState === "read" ? (
+                      <span className="inline-flex shrink-0 items-center rounded-full bg-muted/65 px-1.5 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85 group-focus/history-item:bg-foreground/10 group-focus/history-item:text-foreground/85">
+                        {gt("Read", { $context: "thread history read status" })}
+                      </span>
+                    ) : null}
+                    {presentation.isSnoozed ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted/65 px-1.5 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85 group-focus/history-item:bg-foreground/10 group-focus/history-item:text-foreground/85">
+                        <AlarmClockIcon aria-hidden="true" className="size-3 shrink-0" />
+                        <span>{gt("Snoozed", { $context: "thread state" })}</span>
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {presentation.summary ? (
+                    <p className="line-clamp-3 pl-6 text-xs leading-relaxed text-muted-foreground group-data-highlighted/history-item:text-foreground/90 group-focus/history-item:text-foreground/90">
+                      {presentation.summary.role === "user" ? (
+                        <>
+                          <span className="font-medium text-foreground/80">
+                            {gt("You:", {
+                              $context: "prefix before user's latest prompt in history",
+                            })}
+                          </span>{" "}
+                          {presentation.summary.text}
+                        </>
+                      ) : (
+                        presentation.summary.text
+                      )}
+                    </p>
+                  ) : null}
+
+                  {context || visitedTimeLabel ? (
+                    <div className="flex min-w-0 items-center justify-between gap-2 pl-6 text-2xs text-muted-foreground/85 group-data-highlighted/history-item:text-foreground/80 group-focus/history-item:text-foreground/80">
+                      <span className="min-w-0 truncate">{context}</span>
+                      {visitedTimeLabel ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+                          <ClockIcon aria-hidden="true" className="size-2.5 shrink-0 opacity-75" />
+                          <span>
+                            {gt("Visited {time}", {
+                              time: visitedTimeLabel,
+                              $context: "relative time when the user last viewed a thread",
+                            })}
+                          </span>
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </MenuItem>
+              );
+            },
+          )}
+        </div>
+      )}
     </>
   );
 }

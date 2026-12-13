@@ -225,15 +225,15 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
     await expect
       .element(screen.getByText("Browser suppression now matches the marker line-by-line."))
       .toBeVisible();
-    await expect.element(screen.getByText("Unread")).toBeVisible();
-    await expect.element(screen.getByText("Done")).toBeVisible();
-    await expect.element(screen.getByText("Working")).toBeVisible();
     await expect
       .element(screen.getByText(/You:\s*Add long-press open in new window on iPad\./))
       .toBeVisible();
 
     const items = document.querySelectorAll<HTMLElement>('[role="menuitem"]');
     expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain("Done");
+    expect(items[0]?.textContent).toContain("Unread");
+    expect(items[1]?.textContent).toContain("Working");
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(items[0]);
     });
@@ -330,6 +330,90 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
 
     await vi.waitFor(() => {
       expect(document.querySelectorAll("[data-thread-history-menu]")).toHaveLength(1);
+    });
+  });
+
+  it("filters history inline with multi-select Done, Unread, Working, and Snoozed chips without closing the menu", async () => {
+    setup();
+    const threadC = ThreadId.make("thread-c");
+    const history: ThreadVisit[] = [
+      {
+        environmentId: envId,
+        threadId: threadA,
+        projectId,
+        title: "Done unread task",
+        visitedAt: Date.parse("2026-12-02T13:50:00.000Z"),
+      },
+      {
+        environmentId: envId,
+        threadId: threadC,
+        projectId,
+        title: "Done read snoozed task",
+        visitedAt: Date.parse("2026-12-02T13:45:00.000Z"),
+      },
+      {
+        environmentId: envId,
+        threadId: threadB,
+        projectId,
+        title: "Working task",
+        visitedAt: Date.parse("2026-12-02T13:40:00.000Z"),
+      },
+    ];
+    window.localStorage.setItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY, JSON.stringify(history));
+    state.shells = [
+      makeShell(threadA, "Done unread task", {
+        lastVisitedAt: "2026-12-02T13:50:00.000Z",
+      }),
+      makeShell(threadC, "Done read snoozed task", {
+        lastVisitedAt: "2026-12-02T13:59:00.000Z",
+        snoozedAt: "2026-12-02T13:59:00.000Z",
+        snoozedUntil: "2099-01-01T00:00:00.000Z",
+      }),
+      state.shells[1]!,
+    ];
+
+    await using screen = await render(<ThreadHistoryMenuButton onBackdrop={false} />, {
+      router: "/",
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "History" }));
+    await expect
+      .element(screen.getByRole("group", { name: "Filter recent threads" }))
+      .toBeVisible();
+
+    const menuItems = () =>
+      Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+        (el) => el.textContent ?? "",
+      );
+
+    expect(menuItems()).toHaveLength(3);
+
+    const doneChip = screen.getByRole("checkbox", { name: /Done/ });
+    const unreadChip = screen.getByRole("checkbox", { name: /Unread/ });
+    const snoozedChip = screen.getByRole("checkbox", { name: /Snoozed/ });
+
+    // Filter to just Done (2 threads)
+    await userEvent.click(doneChip);
+    await expect.element(doneChip).toHaveAttribute("aria-checked", "true");
+    await vi.waitFor(() => {
+      expect(menuItems()).toHaveLength(2);
+    });
+
+    // Combine Done + Unread (1 thread)
+    await userEvent.click(unreadChip);
+    await expect.element(unreadChip).toHaveAttribute("aria-checked", "true");
+    await vi.waitFor(() => {
+      expect(menuItems()).toHaveLength(1);
+      expect(menuItems()[0]).toContain("Done unread task");
+    });
+
+    // Add Snoozed -> Done + Unread + Snoozed has 0 matches, shows empty state + Show all
+    await userEvent.click(snoozedChip);
+    await expect.element(screen.getByText("No threads match these filters")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Show all" }));
+    await vi.waitFor(() => {
+      expect(menuItems()).toHaveLength(3);
     });
   });
 });
