@@ -26,6 +26,8 @@ import {
   type ThreadVisit,
 } from "../../threadNavigationHistory";
 import { registerNavigationHistoryCommands } from "../AppSidebarLayout";
+import type { ChatComposerHandle } from "../chat/ChatComposer";
+import { useChatShortcuts } from "../chat/useChatShortcuts";
 import { ThreadHistoryMenuButton } from "./ThreadHistoryMenu";
 import { resetThreadHistoryMenuStateForTests } from "./threadHistoryMenuStore";
 
@@ -558,5 +560,118 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
         params: { environmentId: envId, threadId: threadD },
       });
     });
+  });
+
+  it("keeps keyboard focus captive in empty filter states without leaking keys to the thread composer and logs diagnostics", async () => {
+    setup();
+    window.__T3_INTERACTION_TELEMETRY__ = [];
+    const composerKeys: string[] = [];
+
+    function ChatWithHistory() {
+      useChatShortcuts({
+        enabled: true,
+        keybindings: [],
+        scriptKeybindings: [],
+        getShortcutContext: () => ({
+          terminalFocus: false,
+          terminalOpen: false,
+          previewFocus: false,
+          previewOpen: false,
+          isWeb: true,
+          isDesktop: false,
+          modelPickerOpen: false,
+        }),
+        threadFindActive: false,
+        composerRef: {
+          current: {
+            insertTextAtEnd: (key: string) => {
+              composerKeys.push(key);
+              return true;
+            },
+          } as Partial<ChatComposerHandle> as ChatComposerHandle,
+        },
+        branchToolbarRef: { current: null },
+        closeThreadFind: () => {},
+        commands: {},
+        fallback: () => undefined,
+      });
+      return (
+        <>
+          <ThreadHistoryMenuButton onBackdrop={false} />
+          <textarea aria-label="Background thread composer" />
+        </>
+      );
+    }
+
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(<ChatWithHistory />, { router: "/" });
+    using _commands = { [Symbol.dispose]: registerNavigationHistoryCommands(screen.router!) };
+
+    await userEvent.keyboard("{Control>}y{/Control}");
+    await expect.element(page.getByText("Recent threads")).toBeVisible();
+
+    // Toggle Snoozed (`s`) to trigger an empty window state (0 matches).
+    await userEvent.keyboard("s");
+    await expect.element(page.getByText("No threads match these filters")).toBeVisible();
+    expect(composerKeys).toEqual([]);
+
+    // While in the empty state, pressing `a` must still clear filters inside the modal
+    // instead of leaking into the background thread composer.
+    await userEvent.keyboard("a");
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+    });
+    expect(composerKeys).toEqual([]);
+
+    // Combining Unread (`u`) + Working (`w`) also produces an empty state; clicking Reset must
+    // keep keyboard filters working instead of stranding focus on `document.body`.
+    await userEvent.keyboard("uw");
+    await expect.element(page.getByText("No threads match these filters")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Reset", exact: true }));
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+    });
+    await userEvent.keyboard("w");
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
+    });
+    await userEvent.keyboard("a");
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+    });
+    expect(composerKeys).toEqual([]);
+
+    // Even if a non-inert external element outside the dialog takes focus while the modal is open,
+    // the dialog recaptures focus and logs an escape-recapture telemetry event.
+    const externalInput = document.createElement("textarea");
+    externalInput.setAttribute("aria-label", "External stray composer");
+    document.body.appendChild(externalInput);
+    try {
+      externalInput.focus();
+      const popup = document.querySelector<HTMLElement>("[data-thread-history-menu]");
+      await vi.waitFor(() => {
+        expect(popup?.contains(document.activeElement)).toBe(true);
+      });
+    } finally {
+      externalInput.remove();
+    }
+
+    const events = window.__T3_INTERACTION_TELEMETRY__ ?? [];
+    expect(events.some((event) => event.name === "web.historyDialog.open")).toBe(true);
+    expect(events.some((event) => event.name === "web.historyDialog.filter")).toBe(true);
+    expect(
+      events.some(
+        (event) =>
+          event.name === "web.composerIntercept.blocked" &&
+          event.attributes.reason === "history-menu-open",
+      ),
+    ).toBe(true);
+    expect(
+      events.some(
+        (event) =>
+          event.name === "web.historyDialog.focus" &&
+          event.attributes.reason === "escape-recapture",
+      ),
+    ).toBe(true);
   });
 });

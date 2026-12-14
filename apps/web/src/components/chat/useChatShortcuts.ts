@@ -4,7 +4,11 @@ import { flushSync } from "react-dom";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { closeCommandPaletteWithoutReturnFocus } from "../../commandPaletteStore";
 import { resolveChatShortcutCommand, type ShortcutMatchContext } from "../../keybindings";
-import { closeThreadHistoryMenu } from "../sidebar/threadHistoryMenuStore";
+import {
+  describeElementForTelemetry,
+  recordInteractionTelemetry,
+} from "../../observability/interactionTelemetry";
+import { closeThreadHistoryMenu, isThreadHistoryMenuOpen } from "../sidebar/threadHistoryMenuStore";
 import { isTerminalCloseConfirmPending } from "../../lib/terminalCloseConfirm";
 import {
   preventRepeatedTerminalCloseShortcut,
@@ -86,19 +90,47 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     }
     if (!input.enabled) return;
     const paletteOpen = isCommandPaletteOpen();
+    const historyMenuOpen = isThreadHistoryMenuOpen();
     const inSideChatPane = isInSideChatPane(event.target);
     const terminalFocusOwner = getTerminalFocusOwner();
     if (event.defaultPrevented && terminalFocusOwner === null) return;
     const shortcutContext = input.getShortcutContext(event.target);
 
     if (
+      historyMenuOpen &&
+      event.key.length === 1 &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey
+    ) {
+      recordInteractionTelemetry("web.composerIntercept.blocked", {
+        channel: "keydown",
+        reason: "history-menu-open",
+        code: event.code,
+        targetElement: describeElementForTelemetry(event.target),
+        activeElement: describeElementForTelemetry(document.activeElement),
+        historyOpen: true,
+        paletteOpen,
+      });
+    }
+
+    if (
       !paletteOpen &&
+      !historyMenuOpen &&
       !inSideChatPane &&
       !shortcutContext.terminalFocus &&
       !shortcutContext.modelPickerOpen &&
       shouldTypeToFocusComposer(event) &&
       input.composerRef.current?.insertTextAtEnd(event.key) === true
     ) {
+      recordInteractionTelemetry("web.composerIntercept.redirected", {
+        channel: "keydown",
+        code: event.code,
+        targetElement: describeElementForTelemetry(event.target),
+        activeElement: describeElementForTelemetry(document.activeElement),
+        historyOpen: historyMenuOpen,
+        paletteOpen,
+      });
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -108,7 +140,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       context: shortcutContext,
     });
     if (!command || (inSideChatPane && !SIDE_CHAT_PANE_COMMANDS.has(command))) return;
-    if (paletteOpen && !PALETTE_HANDOFF_MENU_COMMANDS.has(command)) return;
+    if ((paletteOpen || historyMenuOpen) && !PALETTE_HANDOFF_MENU_COMMANDS.has(command)) return;
     const run =
       input.commands[command] ??
       composerShortcutCommands(input.composerRef, input.branchToolbarRef)[command] ??
@@ -130,6 +162,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       event.isComposing ||
       event.keyCode === 229 ||
       isCommandPaletteOpen() ||
+      isThreadHistoryMenuOpen() ||
       isInSideChatPane(event.target)
     )
       return;
@@ -139,7 +172,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     input.closeThreadFind();
   });
   const handleComposerShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || isCommandPaletteOpen()) return;
+    if (event.defaultPrevented || isCommandPaletteOpen() || isThreadHistoryMenuOpen()) return;
     const command = resolveChatShortcutCommand(event, input.keybindings, input.scriptKeybindings, {
       context: input.getShortcutContext(event.target),
     });

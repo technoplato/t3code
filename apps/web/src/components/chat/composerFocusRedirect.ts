@@ -1,4 +1,5 @@
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
+import { isThreadHistoryMenuOpen } from "../sidebar/threadHistoryMenuStore";
 
 export const TYPE_TO_FOCUS_EDITABLE_SELECTOR = [
   "input",
@@ -24,6 +25,7 @@ const TYPE_TO_FOCUS_INTERACTIVE_SELECTOR = [
 // Closed popups can stay mounted; match only open or closing layers.
 export const TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR = [
   '[role="dialog"][aria-modal="true"]',
+  "[data-thread-history-menu]",
   '[data-slot="alert-dialog-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="command-dialog-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="dialog-popup"]:is([data-open],[data-ending-style])',
@@ -71,15 +73,22 @@ function isKeyClaimedInPath(event: KeyboardEvent): boolean {
     );
 }
 
-export function shouldRedirectInputToComposer(event: Event): boolean {
-  if (event.defaultPrevented) return false;
+function explainComposerRedirectBlock(event: Event): string | null {
+  if (event.defaultPrevented) return "default-prevented";
+  if (isThreadHistoryMenuOpen()) return "history-menu-open";
   // Never persist or send secret-request typing through the composer.
-  if (eventPathContainsSelector(event, SECRET_REQUEST_SELECTOR)) return false;
-  if (eventPathContainsSelector(event, TYPE_TO_FOCUS_EDITABLE_SELECTOR)) return false;
-  if (eventPathContainsSelector(event, TYPE_TO_FOCUS_INTERACTIVE_SELECTOR)) return false;
-  if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)) return false;
-  if (document.querySelector('[data-chat-column-maximized-away="true"]')) return false;
-  return true;
+  if (eventPathContainsSelector(event, SECRET_REQUEST_SELECTOR)) return "secret-request";
+  if (eventPathContainsSelector(event, TYPE_TO_FOCUS_EDITABLE_SELECTOR)) return "editable-target";
+  if (eventPathContainsSelector(event, TYPE_TO_FOCUS_INTERACTIVE_SELECTOR))
+    return "interactive-target";
+  if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)) return "floating-layer";
+  if (document.querySelector('[data-chat-column-maximized-away="true"]'))
+    return "chat-column-hidden";
+  return null;
+}
+
+export function shouldRedirectInputToComposer(event: Event): boolean {
+  return explainComposerRedirectBlock(event) === null;
 }
 
 export function shouldTypeToFocusComposer(event: KeyboardEvent): boolean {

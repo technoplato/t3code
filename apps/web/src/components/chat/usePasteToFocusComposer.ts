@@ -6,6 +6,11 @@ import { isMacPlatform } from "../../lib/utils";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { getTerminalFocusOwner } from "../../lib/terminalFocus";
 import { isInSideChatPane } from "../../lib/sideChatPane";
+import {
+  describeElementForTelemetry,
+  recordInteractionTelemetry,
+} from "../../observability/interactionTelemetry";
+import { isThreadHistoryMenuOpen } from "../sidebar/threadHistoryMenuStore";
 import type { ThreadId } from "@t3tools/contracts";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 /**
@@ -29,7 +34,21 @@ export function usePasteToFocusComposer(
       }
     };
     const handler = (event: ClipboardEvent) => {
-      if (isCommandPaletteOpen() || isInSideChatPane(event.target)) return;
+      const historyOpen = isThreadHistoryMenuOpen();
+      const paletteOpen = isCommandPaletteOpen();
+      if (paletteOpen || historyOpen || isInSideChatPane(event.target)) {
+        if (historyOpen) {
+          recordInteractionTelemetry("web.composerIntercept.blocked", {
+            channel: "paste",
+            reason: "history-menu-open",
+            targetElement: describeElementForTelemetry(event.target),
+            activeElement: describeElementForTelemetry(document.activeElement),
+            historyOpen: true,
+            paletteOpen,
+          });
+        }
+        return;
+      }
       if (getTerminalFocusOwner() !== null) return;
       if (composerRef.current?.isModelPickerOpen()) return;
       const text = pasteTextToFocusComposer(event);
@@ -42,6 +61,13 @@ export function usePasteToFocusComposer(
           composerRef.current?.pasteTextAtEnd(text, { bypassAutoAttachment })) ||
         composerRef.current?.insertTextAtEnd(text, { clipboardData })
       ) {
+        recordInteractionTelemetry("web.composerIntercept.redirected", {
+          channel: "paste",
+          targetElement: describeElementForTelemetry(event.target),
+          activeElement: describeElementForTelemetry(document.activeElement),
+          historyOpen: false,
+          paletteOpen: false,
+        });
         event.preventDefault();
         event.stopPropagation();
       }

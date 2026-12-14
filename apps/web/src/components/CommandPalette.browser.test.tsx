@@ -350,4 +350,47 @@ describe("CommandPalette open intents", () => {
       expect(useThreadToolCallStore.getState().overrideByThreadKey[key]).toBe(true);
     });
   });
+
+  it("visibly highlights the first matching result while typing and moves cleanly on ArrowDown", async () => {
+    const first = makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      id: ThreadId.make("t3-asks"),
+      projectId: ProjectId.make("t3code"),
+      title: "t3 asks",
+      updatedAt: "2026-12-14T15:00:00.000Z",
+    });
+    const second = makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      id: ThreadId.make("t3-asks-archive"),
+      projectId: ProjectId.make("t3code"),
+      title: "t3 asks archive",
+      updatedAt: "2026-12-13T15:00:00.000Z",
+    });
+    setup({
+      projects: [makeProject("t3code")],
+      threads: [first, second],
+      activeThread: first,
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({});
+    const input = page.getByPlaceholder("Search commands, projects, and threads...");
+    await expect.element(input).toHaveFocus();
+    await userEvent.type(input, "t3 asks");
+
+    const options = page.getByRole("option");
+    await expect.element(options.first()).toHaveAttribute("data-active", "true");
+    await expect.element(options.nth(1)).not.toHaveAttribute("data-active");
+
+    // Moving down once advances highlight from the already-active first row to the second row.
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(options.first()).not.toHaveAttribute("data-active");
+    await expect.element(options.nth(1)).toHaveAttribute("data-active", "true");
+
+    // Typing further to narrow to a single result visibly highlights that single row.
+    await userEvent.type(input, " archive");
+    await expect
+      .element(page.getByRole("option", { name: /t3 asks archive/ }))
+      .toHaveAttribute("data-active", "true");
+  });
 });

@@ -44,10 +44,10 @@ import {
 } from "lucide-react";
 import {
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent,
   type RefObject,
 } from "react";
 
@@ -60,6 +60,10 @@ import { shortcutLabelForCommand } from "../../keybindings";
 import { cn } from "../../lib/utils";
 import { useNativeTitlebarHeight } from "../../lib/windowControlsOverlay";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
+import {
+  describeElementForTelemetry,
+  recordInteractionTelemetry,
+} from "../../observability/interactionTelemetry";
 import {
   useAnyEnvironmentHiding,
   useHiddenThreadKeys,
@@ -94,6 +98,7 @@ import {
 import {
   clearThreadHistoryMenuFilters,
   closeThreadHistoryMenu,
+  isThreadHistoryMenuOpen,
   registerThreadHistoryTrigger,
   setThreadHistoryMenuOpen,
   toggleThreadHistoryMenuExpandAll,
@@ -289,11 +294,21 @@ function ThreadHistoryDialog({
         if (!nextOpen && eventDetails.reason === "escape-key" && searchQuery.length > 0) {
           eventDetails.cancel();
           setSearchQuery("");
+          recordInteractionTelemetry("web.historyDialog.key", {
+            action: "clear-search-escape",
+            activeElement: describeElementForTelemetry(document.activeElement),
+          });
           return;
         }
         if (nextOpen) {
           setThreadHistoryMenuOpen(true, owner === "fallback" ? "shortcut" : owner);
         } else {
+          recordInteractionTelemetry("web.historyDialog.close", {
+            owner,
+            reason: eventDetails.reason,
+            hadSearchQuery: searchQuery.length > 0,
+            activeFilters: menuState.filters.join(","),
+          });
           setSearchQuery("");
           closeThreadHistoryMenu();
         }
@@ -318,6 +333,7 @@ function ThreadHistoryDialog({
                 ? "w-[min(78rem,calc(100vw-2rem))] max-h-[calc(100vh-4rem)]"
                 : "w-[min(58rem,calc(100vw-2rem))] max-h-[min(48rem,calc(100vh-5rem))]",
             )}
+            data-slot="dialog-popup"
             data-thread-history-menu=""
             data-wide={menuState.wide ? "" : undefined}
             finalFocus={() => !isCommandPaletteOpen() && !isModelPickerOpen()}
@@ -325,13 +341,14 @@ function ThreadHistoryDialog({
               popupRef.current?.querySelector<HTMLElement>(
                 '[role="menuitem"]:not([aria-disabled="true"])',
               ) ??
-              searchInputRef.current ??
+              popupRef.current ??
               true
             }
             tabIndex={-1}
           >
             {open ? (
               <ThreadHistoryDialogContent
+                owner={owner}
                 shortcutLabel={shortcutLabel}
                 popupRef={popupRef}
                 searchInputRef={searchInputRef}
@@ -428,12 +445,14 @@ function HistoryStatusBadge({
 }
 
 function ThreadHistoryDialogContent({
+  owner,
   shortcutLabel,
   popupRef,
   searchInputRef,
   searchQuery,
   onSearchQueryChange,
 }: {
+  owner: ThreadHistoryMenuTriggerOwner | "fallback";
   shortcutLabel: string | null;
   popupRef: RefObject<HTMLDivElement | null>;
   searchInputRef: RefObject<HTMLInputElement | null>;
@@ -588,6 +607,23 @@ function ThreadHistoryDialogContent({
   const resolvedActiveKey =
     resolvedActiveIndex >= 0 ? (filteredRows[resolvedActiveIndex]?.key ?? null) : null;
 
+  const logDialogOpen = useEffectEvent(() => {
+    recordInteractionTelemetry("web.historyDialog.open", {
+      owner,
+      totalRows: preparedRows.length,
+      filteredRows: filteredRows.length,
+      activeFilters: selectedFilters.join(","),
+      wide: menuState.wide,
+      expandAll: menuState.expandAll,
+      activeElement: describeElementForTelemetry(document.activeElement),
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- emits a single telemetry span when the history dialog opens
+  useEffect(() => {
+    logDialogOpen();
+  }, []);
+
   // When a filter removes the currently focused card, the browser drops focus to `document.body`,
   // which would orphan subsequent single-key shortcuts (`a`, `d`, `ArrowDown`, `/`). Restore focus
   // into the active card (or the dialog container when empty) without stealing focus from inputs/chips.
@@ -603,10 +639,22 @@ function ThreadHistoryDialogContent({
       const node = popup.querySelector<HTMLElement>('[role="menuitem"][tabindex="0"]');
       if (node) {
         node.focus({ preventScroll: true });
+        recordInteractionTelemetry("web.historyDialog.focus", {
+          reason: "restore",
+          previousElement: describeElementForTelemetry(active),
+          targetElement: describeElementForTelemetry(node),
+          emptyState: false,
+        });
         return;
       }
     }
     popup.focus({ preventScroll: true });
+    recordInteractionTelemetry("web.historyDialog.focus", {
+      reason: "restore",
+      previousElement: describeElementForTelemetry(active),
+      targetElement: describeElementForTelemetry(popup),
+      emptyState: true,
+    });
   }, [popupRef, resolvedActiveKey]);
 
   const openThread = (row: (typeof preparedRows)[number]["row"]) => {
@@ -629,9 +677,62 @@ function ThreadHistoryDialogContent({
     toggleThreadHistoryMenuExpandAll();
   };
 
+  const applyFilterClear = (trigger: "click" | "hotkey" | "alt-hotkey") => {
+    clearThreadHistoryMenuFilters();
+    recordInteractionTelemetry("web.historyDialog.filter", {
+      action: "clear",
+      trigger,
+      filterKey: "all",
+      previousFilters: selectedFilters.join(","),
+      previousFilteredRows: filteredRows.length,
+      totalRows: preparedRows.length,
+      activeElement: describeElementForTelemetry(document.activeElement),
+    });
+  };
+
+  const applyFilterToggle = (
+    key: ThreadHistoryFilterKey,
+    trigger: "click" | "hotkey" | "alt-hotkey",
+  ) => {
+    toggleThreadHistoryMenuFilter(key);
+    recordInteractionTelemetry("web.historyDialog.filter", {
+      action: "toggle",
+      trigger,
+      filterKey: key,
+      previousFilters: selectedFilters.join(","),
+      previousFilteredRows: filteredRows.length,
+      totalRows: preparedRows.length,
+      activeElement: describeElementForTelemetry(document.activeElement),
+    });
+  };
+
   const resetAllFilters = () => {
     clearThreadHistoryMenuFilters();
     updateSearchQuery("");
+    recordInteractionTelemetry("web.historyDialog.filter", {
+      action: "reset",
+      trigger: "click",
+      filterKey: "all",
+      previousFilters: selectedFilters.join(","),
+      previousFilteredRows: filteredRows.length,
+      totalRows: preparedRows.length,
+      activeElement: describeElementForTelemetry(document.activeElement),
+    });
+    // Clicking "Reset" unmounts the button itself, which otherwise drops focus to `document.body`.
+    queueMicrotask(() => {
+      const popup = popupRef.current;
+      if (!popup || !isThreadHistoryMenuOpen()) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && popup.contains(active)) return;
+      const target = popup.querySelector<HTMLElement>('[role="menuitem"][tabindex="0"]') ?? popup;
+      target.focus({ preventScroll: true });
+      recordInteractionTelemetry("web.historyDialog.focus", {
+        reason: "reset-restore",
+        previousElement: describeElementForTelemetry(active),
+        targetElement: describeElementForTelemetry(target),
+        emptyState: false,
+      });
+    });
   };
 
   const moveSelection = (nextIndex: number, focusItem: boolean) => {
@@ -647,38 +748,50 @@ function ThreadHistoryDialogContent({
     }
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    // Never interfere with Cmd+K, Cmd+Y, or other modifier commands.
-    if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey) return;
+  const handlePopupKeyDown = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    // Never interfere with Cmd+K, Cmd+Y, or other modifier commands, or another top-level modal.
+    if (event.isComposing || event.metaKey || event.ctrlKey) return;
+    if (isCommandPaletteOpen() || isModelPickerOpen()) return;
 
+    const popup = popupRef.current;
     const activeElement = document.activeElement;
-    const inSearchInput = activeElement === searchInputRef.current;
+    if (popup && (!(activeElement instanceof Node) || !popup.contains(activeElement))) {
+      const target = popup.querySelector<HTMLElement>('[role="menuitem"][tabindex="0"]') ?? popup;
+      target.focus({ preventScroll: true });
+      recordInteractionTelemetry("web.historyDialog.focus", {
+        reason: "keydown-recapture",
+        escapedElement: describeElementForTelemetry(activeElement),
+        targetElement: describeElementForTelemetry(target),
+        emptyState: filteredRows.length === 0,
+      });
+    }
+    const inSearchInput = document.activeElement === searchInputRef.current;
 
     // Alt+1..5 toggles status filters even while typing in the search box.
     if (event.altKey) {
       if (event.code === "Digit1") {
         event.preventDefault();
-        clearThreadHistoryMenuFilters();
+        applyFilterClear("alt-hotkey");
         return;
       }
       if (event.code === "Digit2") {
         event.preventDefault();
-        toggleThreadHistoryMenuFilter("done");
+        applyFilterToggle("done", "alt-hotkey");
         return;
       }
       if (event.code === "Digit3") {
         event.preventDefault();
-        toggleThreadHistoryMenuFilter("unread");
+        applyFilterToggle("unread", "alt-hotkey");
         return;
       }
       if (event.code === "Digit4") {
         event.preventDefault();
-        toggleThreadHistoryMenuFilter("working");
+        applyFilterToggle("working", "alt-hotkey");
         return;
       }
       if (event.code === "Digit5") {
         event.preventDefault();
-        toggleThreadHistoryMenuFilter("snoozed");
+        applyFilterToggle("snoozed", "alt-hotkey");
         return;
       }
       return;
@@ -719,6 +832,12 @@ function ThreadHistoryDialogContent({
       event.preventDefault();
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
+      recordInteractionTelemetry("web.historyDialog.focus", {
+        reason: "search-focus",
+        previousElement: describeElementForTelemetry(activeElement),
+        targetElement: describeElementForTelemetry(searchInputRef.current),
+        emptyState: filteredRows.length === 0,
+      });
       return;
     }
 
@@ -772,36 +891,70 @@ function ThreadHistoryDialogContent({
     if (!event.shiftKey) {
       if (event.key === "1" || keyLower === "a") {
         event.preventDefault();
-        clearThreadHistoryMenuFilters();
+        applyFilterClear("hotkey");
         return;
       }
       if (event.key === "2" || keyLower === "d") {
         event.preventDefault();
-        toggleThreadHistoryMenuFilter("done");
+        applyFilterToggle("done", "hotkey");
         return;
       }
       if (event.key === "3" || keyLower === "u") {
         event.preventDefault();
-        toggleThreadHistoryMenuFilter("unread");
+        applyFilterToggle("unread", "hotkey");
         return;
       }
       if (event.key === "4" || keyLower === "w") {
         event.preventDefault();
-        toggleThreadHistoryMenuFilter("working");
+        applyFilterToggle("working", "hotkey");
         return;
       }
       if (event.key === "5" || keyLower === "s") {
         event.preventDefault();
-        toggleThreadHistoryMenuFilter("snoozed");
+        applyFilterToggle("snoozed", "hotkey");
       }
     }
-  };
+  });
+
+  const handleDocumentFocusIn = useEffectEvent((event: FocusEvent) => {
+    const popup = popupRef.current;
+    if (!popup || isCommandPaletteOpen() || isModelPickerOpen()) return;
+    if (event.target instanceof Node && popup.contains(event.target)) return;
+    const escapedTo = describeElementForTelemetry(event.target);
+    const target = popup.querySelector<HTMLElement>('[role="menuitem"][tabindex="0"]') ?? popup;
+    target.focus({ preventScroll: true });
+    recordInteractionTelemetry("web.historyDialog.focus", {
+      reason: "escape-recapture",
+      escapedElement: escapedTo,
+      targetElement: describeElementForTelemetry(target),
+      emptyState: filteredRows.length === 0,
+    });
+  });
+
+  // Listen on `document` while the modal is open so shortcuts still work even if focus falls to
+  // the popup container (empty filter state) or `document.body` (when an active control unmounts),
+  // and recapture stray focus if a background thread composer attempts to take focus.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches document keydown and focus-trap guard while history dialog is open
+  useEffect(() => {
+    const popup = popupRef.current;
+    if (!popup) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => handlePopupKeyDown(event);
+    const onFocusIn = (event: FocusEvent) => handleDocumentFocusIn(event);
+    // Capture phase ensures Arrow/Home/End keys run before Base UI's DialogPopup calls
+    // `event.stopPropagation()` on composite keys, and also catches keys if focus falls to `body`.
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+    };
+  }, [popupRef]);
 
   const hasActiveFilterOrSearch = !isAllActive || searchQuery.trim().length > 0;
   const proseWidthClass = menuState.wide ? "max-w-[122ch]" : "max-w-[98ch]";
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleKeyDown}>
+    <div className="flex min-h-0 flex-1 flex-col">
       {/* Header */}
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-5 py-3">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -938,7 +1091,7 @@ function ThreadHistoryDialogContent({
                       ? "border-primary bg-primary text-primary-foreground"
                       : "border-border/80 bg-background/70 text-foreground hover:bg-muted/70",
                   )}
-                  onClick={clearThreadHistoryMenuFilters}
+                  onClick={() => applyFilterClear("click")}
                   type="button"
                 >
                   <span>{gt("All", { $context: "thread history filter" })}</span>
@@ -976,7 +1129,7 @@ function ThreadHistoryDialogContent({
                           ? "border-primary bg-primary text-primary-foreground"
                           : "border-border/80 bg-background/70 text-foreground hover:bg-muted/70",
                       )}
-                      onClick={() => toggleThreadHistoryMenuFilter(option.key)}
+                      onClick={() => applyFilterToggle(option.key, "click")}
                       role="checkbox"
                       type="button"
                     >

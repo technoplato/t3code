@@ -467,8 +467,8 @@ function OpenCommandPaletteDialog(props: {
   const isActionsOnly = deferredQuery.startsWith(">");
   const [highlightedItemValue, setHighlightedItemValue] = useState<string | null>(null);
   const resultListRef = useRef<LegendListRef | null>(null);
-  // A pushed view drops the typed highlight until the user moves it again.
-  const highlightClearedRef = useRef(viewStack.length > 0);
+  // Browse / clone / new-project flows drop the typed highlight until the user moves it again.
+  const highlightClearedRef = useRef(false);
   // Entering or leaving browse mode remounts the input; carry the caret across it.
   const remountSelectionRef = useRef<PendingInputSelection | null>(null);
   function clearTypedHighlight(): void {
@@ -992,11 +992,15 @@ function OpenCommandPaletteDialog(props: {
   const pushPaletteView = useStableCallback((view: CommandPaletteView): void => {
     browseNavigation.invalidate();
     dispatchSearch({ type: "push", view });
-    highlightClearedRef.current = true;
+    highlightClearedRef.current = Boolean(
+      view.initialQuery &&
+      canBrowsePaths &&
+      isFilesystemBrowseQuery(view.initialQuery, browseEnvironmentPlatform),
+    );
     setHighlightedItemValue(null);
   });
 
-  function popView(): void {
+  const popView = useStableCallback((): void => {
     browseNavigation.invalidate();
     setAddProjectCloneFlow(null);
     setNewProjectFlow(null);
@@ -1006,19 +1010,26 @@ function OpenCommandPaletteDialog(props: {
       setAddProjectEnvironmentId(newProjectFlow.sourcesEnvironmentId);
     }
     dispatchSearch({ type: "back" });
+    highlightClearedRef.current = false;
     setHighlightedItemValue(null);
-  }
+  });
 
   function handleQueryChange(nextQuery: string, source: EventTarget | null): void {
     browseNavigation.invalidate();
-    clearTypedHighlight();
     const resolvedQuery = canBrowsePaths ? resolvePastedPath(query, nextQuery) : nextQuery;
+    const nextIsBrowsing =
+      canBrowsePaths && isFilesystemBrowseQuery(resolvedQuery, browseEnvironmentPlatform);
+    if (nextIsBrowsing || isRemoteProjectCloneFlow || newProjectFlow !== null) {
+      clearTypedHighlight();
+    } else {
+      highlightClearedRef.current = false;
+      setHighlightedItemValue(null);
+    }
     // A rewritten paste has no matching offsets, so its caret lands at the end.
     if (
       source instanceof HTMLInputElement &&
       resolvedQuery === nextQuery &&
-      (canBrowsePaths && isFilesystemBrowseQuery(resolvedQuery, browseEnvironmentPlatform)) !==
-        isBrowsing
+      nextIsBrowsing !== isBrowsing
     ) {
       remountSelectionRef.current = {
         value: resolvedQuery,
@@ -2626,6 +2637,12 @@ function OpenCommandPaletteDialog(props: {
   const resultRows = buildCommandPaletteRows(displayedGroups);
   const autoHighlightsFirstRow =
     !isBrowsing && !isRemoteProjectCloneFlow && newProjectFlow === null;
+  const effectiveHighlightedItemValue =
+    highlightedItemValue !== null && resultRows.itemValues.includes(highlightedItemValue)
+      ? highlightedItemValue
+      : autoHighlightsFirstRow
+        ? (resultRows.itemValues[0] ?? null)
+        : null;
 
   const inputPlaceholder =
     newProjectFlow !== null
@@ -2726,8 +2743,7 @@ function OpenCommandPaletteDialog(props: {
     if (command === "thread.pin") {
       const highlightedItem = findHighlightedCommandPaletteItem(
         displayedGroups,
-        highlightedItemValue ??
-          (autoHighlightsFirstRow ? (resultRows.itemValues[0] ?? null) : null),
+        effectiveHighlightedItemValue,
       );
       if (highlightedItem?.kind === "action" && highlightedItem.pin) {
         event.preventDefault();
@@ -2872,7 +2888,7 @@ function OpenCommandPaletteDialog(props: {
     if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       const highlightedItem = findHighlightedCommandPaletteItem(
         displayedGroups,
-        highlightedItemValue ?? firstItemValue ?? null,
+        effectiveHighlightedItemValue,
       );
       if (highlightedItem) {
         (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
@@ -3208,7 +3224,7 @@ function OpenCommandPaletteDialog(props: {
       <CommandPaletteVirtualizedResults
         rows={resultRows.rows}
         listRef={resultListRef}
-        highlightedItemValue={highlightedItemValue}
+        highlightedItemValue={effectiveHighlightedItemValue}
         isActionsOnly={isActionsOnly}
         keybindings={keybindings}
         onExecuteItem={executeItem}
