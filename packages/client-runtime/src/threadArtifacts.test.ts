@@ -3,7 +3,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   countThreadArtifactsByKind,
+  disambiguateInlinePreviewLabels,
   extractInlinePreviewLinks,
+  extractMarkdownThumbnailPreview,
   extractThreadArtifacts,
   filterThreadArtifacts,
 } from "./threadArtifacts.ts";
@@ -141,6 +143,58 @@ describe("threadArtifacts", () => {
       { kind: "image", title: "after.png" },
       { kind: "pdf", title: "spec.pdf" },
       { kind: "markdown", title: "README.md" },
+    ]);
+  });
+
+  it("extracts plain-text markdown thumbnail previews without frontmatter or syntax markers", () => {
+    const preview = extractMarkdownThumbnailPreview(
+      [
+        "---",
+        "title: Ignored",
+        "---",
+        "# Household Computers & **Tech** Hub",
+        "",
+        "Canonical hardware profiles for [Mac mini](https://apple.com) and `m5`.",
+        "| Machine | Specs |",
+        "| --- | --- |",
+        "| Mac mini | M5 Pro |",
+      ].join("\n"),
+    );
+
+    expect(preview).toEqual({
+      heading: "Household Computers & Tech Hub",
+      excerpt:
+        "Canonical hardware profiles for Mac mini and m5.\nMachine · Specs\nMac mini · M5 Pro",
+      empty: false,
+    });
+    expect(extractMarkdownThumbnailPreview("   \n---\n   ")).toEqual({
+      heading: null,
+      excerpt: "",
+      empty: true,
+    });
+  });
+
+  it("disambiguates duplicate filenames with parent directory context and pins extensions", () => {
+    const links = extractInlinePreviewLinks(
+      [
+        "[README.md](file:///repo/README.md)",
+        "[README.md](file:///repo/machines/m5/docs/README.md)",
+        "[README.md](file:///repo/machines/laptop/docs/README.md)",
+        "[spec.pdf](https://docs.example.com/v1/spec.pdf)",
+      ].join("\n"),
+      {
+        environmentId: envId,
+        threadId,
+        workspaceRoot: "/repo",
+      },
+    );
+
+    const labels = disambiguateInlinePreviewLabels(links, "/repo");
+    expect(labels.map(({ stem, ext, context }) => ({ stem, ext, context }))).toEqual([
+      { stem: "README", ext: ".md", context: "Markdown" },
+      { stem: "README", ext: ".md", context: "…/m5/docs" },
+      { stem: "README", ext: ".md", context: "…/laptop/docs" },
+      { stem: "spec", ext: ".pdf", context: "docs.example.com" },
     ]);
   });
 });

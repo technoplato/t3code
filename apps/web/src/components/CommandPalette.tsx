@@ -64,23 +64,33 @@ import {
   BugIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
+  ChevronUpIcon,
   CornerLeftUpIcon,
   FileSearchIcon,
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  FolderTreeIcon,
+  GitCompareArrowsIcon,
+  GlobeIcon,
+  HistoryIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
   RotateCcwIcon,
   SettingsIcon,
   MonitorIcon,
   PinIcon,
   PinOffIcon,
   PlugIcon,
+  SlidersHorizontalIcon,
   SquarePenIcon,
+  TerminalIcon,
   TextSearchIcon,
   LayersIcon,
   UserPlusIcon,
@@ -98,6 +108,8 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
+import type { SidebarThreadSummary } from "../types";
 import type { LegendListRef } from "@legendapp/list/react";
 import { useAtomValue } from "@effect/atom-react";
 
@@ -171,11 +183,14 @@ import {
 } from "@t3tools/client-runtime/state/projects";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import {
+  closeCommandPaletteWithoutReturnFocus,
   dispatchCommandPalette,
   getCommandPaletteReturnFocus,
   useCommandPaletteMount,
   useCommandPaletteStore,
 } from "../commandPaletteStore";
+import { getDesktopChatControl, getDesktopSidebarControl } from "../lib/desktopControlBridge";
+import { setThreadHistoryMenuOpen } from "./sidebar/threadHistoryMenuStore";
 import {
   PULL_REQUESTS_PANEL_REF,
   selectActiveRightPanel,
@@ -560,7 +575,42 @@ function OpenCommandPaletteDialog(props: {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const providersByEnvironment = useEnvironmentProviders();
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
-  const currentThreadPalette = useCommandPaletteCurrentThreadItems(activeThread ?? null);
+  const [renameThreadFlow, setRenameThreadFlow] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly threadId: SidebarThreadSummary["id"];
+    readonly originalTitle: string;
+  } | null>(null);
+  const [isRenamingThread, setIsRenamingThread] = useState(false);
+  const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
+  const startRenameThreadFlow = useStableCallback((thread: SidebarThreadSummary) => {
+    setRenameThreadFlow({
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+      originalTitle: thread.title,
+    });
+    remountSelectionRef.current = {
+      value: thread.title,
+      start: 0,
+      end: thread.title.length,
+      direction: "forward",
+    };
+    clearTypedHighlight();
+    setQuery(thread.title);
+  });
+  const activeThreadProjectCwd =
+    activeThread === null || activeThread === undefined
+      ? null
+      : (projects.find(
+          (project) =>
+            project.environmentId === activeThread.environmentId &&
+            project.id === activeThread.projectId,
+        )?.workspaceRoot ?? null);
+  const currentThreadPalette = useCommandPaletteCurrentThreadItems(activeThread ?? null, {
+    activeProjectCwd: activeThreadProjectCwd,
+    onStartRenameThread: startRenameThreadFlow,
+  });
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,
     query: deferredQuery,
@@ -1004,6 +1054,7 @@ function OpenCommandPaletteDialog(props: {
     browseNavigation.invalidate();
     setAddProjectCloneFlow(null);
     setNewProjectFlow(null);
+    setRenameThreadFlow(null);
     if (viewStack.length <= 1) {
       setAddProjectEnvironmentId(null);
     } else if (newProjectFlow?.sourcesEnvironmentId) {
@@ -1019,7 +1070,12 @@ function OpenCommandPaletteDialog(props: {
     const resolvedQuery = canBrowsePaths ? resolvePastedPath(query, nextQuery) : nextQuery;
     const nextIsBrowsing =
       canBrowsePaths && isFilesystemBrowseQuery(resolvedQuery, browseEnvironmentPlatform);
-    if (nextIsBrowsing || isRemoteProjectCloneFlow || newProjectFlow !== null) {
+    if (
+      nextIsBrowsing ||
+      isRemoteProjectCloneFlow ||
+      newProjectFlow !== null ||
+      renameThreadFlow !== null
+    ) {
       clearTypedHighlight();
     } else {
       highlightClearedRef.current = false;
@@ -1561,7 +1617,19 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "action:browse-thread-artifacts",
-      searchTerms: ["artifacts", "media", "images", "gallery", "code", "diagrams", "markdown"],
+      searchTerms: [
+        "artifacts",
+        "media",
+        "images",
+        "gallery",
+        "files",
+        "documents",
+        "pdf",
+        "code",
+        "diagrams",
+        "markdown",
+        "open artifacts",
+      ],
       title: gt("Artifacts & Media"),
       icon: <LayersIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
@@ -1571,7 +1639,17 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "action:share-thread-link",
-      searchTerms: ["share", "link", "og", "public", "cloudflare", "instantdb", "threads"],
+      searchTerms: [
+        "share",
+        "share link",
+        "link",
+        "publish",
+        "og",
+        "public",
+        "cloudflare",
+        "instantdb",
+        "threads",
+      ],
       title: gt("Share link"),
       icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
@@ -1588,7 +1666,127 @@ function OpenCommandPaletteDialog(props: {
         openThreadShareManager(threadRef);
       },
     });
+    actionItems.push({
+      kind: "action",
+      value: "action:toggle-thread-details",
+      searchTerms: [
+        "thread details",
+        "details",
+        "thread panel",
+        "inspector",
+        "info",
+        "toggle",
+        "panel",
+      ],
+      title: gt("Toggle thread details"),
+      icon: <SlidersHorizontalIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "threadPanel.toggle",
+      run: async () => {
+        getDesktopChatControl()?.toggleThreadPanel();
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:toggle-right-panel",
+      searchTerms: ["right panel", "side panel", "panel", "inspector", "toggle"],
+      title: gt("Toggle right panel"),
+      icon: <PanelRightIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "rightPanel.toggle",
+      run: async () => {
+        getDesktopChatControl()?.toggleRightPanel();
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:toggle-terminal",
+      searchTerms: ["terminal", "shell", "console", "drawer", "toggle"],
+      title: gt("Toggle terminal"),
+      icon: <TerminalIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "terminal.toggle",
+      run: async () => {
+        getDesktopChatControl()?.toggleTerminal();
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:open-thread-diff",
+      searchTerms: ["diff", "changes", "git", "review", "uncommitted", "panel"],
+      title: gt("Show changes"),
+      icon: <GitCompareArrowsIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "diff.toggle",
+      run: async () => {
+        useRightPanelStore.getState().open(threadRef, "diff");
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:open-thread-files",
+      searchTerms: ["files", "file tree", "explorer", "browse files", "project files", "panel"],
+      title: gt("Browse project files"),
+      icon: <FolderTreeIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        useRightPanelStore.getState().open(threadRef, "files");
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:open-browser-preview",
+      searchTerms: ["browser", "preview", "web", "localhost", "panel"],
+      title: gt("Open browser preview"),
+      icon: <GlobeIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        useRightPanelStore.getState().open(threadRef, "preview");
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:previous-message",
+      searchTerms: ["previous message", "previous", "up", "navigate", "scroll", "turn"],
+      title: gt("Previous message"),
+      icon: <ChevronUpIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "chat.previousMessage",
+      run: async () => {
+        getDesktopChatControl()?.navigateMessage("previous");
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:next-message",
+      searchTerms: ["next message", "next", "down", "navigate", "scroll", "turn"],
+      title: gt("Next message"),
+      icon: <ChevronDownIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "chat.nextMessage",
+      run: async () => {
+        getDesktopChatControl()?.navigateMessage("next");
+      },
+    });
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:open-recent-threads",
+    searchTerms: ["history", "recent threads", "recent", "visited", "switch thread"],
+    title: gt("Recent threads"),
+    icon: <HistoryIcon className={ITEM_ICON_CLASS} />,
+    keepOpen: true,
+    shortcutCommand: "navigation.history",
+    run: async () => {
+      flushSync(() => closeCommandPaletteWithoutReturnFocus());
+      setThreadHistoryMenuOpen(true, "shortcut");
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:toggle-sidebar",
+    searchTerms: ["sidebar", "left panel", "navigation", "collapse", "expand", "toggle"],
+    title: gt("Toggle sidebar"),
+    icon: <PanelLeftIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "sidebar.toggle",
+    run: async () => {
+      getDesktopSidebarControl()?.toggleSidebar();
+    },
+  });
 
   if (activeThread !== null && canShareActiveThreadWithGuest) {
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
@@ -2194,6 +2392,42 @@ function OpenCommandPaletteDialog(props: {
     !isCreatingNewProject &&
     canCreateProjectInEnvironment(browseEnvironment?.connection.phase);
 
+  const renameThreadTitle = query.trim();
+  const canSubmitRenameThread =
+    renameThreadFlow !== null && renameThreadTitle.length > 0 && !isRenamingThread;
+
+  async function submitRenameThread(): Promise<void> {
+    if (renameThreadFlow === null || isRenamingThread) return;
+    if (renameThreadTitle.length === 0) {
+      toastManager.add({ type: "warning", title: gt("Thread title cannot be empty") });
+      return;
+    }
+    if (renameThreadTitle === renameThreadFlow.originalTitle) {
+      setRenameThreadFlow(null);
+      setOpen(false);
+      return;
+    }
+    setIsRenamingThread(true);
+    const result = await updateThreadMetadata({
+      environmentId: renameThreadFlow.environmentId,
+      input: { threadId: renameThreadFlow.threadId, title: renameThreadTitle },
+    });
+    setIsRenamingThread(false);
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: gt("Failed to rename thread"),
+          description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+        });
+      }
+      return;
+    }
+    setRenameThreadFlow(null);
+    setOpen(false);
+  }
+
   async function submitNewProject(): Promise<void> {
     if (newProjectFlow === null || !canSubmitNewProject || newProjectSubmittingRef.current) {
       return;
@@ -2621,7 +2855,9 @@ function OpenCommandPaletteDialog(props: {
         ];
 
   let displayedGroups: CommandPaletteView["groups"] = filteredGroups;
-  if (newProjectFlow !== null) {
+  if (renameThreadFlow !== null) {
+    displayedGroups = [];
+  } else if (newProjectFlow !== null) {
     displayedGroups = [
       ...(newProjectMachineGroup ? [newProjectMachineGroup] : []),
       ...newProjectOptionGroups,
@@ -2636,7 +2872,10 @@ function OpenCommandPaletteDialog(props: {
   }
   const resultRows = buildCommandPaletteRows(displayedGroups);
   const autoHighlightsFirstRow =
-    !isBrowsing && !isRemoteProjectCloneFlow && newProjectFlow === null;
+    !isBrowsing &&
+    !isRemoteProjectCloneFlow &&
+    newProjectFlow === null &&
+    renameThreadFlow === null;
   const effectiveHighlightedItemValue =
     highlightedItemValue !== null && resultRows.itemValues.includes(highlightedItemValue)
       ? highlightedItemValue
@@ -2645,10 +2884,12 @@ function OpenCommandPaletteDialog(props: {
         : null;
 
   const inputPlaceholder =
-    newProjectFlow !== null
-      ? gt("Project name")
-      : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
-        getCommandPaletteInputPlaceholder(paletteMode, messages));
+    renameThreadFlow !== null
+      ? gt("Thread title")
+      : newProjectFlow !== null
+        ? gt("Project name")
+        : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
+          getCommandPaletteInputPlaceholder(paletteMode, messages));
   const isSubmenu = paletteMode === "submenu" || paletteMode === "submenu-browse";
   const hasHighlightedBrowseItem = highlightedItemValue?.startsWith("browse:") ?? false;
   const canWriteSourceControl = useEnvironmentScope(
@@ -2795,6 +3036,13 @@ function OpenCommandPaletteDialog(props: {
           title: gt("Thread search is unavailable on this server."),
           description: gt("Update the server to enable it."),
         });
+      return;
+    }
+
+    if (renameThreadFlow !== null && event.key === "Enter") {
+      (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+      event.preventDefault();
+      void submitRenameThread();
       return;
     }
 
@@ -3055,7 +3303,19 @@ function OpenCommandPaletteDialog(props: {
         ? `${submitActionLabel} (${addShortcutLabel})`
         : gt("This connection cannot add projects.");
   const inputAccessory =
-    newProjectFlow !== null ? (
+    renameThreadFlow !== null ? (
+      <CommandPaletteSubmitButton
+        id={submitButtonId}
+        label={isRenamingThread ? gt("Saving") : gt("Save")}
+        shortcutLabel="Enter"
+        ariaLabel={gt("Save (Enter)")}
+        tooltip={gt("Save (Enter)")}
+        disabled={!canSubmitRenameThread}
+        onSubmit={() => {
+          void submitRenameThread();
+        }}
+      />
+    ) : newProjectFlow !== null ? (
       <CommandPaletteSubmitButton
         id={submitButtonId}
         label={isCreatingNewProject ? gt("Creating") : gt("Create")}
@@ -3106,17 +3366,19 @@ function OpenCommandPaletteDialog(props: {
     ) : null;
 
   const footerActionLabel =
-    newProjectFlow !== null
-      ? highlightedItemValue === null
-        ? gt("Create")
-        : highlightedItemValue === newProjectPublishToggleValue
-          ? gt("Toggle")
-          : gt("Select")
-      : addProjectCloneFlow?.step === "repository"
-        ? (remoteProjectButtonLabel ?? gt("Continue"))
-        : !canSubmitBrowsePath || hasHighlightedBrowseItem
-          ? gt("Select")
-          : undefined;
+    renameThreadFlow !== null
+      ? gt("Save")
+      : newProjectFlow !== null
+        ? highlightedItemValue === null
+          ? gt("Create")
+          : highlightedItemValue === newProjectPublishToggleValue
+            ? gt("Toggle")
+            : gt("Select")
+        : addProjectCloneFlow?.step === "repository"
+          ? (remoteProjectButtonLabel ?? gt("Continue"))
+          : !canSubmitBrowsePath || hasHighlightedBrowseItem
+            ? gt("Select")
+            : undefined;
 
   const footerTrailing = canOpenProjectFromFileManager ? (
     <CommandFooterAction
@@ -3137,7 +3399,7 @@ function OpenCommandPaletteDialog(props: {
 
   return (
     <CommandPaletteContent
-      key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${newProjectFlow ? "new-project" : (addProjectCloneFlow?.step ?? "none")}`}
+      key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${renameThreadFlow ? "rename-thread" : newProjectFlow ? "new-project" : (addProjectCloneFlow?.step ?? "none")}`}
       aria-label={gt("Command palette")}
       autoHighlight={autoHighlightsFirstRow ? "always" : false}
       footerActionLabel={footerActionLabel}
@@ -3146,7 +3408,9 @@ function OpenCommandPaletteDialog(props: {
       inputProps={{
         className: hasHighlightedNewProjectItem
           ? "*:data-[slot=autocomplete-input]:pe-38!"
-          : addProjectCloneFlow?.step === "repository" || newProjectFlow !== null
+          : addProjectCloneFlow?.step === "repository" ||
+              newProjectFlow !== null ||
+              renameThreadFlow !== null
             ? "*:data-[slot=autocomplete-input]:pe-32!"
             : isBrowsing
               ? browseInputEndPaddingClass({
@@ -3156,22 +3420,38 @@ function OpenCommandPaletteDialog(props: {
               : undefined,
         placeholder: inputPlaceholder,
         "aria-describedby": inputAccessory ? submitButtonId : undefined,
-        ...(isSubmenu
+        ...(renameThreadFlow !== null
           ? {
               startAddon: (
                 <button
                   type="button"
                   className="flex cursor-pointer items-center"
                   aria-label={gt("Back")}
-                  onClick={popView}
+                  onClick={() => {
+                    setRenameThreadFlow(null);
+                    setQuery("");
+                  }}
                 >
                   <ArrowLeftIcon />
                 </button>
               ),
             }
-          : isBrowsing
-            ? { startAddon: <FolderPlusIcon /> }
-            : {}),
+          : isSubmenu
+            ? {
+                startAddon: (
+                  <button
+                    type="button"
+                    className="flex cursor-pointer items-center"
+                    aria-label={gt("Back")}
+                    onClick={popView}
+                  >
+                    <ArrowLeftIcon />
+                  </button>
+                ),
+              }
+            : isBrowsing
+              ? { startAddon: <FolderPlusIcon /> }
+              : {}),
         onKeyDown: handleKeyDown,
       }}
       mode="none"
@@ -3228,28 +3508,32 @@ function OpenCommandPaletteDialog(props: {
         isActionsOnly={isActionsOnly}
         keybindings={keybindings}
         onExecuteItem={executeItem}
-        {...(addProjectCloneFlow?.step === "repository"
+        {...(renameThreadFlow !== null
           ? {
-              emptyStateMessage:
-                addProjectCloneFlow.source === "url"
-                  ? gt("Enter a Git clone URL and press Enter to continue.")
-                  : gt("Enter a repository path and press Enter to look it up."),
+              emptyStateMessage: gt("Type a new thread title and press Enter to save."),
             }
-          : addProjectCloneFlow?.step === "confirm"
-            ? { emptyStateMessage: gt("Choose a destination path and press Enter to clone.") }
-            : relativePathNeedsActiveProject
-              ? { emptyStateMessage: gt("Relative paths require an active project.") }
-              : willCreateProjectPath
-                ? {
-                    emptyStateMessage: gt(
-                      "Press Enter to create this folder and add it as a project.",
-                    ),
-                  }
-                : isThreadSearchPending
-                  ? { emptyStateMessage: gt("Searching thread messages…") }
-                  : isThreadSearchFailed
-                    ? { emptyStateMessage: gt("Couldn't search thread messages.") }
-                    : {})}
+          : addProjectCloneFlow?.step === "repository"
+            ? {
+                emptyStateMessage:
+                  addProjectCloneFlow.source === "url"
+                    ? gt("Enter a Git clone URL and press Enter to continue.")
+                    : gt("Enter a repository path and press Enter to look it up."),
+              }
+            : addProjectCloneFlow?.step === "confirm"
+              ? { emptyStateMessage: gt("Choose a destination path and press Enter to clone.") }
+              : relativePathNeedsActiveProject
+                ? { emptyStateMessage: gt("Relative paths require an active project.") }
+                : willCreateProjectPath
+                  ? {
+                      emptyStateMessage: gt(
+                        "Press Enter to create this folder and add it as a project.",
+                      ),
+                    }
+                  : isThreadSearchPending
+                    ? { emptyStateMessage: gt("Searching thread messages…") }
+                    : isThreadSearchFailed
+                      ? { emptyStateMessage: gt("Couldn't search thread messages.") }
+                      : {})}
       />
     </CommandPaletteContent>
   );

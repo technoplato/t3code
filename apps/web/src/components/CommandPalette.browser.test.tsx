@@ -19,9 +19,20 @@ const entities = vi.hoisted(() => ({
   projects: [] as ReadonlyArray<Project>,
   threads: [] as ReadonlyArray<Thread>,
   activeThread: undefined as Thread | undefined,
+  canOperate: false,
   delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
   handleNewThread: vi.fn(async () => undefined),
 }));
+vi.mock("../state/session", async (original) => {
+  const actual = await original<typeof import("../state/session")>();
+  return {
+    ...actual,
+    useEnvironmentScope: (
+      environmentId: Parameters<typeof actual.useEnvironmentScope>[0],
+      scope: Parameters<typeof actual.useEnvironmentScope>[1],
+    ) => entities.canOperate || actual.useEnvironmentScope(environmentId, scope),
+  };
+});
 vi.mock("../state/server", async (original) => {
   const actual = await original<typeof import("../state/server")>();
   const { Atom } = await import("effect/reactivity");
@@ -62,6 +73,7 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.projects = state.projects ?? [];
   entities.threads = state.threads ?? [];
   entities.activeThread = state.activeThread;
+  entities.canOperate = state.canOperate ?? false;
   entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
   entities.handleNewThread.mockClear();
 }
@@ -392,5 +404,41 @@ describe("CommandPalette open intents", () => {
     await expect
       .element(page.getByRole("option", { name: /t3 asks archive/ }))
       .toHaveAttribute("data-active", "true");
+  });
+
+  it("exposes right-click and header actions (Rename thread, Toggle thread details, Artifacts & Media, Share link)", async () => {
+    const active = makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      id: ThreadId.make("rename-me"),
+      projectId: ProjectId.make("t3code"),
+      title: "Original title",
+      branch: "custom",
+    });
+    setup({
+      projects: [makeProject("t3code")],
+      threads: [active],
+      activeThread: active,
+      canOperate: true,
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ query: "toggle thread details" });
+    await expect.element(page.getByRole("option", { name: /Toggle thread details/ })).toBeVisible();
+
+    const input = page.getByPlaceholder("Search commands, projects, and threads...");
+    await userEvent.fill(input, "artifacts");
+    await expect.element(page.getByRole("option", { name: /Artifacts & Media/ })).toBeVisible();
+
+    await userEvent.fill(input, "share link");
+    await expect.element(page.getByRole("option", { name: /^Share link/ })).toBeVisible();
+
+    await userEvent.fill(input, "rename thread");
+    const renameOption = page.getByRole("option", { name: /^Rename thread/ });
+    await expect.element(renameOption).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+
+    const renameInput = page.getByPlaceholder("Thread title");
+    await expect.element(renameInput).toHaveValue("Original title");
+    await expect.element(page.getByRole("button", { name: "Save (Enter)" })).toBeVisible();
   });
 });

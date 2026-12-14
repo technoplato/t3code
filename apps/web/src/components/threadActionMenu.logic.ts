@@ -445,7 +445,7 @@ export function buildThreadActionMenuItems(
       ? (() => {
           const inlineAssets = state.inlineAssetsMenu;
           const expandedLabel = resolve(
-            msg("Expanded", { $context: "inline asset preview state" }),
+            msg("Thumbnails", { $context: "inline asset preview state" }),
           );
           const collapsedLabel = resolve(
             msg("Links only", { $context: "inline asset preview state" }),

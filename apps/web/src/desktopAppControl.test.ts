@@ -142,6 +142,7 @@ function makeDeps(initial?: {
   const sendMessageToThread = vi.fn(async () => true);
   const interrupt = vi.fn(async () => true);
   const toggleRightPanel = vi.fn(() => true);
+  const toggleThreadPanel = vi.fn(() => true);
   const toggleTerminal = vi.fn(() => true);
   const toggleSidebar = vi.fn();
   const updateSettings = vi.fn(async (patch: Partial<DesktopControlSettingsSnapshot>) => {
@@ -203,6 +204,7 @@ function makeDeps(initial?: {
       sendMessage,
       interrupt,
       toggleRightPanel,
+      toggleThreadPanel,
       toggleTerminal,
     }),
     getSidebarControl: () => ({ toggleSidebar }),
@@ -221,6 +223,7 @@ function makeDeps(initial?: {
       sendMessageToThread,
       interrupt,
       toggleRightPanel,
+      toggleThreadPanel,
       toggleTerminal,
       toggleSidebar,
       updateSettings,

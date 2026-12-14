@@ -468,7 +468,7 @@ export function useThreadHeaderTitleMenu(input: {
             id: "inline-assets",
             title: gt("Inline previews"),
             subtitle: effectiveInlineAssetsExpanded
-              ? gt("Expanded", { $context: "inline asset preview state" })
+              ? gt("Thumbnails", { $context: "inline asset preview state" })
               : gt("Links only", { $context: "inline asset preview state" }),
             icon: "doc.richtext",
             items: [
@@ -479,7 +479,7 @@ export function useThreadHeaderTitleMenu(input: {
                 items: [
                   {
                     id: "inline-assets:thread:expanded",
-                    title: gt("Expanded", { $context: "inline asset preview state" }),
+                    title: gt("Thumbnails", { $context: "inline asset preview state" }),
                     selected: effectiveInlineAssetsExpanded,
                     onPress: () => {
                       setMobileThreadInlineAssetsExpanded(
@@ -521,7 +521,7 @@ export function useThreadHeaderTitleMenu(input: {
                 items: [
                   {
                     id: "inline-assets:global:expanded",
-                    title: gt("Expanded", { $context: "inline asset preview state" }),
+                    title: gt("Thumbnails", { $context: "inline asset preview state" }),
                     selected: globalInlineAssetsExpanded,
                     onPress: () => {
                       markMobileGlobalInlineAssetsChange(threadKey);

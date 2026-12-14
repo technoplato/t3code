@@ -1742,7 +1742,7 @@ function ExpandInlineAssetsByDefaultRow() {
     <SettingsRow
       {...setting("expand-inline-assets-by-default")}
       description={gt(
-        "Automatically show rich inline previews for linked images, GIFs, PDF first pages, and Markdown documents in chat. Can also be overridden per thread from the thread menu.",
+        "Show compact thumbnail previews for linked images, GIFs, PDF first pages, and Markdown documents beneath messages. Can also be overridden per thread from the thread menu.",
       )}
       resetAction={
         settings.expandInlineAssetsByDefault !==

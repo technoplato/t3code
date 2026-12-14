@@ -1190,6 +1190,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const runs = useStableHandoffRuns(runsProp);
   const minimapItems = deriveTimelineMinimapItems(rows);
   const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
+  const activeJumpRowIndex =
+    activeJumpMessageId === null ? -1 : messageJumpRowIndex(rows, activeJumpMessageId);
+  const activeJumpReadyToLand = activeJumpRowIndex >= 0;
   const restoreRowIndex =
     restoringThreadPosition && effectiveRememberedPosition?.atEnd === false
       ? rows.findIndex((row) => row.id === effectiveRememberedPosition.rowId)
@@ -1259,12 +1262,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
       listIdentityKey,
       listOpenedOn,
       rememberedPosition: effectiveRememberedPosition,
-      citationPending: citationRequest !== null || activeJump !== null,
+      citationPending: citationRequest !== null || activeJumpReadyToLand,
       releaseForFind: findOpenAtOpening,
       onPositioned: setPositionedThreadKey,
     });
   }, [
-    activeJump,
+    activeJumpReadyToLand,
     citationRequest,
     effectiveRememberedPosition,
     findOpenAtOpening,
@@ -1598,11 +1601,22 @@ const ConversationTimeline = memo(function ConversationTimeline({
     scheduleMinimapRefresh();
   };
 
+  // The content lane only changes width with the viewport or the chat width
+  // setting, never with streamed content; measuring per content frame would
+  // force a layout on every chunk.
+  const measuredLaneWidthRef = useRef<number | null>(null);
   const measureTimelineGutter = (viewportElement: HTMLElement) => {
+    const rootElement = viewportElement.querySelector<HTMLElement>("[data-timeline-root]");
+    if (!rootElement) {
+      // Rows have not mounted yet (e.g. mid thread switch); clear the cached lane width so the
+      // first mounted row's ResizeObserver always recomputes the real gutter.
+      measuredLaneWidthRef.current = null;
+      return;
+    }
     const viewportWidth = viewportElement.getBoundingClientRect().width;
-    const contentWidth =
-      viewportElement.querySelector<HTMLElement>("[data-timeline-root]")?.getBoundingClientRect()
-        .width ?? viewportWidth;
+    const contentWidth = rootElement.getBoundingClientRect().width;
+    if (viewportWidth <= 0 || contentWidth <= 0) return;
+    measuredLaneWidthRef.current = contentWidth;
     const nextHasPersistentGutter = resolveTimelineMinimapHasPersistentGutter(
       viewportWidth,
       contentWidth,
@@ -1620,34 +1634,36 @@ const ConversationTimeline = memo(function ConversationTimeline({
     if (laidOutData === rows) {
       setSettlingListIdentity((current) => (current === listIdentityKey ? null : current));
     }
+    if (measuredLaneWidthRef.current === null && timelineViewportElement) {
+      measureTimelineGutter(timelineViewportElement);
+    }
     handleScroll();
   });
-  // The content lane only changes width with the viewport or the chat width
-  // setting, never with streamed content; measuring per content frame would
-  // force a layout on every chunk.
-  const measuredLaneWidthRef = useRef<number | null>(null);
   const observeLaneWidth = (lane: HTMLDivElement | null) => {
     if (!lane) return;
     return observeResize(lane, (entries) => {
       const width = entries.at(-1)?.contentRect.width;
       if (width === undefined || width === measuredLaneWidthRef.current) return;
-      measuredLaneWidthRef.current = width;
       const viewportElement = lane.closest<HTMLElement>("[data-assistant-citation-viewport]");
       if (viewportElement) measureTimelineGutter(viewportElement);
     });
   };
-  const attachTimelineViewportElement = (viewportElement: HTMLDivElement | null) => {
-    setTimelineViewportElement(viewportElement);
-    if (!viewportElement) return;
-    const stopObserving = observeResize(viewportElement, () => {
-      measureTimelineGutter(viewportElement);
-      scheduleMinimapRefresh();
-    });
-    return () => {
-      stopObserving();
-      setTimelineViewportElement(null);
-    };
-  };
+  const attachTimelineViewportElement = useStableCallback(
+    (viewportElement: HTMLDivElement | null) => {
+      measuredLaneWidthRef.current = null;
+      setTimelineViewportElement(viewportElement);
+      if (!viewportElement) return;
+      const stopObserving = observeResize(viewportElement, () => {
+        measureTimelineGutter(viewportElement);
+        scheduleMinimapRefresh();
+      });
+      return () => {
+        stopObserving();
+        measuredLaneWidthRef.current = null;
+        setTimelineViewportElement(null);
+      };
+    },
+  );
 
   // Built from props after the last hook so the compiler can memoize the row context; a map
   // made before a hook would rebuild it, and re-render every row, on each streamed update.
@@ -1950,7 +1966,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
 
   useTimelineMessageJump({
     jump: activeJump,
-    rowIndex: activeJumpMessageId === null ? -1 : messageJumpRowIndex(rows, activeJumpMessageId),
+    rowIndex: activeJumpRowIndex,
     // After the opening restore, which would otherwise pull the list back.
     listReady: findListReady && !restoringThreadPosition,
     listRef,
@@ -2097,7 +2113,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               initialScrollAtEnd={
                 !findActive &&
                 citationRequest === null &&
-                activeJump === null &&
+                !activeJumpReadyToLand &&
                 effectiveRememberedPosition?.atEnd !== false
               }
               // Legend needs a data refresh to mount new pins without a scroll event.
@@ -2108,7 +2124,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
               maintainScrollAtEnd={
                 citationPositioning ||
-                activeJump !== null ||
+                activeJumpReadyToLand ||
                 (restoringThreadPosition && effectiveRememberedPosition?.atEnd === false) ||
                 anchoredEndSpace ||
                 !liveFollowEnabled ||
@@ -2121,7 +2137,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               maintainVisibleContentPosition={
                 findActive ||
                 citationPositioning ||
-                activeJump !== null ||
+                activeJumpReadyToLand ||
                 (restoringThreadPosition && effectiveRememberedPosition?.atEnd === false)
                   ? false
                   : maintainVisibleContentPosition

@@ -150,9 +150,9 @@ export function ToolCallsAppearanceSection() {
             }}
           />
           <SettingsSwitchRow
-            label={gt("Expand inline previews by default")}
+            label={gt("Show inline preview thumbnails by default")}
             subtitle={gt(
-              "Preview linked images, GIFs, PDF first pages, and Markdown documents inline in chat",
+              "Show compact thumbnail previews for linked images, GIFs, PDF first pages, and Markdown documents beneath messages",
             )}
             value={expandInlineAssetsByDefault}
             disabled={!loaded}

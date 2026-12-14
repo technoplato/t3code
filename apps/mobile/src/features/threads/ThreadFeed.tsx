@@ -2748,6 +2748,7 @@ function renderFeedEntry(
               <ThreadInlineAssetPreviews
                 markdown={renderedText}
                 enabled={props.expandInlineAssetsByDefault}
+                bleed={false}
                 environmentId={props.environmentId}
                 threadId={props.threadId}
                 workspaceRoot={props.workspaceRoot}
@@ -2880,6 +2881,7 @@ function renderFeedEntry(
             <ThreadInlineAssetPreviews
               markdown={renderedText}
               enabled={props.expandInlineAssetsByDefault}
+              isStreaming={Boolean(message.streaming)}
               environmentId={props.environmentId}
               threadId={props.threadId}
               workspaceRoot={props.workspaceRoot}

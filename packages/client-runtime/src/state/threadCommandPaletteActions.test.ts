@@ -50,11 +50,24 @@ describe("buildCurrentThreadPaletteActions", () => {
       "thread-thinking",
       "thread-tool-calls",
       "thread-inline-assets",
+      "rename",
       "pin",
       "mark-unread",
       "regenerate-title",
+      "copy-thread-id",
       "archive",
+      "delete",
     ]);
+
+    const inlineAssets = items.find((item) => item.id === "thread-inline-assets");
+    expect(inlineAssets?.kind).toBe("submenu");
+    if (inlineAssets?.kind === "submenu") {
+      expect(inlineAssets.detail).toBe("Thumbnails");
+      expect(inlineAssets.groups[0]?.items.map((item) => item.title)).toEqual([
+        "Thumbnails",
+        "Links only",
+      ]);
+    }
 
     const snooze = items.find((item) => item.id === "thread-snooze");
     expect(snooze?.kind).toBe("submenu");
@@ -109,6 +122,44 @@ describe("buildCurrentThreadPaletteActions", () => {
       "thread-tool-calls",
       "thread-inline-assets",
       "mark-unread",
+      "copy-thread-id",
+    ]);
+
+    const fullContext = buildCurrentThreadPaletteActions(
+      baseInput({
+        canOpenInNewWindow: true,
+        canTurnIntoProject: true,
+        branch: "feat/custom",
+        hasWorkspacePath: true,
+        autoSettleEnabled: false,
+        supports: {
+          settlement: true,
+          autoSettleOptOut: true,
+          snooze: true,
+          pinning: true,
+          titleRegeneration: true,
+        },
+      }),
+    );
+    expect(fullContext.map((item) => item.id)).toEqual([
+      "settle",
+      "thread-snooze",
+      "thread-thinking",
+      "thread-tool-calls",
+      "thread-inline-assets",
+      "thread-auto-settle",
+      "rename",
+      "open-in-new-window",
+      "new-thread-on-branch",
+      "turn-into-project",
+      "pin",
+      "mark-unread",
+      "regenerate-title",
+      "copy-path",
+      "copy-branch",
+      "copy-thread-id",
+      "archive",
+      "delete",
     ]);
   });
 });

@@ -90,7 +90,10 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             />
           </AssistantCitationSource>
         </div>
-        <TimelineInlineAssetPreviews markdown={messageText} />
+        <TimelineInlineAssetPreviews
+          markdown={messageText}
+          isStreaming={Boolean(row.message.streaming)}
+        />
         {ctx.onOpenTurnDiff ? (
           <AssistantChangedFilesSection
             turnSummary={row.assistantTurnDiffSummary}

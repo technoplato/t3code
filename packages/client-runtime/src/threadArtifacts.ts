@@ -5,7 +5,10 @@ import type {
   MessageId,
   ThreadId,
 } from "@t3tools/contracts";
+import { mFallback, msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 import { imageMimeType } from "@t3tools/shared/image";
+import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { extractMarkdownLinkHrefs, parseMarkdownFileLink } from "@t3tools/shared/markdownLinks";
 import { mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
 import { fileBasename } from "@t3tools/shared/path";
@@ -997,4 +1000,245 @@ export function extractInlinePreviewLinks(
   }
 
   return results;
+}
+
+export interface MarkdownThumbnailPreview {
+  readonly heading: string | null;
+  readonly excerpt: string;
+  readonly empty: boolean;
+}
+
+function stripInlineMarkdownSyntax(line: string): string {
+  return line
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/(^|\s)\*([^*\n]+)\*(?=\s|[.,;:!?)]|$)/g, "$1$2")
+    .replace(/(^|\s)_([^_\n]+)_(?=\s|[.,;:!?)]|$)/g, "$1$2")
+    .replace(/^\s*>\s?/, "")
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isMarkdownDividerOrTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (trimmed.length === 0) return true;
+  if (/^[-*_]{3,}$/.test(trimmed)) return true;
+  if (/^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(trimmed)) return true;
+  return false;
+}
+
+function normalizeTableRow(line: string): string {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return trimmed;
+  const cells = trimmed
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((cell) => cell.trim())
+    .filter((cell) => cell.length > 0);
+  return cells.join(" · ");
+}
+
+/**
+ * Extracts a compact plain-text paper thumbnail preview (heading + ~220 char excerpt)
+ * from raw Markdown, stripping frontmatter and syntax markers so timeline cards stay
+ * fixed-height and never mount Shiki or nested Markdown renderers.
+ */
+export function extractMarkdownThumbnailPreview(
+  rawMarkdown: string,
+  maxExcerptChars = 220,
+): MarkdownThumbnailPreview {
+  const unmasked = maskMarkdownFrontmatter(rawMarkdown).trim();
+  if (unmasked.length === 0) {
+    return { heading: null, excerpt: "", empty: true };
+  }
+
+  let heading: string | null = null;
+  const excerptLines: string[] = [];
+  let inFence = false;
+
+  for (const rawLine of unmasked.split(/\r?\n/)) {
+    if (/^\s*(?:`{3,}|~{3,})/.test(rawLine)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (isMarkdownDividerOrTableSeparator(rawLine)) continue;
+
+    if (!inFence) {
+      const headingMatch = /^\s*#{1,6}\s+(.+?)\s*#*$/.exec(rawLine);
+      if (headingMatch) {
+        const cleanedHeading = stripInlineMarkdownSyntax(headingMatch[1] ?? "");
+        if (cleanedHeading.length > 0) {
+          if (heading === null && excerptLines.length === 0) {
+            heading = cleanedHeading;
+          } else {
+            excerptLines.push(cleanedHeading);
+          }
+        }
+        continue;
+      }
+    }
+
+    const cleaned = stripInlineMarkdownSyntax(inFence ? rawLine : normalizeTableRow(rawLine));
+    if (cleaned.length > 0) {
+      excerptLines.push(cleaned);
+    }
+    if (excerptLines.length >= 6) break;
+  }
+
+  if (heading === null && excerptLines.length === 0) {
+    return { heading: null, excerpt: "", empty: true };
+  }
+
+  const joined = excerptLines.join("\n").trim();
+  const excerpt =
+    joined.length > maxExcerptChars ? `${joined.slice(0, maxExcerptChars - 1).trimEnd()}…` : joined;
+
+  return {
+    heading:
+      heading !== null && heading.length > 64 ? `${heading.slice(0, 63).trimEnd()}…` : heading,
+    excerpt,
+    empty: false,
+  };
+}
+
+export interface InlinePreviewDisplayLabel {
+  readonly stem: string;
+  readonly ext: string;
+  readonly fullName: string;
+  readonly context: string;
+  readonly fullPath: string;
+}
+
+function splitFilenameParts(name: string): { readonly stem: string; readonly ext: string } {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot === name.length - 1 || name.length - dot > 10) {
+    return { stem: name, ext: "" };
+  }
+  return {
+    stem: name.slice(0, dot),
+    ext: name.slice(dot),
+  };
+}
+
+function fallbackKindLabel(link: InlinePreviewLink, resolve: MFunctionType): string {
+  switch (link.kind) {
+    case "markdown":
+      return resolve(msg("Markdown", { $context: "file kind fallback label" }));
+    case "pdf":
+      return resolve(msg("PDF", { $context: "file kind fallback label" }));
+    case "image":
+      return link.mimeType === "image/gif"
+        ? resolve(msg("GIF", { $context: "file kind fallback label" }))
+        : resolve(msg("Image", { $context: "file kind fallback label" }));
+  }
+}
+
+function parentPathSegmentsForLink(
+  link: InlinePreviewLink,
+  workspaceRoot: string | null | undefined,
+): {
+  readonly segments: ReadonlyArray<string>;
+  readonly fullPath: string;
+  readonly host: string | null;
+} {
+  const rawPath =
+    link.subtitle ??
+    (link.kind === "markdown" ? link.path : link.kind === "pdf" ? link.path : link.path);
+  if (rawPath && rawPath.trim().length > 0) {
+    const normalizedPath = rawPath.replace(/\\/g, "/").replace(/\/+$/, "");
+    const normalizedRoot = workspaceRoot?.replace(/\\/g, "/").replace(/\/+$/, "") ?? "";
+    const relative =
+      normalizedRoot.length > 0 && normalizedPath.startsWith(`${normalizedRoot}/`)
+        ? normalizedPath.slice(normalizedRoot.length + 1)
+        : normalizedPath.replace(/^\/+/, "");
+    const parts = relative.split("/").filter((part) => part.length > 0);
+    return {
+      segments: parts.slice(0, -1),
+      fullPath: relative || normalizedPath,
+      host: null,
+    };
+  }
+  if (/^https?:\/\//i.test(link.href)) {
+    try {
+      const url = new URL(link.href);
+      return { segments: [], fullPath: link.href, host: url.hostname };
+    } catch {
+      return { segments: [], fullPath: link.href, host: null };
+    }
+  }
+  return { segments: [], fullPath: link.title, host: null };
+}
+
+function formatParentContext(segments: ReadonlyArray<string>, depth: number): string {
+  if (segments.length === 0) return "";
+  if (segments.length <= depth) {
+    return segments.join("/");
+  }
+  return `…/${segments.slice(-depth).join("/")}`;
+}
+
+/**
+ * Produces caption line 1 (stem + pinned extension) and disambiguated line 2 parent-path
+ * context for every tile in an inline preview rail (so duplicate `README.md` tiles always
+ * display their distinct directory paths).
+ */
+export function disambiguateInlinePreviewLabels(
+  links: ReadonlyArray<InlinePreviewLink>,
+  workspaceRoot?: string | null,
+  resolve: MFunctionType = mFallback,
+): ReadonlyArray<InlinePreviewDisplayLabel> {
+  const entries = links.map((link) => {
+    const { stem, ext } = splitFilenameParts(link.title);
+    const meta = parentPathSegmentsForLink(link, workspaceRoot);
+    return {
+      link,
+      stem,
+      ext,
+      fullName: link.title,
+      segments: meta.segments,
+      fullPath: meta.fullPath,
+      host: meta.host,
+      depth: Math.min(2, meta.segments.length),
+    };
+  });
+
+  const contextFor = (entry: (typeof entries)[number]): string => {
+    if (entry.segments.length > 0) {
+      return formatParentContext(entry.segments, entry.depth);
+    }
+    if (entry.host) return entry.host;
+    return fallbackKindLabel(entry.link, resolve);
+  };
+
+  // Expand parent directory depth for any colliding (fullName, context) pair until unique.
+  for (let pass = 0; pass < 8; pass += 1) {
+    const counts = new Map<string, number>();
+    for (const entry of entries) {
+      const key = `${entry.fullName.toLowerCase()}\0${contextFor(entry).toLowerCase()}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    let widened = false;
+    for (const entry of entries) {
+      const key = `${entry.fullName.toLowerCase()}\0${contextFor(entry).toLowerCase()}`;
+      if ((counts.get(key) ?? 0) > 1 && entry.depth < entry.segments.length) {
+        entry.depth += 1;
+        widened = true;
+      }
+    }
+    if (!widened) break;
+  }
+
+  return entries.map((entry) => ({
+    stem: entry.stem,
+    ext: entry.ext,
+    fullName: entry.fullName,
+    context: contextFor(entry),
+    fullPath: entry.fullPath,
+  }));
 }

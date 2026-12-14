@@ -19,6 +19,7 @@ import {
 import type { ServerConfig } from "@t3tools/contracts";
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 import { AsyncResult } from "effect/reactivity";
+import * as Clipboard from "expo-clipboard";
 import { useGT, useMessages } from "gt-react-native";
 
 import type { AppSymbolName } from "../../components/ui/AppSymbol";
@@ -76,6 +77,8 @@ function resolveSnoozeSelectionAtNow(
 
 function mobileIconFor(icon: CurrentThreadPaletteIcon): AppSymbolName {
   switch (icon) {
+    case "rename":
+      return "pencil";
     case "settle":
       return "checkmark.circle";
     case "unsettle":
@@ -90,6 +93,8 @@ function mobileIconFor(icon: CurrentThreadPaletteIcon): AppSymbolName {
       return "wrench.and.screwdriver";
     case "inline-assets":
       return "doc.richtext";
+    case "auto-settle":
+      return "timer";
     case "pin":
       return "pin";
     case "unpin":
@@ -98,8 +103,22 @@ function mobileIconFor(icon: CurrentThreadPaletteIcon): AppSymbolName {
       return "envelope.badge";
     case "regenerate-title":
       return "arrow.clockwise";
+    case "open-in-new-window":
+      return "square.split.2x1";
+    case "new-thread-on-branch":
+      return "square.and.pencil";
+    case "turn-into-project":
+      return "folder.badge.plus";
+    case "copy-path":
+      return "folder";
+    case "copy-branch":
+      return "arrow.triangle.branch";
+    case "copy-thread-id":
+      return "doc.on.doc";
     case "archive":
       return "archivebox";
+    case "delete":
+      return "trash";
   }
 }
 
@@ -114,8 +133,11 @@ export function useMobileCommandPaletteThreadActions(input: {
   const { activeThread, serverConfig, nowMs, onRequestCustomSnooze } = input;
   const {
     archiveThread,
+    confirmDeleteThread,
     pinThread,
     regenerateThreadTitle,
+    renameThread,
+    setThreadAutoSettle,
     settleThread,
     snoozeThread,
     unpinThread,
@@ -192,14 +214,19 @@ export function useMobileCommandPaletteThreadActions(input: {
   const descriptors = buildCurrentThreadPaletteActions(
     {
       canOperate: true,
+      canRename: true,
+      branch: activeThread.branch ?? null,
+      hasWorkspacePath: Boolean(activeThread.worktreePath),
       isPinned: activeThread.pinnedAt != null,
       isSettled,
+      autoSettleEnabled: activeThread.autoSettleDisabledAt == null,
       isSnoozed,
       canSnoozeNow,
       isRegeneratingTitle: activeThread.titleRegeneration != null,
       isRunning: !threadCanArchive(activeThread.runtime),
       supports: {
         settlement: configLoaded,
+        autoSettleOptOut: serverConfig?.environment.capabilities.threadAutoSettleOptOut === true,
         snooze: configLoaded,
         pinning: configLoaded,
         titleRegeneration: configLoaded,
@@ -319,6 +346,9 @@ export function useMobileCommandPaletteThreadActions(input: {
     }
 
     switch (actionId) {
+      case "rename":
+        renameThread(activeThread);
+        return;
       case "settle":
         void settleThread(activeThread);
         return;
@@ -327,6 +357,10 @@ export function useMobileCommandPaletteThreadActions(input: {
         return;
       case "unsnooze":
         void unsnoozeThread(activeThread);
+        return;
+      case "auto-settle:enabled":
+      case "auto-settle:disabled":
+        void setThreadAutoSettle(activeThread, actionId === "auto-settle:enabled");
         return;
       case "pin":
         void pinThread(activeThread);
@@ -343,8 +377,28 @@ export function useMobileCommandPaletteThreadActions(input: {
       case "regenerate-title":
         void regenerateThreadTitle(activeThread);
         return;
+      case "copy-path":
+        if (activeThread.worktreePath) {
+          void Clipboard.setStringAsync(activeThread.worktreePath);
+        }
+        return;
+      case "copy-branch":
+        if (activeThread.branch) {
+          void Clipboard.setStringAsync(activeThread.branch);
+        }
+        return;
+      case "copy-thread-id":
+        void Clipboard.setStringAsync(String(activeThread.id));
+        return;
       case "archive":
         void archiveThread(activeThread);
+        return;
+      case "delete":
+        confirmDeleteThread(activeThread);
+        return;
+      case "open-in-new-window":
+      case "new-thread-on-branch":
+      case "turn-into-project":
         return;
     }
   };

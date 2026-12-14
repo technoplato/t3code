@@ -3466,6 +3466,10 @@ export default function ChatView(props: ChatViewProps) {
     toggleRightPanelStable();
     return true;
   });
+  const desktopToggleThreadPanelStable = useStableCallback(() => {
+    toggleThreadPanelStable();
+    return true;
+  });
   const desktopToggleTerminalStable = useStableCallback(() => {
     toggleTerminalVisibilityStable();
     return true;
@@ -3481,6 +3485,7 @@ export default function ChatView(props: ChatViewProps) {
       sendMessage: desktopSendMessageStable,
       interrupt: desktopInterruptStable,
       toggleRightPanel: desktopToggleRightPanelStable,
+      toggleThreadPanel: desktopToggleThreadPanelStable,
       toggleTerminal: desktopToggleTerminalStable,
     });
   }, [
@@ -3492,6 +3497,7 @@ export default function ChatView(props: ChatViewProps) {
     desktopSendMessageStable,
     desktopInterruptStable,
     desktopToggleRightPanelStable,
+    desktopToggleThreadPanelStable,
     desktopToggleTerminalStable,
   ]);
   const sendPreviewAnnotation = (
@@ -3638,6 +3644,19 @@ export default function ChatView(props: ChatViewProps) {
         message.inputIntent === "queued_turn" &&
         !serverProjection?.messages.some((committed) => committed.id === message.id),
     );
+  const navigableTimelineMessageCount = serverProjection
+    ? serverProjection.messages.reduce(
+        (count, message) => (message.role !== "system" ? count + 1 : count),
+        0,
+      )
+    : draftTimelineEntries.reduce(
+        (count, entry) =>
+          entry.kind === "message" && entry.message.role !== "system" ? count + 1 : count,
+        0,
+      );
+  const hasNavigableTimelineMessages =
+    navigableTimelineMessageCount >= 2 ||
+    (navigableTimelineMessageCount >= 1 && showScrollToBottom);
   const scrollToEndSummary =
     [
       childInputNow?.waitingLabel ?? null,
@@ -4053,16 +4072,33 @@ export default function ChatView(props: ChatViewProps) {
                 />
               </WorkspaceMutationIdContext>
 
-              {showScrollToBottom && !isThreadFindActive && (
-                <ScrollToEndButton
-                  bottom={scrollToEndClearance + 4}
-                  summary={scrollToEndSummary}
-                  onScrollToEnd={() => {
-                    recordSyncedScrollAtEnd();
-                    scrollToEnd(true);
-                  }}
-                />
-              )}
+              {!isThreadFindActive &&
+                !isDraftHeroState &&
+                !threadDetailLoading &&
+                (showScrollToBottom || hasNavigableTimelineMessages) && (
+                  <ScrollToEndButton
+                    bottom={scrollToEndClearance + 4}
+                    showScrollToEnd={showScrollToBottom}
+                    summary={scrollToEndSummary}
+                    onScrollToEnd={() => {
+                      recordSyncedScrollAtEnd();
+                      scrollToEnd(true);
+                    }}
+                    showMessageNavigation={hasNavigableTimelineMessages}
+                    canStepNext={showScrollToBottom}
+                    previousShortcutLabel={shortcutLabelForCommand(
+                      keybindings,
+                      "chat.previousMessage",
+                    )}
+                    nextShortcutLabel={shortcutLabelForCommand(keybindings, "chat.nextMessage")}
+                    onPreviousMessage={() => {
+                      navigateToAdjacentMessageStable("previous");
+                    }}
+                    onNextMessage={() => {
+                      navigateToAdjacentMessageStable("next");
+                    }}
+                  />
+                )}
             </div>
 
             <div

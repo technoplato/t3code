@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import {
@@ -15,7 +15,11 @@ import {
   type CurrentThreadPaletteItemDescriptor,
 } from "@t3tools/client-runtime/state/thread-command-palette-actions";
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type ScopedThreadRef,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { msg, useMessages } from "gt-react";
 import {
   AlarmClockIcon,
@@ -24,25 +28,41 @@ import {
   CheckIcon,
   CircleCheckIcon,
   ClockIcon,
+  ExternalLinkIcon,
   FileTextIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  GitBranchIcon,
+  HashIcon,
   MailOpenIcon,
+  MessageSquarePlusIcon,
+  PencilIcon,
   PinIcon,
   PinOffIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  TimerIcon,
+  Trash2Icon,
   WrenchIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
+import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useClientSettings } from "../hooks/useSettings";
-import { useThreadActions } from "../hooks/useThreadActions";
+import { canTurnThreadIntoProject, useThreadActions } from "../hooks/useThreadActions";
 import { m } from "../i18n/messages";
+import { canOpenThreadInNewWindow, openThreadInNewWindow } from "../lib/openThreadInNewWindow";
 import {
   handleThreadWorkLogMenuAction,
   readThreadWorkLogMenuState,
 } from "../lib/threadWorkLogMenu";
 import { readLocalApi } from "../localApi";
-import { readEnvironmentServerConfigLoaded } from "../state/entities";
+import {
+  readEnvironmentServerConfigLoaded,
+  readEnvironmentSupportsAutoSettleOptOut,
+  readThreadShell,
+} from "../state/entities";
 import { useEnvironmentScope } from "../state/session";
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -67,6 +87,7 @@ const CURRENT_THREAD_SUBMENU_GROUP_PREFIXES = [
   "thread-thinking",
   "thread-tool-calls",
   "thread-inline-assets",
+  "thread-auto-settle",
 ] as const;
 
 function failureToast(title: string, error: unknown) {
@@ -81,6 +102,8 @@ function failureToast(title: string, error: unknown) {
 
 function renderPaletteIcon(icon: CurrentThreadPaletteIcon, className: string): ReactNode {
   switch (icon) {
+    case "rename":
+      return <PencilIcon className={className} />;
     case "settle":
       return <CircleCheckIcon className={className} />;
     case "unsettle":
@@ -95,6 +118,8 @@ function renderPaletteIcon(icon: CurrentThreadPaletteIcon, className: string): R
       return <WrenchIcon className={className} />;
     case "inline-assets":
       return <FileTextIcon className={className} />;
+    case "auto-settle":
+      return <TimerIcon className={className} />;
     case "pin":
       return <PinIcon className={className} />;
     case "unpin":
@@ -103,8 +128,22 @@ function renderPaletteIcon(icon: CurrentThreadPaletteIcon, className: string): R
       return <MailOpenIcon className={className} />;
     case "regenerate-title":
       return <RefreshCwIcon className={className} />;
+    case "open-in-new-window":
+      return <ExternalLinkIcon className={className} />;
+    case "new-thread-on-branch":
+      return <MessageSquarePlusIcon className={className} />;
+    case "turn-into-project":
+      return <FolderPlusIcon className={className} />;
+    case "copy-path":
+      return <FolderIcon className={className} />;
+    case "copy-branch":
+      return <GitBranchIcon className={className} />;
+    case "copy-thread-id":
+      return <HashIcon className={className} />;
     case "archive":
       return <ArchiveIcon className={className} />;
+    case "delete":
+      return <Trash2Icon className={className} />;
   }
 }
 
@@ -113,7 +152,13 @@ function isCurrentThreadSubmenuGroup(groupValue: string | undefined): boolean {
   return CURRENT_THREAD_SUBMENU_GROUP_PREFIXES.some((prefix) => groupValue.startsWith(prefix));
 }
 
-export function useCommandPaletteCurrentThreadItems(activeThread: SidebarThreadSummary | null): {
+export function useCommandPaletteCurrentThreadItems(
+  activeThread: SidebarThreadSummary | null,
+  options?: {
+    readonly activeProjectCwd?: string | null;
+    readonly onStartRenameThread?: (thread: SidebarThreadSummary) => void;
+  },
+): {
   readonly items: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
   readonly resolveSubmenuGroups: (
     firstGroupValue: string | undefined,
@@ -123,6 +168,7 @@ export function useCommandPaletteCurrentThreadItems(activeThread: SidebarThreadS
   const [openedAt] = useState(() => new Date());
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
+  const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   // Subscribe to per-thread and global work-log preference stores so checkmarks update live.
   useClientSettings((s) => s.thinkingVisibility);
   useClientSettings((s) => s.toolCallVisibility);
@@ -144,11 +190,29 @@ export function useCommandPaletteCurrentThreadItems(activeThread: SidebarThreadS
     unsnoozeThread,
     pinThread,
     confirmAndUnpinThread,
+    setThreadAutoSettle,
     archiveThread,
+    deleteThread,
     markThreadUnread,
+    turnThreadIntoProject,
   } = useThreadActions();
+  const handleNewThread = useNewThreadHandler();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
+  });
+  const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
+    onError: (error) => failureToast(m(msg("Failed to copy path")), error),
+  });
+  const { copyToClipboard: copyBranchToClipboard } = useCopyToClipboard<{ branch: string }>({
+    target: {
+      target: "branch name",
+      unavailableMessage: msg("Clipboard API is unavailable while copying branch name."),
+      failureMessage: msg("Failed to copy branch name to the clipboard."),
+    },
+    onError: (error) => failureToast(m(msg("Failed to copy branch")), error),
+  });
+  const { copyToClipboard: copyThreadIdToClipboard } = useCopyToClipboard<{ threadId: ThreadId }>({
+    onError: (error) => failureToast(m(msg("Failed to copy thread ID")), error),
   });
 
   if (activeThread === null) {
@@ -162,21 +226,32 @@ export function useCommandPaletteCurrentThreadItems(activeThread: SidebarThreadS
   const now = openedAt;
   const nowIso = now.toISOString();
   const configLoaded = readEnvironmentServerConfigLoaded(activeThread.environmentId);
+  const supportsAutoSettleOptOut = readEnvironmentSupportsAutoSettleOptOut(
+    activeThread.environmentId,
+  );
   const snoozePresets = resolveSnoozePresets(now, timestampFormat, activeThread.environmentId);
   const workLogMenu = readThreadWorkLogMenuState(threadRef);
   const isRegeneratingTitle = activeThread.titleRegeneration != null;
+  const workspacePath = activeThread.worktreePath ?? options?.activeProjectCwd ?? null;
 
   const descriptors = buildCurrentThreadPaletteActions(
     {
       canOperate,
+      canRename: options?.onStartRenameThread !== undefined,
+      canOpenInNewWindow: canOpenThreadInNewWindow(),
+      canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+      branch: activeThread.branch ?? null,
+      hasWorkspacePath: Boolean(workspacePath),
       isPinned: activeThread.pinnedAt != null,
       isSettled: configLoaded && activeThread.settledOverride === "settled",
+      autoSettleEnabled: activeThread.autoSettleDisabledAt == null,
       isSnoozed: configLoaded && effectiveSnoozed(activeThread, { now: nowIso }),
       canSnoozeNow: canSnooze(activeThread, { now: nowIso }),
       isRegeneratingTitle,
       isRunning: !threadRuntimeCanArchive(activeThread.runtime),
       supports: {
         settlement: configLoaded,
+        autoSettleOptOut: supportsAutoSettleOptOut,
         snooze: configLoaded,
         pinning: configLoaded,
         titleRegeneration: configLoaded,
@@ -220,6 +295,9 @@ export function useCommandPaletteCurrentThreadItems(activeThread: SidebarThreadS
       return;
     }
     switch (actionId) {
+      case "rename":
+        options?.onStartRenameThread?.(activeThread);
+        return;
       case "settle":
         await reportFailure(m(msg("Failed to settle thread")), () => settleThread(threadRef));
         return;
@@ -228,6 +306,12 @@ export function useCommandPaletteCurrentThreadItems(activeThread: SidebarThreadS
         return;
       case "unsnooze":
         await reportFailure(m(msg("Failed to wake thread")), () => unsnoozeThread(threadRef));
+        return;
+      case "auto-settle:enabled":
+      case "auto-settle:disabled":
+        await reportFailure(m(msg("Failed to update auto-settle")), () =>
+          setThreadAutoSettle(threadRef, actionId === "auto-settle:enabled"),
+        );
         return;
       case "pin":
         await reportFailure(m(msg("Failed to pin thread")), () => pinThread(threadRef));
@@ -239,6 +323,56 @@ export function useCommandPaletteCurrentThreadItems(activeThread: SidebarThreadS
         return;
       case "mark-unread":
         markThreadUnread(threadRef);
+        return;
+      case "open-in-new-window": {
+        const result = await settlePromise(() => openThreadInNewWindow(threadRef));
+        if (result._tag === "Failure") {
+          failureToast(m(msg("Failed to open window")), squashAtomCommandFailure(result));
+        }
+        return;
+      }
+      case "new-thread-on-branch": {
+        const result = await settlePromise(() =>
+          handleNewThread(scopeProjectRef(threadRef.environmentId, activeThread.projectId), {
+            branch: activeThread.branch,
+            worktreePath: activeThread.worktreePath,
+            envMode: activeThread.worktreePath ? "worktree" : "local",
+            startFromOrigin: false,
+          }),
+        );
+        if (result._tag === "Failure") {
+          failureToast(m(msg("Could not create thread")), squashAtomCommandFailure(result));
+        }
+        return;
+      }
+      case "turn-into-project": {
+        const result = await turnThreadIntoProject(threadRef);
+        if (result._tag === "Success") {
+          toastManager.add({
+            type: "success",
+            title: m(msg("Project created")),
+            description: activeThread.title,
+          });
+        } else if (!isAtomCommandInterrupted(result)) {
+          failureToast(
+            m(msg("Could not turn thread into a project")),
+            squashAtomCommandFailure(result),
+          );
+        }
+        return;
+      }
+      case "copy-path":
+        if (workspacePath) {
+          copyPathToClipboard(workspacePath, { path: workspacePath });
+        }
+        return;
+      case "copy-branch":
+        if (activeThread.branch) {
+          copyBranchToClipboard(activeThread.branch, { branch: activeThread.branch });
+        }
+        return;
+      case "copy-thread-id":
+        copyThreadIdToClipboard(activeThread.id, { threadId: activeThread.id });
         return;
       case "regenerate-title": {
         if (isRegeneratingTitle) return;
@@ -279,6 +413,32 @@ export function useCommandPaletteCurrentThreadItems(activeThread: SidebarThreadS
         }
         return;
       }
+      case "delete": {
+        if (confirmThreadDelete) {
+          const api = readLocalApi();
+          if (api) {
+            const confirmed = await settlePromise(() =>
+              api.dialogs.confirm(
+                [
+                  m(msg('Delete thread "{title}"?', { title: activeThread.title })),
+                  m(msg("This permanently clears conversation history for this thread.")),
+                ].join("\n"),
+                { variant: "destructive" },
+              ),
+            );
+            if (confirmed._tag === "Failure" || !confirmed.value) return;
+          }
+        }
+        const deleted = await deleteThread(threadRef);
+        if (
+          deleted._tag === "Failure" &&
+          !isAtomCommandInterrupted(deleted) &&
+          readThreadShell(threadRef) !== null
+        ) {
+          failureToast(m(msg("Failed to delete thread")), squashAtomCommandFailure(deleted));
+        }
+        return;
+      }
     }
   };
 
@@ -292,6 +452,7 @@ export function useCommandPaletteCurrentThreadItems(activeThread: SidebarThreadS
     ...(descriptor.detail ? { description: descriptor.detail } : {}),
     searchTerms: descriptor.searchTerms,
     icon: renderPaletteIcon(descriptor.icon, ITEM_ICON_CLASS),
+    ...(descriptor.id === "rename" ? { keepOpen: true } : {}),
     ...(descriptor.disabled ? { disabled: true } : {}),
     ...(descriptor.checked !== undefined ? { checked: descriptor.checked } : {}),
     ...(descriptor.checked

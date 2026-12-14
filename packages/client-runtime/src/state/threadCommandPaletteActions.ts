@@ -5,6 +5,7 @@ import type { MFunctionType } from "gt-i18n/types";
 import type { SnoozePreset } from "./threadSettled.ts";
 
 export type CurrentThreadPaletteIcon =
+  | "rename"
   | "settle"
   | "unsettle"
   | "snooze"
@@ -12,13 +13,22 @@ export type CurrentThreadPaletteIcon =
   | "thinking"
   | "tool-calls"
   | "inline-assets"
+  | "auto-settle"
   | "pin"
   | "unpin"
   | "mark-unread"
   | "regenerate-title"
-  | "archive";
+  | "open-in-new-window"
+  | "new-thread-on-branch"
+  | "turn-into-project"
+  | "copy-path"
+  | "copy-branch"
+  | "copy-thread-id"
+  | "archive"
+  | "delete";
 
 export type CurrentThreadPaletteActionId =
+  | "rename"
   | "settle"
   | "unsettle"
   | "unsnooze"
@@ -36,17 +46,27 @@ export type CurrentThreadPaletteActionId =
   | "inline-assets:thread:reset"
   | "inline-assets:global:expanded"
   | "inline-assets:global:collapsed"
+  | "auto-settle:enabled"
+  | "auto-settle:disabled"
   | "pin"
   | "unpin"
   | "mark-unread"
   | "regenerate-title"
-  | "archive";
+  | "open-in-new-window"
+  | "new-thread-on-branch"
+  | "turn-into-project"
+  | "copy-path"
+  | "copy-branch"
+  | "copy-thread-id"
+  | "archive"
+  | "delete";
 
 export type CurrentThreadPaletteSubmenuId =
   | "thread-snooze"
   | "thread-thinking"
   | "thread-tool-calls"
-  | "thread-inline-assets";
+  | "thread-inline-assets"
+  | "thread-auto-settle";
 
 export interface CurrentThreadPaletteActionDescriptor {
   readonly kind: "action";
@@ -83,14 +103,21 @@ export type CurrentThreadPaletteItemDescriptor =
 
 export interface CurrentThreadPaletteInput {
   readonly canOperate: boolean;
+  readonly canRename?: boolean;
+  readonly canOpenInNewWindow?: boolean;
+  readonly canTurnIntoProject?: boolean;
+  readonly branch?: string | null;
+  readonly hasWorkspacePath?: boolean;
   readonly isPinned: boolean;
   readonly isSettled: boolean;
+  readonly autoSettleEnabled?: boolean;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly isRegeneratingTitle: boolean;
   readonly isRunning: boolean;
   readonly supports: {
     readonly settlement: boolean;
+    readonly autoSettleOptOut?: boolean;
     readonly snooze: boolean;
     readonly pinning: boolean;
     readonly titleRegeneration: boolean;
@@ -400,16 +427,24 @@ export function buildCurrentThreadPaletteActions(
 
   if (input.inlineAssets !== undefined) {
     const { inlineAssets } = input;
-    const expandedLabel = resolve(msg("Expanded", { $context: "inline asset preview state" }));
+    const expandedLabel = resolve(msg("Thumbnails", { $context: "inline asset preview state" }));
     const linksOnlyLabel = resolve(msg("Links only", { $context: "inline asset preview state" }));
     const threadGroupItems: CurrentThreadPaletteActionDescriptor[] = [
       {
         kind: "action",
         id: "inline-assets:thread:expanded",
         title: expandedLabel,
-        nestedTitle: resolve(msg("Expand inline previews")),
+        nestedTitle: resolve(msg("Show inline preview thumbnails")),
         detail: resolve(msg("This thread")),
-        searchTerms: ["inline previews", "expand", "images", "pdf", "markdown", "assets"],
+        searchTerms: [
+          "inline previews",
+          "thumbnails",
+          "expand",
+          "images",
+          "pdf",
+          "markdown",
+          "assets",
+        ],
         icon: "inline-assets",
         checked: inlineAssets.effectiveExpanded,
       },
@@ -442,9 +477,9 @@ export function buildCurrentThreadPaletteActions(
         kind: "action",
         id: "inline-assets:global:expanded",
         title: expandedLabel,
-        nestedTitle: resolve(msg("Expand inline previews by default")),
+        nestedTitle: resolve(msg("Show inline preview thumbnails by default")),
         detail: resolve(msg("Global default")),
-        searchTerms: ["inline previews", "expand", "global", "default"],
+        searchTerms: ["inline previews", "thumbnails", "expand", "global", "default"],
         icon: "inline-assets",
         checked: inlineAssets.globalExpanded,
       },
@@ -464,7 +499,14 @@ export function buildCurrentThreadPaletteActions(
       id: "thread-inline-assets",
       title: resolve(msg("Inline previews")),
       detail: inlineAssets.effectiveExpanded ? expandedLabel : linksOnlyLabel,
-      searchTerms: ["inline previews", "images", "pdf", "assets", "expand inline previews"],
+      searchTerms: [
+        "inline previews",
+        "thumbnails",
+        "images",
+        "pdf",
+        "assets",
+        "expand inline previews",
+      ],
       icon: "inline-assets",
       groups: [
         {
@@ -478,6 +520,87 @@ export function buildCurrentThreadPaletteActions(
           items: globalGroupItems,
         },
       ],
+    });
+  }
+
+  if (input.supports.autoSettleOptOut && input.canOperate) {
+    const autoSettleEnabled = input.autoSettleEnabled ?? true;
+    const followLabel = resolve(msg("Follow settings"));
+    const neverLabel = resolve(msg("Never", { $context: "auto-settle never" }));
+    items.push({
+      kind: "submenu",
+      id: "thread-auto-settle",
+      title: resolve(msg("Auto-settle behavior")),
+      detail: autoSettleEnabled ? followLabel : neverLabel,
+      searchTerms: ["auto-settle", "auto settle", "settle", "timer", "never", "thread"],
+      icon: "auto-settle",
+      groups: [
+        {
+          id: "thread-auto-settle",
+          label: resolve(msg("Auto-settle behavior")),
+          items: [
+            {
+              kind: "action",
+              id: "auto-settle:enabled",
+              title: followLabel,
+              nestedTitle: resolve(msg("Auto-settle: Follow settings")),
+              searchTerms: ["auto-settle", "follow settings", "enable", "default"],
+              icon: "auto-settle",
+              checked: autoSettleEnabled,
+            },
+            {
+              kind: "action",
+              id: "auto-settle:disabled",
+              title: neverLabel,
+              nestedTitle: resolve(msg("Auto-settle: Never")),
+              searchTerms: ["auto-settle", "never", "disable", "opt out"],
+              icon: "auto-settle",
+              checked: !autoSettleEnabled,
+            },
+          ],
+        },
+      ],
+    });
+  }
+
+  if (input.canOperate && input.canRename !== false) {
+    items.push({
+      kind: "action",
+      id: "rename",
+      title: resolve(msg("Rename thread")),
+      searchTerms: ["rename", "title", "edit title", "change name", "thread", "chat"],
+      icon: "rename",
+    });
+  }
+
+  if (input.canOpenInNewWindow) {
+    items.push({
+      kind: "action",
+      id: "open-in-new-window",
+      title: resolve(msg("Open in new window")),
+      searchTerms: ["open in new window", "new window", "pop out", "detach", "thread"],
+      icon: "open-in-new-window",
+    });
+  }
+
+  if (input.branch && input.canOperate) {
+    items.push({
+      kind: "action",
+      id: "new-thread-on-branch",
+      title: resolve(msg("New thread on {branch}", { branch: input.branch })),
+      searchTerms: ["new thread", "branch", input.branch, "worktree", "same branch"],
+      icon: "new-thread-on-branch",
+    });
+  }
+
+  if (input.canTurnIntoProject && input.canOperate) {
+    items.push({
+      kind: "action",
+      id: "turn-into-project",
+      title: resolve(msg("Turn into project")),
+      searchTerms: ["turn into project", "convert", "scratch", "project", "folder"],
+      icon: "turn-into-project",
+      disabled: input.isRunning,
     });
   }
 
@@ -522,6 +645,35 @@ export function buildCurrentThreadPaletteActions(
     });
   }
 
+  if (input.hasWorkspacePath) {
+    items.push({
+      kind: "action",
+      id: "copy-path",
+      title: resolve(msg("Copy workspace path")),
+      searchTerms: ["copy", "path", "workspace", "directory", "folder", "cwd", "worktree"],
+      icon: "copy-path",
+    });
+  }
+
+  if (input.branch) {
+    items.push({
+      kind: "action",
+      id: "copy-branch",
+      title: resolve(msg("Copy branch name")),
+      detail: input.branch,
+      searchTerms: ["copy", "branch", "git", input.branch],
+      icon: "copy-branch",
+    });
+  }
+
+  items.push({
+    kind: "action",
+    id: "copy-thread-id",
+    title: resolve(msg("Copy thread ID")),
+    searchTerms: ["copy", "thread id", "id", "uuid", "identifier"],
+    icon: "copy-thread-id",
+  });
+
   if (input.canOperate) {
     items.push({
       kind: "action",
@@ -530,6 +682,13 @@ export function buildCurrentThreadPaletteActions(
       searchTerms: ["archive", "hide", "close", "thread", "chat"],
       icon: "archive",
       disabled: input.isRunning,
+    });
+    items.push({
+      kind: "action",
+      id: "delete",
+      title: resolve(msg("Delete thread")),
+      searchTerms: ["delete", "remove", "trash", "destroy", "thread", "chat"],
+      icon: "delete",
     });
   }
 

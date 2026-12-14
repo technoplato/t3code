@@ -13,6 +13,7 @@ export interface DesktopChatControlHandle {
   readonly sendMessage: (text: string, mode?: "auto" | "steer") => Promise<boolean>;
   readonly interrupt: () => Promise<boolean>;
   readonly toggleRightPanel: () => boolean;
+  readonly toggleThreadPanel: () => boolean;
   readonly toggleTerminal: () => boolean;
 }
 
