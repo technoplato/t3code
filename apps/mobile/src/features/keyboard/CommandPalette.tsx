@@ -146,8 +146,8 @@ function PaletteRow(props: {
       disabled={props.item.disabled}
       onPress={props.onSelect}
       className={cn(
-        "mx-2 flex-row items-center gap-3 rounded-xl px-3",
-        props.selected && "bg-thread-selected",
+        "mx-2 flex-row items-center gap-3 rounded-xl border px-3",
+        props.selected ? "border-primary/55 bg-primary/20" : "border-transparent",
         props.item.disabled && "opacity-50",
       )}
       style={{ height: ROW_HEIGHT }}

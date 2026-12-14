@@ -109,7 +109,7 @@ function CommandInput({
   ...props
 }: React.ComponentProps<typeof AutocompleteInput>) {
   return (
-    <div className="px-[var(--command-shell-inset)] py-1.5 [&_[data-slot=autocomplete-start-addon]]:ps-[calc(var(--command-shell-inset)+0.0625rem)]">
+    <div className="border-b border-foreground/8 px-[var(--command-shell-inset)] py-1.5 dark:border-foreground/12 [&_[data-slot=autocomplete-start-addon]]:ps-[calc(var(--command-shell-inset)+0.0625rem)]">
       <AutocompleteInput
         autoFocus
         className={cn(
@@ -195,10 +195,13 @@ function CommandItem({
   return (
     <AutocompleteItem
       className={cn(
-        "py-1.5 data-selected:bg-foreground/[0.06] data-highlighted:bg-foreground/[0.09] data-highlighted:text-foreground [&[data-highlighted][data-selected]]:bg-foreground/[0.09] [&[data-highlighted][data-selected]]:text-foreground",
-        active !== undefined &&
+        "group/command-item rounded-md py-1.5",
+        active === undefined &&
+          "data-selected:bg-foreground/8 data-highlighted:bg-primary/12 data-highlighted:text-foreground data-highlighted:ring-1 data-highlighted:ring-inset data-highlighted:ring-primary/35 dark:data-highlighted:bg-primary/28 dark:data-highlighted:ring-primary/60 [&[data-highlighted][data-selected]]:bg-primary/12 [&[data-highlighted][data-selected]]:text-foreground dark:[&[data-highlighted][data-selected]]:bg-primary/28 data-highlighted:[&_svg:not([class*='text-'])]:text-foreground",
+        active === false &&
           "cursor-pointer hover:bg-transparent hover:text-inherit data-highlighted:bg-transparent data-highlighted:text-inherit data-selected:bg-transparent data-selected:text-inherit [&[data-highlighted][data-selected]]:bg-transparent [&[data-highlighted][data-selected]]:text-inherit",
-        active && "bg-accent! text-accent-foreground!",
+        active === true &&
+          "cursor-pointer bg-primary/12! text-foreground! ring-1 ring-inset ring-primary/35 dark:bg-primary/28! dark:ring-primary/60 [&_svg:not([class*='text-'])]:text-foreground!",
         className,
       )}
       data-active={active || undefined}
@@ -212,7 +215,7 @@ function CommandShortcut({ className, ...props }: React.ComponentProps<"kbd">) {
   return (
     <kbd
       className={cn(
-        "ms-auto font-medium font-sans text-secondary-label text-xs tracking-widest",
+        "ms-auto font-medium font-sans text-secondary-label text-xs tracking-widest group-data-active/command-item:text-foreground/85",
         className,
       )}
       data-slot="command-shortcut"
@@ -225,7 +228,7 @@ function CommandFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
-        "relative flex items-center justify-between gap-2 rounded-b-[calc(var(--radius-2xl)-1px)] border-t border-foreground/[0.07] bg-foreground/[0.025] px-[var(--command-content-inset)] py-2.5 font-medium text-sm text-muted-foreground [&_[data-slot=kbd-group]]:font-sans [&_[data-slot=kbd]]:bg-foreground/[0.08] [&_[data-slot=kbd]]:text-foreground [&_[data-slot=kbd]]:ring-0",
+        "relative flex items-center justify-between gap-2 rounded-b-[calc(var(--radius-2xl)-1px)] border-t border-foreground/8 bg-foreground/3 px-[var(--command-content-inset)] py-2.5 font-medium text-sm text-muted-foreground dark:border-foreground/12 dark:bg-foreground/5 [&_[data-slot=kbd-group]]:font-sans [&_[data-slot=kbd]]:bg-foreground/10 dark:[&_[data-slot=kbd]]:bg-foreground/16 [&_[data-slot=kbd]]:text-foreground [&_[data-slot=kbd]]:ring-0",
         className,
       )}
       data-slot="command-footer"

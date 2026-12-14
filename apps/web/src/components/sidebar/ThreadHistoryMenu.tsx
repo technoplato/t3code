@@ -1218,8 +1218,8 @@ function ThreadHistoryDialogContent({
                       className={cn(
                         "group/history-item relative rounded-xl border transition-colors",
                         isHighlighted
-                          ? "border-primary/45 bg-accent/65 shadow-xs"
-                          : "border-border/60 bg-background/50 hover:border-border hover:bg-muted/45",
+                          ? "border-primary/55 bg-primary/12 shadow-xs dark:border-primary/65 dark:bg-primary/24"
+                          : "border-border/70 bg-background/60 hover:border-border hover:bg-foreground/5 dark:border-foreground/12 dark:bg-foreground/4 dark:hover:border-foreground/20 dark:hover:bg-foreground/8",
                       )}
                       data-expanded={isExpanded ? "" : undefined}
                       data-highlighted={isHighlighted ? "" : undefined}
