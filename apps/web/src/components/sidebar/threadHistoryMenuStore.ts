@@ -16,6 +16,8 @@ interface ThreadHistoryMenuState {
   readonly owner: ThreadHistoryMenuOwner;
   readonly openToken: number;
   readonly filters: ThreadHistoryFilterSelection;
+  readonly wide: boolean;
+  readonly expandAll: boolean;
 }
 
 const listeners = new Set<() => void>();
@@ -25,6 +27,8 @@ let state: ThreadHistoryMenuState = {
   owner: "trigger",
   openToken: 0,
   filters: EMPTY_THREAD_HISTORY_FILTERS,
+  wide: false,
+  expandAll: false,
 };
 
 function notify() {
@@ -123,6 +127,22 @@ export function clearThreadHistoryMenuFilters(): void {
   notify();
 }
 
+export function toggleThreadHistoryMenuWide(): void {
+  state = {
+    ...state,
+    wide: !state.wide,
+  };
+  notify();
+}
+
+export function toggleThreadHistoryMenuExpandAll(): void {
+  state = {
+    ...state,
+    expandAll: !state.expandAll,
+  };
+  notify();
+}
+
 export function resetThreadHistoryMenuStateForTests(): void {
   triggerElements.clear();
   state = {
@@ -130,6 +150,8 @@ export function resetThreadHistoryMenuStateForTests(): void {
     owner: "trigger",
     openToken: 0,
     filters: EMPTY_THREAD_HISTORY_FILTERS,
+    wide: false,
+    expandAll: false,
   };
   notify();
 }

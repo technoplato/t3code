@@ -69,10 +69,13 @@ import { useNewTaskFlow } from "../threads/new-task-flow-provider";
 import { useActiveNewTask } from "../../state/active-new-task";
 import {
   filterCommandPaletteItems,
+  filterCommandPaletteSubmenuItems,
   nextPaletteIndex,
   type CommandPaletteItem,
   type CommandPaletteResult,
 } from "./commandPaletteItems";
+import { useMobileCommandPaletteThreadActions } from "./useMobileCommandPaletteThreadActions";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { parseActiveThreadPath, type HardwareKeyboardCommand } from "./hardwareKeyboardCommands";
 import { threadJumpIndex } from "./threadKeyboardShortcuts";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
@@ -107,9 +110,11 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   terminal: "terminal",
   review: PullRequestGlyph.pullRequest,
   copyThreadReference: "link",
+  shareLink: "square.and.arrow.up",
 };
 
 function itemIcon(item: CommandPaletteItem): AppSymbolName {
+  if (item.icon) return item.icon;
   if (item.kind === "thread") return "text.bubble";
   return ACTION_ICONS[item.key] ?? "ellipsis";
 }
@@ -133,13 +138,18 @@ function PaletteRow(props: {
     <RowPressable
       accessibilityRole="button"
       interactionOpacity={props.selected ? 0 : 1}
-      accessibilityState={{ selected: props.selected }}
+      accessibilityState={{
+        selected: props.selected,
+        ...(props.item.checked !== undefined ? { checked: props.item.checked } : {}),
+        ...(props.item.disabled ? { disabled: true } : {}),
+      }}
+      disabled={props.item.disabled}
       onPress={props.onSelect}
-      className={
-        props.selected
-          ? "mx-2 flex-row items-center gap-3 rounded-xl bg-thread-selected px-3"
-          : "mx-2 flex-row items-center gap-3 rounded-xl px-3"
-      }
+      className={cn(
+        "mx-2 flex-row items-center gap-3 rounded-xl px-3",
+        props.selected && "bg-thread-selected",
+        props.item.disabled && "opacity-50",
+      )}
       style={{ height: ROW_HEIGHT }}
     >
       <View className="w-7 items-center">
@@ -213,13 +223,33 @@ function PaletteRow(props: {
           </Text>
         ) : null}
       </View>
-      {props.index < 9 ? (
-        <NativeText
-          className={cn("w-8 shrink-0 text-right text-sm tabular-nums", mutedForegroundClassName)}
-        >
-          ⌘{props.index + 1}
-        </NativeText>
-      ) : null}
+      <View className="shrink-0 flex-row items-center gap-1.5">
+        {props.item.checked ? (
+          <SymbolView
+            name="checkmark"
+            size={14}
+            tintColorClassName={
+              props.selected ? "accent-thread-selected-foreground" : "accent-primary"
+            }
+          />
+        ) : null}
+        {props.item.kind === "submenu" ? (
+          <SymbolView
+            name="chevron.right"
+            size={13}
+            tintColorClassName={
+              props.selected ? "accent-thread-selected-foreground-muted" : "accent-foreground-muted"
+            }
+          />
+        ) : null}
+        {props.index < 9 ? (
+          <NativeText
+            className={cn("w-8 shrink-0 text-right text-sm tabular-nums", mutedForegroundClassName)}
+          >
+            ⌘{props.index + 1}
+          </NativeText>
+        ) : null}
+      </View>
     </RowPressable>
   );
 }
@@ -229,6 +259,7 @@ export function CommandPalette(props: {
   readonly pathname: string;
   readonly onClose: () => void;
   readonly onCommand: (command: HardwareKeyboardCommand) => void;
+  readonly onRequestCustomSnooze?: (thread: EnvironmentThreadShell) => void;
 }) {
   const navigation = useNavigation();
   const gt = useGT();
@@ -245,6 +276,9 @@ export function CommandPalette(props: {
   const environments = useWorkspaceEnvironments();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const [query, setQuery] = useState("");
+  const [submenuStack, setSubmenuStack] = useState<
+    ReadonlyArray<{ readonly key: string; readonly title: string; readonly parentQuery: string }>
+  >([]);
   // Ranking is relative to when the palette opened, so rows do not reorder as time passes.
   const [now] = useState(() => Date.now());
   const [selection, setSelection] = useState<string | null>(null);
@@ -280,6 +314,12 @@ export function CommandPalette(props: {
     environmentLabels === undefined ? {} : { environmentLabels },
   );
   const serverConfigs = useServerConfigs();
+  const currentThreadActionItems = useMobileCommandPaletteThreadActions({
+    activeThread,
+    serverConfig: activeThreadRef ? serverConfigs.get(activeThreadRef.environmentId) : undefined,
+    nowMs: now,
+    ...(props.onRequestCustomSnooze ? { onRequestCustomSnooze: props.onRequestCustomSnooze } : {}),
+  });
   const startTriage = useStartTriage();
   const newTaskFlow = useNewTaskFlow();
   const draftEnvironmentId =
@@ -413,6 +453,7 @@ export function CommandPalette(props: {
       });
     }
     if (activeThreadRef) {
+      actions.push(...currentThreadActionItems);
       const threadActions = [
         [
           "artifacts",
@@ -433,6 +474,13 @@ export function CommandPalette(props: {
           run: () => runCommand(command),
         })),
       );
+      actions.push({
+        key: "shareLink",
+        kind: "action",
+        title: gt("Share link"),
+        searchTerms: ["share", "link", "og", "public", "threads"],
+        run: () => navigation.navigate("ThreadShare", activeThreadRef),
+      });
       if (supportsMultipleWindows()) {
         actions.push({
           key: "openThreadInNewWindow",
@@ -526,6 +574,7 @@ export function CommandPalette(props: {
     selectTab,
     activeThread,
     activeThreadRef,
+    currentThreadActionItems,
     environments.length,
     canTriage,
     canShareWithGuest,
@@ -567,14 +616,43 @@ export function CommandPalette(props: {
     () => messageOrder.keys.slice(0, messageOrder.shown),
     [messageOrder.keys, messageOrder.shown],
   );
+  const activeSubmenuEntry = submenuStack.at(-1) ?? null;
+  const activeSubmenuItem = activeSubmenuEntry
+    ? items.find((item) => item.key === activeSubmenuEntry.key && item.kind === "submenu")
+    : undefined;
   const results = useMemo(() => {
+    if (activeSubmenuItem?.submenuItems) {
+      return filterCommandPaletteSubmenuItems(activeSubmenuItem.submenuItems, query);
+    }
     const ranked = filterCommandPaletteItems(items, query, messageMatchKeys, now);
     // Recent threads leave out the open one, which would always lead them.
     const activeKey = activeThread
       ? scopedThreadKey(activeThread.environmentId, activeThread.id)
       : null;
     return query.trim() ? ranked : ranked.filter((item) => item.key !== activeKey);
-  }, [activeThread, items, messageMatchKeys, now, query]);
+  }, [activeSubmenuItem, activeThread, items, messageMatchKeys, now, query]);
+  const popSubmenu = () => {
+    const popped = submenuStack.at(-1);
+    if (!popped) return;
+    setSubmenuStack((stack) => stack.slice(0, -1));
+    setQuery(popped.parentQuery);
+    setSelection(null);
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  };
+  const activateResult = (item: CommandPaletteResult) => {
+    if (item.disabled) return;
+    if (item.kind === "submenu" && item.submenuItems) {
+      setSubmenuStack((stack) => [
+        ...stack,
+        { key: item.key, title: item.title, parentQuery: query },
+      ]);
+      setQuery("");
+      setSelection(null);
+      listRef.current?.scrollToOffset({ offset: 0, animated: false });
+      return;
+    }
+    close(() => runResult(item));
+  };
   const runResult = (item: CommandPaletteResult) => {
     const thread =
       item.kind === "thread" && query.trim() && !query.startsWith(">")
@@ -649,8 +727,14 @@ export function CommandPalette(props: {
   }
 
   function onCommand(command: HardwareKeyboardCommand) {
-    if (command === "commandPalette" || command === "paletteDismiss") {
+    if (command === "commandPalette") {
       close();
+    } else if (command === "paletteDismiss") {
+      if (submenuStack.length > 0) {
+        popSubmenu();
+      } else {
+        close();
+      }
     } else if (command === "paletteNext" || command === "palettePrevious") {
       setSelection(
         results[nextPaletteIndex(selectedIndex, command === "paletteNext" ? 1 : -1, results.length)]
@@ -658,7 +742,7 @@ export function CommandPalette(props: {
       );
     } else {
       const item = results[threadJumpIndex(command)];
-      if (item) close(() => runResult(item));
+      if (item) activateResult(item);
     }
   }
 
@@ -696,22 +780,57 @@ export function CommandPalette(props: {
             >
               <View className="px-3 pb-2.5 pt-3.5">
                 <View className="h-[38px] flex-row items-center gap-1.5 pr-2.5 pl-[11px]">
-                  <SymbolView
-                    name="magnifyingglass"
-                    size={15}
-                    tintColorClassName="accent-foreground-muted"
-                    type="monochrome"
-                  />
+                  {activeSubmenuEntry ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt("Back")}
+                      onPress={popSubmenu}
+                      className="flex-row items-center gap-1 rounded-lg bg-subtle px-2 py-1 active:opacity-75"
+                    >
+                      <SymbolView
+                        name="chevron.left"
+                        size={12}
+                        tintColorClassName="accent-foreground-secondary"
+                      />
+                      <Text className="text-xs font-t3-medium text-foreground-secondary">
+                        {activeSubmenuEntry.title}
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <SymbolView
+                      name="magnifyingglass"
+                      size={15}
+                      tintColorClassName="accent-foreground-muted"
+                      type="monochrome"
+                    />
+                  )}
                   <TextInput
                     ref={inputRef}
-                    accessibilityLabel={gt("Search commands, projects, and threads")}
-                    placeholder={gt("Search commands, projects, and threads…")}
+                    accessibilityLabel={
+                      activeSubmenuEntry
+                        ? activeSubmenuEntry.title
+                        : gt("Search commands, projects, and threads")
+                    }
+                    placeholder={
+                      activeSubmenuEntry
+                        ? gt("Filter options…")
+                        : gt("Search commands, projects, and threads…")
+                    }
                     placeholderTextColorClassName="accent-placeholder"
                     autoCorrect={false}
                     autoCapitalize="none"
                     clearButtonMode="while-editing"
                     className="h-[34px] flex-1 px-0 py-0 font-sans text-base text-foreground"
                     value={query}
+                    onKeyPress={({ nativeEvent }) => {
+                      if (
+                        nativeEvent.key === "Backspace" &&
+                        query.length === 0 &&
+                        submenuStack.length > 0
+                      ) {
+                        popSubmenu();
+                      }
+                    }}
                     onChangeText={(value) => {
                       setQuery(value);
                       setSelection(null);
@@ -723,7 +842,7 @@ export function CommandPalette(props: {
                     submitBehavior="submit"
                     onSubmitEditing={() => {
                       const item = results[selectedIndex];
-                      if (item) close(() => runResult(item));
+                      if (item) activateResult(item);
                     }}
                   />
                 </View>
@@ -778,7 +897,7 @@ export function CommandPalette(props: {
                       selected={item.key === selectedKey}
                       searchMatch={item.fromMessages ? contentMatchByKey.get(item.key) : undefined}
                       searchQuery={search.query}
-                      onSelect={() => close(() => runResult(item))}
+                      onSelect={() => activateResult(item)}
                     />
                   </>
                 )}

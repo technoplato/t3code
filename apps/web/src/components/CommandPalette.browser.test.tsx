@@ -1,3 +1,4 @@
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -9,6 +10,8 @@ import { useCommandPaletteStore } from "../commandPaletteStore";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../hooks/useLocalStorage";
 import { makeThreadFixture } from "../test-fixtures";
+import { useThreadThinkingStore } from "../threadThinkingStore";
+import { useThreadToolCallStore } from "../threadToolCallStore";
 import type { Project, Thread } from "../types";
 import { CommandPalette } from "./CommandPalette";
 
@@ -307,5 +310,44 @@ describe("CommandPalette open intents", () => {
         projectId: ProjectId.make("lima"),
       }),
     );
+  });
+
+  it("exposes current-thread Thinking and Tool calls submenus and root search actions", async () => {
+    const activeThread = makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      id: ThreadId.make("thread-current"),
+      projectId: ProjectId.make("t3code"),
+      title: "Current chat",
+    });
+    const key = scopedThreadKey(scopeThreadRef(activeThread.environmentId, activeThread.id));
+    useThreadThinkingStore.setState({ overrideByThreadKey: {} });
+    useThreadToolCallStore.setState({ overrideByThreadKey: {} });
+    setup({
+      projects: [makeProject("t3code")],
+      threads: [activeThread],
+      activeThread,
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    // Root search finds "Hide thinking" directly from nested Thinking submenu and applies it.
+    openCommandPalette({ query: "hide thinking" });
+    const hideThinking = page.getByRole("option", { name: /Hide thinking.*This thread/ });
+    await expect.element(hideThinking).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => {
+      expect(useThreadThinkingStore.getState().overrideByThreadKey[key]).toBe("hidden");
+    });
+
+    // Opening Tool calls submenu via keyboard lets the user pick "Expanded".
+    openCommandPalette({ query: "tool calls" });
+    const toolCallsRow = page.getByRole("option", { name: /^Tool calls/ }).first();
+    await expect.element(toolCallsRow).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("option", { name: /^Expanded/ }).first()).toBeVisible();
+    await userEvent.fill(page.getByPlaceholder("Search..."), "expanded");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => {
+      expect(useThreadToolCallStore.getState().overrideByThreadKey[key]).toBe(true);
+    });
   });
 });

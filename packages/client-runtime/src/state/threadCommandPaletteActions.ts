@@ -1,0 +1,537 @@
+import type { ThinkingVisibility } from "@t3tools/contracts/settings";
+import { mFallback, msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
+
+import type { SnoozePreset } from "./threadSettled.ts";
+
+export type CurrentThreadPaletteIcon =
+  | "settle"
+  | "unsettle"
+  | "snooze"
+  | "wake"
+  | "thinking"
+  | "tool-calls"
+  | "inline-assets"
+  | "pin"
+  | "unpin"
+  | "mark-unread"
+  | "regenerate-title"
+  | "archive";
+
+export type CurrentThreadPaletteActionId =
+  | "settle"
+  | "unsettle"
+  | "unsnooze"
+  | `snooze:${string}`
+  | `thinking:thread:${ThinkingVisibility}`
+  | "thinking:thread:reset"
+  | `thinking:global:${ThinkingVisibility}`
+  | "tool-calls:thread:expanded"
+  | "tool-calls:thread:collapsed"
+  | "tool-calls:thread:reset"
+  | "tool-calls:global:expanded"
+  | "tool-calls:global:collapsed"
+  | "inline-assets:thread:expanded"
+  | "inline-assets:thread:collapsed"
+  | "inline-assets:thread:reset"
+  | "inline-assets:global:expanded"
+  | "inline-assets:global:collapsed"
+  | "pin"
+  | "unpin"
+  | "mark-unread"
+  | "regenerate-title"
+  | "archive";
+
+export type CurrentThreadPaletteSubmenuId =
+  | "thread-snooze"
+  | "thread-thinking"
+  | "thread-tool-calls"
+  | "thread-inline-assets";
+
+export interface CurrentThreadPaletteActionDescriptor {
+  readonly kind: "action";
+  readonly id: CurrentThreadPaletteActionId;
+  readonly title: string;
+  /** Title shown when surfaced directly in root search outside its submenu. */
+  readonly nestedTitle?: string;
+  readonly detail?: string;
+  readonly searchTerms: ReadonlyArray<string>;
+  readonly icon: CurrentThreadPaletteIcon;
+  readonly checked?: boolean;
+  readonly disabled?: boolean;
+}
+
+export interface CurrentThreadPaletteGroupDescriptor {
+  readonly id: string;
+  readonly label: string;
+  readonly items: ReadonlyArray<CurrentThreadPaletteActionDescriptor>;
+}
+
+export interface CurrentThreadPaletteSubmenuDescriptor {
+  readonly kind: "submenu";
+  readonly id: CurrentThreadPaletteSubmenuId;
+  readonly title: string;
+  readonly detail?: string;
+  readonly searchTerms: ReadonlyArray<string>;
+  readonly icon: CurrentThreadPaletteIcon;
+  readonly groups: ReadonlyArray<CurrentThreadPaletteGroupDescriptor>;
+}
+
+export type CurrentThreadPaletteItemDescriptor =
+  | CurrentThreadPaletteActionDescriptor
+  | CurrentThreadPaletteSubmenuDescriptor;
+
+export interface CurrentThreadPaletteInput {
+  readonly canOperate: boolean;
+  readonly isPinned: boolean;
+  readonly isSettled: boolean;
+  readonly isSnoozed: boolean;
+  readonly canSnoozeNow: boolean;
+  readonly isRegeneratingTitle: boolean;
+  readonly isRunning: boolean;
+  readonly supports: {
+    readonly settlement: boolean;
+    readonly snooze: boolean;
+    readonly pinning: boolean;
+    readonly titleRegeneration: boolean;
+  };
+  readonly snoozePresets: ReadonlyArray<SnoozePreset>;
+  readonly thinking?: {
+    readonly effective: ThinkingVisibility;
+    readonly global: ThinkingVisibility;
+    readonly hasOverride: boolean;
+  };
+  readonly toolCalls?: {
+    readonly effectiveExpanded: boolean;
+    readonly globalExpanded: boolean;
+    readonly hasOverride: boolean;
+  };
+  readonly inlineAssets?: {
+    readonly effectiveExpanded: boolean;
+    readonly globalExpanded: boolean;
+    readonly hasOverride: boolean;
+  };
+}
+
+const THINKING_ORDER: ReadonlyArray<ThinkingVisibility> = ["expanded", "collapsed", "hidden"];
+
+function thinkingStateLabel(value: ThinkingVisibility, resolve: MFunctionType): string {
+  switch (value) {
+    case "expanded":
+      return resolve(msg("Expanded", { $context: "thinking visibility state" }));
+    case "collapsed":
+      return resolve(msg("Collapsed", { $context: "thinking visibility state" }));
+    case "hidden":
+      return resolve(msg("Hidden", { $context: "thinking visibility state" }));
+  }
+}
+
+function thinkingNestedTitle(
+  scope: "thread" | "global",
+  value: ThinkingVisibility,
+  resolve: MFunctionType,
+): string {
+  if (scope === "thread") {
+    switch (value) {
+      case "expanded":
+        return resolve(msg("Expand thinking"));
+      case "collapsed":
+        return resolve(msg("Collapse thinking"));
+      case "hidden":
+        return resolve(msg("Hide thinking"));
+    }
+  }
+  switch (value) {
+    case "expanded":
+      return resolve(msg("Expand thinking by default"));
+    case "collapsed":
+      return resolve(msg("Collapse thinking by default"));
+    case "hidden":
+      return resolve(msg("Hide thinking by default"));
+  }
+}
+
+/**
+ * Shared command palette action catalog for the currently open chat, consumed by both
+ * desktop/web (`CommandPalette`) and connected iPad (`apps/mobile` `CommandPalette`).
+ */
+export function buildCurrentThreadPaletteActions(
+  input: CurrentThreadPaletteInput,
+  resolve: MFunctionType = mFallback,
+): ReadonlyArray<CurrentThreadPaletteItemDescriptor> {
+  const items: CurrentThreadPaletteItemDescriptor[] = [];
+
+  if (input.supports.settlement && input.canOperate) {
+    items.push(
+      input.isSettled
+        ? {
+            kind: "action",
+            id: "unsettle",
+            title: resolve(msg("Un-settle thread")),
+            searchTerms: ["unsettle", "un-settle", "reopen", "active", "thread", "chat"],
+            icon: "unsettle",
+          }
+        : {
+            kind: "action",
+            id: "settle",
+            title: resolve(msg("Settle thread")),
+            searchTerms: ["settle", "done", "complete", "finish", "clear", "thread", "chat"],
+            icon: "settle",
+          },
+    );
+  }
+
+  if (input.supports.snooze && input.canOperate) {
+    if (input.isSnoozed) {
+      items.push({
+        kind: "action",
+        id: "unsnooze",
+        title: resolve(msg("Wake thread")),
+        searchTerms: ["wake", "unsnooze", "un-snooze", "snooze", "resume", "thread", "chat"],
+        icon: "wake",
+      });
+    } else if (input.canSnoozeNow) {
+      const snoozeItems: CurrentThreadPaletteActionDescriptor[] = [
+        ...input.snoozePresets.map((preset): CurrentThreadPaletteActionDescriptor => ({
+          kind: "action",
+          id: `snooze:${preset.id}`,
+          title: preset.label,
+          nestedTitle: resolve(
+            msg("Snooze for {duration}", {
+              duration: preset.label,
+              $context: "command palette snooze preset",
+            }),
+          ),
+          detail: preset.whenLabel,
+          searchTerms: ["snooze", "snooze for", preset.label, preset.whenLabel, "remind", "later"],
+          icon: "snooze",
+        })),
+        {
+          kind: "action",
+          id: "snooze:custom",
+          title: resolve(msg("Custom…", { $context: "custom snooze time" })),
+          nestedTitle: resolve(msg("Snooze for custom time…")),
+          searchTerms: ["snooze", "snooze for", "custom", "pick time", "date", "later"],
+          icon: "snooze",
+        },
+      ];
+      items.push({
+        kind: "submenu",
+        id: "thread-snooze",
+        title: resolve(msg("Snooze for…")),
+        searchTerms: [
+          "snooze",
+          "snooze for",
+          "remind",
+          "later",
+          "defer",
+          "sleep",
+          "thread",
+          "chat",
+        ],
+        icon: "snooze",
+        groups: [
+          {
+            id: "thread-snooze",
+            label: resolve(msg("Snooze for…")),
+            items: snoozeItems,
+          },
+        ],
+      });
+    }
+  }
+
+  if (input.thinking !== undefined) {
+    const { thinking } = input;
+    const threadGroupItems: CurrentThreadPaletteActionDescriptor[] = [
+      ...THINKING_ORDER.map((value): CurrentThreadPaletteActionDescriptor => {
+        const stateLabel = thinkingStateLabel(value, resolve);
+        const nested = thinkingNestedTitle("thread", value, resolve);
+        return {
+          kind: "action",
+          id: `thinking:thread:${value}`,
+          title: stateLabel,
+          nestedTitle: nested,
+          detail: resolve(msg("This thread")),
+          searchTerms: [nested, stateLabel, "thinking", "reasoning", "thoughts", "this thread"],
+          icon: "thinking",
+          checked: thinking.effective === value,
+        };
+      }),
+      ...(thinking.hasOverride
+        ? [
+            {
+              kind: "action" as const,
+              id: "thinking:thread:reset" as const,
+              title: resolve(msg("Follow global default")),
+              nestedTitle: resolve(msg("Reset thinking to global default")),
+              detail: thinkingStateLabel(thinking.global, resolve),
+              searchTerms: ["thinking", "reset", "default", "global", "reasoning"],
+              icon: "thinking" as const,
+            },
+          ]
+        : []),
+    ];
+    const globalGroupItems: CurrentThreadPaletteActionDescriptor[] = THINKING_ORDER.map((value) => {
+      const stateLabel = thinkingStateLabel(value, resolve);
+      const nested = thinkingNestedTitle("global", value, resolve);
+      return {
+        kind: "action",
+        id: `thinking:global:${value}`,
+        title: stateLabel,
+        nestedTitle: nested,
+        detail: resolve(msg("Global default")),
+        searchTerms: [nested, stateLabel, "thinking", "reasoning", "global", "default"],
+        icon: "thinking",
+        checked: thinking.global === value,
+      };
+    });
+    items.push({
+      kind: "submenu",
+      id: "thread-thinking",
+      title: resolve(msg("Thinking")),
+      detail: thinkingStateLabel(thinking.effective, resolve),
+      searchTerms: [
+        "thinking",
+        "reasoning",
+        "thoughts",
+        "expand thinking",
+        "collapse thinking",
+        "hide thinking",
+      ],
+      icon: "thinking",
+      groups: [
+        {
+          id: "thread-thinking:thread",
+          label: resolve(msg("This thread")),
+          items: threadGroupItems,
+        },
+        {
+          id: "thread-thinking:global",
+          label: resolve(msg("Global default")),
+          items: globalGroupItems,
+        },
+      ],
+    });
+  }
+
+  if (input.toolCalls !== undefined) {
+    const { toolCalls } = input;
+    const expandedLabel = resolve(msg("Expanded", { $context: "tool call expansion state" }));
+    const collapsedLabel = resolve(msg("Collapsed", { $context: "tool call expansion state" }));
+    const threadGroupItems: CurrentThreadPaletteActionDescriptor[] = [
+      {
+        kind: "action",
+        id: "tool-calls:thread:expanded",
+        title: expandedLabel,
+        nestedTitle: resolve(msg("Expand tool calls")),
+        detail: resolve(msg("This thread")),
+        searchTerms: ["expand tool calls", "tool calls", "tools", "work log", "expanded"],
+        icon: "tool-calls",
+        checked: toolCalls.effectiveExpanded,
+      },
+      {
+        kind: "action",
+        id: "tool-calls:thread:collapsed",
+        title: collapsedLabel,
+        nestedTitle: resolve(msg("Collapse tool calls")),
+        detail: resolve(msg("This thread")),
+        searchTerms: ["collapse tool calls", "tool calls", "tools", "work log", "collapsed"],
+        icon: "tool-calls",
+        checked: !toolCalls.effectiveExpanded,
+      },
+      ...(toolCalls.hasOverride
+        ? [
+            {
+              kind: "action" as const,
+              id: "tool-calls:thread:reset" as const,
+              title: resolve(msg("Follow global default")),
+              nestedTitle: resolve(msg("Reset tool calls to global default")),
+              detail: toolCalls.globalExpanded ? expandedLabel : collapsedLabel,
+              searchTerms: ["tool calls", "reset", "default", "global"],
+              icon: "tool-calls" as const,
+            },
+          ]
+        : []),
+    ];
+    const globalGroupItems: CurrentThreadPaletteActionDescriptor[] = [
+      {
+        kind: "action",
+        id: "tool-calls:global:expanded",
+        title: expandedLabel,
+        nestedTitle: resolve(msg("Expand tool calls by default")),
+        detail: resolve(msg("Global default")),
+        searchTerms: ["expand tool calls", "tool calls", "global", "default", "expanded"],
+        icon: "tool-calls",
+        checked: toolCalls.globalExpanded,
+      },
+      {
+        kind: "action",
+        id: "tool-calls:global:collapsed",
+        title: collapsedLabel,
+        nestedTitle: resolve(msg("Collapse tool calls by default")),
+        detail: resolve(msg("Global default")),
+        searchTerms: ["collapse tool calls", "tool calls", "global", "default", "collapsed"],
+        icon: "tool-calls",
+        checked: !toolCalls.globalExpanded,
+      },
+    ];
+    items.push({
+      kind: "submenu",
+      id: "thread-tool-calls",
+      title: resolve(msg("Tool calls")),
+      detail: toolCalls.effectiveExpanded ? expandedLabel : collapsedLabel,
+      searchTerms: ["tool calls", "tools", "expand tool calls", "collapse tool calls", "work log"],
+      icon: "tool-calls",
+      groups: [
+        {
+          id: "thread-tool-calls:thread",
+          label: resolve(msg("This thread")),
+          items: threadGroupItems,
+        },
+        {
+          id: "thread-tool-calls:global",
+          label: resolve(msg("Global default")),
+          items: globalGroupItems,
+        },
+      ],
+    });
+  }
+
+  if (input.inlineAssets !== undefined) {
+    const { inlineAssets } = input;
+    const expandedLabel = resolve(msg("Expanded", { $context: "inline asset preview state" }));
+    const linksOnlyLabel = resolve(msg("Links only", { $context: "inline asset preview state" }));
+    const threadGroupItems: CurrentThreadPaletteActionDescriptor[] = [
+      {
+        kind: "action",
+        id: "inline-assets:thread:expanded",
+        title: expandedLabel,
+        nestedTitle: resolve(msg("Expand inline previews")),
+        detail: resolve(msg("This thread")),
+        searchTerms: ["inline previews", "expand", "images", "pdf", "markdown", "assets"],
+        icon: "inline-assets",
+        checked: inlineAssets.effectiveExpanded,
+      },
+      {
+        kind: "action",
+        id: "inline-assets:thread:collapsed",
+        title: linksOnlyLabel,
+        nestedTitle: resolve(msg("Show inline previews as links only")),
+        detail: resolve(msg("This thread")),
+        searchTerms: ["inline previews", "collapse", "links only", "images", "pdf", "assets"],
+        icon: "inline-assets",
+        checked: !inlineAssets.effectiveExpanded,
+      },
+      ...(inlineAssets.hasOverride
+        ? [
+            {
+              kind: "action" as const,
+              id: "inline-assets:thread:reset" as const,
+              title: resolve(msg("Follow global default")),
+              nestedTitle: resolve(msg("Reset inline previews to global default")),
+              detail: inlineAssets.globalExpanded ? expandedLabel : linksOnlyLabel,
+              searchTerms: ["inline previews", "reset", "default", "global"],
+              icon: "inline-assets" as const,
+            },
+          ]
+        : []),
+    ];
+    const globalGroupItems: CurrentThreadPaletteActionDescriptor[] = [
+      {
+        kind: "action",
+        id: "inline-assets:global:expanded",
+        title: expandedLabel,
+        nestedTitle: resolve(msg("Expand inline previews by default")),
+        detail: resolve(msg("Global default")),
+        searchTerms: ["inline previews", "expand", "global", "default"],
+        icon: "inline-assets",
+        checked: inlineAssets.globalExpanded,
+      },
+      {
+        kind: "action",
+        id: "inline-assets:global:collapsed",
+        title: linksOnlyLabel,
+        nestedTitle: resolve(msg("Show inline previews as links only by default")),
+        detail: resolve(msg("Global default")),
+        searchTerms: ["inline previews", "links only", "global", "default"],
+        icon: "inline-assets",
+        checked: !inlineAssets.globalExpanded,
+      },
+    ];
+    items.push({
+      kind: "submenu",
+      id: "thread-inline-assets",
+      title: resolve(msg("Inline previews")),
+      detail: inlineAssets.effectiveExpanded ? expandedLabel : linksOnlyLabel,
+      searchTerms: ["inline previews", "images", "pdf", "assets", "expand inline previews"],
+      icon: "inline-assets",
+      groups: [
+        {
+          id: "thread-inline-assets:thread",
+          label: resolve(msg("This thread")),
+          items: threadGroupItems,
+        },
+        {
+          id: "thread-inline-assets:global",
+          label: resolve(msg("Global default")),
+          items: globalGroupItems,
+        },
+      ],
+    });
+  }
+
+  if (input.supports.pinning && !input.isSnoozed && input.canOperate) {
+    items.push(
+      input.isPinned
+        ? {
+            kind: "action",
+            id: "unpin",
+            title: resolve(msg("Unpin thread")),
+            searchTerms: ["unpin", "pin", "thread", "chat", "favorite"],
+            icon: "unpin",
+          }
+        : {
+            kind: "action",
+            id: "pin",
+            title: resolve(msg("Pin thread")),
+            searchTerms: ["pin", "thread", "chat", "favorite"],
+            icon: "pin",
+          },
+    );
+  }
+
+  items.push({
+    kind: "action",
+    id: "mark-unread",
+    title: resolve(msg("Mark unread")),
+    searchTerms: ["mark unread", "unread", "badge", "later", "thread", "chat"],
+    icon: "mark-unread",
+  });
+
+  if (input.supports.titleRegeneration && input.canOperate) {
+    items.push({
+      kind: "action",
+      id: "regenerate-title",
+      title: input.isRegeneratingTitle
+        ? resolve(msg("Regenerating…"))
+        : resolve(msg("Regenerate title")),
+      searchTerms: ["regenerate title", "rename", "title", "retitle", "thread", "chat"],
+      icon: "regenerate-title",
+      disabled: input.isRegeneratingTitle,
+    });
+  }
+
+  if (input.canOperate) {
+    items.push({
+      kind: "action",
+      id: "archive",
+      title: resolve(msg("Archive thread")),
+      searchTerms: ["archive", "hide", "close", "thread", "chat"],
+      icon: "archive",
+      disabled: input.isRunning,
+    });
+  }
+
+  return items;
+}

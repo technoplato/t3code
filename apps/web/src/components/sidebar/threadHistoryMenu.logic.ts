@@ -45,9 +45,43 @@ export interface ThreadHistoryItemPresentation {
   readonly readState: "unread" | "read" | null;
   readonly isSnoozed: boolean;
   readonly summary: ThreadHistorySummary | null;
+  readonly latestUserText: string | null;
+  readonly latestAssistantText: string | null;
+  readonly activeActivity: string | null;
+  readonly fallbackStatusText: string | null;
+  readonly branch: string | null;
   readonly activityTimestamp: string | null;
   readonly visitedTimestamp: string | null;
   readonly showVisitedTime: boolean;
+}
+
+const ACTIVE_HISTORY_STATUS_KINDS = new Set<ThreadHistoryStatusKind>([
+  "preparing",
+  "working",
+  "waiting",
+  "approval",
+  "input",
+]);
+
+function normalizeOptionalText(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const trimmed = text.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function matchesThreadHistorySearch(
+  fields: ReadonlyArray<string | null | undefined>,
+  query: string,
+): boolean {
+  const normalizedQuery = query.trim().toLowerCase();
+  if (normalizedQuery.length === 0) return true;
+  const tokens = normalizedQuery.split(/\s+/).filter((token) => token.length > 0);
+  if (tokens.length === 0) return true;
+  const haystack = fields
+    .filter((value): value is string => typeof value === "string" && value.length > 0)
+    .join(" ")
+    .toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
 }
 
 const VISITED_TIME_DIFF_THRESHOLD_MS = 60_000;
@@ -199,10 +233,33 @@ export function resolveThreadHistoryItemPresentation(
     readState = "read";
   }
 
+  const fallbackSummary = resolveFallbackSummary(shell);
   const summary: ThreadHistorySummary | null =
     preview !== undefined && preview.text.length > 0
       ? { role: preview.role, text: preview.text }
-      : resolveFallbackSummary(shell);
+      : fallbackSummary;
+
+  const latestUserText =
+    normalizeOptionalText(preview?.latestUserText) ??
+    (preview?.role === "user" ? normalizeOptionalText(preview.text) : null);
+  const rawLatestAssistantText =
+    normalizeOptionalText(preview?.latestAssistantText) ??
+    (preview?.role === "assistant" ? normalizeOptionalText(preview.text) : null);
+  const latestAssistantText =
+    rawLatestAssistantText !== null && rawLatestAssistantText !== latestUserText
+      ? rawLatestAssistantText
+      : null;
+  const activeActivity =
+    status !== null && ACTIVE_HISTORY_STATUS_KINDS.has(status.kind)
+      ? normalizeOptionalText(preview?.activeActivity)
+      : null;
+  const fallbackStatusText =
+    latestUserText === null && latestAssistantText === null
+      ? (fallbackSummary?.text ?? null)
+      : status?.kind === "failed"
+        ? normalizeOptionalText(shell?.source.lastError)
+        : null;
+  const branch = normalizeOptionalText(shell?.branch);
 
   const activityTimestamp =
     shell?.latestRun?.completedAt ??
@@ -222,6 +279,11 @@ export function resolveThreadHistoryItemPresentation(
     readState,
     isSnoozed,
     summary,
+    latestUserText,
+    latestAssistantText,
+    activeActivity,
+    fallbackStatusText,
+    branch,
     activityTimestamp,
     visitedTimestamp,
     showVisitedTime,

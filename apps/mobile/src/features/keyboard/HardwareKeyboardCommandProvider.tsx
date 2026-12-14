@@ -24,7 +24,10 @@ import {
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
 import { openNewWindow, supportsMultipleWindows } from "../../native/multiWindow";
 import { useThreadShell } from "../../state/entities";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { GitActionProgress } from "../../state/use-vcs-action-state";
+import { useThreadListActions } from "../home/useThreadListActions";
+import { CustomSnoozeSheet } from "../threads/CustomSnoozeSheet";
 import { GitActionProgressOverlay } from "../threads/GitActionProgressOverlay";
 import { CommandPalette } from "./CommandPalette";
 import {
@@ -58,6 +61,8 @@ export function HardwareKeyboardCommandProvider({
   const navigation = useNavigation();
   const messages = useMessages();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [customSnoozeThread, setCustomSnoozeThread] = useState<EnvironmentThreadShell | null>(null);
+  const { snoozeThread } = useThreadListActions();
   const closePalette = useCallback(() => setPaletteOpen(false), []);
   const activeThreadRef = useMemo(() => parseActiveThreadPath(pathname), [pathname]);
   const activeThread = useThreadShell(activeThreadRef);
@@ -205,11 +210,29 @@ export function HardwareKeyboardCommandProvider({
   );
 
   const palette = useMemo(
-    () =>
-      paletteOpen ? (
-        <CommandPalette pathname={pathname} onClose={closePalette} onCommand={onCommand} />
-      ) : null,
-    [closePalette, onCommand, paletteOpen, pathname],
+    () => (
+      <>
+        {paletteOpen ? (
+          <CommandPalette
+            pathname={pathname}
+            onClose={closePalette}
+            onCommand={onCommand}
+            onRequestCustomSnooze={setCustomSnoozeThread}
+          />
+        ) : null}
+        {customSnoozeThread ? (
+          <CustomSnoozeSheet
+            onClose={() => setCustomSnoozeThread(null)}
+            onSnooze={(snoozedUntil) => {
+              const target = customSnoozeThread;
+              setCustomSnoozeThread(null);
+              void snoozeThread(target, snoozedUntil);
+            }}
+          />
+        ) : null}
+      </>
+    ),
+    [closePalette, customSnoozeThread, onCommand, paletteOpen, pathname, snoozeThread],
   );
 
   return (

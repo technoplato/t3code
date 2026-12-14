@@ -111,7 +111,12 @@ import {
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
 import { nonPlaceholderMessageCondition, readableSearchText } from "./messageSearchIndex.ts";
-import { formatThreadHistoryPreviewText } from "./threadHistoryPreview.ts";
+import {
+  formatThreadHistoryPreviewText,
+  HISTORY_ASSISTANT_PREVIEW_MAX_CHARS,
+  HISTORY_USER_PREVIEW_MAX_CHARS,
+  summarizeThreadHistoryTurnItem,
+} from "./threadHistoryPreview.ts";
 import {
   isFoldableWorkItem,
   isThreadHistoryUserTurn,
@@ -9688,6 +9693,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           readonly thread_id: ThreadId;
           readonly assistant_message_id: string | null;
           readonly user_message_id: string | null;
+          readonly active_run_id: string | null;
         }>`
           SELECT
             t.thread_id,
@@ -9710,15 +9716,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 AND ${nonPlaceholderMessageCondition(sql, "m")}
               ORDER BY m.created_at DESC, m.message_id DESC
               LIMIT 1
-            ) AS user_message_id
+            ) AS user_message_id,
+            (
+              SELECT r.run_id
+              FROM orchestration_v2_projection_runs AS r
+              WHERE r.thread_id = t.thread_id
+                AND r.status IN ('running', 'queued', 'starting', 'waiting')
+              ORDER BY r.ordinal DESC
+              LIMIT 1
+            ) AS active_run_id
           FROM orchestration_v2_projection_threads AS t
           WHERE t.deleted_at IS NULL AND t.thread_id IN ${sql.in(uniqueThreadIds)}
         `;
 
         const messageIds: Array<string> = [];
+        const activeRunIds: Array<string> = [];
         for (const row of latestIds) {
           if (row.assistant_message_id !== null) messageIds.push(row.assistant_message_id);
           if (row.user_message_id !== null) messageIds.push(row.user_message_id);
+          if (row.active_run_id !== null) activeRunIds.push(row.active_run_id);
         }
         if (messageIds.length === 0) return {};
 
@@ -9734,21 +9750,61 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             role,
             created_at,
             updated_at,
-            substr(COALESCE(search_text, json_extract(payload_json, '$.text')), 1, 2000) AS text
+            substr(COALESCE(search_text, json_extract(payload_json, '$.text')), 1, 2500) AS text
           FROM orchestration_v2_projection_messages
           WHERE message_id IN ${sql.in(messageIds)}
         `;
 
+        const activeActivityByThreadId = new Map<ThreadId, string>();
+        if (activeRunIds.length > 0) {
+          const activeTurnItems = yield* sql<{
+            readonly thread_id: ThreadId;
+            readonly type: string;
+            readonly status: string;
+            readonly ordinal: number;
+            readonly payload_json: string;
+          }>`
+            SELECT
+              thread_id,
+              type,
+              status,
+              ordinal,
+              payload_json
+            FROM orchestration_v2_projection_turn_items
+            WHERE run_id IN ${sql.in(activeRunIds)}
+              AND type IN ('command_execution', 'file_change', 'file_search', 'web_search', 'dynamic_tool', 'reasoning', 'proposed_plan')
+            ORDER BY
+              CASE WHEN status = 'inProgress' THEN 0 ELSE 1 END ASC,
+              ordinal DESC
+          `;
+          for (const item of activeTurnItems) {
+            if (activeActivityByThreadId.has(item.thread_id)) continue;
+            const summary = summarizeThreadHistoryTurnItem(item.type, item.payload_json);
+            if (summary !== null) {
+              activeActivityByThreadId.set(item.thread_id, summary);
+            }
+          }
+        }
+
         const byMessageId = new Map(
-          messageRows.map((row) => [
-            row.message_id,
-            {
-              role: row.role,
-              createdAt: row.created_at,
-              updatedAt: row.updated_at,
-              formattedText: formatThreadHistoryPreviewText(row.text ?? ""),
-            },
-          ]),
+          messageRows.map((row) => {
+            const raw = row.text ?? "";
+            return [
+              row.message_id,
+              {
+                role: row.role,
+                createdAt: row.created_at,
+                updatedAt: row.updated_at,
+                formattedText: formatThreadHistoryPreviewText(raw),
+                expandedText: formatThreadHistoryPreviewText(
+                  raw,
+                  row.role === "user"
+                    ? HISTORY_USER_PREVIEW_MAX_CHARS
+                    : HISTORY_ASSISTANT_PREVIEW_MAX_CHARS,
+                ),
+              },
+            ] as const;
+          }),
         );
 
         const previews: Record<ThreadId, OrchestrationV2ThreadHistoryPreview> = {};
@@ -9771,10 +9827,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? validAssistant
               : validUser;
           if (chosen === undefined) continue;
+          const activeActivity = activeActivityByThreadId.get(row.thread_id);
           previews[row.thread_id] = {
             role: chosen.role,
             text: chosen.formattedText,
             updatedAt: chosen.updatedAt,
+            ...(validUser !== undefined ? { latestUserText: validUser.expandedText } : {}),
+            ...(validAssistant !== undefined
+              ? { latestAssistantText: validAssistant.expandedText }
+              : {}),
+            ...(activeActivity !== undefined ? { activeActivity } : {}),
           };
         }
         return previews;

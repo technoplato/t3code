@@ -2302,11 +2302,15 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
         role: "assistant",
         text: "Done Updated History menu in ThreadHistoryMenu.tsx.",
         updatedAt: "2026-12-02T10:01:00.000Z",
+        latestUserText: "Please fix the menu.",
+        latestAssistantText: "Done Updated History menu in ThreadHistoryMenu.tsx.",
       },
       [ThreadId.make("thread:archived")]: {
         role: "user",
         text: "Now deploy to iPad too.",
         updatedAt: "2026-12-02T10:02:00.000Z",
+        latestUserText: "Now deploy to iPad too.",
+        latestAssistantText: "Older model answer.",
       },
     },
   );

@@ -216,6 +216,8 @@ export interface CommandPaletteItem {
 export interface CommandPaletteActionItem extends CommandPaletteItem {
   readonly kind: "action";
   readonly keepOpen?: boolean;
+  /** Title shown when surfaced directly in root search outside its submenu. */
+  readonly nestedTitle?: string;
   readonly run: () => Promise<void>;
   /** A pin toggle on the row, also reached with the pin shortcut while the row is highlighted. */
   readonly pin?: CommandPaletteItemPin;
@@ -719,9 +721,9 @@ export function buildNestedSearchItems(
       group.items.flatMap((child) => {
         const name = nameOf(child);
         if (child.kind !== "action" || name === undefined) return [];
-        const title = `${prefix}${name}`;
+        const title = child.nestedTitle ?? `${prefix}${name}`;
         if (topLevelNames.has(title)) return [];
-        const { searchTitle: _searchTitle, ...rest } = child;
+        const { searchTitle: _searchTitle, nestedTitle: _nestedTitle, ...rest } = child;
         // Only the combined title: child keywords like "theme" would list every theme.
         return [{ ...rest, title, searchTerms: [title] }];
       }),

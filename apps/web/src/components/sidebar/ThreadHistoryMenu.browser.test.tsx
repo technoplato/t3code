@@ -1,3 +1,5 @@
+import "~/index.css";
+
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   EnvironmentId,
@@ -10,7 +12,7 @@ import {
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import {
@@ -414,6 +416,147 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
     await userEvent.click(screen.getByRole("button", { name: "Show all" }));
     await vi.waitFor(() => {
       expect(menuItems()).toHaveLength(3);
+    });
+  });
+
+  it("supports keyboard-triggered filters, slash search, card expansion, and width toggle", async () => {
+    setup();
+    const threadD = ThreadId.make("thread-d");
+    const threadE = ThreadId.make("thread-e");
+    const history: ThreadVisit[] = [
+      {
+        environmentId: envId,
+        threadId: threadD,
+        projectId,
+        title: "Fix Antigravity session open",
+        visitedAt: Date.parse("2026-12-02T13:50:00.000Z"),
+      },
+      {
+        environmentId: envId,
+        threadId: threadE,
+        projectId,
+        title: "Build iPad multi-window",
+        visitedAt: Date.parse("2026-12-02T13:40:00.000Z"),
+      },
+    ];
+    window.localStorage.setItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY, JSON.stringify(history));
+    state.shells = [
+      makeShell(threadD, "Fix Antigravity session open", {
+        lastVisitedAt: "2026-12-02T13:50:00.000Z",
+      }),
+      makeShell(threadE, "Build iPad multi-window", {
+        branch: "feat/ipad-window",
+        latestRun: {
+          runId: RunId.make("run-e"),
+          status: "running",
+          startedAt: "2026-12-02T13:59:00.000Z",
+          completedAt: null,
+          requestedAt: "2026-12-02T13:59:00.000Z",
+          assistantMessageId: null,
+        },
+        runtime: {
+          status: "running",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          providerName: "antigravity",
+          activeRunId: RunId.make("run-e"),
+          activityStartedAt: "2026-12-02T13:59:00.000Z",
+          lastError: null,
+          lastErrorClass: null,
+          lastErrorCode: null,
+          usageLimitResetAt: null,
+          updatedAt: "2026-12-02T13:59:00.000Z",
+        },
+      }),
+    ];
+    state.previews = {
+      [threadD]: {
+        role: "assistant",
+        text: "Browser suppression now matches the marker line-by-line.",
+        latestUserText: "Check why Antigravity opens a browser window on install.",
+        latestAssistantText: "Browser suppression now matches the marker line-by-line.",
+        updatedAt: "2026-12-02T13:58:00.000Z",
+      },
+      [threadE]: {
+        role: "user",
+        text: "Add long-press open in new window on iPad.",
+        latestUserText: "Add long-press open in new window on iPad.",
+        activeActivity: "Running xcodebuild for iPadOS",
+        updatedAt: "2026-12-02T13:59:00.000Z",
+      },
+    };
+
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(<ThreadHistoryMenuButton onBackdrop={false} />, {
+      router: "/",
+    });
+    using _commands = { [Symbol.dispose]: registerNavigationHistoryCommands(screen.router!) };
+
+    await userEvent.keyboard("{Control>}y{/Control}");
+
+    await expect.element(page.getByText("Running xcodebuild for iPadOS")).toBeVisible();
+    await expect.element(page.getByText("feat/ipad-window")).toBeVisible();
+
+    const popup = () => document.querySelector<HTMLElement>("[data-thread-history-menu]");
+    const cards = () => Array.from(document.querySelectorAll<HTMLElement>("[data-expanded]"));
+
+    // Expand first card via `e`, expand all via Shift+E, toggle wider mode via Shift+W
+    expect(cards()).toHaveLength(0);
+    await userEvent.keyboard("e");
+    await vi.waitFor(() => {
+      expect(cards()).toHaveLength(1);
+    });
+
+    await userEvent.keyboard("{Shift>}E{/Shift}");
+    await vi.waitFor(() => {
+      expect(cards()).toHaveLength(2);
+    });
+
+    expect(popup()?.hasAttribute("data-wide")).toBe(false);
+    await userEvent.keyboard("{Shift>}W{/Shift}");
+    await vi.waitFor(() => {
+      expect(popup()?.hasAttribute("data-wide")).toBe(true);
+    });
+
+    // Keyboard filter: `w` filters to Working (1 thread), `a` resets to All (2 threads)
+    await userEvent.keyboard("w");
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
+      expect(document.querySelector('[role="menuitem"]')?.textContent).toContain(
+        "Build iPad multi-window",
+      );
+    });
+
+    await userEvent.keyboard("a");
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+    });
+
+    // `/` focuses search input, typing filters, Escape clears search without closing, then Enter opens match
+    await userEvent.keyboard("/");
+    const searchInput = page.getByRole("textbox", { name: "Filter recent threads by text" });
+    await expect.element(searchInput).toHaveFocus();
+    await userEvent.type(searchInput, "xcodebuild");
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
+    });
+
+    // First Escape clears search instead of closing the dialog
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => {
+      expect(popup()).not.toBeNull();
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+    });
+
+    await userEvent.type(searchInput, "Antigravity");
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
+    });
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => {
+      expect(state.navigate).toHaveBeenCalledWith({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: envId, threadId: threadD },
+      });
     });
   });
 });

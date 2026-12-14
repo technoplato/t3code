@@ -2,7 +2,10 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveThreadHistoryItemPresentation } from "./threadHistoryMenu.logic";
+import {
+  matchesThreadHistorySearch,
+  resolveThreadHistoryItemPresentation,
+} from "./threadHistoryMenu.logic";
 
 function makeShell(overrides: Partial<EnvironmentThreadShell> = {}): EnvironmentThreadShell {
   return {
@@ -217,5 +220,87 @@ describe("resolveThreadHistoryItemPresentation", () => {
     expect(presentation.status).toEqual({ kind: "done", label: "Done", startedAt: null });
     expect(presentation.readState).toBe("read");
     expect(presentation.isSnoozed).toBe(true);
+  });
+
+  it("exposes latestUserText, latestAssistantText, branch, and activeActivity only while active", () => {
+    const workingPresentation = resolveThreadHistoryItemPresentation({
+      shell: makeShell({
+        branch: "feat/history-dialog",
+        latestRun: {
+          runId: RunId.make("run-live"),
+          status: "running",
+          startedAt: "2026-12-02T13:59:00.000Z",
+          completedAt: null,
+          requestedAt: "2026-12-02T13:59:00.000Z",
+          assistantMessageId: null,
+        },
+        runtime: {
+          status: "running",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          providerName: "antigravity",
+          activeRunId: RunId.make("run-live"),
+          activityStartedAt: "2026-12-02T13:59:00.000Z",
+          lastError: null,
+          lastErrorClass: null,
+          lastErrorCode: null,
+          usageLimitResetAt: null,
+          updatedAt: "2026-12-02T13:59:00.000Z",
+        },
+      }),
+      preview: {
+        role: "user",
+        text: "Make history front and center on desktop.",
+        updatedAt: "2026-12-02T13:59:00.000Z",
+        latestUserText: "Make history front and center on desktop.",
+        latestAssistantText: "Updating ThreadHistoryMenu into a centered dialog.",
+        activeActivity: "Running vp test run ThreadHistoryMenu",
+      },
+      visitedAt: Date.parse("2026-12-02T13:59:05.000Z"),
+      localLastVisitedAt: undefined,
+      nowIso: "2026-12-02T14:00:00.000Z",
+    });
+
+    expect(workingPresentation.latestUserText).toBe("Make history front and center on desktop.");
+    expect(workingPresentation.latestAssistantText).toBe(
+      "Updating ThreadHistoryMenu into a centered dialog.",
+    );
+    expect(workingPresentation.activeActivity).toBe("Running vp test run ThreadHistoryMenu");
+    expect(workingPresentation.branch).toBe("feat/history-dialog");
+
+    const donePresentation = resolveThreadHistoryItemPresentation({
+      shell: makeShell({ branch: "custom" }),
+      preview: {
+        role: "assistant",
+        text: "All verified.",
+        updatedAt: "2026-12-02T13:58:00.000Z",
+        latestUserText: "Ship it",
+        latestAssistantText: "All verified.",
+        activeActivity: "Stale command",
+      },
+      visitedAt: Date.parse("2026-12-02T13:59:00.000Z"),
+      localLastVisitedAt: undefined,
+      nowIso: "2026-12-02T14:00:00.000Z",
+    });
+
+    expect(donePresentation.latestUserText).toBe("Ship it");
+    expect(donePresentation.latestAssistantText).toBe("All verified.");
+    expect(donePresentation.activeActivity).toBeNull();
+    expect(donePresentation.branch).toBe("custom");
+  });
+});
+
+describe("matchesThreadHistorySearch", () => {
+  it("matches all whitespace-separated query tokens across thread history fields", () => {
+    const fields = [
+      "Build iPad multi-window",
+      "t3code",
+      "feat/ipad-window",
+      "Add long-press open in new window",
+      "Running xcodebuild",
+    ];
+    expect(matchesThreadHistorySearch(fields, "")).toBe(true);
+    expect(matchesThreadHistorySearch(fields, "ipad window")).toBe(true);
+    expect(matchesThreadHistorySearch(fields, "xcodebuild feat/ipad")).toBe(true);
+    expect(matchesThreadHistorySearch(fields, "ipad android")).toBe(false);
   });
 });

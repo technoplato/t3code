@@ -239,8 +239,35 @@ describe("buildThreadActionItems", () => {
       addonIcon: null,
       groups: [{ value: "projects", label: "Projects", items: projects }],
     };
+    const thinkingSubmenu = {
+      kind: "submenu" as const,
+      value: "action:thread-thinking",
+      searchTerms: ["thinking", "reasoning"],
+      title: "Thinking",
+      icon: null,
+      addonIcon: null,
+      groups: [
+        {
+          value: "this-thread",
+          label: "This thread",
+          items: [
+            {
+              kind: "action" as const,
+              value: "thread-thinking:expanded",
+              searchTerms: ["expand thinking", "expanded"],
+              title: "Expanded",
+              nestedTitle: "Expand thinking",
+              icon: null,
+              run: async () => undefined,
+            },
+          ],
+        },
+      ],
+    };
     const addProject = action("action:add-project", "Add project");
-    const rootGroups = [{ value: "actions", label: "Actions", items: [newThreadIn, addProject] }];
+    const rootGroups = [
+      { value: "actions", label: "Actions", items: [newThreadIn, thinkingSubmenu, addProject] },
+    ];
     const search = (query: string, isInSubmenu: boolean) =>
       filterCommandPaletteGroups({
         activeGroups: isInSubmenu ? newThreadIn.groups : rootGroups,
@@ -248,7 +275,7 @@ describe("buildThreadActionItems", () => {
         isInSubmenu,
         allOptions: {
           rootGroups,
-          nestedItems: buildNestedSearchItems([newThreadIn, addProject], query),
+          nestedItems: buildNestedSearchItems([newThreadIn, thinkingSubmenu, addProject], query),
         },
         projectSearchItems: [],
         threadSearchItems: [
@@ -265,6 +292,7 @@ describe("buildThreadActionItems", () => {
       "Suggestions",
       ["New thread in t3code"],
     ]);
+    expect(search("expand thinking", false)[0]).toEqual(["Suggestions", ["Expand thinking"]]);
     expect(search("new thread", false).map(([label]) => label)).not.toContain("Suggestions");
     expect(search("t3", true)).toEqual([["Projects", ["t3code"]]]);
     expect(search("add project", true)).toEqual([["Actions", ["Add project"]]]);

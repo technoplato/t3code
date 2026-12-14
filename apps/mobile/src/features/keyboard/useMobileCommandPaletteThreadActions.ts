@@ -1,0 +1,382 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
+  buildCurrentThreadPaletteActions,
+  type CurrentThreadPaletteActionDescriptor,
+  type CurrentThreadPaletteActionId,
+  type CurrentThreadPaletteIcon,
+  type CurrentThreadPaletteItemDescriptor,
+} from "@t3tools/client-runtime/state/thread-command-palette-actions";
+import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  resolveGlobalThinkingVisibility,
+  resolveThreadInlineAssetsExpansion,
+  resolveThreadThinkingDisplay,
+  resolveThreadToolCallExpansion,
+  resolveToolCallDisplay,
+  shouldExpandToolCallsByDefault,
+} from "@t3tools/client-runtime/work-log/thinking-visibility";
+import type { ServerConfig } from "@t3tools/contracts";
+import type { ThinkingVisibility } from "@t3tools/contracts/settings";
+import { AsyncResult } from "effect/reactivity";
+import { useGT, useMessages } from "gt-react-native";
+
+import type { AppSymbolName } from "../../components/ui/AppSymbol";
+import * as Dialog from "../../components/ui/Dialog";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import {
+  EXPAND_INLINE_ASSETS_BY_DEFAULT,
+  EXPAND_THINKING_BY_DEFAULT,
+} from "../../persistence/mobile-preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import {
+  markMobileGlobalInlineAssetsChange,
+  resetMobileThreadInlineAssetsExpanded,
+  setMobileThreadInlineAssetsExpanded,
+  useMobileThreadInlineAssetsPreference,
+} from "../../state/thread-inline-assets";
+import {
+  markMobileGlobalThinkingChange,
+  resetMobileThreadThinkingVisibility,
+  setMobileThreadThinkingVisibility,
+  useMobileThreadThinkingPreference,
+} from "../../state/thread-thinking";
+import {
+  markMobileGlobalToolCallsChange,
+  resetMobileThreadToolCallsExpanded,
+  setMobileThreadToolCallsExpanded,
+  useMobileThreadToolCallExpansionPreference,
+} from "../../state/thread-tool-calls";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { threadCanArchive } from "../home/threadArchive";
+import { useThreadListActions } from "../home/useThreadListActions";
+import {
+  resolveThreadListV2SnoozeMenuSelection,
+  resolveThreadListV2SnoozePresets,
+} from "../threads/threadListV2";
+import type { CommandPaletteItem } from "./commandPaletteItems";
+
+function isThinkingVisibility(value: string): value is ThinkingVisibility {
+  return value === "expanded" || value === "collapsed" || value === "hidden";
+}
+
+function resolveSnoozeSelectionAtNow(
+  event: string,
+  displayedPresets: ReadonlyArray<ReturnType<typeof resolveThreadListV2SnoozePresets>[number]>,
+  presets: Parameters<typeof resolveThreadListV2SnoozeMenuSelection>[0]["presets"],
+) {
+  return resolveThreadListV2SnoozeMenuSelection({
+    event,
+    displayedPresets,
+    now: new Date(),
+    presets,
+  });
+}
+
+function mobileIconFor(icon: CurrentThreadPaletteIcon): AppSymbolName {
+  switch (icon) {
+    case "settle":
+      return "checkmark.circle";
+    case "unsettle":
+      return "arrow.uturn.backward";
+    case "snooze":
+      return "clock";
+    case "wake":
+      return "alarm";
+    case "thinking":
+      return "brain";
+    case "tool-calls":
+      return "wrench.and.screwdriver";
+    case "inline-assets":
+      return "doc.richtext";
+    case "pin":
+      return "pin";
+    case "unpin":
+      return "pin.slash";
+    case "mark-unread":
+      return "envelope.badge";
+    case "regenerate-title":
+      return "arrow.clockwise";
+    case "archive":
+      return "archivebox";
+  }
+}
+
+export function useMobileCommandPaletteThreadActions(input: {
+  readonly activeThread: EnvironmentThreadShell | null | undefined;
+  readonly serverConfig: ServerConfig | undefined;
+  readonly nowMs: number;
+  readonly onRequestCustomSnooze?: (thread: EnvironmentThreadShell) => void;
+}): ReadonlyArray<CommandPaletteItem> {
+  const gt = useGT();
+  const m = useMessages();
+  const { activeThread, serverConfig, nowMs, onRequestCustomSnooze } = input;
+  const {
+    archiveThread,
+    pinThread,
+    regenerateThreadTitle,
+    settleThread,
+    snoozeThread,
+    unpinThread,
+    unsettleThread,
+    unsnoozeThread,
+  } = useThreadListActions();
+  const markThreadUnread = useAtomCommand(threadEnvironment.markUnread);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const threadKey = activeThread
+    ? scopedThreadKey(activeThread.environmentId, activeThread.id)
+    : null;
+  const threadThinkingPreference = useMobileThreadThinkingPreference(threadKey);
+  const threadToolCallPreference = useMobileThreadToolCallExpansionPreference(threadKey);
+  const threadInlineAssetsPreference = useMobileThreadInlineAssetsPreference(threadKey);
+
+  if (!activeThread || threadKey === null) {
+    return [];
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  const configLoaded = serverConfig !== undefined;
+  const isSnoozed = configLoaded && effectiveSnoozed(activeThread, { now: nowIso });
+  const isSettled = configLoaded && activeThread.settledOverride === "settled";
+  const canSnoozeNow =
+    configLoaded && !isSnoozed && !isSettled && canSnooze(activeThread, { now: nowIso });
+  const snoozePresets = canSnoozeNow
+    ? resolveThreadListV2SnoozePresets(
+        {
+          secondary: "snooze",
+          now: nowIso,
+          presets: serverConfig.settings.snoozePresets,
+        },
+        m,
+      )
+    : [];
+
+  const preferencesLoaded = AsyncResult.isSuccess(preferences);
+  const globalThinking = preferencesLoaded
+    ? resolveGlobalThinkingVisibility({
+        thinkingVisibility: preferences.value.thinkingVisibility,
+        toolCallVisibility: preferences.value.toolCallVisibility,
+        expandThinkingByDefault: preferences.value.expandThinkingByDefault,
+        defaultExpanded: EXPAND_THINKING_BY_DEFAULT,
+      })
+    : "collapsed";
+  const resolvedThinking = resolveThreadThinkingDisplay(threadThinkingPreference, globalThinking);
+
+  const toolCallVisibility = preferencesLoaded
+    ? (preferences.value.toolCallVisibility ?? "showAll")
+    : "showAll";
+  const globalToolCallsExpanded = preferencesLoaded
+    ? shouldExpandToolCallsByDefault(
+        resolveToolCallDisplay(
+          toolCallVisibility,
+          preferences.value.expandToolCallsByDefault ?? false,
+        ),
+      )
+    : false;
+  const resolvedToolCalls = resolveThreadToolCallExpansion(
+    threadToolCallPreference,
+    globalToolCallsExpanded,
+  );
+  const toolCallsVisible = toolCallVisibility !== "hideAll";
+
+  const globalInlineAssetsExpanded = preferencesLoaded
+    ? (preferences.value.expandInlineAssetsByDefault ?? EXPAND_INLINE_ASSETS_BY_DEFAULT)
+    : EXPAND_INLINE_ASSETS_BY_DEFAULT;
+  const resolvedInlineAssets = resolveThreadInlineAssetsExpansion(
+    threadInlineAssetsPreference,
+    globalInlineAssetsExpanded,
+  );
+
+  const descriptors = buildCurrentThreadPaletteActions(
+    {
+      canOperate: true,
+      isPinned: activeThread.pinnedAt != null,
+      isSettled,
+      isSnoozed,
+      canSnoozeNow,
+      isRegeneratingTitle: activeThread.titleRegeneration != null,
+      isRunning: !threadCanArchive(activeThread.runtime),
+      supports: {
+        settlement: configLoaded,
+        snooze: configLoaded,
+        pinning: configLoaded,
+        titleRegeneration: configLoaded,
+      },
+      snoozePresets,
+      ...(preferencesLoaded
+        ? {
+            thinking: {
+              effective: resolvedThinking._tag,
+              global: globalThinking,
+              hasOverride: resolvedThinking.source === "thread",
+            },
+            ...(toolCallsVisible
+              ? {
+                  toolCalls: {
+                    effectiveExpanded: resolvedToolCalls.expanded,
+                    globalExpanded: globalToolCallsExpanded,
+                    hasOverride: resolvedToolCalls.source === "thread",
+                  },
+                }
+              : {}),
+            inlineAssets: {
+              effectiveExpanded: resolvedInlineAssets.expanded,
+              globalExpanded: globalInlineAssetsExpanded,
+              hasOverride: resolvedInlineAssets.source === "thread",
+            },
+          }
+        : {}),
+    },
+    m,
+  );
+
+  const runAction = (actionId: CurrentThreadPaletteActionId) => {
+    if (actionId === "thinking:thread:reset") {
+      resetMobileThreadThinkingVisibility(threadKey);
+      return;
+    }
+    if (actionId.startsWith("thinking:thread:")) {
+      const value = actionId.slice("thinking:thread:".length);
+      if (isThinkingVisibility(value)) {
+        setMobileThreadThinkingVisibility(threadKey, value, globalThinking);
+      }
+      return;
+    }
+    if (actionId.startsWith("thinking:global:")) {
+      const value = actionId.slice("thinking:global:".length);
+      if (isThinkingVisibility(value)) {
+        markMobileGlobalThinkingChange(threadKey);
+        void savePreferences({
+          thinkingVisibility: value,
+          expandThinkingByDefault: value === "expanded",
+        });
+      }
+      return;
+    }
+    if (actionId === "tool-calls:thread:reset") {
+      resetMobileThreadToolCallsExpanded(threadKey);
+      return;
+    }
+    if (actionId === "tool-calls:thread:expanded" || actionId === "tool-calls:thread:collapsed") {
+      setMobileThreadToolCallsExpanded(
+        threadKey,
+        actionId === "tool-calls:thread:expanded",
+        globalToolCallsExpanded,
+      );
+      return;
+    }
+    if (actionId === "tool-calls:global:expanded" || actionId === "tool-calls:global:collapsed") {
+      markMobileGlobalToolCallsChange(threadKey);
+      void savePreferences({ expandToolCallsByDefault: actionId === "tool-calls:global:expanded" });
+      return;
+    }
+    if (actionId === "inline-assets:thread:reset") {
+      resetMobileThreadInlineAssetsExpanded(threadKey);
+      return;
+    }
+    if (
+      actionId === "inline-assets:thread:expanded" ||
+      actionId === "inline-assets:thread:collapsed"
+    ) {
+      setMobileThreadInlineAssetsExpanded(
+        threadKey,
+        actionId === "inline-assets:thread:expanded",
+        globalInlineAssetsExpanded,
+      );
+      return;
+    }
+    if (
+      actionId === "inline-assets:global:expanded" ||
+      actionId === "inline-assets:global:collapsed"
+    ) {
+      markMobileGlobalInlineAssetsChange(threadKey);
+      void savePreferences({
+        expandInlineAssetsByDefault: actionId === "inline-assets:global:expanded",
+      });
+      return;
+    }
+    if (actionId === "snooze:custom") {
+      onRequestCustomSnooze?.(activeThread);
+      return;
+    }
+    if (actionId.startsWith("snooze:")) {
+      const selection = resolveSnoozeSelectionAtNow(
+        actionId,
+        snoozePresets,
+        serverConfig?.settings.snoozePresets,
+      );
+      if (selection._tag === "selected") {
+        void snoozeThread(activeThread, selection.preset.snoozedUntil);
+      } else if (selection._tag === "expired") {
+        Dialog.alert(
+          gt("Could not snooze thread"),
+          gt("That snooze time has passed. Choose another time."),
+        );
+      }
+      return;
+    }
+
+    switch (actionId) {
+      case "settle":
+        void settleThread(activeThread);
+        return;
+      case "unsettle":
+        void unsettleThread(activeThread);
+        return;
+      case "unsnooze":
+        void unsnoozeThread(activeThread);
+        return;
+      case "pin":
+        void pinThread(activeThread);
+        return;
+      case "unpin":
+        void unpinThread(activeThread);
+        return;
+      case "mark-unread":
+        void markThreadUnread({
+          environmentId: activeThread.environmentId,
+          input: { threadId: activeThread.id },
+        });
+        return;
+      case "regenerate-title":
+        void regenerateThreadTitle(activeThread);
+        return;
+      case "archive":
+        void archiveThread(activeThread);
+        return;
+    }
+  };
+
+  const mapAction = (descriptor: CurrentThreadPaletteActionDescriptor): CommandPaletteItem => ({
+    key: `current-thread:${descriptor.id}`,
+    kind: "action",
+    icon: mobileIconFor(descriptor.icon),
+    title: descriptor.title,
+    ...(descriptor.nestedTitle ? { nestedTitle: descriptor.nestedTitle } : {}),
+    ...(descriptor.detail ? { detail: descriptor.detail } : {}),
+    searchTerms: descriptor.searchTerms,
+    ...(descriptor.checked !== undefined ? { checked: descriptor.checked } : {}),
+    ...(descriptor.disabled ? { disabled: true } : {}),
+    run: () => runAction(descriptor.id),
+  });
+
+  const mapDescriptor = (descriptor: CurrentThreadPaletteItemDescriptor): CommandPaletteItem => {
+    if (descriptor.kind === "action") {
+      return mapAction(descriptor);
+    }
+    return {
+      key: `current-thread:${descriptor.id}`,
+      kind: "submenu",
+      icon: mobileIconFor(descriptor.icon),
+      title: descriptor.title,
+      ...(descriptor.detail ? { detail: descriptor.detail } : {}),
+      searchTerms: descriptor.searchTerms,
+      submenuItems: descriptor.groups.flatMap((group) => group.items.map(mapAction)),
+      run: () => {},
+    };
+  };
+
+  return descriptors.map(mapDescriptor);
+}

@@ -1,3 +1,4 @@
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
@@ -20,27 +21,44 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import {
   AlarmClockIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
   CircleDotDashedIcon,
   ClockIcon,
+  FoldVerticalIcon,
+  GitBranchIcon,
   HistoryIcon,
+  Maximize2Icon,
   MessageCircleQuestionIcon,
   MessageSquareIcon,
+  Minimize2Icon,
+  SearchIcon,
   ShieldQuestionIcon,
   SquareIcon,
+  UnfoldVerticalIcon,
   UserRoundIcon,
+  XIcon,
 } from "lucide-react";
-import { useRef, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 
-import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { cn } from "../../lib/utils";
+import { useNativeTitlebarHeight } from "../../lib/windowControlsOverlay";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import {
   useAnyEnvironmentHiding,
@@ -65,10 +83,11 @@ import { useUiStateStore } from "../../uiStateStore";
 import { useEnvironmentLookups } from "../CommandPaletteLookups";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
+import { DIALOG_BACKDROP_CLASS, DIALOG_POPUP_CLASS } from "../ui/dialog-styles";
 import { Kbd } from "../ui/kbd";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
+  matchesThreadHistorySearch,
   resolveThreadHistoryItemPresentation,
   type ThreadHistoryStatusBadge,
 } from "./threadHistoryMenu.logic";
@@ -77,18 +96,38 @@ import {
   closeThreadHistoryMenu,
   registerThreadHistoryTrigger,
   setThreadHistoryMenuOpen,
+  toggleThreadHistoryMenuExpandAll,
   toggleThreadHistoryMenuFilter,
+  toggleThreadHistoryMenuWide,
   type ThreadHistoryMenuTriggerOwner,
   useThreadHistoryMenuState,
 } from "./threadHistoryMenuStore";
 
-const HISTORY_POPUP_CLASS_NAME = "w-[26rem] max-w-[calc(100vw-2rem)]";
-
 const WEB_HISTORY_FILTER_OPTIONS = [
-  { key: "done" as const, label: msg("Done", { $context: "thread status" }) },
-  { key: "unread" as const, label: msg("Unread", { $context: "thread history read status" }) },
-  { key: "working" as const, label: msg("Working", { $context: "thread status" }) },
-  { key: "snoozed" as const, label: msg("Snoozed", { $context: "thread state" }) },
+  {
+    key: "done" as const,
+    hotkey: "2",
+    letter: "d",
+    label: msg("Done", { $context: "thread status" }),
+  },
+  {
+    key: "unread" as const,
+    hotkey: "3",
+    letter: "u",
+    label: msg("Unread", { $context: "thread history read status" }),
+  },
+  {
+    key: "working" as const,
+    hotkey: "4",
+    letter: "w",
+    label: msg("Working", { $context: "thread status" }),
+  },
+  {
+    key: "snoozed" as const,
+    hotkey: "5",
+    letter: "s",
+    label: msg("Snoozed", { $context: "thread state" }),
+  },
 ] as const;
 
 function HistoryFilterChipIcon({
@@ -157,7 +196,6 @@ const threadHistoryPreviewsByTargetsAtom = Atom.family((targetsKey: string) =>
 export function ThreadHistoryMenuButton({
   onBackdrop,
   owner = "trigger",
-  align = "start",
 }: {
   onBackdrop: boolean;
   owner?: ThreadHistoryMenuTriggerOwner;
@@ -166,7 +204,6 @@ export function ThreadHistoryMenuButton({
   const gt = useGT();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const menuState = useThreadHistoryMenuState();
-  const popupRef = useRef<HTMLDivElement>(null);
   const isOwnerOpen = menuState.open && menuState.owner === owner;
   const label = gt("History", { $context: "button that lists recently opened threads" });
   const shortcutLabel = shortcutLabelForCommand(keybindings, "navigation.history");
@@ -179,33 +216,22 @@ export function ThreadHistoryMenuButton({
   };
 
   return (
-    <Menu
-      open={isOwnerOpen}
-      onOpenChange={(nextOpen) => setThreadHistoryMenuOpen(nextOpen, owner)}
-      onOpenChangeComplete={(isOpen) => {
-        if (!isOpen) return;
-        const first = popupRef.current?.querySelector<HTMLElement>(
-          '[role="menuitem"]:not([aria-disabled="true"])',
-        );
-        first?.focus({ preventScroll: true });
-      }}
-    >
+    <>
       <Tooltip disabled={menuState.open}>
         <TooltipTrigger
           render={
-            <MenuTrigger
-              render={
-                <Button
-                  ref={triggerRef}
-                  aria-label={label}
-                  className={cn(
-                    "[-webkit-app-region:no-drag]",
-                    onBackdrop && "relative top-auto translate-y-0",
-                  )}
-                  size="icon-sm"
-                  variant={onBackdrop ? "media-navigation" : "ghost"}
-                />
-              }
+            <Button
+              ref={triggerRef}
+              aria-expanded={isOwnerOpen}
+              aria-haspopup="dialog"
+              aria-label={label}
+              className={cn(
+                "[-webkit-app-region:no-drag]",
+                onBackdrop && "relative top-auto translate-y-0",
+              )}
+              onClick={() => setThreadHistoryMenuOpen(!isOwnerOpen, owner)}
+              size="icon-sm"
+              variant={onBackdrop ? "media-navigation" : "ghost"}
             />
           }
         >
@@ -213,17 +239,8 @@ export function ThreadHistoryMenuButton({
         </TooltipTrigger>
         <TooltipPopup side="bottom">{tooltipLabel}</TooltipPopup>
       </Tooltip>
-      {/* The popup unmounts while closed, so a closed header reads no history and no threads. */}
-      <MenuPopup
-        ref={popupRef}
-        align={align}
-        className={HISTORY_POPUP_CLASS_NAME}
-        data-thread-history-menu=""
-        finalFocus={() => !isCommandPaletteOpen() && !isModelPickerOpen()}
-      >
-        <ThreadHistoryMenuContent shortcutLabel={shortcutLabel} />
-      </MenuPopup>
-    </Menu>
+      <ThreadHistoryDialog open={isOwnerOpen} owner={owner} shortcutLabel={shortcutLabel} />
+    </>
   );
 }
 
@@ -232,45 +249,100 @@ export function ThreadHistoryMenuButton({
  * is collapsed or hidden on narrow viewports.
  */
 export function ThreadHistoryMenuFallback({
-  anchorRef,
+  anchorRef: _anchorRef,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
 }) {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const menuState = useThreadHistoryMenuState();
-  const popupRef = useRef<HTMLDivElement>(null);
   const shortcutLabel = shortcutLabelForCommand(keybindings, "navigation.history");
   const isOwnerOpen = menuState.open && menuState.owner === "fallback";
 
-  if (!isOwnerOpen) return null;
+  return <ThreadHistoryDialog open={isOwnerOpen} owner="fallback" shortcutLabel={shortcutLabel} />;
+}
+
+function ThreadHistoryDialog({
+  open,
+  owner,
+  shortcutLabel,
+}: {
+  open: boolean;
+  owner: ThreadHistoryMenuTriggerOwner | "fallback";
+  shortcutLabel: string | null;
+}) {
+  const menuState = useThreadHistoryMenuState();
+  const nativeTitlebarHeight = useNativeTitlebarHeight();
+  const popupRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const viewportStyle = {
+    "--history-titlebar-height": `${nativeTitlebarHeight}px`,
+    paddingTop: "max(1rem, 5vh, calc(var(--history-titlebar-height) + 0.5rem))",
+    paddingBottom: "max(1rem, 5vh)",
+  } as CSSProperties;
 
   return (
-    <Menu
-      open={isOwnerOpen}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) closeThreadHistoryMenu();
-      }}
-      onOpenChangeComplete={(isOpen) => {
-        if (!isOpen) return;
-        const first = popupRef.current?.querySelector<HTMLElement>(
-          '[role="menuitem"]:not([aria-disabled="true"])',
-        );
-        first?.focus({ preventScroll: true });
+    <DialogPrimitive.Root
+      open={open}
+      onOpenChange={(nextOpen, eventDetails) => {
+        if (!nextOpen && eventDetails.reason === "escape-key" && searchQuery.length > 0) {
+          eventDetails.cancel();
+          setSearchQuery("");
+          return;
+        }
+        if (nextOpen) {
+          setThreadHistoryMenuOpen(true, owner === "fallback" ? "shortcut" : owner);
+        } else {
+          setSearchQuery("");
+          closeThreadHistoryMenu();
+        }
       }}
     >
-      <MenuPopup
-        ref={popupRef}
-        anchor={anchorRef}
-        align="start"
-        side="bottom"
-        sideOffset={6}
-        className={HISTORY_POPUP_CLASS_NAME}
-        data-thread-history-menu=""
-        finalFocus={() => !isCommandPaletteOpen() && !isModelPickerOpen()}
-      >
-        <ThreadHistoryMenuContent shortcutLabel={shortcutLabel} />
-      </MenuPopup>
-    </Menu>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Backdrop
+          className={cn(DIALOG_BACKDROP_CLASS, "data-ending-style:pointer-events-none")}
+          data-slot="thread-history-backdrop"
+        />
+        <DialogPrimitive.Viewport
+          className="pointer-events-none fixed inset-0 z-50 flex flex-col items-center px-3 [-webkit-app-region:no-drag] sm:px-6"
+          data-slot="thread-history-viewport"
+          style={viewportStyle}
+        >
+          <DialogPrimitive.Popup
+            ref={popupRef}
+            className={cn(
+              DIALOG_POPUP_CLASS,
+              "pointer-events-auto overflow-hidden text-foreground transition-[width,max-height] duration-200 ease-out data-ending-style:pointer-events-none",
+              menuState.wide
+                ? "w-[min(78rem,calc(100vw-2rem))] max-h-[calc(100vh-4rem)]"
+                : "w-[min(58rem,calc(100vw-2rem))] max-h-[min(48rem,calc(100vh-5rem))]",
+            )}
+            data-thread-history-menu=""
+            data-wide={menuState.wide ? "" : undefined}
+            finalFocus={() => !isCommandPaletteOpen() && !isModelPickerOpen()}
+            initialFocus={() =>
+              popupRef.current?.querySelector<HTMLElement>(
+                '[role="menuitem"]:not([aria-disabled="true"])',
+              ) ??
+              searchInputRef.current ??
+              true
+            }
+            tabIndex={-1}
+          >
+            {open ? (
+              <ThreadHistoryDialogContent
+                shortcutLabel={shortcutLabel}
+                popupRef={popupRef}
+                searchInputRef={searchInputRef}
+                searchQuery={searchQuery}
+                onSearchQueryChange={setSearchQuery}
+              />
+            ) : null}
+          </DialogPrimitive.Popup>
+        </DialogPrimitive.Viewport>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }
 
@@ -342,7 +414,7 @@ function HistoryStatusBadge({
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs font-medium leading-none",
+        "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium leading-none",
         toneClass,
       )}
     >
@@ -355,7 +427,19 @@ function HistoryStatusBadge({
   );
 }
 
-function ThreadHistoryMenuContent({ shortcutLabel }: { shortcutLabel: string | null }) {
+function ThreadHistoryDialogContent({
+  shortcutLabel,
+  popupRef,
+  searchInputRef,
+  searchQuery,
+  onSearchQueryChange,
+}: {
+  shortcutLabel: string | null;
+  popupRef: RefObject<HTMLDivElement | null>;
+  searchInputRef: RefObject<HTMLInputElement | null>;
+  searchQuery: string;
+  onSearchQueryChange: (next: string) => void;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
@@ -373,6 +457,15 @@ function ThreadHistoryMenuContent({ shortcutLabel }: { shortcutLabel: string | n
   const shells = useQuietThreadShells();
   const serverConfigs = useServerConfigs();
   const localLastVisitedById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const menuState = useThreadHistoryMenuState();
+  const selectedFilters = menuState.filters;
+  const isAllActive = selectedFilters.length === 0;
+
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [expandedByKey, setExpandedByKey] = useState<Record<string, boolean>>({});
+  const itemRefs = useRef(new Map<string, HTMLButtonElement>());
+  const updateSearchQuery = onSearchQueryChange;
+
   const syncedHistory = mergeThreadNavigationHistories([
     history,
     ...Array.from(
@@ -403,33 +496,6 @@ function ThreadHistoryMenuContent({ shortcutLabel }: { shortcutLabel: string | n
       .toSorted(([left], [right]) => left.localeCompare(right)),
   );
   const previewsByThreadKey = useAtomValue(threadHistoryPreviewsByTargetsAtom(previewTargetsKey));
-
-  const selectedFilters = useThreadHistoryMenuState().filters;
-  const isAllActive = selectedFilters.length === 0;
-
-  const header = (
-    <div className="mb-1 flex items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
-      <span className="font-medium text-muted-foreground text-xs">
-        <T>Recent threads</T>
-      </span>
-      <span className="flex items-center gap-1.5 text-2xs text-muted-foreground/80">
-        <span>↑↓</span>
-        <span>↵</span>
-        {shortcutLabel ? <Kbd>{shortcutLabel}</Kbd> : null}
-      </span>
-    </div>
-  );
-
-  if (rows.length === 0) {
-    return (
-      <>
-        {header}
-        <div className="px-2.5 py-3 text-muted-foreground text-xs">
-          <T>No thread history yet</T>
-        </div>
-      </>
-    );
-  }
 
   const preparedRows = rows.map((row) => {
     const key = threadKey(row);
@@ -482,193 +548,770 @@ function ThreadHistoryMenuContent({ shortcutLabel }: { shortcutLabel: string | n
     isSnoozed: entry.presentation.isSnoozed,
   });
 
-  const counts = countThreadHistoryFilterMatches(preparedRows, selectedFilters, rowFilterSubject);
-  const filteredRows = filterThreadHistoryItems(preparedRows, selectedFilters, rowFilterSubject);
+  const searchFilteredRows =
+    searchQuery.trim().length > 0
+      ? preparedRows.filter((entry) =>
+          matchesThreadHistorySearch(
+            [
+              entry.row.title,
+              entry.context,
+              entry.presentation.branch,
+              entry.presentation.status?.label,
+              entry.presentation.latestUserText,
+              entry.presentation.latestAssistantText,
+              entry.presentation.activeActivity,
+              entry.presentation.fallbackStatusText,
+              entry.presentation.summary?.text,
+            ],
+            searchQuery,
+          ),
+        )
+      : preparedRows;
+
+  const counts = countThreadHistoryFilterMatches(
+    searchFilteredRows,
+    selectedFilters,
+    rowFilterSubject,
+  );
+  const filteredRows = filterThreadHistoryItems(
+    searchFilteredRows,
+    selectedFilters,
+    rowFilterSubject,
+  );
+
+  const resolvedActiveIndex = (() => {
+    if (filteredRows.length === 0) return -1;
+    if (activeKey === null) return 0;
+    const found = filteredRows.findIndex((entry) => entry.key === activeKey);
+    return found >= 0 ? found : 0;
+  })();
+  const resolvedActiveKey =
+    resolvedActiveIndex >= 0 ? (filteredRows[resolvedActiveIndex]?.key ?? null) : null;
+
+  // When a filter removes the currently focused card, the browser drops focus to `document.body`,
+  // which would orphan subsequent single-key shortcuts (`a`, `d`, `ArrowDown`, `/`). Restore focus
+  // into the active card (or the dialog container when empty) without stealing focus from inputs/chips.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores DOM focus into the dialog when filtering unmounts the focused menuitem
+  useEffect(() => {
+    const popup = popupRef.current;
+    if (!popup) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && popup.contains(active) && active !== popup) {
+      return;
+    }
+    if (resolvedActiveKey !== null) {
+      const node = popup.querySelector<HTMLElement>('[role="menuitem"][tabindex="0"]');
+      if (node) {
+        node.focus({ preventScroll: true });
+        return;
+      }
+    }
+    popup.focus({ preventScroll: true });
+  }, [popupRef, resolvedActiveKey]);
+
+  const openThread = (row: (typeof preparedRows)[number]["row"]) => {
+    closeThreadHistoryMenu();
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(row),
+    });
+  };
+
+  const toggleCardExpanded = (key: string) => {
+    setExpandedByKey((previous) => {
+      const current = previous[key] ?? menuState.expandAll;
+      return { ...previous, [key]: !current };
+    });
+  };
+
+  const handleToggleExpandAll = () => {
+    setExpandedByKey({});
+    toggleThreadHistoryMenuExpandAll();
+  };
+
+  const resetAllFilters = () => {
+    clearThreadHistoryMenuFilters();
+    updateSearchQuery("");
+  };
+
+  const moveSelection = (nextIndex: number, focusItem: boolean) => {
+    const target = filteredRows[nextIndex];
+    if (!target) return;
+    setActiveKey(target.key);
+    const node = itemRefs.current.get(target.key);
+    if (node) {
+      if (focusItem) {
+        node.focus({ preventScroll: false });
+      }
+      node.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Never interfere with Cmd+K, Cmd+Y, or other modifier commands.
+    if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey) return;
+
+    const activeElement = document.activeElement;
+    const inSearchInput = activeElement === searchInputRef.current;
+
+    // Alt+1..5 toggles status filters even while typing in the search box.
+    if (event.altKey) {
+      if (event.code === "Digit1") {
+        event.preventDefault();
+        clearThreadHistoryMenuFilters();
+        return;
+      }
+      if (event.code === "Digit2") {
+        event.preventDefault();
+        toggleThreadHistoryMenuFilter("done");
+        return;
+      }
+      if (event.code === "Digit3") {
+        event.preventDefault();
+        toggleThreadHistoryMenuFilter("unread");
+        return;
+      }
+      if (event.code === "Digit4") {
+        event.preventDefault();
+        toggleThreadHistoryMenuFilter("working");
+        return;
+      }
+      if (event.code === "Digit5") {
+        event.preventDefault();
+        toggleThreadHistoryMenuFilter("snoozed");
+        return;
+      }
+      return;
+    }
+
+    if (event.key === "ArrowDown") {
+      if (filteredRows.length === 0) return;
+      event.preventDefault();
+      const nextIndex =
+        resolvedActiveIndex < 0 ? 0 : Math.min(filteredRows.length - 1, resolvedActiveIndex + 1);
+      moveSelection(nextIndex, !inSearchInput);
+      return;
+    }
+
+    if (event.key === "ArrowUp") {
+      if (filteredRows.length === 0) return;
+      event.preventDefault();
+      const nextIndex = Math.max(0, resolvedActiveIndex - 1);
+      moveSelection(nextIndex, !inSearchInput);
+      return;
+    }
+
+    if (inSearchInput) {
+      if (event.key === "Enter" && resolvedActiveIndex >= 0) {
+        const activeEntry = filteredRows[resolvedActiveIndex];
+        if (activeEntry) {
+          event.preventDefault();
+          openThread(activeEntry.row);
+        }
+      }
+      return;
+    }
+
+    // Single-key keyboard navigation & filtering when not typing in search.
+    const keyLower = event.key.toLowerCase();
+
+    if (event.key === "/") {
+      event.preventDefault();
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+      return;
+    }
+
+    if (event.key === "Home" && filteredRows.length > 0) {
+      event.preventDefault();
+      moveSelection(0, true);
+      return;
+    }
+
+    if (event.key === "End" && filteredRows.length > 0) {
+      event.preventDefault();
+      moveSelection(filteredRows.length - 1, true);
+      return;
+    }
+
+    if (!event.shiftKey && keyLower === "j" && filteredRows.length > 0) {
+      event.preventDefault();
+      moveSelection(Math.min(filteredRows.length - 1, Math.max(0, resolvedActiveIndex) + 1), true);
+      return;
+    }
+
+    if (!event.shiftKey && keyLower === "k" && filteredRows.length > 0) {
+      event.preventDefault();
+      moveSelection(Math.max(0, resolvedActiveIndex - 1), true);
+      return;
+    }
+
+    if (event.shiftKey && keyLower === "e") {
+      event.preventDefault();
+      handleToggleExpandAll();
+      return;
+    }
+
+    if (event.shiftKey && keyLower === "w") {
+      event.preventDefault();
+      toggleThreadHistoryMenuWide();
+      return;
+    }
+
+    if (
+      !event.shiftKey &&
+      resolvedActiveKey !== null &&
+      (keyLower === "e" ||
+        (event.key === " " && activeElement?.getAttribute("role") === "menuitem"))
+    ) {
+      event.preventDefault();
+      toggleCardExpanded(resolvedActiveKey);
+      return;
+    }
+
+    if (!event.shiftKey) {
+      if (event.key === "1" || keyLower === "a") {
+        event.preventDefault();
+        clearThreadHistoryMenuFilters();
+        return;
+      }
+      if (event.key === "2" || keyLower === "d") {
+        event.preventDefault();
+        toggleThreadHistoryMenuFilter("done");
+        return;
+      }
+      if (event.key === "3" || keyLower === "u") {
+        event.preventDefault();
+        toggleThreadHistoryMenuFilter("unread");
+        return;
+      }
+      if (event.key === "4" || keyLower === "w") {
+        event.preventDefault();
+        toggleThreadHistoryMenuFilter("working");
+        return;
+      }
+      if (event.key === "5" || keyLower === "s") {
+        event.preventDefault();
+        toggleThreadHistoryMenuFilter("snoozed");
+      }
+    }
+  };
+
+  const hasActiveFilterOrSearch = !isAllActive || searchQuery.trim().length > 0;
+  const proseWidthClass = menuState.wide ? "max-w-[122ch]" : "max-w-[98ch]";
 
   return (
-    <>
-      {header}
-      <div
-        className="mb-1 flex flex-wrap items-center gap-1 border-b border-border/60 px-2 pt-0.5 pb-2"
-        role="group"
-        aria-label={gt("Filter recent threads")}
-      >
-        <button
-          type="button"
-          aria-pressed={isAllActive}
-          onClick={clearThreadHistoryMenuFilters}
-          className={cn(
-            "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-            isAllActive
-              ? "border-primary bg-primary text-primary-foreground"
-              : "border-border/80 bg-background/60 text-foreground hover:bg-muted/70",
-          )}
-        >
-          <span>{gt("All", { $context: "thread history filter" })}</span>
+    <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleKeyDown}>
+      {/* Header */}
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-5 py-3">
+        <div className="flex min-w-0 items-center gap-2.5">
           <span
-            className={cn(
-              "tabular-nums",
-              isAllActive ? "text-primary-foreground/80" : "text-muted-foreground",
-            )}
+            aria-hidden="true"
+            className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted/75 text-foreground/80"
           >
-            {counts.total}
+            <HistoryIcon className="size-3.5" />
           </span>
-        </button>
-        {WEB_HISTORY_FILTER_OPTIONS.map((option) => {
-          const active = selectedFilters.includes(option.key);
-          const count = counts[option.key];
-          return (
-            <button
-              key={option.key}
+          <DialogPrimitive.Title className="truncate font-semibold text-foreground text-sm">
+            <T>Recent threads</T>
+          </DialogPrimitive.Title>
+          {preparedRows.length > 0 ? (
+            <span className="shrink-0 rounded-full bg-muted/70 px-2 py-0.5 text-2xs font-medium tabular-nums text-muted-foreground">
+              {hasActiveFilterOrSearch
+                ? `${filteredRows.length} / ${preparedRows.length}`
+                : preparedRows.length}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {preparedRows.length > 0 ? (
+            <Button
+              aria-pressed={menuState.expandAll}
+              onClick={handleToggleExpandAll}
+              size="xs"
               type="button"
-              role="checkbox"
-              aria-checked={active}
-              onClick={() => toggleThreadHistoryMenuFilter(option.key)}
-              className={cn(
-                "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                active
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border/80 bg-background/60 text-foreground hover:bg-muted/70",
-              )}
+              variant={menuState.expandAll ? "secondary" : "ghost-muted"}
             >
-              <HistoryFilterChipIcon filterKey={option.key} active={active} count={count} />
-              <span>{messages(option.label)}</span>
-              <span
-                className={cn(
-                  "tabular-nums",
-                  active ? "text-primary-foreground/80" : "text-muted-foreground",
-                )}
-              >
-                {count}
+              {menuState.expandAll ? (
+                <FoldVerticalIcon aria-hidden="true" className="size-3.5" />
+              ) : (
+                <UnfoldVerticalIcon aria-hidden="true" className="size-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {menuState.expandAll
+                  ? gt("Compact", { $context: "button to collapse all history previews" })
+                  : gt("Expand all", { $context: "button to expand all history previews" })}
               </span>
-            </button>
-          );
-        })}
-      </div>
-      {filteredRows.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 px-3 py-5 text-center">
-          <span className="text-muted-foreground text-xs">
-            {gt("No threads match these filters")}
-          </span>
-          <button
+            </Button>
+          ) : null}
+          <Button
+            aria-label={
+              menuState.wide
+                ? gt("Standard width", { $context: "button to narrow the history dialog" })
+                : gt("Wider view", { $context: "button to widen the history dialog" })
+            }
+            aria-pressed={menuState.wide}
+            onClick={toggleThreadHistoryMenuWide}
+            size="xs"
             type="button"
-            onClick={clearThreadHistoryMenuFilters}
-            className="inline-flex cursor-pointer items-center rounded-full border border-border bg-background px-2.5 py-1 text-2xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            variant={menuState.wide ? "secondary" : "ghost-muted"}
           >
-            {gt("Show all")}
-          </button>
+            {menuState.wide ? (
+              <Minimize2Icon aria-hidden="true" className="size-3.5" />
+            ) : (
+              <Maximize2Icon aria-hidden="true" className="size-3.5" />
+            )}
+            <span className="hidden sm:inline">
+              {menuState.wide
+                ? gt("Standard", { $context: "standard reading width toggle" })
+                : gt("Wider", { $context: "expanded width toggle" })}
+            </span>
+          </Button>
+          {shortcutLabel ? <Kbd className="hidden sm:inline-flex">{shortcutLabel}</Kbd> : null}
+          <Button
+            aria-label={gt("Close", { $context: "button, closes the dialog" })}
+            onClick={closeThreadHistoryMenu}
+            size="icon-xs"
+            type="button"
+            variant="ghost"
+          >
+            <XIcon className="size-3.5" />
+          </Button>
+        </div>
+      </div>
+
+      {preparedRows.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-12 text-center">
+          <HistoryIcon aria-hidden="true" className="size-6 text-muted-foreground/60" />
+          <p className="text-muted-foreground text-sm">
+            <T>No thread history yet</T>
+          </p>
         </div>
       ) : (
-        <div className="flex flex-col gap-0.5">
-          {filteredRows.map(
-            ({ key, row, project, context, presentation, activityTimeLabel, visitedTimeLabel }) => {
-              const isUnread = presentation.readState === "unread";
-              return (
-                <MenuItem
-                  key={key}
-                  variant="card"
+        <>
+          {/* Search + keyboard-triggerable filter strip */}
+          <div className="flex shrink-0 flex-col gap-2.5 border-b border-border/60 bg-muted/20 px-5 py-3">
+            <div className="relative flex items-center">
+              <SearchIcon
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3 size-3.5 text-muted-foreground"
+              />
+              <input
+                ref={searchInputRef}
+                aria-label={gt("Filter recent threads by text", {
+                  $context: "search input inside history dialog",
+                })}
+                className="h-8.5 w-full rounded-lg border border-border/75 bg-background/85 pr-9 pl-8.5 text-xs text-foreground placeholder:text-muted-foreground/75 transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
+                onChange={(event) => updateSearchQuery(event.target.value)}
+                placeholder={gt("Search titles, prompts, replies, projects, or branches…")}
+                type="text"
+                value={searchQuery}
+              />
+              {searchQuery.length > 0 ? (
+                <button
+                  aria-label={gt("Clear search", { $context: "clear search input" })}
+                  className="absolute right-2 inline-flex size-5 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   onClick={() => {
-                    closeThreadHistoryMenu();
-                    void navigate({
-                      to: "/$environmentId/$threadId",
-                      params: buildThreadRouteParams(row),
-                    });
+                    updateSearchQuery("");
+                    searchInputRef.current?.focus();
                   }}
+                  type="button"
                 >
-                  <div className="flex min-w-0 items-center gap-2">
-                    {project ? (
-                      <ProjectFavicon project={project} className="size-4 shrink-0" />
-                    ) : (
-                      <MessageSquareIcon
-                        aria-hidden="true"
-                        className="size-4 shrink-0 text-muted-foreground"
-                      />
+                  <XIcon aria-hidden="true" className="size-3" />
+                </button>
+              ) : (
+                <Kbd className="pointer-events-none absolute right-2.5">/</Kbd>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                aria-label={gt("Filter recent threads")}
+                className="flex flex-wrap items-center gap-1.5"
+                role="group"
+              >
+                <button
+                  aria-pressed={isAllActive}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    isAllActive
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border/80 bg-background/70 text-foreground hover:bg-muted/70",
+                  )}
+                  onClick={clearThreadHistoryMenuFilters}
+                  type="button"
+                >
+                  <span>{gt("All", { $context: "thread history filter" })}</span>
+                  <span
+                    className={cn(
+                      "tabular-nums",
+                      isAllActive ? "text-primary-foreground/80" : "text-muted-foreground",
                     )}
-                    {isUnread ? (
+                  >
+                    {counts.total}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "hidden rounded px-1 text-3xs font-normal sm:inline",
+                      isAllActive
+                        ? "bg-primary-foreground/15 text-primary-foreground/85"
+                        : "bg-muted text-muted-foreground/80",
+                    )}
+                  >
+                    1
+                  </span>
+                </button>
+
+                {WEB_HISTORY_FILTER_OPTIONS.map((option) => {
+                  const active = selectedFilters.includes(option.key);
+                  const count = counts[option.key];
+                  return (
+                    <button
+                      key={option.key}
+                      aria-checked={active}
+                      className={cn(
+                        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                        active
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border/80 bg-background/70 text-foreground hover:bg-muted/70",
+                      )}
+                      onClick={() => toggleThreadHistoryMenuFilter(option.key)}
+                      role="checkbox"
+                      type="button"
+                    >
+                      <HistoryFilterChipIcon filterKey={option.key} active={active} count={count} />
+                      <span>{messages(option.label)}</span>
+                      <span
+                        className={cn(
+                          "tabular-nums",
+                          active ? "text-primary-foreground/80" : "text-muted-foreground",
+                        )}
+                      >
+                        {count}
+                      </span>
                       <span
                         aria-hidden="true"
-                        className="size-2 shrink-0 rounded-full bg-primary ring-2 ring-background"
-                      />
-                    ) : null}
-                    <span
+                        className={cn(
+                          "hidden rounded px-1 text-3xs font-normal sm:inline",
+                          active
+                            ? "bg-primary-foreground/15 text-primary-foreground/85"
+                            : "bg-muted text-muted-foreground/80",
+                        )}
+                      >
+                        {option.hotkey}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {hasActiveFilterOrSearch ? (
+                <button
+                  className="cursor-pointer rounded-md px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  onClick={resetAllFilters}
+                  type="button"
+                >
+                  {gt("Reset", { $context: "reset history filters and search" })}
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Scrollable thread list */}
+          {filteredRows.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-12 text-center">
+              <span className="text-muted-foreground text-sm">
+                {gt("No threads match these filters")}
+              </span>
+              <button
+                className="inline-flex cursor-pointer items-center rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                onClick={resetAllFilters}
+                type="button"
+              >
+                {gt("Show all")}
+              </button>
+            </div>
+          ) : (
+            <div
+              aria-label={gt("Recent threads")}
+              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 py-3"
+              role="menu"
+            >
+              {filteredRows.map(
+                ({
+                  key,
+                  row,
+                  project,
+                  context,
+                  presentation,
+                  activityTimeLabel,
+                  visitedTimeLabel,
+                }) => {
+                  const isUnread = presentation.readState === "unread";
+                  const isHighlighted = key === resolvedActiveKey;
+                  const isExpanded = expandedByKey[key] ?? menuState.expandAll;
+                  const assistantOrStatusText =
+                    presentation.latestAssistantText ?? presentation.fallbackStatusText;
+                  const hasExpandableBody =
+                    presentation.latestUserText !== null ||
+                    assistantOrStatusText !== null ||
+                    presentation.activeActivity !== null ||
+                    row.title.length > 60;
+
+                  return (
+                    <div
+                      key={key}
                       className={cn(
-                        "min-w-0 flex-1 truncate text-sm leading-snug text-foreground",
-                        isUnread ? "font-semibold" : "font-medium",
+                        "group/history-item relative rounded-xl border transition-colors",
+                        isHighlighted
+                          ? "border-primary/45 bg-accent/65 shadow-xs"
+                          : "border-border/60 bg-background/50 hover:border-border hover:bg-muted/45",
                       )}
+                      data-expanded={isExpanded ? "" : undefined}
+                      data-highlighted={isHighlighted ? "" : undefined}
                     >
-                      {row.title}
-                    </span>
-                    {activityTimeLabel ? (
-                      <span className="shrink-0 tabular-nums text-2xs text-muted-foreground group-data-highlighted/history-item:text-foreground/85 group-focus/history-item:text-foreground/85">
-                        {activityTimeLabel}
-                      </span>
-                    ) : null}
-                  </div>
+                      {isHighlighted ? (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute top-2.5 bottom-2.5 left-0 w-0.5 rounded-r-full bg-primary"
+                        />
+                      ) : null}
 
-                  <div className="flex flex-wrap items-center gap-1.5 pl-6">
-                    {presentation.status ? (
-                      <HistoryStatusBadge
-                        environmentId={row.environmentId}
-                        status={presentation.status}
-                        isUnread={isUnread}
-                      />
-                    ) : null}
-                    {presentation.readState === "unread" ? (
-                      <span className="inline-flex shrink-0 items-center rounded-full bg-primary/16 px-1.5 py-0.5 text-2xs font-semibold leading-none text-primary dark:bg-primary/28">
-                        {gt("Unread", { $context: "thread history read status" })}
-                      </span>
-                    ) : presentation.readState === "read" ? (
-                      <span className="inline-flex shrink-0 items-center rounded-full bg-muted/65 px-1.5 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85 group-focus/history-item:bg-foreground/10 group-focus/history-item:text-foreground/85">
-                        {gt("Read", { $context: "thread history read status" })}
-                      </span>
-                    ) : null}
-                    {presentation.isSnoozed ? (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted/65 px-1.5 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85 group-focus/history-item:bg-foreground/10 group-focus/history-item:text-foreground/85">
-                        <AlarmClockIcon aria-hidden="true" className="size-3 shrink-0" />
-                        <span>{gt("Snoozed", { $context: "thread state" })}</span>
-                      </span>
-                    ) : null}
-                  </div>
+                      <button
+                        ref={(node) => {
+                          if (node) {
+                            itemRefs.current.set(key, node);
+                          } else {
+                            itemRefs.current.delete(key);
+                          }
+                        }}
+                        className={cn(
+                          "flex w-full cursor-pointer flex-col gap-2 rounded-xl px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                          hasExpandableBody && "pr-11",
+                        )}
+                        onClick={() => openThread(row)}
+                        onFocus={() => setActiveKey(key)}
+                        role="menuitem"
+                        tabIndex={isHighlighted ? 0 : -1}
+                        type="button"
+                      >
+                        {/* Row 1: Identity, Status & Activity Timestamp */}
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
+                            {project ? (
+                              <ProjectFavicon project={project} className="size-4 shrink-0" />
+                            ) : (
+                              <MessageSquareIcon
+                                aria-hidden="true"
+                                className="size-4 shrink-0 text-muted-foreground"
+                              />
+                            )}
+                            {isUnread ? (
+                              <span
+                                aria-hidden="true"
+                                className="size-2 shrink-0 rounded-full bg-primary"
+                              />
+                            ) : null}
+                            <span
+                              className={cn(
+                                "min-w-0 text-sm leading-snug text-foreground",
+                                isUnread ? "font-semibold" : "font-medium",
+                                isExpanded ? "break-words" : "truncate",
+                              )}
+                            >
+                              {row.title}
+                            </span>
+                          </div>
 
-                  {presentation.summary ? (
-                    <p className="line-clamp-3 pl-6 text-xs leading-relaxed text-muted-foreground group-data-highlighted/history-item:text-foreground/90 group-focus/history-item:text-foreground/90">
-                      {presentation.summary.role === "user" ? (
-                        <>
-                          <span className="font-medium text-foreground/80">
-                            {gt("You:", {
-                              $context: "prefix before user's latest prompt in history",
-                            })}
-                          </span>{" "}
-                          {presentation.summary.text}
-                        </>
-                      ) : (
-                        presentation.summary.text
-                      )}
-                    </p>
-                  ) : null}
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                            {presentation.status ? (
+                              <HistoryStatusBadge
+                                environmentId={row.environmentId}
+                                status={presentation.status}
+                                isUnread={isUnread}
+                              />
+                            ) : null}
+                            {presentation.readState === "unread" ? (
+                              <span className="inline-flex shrink-0 items-center rounded-full bg-primary/16 px-2 py-0.5 text-2xs font-semibold leading-none text-primary dark:bg-primary/28">
+                                {gt("Unread", { $context: "thread history read status" })}
+                              </span>
+                            ) : presentation.readState === "read" ? (
+                              <span className="inline-flex shrink-0 items-center rounded-full bg-muted/70 px-2 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85">
+                                {gt("Read", { $context: "thread history read status" })}
+                              </span>
+                            ) : null}
+                            {presentation.isSnoozed ? (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted/70 px-2 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85">
+                                <AlarmClockIcon aria-hidden="true" className="size-3 shrink-0" />
+                                <span>{gt("Snoozed", { $context: "thread state" })}</span>
+                              </span>
+                            ) : null}
+                            {activityTimeLabel ? (
+                              <span className="shrink-0 pl-1 text-2xs tabular-nums text-muted-foreground group-data-highlighted/history-item:text-foreground/85">
+                                {activityTimeLabel}
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
 
-                  {context || visitedTimeLabel ? (
-                    <div className="flex min-w-0 items-center justify-between gap-2 pl-6 text-2xs text-muted-foreground/85 group-data-highlighted/history-item:text-foreground/80 group-focus/history-item:text-foreground/80">
-                      <span className="min-w-0 truncate">{context}</span>
-                      {visitedTimeLabel ? (
-                        <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
-                          <ClockIcon aria-hidden="true" className="size-2.5 shrink-0 opacity-75" />
-                          <span>
-                            {gt("Visited {time}", {
-                              time: visitedTimeLabel,
-                              $context: "relative time when the user last viewed a thread",
-                            })}
-                          </span>
-                        </span>
+                        {/* Row 2: Rich desktop preview — what you sent, what's running, latest reply */}
+                        {presentation.latestUserText !== null ||
+                        presentation.activeActivity !== null ||
+                        assistantOrStatusText !== null ? (
+                          <div className={cn("flex flex-col gap-1.5 pl-6", proseWidthClass)}>
+                            {presentation.latestUserText !== null ? (
+                              <p
+                                className={cn(
+                                  "text-xs leading-relaxed text-muted-foreground group-data-highlighted/history-item:text-foreground/85",
+                                  isExpanded ? "break-words whitespace-pre-wrap" : "line-clamp-2",
+                                )}
+                              >
+                                <span className="font-medium text-foreground/85">
+                                  {gt("You:", {
+                                    $context: "prefix before user's latest prompt in history",
+                                  })}
+                                </span>{" "}
+                                {presentation.latestUserText}
+                              </p>
+                            ) : null}
+
+                            {presentation.activeActivity !== null ? (
+                              <div className="inline-flex max-w-full items-center gap-1.5 self-start rounded-md border border-info-foreground/20 bg-info-foreground/8 px-2 py-1 text-2xs text-info-foreground dark:bg-info-foreground/14">
+                                <CircleDashedIcon
+                                  aria-hidden="true"
+                                  className="size-3 shrink-0 animate-spin"
+                                />
+                                <span className="shrink-0 font-medium">
+                                  {gt("Now:", {
+                                    $context:
+                                      "prefix before the currently running step in thread history",
+                                  })}
+                                </span>
+                                <span
+                                  className={cn(
+                                    "min-w-0 font-mono",
+                                    isExpanded ? "break-words" : "truncate",
+                                  )}
+                                >
+                                  {presentation.activeActivity}
+                                </span>
+                              </div>
+                            ) : null}
+
+                            {assistantOrStatusText !== null ? (
+                              <p
+                                className={cn(
+                                  "text-xs leading-relaxed",
+                                  isUnread
+                                    ? "text-foreground/90"
+                                    : "text-muted-foreground group-data-highlighted/history-item:text-foreground/90",
+                                  isExpanded ? "break-words whitespace-pre-wrap" : "line-clamp-3",
+                                )}
+                              >
+                                {assistantOrStatusText}
+                              </p>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        {/* Row 3: Project, Environment, Branch & Visited time */}
+                        {context || presentation.branch || visitedTimeLabel ? (
+                          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pl-6 text-2xs text-muted-foreground/85 group-data-highlighted/history-item:text-foreground/80">
+                            <div className="flex min-w-0 items-center gap-2">
+                              {context ? <span className="min-w-0 truncate">{context}</span> : null}
+                              {presentation.branch ? (
+                                <span className="inline-flex min-w-0 max-w-52 items-center gap-1 rounded bg-muted/65 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
+                                  <GitBranchIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                                  <span className="truncate">{presentation.branch}</span>
+                                </span>
+                              ) : null}
+                            </div>
+                            {visitedTimeLabel ? (
+                              <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+                                <ClockIcon
+                                  aria-hidden="true"
+                                  className="size-2.5 shrink-0 opacity-75"
+                                />
+                                <span>
+                                  {gt("Visited {time}", {
+                                    time: visitedTimeLabel,
+                                    $context: "relative time when the user last viewed a thread",
+                                  })}
+                                </span>
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </button>
+
+                      {hasExpandableBody ? (
+                        <button
+                          aria-expanded={isExpanded}
+                          aria-label={
+                            isExpanded
+                              ? gt("Collapse preview", {
+                                  $context: "collapse expanded thread history preview",
+                                })
+                              : gt("Expand preview", {
+                                  $context: "expand thread history preview",
+                                })
+                          }
+                          className="absolute top-2.5 right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                          onClick={() => toggleCardExpanded(key)}
+                          type="button"
+                        >
+                          {isExpanded ? (
+                            <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+                          ) : (
+                            <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+                          )}
+                        </button>
                       ) : null}
                     </div>
-                  ) : null}
-                </MenuItem>
-              );
-            },
+                  );
+                },
+              )}
+            </div>
           )}
-        </div>
+
+          {/* Keyboard shortcut legend footer */}
+          <div className="hidden shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-muted/30 px-5 py-2 text-2xs text-muted-foreground sm:flex">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center gap-1">
+                <Kbd>↑↓</Kbd>
+                <span>{gt("Navigate", { $context: "keyboard hint in history dialog" })}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>↵</Kbd>
+                <span>{gt("Open", { $context: "keyboard hint in history dialog" })}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>/</Kbd>
+                <span>{gt("Search", { $context: "keyboard hint in history dialog" })}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>1–5</Kbd>
+                <span>{gt("Filter", { $context: "keyboard hint in history dialog" })}</span>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center gap-1">
+                <Kbd>E</Kbd>
+                <span>{gt("Expand", { $context: "keyboard hint to expand selected card" })}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>⇧E</Kbd>
+                <span>{gt("All", { $context: "keyboard hint to expand all cards" })}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>⇧W</Kbd>
+                <span>{gt("Width", { $context: "keyboard hint to toggle dialog width" })}</span>
+              </span>
+            </div>
+          </div>
+        </>
       )}
-    </>
+    </div>
   );
 }

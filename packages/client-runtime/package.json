@@ -503,6 +503,10 @@
       "types": "./src/state/threadNavigationHistory.ts",
       "default": "./src/state/threadNavigationHistory.ts"
     },
+    "./state/thread-command-palette-actions": {
+      "types": "./src/state/threadCommandPaletteActions.ts",
+      "default": "./src/state/threadCommandPaletteActions.ts"
+    },
     "./state/thread-scroll-position": {
       "types": "./src/state/threadScrollPosition.ts",
       "default": "./src/state/threadScrollPosition.ts"

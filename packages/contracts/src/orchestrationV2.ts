@@ -4208,6 +4208,9 @@ export const OrchestrationV2ThreadHistoryPreview = Schema.Struct({
   role: Schema.Literals(["assistant", "user"]),
   text: Schema.String,
   updatedAt: IsoDateTime,
+  latestUserText: Schema.optionalKey(Schema.String),
+  latestAssistantText: Schema.optionalKey(Schema.String),
+  activeActivity: Schema.optionalKey(Schema.String),
 });
 export type OrchestrationV2ThreadHistoryPreview = typeof OrchestrationV2ThreadHistoryPreview.Type;
 
