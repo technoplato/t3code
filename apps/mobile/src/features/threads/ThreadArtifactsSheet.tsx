@@ -41,7 +41,9 @@ import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { MermaidCodeBlock } from "../../native/MermaidCodeBlock";
+import { NativeDraggableMedia } from "../../native/NativeDraggableMedia";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { resolveMobileMediaDragMeta } from "../../native/mediaDragMeta";
 import { useAssetUrlState } from "../../state/assets";
 import { useProject, useThreadShell } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
@@ -140,6 +142,11 @@ function ImageArtifactTile(props: {
     source._tag === "direct"
       ? source.uri
       : assetImageCacheKey(source.environmentId, source.resource);
+  const dragMeta = resolveMobileMediaDragMeta({
+    fileName: artifact.title,
+    path: source._tag === "media-file" ? source.resource.path : null,
+    uri,
+  });
 
   return (
     <Pressable
@@ -152,6 +159,13 @@ function ImageArtifactTile(props: {
       style={{ width: tileSize, height: tileSize }}
       className="overflow-hidden rounded-2xl border border-border bg-card active:opacity-80"
     >
+      <NativeDraggableMedia
+        uri={uri}
+        fileName={dragMeta.fileName}
+        mimeType={dragMeta.mimeType}
+        dragEnabled={uri !== null}
+        cornerRadius={16}
+      />
       {uri ? (
         <Image
           source={{ uri, cacheKey }}

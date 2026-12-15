@@ -1,10 +1,16 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  type DesktopBridge,
+  type DesktopPrepareMediaDragInput,
+  type DesktopStartMediaDragInput,
+  EnvironmentId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { markdownTree } from "~/markdown/wordsHast";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
-import { ChatMarkdownAssetImage, markdownImageCopy } from "./ChatMarkdownMedia";
+import { ChatMarkdownAssetImage, ChatMarkdownImage, markdownImageCopy } from "./ChatMarkdownMedia";
 
 // Every evaluation of the URL query is one mint: the first read, then one per refresh.
 const assetQuery = vi.hoisted(() => ({ mints: 0 }));
@@ -83,6 +89,64 @@ describe("ChatMarkdownAssetImage", () => {
     await using screen = await render(<ChatMarkdownAssetImage {...image.props} />);
     await expect.element(screen.getByRole("img", { name: "diagram" })).toBeInTheDocument();
     expect(assetQuery.mints).toBe(2);
+  });
+
+  it("enables native macOS drag-out on rendered markdown GIFs via desktopBridge", async () => {
+    const startMediaDrag = vi.fn(
+      async (_input: DesktopStartMediaDragInput): Promise<boolean> => true,
+    );
+    const prepareMediaDrag = vi.fn(
+      async (_input: DesktopPrepareMediaDragInput): Promise<boolean> => true,
+    );
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const previousBridge = window.desktopBridge;
+    window.desktopBridge = {
+      ...previousBridge,
+      prepareMediaDrag,
+      startMediaDrag,
+    } as unknown as DesktopBridge;
+
+    try {
+      await using screen = await render(
+        <ChatMarkdownImage
+          src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+          alt="Toy Story 3 — Barbie"
+          copyMarkdown="![Toy Story 3 — Barbie](/Users/blackflag/Scribe/media/clips/barbie.gif)"
+          standalone={false}
+          actionsSource={{
+            kind: "image",
+            name: "Toy Story 3 — Barbie",
+            src: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+            reference: {
+              kind: "file",
+              path: "/Users/blackflag/Scribe/media/clips/barbie.gif",
+            },
+          }}
+        />,
+      );
+
+      const img = screen.getByRole("img", { name: "Toy Story 3 — Barbie" }).element();
+      expect(img.getAttribute("draggable")).toBe("true");
+
+      const dragEvent = new DragEvent("dragstart", { bubbles: true, cancelable: true });
+      img.dispatchEvent(dragEvent);
+      expect(dragEvent.defaultPrevented).toBe(true);
+
+      await vi.waitFor(() => {
+        expect(startMediaDrag).toHaveBeenCalledTimes(1);
+      });
+      const call = startMediaDrag.mock.calls[0]?.[0];
+      expect(call?.filename).toBe("barbie.gif");
+      expect(call?.mimeType).toBe("image/gif");
+      expect(call?.bytes).toBeInstanceOf(Uint8Array);
+      expect(call?.bytes?.byteLength).toBeGreaterThan(0);
+    } finally {
+      if (previousBridge === undefined) {
+        delete window.desktopBridge;
+      } else {
+        window.desktopBridge = previousBridge;
+      }
+    }
   });
 });
 

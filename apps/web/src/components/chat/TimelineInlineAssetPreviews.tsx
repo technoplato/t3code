@@ -18,6 +18,7 @@ import { useAssetUrlState } from "~/assets/assetUrls";
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useEnvironmentScope } from "~/state/session";
+import { useNativeMediaDrag } from "~/useNativeMediaDrag";
 import { openPdf } from "../files/pdfDocument";
 import { getProjectFileQueryAtom } from "../files/projectFilesQueryState";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -263,6 +264,15 @@ function InlineImageThumbnailTile({
 
   const fallbackPath = link.path && threadRef && workspaceRoot ? link.path : null;
   const canClick = (!failed && resolved.src !== null) || fallbackPath !== null;
+  // Always drag the underlying media file/URL (e.g. animated GIF), never the static canvas preview frame.
+  const dragProps = useNativeMediaDrag({
+    environmentId: link.source._tag === "direct" ? null : link.source.environmentId,
+    path: link.path,
+    url: resolved.src,
+    filename: label.fullName,
+    mimeType: link.mimeType,
+    enabled: !failed && Boolean(resolved.src || link.path),
+  });
 
   return (
     <Tooltip>
@@ -273,6 +283,9 @@ function InlineImageThumbnailTile({
             aria-label={label.fullPath}
             aria-disabled={!canClick || undefined}
             disabled={!canClick}
+            draggable={dragProps.draggable}
+            onPointerDown={dragProps.onPointerDown}
+            onDragStart={dragProps.onDragStart}
             onClick={() => {
               if (!failed && resolved.src) {
                 const request = galleryBuilder(link.id);
@@ -302,6 +315,7 @@ function InlineImageThumbnailTile({
               alt={label.fullName}
               loading="lazy"
               decoding="async"
+              draggable={false}
               onError={() => setImgBroken(true)}
               className={cn(
                 "absolute inset-0 size-full",
@@ -364,6 +378,14 @@ function InlinePdfThumbnailTile({
       : null
     : (link.directUrl ?? null);
   const { dataUrl, pageCount } = usePdfPageOneThumb(url);
+  const dragProps = useNativeMediaDrag({
+    environmentId: link.resource ? ctx.activeThreadEnvironmentId : null,
+    path: link.path,
+    url,
+    filename: label.fullName,
+    mimeType: "application/pdf",
+    enabled: Boolean(url || link.path),
+  });
 
   const thumbContent = (
     <>
@@ -373,6 +395,7 @@ function InlinePdfThumbnailTile({
             src={dataUrl}
             alt={label.fullName}
             decoding="async"
+            draggable={false}
             className="absolute inset-0 size-full object-cover object-top"
           />
         ) : (
@@ -399,6 +422,9 @@ function InlinePdfThumbnailTile({
             <button
               type="button"
               aria-label={label.fullPath}
+              draggable={dragProps.draggable}
+              onPointerDown={dragProps.onPointerDown}
+              onDragStart={dragProps.onDragStart}
               onClick={() =>
                 useRightPanelStore
                   .getState()
@@ -425,6 +451,9 @@ function InlinePdfThumbnailTile({
               target="_blank"
               rel="noopener noreferrer"
               aria-label={label.fullPath}
+              draggable={dragProps.draggable}
+              onPointerDown={dragProps.onPointerDown}
+              onDragStart={dragProps.onDragStart}
               className={TILE_CLASS}
             />
           }

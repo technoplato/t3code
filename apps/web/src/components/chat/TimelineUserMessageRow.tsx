@@ -47,6 +47,7 @@ import { FreshSessionRow, ModelSwitchRow } from "./V2LifecycleRow";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
+import { useNativeMediaDrag } from "../../useNativeMediaDrag";
 import {
   buildAttachmentVideoAsset,
   buildAttachmentVideoPreview,
@@ -104,6 +105,44 @@ const MEDIA_EDGE_CLASS_NAME =
 
 const BUBBLE_CHIP_CLASS_NAME =
   "[&_[data-slot=context-chip]]:[--context-chip-message-ink:var(--context-chip-message)]";
+
+function DraggableUserAttachmentButton(props: {
+  readonly name: string;
+  readonly mimeType: string;
+  readonly src: string;
+  readonly label: string;
+  readonly imageClassName: string;
+  readonly onExpand: () => void;
+}) {
+  const dragProps = useNativeMediaDrag({
+    url: props.src,
+    filename: props.name,
+    mimeType: props.mimeType,
+  });
+  return (
+    <button
+      type="button"
+      className="block h-full w-full cursor-zoom-in"
+      aria-label={props.label}
+      draggable={dragProps.draggable}
+      onPointerDown={dragProps.onPointerDown}
+      onDragStart={dragProps.onDragStart}
+      onClick={props.onExpand}
+    >
+      {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
+      <AttachmentImage
+        name={props.name}
+        mimeType={props.mimeType}
+        src={props.src}
+        alt={props.name}
+        decoding="async"
+        loading="lazy"
+        draggable={false}
+        className={props.imageClassName}
+      />
+    </button>
+  );
+}
 
 function UserFileCard({
   file,
@@ -783,34 +822,25 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             )}
           >
             {image.previewUrl ? (
-              <button
-                type="button"
-                className="block h-full w-full cursor-zoom-in"
-                aria-label={gt("Preview {label}", { label: image.name })}
-                onClick={() => {
+              <DraggableUserAttachmentButton
+                name={image.name}
+                mimeType={image.mimeType}
+                src={image.previewUrl}
+                label={gt("Preview {label}", { label: image.name })}
+                imageClassName={cn(
+                  "block transform-gpu",
+                  standaloneMedia && image.source?.kind === "snap-shot"
+                    ? "h-auto max-h-48 w-auto min-w-24 max-w-full object-contain"
+                    : loneImage
+                      ? "h-48 w-auto min-w-24 max-w-full object-contain"
+                      : "size-full object-cover",
+                )}
+                onExpand={() => {
                   const preview = buildExpandedImagePreview(regularImages, image.id, copySnapshot);
                   if (!preview) return;
                   ctx.onImageExpand(preview);
                 }}
-              >
-                {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
-                <AttachmentImage
-                  name={image.name}
-                  mimeType={image.mimeType}
-                  src={image.previewUrl}
-                  alt={image.name}
-                  decoding="async"
-                  loading="lazy"
-                  className={cn(
-                    "block transform-gpu",
-                    standaloneMedia && image.source?.kind === "snap-shot"
-                      ? "h-auto max-h-48 w-auto min-w-24 max-w-full object-contain"
-                      : loneImage
-                        ? "h-48 w-auto min-w-24 max-w-full object-contain"
-                        : "size-full object-cover",
-                  )}
-                />
-              </button>
+              />
             ) : (
               <div
                 className={cn(

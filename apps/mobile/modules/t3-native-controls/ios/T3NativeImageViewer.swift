@@ -43,6 +43,7 @@ final class T3NativeImageViewer: NSObject {
     let viewer = T3ImageViewerController(titles: titles, selectedIndex: selectedIndex)
     viewer.sourceView = { [weak self] index in self?.sourceView(index) }
     viewer.fileForPage = { [weak self] index in self?.file(at: index) }
+    viewer.urlForPage = { [weak self] index in self?.url(at: index) }
     viewer.onRetry = { [weak self] index in self?.load(index, retry: true) }
     viewer.onDismissed = { [weak self] in self?.finish() }
     viewer.onPageChange = { [weak self] index in self?.show(page: index) }
@@ -84,6 +85,10 @@ final class T3NativeImageViewer: NSObject {
 
   private func file(at index: Int) -> URL? {
     files.indices.contains(index) ? files[index] : nil
+  }
+
+  private func url(at index: Int) -> URL? {
+    urls.indices.contains(index) ? urls[index] : nil
   }
 
   private func sourceView(_ index: Int) -> UIView? {
@@ -488,9 +493,11 @@ private final class T3ImageViewerNavigation: UINavigationController {
   override var childForHomeIndicatorAutoHidden: UIViewController? { topViewController }
 }
 
-final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate,
+  UIDragInteractionDelegate {
   var sourceView: (Int) -> UIView? = { _ in nil }
   var fileForPage: (Int) -> URL? = { _ in nil }
+  var urlForPage: (Int) -> URL? = { _ in nil }
   var onRetry: (Int) -> Void = { _ in }
   var onPageChange: (Int) -> Void = { _ in }
   var onDismissed: () -> Void = {}
@@ -551,6 +558,10 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
     for index in titles.indices {
       let page = T3ImageViewerPage()
       page.imageView.accessibilityLabel = titles[index]
+      page.imageView.isUserInteractionEnabled = true
+      let dragInteraction = UIDragInteraction(delegate: self)
+      dragInteraction.isEnabled = true
+      page.imageView.addInteraction(dragInteraction)
       page.onRetry = { [weak self] in self?.onRetry(index) }
       page.scroll.panGestureRecognizer.require(toFail: dismissPan)
       page.setLoading()
@@ -839,6 +850,54 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
   @objc private func handleSingleTap() {
     guard !transitioning else { return }
     setChromeHidden(!chromeHidden)
+  }
+
+  // MARK: Drag out
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    itemsForBeginning session: any UIDragSession
+  ) -> [UIDragItem] {
+    guard !transitioning, !closing,
+      let page = pages[safe: currentIndex],
+      interaction.view === page.imageView,
+      !page.isZoomed,
+      let sourceURL = fileForPage(currentIndex) ?? urlForPage(currentIndex)
+    else { return [] }
+    return [
+      T3MediaDragItemProvider.makeDragItem(
+        url: sourceURL,
+        fileName: titles[safe: currentIndex],
+        mimeType: nil
+      )
+    ]
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    previewForLifting item: UIDragItem,
+    session: any UIDragSession
+  ) -> UITargetedDragPreview? {
+    guard let imageView = interaction.view, imageView.window != nil, !imageView.bounds.isEmpty else {
+      return nil
+    }
+    let parameters = UIDragPreviewParameters()
+    parameters.backgroundColor = .clear
+    return UITargetedDragPreview(view: imageView, parameters: parameters)
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    sessionAllowsMoveOperation session: any UIDragSession
+  ) -> Bool {
+    false
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    sessionIsRestrictedToDraggingApplication session: any UIDragSession
+  ) -> Bool {
+    false
   }
 
   private func setChromeHidden(_ hidden: Bool) {

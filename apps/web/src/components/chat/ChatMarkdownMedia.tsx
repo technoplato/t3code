@@ -17,6 +17,7 @@ import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls";
 import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { mediaDragInputFromActionSource, useNativeMediaDrag } from "../../useNativeMediaDrag";
 import { MediaActions, type MediaActionSource } from "../media/MediaActions";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -198,6 +199,9 @@ export function ChatMarkdownImage(props: {
   const src = props.src ?? loadedSrc;
   const failed = props.sourceFailed === true || (src !== null && failedSrc === src);
   const settled = src !== null && !failed && (!props.standalone || loadedSrc !== null);
+  const dragProps = useNativeMediaDrag(
+    mediaDragInputFromActionSource({ ...props.actionsSource, src }, { enabled: settled }),
+  );
   // Cached images are complete before `onLoad` can fire.
   const markLoadedIfComplete = (image: HTMLImageElement | null) => {
     if (!image) return;
@@ -231,7 +235,15 @@ export function ChatMarkdownImage(props: {
           data-markdown-copy={props.copyMarkdown}
           decoding="async"
           loading="lazy"
-          draggable={false}
+          draggable={dragProps.draggable}
+          onPointerDown={(event) => {
+            props.imageProps?.onPointerDown?.(event);
+            dragProps.onPointerDown?.(event);
+          }}
+          onDragStart={(event) => {
+            props.imageProps?.onDragStart?.(event);
+            dragProps.onDragStart?.(event);
+          }}
           className={cn(
             CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
             props.className,

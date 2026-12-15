@@ -15,10 +15,15 @@ import { loadVideoThumbnail } from "../lib/videoThumbnails";
 import { type MediaActionsSource } from "../lib/mediaActionsSource";
 import { useMediaVideoPlayback } from "../lib/useMediaVideoPlayback";
 import { MediaActionsMenu } from "./MediaActionsMenu";
+import { NativeDraggableMedia } from "../native/NativeDraggableMedia";
+import { resolveMobileMediaDragMeta } from "../native/mediaDragMeta";
 import { createAudioPlaybackSession } from "../lib/audioSession";
 
 function LoadedMediaVideo(props: {
   readonly uri: string;
+  readonly dragFileName?: string | undefined;
+  readonly dragMimeType?: string | undefined;
+  readonly dragCornerRadius?: number | undefined;
   readonly resolvePlaybackUri?: () => Promise<string | null>;
   readonly playRequested: boolean;
   readonly paused: boolean;
@@ -100,6 +105,12 @@ function LoadedMediaVideo(props: {
 
   return (
     <View collapsable={false} style={{ flex: 1 }}>
+      <NativeDraggableMedia
+        uri={props.uri}
+        fileName={props.dragFileName}
+        mimeType={props.dragMimeType}
+        cornerRadius={props.dragCornerRadius}
+      />
       <VideoView
         player={player}
         style={{ width: "100%", height: "100%" }}
@@ -187,6 +198,12 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
   }, [props.thumbnailKey, sizeSource]);
   const fittedFrame =
     props.fitToVideo && videoSize && bounds ? fitVideoFrame(videoSize, bounds, 480) : null;
+  const dragMeta = resolveMobileMediaDragMeta({
+    actionsSource: props.actionsSource,
+    fileName: props.name,
+    uri: props.uri,
+  });
+  const dragCornerRadius = props.borderRadius ?? 10;
 
   const frame = (
     <View
@@ -202,6 +219,9 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
       {playbackUri ? (
         <LoadedMediaVideo
           uri={props.uri ?? playbackUri}
+          dragFileName={dragMeta.fileName}
+          dragMimeType={dragMeta.mimeType}
+          dragCornerRadius={dragCornerRadius}
           resolvePlaybackUri={props.resolvePlaybackUri}
           playRequested={!props.expanded || props.autoPlay === true}
           paused={(props.paused ?? false) || mediaActions.sharing}
@@ -230,6 +250,13 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
             }}
             className="flex-1 items-center justify-center px-4"
           >
+            <NativeDraggableMedia
+              uri={props.uri}
+              fileName={dragMeta.fileName}
+              mimeType={dragMeta.mimeType}
+              dragEnabled={props.uri !== null && !props.unavailable}
+              cornerRadius={dragCornerRadius}
+            />
             {!props.unavailable ? (
               <VideoThumbnailImage
                 cacheKey={props.thumbnailKey}

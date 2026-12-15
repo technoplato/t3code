@@ -8,6 +8,8 @@ import { type MediaActionsSource } from "../lib/mediaActionsSource";
 import { SymbolView } from "./ui/AppSymbol";
 import { AppText } from "./ui/AppText";
 import { MediaActionsMenu } from "./MediaActionsMenu";
+import { NativeDraggableMedia } from "../native/NativeDraggableMedia";
+import { resolveMobileMediaDragMeta } from "../native/mediaDragMeta";
 import { PresentationSource } from "./ui/NativePresentation";
 import { VideoThumbnailImage } from "./VideoThumbnailImage";
 
@@ -25,6 +27,15 @@ export function VideoAttachmentTile(props: {
   const gt = useGT();
   const mediaActions = useMediaActions(props.disabled ? undefined : props.actionsSource);
   const hasActions = mediaActions.actions.length > 0;
+  const dragUri =
+    typeof props.thumbnailSource === "string"
+      ? props.thumbnailSource
+      : (props.thumbnailSource?.fileUri ?? null);
+  const dragMeta = resolveMobileMediaDragMeta({
+    actionsSource: props.actionsSource,
+    fileName: props.name,
+    uri: dragUri,
+  });
   return (
     <PresentationSource
       identifier={props.sourceIdentifier}
@@ -55,6 +66,12 @@ export function VideoAttachmentTile(props: {
           className={cn("items-center justify-center overflow-hidden bg-black/80", props.className)}
           style={props.style}
         >
+          <NativeDraggableMedia
+            uri={dragUri}
+            fileName={dragMeta.fileName}
+            mimeType={dragMeta.mimeType}
+            dragEnabled={!props.disabled && dragUri !== null}
+          />
           <VideoThumbnailImage cacheKey={props.sourceIdentifier} source={props.thumbnailSource} />
           <View
             className={cn(

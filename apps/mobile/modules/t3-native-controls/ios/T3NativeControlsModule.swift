@@ -87,6 +87,17 @@ public final class T3NativeControlsModule: Module {
       Prop("uri") { (view: T3PdfThumbnailView, value: String?) in view.uri = value }
     }
 
+    View(T3DraggableMediaView.self) {
+      ViewName("DraggableMedia")
+      Prop("uri") { (view: T3DraggableMediaView, value: String?) in view.uri = value }
+      Prop("fileName") { (view: T3DraggableMediaView, value: String?) in view.fileName = value }
+      Prop("mimeType") { (view: T3DraggableMediaView, value: String?) in view.mimeType = value }
+      Prop("dragEnabled") { (view: T3DraggableMediaView, value: Bool) in view.dragEnabled = value }
+      Prop("cornerRadius") { (view: T3DraggableMediaView, value: Double) in
+        view.cornerRadius = CGFloat(value)
+      }
+    }
+
     View(T3HeaderTitleMenuView.self) {
       ViewName("HeaderTitleMenu")
       Events("onMenuItemPress")

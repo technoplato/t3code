@@ -7,6 +7,7 @@ import { useState, type CSSProperties } from "react";
 import { observeIntersection } from "../../lib/observeIntersection";
 import { cn } from "../../lib/utils";
 import { prepareVideoFirstFrame } from "../../lib/videoFirstFrame";
+import { mediaDragInputFromActionSource, useNativeMediaDrag } from "../../useNativeMediaDrag";
 import { Button } from "../ui/button";
 import { OpenMediaLink } from "./OpenMediaLink";
 import { MediaActions, type MediaActionSource } from "./MediaActions";
@@ -62,6 +63,16 @@ export function MediaVideoPlayer({
   const sourceRevision = playbackSource === null ? revision : playbackSource.revision;
   const failed = src !== null ? failedSrc === src : sourceFailed;
   const preloaded = preloadedSrc === src || typeof IntersectionObserver === "undefined";
+  const dragProps = useNativeMediaDrag(
+    mediaDragInputFromActionSource(
+      actionsSource
+        ? { ...actionsSource, src }
+        : src !== null
+          ? { kind: "video", name: label, src }
+          : undefined,
+      { enabled: src !== null && !failed },
+    ),
+  );
 
   // Re-signing must not reload a loaded source. Changed files load once playback pauses.
   if (
@@ -131,6 +142,9 @@ export function MediaVideoPlayer({
       className={cn("relative inline-block align-middle", className)}
       style={style}
       data-markdown-copy={copyMarkdown}
+      draggable={dragProps.draggable}
+      onPointerDown={dragProps.onPointerDown}
+      onDragStart={dragProps.onDragStart}
     >
       {failed && !onOpen ? (
         <span

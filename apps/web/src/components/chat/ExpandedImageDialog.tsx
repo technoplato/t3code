@@ -81,6 +81,7 @@ function ExpandedVideo({ item }: { readonly item: ExpandedImageItem }) {
       videoClassName="aspect-auto max-h-[var(--media-height)] w-auto max-w-[var(--media-width)] rounded-lg border border-border/70 shadow-2xl"
       stateClassName={EXPANDED_MEDIA_STATE_CLASS_NAME}
       onRetry={asset ? refreshAssetUrl : undefined}
+      actionsSource={item.actionsSource}
     />
   );
 }
@@ -297,6 +298,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 src={resolvedImageSrc}
                 name={item.name}
                 mimeType={itemMimeType(item)}
+                actionsSource={actionsSource}
                 onError={() => setFailedImageSrc(resolvedImageSrc)}
               />
             )}

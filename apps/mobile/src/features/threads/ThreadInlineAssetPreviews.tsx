@@ -20,7 +20,9 @@ import { Platform, Pressable, ScrollView, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
+import { NativeDraggableMedia } from "../../native/NativeDraggableMedia";
 import { NativePdfThumbnail } from "../../native/NativePdfThumbnail";
+import { resolveMobileMediaDragMeta } from "../../native/mediaDragMeta";
 import { useAssetUrlState } from "../../state/assets";
 import { projectEnvironment } from "../../state/projects";
 import { readEnvironmentScope } from "../../state/session";
@@ -114,6 +116,12 @@ function InlineImageThumbnailTile(props: {
   };
 
   const canPress = (!failed && uri !== null) || Boolean(link.path && props.workspaceRoot);
+  const dragMeta = resolveMobileMediaDragMeta({
+    fileName: label.fullName,
+    path: link.path,
+    mimeType: link.mimeType,
+    uri,
+  });
 
   return (
     <Pressable
@@ -124,6 +132,13 @@ function InlineImageThumbnailTile(props: {
       style={{ width: TILE_WIDTH, height: TILE_HEIGHT }}
       className="overflow-hidden rounded-xl border border-border bg-card active:opacity-80"
     >
+      <NativeDraggableMedia
+        uri={uri}
+        fileName={dragMeta.fileName}
+        mimeType={dragMeta.mimeType}
+        dragEnabled={!failed && uri !== null}
+        cornerRadius={12}
+      />
       <View
         style={{ height: THUMB_HEIGHT }}
         className="relative w-full overflow-hidden bg-subtle/50"
@@ -207,6 +222,13 @@ function InlinePdfThumbnailTile(props: {
       style={{ width: TILE_WIDTH, height: TILE_HEIGHT }}
       className="overflow-hidden rounded-xl border border-border bg-card active:opacity-80"
     >
+      <NativeDraggableMedia
+        uri={uri}
+        fileName={label.fullName}
+        mimeType="application/pdf"
+        dragEnabled={uri !== null}
+        cornerRadius={12}
+      />
       <View
         style={{ height: THUMB_HEIGHT }}
         className="relative w-full overflow-hidden bg-subtle/50"

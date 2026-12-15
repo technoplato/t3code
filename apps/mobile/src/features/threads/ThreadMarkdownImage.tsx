@@ -16,6 +16,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { MediaActionsMenu } from "../../components/MediaActionsMenu";
 import { PresentationSource } from "../../components/ui/NativePresentation";
+import { NativeDraggableMedia } from "../../native/NativeDraggableMedia";
+import { resolveMobileMediaDragMeta } from "../../native/mediaDragMeta";
 import { useMediaActions } from "../../state/mediaActions";
 import type { MediaActionsSource } from "../../lib/mediaActionsSource";
 import { useAssetUrlState } from "../../state/assets";
@@ -141,6 +143,11 @@ export function ThreadMarkdownImageView(props: {
   const placeholderWidth: ViewStyle["width"] =
     availableWidth > 0 ? Math.min(availableWidth, MARKDOWN_IMAGE_MAX_WIDTH) : "100%";
   const frameStyle: ViewStyle = displaySize ?? { width: placeholderWidth, aspectRatio: 16 / 9 };
+  const dragMeta = resolveMobileMediaDragMeta({
+    actionsSource: props.actionsSource,
+    fileName: props.alt,
+    uri: props.uri,
+  });
 
   return (
     <View
@@ -212,6 +219,12 @@ export function ThreadMarkdownImageView(props: {
                   onError={() => setFailure({ uri: props.uri, failed: true })}
                 />
               )}
+              <NativeDraggableMedia
+                uri={props.uri}
+                fileName={dragMeta.fileName}
+                mimeType={dragMeta.mimeType}
+                cornerRadius={10}
+              />
             </ZoomableImagePressable>
           </MediaActionsMenu>
         </PresentationSource>

@@ -188,6 +188,7 @@ import { inlineFilePreviewKind, isPdfFile } from "../../lib/filePreview";
 import { ThreadInlineFilePreview } from "./ThreadInlineFilePreview";
 import { flattenThemeColor, themeColorWithContrast } from "../../lib/mobileTheme";
 import { PresentationSource } from "../../components/ui/NativePresentation";
+import { NativeDraggableMedia } from "../../native/NativeDraggableMedia";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import Animated, { FadeIn, FadeInDown, type SharedValue } from "react-native-reanimated";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
@@ -669,6 +670,9 @@ function MessageImage(props: {
   readonly maxWidth?: number;
   readonly height?: number;
   readonly accessibilityLabel: string;
+  readonly dragUri?: string | null;
+  readonly dragFileName?: string;
+  readonly dragMimeType?: string;
   readonly handoff?: SentImageHandoff;
   readonly onPress: () => void;
   readonly onLoad?: (size: { readonly width: number; readonly height: number }) => void;
@@ -719,6 +723,16 @@ function MessageImage(props: {
           props.onLoad?.(event.source);
         }}
         onError={props.onError}
+      />
+      <NativeDraggableMedia
+        uri={
+          props.dragUri ??
+          (typeof props.source === "object" && props.source !== null && "uri" in props.source
+            ? (props.source.uri ?? null)
+            : null)
+        }
+        fileName={props.dragFileName}
+        mimeType={props.dragMimeType}
       />
     </ZoomableImagePressable>
   );
@@ -786,6 +800,9 @@ function MessageAttachmentImage(props: {
         maxWidth={props.maxWidth}
         height={props.height}
         accessibilityLabel={gt("Open {name}", { name: props.name })}
+        dragUri={uri ?? handoff?.uri ?? null}
+        dragFileName={props.name}
+        dragMimeType={props.mimeType}
         {...handoffProps(handoff)}
         onPress={() =>
           props.onPressPreview(

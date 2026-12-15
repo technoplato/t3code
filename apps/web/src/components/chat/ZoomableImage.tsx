@@ -6,8 +6,10 @@ import {
   onWindowControlsOverlayGeometryChange,
   windowControlsOverlayHeight,
 } from "../../lib/windowControlsOverlay";
+import { mediaDragInputFromActionSource, useNativeMediaDrag } from "../../useNativeMediaDrag";
 
 import { AttachmentImage } from "../media/AttachmentImage";
+import type { MediaActionSource } from "../media/MediaActions";
 
 const MAX_ZOOM = 8;
 
@@ -43,12 +45,14 @@ export function ZoomableImage({
   src,
   name,
   mimeType,
+  actionsSource,
   onError,
   ref,
 }: {
   src: string;
   name: string;
   mimeType?: string | undefined;
+  actionsSource?: MediaActionSource | undefined;
   onError: () => void;
   ref?: Ref<ZoomableImageHandle>;
 }) {
@@ -72,6 +76,13 @@ export function ZoomableImage({
   } | null>(null);
   const suppressClickRef = useRef(false);
   const [dragging, setDragging] = useState(false);
+  const dragProps = useNativeMediaDrag({
+    ...mediaDragInputFromActionSource(
+      actionsSource ? { ...actionsSource, src } : { kind: "image", name, src },
+      { enabled: zoom <= 1 },
+    ),
+    ...(mimeType ? { mimeType } : {}),
+  });
   const maxHeight = Math.max(1, Math.min(viewerSize.height * 0.86, viewerSize.height - 160));
   // A vector scales without loss, and an SVG without width and height reports a tiny default size.
   const fit = Math.min(
@@ -243,7 +254,14 @@ export function ZoomableImage({
           mimeType={mimeType}
           src={src}
           alt={name}
-          draggable={false}
+          draggable={dragProps.draggable}
+          onPointerDown={dragProps.onPointerDown}
+          onDragStart={(event) => {
+            if (dragProps.onDragStart) {
+              suppressClickRef.current = true;
+              dragProps.onDragStart(event);
+            }
+          }}
           className="block max-w-none select-none"
           style={
             naturalSize.width ? { width, height } : { maxWidth: "var(--media-width)", maxHeight }

@@ -1104,6 +1104,21 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export interface DesktopPrepareMediaDragInput {
+  readonly url: string;
+  readonly filename?: string | undefined;
+  readonly mimeType?: string | undefined;
+}
+
+export interface DesktopStartMediaDragInput {
+  readonly environmentId?: EnvironmentId | null | undefined;
+  readonly path?: string | undefined;
+  readonly url?: string | undefined;
+  readonly filename?: string | undefined;
+  readonly mimeType?: string | undefined;
+  readonly bytes?: Uint8Array | undefined;
+}
+
 export interface DesktopBridge {
   getAppBranding: () => DesktopAppBranding | null;
   /** `null` until the desktop host has read the login shell's environment; ask again later. */
@@ -1203,6 +1218,8 @@ export interface DesktopBridge {
   receiveProviderAuthCallback: (authorizationUrl: string) => Promise<string>;
   cancelProviderAuthCallback: (authorizationUrl: string) => Promise<void>;
   startFileDrag: (input: { environmentId: EnvironmentId; path: string }) => Promise<boolean>;
+  prepareMediaDrag: (input: DesktopPrepareMediaDragInput) => Promise<boolean>;
+  startMediaDrag: (input: DesktopStartMediaDragInput) => Promise<boolean>;
   openExternal: (url: string) => Promise<boolean>;
   /** Reads http(s) media in the main process, outside renderer CORS and CSP; null on network failure. */
   readMedia: (url: string) => Promise<DesktopMediaRead | null>;

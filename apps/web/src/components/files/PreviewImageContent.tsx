@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { MaximizeIcon, MinusIcon, PlusIcon, ScanIcon } from "lucide-react";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import { observeResize } from "~/lib/observeResize";
+import { useNativeMediaDrag } from "~/useNativeMediaDrag";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { FileSurfaceAction, FileSurfaceFailure } from "./fileSurfaceChrome";
 
@@ -36,6 +37,12 @@ export default function PreviewImageContent(props: {
     : 1;
   const scale = zoom ?? fit;
   const changeZoom = (factor: number) => setZoom(Math.max(0.05, Math.min(8, scale * factor)));
+  const dragProps = useNativeMediaDrag({
+    url: props.src,
+    filename: props.name,
+    mimeType: props.mimeType,
+    enabled: !failed,
+  });
   if (failed) return <FileSurfaceFailure message={gt("Unable to load image.")} />;
   return (
     <>
@@ -96,6 +103,9 @@ export default function PreviewImageContent(props: {
               mimeType={props.mimeType}
               src={props.src}
               alt={props.name}
+              draggable={dragProps.draggable}
+              onPointerDown={dragProps.onPointerDown}
+              onDragStart={dragProps.onDragStart}
               className="block max-w-none"
               style={
                 natural.width

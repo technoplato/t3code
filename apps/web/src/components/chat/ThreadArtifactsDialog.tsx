@@ -35,6 +35,7 @@ import { useAssetUrlState } from "~/assets/assetUrls";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { useNativeMediaDrag } from "~/useNativeMediaDrag";
 import {
   useProject,
   useThreadProjection,
@@ -143,12 +144,23 @@ function ImageArtifactCard({
       : assetState._tag === "Success"
         ? assetState.url
         : null;
+  const dragPath = source._tag === "media-file" ? source.resource.path : null;
+  const dragProps = useNativeMediaDrag({
+    environmentId: source._tag === "direct" ? null : source.environmentId,
+    path: dragPath,
+    url: src,
+    filename: artifact.title,
+    enabled: Boolean(src || dragPath),
+  });
 
   return (
     <div className="group relative aspect-square overflow-hidden rounded-xl border border-border/80 bg-muted/40">
       <button
         type="button"
         onClick={onOpen}
+        draggable={dragProps.draggable}
+        onPointerDown={dragProps.onPointerDown}
+        onDragStart={dragProps.onDragStart}
         className="flex size-full cursor-pointer items-center justify-center focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         aria-label={artifact.title}
       >
@@ -157,6 +169,7 @@ function ImageArtifactCard({
             src={src}
             alt={artifact.title}
             loading="lazy"
+            draggable={false}
             className="size-full object-cover transition-transform duration-150 group-hover:scale-[1.02]"
           />
         ) : (

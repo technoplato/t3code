@@ -9,6 +9,8 @@ import { PresentationSource } from "../../components/ui/NativePresentation";
 import { useMediaActions } from "../../state/mediaActions";
 import { type MediaActionsSource } from "../../lib/mediaActionsSource";
 import { MediaActionsMenu } from "../../components/MediaActionsMenu";
+import { NativeDraggableMedia } from "../../native/NativeDraggableMedia";
+import { resolveMobileMediaDragMeta } from "../../native/mediaDragMeta";
 
 function ResolvedWorkspaceFileImagePreview(props: {
   readonly accessibilityLabel: string;
@@ -21,6 +23,11 @@ function ResolvedWorkspaceFileImagePreview(props: {
   const sourceIdentifier = useId();
   const mediaActions = useMediaActions(props.actionsSource);
   const imageSource = { uri: props.uri, cache: "force-cache" as const };
+  const dragMeta = resolveMobileMediaDragMeta({
+    actionsSource: props.actionsSource,
+    fileName: props.accessibilityLabel,
+    uri: props.uri,
+  });
 
   return (
     <View className="relative flex-1 bg-subtle">
@@ -57,6 +64,12 @@ function ResolvedWorkspaceFileImagePreview(props: {
               }}
             />
           </PresentationSource>
+          <NativeDraggableMedia
+            uri={props.uri}
+            fileName={dragMeta.fileName}
+            mimeType={dragMeta.mimeType}
+            dragEnabled={loadError === null}
+          />
         </Pressable>
       </MediaActionsMenu>
       {loadError !== null ? (
