@@ -4,13 +4,16 @@ import { mFallback } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 
 import {
+  bareThreadLinkMatches,
   formatHostedThreadLink,
   formatThreadLink,
   guessThreadLinkRef,
   hostedThreadLink,
+  parseInlineCodeThreadLink,
   parseThreadLinkHref,
   threadLinkCandidates,
   threadLinkRefs,
+  unwrapDisplayThreadLinks,
 } from "./threadLinks.ts";
 import { relabelThreadLinks } from "./threadLinksCopy.ts";
 
@@ -296,5 +299,73 @@ describe("hosted thread links", () => {
         expected === undefined ? [] : [ref("there", "t1")],
       );
     }
+  });
+
+  it("parses thread links wrapped inside inline code spans and rejects surrounding text", () => {
+    const env = EnvironmentId.make("a0dbf765-2746-4963-b6a6-1b6d112c00ed");
+    const id = ThreadId.make("f49bad96-27a0-4307-b7d5-c6a475478f5a");
+    expect(
+      parseInlineCodeThreadLink(
+        `[insurance fix cobra/florida blue/aetna](t3-thread://v2/${env}/${id})`,
+      ),
+    ).toEqual({
+      link: { environmentId: env, threadId: id },
+      href: `t3-thread://v2/${env}/${id}`,
+      label: "insurance fix cobra/florida blue/aetna",
+    });
+    expect(parseInlineCodeThreadLink(`[Title](<t3-thread://v2/${env}/${id}>)`)).toEqual({
+      link: { environmentId: env, threadId: id },
+      href: `t3-thread://v2/${env}/${id}`,
+      label: "Title",
+    });
+    expect(parseInlineCodeThreadLink(`<t3-thread://v2/${env}/${id}>`)).toEqual({
+      link: { environmentId: env, threadId: id },
+      href: `t3-thread://v2/${env}/${id}`,
+      label: null,
+    });
+    expect(parseInlineCodeThreadLink(`t3-thread://v2/${env}/${id}`)).toEqual({
+      link: { environmentId: env, threadId: id },
+      href: `t3-thread://v2/${env}/${id}`,
+      label: null,
+    });
+    expect(parseInlineCodeThreadLink("https://app.t3.codes/threads/there/t1")).toEqual({
+      link: ref("there", "t1"),
+      href: "https://app.t3.codes/threads/there/t1",
+      label: null,
+    });
+    expect(parseInlineCodeThreadLink(`see [Title](t3-thread://v2/${env}/${id})`)).toBeNull();
+    expect(parseInlineCodeThreadLink("[Docs](https://example.com)")).toBeNull();
+    expect(parseInlineCodeThreadLink(`t3-thread://v2/${env}/${id}\nextra`)).toBeNull();
+  });
+
+  it("finds bare t3-thread:// URLs in prose and unwraps display thread links outside fences", () => {
+    expect(bareThreadLinkMatches("Check (t3-thread://v2/env-1/t:1).")).toEqual([
+      {
+        index: 7,
+        length: "t3-thread://v2/env-1/t:1".length,
+        href: "t3-thread://v2/env-1/t:1",
+        link: ref("env-1", "t:1"),
+      },
+    ]);
+    const markdown = [
+      "1. **Let `[insurance fix cobra/florida blue/aetna](t3-thread://v2/env-1/t-1)` finish first**",
+      "Also check t3-thread://v2/env-1/t-2.",
+      "```md",
+      "`[Literal](t3-thread://v2/env-1/t-3)`",
+      "t3-thread://v2/env-1/t-4",
+      "```",
+      "And keep `see [Inline](t3-thread://v2/env-1/t-5)` literal.",
+    ].join("\n");
+    expect(unwrapDisplayThreadLinks(markdown)).toBe(
+      [
+        "1. **Let [insurance fix cobra/florida blue/aetna](t3-thread://v2/env-1/t-1) finish first**",
+        "Also check <t3-thread://v2/env-1/t-2>.",
+        "```md",
+        "`[Literal](t3-thread://v2/env-1/t-3)`",
+        "t3-thread://v2/env-1/t-4",
+        "```",
+        "And keep `see [Inline](t3-thread://v2/env-1/t-5)` literal.",
+      ].join("\n"),
+    );
   });
 });

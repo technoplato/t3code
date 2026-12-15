@@ -27,6 +27,7 @@ import {
   parseComposerContextHref,
 } from "./composerContextReferences.ts";
 import { parseAssistantCitationHref } from "./assistantCitations.ts";
+import { parseInlineCodeThreadLink } from "./threadLinks.ts";
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "./proposedPlanText.ts";
 import { unified } from "unified";
@@ -155,9 +156,13 @@ function markdownThreadFindText(
         !inPre &&
         node.properties?.dataInlineCode !== undefined
       ) {
-        candidate = inlineCodeFilePathCandidate(
-          (node.children ?? []).map((child) => child.value ?? "").join(""),
-        );
+        const rawCode = (node.children ?? []).map((child) => child.value ?? "").join("");
+        const inlineThread = parseInlineCodeThreadLink(rawCode);
+        if (inlineThread !== null) {
+          if (inlineThread.label) text += inlineThread.label;
+          return;
+        }
+        candidate = inlineCodeFilePathCandidate(rawCode);
       }
       const resolved = candidate ? resolveMarkdownFileLink(candidate, cwd) : null;
       if (candidate && resolved) {

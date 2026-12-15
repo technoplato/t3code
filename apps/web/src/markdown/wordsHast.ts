@@ -12,6 +12,7 @@ import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-m
 import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-request-references";
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { absoluteFilePathMatches } from "@t3tools/shared/markdownLinks";
+import { bareThreadLinkMatches, parseInlineCodeThreadLink } from "@t3tools/shared/threadLinks";
 import {
   rehypeNormalizeLocalEditorLinks,
   rehypePreserveImageSourceMeta,
@@ -573,6 +574,24 @@ function linkText(value: string, walk: Walk): ElementContent[] | null {
     offset = index + path.length;
   }
   if (offset < value.length) parts.push({ type: "text", value: value.slice(offset) });
+  if (value.includes("t3-thread://v")) {
+    parts = parts.flatMap((part) => {
+      if (part.type !== "text") return [part];
+      const matches = bareThreadLinkMatches(part.value);
+      if (matches.length === 0) return [part];
+      const linked: ElementContent[] = [];
+      let start = 0;
+      for (const match of matches) {
+        if (start < match.index) {
+          linked.push({ type: "text", value: part.value.slice(start, match.index) });
+        }
+        linked.push(link(match.href, match.href));
+        start = match.index + match.length;
+      }
+      if (start < part.value.length) linked.push({ type: "text", value: part.value.slice(start) });
+      return linked;
+    });
+  }
   const autolinks = walk.options.extensions.changeRequest?.autolinks;
   if (autolinks) {
     parts = parts.flatMap((part) => {
@@ -1084,7 +1103,9 @@ function makeInert(node: Root | Element) {
       continue;
     }
     if (child.tagName === "code" && child.properties.dataInlineCode !== undefined) {
-      children[index] = { type: "text", value: textOf(child) };
+      const codeText = textOf(child);
+      const inlineThread = parseInlineCodeThreadLink(codeText);
+      children[index] = { type: "text", value: inlineThread?.label ?? codeText };
       continue;
     }
     if (

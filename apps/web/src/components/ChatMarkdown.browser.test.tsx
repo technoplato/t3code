@@ -1166,3 +1166,31 @@ describe("ChatMarkdown host media", () => {
     expect(screen.container.textContent).not.toContain("Retry video");
   });
 });
+
+describe("ChatMarkdown thread links in code spans and bare prose", () => {
+  it("renders inline-code-wrapped and bare thread links as thread chips while keeping fences and mixed code spans literal", async () => {
+    setup();
+    const text = [
+      "1. **Let `[insurance fix cobra/florida blue/aetna](t3-thread://v2/env-1/thread-1)` finish first**",
+      "",
+      "Also check t3-thread://v2/env-1/thread-2 and keep `run [Literal](t3-thread://v2/env-1/thread-4)` literal.",
+      "",
+      "```md",
+      "`[Literal fence](t3-thread://v2/env-1/thread-3)`",
+      "```",
+    ].join("\n");
+    await using screen = await renderText(text, {
+      environmentId: EnvironmentId.make("env-1"),
+    });
+    const chips = [...screen.container.querySelectorAll('[data-slot="context-chip-label"]')];
+    expect(chips.length).toBe(2);
+    expect(chips[0]?.textContent).toBe("insurance fix cobra/florida blue/aetna");
+    expect(screen.container.querySelector("li code")).toBeNull();
+    expect(screen.container.querySelector("p code")?.textContent).toBe(
+      "run [Literal](t3-thread://v2/env-1/thread-4)",
+    );
+    expect(screen.container.querySelector("pre code")?.textContent).toContain(
+      "`[Literal fence](t3-thread://v2/env-1/thread-3)`",
+    );
+  });
+});

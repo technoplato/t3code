@@ -23,6 +23,7 @@ import {
   parseThreadLinkHref,
   threadLinkCandidates,
   threadLinkRefs,
+  unwrapDisplayThreadLinks,
   type ThreadLink,
 } from "@t3tools/shared/threadLinks";
 import { relabelThreadLinks } from "@t3tools/shared/threadLinksCopy";
@@ -250,13 +251,16 @@ export function useLiveThreadLinkLabels(
 ): string {
   const resolve = useMessages();
   const gt = useGT();
+  const normalized = unwrapDisplayThreadLinks(markdown);
   const titles = useAtomValue(
-    hasThreadLinks(markdown)
-      ? threadLinkTitlesAtom(JSON.stringify(threadLinkRefs(markdown, environmentId).map(threadKey)))
+    hasThreadLinks(normalized)
+      ? threadLinkTitlesAtom(
+          JSON.stringify(threadLinkRefs(normalized, environmentId).map(threadKey)),
+        )
       : EMPTY_THREAD_LINK_TITLES_ATOM,
   );
   return relabelThreadLinks(
-    markdown,
+    normalized,
     environmentId,
     (ref, label) => {
       const title = titles.get(threadKey(ref));

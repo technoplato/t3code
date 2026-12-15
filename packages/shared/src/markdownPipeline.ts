@@ -26,6 +26,7 @@ import {
 } from "./markdownLeadingWhitespace.ts";
 import { remarkCodexDirectives } from "./codexMarkdownDirectives.ts";
 import { absoluteFilePathMatches } from "./markdownLinks.ts";
+import { bareThreadLinkMatches } from "./threadLinks.ts";
 import { isWindowsAbsolutePath } from "./path.ts";
 import {
   CHAT_MARKDOWN_SANITIZE_SCHEMA,
@@ -536,6 +537,28 @@ function remarkLinkAbsoluteFilePaths(): Transformer<Root> {
           visit(child);
           return [child];
         }
+        const linkBareThreads = (segment: PhrasingContent): PhrasingContent[] => {
+          if (segment.type !== "text") return [segment];
+          const matches = bareThreadLinkMatches(segment.value);
+          if (matches.length === 0) return [segment];
+          const linked: PhrasingContent[] = [];
+          let start = 0;
+          for (const match of matches) {
+            if (match.index > start) {
+              linked.push({ type: "text", value: segment.value.slice(start, match.index) });
+            }
+            linked.push({
+              type: "link",
+              url: match.href,
+              children: [{ type: "text", value: match.href }],
+            });
+            start = match.index + match.length;
+          }
+          if (start < segment.value.length) {
+            linked.push({ type: "text", value: segment.value.slice(start) });
+          }
+          return linked;
+        };
         const parts: PhrasingContent[] = [];
         let offset = 0;
         for (const { index, path } of absoluteFilePathMatches(child.value)) {
@@ -543,10 +566,10 @@ function remarkLinkAbsoluteFilePaths(): Transformer<Root> {
           parts.push({ type: "link", url: path, children: [{ type: "text", value: path }] });
           offset = index + path.length;
         }
-        if (offset === 0) return [child];
+        if (offset === 0) return linkBareThreads(child);
         if (offset < child.value.length)
           parts.push({ type: "text", value: child.value.slice(offset) });
-        return parts;
+        return parts.flatMap(linkBareThreads);
       });
     };
     visit(tree);

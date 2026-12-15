@@ -39,6 +39,19 @@ export interface ThreadLink {
   readonly threadId: ThreadId;
 }
 
+export interface InlineCodeThreadLink {
+  readonly link: ThreadLink;
+  readonly href: string;
+  readonly label: string | null;
+}
+
+export interface BareThreadLinkMatch {
+  readonly index: number;
+  readonly length: number;
+  readonly href: string;
+  readonly link: ThreadLink;
+}
+
 // Escapes even URL-safe punctuation, so a sentence's closing period never reads as part of an id.
 const hostedSegment = (id: string) =>
   encodeURIComponent(id).replace(
@@ -178,6 +191,129 @@ export function threadLinkRefs(
     }
   }
   return [...refs.values()];
+}
+
+const INLINE_CODE_MARKDOWN_THREAD_LINK = new RegExp(
+  String.raw`^\[(${LABEL})\]\((?:<([^\s<>]+)>|([^\s>)]+))\)$`,
+);
+const INLINE_CODE_AUTOLINK_THREAD_LINK = /^<([^\s<>]+)>$/;
+const BARE_THREAD_PROTOCOL_PATTERN = new RegExp(
+  String.raw`(?<![A-Za-z0-9%/?#=&@+-])(${THREAD_HREF}[^\s<>[\]"'\`]+)`,
+  "g",
+);
+
+function trimBareThreadHref(raw: string): string {
+  let end = raw.length;
+  while (end > 0) {
+    const ch = raw[end - 1]!;
+    if (ch === "." || ch === "," || ch === ";" || ch === "!" || ch === "?") {
+      end -= 1;
+      continue;
+    }
+    if (ch === ")") {
+      const slice = raw.slice(0, end);
+      let opens = 0;
+      let closes = 0;
+      for (const character of slice) {
+        if (character === "(") opens += 1;
+        else if (character === ")") closes += 1;
+      }
+      if (closes > opens) {
+        end -= 1;
+        continue;
+      }
+    }
+    break;
+  }
+  return raw.slice(0, end);
+}
+
+/**
+ * Parses an inline code span whose entire content is a single thread link (such as when a model
+ * wraps `[Title](t3-thread://...)` or `t3-thread://...` in backticks). Returns `null` for fenced
+ * or multi-line code and for inline code containing surrounding text.
+ */
+export function parseInlineCodeThreadLink(code: string): InlineCodeThreadLink | null {
+  const trimmed = code.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed) || !hasThreadLinks(trimmed)) return null;
+
+  const markdownMatch = INLINE_CODE_MARKDOWN_THREAD_LINK.exec(trimmed);
+  if (markdownMatch) {
+    const href = markdownMatch[2] ?? markdownMatch[3] ?? "";
+    const link = parseThreadLinkHref(href);
+    if (link === null) return null;
+    const rawLabel = markdownMatch[1]?.trim() ?? "";
+    const label = rawLabel && parseThreadLinkHref(rawLabel) === null ? rawLabel : null;
+    return { link, href, label };
+  }
+
+  const autolinkMatch = INLINE_CODE_AUTOLINK_THREAD_LINK.exec(trimmed);
+  if (autolinkMatch) {
+    const href = autolinkMatch[1] ?? "";
+    const link = parseThreadLinkHref(href);
+    return link === null ? null : { link, href, label: null };
+  }
+
+  if (/\s/.test(trimmed)) return null;
+  const link = parseThreadLinkHref(trimmed);
+  return link === null ? null : { link, href: trimmed, label: null };
+}
+
+/** Finds bare `t3-thread://v[12]/...` URLs in plain text, trimming trailing sentence punctuation. */
+export function bareThreadLinkMatches(text: string): ReadonlyArray<BareThreadLinkMatch> {
+  if (!text.includes(`${THREAD_LINK_PROTOCOL}://v`)) return [];
+  const matches: BareThreadLinkMatch[] = [];
+  const pattern = new RegExp(BARE_THREAD_PROTOCOL_PATTERN);
+  for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
+    const href = trimBareThreadHref(match[1]!);
+    const link = parseThreadLinkHref(href);
+    if (link === null) continue;
+    matches.push({ index: match.index, length: href.length, href, link });
+  }
+  return matches;
+}
+
+const DISPLAY_THREAD_LINK_NORMALIZER = new RegExp(
+  [
+    String.raw`\\[!-/:-@[-\`{-~]`,
+    String.raw`(\`{3,}|~{3,})[\s\S]*?(?:\1|$)`,
+    String.raw`\[${LABEL}\]\((?:<[^<>\n]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?\)`,
+    String.raw`<[^<>\s\n]+>`,
+    String.raw`(\`+)([^\n]*?)\2`,
+    String.raw`(?<![A-Za-z0-9%/?#=&@+-])(${THREAD_HREF}[^\s<>[\]"'\`]+)`,
+  ].join("|"),
+  "g",
+);
+
+/**
+ * Normalizes thread links for rendered chat display: unwraps inline-code-wrapped thread links
+ * (e.g. `` `[Title](t3-thread://...)` ``) and angle-brackets bare `t3-thread://` URLs outside
+ * fenced code blocks so native Markdown renderers and live title lookups recognize them.
+ */
+export function unwrapDisplayThreadLinks(markdown: string): string {
+  if (!hasThreadLinks(markdown)) return markdown;
+  return markdown.replace(
+    DISPLAY_THREAD_LINK_NORMALIZER,
+    (
+      source,
+      _fence: string | undefined,
+      _backticks: string | undefined,
+      codeBody: string | undefined,
+      bareRaw: string | undefined,
+    ) => {
+      if (codeBody !== undefined) {
+        const parsed = parseInlineCodeThreadLink(codeBody);
+        return parsed === null ? source : formatThreadLink(parsed.link, parsed.label ?? undefined);
+      }
+      if (bareRaw !== undefined) {
+        const href = trimBareThreadHref(bareRaw);
+        const link = parseThreadLinkHref(href);
+        if (link === null) return source;
+        return `<${href}>${bareRaw.slice(href.length)}`;
+      }
+      return source;
+    },
+  );
 }
 
 /** Rewrites each link outside code `replace` answers for. `label` is a Markdown link's own text. */

@@ -10,6 +10,12 @@ import {
 } from "@t3tools/shared/markdownLinks";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { hasRightToLeftLetter, textDirection } from "@t3tools/shared/textDirection";
+import {
+  bareThreadLinkMatches,
+  formatThreadLink,
+  hasThreadLinks,
+  parseInlineCodeThreadLink,
+} from "@t3tools/shared/threadLinks";
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkKeepWindowsProsePaths);
 export type MarkdownNode = Root | RootContent;
@@ -342,6 +348,7 @@ function transformNativeMarkdown(
   tableBreaks: boolean,
 ): string {
   const breakTables = tableBreaks && mayHaveTableUnderText(markdown);
+  const linkThreads = hasThreadLinks(markdown);
   let linkFiles = false;
   if (fileLink) {
     for (const [, code] of markdown.matchAll(INLINE_CODE_SPAN)) {
@@ -352,48 +359,78 @@ function transformNativeMarkdown(
     }
   }
   const linkProseFiles = fileLink !== undefined && absoluteFilePathMatches(markdown).length > 0;
-  if (!linkFiles && !linkProseFiles && !breakTables) return markdown;
+  if (!linkFiles && !linkProseFiles && !linkThreads && !breakTables) return markdown;
   const edits: MarkdownEdit[] = [];
   const fileEdits: MarkdownEdit[] = [];
   let rewritesPipe = false;
   const visit = (node: MarkdownNode) => {
-    if (linkFiles && node.type === "inlineCode") {
+    if ((linkFiles || linkThreads) && node.type === "inlineCode") {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
-      const escaped = node.value.replace(/[\\[\]&]/g, "\\$&");
-      if (
-        start !== undefined &&
-        end !== undefined &&
-        fileLink !== undefined &&
-        isInlineCodeFileLink(node.value, fileLink) &&
-        parseMarkdownFileLink(node.value) !== null &&
-        !/[<>]/.test(node.value)
-      ) {
-        const edit = {
-          start,
-          end,
-          content: `[${escaped}](<${escaped}>)`,
-        };
-        edits.push(edit);
-        fileEdits.push(edit);
-        if (node.value.includes("|")) rewritesPipe = true;
+      if (start !== undefined && end !== undefined) {
+        const inlineThread = linkThreads ? parseInlineCodeThreadLink(node.value) : null;
+        if (inlineThread !== null) {
+          const content = formatThreadLink(inlineThread.link, inlineThread.label ?? undefined);
+          const edit = { start, end, content };
+          edits.push(edit);
+          fileEdits.push(edit);
+          if (node.value.includes("|")) rewritesPipe = true;
+          return;
+        }
+        const escaped = node.value.replace(/[\\[\]&]/g, "\\$&");
+        if (
+          fileLink !== undefined &&
+          isInlineCodeFileLink(node.value, fileLink) &&
+          parseMarkdownFileLink(node.value) !== null &&
+          !/[<>]/.test(node.value)
+        ) {
+          const edit = {
+            start,
+            end,
+            content: `[${escaped}](<${escaped}>)`,
+          };
+          edits.push(edit);
+          fileEdits.push(edit);
+          if (node.value.includes("|")) rewritesPipe = true;
+        }
       }
     } else if (
-      linkProseFiles &&
+      (linkProseFiles || linkThreads) &&
       node.type === "text" &&
       node.position?.start.offset !== undefined
     ) {
       const start = node.position.start.offset;
       const raw = markdown.slice(start, node.position.end.offset);
-      for (const { index, path } of absoluteFilePathMatches(raw)) {
-        // Source offsets stay valid for paths whose own text needs no Markdown decoding.
-        if (raw !== node.value && /[\\&]/.test(path)) continue;
-        const escaped = path.replace(/[\\[\]&]/g, "\\$&");
-        const edit = {
-          start: start + index,
-          end: start + index + path.length,
-          content: `[${escaped}](<${escaped}>)`,
-        };
+      const nodeEdits: MarkdownEdit[] = [];
+      const linkedRanges: Array<{ readonly start: number; readonly end: number }> = [];
+      if (linkProseFiles) {
+        for (const { index, path } of absoluteFilePathMatches(raw)) {
+          // Source offsets stay valid for paths whose own text needs no Markdown decoding.
+          if (raw !== node.value && /[\\&]/.test(path)) continue;
+          const escaped = path.replace(/[\\[\]&]/g, "\\$&");
+          nodeEdits.push({
+            start: start + index,
+            end: start + index + path.length,
+            content: `[${escaped}](<${escaped}>)`,
+          });
+          linkedRanges.push({ start: index, end: index + path.length });
+        }
+      }
+      if (linkThreads) {
+        for (const match of bareThreadLinkMatches(raw)) {
+          const matchEnd = match.index + match.length;
+          if (linkedRanges.some((range) => match.index < range.end && matchEnd > range.start)) {
+            continue;
+          }
+          nodeEdits.push({
+            start: start + match.index,
+            end: start + matchEnd,
+            content: `<${match.href}>`,
+          });
+        }
+      }
+      if (nodeEdits.length > 1) nodeEdits.sort((a, b) => a.start - b.start);
+      for (const edit of nodeEdits) {
         edits.push(edit);
         fileEdits.push(edit);
       }

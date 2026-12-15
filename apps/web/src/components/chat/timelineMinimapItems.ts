@@ -1,5 +1,5 @@
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
-import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { parseInlineCodeThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import {
   isAttachmentOnlyBootstrapPrompt,
   replaceComposerContextReferences,
@@ -86,9 +86,18 @@ function markdownNodeText(node: Nodes): string {
   const separator = node.type === "element" && INLINE_PARENTS.has(node.tagName) ? "" : " ";
   const text = node.children.map(markdownNodeText).join(separator);
   // A thread autolink's only text is its URL.
-  return node.type === "element" && node.tagName === "a" && parseThreadLinkHref(text) !== null
-    ? "a thread"
-    : text;
+  if (node.type === "element" && node.tagName === "a" && parseThreadLinkHref(text) !== null) {
+    return "a thread";
+  }
+  if (
+    node.type === "element" &&
+    node.tagName === "code" &&
+    node.properties?.dataInlineCode !== undefined
+  ) {
+    const inlineThread = parseInlineCodeThreadLink(text);
+    if (inlineThread !== null) return inlineThread.label ?? "a thread";
+  }
+  return text;
 }
 
 /** Markdown as one line of the text it renders, without markup or link targets. */

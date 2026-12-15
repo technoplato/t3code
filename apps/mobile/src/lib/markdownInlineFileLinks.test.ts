@@ -127,6 +127,16 @@ describe("inline code that names a file", () => {
       ).toBe(path);
     }
   });
+
+  it("unwraps backticked thread links and links bare t3-thread URLs in source order", () => {
+    expect(
+      rewrite(
+        "Let `[insurance fix cobra/florida blue/aetna](t3-thread://v2/env-1/thread-1)` finish and see t3-thread://v2/env-1/thread-2 with /Users/me/file.ts.",
+      ),
+    ).toBe(
+      "Let [insurance fix cobra/florida blue/aetna](t3-thread://v2/env-1/thread-1) finish and see <t3-thread://v2/env-1/thread-2> with [/Users/me/file.ts](</Users/me/file.ts>).",
+    );
+  });
 });
 
 // Freeze the pre-optimization passes so shared transform regressions cannot change the oracle.
