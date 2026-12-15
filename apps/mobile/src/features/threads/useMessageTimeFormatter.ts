@@ -4,7 +4,7 @@ import { AppState, Platform } from "react-native";
 import {
   createClockTimeWithSecondsFormatter,
   createMessageTimeFormatter,
-} from "./messageTimestamp";
+} from "@t3tools/shared/messageTimestamp";
 
 function systemUses24HourClock() {
   if (Platform.OS !== "android") return undefined;

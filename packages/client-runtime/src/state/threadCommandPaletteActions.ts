@@ -1,6 +1,5 @@
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { mSource, msg, type M } from "gt-i18n";
 
 import type { SnoozePreset } from "./threadSettled.ts";
 
@@ -145,21 +144,21 @@ export interface CurrentThreadPaletteInput {
 
 const THINKING_ORDER: ReadonlyArray<ThinkingVisibility> = ["expanded", "collapsed", "hidden"];
 
-function thinkingStateLabel(value: ThinkingVisibility, resolve: MFunctionType): string {
+function thinkingStateLabel(value: ThinkingVisibility, resolve: M): string {
   switch (value) {
     case "expanded":
-      return resolve(msg("Expanded", { $context: "thinking visibility state" }));
+      return resolve(msg({ context: "thinking visibility state" })`Expanded`);
     case "collapsed":
-      return resolve(msg("Collapsed", { $context: "thinking visibility state" }));
+      return resolve(msg({ context: "thinking visibility state" })`Collapsed`);
     case "hidden":
-      return resolve(msg("Hidden", { $context: "thinking visibility state" }));
+      return resolve(msg({ context: "thinking visibility state" })`Hidden`);
   }
 }
 
 function thinkingNestedTitle(
   scope: "thread" | "global",
   value: ThinkingVisibility,
-  resolve: MFunctionType,
+  resolve: M,
 ): string {
   if (scope === "thread") {
     switch (value) {
@@ -187,7 +186,7 @@ function thinkingNestedTitle(
  */
 export function buildCurrentThreadPaletteActions(
   input: CurrentThreadPaletteInput,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mSource,
 ): ReadonlyArray<CurrentThreadPaletteItemDescriptor> {
   const items: CurrentThreadPaletteItemDescriptor[] = [];
 
@@ -227,10 +226,9 @@ export function buildCurrentThreadPaletteActions(
           id: `snooze:${preset.id}`,
           title: preset.label,
           nestedTitle: resolve(
-            msg("Snooze for {duration}", {
+            msg({ context: "command palette snooze preset" })`Snooze for ${{
               duration: preset.label,
-              $context: "command palette snooze preset",
-            }),
+            }}`,
           ),
           detail: preset.whenLabel,
           searchTerms: ["snooze", "snooze for", preset.label, preset.whenLabel, "remind", "later"],
@@ -239,7 +237,7 @@ export function buildCurrentThreadPaletteActions(
         {
           kind: "action",
           id: "snooze:custom",
-          title: resolve(msg("Custom…", { $context: "custom snooze time" })),
+          title: resolve(msg({ context: "custom snooze time" })`Custom…`),
           nestedTitle: resolve(msg("Snooze for custom time…")),
           searchTerms: ["snooze", "snooze for", "custom", "pick time", "date", "later"],
           icon: "snooze",
@@ -347,8 +345,8 @@ export function buildCurrentThreadPaletteActions(
 
   if (input.toolCalls !== undefined) {
     const { toolCalls } = input;
-    const expandedLabel = resolve(msg("Expanded", { $context: "tool call expansion state" }));
-    const collapsedLabel = resolve(msg("Collapsed", { $context: "tool call expansion state" }));
+    const expandedLabel = resolve(msg({ context: "tool call expansion state" })`Expanded`);
+    const collapsedLabel = resolve(msg({ context: "tool call expansion state" })`Collapsed`);
     const threadGroupItems: CurrentThreadPaletteActionDescriptor[] = [
       {
         kind: "action",
@@ -430,8 +428,8 @@ export function buildCurrentThreadPaletteActions(
 
   if (input.inlineAssets !== undefined) {
     const { inlineAssets } = input;
-    const expandedLabel = resolve(msg("Thumbnails", { $context: "inline asset preview state" }));
-    const linksOnlyLabel = resolve(msg("Links only", { $context: "inline asset preview state" }));
+    const expandedLabel = resolve(msg({ context: "inline asset preview state" })`Thumbnails`);
+    const linksOnlyLabel = resolve(msg({ context: "inline asset preview state" })`Links only`);
     const threadGroupItems: CurrentThreadPaletteActionDescriptor[] = [
       {
         kind: "action",
@@ -529,7 +527,7 @@ export function buildCurrentThreadPaletteActions(
   if (input.supports.autoSettleOptOut && input.canOperate) {
     const autoSettleEnabled = input.autoSettleEnabled ?? true;
     const followLabel = resolve(msg("Follow settings"));
-    const neverLabel = resolve(msg("Never", { $context: "auto-settle never" }));
+    const neverLabel = resolve(msg({ context: "auto-settle never" })`Never`);
     items.push({
       kind: "submenu",
       id: "thread-auto-settle",
@@ -609,7 +607,7 @@ export function buildCurrentThreadPaletteActions(
     items.push({
       kind: "action",
       id: "new-thread-on-branch",
-      title: resolve(msg("New thread on {branch}", { branch: input.branch })),
+      title: resolve(msg`New thread on ${{ branch: input.branch }}`),
       searchTerms: ["new thread", "branch", input.branch, "worktree", "same branch"],
       icon: "new-thread-on-branch",
     });

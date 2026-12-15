@@ -260,7 +260,7 @@ function InlinePdfThumbnailTile(props: {
         {pageCount && pageCount > 0 ? (
           <View className="absolute right-1.5 bottom-1.5 rounded border border-border/70 bg-card/90 px-1.5 py-0.5">
             <Text className="text-[9px] font-t3-medium tabular-nums text-foreground-muted">
-              {gt("{count} p", { count: pageCount, $context: "abbreviated PDF page count" })}
+              {gt({ context: "abbreviated PDF page count" })`${{ count: pageCount }} p`}
             </Text>
           </View>
         ) : null}
@@ -326,7 +326,7 @@ function InlineMarkdownThumbnailTile(props: {
           </View>
         ) : preview?.empty ? (
           <View className="flex-1 items-center justify-center">
-            <Text className="text-2xs text-foreground-muted">{gt("Empty")}</Text>
+            <Text className="text-2xs text-foreground-muted">{gt`Empty`}</Text>
           </View>
         ) : (
           <View className="flex-1 overflow-hidden">
@@ -442,7 +442,7 @@ export function ThreadInlineAssetPreviews(props: {
       {hasOverflow ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt("All artifacts")}
+          accessibilityLabel={gt`All artifacts`}
           onPress={() => {
             void Haptics.selectionAsync();
             navigation.navigate("ThreadArtifacts", {
@@ -458,7 +458,7 @@ export function ThreadInlineAssetPreviews(props: {
             size={18}
             tintColorClassName="accent-foreground-muted"
           />
-          <Text className="text-xs font-t3-medium text-foreground">{gt("All artifacts")}</Text>
+          <Text className="text-xs font-t3-medium text-foreground">{gt`All artifacts`}</Text>
         </Pressable>
       ) : null}
     </ScrollView>

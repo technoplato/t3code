@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import type { ColorValue } from "react-native";
+import type { ReactNode, RefObject } from "react";
+import type { ColorValue, TextInputInstance } from "react-native";
 import type { AppSymbolName } from "./AppSymbol";
 
 export interface AppBarAction {
@@ -62,8 +62,11 @@ export interface AppBarConfirm {
 }
 
 export interface AppBarSearch {
+  readonly inputRef?: RefObject<TextInputInstance | null>;
   readonly value: string;
   readonly onChangeText: (value: string) => void;
+  readonly onSubmit?: () => void;
+  readonly onClear?: () => void;
   readonly placeholder: string;
   /** Defaults to the placeholder. */
   readonly accessibilityLabel?: string;
@@ -81,6 +84,7 @@ export interface AppBarSearch {
 export interface AppBarTitleMenu {
   readonly title?: string;
   readonly items: ReadonlyArray<AppBarMenuItem>;
+  readonly paneWidth?: number;
 }
 
 export interface AppBarProps {
@@ -89,6 +93,8 @@ export interface AppBarProps {
   readonly titleContent?: ReactNode;
   readonly titleMenu?: AppBarTitleMenu | undefined;
   readonly subtitle?: string | null;
+  /** Draws the subtitle in the accent color. */
+  readonly subtitleAccent?: boolean;
   readonly actions?: ReadonlyArray<AppBarAction>;
   /**
    * Pull-to-refresh is the gesture on both platforms. Android also lists this in the overflow
@@ -97,6 +103,7 @@ export interface AppBarProps {
   readonly refresh?: Pick<AppBarAction, "accessibilityLabel" | "disabled" | "onPress">;
   readonly menus?: ReadonlyArray<AppBarMenu>;
   readonly search?: AppBarSearch;
+  readonly hideBarWithBottomSearch?: boolean;
   readonly onBack?: () => void;
   /** Back runs `onBack` and swipe-back is off, so a `usePreventRemove` guard sees it first. */
   readonly guardBack?: boolean;
@@ -107,11 +114,6 @@ export interface AppBarProps {
   readonly onBackToList?: () => void;
   /** Menu opened by long-pressing the back button (e.g. thread history picker). */
   readonly backMenu?: AppBarMenu | undefined;
-  /**
-   * iOS: a labelled compose button beside the sidebar button in split view. The Duo's column bar
-   * and Android's sidebar compose on their own, so they ignore it.
-   */
-  readonly onCompose?: () => void;
   /**
    * The bar of a sheet or modal: a close button leads the bar in place of Back and the sidebar
    * button, on both platforms.

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Persists small direct-push token registry atomically beside stateDir.
+// oxlint-disable effecttsgo/node-builtin-import -- Persists small direct-push token registry atomically beside stateDir.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -23,7 +23,7 @@ import {
 import {
   buildDirectLiveActivityAggregate,
   type DirectLiveActivityAggregate,
-  subagentAwaitsUser,
+  subagentUserWait,
   type SubagentRequestAwareness,
 } from "@t3tools/shared/agentAwareness";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
@@ -356,7 +356,7 @@ function collectPendingSubagentRequestsByTopLevelThread(
 
   for (const shell of shells) {
     if (shell.archivedAt !== null || shell.deletedAt !== null) continue;
-    if (!subagentAwaitsUser(shell)) continue;
+    if (subagentUserWait(shell) === null) continue;
     const requestId = shell.pendingRuntimeRequest?.id;
     if (!requestId) continue;
 

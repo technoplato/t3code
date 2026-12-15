@@ -4,17 +4,16 @@ import {
   hasUnseenRunFailure,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
-import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts";
-import { msg } from "gt-react";
-
-import { m, type MessageResolver } from "../../i18n/messages";
-import { parseTimestampDate } from "../../timestampFormat";
 import {
   hasUnseenCompletion,
-  resolveSidebarRowStatus,
-  resolveThreadLastVisitedAt,
-  resolveWorkingStartedAt,
-} from "../Sidebar.logic";
+  resolveThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
+import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts";
+import { mSource, msg } from "gt-react";
+
+import type { MessageResolver } from "../../i18n/messages";
+import { parseTimestampDate } from "../../timestampFormat";
+import { resolveThreadLastVisitedAt, resolveWorkingStartedAt } from "../Sidebar.logic";
 
 export type ThreadHistoryStatusKind =
   | "preparing"
@@ -117,7 +116,7 @@ export function resolveThreadHistoryItemPresentation(
     readonly localLastVisitedAt: string | undefined;
     readonly nowIso: string;
   },
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ThreadHistoryItemPresentation {
   const { shell, preview, visitedAt, localLastVisitedAt, nowIso } = input;
   const visitedTimestamp =
@@ -130,7 +129,7 @@ export function resolveThreadHistoryItemPresentation(
   if (shell !== undefined) {
     const lastVisitedAt = resolveThreadLastVisitedAt(shell.lastVisitedAt, localLastVisitedAt);
     const threadWithVisit = { ...shell, lastVisitedAt };
-    const rowStatus = resolveSidebarRowStatus(threadWithVisit);
+    const rowStatus = resolveThreadListStatus(threadWithVisit);
     const unseenCompletion = hasUnseenCompletion(threadWithVisit);
     const unseenFailure = hasUnseenRunFailure(threadWithVisit);
     const wokeAt = threadWokeAt(shell, { now: nowIso });
@@ -153,51 +152,51 @@ export function resolveThreadHistoryItemPresentation(
         kind: "working",
         label: resolve(
           shell.goal?.status === "active"
-            ? msg("Goal", { $context: "thread status: working on a goal" })
-            : msg("Working", { $context: "thread status" }),
+            ? msg({ context: "thread status: working on a goal" })`Goal`
+            : msg({ context: "thread status" })`Working`,
         ),
         startedAt: resolveWorkingStartedAt(shell),
       };
     } else if (rowStatus === "waiting") {
       status = {
         kind: "waiting",
-        label: resolve(msg("Waiting", { $context: "thread status" })),
+        label: resolve(msg({ context: "thread status" })`Waiting`),
         startedAt: null,
       };
     } else if (rowStatus === "approval") {
       status = {
         kind: "approval",
-        label: resolve(msg("Approval", { $context: "thread status: needs approval" })),
+        label: resolve(msg({ context: "thread status: needs approval" })`Approval`),
         startedAt: null,
       };
     } else if (rowStatus === "input") {
       status = {
         kind: "input",
-        label: resolve(msg("Input", { $context: "thread status: needs user input" })),
+        label: resolve(msg({ context: "thread status: needs user input" })`Input`),
         startedAt: null,
       };
     } else if (rowStatus === "request") {
       status = {
         kind: "request",
-        label: resolve(msg("Request", { $context: "thread status: guest request" })),
+        label: resolve(msg({ context: "thread status: guest request" })`Request`),
         startedAt: null,
       };
     } else if (rowStatus === "limited") {
       status = {
         kind: "limited",
-        label: resolve(msg("Limited", { $context: "thread status: usage limited" })),
+        label: resolve(msg({ context: "thread status: usage limited" })`Limited`),
         startedAt: null,
       };
     } else if (rowStatus === "failed") {
       status = {
         kind: "failed",
-        label: resolve(msg("Failed", { $context: "thread status" })),
+        label: resolve(msg({ context: "thread status" })`Failed`),
         startedAt: null,
       };
     } else if (isWoke) {
       status = {
         kind: "woke",
-        label: resolve(msg("Woke", { $context: "thread status: woke from snooze" })),
+        label: resolve(msg({ context: "thread status: woke from snooze" })`Woke`),
         startedAt: null,
       };
     } else if (
@@ -206,13 +205,13 @@ export function resolveThreadHistoryItemPresentation(
     ) {
       status = {
         kind: "stopped",
-        label: resolve(msg("Stopped", { $context: "thread status" })),
+        label: resolve(msg({ context: "thread status" })`Stopped`),
         startedAt: null,
       };
     } else if (shell.latestRun !== null || preview !== undefined) {
       status = {
         kind: "done",
-        label: resolve(msg("Done", { $context: "thread status" })),
+        label: resolve(msg({ context: "thread status" })`Done`),
         startedAt: null,
       };
     }
@@ -226,7 +225,7 @@ export function resolveThreadHistoryItemPresentation(
     if (preview !== undefined) {
       status = {
         kind: "done",
-        label: resolve(msg("Done", { $context: "thread status" })),
+        label: resolve(msg({ context: "thread status" })`Done`),
         startedAt: null,
       };
     }

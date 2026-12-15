@@ -55,7 +55,6 @@ import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useClientSettings } from "../hooks/useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "../hooks/useThreadActions";
-import { m } from "../i18n/messages";
 import { canOpenThreadInNewWindow, openThreadInNewWindow } from "../lib/openThreadInNewWindow";
 import {
   handleThreadWorkLogMenuAction,
@@ -86,7 +85,7 @@ import {
   type CommandPaletteGroup,
   type CommandPaletteSubmenuItem,
 } from "./CommandPalette.logic";
-import { requestCustomSnooze } from "./CustomSnoozeDialog";
+import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { pickSnoozePreset, resolveSnoozePresets } from "./Sidebar.snooze";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "./ui/toast";
@@ -99,14 +98,16 @@ const CURRENT_THREAD_SUBMENU_GROUP_PREFIXES = [
   "thread-auto-settle",
 ] as const;
 
-function failureToast(title: string, error: unknown) {
-  toastManager.add(
-    stackedThreadToast({
-      type: "error",
-      title,
-      description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
-    }),
-  );
+function createFailureToast(resolve: ReturnType<typeof useMessages>) {
+  return (title: string, error: unknown) => {
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title,
+        description: thrownErrorMessage(error, resolve) ?? resolve(msg("An error occurred.")),
+      }),
+    );
+  };
 }
 
 function renderPaletteIcon(icon: CurrentThreadPaletteIcon, className: string): ReactNode {
@@ -177,6 +178,8 @@ export function useCommandPaletteCurrentThreadItems(
   ) => ReadonlyArray<CommandPaletteGroup> | null;
 } {
   const messages = useMessages();
+  const m = messages;
+  const failureToast = createFailureToast(m);
   const navigate = useNavigate();
   const [openedAt] = useState(() => new Date());
   const [isForking, setIsForking] = useState(false);
@@ -463,12 +466,15 @@ export function useCommandPaletteCurrentThreadItems(
         return;
       case "regenerate-title": {
         if (isRegeneratingTitle) return;
-        const toast = titleRegenerationToast([
-          await regenerateThreadTitle({
-            environmentId: threadRef.environmentId,
-            input: { threadId: threadRef.threadId },
-          }),
-        ]);
+        const toast = titleRegenerationToast(
+          [
+            await regenerateThreadTitle({
+              environmentId: threadRef.environmentId,
+              input: { threadId: threadRef.threadId },
+            }),
+          ],
+          m,
+        );
         if (toast) toastManager.add(toast);
         return;
       }
@@ -477,9 +483,7 @@ export function useCommandPaletteCurrentThreadItems(
           const api = readLocalApi();
           if (api) {
             const confirmed = await settlePromise(() =>
-              api.dialogs.confirm(
-                m(msg('Archive thread "{title}"?', { title: activeThread.title })),
-              ),
+              api.dialogs.confirm(m(msg`Archive thread "${{ title: activeThread.title }}"?`)),
             );
             if (confirmed._tag === "Failure" || !confirmed.value) return;
           }
@@ -507,7 +511,7 @@ export function useCommandPaletteCurrentThreadItems(
             const confirmed = await settlePromise(() =>
               api.dialogs.confirm(
                 [
-                  m(msg('Delete thread "{title}"?', { title: activeThread.title })),
+                  m(msg`Delete thread "${{ title: activeThread.title }}"?`),
                   m(msg("This permanently clears conversation history for this thread.")),
                 ].join("\n"),
                 { variant: "destructive" },

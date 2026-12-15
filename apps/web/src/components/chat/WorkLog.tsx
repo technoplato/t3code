@@ -48,7 +48,7 @@ export function WorkLogBlock({
 export function WorkLogList({ children }: { children: ReactNode }) {
   return (
     <GroupedRows value>
-      <div className="flex min-w-0 flex-col">{children}</div>
+      <div className="flex min-w-0 flex-col ps-4">{children}</div>
     </GroupedRows>
   );
 }
@@ -86,7 +86,8 @@ function WorkLogLine({ icon, label, trailing, wrapLabel, ...lineProps }: RowCont
         <div
           className={cn(
             "min-w-0 flex-1 text-secondary-label",
-            !wrapLabel && "truncate [&_*]:whitespace-nowrap",
+            // A wrapped label with no spaces still has to break, or the lane clips it unmarked.
+            wrapLabel ? "wrap-anywhere" : "truncate [&_*]:whitespace-nowrap",
           )}
         >
           {label}
@@ -171,7 +172,7 @@ export function WorkLogResizeHandle({
   const dragRef = useRef<{ pointerId: number; startY: number; startBaseHeight: number } | null>(
     null,
   );
-  const label = gt("Drag to resize · Double-click to reset");
+  const label = gt`Drag to resize · Double-click to reset`;
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     event.stopPropagation();
@@ -239,7 +240,7 @@ export function WorkLogDetails({
   scrollHeight = "default",
 }: {
   children: ReactNode;
-  kind?: "text" | "panel" | "media";
+  kind?: "text" | "panel" | "compact-panel" | "media";
   followLive?: boolean;
   scrollHeight?: WorkLogScrollHeight;
 }) {
@@ -280,7 +281,9 @@ export function WorkLogDetails({
               : "ms-7 flex flex-col gap-3 px-0.5 py-1 select-text"
             : kind === "panel"
               ? "mt-0.5 mb-1.5 pb-2"
-              : "mt-1",
+              : kind === "compact-panel"
+                ? "ms-7.5 my-0.5"
+                : "mt-1",
         )}
       >
         {children}

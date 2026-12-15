@@ -48,9 +48,7 @@ export function UsageLimitAccountsMenu({
   return (
     <Menu>
       <MenuTrigger
-        render={
-          <Button size="icon-sm" variant="ghost" aria-label={gt("Sort and filter accounts")} />
-        }
+        render={<Button size="icon-sm" variant="ghost" aria-label={gt`Sort and filter accounts`} />}
       >
         <ListFilterIcon
           className={isDefaultLimitAccountsView(view) ? undefined : "text-foreground"}
@@ -58,7 +56,7 @@ export function UsageLimitAccountsMenu({
       </MenuTrigger>
       <MenuPopup align="end" width="content">
         <MenuGroup>
-          <MenuGroupLabel>{gt("Sort accounts")}</MenuGroupLabel>
+          <MenuGroupLabel>{gt`Sort accounts`}</MenuGroupLabel>
           <MenuRadioGroup
             value={view.sort}
             onValueChange={(sort) => {
@@ -74,27 +72,27 @@ export function UsageLimitAccountsMenu({
         </MenuGroup>
         <MenuSeparator />
         <MenuGroup>
-          <MenuGroupLabel>{gt("Hide accounts with")}</MenuGroupLabel>
+          <MenuGroupLabel>{gt`Hide accounts with`}</MenuGroupLabel>
           <MenuCheckboxItem
             checked={view.hideEmptySessions}
             closeOnClick={false}
             onCheckedChange={(hideEmptySessions) => onChange({ ...view, hideEmptySessions })}
           >
-            {gt("Empty sessions")}
+            {gt`Empty sessions`}
           </MenuCheckboxItem>
           <MenuCheckboxItem
             checked={view.hideEmptyWeeks}
             closeOnClick={false}
             onCheckedChange={(hideEmptyWeeks) => onChange({ ...view, hideEmptyWeeks })}
           >
-            {gt("Empty weeks")}
+            {gt`Empty weeks`}
           </MenuCheckboxItem>
         </MenuGroup>
         {hasCustomLimitLayoutOrder(view) ? (
           <>
             <MenuSeparator />
             <MenuItem onClick={() => onChange(resetLimitLayoutOrder(view))}>
-              {gt("Reset card order")}
+              {gt`Reset card order`}
             </MenuItem>
           </>
         ) : null}

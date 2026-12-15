@@ -11,6 +11,7 @@ import { LoadingStrip } from "../../components/ui/LoadingStrip";
 import { PdfPreview } from "../../components/PdfPreview";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { useHardwareBack } from "../../lib/backHandler";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { isPdfPreviewUri } from "../../lib/pdfPreview";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 import { useContentTopInset } from "../../components/ui/useBarInset";
@@ -24,7 +25,7 @@ export function WorkspaceFileWebPreview(props: {
 }) {
   const gt = useGT();
   if (props.uri === null) {
-    return <FilePreviewLoading message={gt("Preparing preview...")} background="card" />;
+    return <FilePreviewLoading message={gt`Preparing preview...`} background="card" />;
   }
   return (
     <DocumentWebPreview
@@ -35,6 +36,15 @@ export function WorkspaceFileWebPreview(props: {
       onScrollSample={props.onScrollSample}
     />
   );
+}
+
+function isOtherSiteWebLink(url: string, documentUri: string): boolean {
+  try {
+    const target = new URL(url);
+    return /^https?:$/.test(target.protocol) && target.origin !== new URL(documentUri).origin;
+  } catch {
+    return false;
+  }
 }
 
 function DocumentWebPreview(props: {
@@ -70,7 +80,7 @@ function DocumentWebPreview(props: {
           <PdfPreview key={linkedPdf} uri={linkedPdf} onScrollSample={props.onScrollSample} />
           <SafeAreaView edges={["bottom"]} className="border-t border-border px-4 py-2">
             <ControlPill
-              label={gt("Back to document")}
+              label={gt`Back to document`}
               variant="pill"
               onPress={() => setLinkedPdf(null)}
             />
@@ -100,6 +110,10 @@ function DocumentWebPreview(props: {
               setLinkedPdf(request.url);
               return false;
             }
+            if (request.isTopFrame !== false && isOtherSiteWebLink(request.url, props.uri)) {
+              void tryOpenWebLink(request.url, "file-preview");
+              return false;
+            }
             return true;
           }}
           startInLoadingState
@@ -115,7 +129,7 @@ function DocumentWebPreview(props: {
           }}
           onError={(event) => {
             setLoadProgress(0);
-            setLoadError(event.nativeEvent.description || gt("The file could not be rendered."));
+            setLoadError(event.nativeEvent.description || gt`The file could not be rendered.`);
           }}
           renderLoading={() => (
             <View className="absolute inset-0 items-center justify-center bg-card">

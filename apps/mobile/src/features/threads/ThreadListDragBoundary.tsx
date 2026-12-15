@@ -36,7 +36,7 @@ import {
   type ThreadDragPreview,
   type ThreadListDragHost,
 } from "./threadListDragEngine";
-import { getThreadListV2OrderedSection } from "./threadListV2";
+import { getThreadListOrderedSection } from "./threadList";
 import { createThreadMovePlanner, threadDragAction, type ThreadDragSection } from "./threadOrder";
 import { THREAD_DRAG_LIFT, useThreadDragGesture } from "./useThreadDragGesture";
 
@@ -72,8 +72,8 @@ interface ThreadListDragBoundaryProps {
   readonly children: ReactNode;
 }
 
-const PINNED_LABEL = msg("Pinned", { $context: "thread list section" });
-const SETTLED_LABEL = msg("Settled", { $context: "thread list section" });
+const PINNED_LABEL = msg({ context: "thread list section" })`Pinned`;
+const SETTLED_LABEL = msg({ context: "thread list section" })`Settled`;
 
 const liftHaptic = () => void Haptics.selectionAsync();
 
@@ -92,7 +92,7 @@ function dropValidator(
   const now = new Date().toISOString();
   const planner = (section: "pinned" | "active") =>
     createThreadMovePlanner({
-      ordered: getThreadListV2OrderedSection({
+      ordered: getThreadListOrderedSection({
         threads,
         section,
         now,

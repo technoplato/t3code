@@ -1,12 +1,12 @@
 import { CUSTOM_CHANGELOG, type ChangelogChangeKind } from "@t3tools/shared/customChangelog";
-import { msg, useMessages } from "gt-react";
+import { type Msg, msg, useMessages } from "gt-react";
 
 import { cn } from "../../lib/utils";
 
-const CHANGE_KIND_LABELS: Record<ChangelogChangeKind, string> = {
-  added: msg("Added", { $context: "changelog badge" }),
-  improved: msg("Improved", { $context: "changelog badge" }),
-  fixed: msg("Fixed", { $context: "changelog badge" }),
+const CHANGE_KIND_LABELS: Record<ChangelogChangeKind, string | Msg> = {
+  added: msg({ context: "changelog badge" })`Added`,
+  improved: msg({ context: "changelog badge" })`Improved`,
+  fixed: msg({ context: "changelog badge" })`Fixed`,
 };
 
 const CHANGE_KIND_STYLES: Record<ChangelogChangeKind, string> = {

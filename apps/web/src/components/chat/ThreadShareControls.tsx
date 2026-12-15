@@ -83,7 +83,7 @@ export function ThreadShareHeaderButton({ threadRef }: { readonly threadRef: Sco
             type="button"
             size="xs"
             variant="ghost-muted"
-            aria-label={gt("Share link")}
+            aria-label={gt`Share link`}
             onClick={() => openThreadShareDialog(threadRef)}
           />
         }
@@ -114,7 +114,7 @@ export function MessageShareButton({
             type="button"
             size="xs"
             variant="ghost-muted"
-            aria-label={gt("Share message link")}
+            aria-label={gt`Share message link`}
             onClick={() => openThreadShareDialog(threadRef, messageId)}
           />
         }
@@ -221,7 +221,7 @@ function ThreadShareDialog({
         if (card) setPalette(card.palette);
       } else if (!isAtomCommandInterrupted(listRes)) {
         const err = squashAtomCommandFailure(listRes);
-        setError(err instanceof Error ? err.message : gt("Could not load shared links."));
+        setError(err instanceof Error ? err.message : gt`Could not load shared links.`);
       }
       if (fbRes._tag === "Success") {
         setFeedback(fbRes.value);
@@ -288,7 +288,7 @@ function ThreadShareDialog({
       ]);
     } else if (!isAtomCommandInterrupted(result)) {
       const err = squashAtomCommandFailure(result);
-      setError(err instanceof Error ? err.message : gt("Failed to publish share."));
+      setError(err instanceof Error ? err.message : gt`Failed to publish share.`);
     }
     setSaving(false);
   };
@@ -308,7 +308,7 @@ function ThreadShareDialog({
       }
     } else if (!isAtomCommandInterrupted(res)) {
       const err = squashAtomCommandFailure(res);
-      setError(err instanceof Error ? err.message : gt("Failed to revoke share."));
+      setError(err instanceof Error ? err.message : gt`Failed to revoke share.`);
     }
     setSaving(false);
   };
@@ -353,7 +353,7 @@ function ThreadShareDialog({
                 )}
                 onClick={() => setTab("manage")}
               >
-                {gt("All shares ({count})", { count: allShares.length })}
+                {gt`All shares (${{ count: allShares.length }})`}
               </button>
             </div>
           </div>
@@ -424,9 +424,9 @@ function ThreadShareDialog({
                   <div className="grid grid-cols-3 gap-2">
                     {(
                       [
-                        { id: "public", label: gt("Public"), icon: GlobeIcon },
-                        { id: "cloudflare_users", label: gt("Cloudflare users"), icon: ShieldIcon },
-                        { id: "private", label: gt("Private"), icon: LockIcon },
+                        { id: "public", label: gt`Public`, icon: GlobeIcon },
+                        { id: "cloudflare_users", label: gt`Cloudflare users`, icon: ShieldIcon },
+                        { id: "private", label: gt`Private`, icon: LockIcon },
                       ] as const
                     ).map((opt) => {
                       const Icon = opt.icon;
@@ -487,7 +487,7 @@ function ThreadShareDialog({
                             {email}
                             <button
                               type="button"
-                              aria-label={gt("Remove {email}", { email })}
+                              aria-label={gt`Remove ${{ email }}`}
                               onClick={() =>
                                 setAllowedEmails(allowedEmails.filter((item) => item !== email))
                               }
@@ -566,7 +566,7 @@ function ThreadShareDialog({
                     <div className="overflow-hidden rounded-lg border border-border">
                       <img
                         src={artUrl}
-                        alt={activeCard?.title ?? share?.title ?? gt("Share preview card")}
+                        alt={activeCard?.title ?? share?.title ?? gt`Share preview card`}
                         className="block aspect-[1200/630] w-full object-cover"
                       />
                     </div>
@@ -642,7 +642,7 @@ function ThreadShareDialog({
                     </div>
                     {feedback.cursors.map((cursor) => (
                       <div key={cursor.email} className="text-muted-foreground">
-                        {cursor.email} · {gt("read to #{ord}", { ord: cursor.lastOrd })}
+                        {cursor.email} · {gt`read to #${{ ord: cursor.lastOrd }}`}
                       </div>
                     ))}
                     {feedback.comments.map((comment) => (
@@ -707,12 +707,12 @@ function ThreadShareDialog({
               >
                 <Share2Icon className="size-3.5" />
                 {saving
-                  ? gt("Generating OG art…")
+                  ? gt`Generating OG art…`
                   : share && (!messageId || activeCard)
-                    ? gt("Save & update")
+                    ? gt`Save & update`
                     : messageId
-                      ? gt("Create message OG link")
-                      : gt("Create OG link")}
+                      ? gt`Create message OG link`
+                      : gt`Create OG link`}
               </Button>
             ) : null}
           </div>

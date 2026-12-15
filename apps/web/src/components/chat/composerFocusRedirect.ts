@@ -1,3 +1,4 @@
+import { eventDocument } from "~/lib/ownerWindow";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { isThreadHistoryMenuOpen } from "../sidebar/threadHistoryMenuStore";
 
@@ -13,6 +14,8 @@ const TYPE_TO_FOCUS_INTERACTIVE_SELECTOR = [
   "button",
   "a[href]",
   "summary",
+  "audio[controls]",
+  "video[controls]",
   '[role="application"]',
   '[role="button"]',
   '[role="checkbox"]',
@@ -36,24 +39,35 @@ export const TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR = [
   '[data-slot="popover-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="combobox-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="autocomplete-popup"]:is([data-open],[data-ending-style])',
+  '[data-context-menu="true"]',
 ].join(",");
 
 export function eventPathContainsSelector(event: Event, selector: string): boolean {
   const path = event.composedPath();
-  if (path.length === 0 && event.target) {
-    path.push(event.target);
+  if (path.length === 0) {
+    return event.target instanceof Element && event.target.closest(selector) !== null;
   }
-  return path.some((target) => target instanceof Element && target.closest(selector));
+  let lastElement: Element | null = null;
+  for (const target of path) {
+    if (!(target instanceof Element)) continue;
+    if (target.matches(selector)) return true;
+    lastElement = target;
+  }
+  // Real browser paths end at the root element (`parentElement === null`); truncated mocks fall back to `closest`.
+  return lastElement !== null && lastElement.parentElement !== null
+    ? lastElement.closest(selector) !== null
+    : false;
 }
 
 const SECRET_REQUEST_SELECTOR = '[data-v2-item-type="secret_request"]';
 const SURFACE_LAUNCHER_KEYS_ATTRIBUTE = "data-surface-launcher-keys";
+const PENDING_USER_INPUT_OPTIONS_ATTRIBUTE = "data-pending-user-input-options";
 
 // The right-panel launcher registers its own window capture listener when it
 // mounts. When the panel opens after page load that listener runs after ours,
 // so we must leave its letters alone or the composer takes them first.
 function isSurfaceLauncherKey(event: KeyboardEvent): boolean {
-  const launcherKeys = document
+  const launcherKeys = eventDocument(event)
     .querySelector(`[${SURFACE_LAUNCHER_KEYS_ATTRIBUTE}]`)
     ?.getAttribute(SURFACE_LAUNCHER_KEYS_ATTRIBUTE)
     ?.toLowerCase();
@@ -61,9 +75,21 @@ function isSurfaceLauncherKey(event: KeyboardEvent): boolean {
   return key !== null && (launcherKeys?.includes(key) ?? false);
 }
 
+// ComposerPendingUserInputPanel listens on document bubble for 1-9 option
+// shortcuts, so leave active option digits alone instead of typing into the composer.
+function isPendingUserInputOptionKey(event: KeyboardEvent): boolean {
+  if (!/^[1-9]$/.test(event.key)) return false;
+  const rawCount = eventDocument(event)
+    .querySelector(`[${PENDING_USER_INPUT_OPTIONS_ATTRIBUTE}]`)
+    ?.getAttribute(PENDING_USER_INPUT_OPTIONS_ATTRIBUTE);
+  if (!rawCount) return false;
+  const optionCount = Number.parseInt(rawCount, 10);
+  return Number.isInteger(optionCount) && Number.parseInt(event.key, 10) <= optionCount;
+}
+
 function isKeyClaimedInPath(event: KeyboardEvent): boolean {
-  if (event.shiftKey) return false;
-  const key = event.key.toUpperCase();
+  const base = event.key === " " ? "Space" : event.key.toUpperCase();
+  const key = event.shiftKey ? `Shift+${base}` : base;
   return event
     .composedPath()
     .some(
@@ -97,6 +123,7 @@ export function shouldTypeToFocusComposer(event: KeyboardEvent): boolean {
   if (event.key.length !== 1) return false;
   if (!shouldRedirectInputToComposer(event)) return false;
   if (isSurfaceLauncherKey(event)) return false;
+  if (isPendingUserInputOptionKey(event)) return false;
   if (isKeyClaimedInPath(event)) return false;
 
   return true;

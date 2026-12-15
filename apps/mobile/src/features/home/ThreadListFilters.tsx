@@ -21,10 +21,12 @@ export function ThreadListFilters(props: {
   readonly inboxSortOrder: SidebarInboxSortOrder;
   readonly workingShelfEnabled: boolean;
   readonly selectionMode?: boolean;
+  readonly selectionActive?: boolean;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
   readonly onInboxSortOrderChange: (sortOrder: SidebarInboxSortOrder) => void;
   readonly onStartMultiSelect?: () => void;
+  readonly onToggleSelectionMode?: () => void;
   /** List padding the scroller bleeds through so pills start where row content does. */
   readonly gutter: number;
 }) {
@@ -36,9 +38,11 @@ export function ThreadListFilters(props: {
   const selectedProject = props.projects.find(
     (project) => project.key === props.selectedProjectKey,
   );
-  const defaultSortLabel = props.workingShelfEnabled ? gt("Recently done") : gt("Manual order");
+  const defaultSortLabel = props.workingShelfEnabled ? gt`Recently done` : gt`Manual order`;
   const sortLabel =
-    props.inboxSortOrder === "longest_waiting" ? gt("Longest waiting") : defaultSortLabel;
+    props.inboxSortOrder === "longest_waiting" ? gt`Longest waiting` : defaultSortLabel;
+  const selectionActive = props.selectionActive ?? props.selectionMode === true;
+  const onToggleSelection = props.onToggleSelectionMode ?? props.onStartMultiSelect;
   return (
     <ScrollView
       horizontal
@@ -48,7 +52,7 @@ export function ThreadListFilters(props: {
     >
       <ListFilterMenu
         label={sortLabel}
-        accessibilityLabel={gt("Sort active threads")}
+        accessibilityLabel={gt`Sort active threads`}
         active={props.inboxSortOrder !== "recent"}
         actions={[
           {
@@ -58,7 +62,7 @@ export function ThreadListFilters(props: {
           },
           {
             id: "longest_waiting",
-            title: gt("Longest waiting"),
+            title: gt`Longest waiting`,
             state: props.inboxSortOrder === "longest_waiting" ? "on" : "off",
           },
         ]}
@@ -69,18 +73,19 @@ export function ThreadListFilters(props: {
         }}
       />
       <ListFilterMenu
-        label={selectedEnvironment?.label ?? gt("All environments")}
-        accessibilityLabel={gt("Filter threads by environment")}
+        label={selectedEnvironment?.label ?? gt`All environments`}
+        accessibilityLabel={gt`Filter threads by environment`}
         active={selectedEnvironment !== undefined}
         actions={[
           {
             id: "all",
-            title: gt("All environments"),
+            title: gt`All environments`,
             state: props.selectedEnvironmentId === null ? "on" : "off",
           },
           ...props.environments.map((environment) => ({
             id: JSON.stringify(environment.environmentId),
             title: environment.label,
+            image: environment.icon,
             state:
               environment.environmentId === props.selectedEnvironmentId
                 ? ("on" as const)
@@ -98,13 +103,13 @@ export function ThreadListFilters(props: {
         }}
       />
       <ListFilterMenu
-        label={selectedProject?.label ?? gt("All projects")}
-        accessibilityLabel={gt("Filter threads by project")}
+        label={selectedProject?.label ?? gt`All projects`}
+        accessibilityLabel={gt`Filter threads by project`}
         active={selectedProject !== undefined}
         actions={[
           {
             id: "all",
-            title: gt("All projects"),
+            title: gt`All projects`,
             state: props.selectedProjectKey === null ? "on" : "off",
           },
           ...props.projects.map((project) => ({
@@ -123,28 +128,12 @@ export function ThreadListFilters(props: {
           }
         }}
       />
-      {props.onStartMultiSelect && !props.selectionMode ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt("Select threads")}
-          hitSlop={6}
-          onPress={props.onStartMultiSelect}
-        >
-          <HoverEffect shape="rect" cornerRadius={16} />
-          <Chip
-            label={gt("Select", { $context: "verb, start selecting multiple threads" })}
-            icon="checkmark.circle"
-            glass
-            colorScheme={themeAppearance}
-          />
-        </Pressable>
-      ) : null}
       {props.selectedEnvironmentId !== null ||
       props.selectedProjectKey !== null ||
       props.inboxSortOrder !== "recent" ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt("Reset thread filters")}
+          accessibilityLabel={gt`Reset thread filters`}
           className={
             IS_RUNNING_ON_VISION
               ? "h-11 w-11 items-center justify-center rounded-full"
@@ -159,6 +148,17 @@ export function ThreadListFilters(props: {
           <HoverEffect shape="circle" />
           <SymbolView name="xmark.circle.fill" size={18} tintColorClassName="accent-icon-muted" />
         </Pressable>
+      ) : null}
+      {onToggleSelection ? (
+        <Chip
+          label={gt({ context: "verb, enters multi-select mode for threads" })`Select`}
+          accessibilityLabel={selectionActive ? gt`Cancel selection` : gt`Select threads`}
+          icon="checkmark.circle"
+          selected={selectionActive}
+          glass
+          colorScheme={themeAppearance}
+          onPress={onToggleSelection}
+        />
       ) : null}
     </ScrollView>
   );

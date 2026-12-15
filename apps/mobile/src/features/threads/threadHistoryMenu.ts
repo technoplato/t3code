@@ -17,12 +17,12 @@ import type {
   OrchestrationV2ThreadHistoryPreview,
   ScopedThreadRef,
 } from "@t3tools/contracts";
-import { msg } from "gt-react-native";
+import { mSource as m, msg } from "gt-react-native";
 
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { relativeTime } from "../../lib/time";
-import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "./threadListV2";
+import { resolveThreadListRowStatus, threadHasUnseenCompletion } from "./threadList";
 
 export type MobileThreadHistoryStatusKind =
   | "working"
@@ -150,46 +150,46 @@ function resolveMobileHistoryItemDetails(
       latestRun: shell.latestRun ?? null,
       lastVisitedAt: shell.lastVisitedAt,
     };
-    const rowStatus = resolveThreadListV2RowStatus(statusInput);
+    const rowStatus = resolveThreadListRowStatus(statusInput);
     const isUnread = threadHasUnseenCompletion(statusInput) || hasUnseenRunFailure(statusInput);
 
     if (rowStatus === "working") {
       icon = "clock";
       const label = resolve(
         shell.goal?.status === "active"
-          ? msg("Goal", { $context: "thread status, working toward a goal" })
-          : msg("Working", { $context: "thread status" }),
+          ? msg({ context: "thread status, working toward a goal" })`Goal`
+          : msg({ context: "thread status" })`Working`,
       );
       status = { kind: "working", label };
       statusParts.push(label);
     } else if (rowStatus === "waiting") {
       icon = "clock";
-      const label = resolve(msg("Waiting", { $context: "thread status" }));
+      const label = resolve(msg({ context: "thread status" })`Waiting`);
       status = { kind: "waiting", label };
       statusParts.push(label);
     } else if (rowStatus === "approval") {
       icon = "questionmark.circle";
-      const label = resolve(msg("Approval", { $context: "thread status: needs approval" }));
+      const label = resolve(msg({ context: "thread status: needs approval" })`Approval`);
       status = { kind: "approval", label };
       statusParts.push(label);
     } else if (rowStatus === "input") {
       icon = "questionmark.circle";
-      const label = resolve(msg("Input", { $context: "thread status: needs user input" }));
+      const label = resolve(msg({ context: "thread status: needs user input" })`Input`);
       status = { kind: "input", label };
       statusParts.push(label);
     } else if (rowStatus === "request") {
       icon = "person.crop.circle.badge.questionmark";
-      const label = resolve(msg("Request", { $context: "thread status: guest request" }));
+      const label = resolve(msg({ context: "thread status: guest request" })`Request`);
       status = { kind: "request", label };
       statusParts.push(label);
     } else if (rowStatus === "limited") {
       icon = "exclamationmark.circle";
-      const label = resolve(msg("Limited", { $context: "thread status: usage limited" }));
+      const label = resolve(msg({ context: "thread status: usage limited" })`Limited`);
       status = { kind: "limited", label };
       statusParts.push(label);
     } else if (rowStatus === "failed") {
       icon = "exclamationmark.circle";
-      const label = resolve(msg("Failed", { $context: "thread status" }));
+      const label = resolve(msg({ context: "thread status" })`Failed`);
       status = { kind: "failed", label };
       statusParts.push(label);
     } else if (
@@ -197,29 +197,29 @@ function resolveMobileHistoryItemDetails(
       shell.latestRun?.status === "cancelled"
     ) {
       icon = "stop.circle";
-      const label = resolve(msg("Stopped", { $context: "thread status" }));
+      const label = resolve(msg({ context: "thread status" })`Stopped`);
       status = { kind: "stopped", label };
       statusParts.push(label);
     } else if (shell.latestRun != null || preview !== undefined) {
       icon = isUnread ? "checkmark.circle.fill" : "checkmark.circle";
-      const label = resolve(msg("Done", { $context: "thread status" }));
+      const label = resolve(msg({ context: "thread status" })`Done`);
       status = { kind: "done", label };
       statusParts.push(label);
     }
 
     if (isUnread) {
       readState = "unread";
-      statusParts.push(resolve(msg("Unread", { $context: "thread history read status" })));
+      statusParts.push(resolve(msg({ context: "thread history read status" })`Unread`));
     } else if (rowStatus !== "working" && rowStatus !== "waiting") {
       readState = "read";
-      statusParts.push(resolve(msg("Read", { $context: "thread history read status" })));
+      statusParts.push(resolve(msg({ context: "thread history read status" })`Read`));
     }
   } else if (preview !== undefined) {
     icon = "checkmark.circle";
-    const doneLabel = resolve(msg("Done", { $context: "thread status" }));
+    const doneLabel = resolve(msg({ context: "thread status" })`Done`);
     status = { kind: "done", label: doneLabel };
     readState = "read";
-    statusParts.push(doneLabel, resolve(msg("Read", { $context: "thread history read status" })));
+    statusParts.push(doneLabel, resolve(msg({ context: "thread history read status" })`Read`));
   }
 
   const visitedIso =
@@ -245,10 +245,9 @@ function resolveMobileHistoryItemDetails(
     summary =
       preview.role === "user"
         ? resolve(
-            msg("You: {text}", {
-              text: snippet,
-              $context: "prefix before user's latest prompt in history",
-            }),
+            msg({
+              context: "prefix before user's latest prompt in history",
+            })`You: ${{ text: snippet }}`,
           )
         : snippet;
   } else if (shell?.source?.lastError) {
@@ -258,7 +257,7 @@ function resolveMobileHistoryItemDetails(
   }
 
   if (isSnoozed) {
-    statusParts.push(resolve(msg("Snoozed", { $context: "thread state" })));
+    statusParts.push(resolve(msg({ context: "thread state" })`Snoozed`));
   }
 
   return {

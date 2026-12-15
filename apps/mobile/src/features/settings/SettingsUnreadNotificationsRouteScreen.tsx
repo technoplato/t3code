@@ -58,15 +58,15 @@ function kindTintClassName(kind: UnreadNotificationKind): string {
 function kindLabel(kind: UnreadNotificationKind, gt: ReturnType<typeof useGT>): string {
   switch (kind) {
     case "approval":
-      return gt("Approval needed");
+      return gt`Approval needed`;
     case "input":
-      return gt("Input needed");
+      return gt`Input needed`;
     case "plan":
-      return gt("Plan ready");
+      return gt`Plan ready`;
     case "failure":
-      return gt("Thread failed");
+      return gt`Thread failed`;
     case "completion":
-      return gt("Thread completed");
+      return gt`Thread completed`;
   }
 }
 
@@ -77,7 +77,7 @@ function UnreadNotificationRow(props: {
 }) {
   const gt = useGT();
   const { item } = props;
-  const title = item.title.length > 0 ? item.title : gt("Untitled thread");
+  const title = item.title.length > 0 ? item.title : gt`Untitled thread`;
   const statusText = kindLabel(item.kind, gt);
   const metadataParts = [
     statusText,
@@ -171,7 +171,7 @@ export function SettingsUnreadNotificationsRouteScreen() {
   };
 
   return (
-    <SettingsScreen title={gt("Unread notifications")}>
+    <SettingsScreen title={gt`Unread notifications`}>
       {unread.length === 0 ? (
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
@@ -183,10 +183,8 @@ export function SettingsUnreadNotificationsRouteScreen() {
           }}
         >
           <EmptyState
-            title={gt("All caught up")}
-            detail={gt(
-              "Threads that finish, fail, or need your input appear here until you read them.",
-            )}
+            title={gt`All caught up`}
+            detail={gt`Threads that finish, fail, or need your input appear here until you read them.`}
           />
         </ScrollView>
       ) : (
@@ -200,7 +198,7 @@ export function SettingsUnreadNotificationsRouteScreen() {
           }}
         >
           {attentionItems.length > 0 ? (
-            <SettingsSection title={gt("Needs attention")}>
+            <SettingsSection title={gt`Needs attention`}>
               {attentionItems.map((item) => (
                 <UnreadNotificationRow
                   key={item.deepLink}
@@ -213,7 +211,7 @@ export function SettingsUnreadNotificationsRouteScreen() {
           ) : null}
 
           {completedItems.length > 0 ? (
-            <SettingsSection title={gt("Completed & failed")}>
+            <SettingsSection title={gt`Completed & failed`}>
               {completedItems.map((item) => (
                 <UnreadNotificationRow
                   key={item.deepLink}
@@ -229,7 +227,7 @@ export function SettingsUnreadNotificationsRouteScreen() {
             <Button
               tone="secondary"
               fullWidth
-              label={gt("Mark all read")}
+              label={gt`Mark all read`}
               loading={markingAllRead}
               disabled={markingAllRead}
               onPress={() => void handleMarkAllRead()}

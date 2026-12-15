@@ -8,7 +8,7 @@ import {
 } from "@t3tools/client-runtime/work-log/thinking-visibility";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, type Msg, T, useGT, useMessages } from "gt-react";
 import { BrainIcon, ChevronDownIcon, WrenchIcon } from "lucide-react";
 
 import { useClientSettings } from "../../hooks/useSettings";
@@ -44,10 +44,10 @@ import {
   THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "./threadDetailsPanelStyles";
 
-const THINKING_VISIBILITY_LABELS: Record<ThinkingVisibility, string> = {
-  expanded: msg("Expanded", { $context: "thinking visibility state" }),
-  collapsed: msg("Collapsed", { $context: "thinking visibility state" }),
-  hidden: msg("Hidden", { $context: "thinking visibility state" }),
+const THINKING_VISIBILITY_LABELS: Record<ThinkingVisibility, string | Msg> = {
+  expanded: msg({ context: "thinking visibility state" })`Expanded`,
+  collapsed: msg({ context: "thinking visibility state" })`Collapsed`,
+  hidden: msg({ context: "thinking visibility state" })`Hidden`,
 };
 
 const THINKING_VISIBILITY_ORDER: ReadonlyArray<ThinkingVisibility> = [
@@ -109,8 +109,8 @@ export function ThreadDetailsThinking({ threadRef }: { readonly threadRef: Scope
     setThreadToolCallsExpanded(threadRef, !effectiveToolCallsExpanded, globalToolCallsExpanded);
   };
 
-  const toolCallsExpandedLabel = gt("Expanded", { $context: "tool call expansion state" });
-  const toolCallsCollapsedLabel = gt("Collapsed", { $context: "tool call expansion state" });
+  const toolCallsExpandedLabel = gt({ context: "tool call expansion state" })`Expanded`;
+  const toolCallsCollapsedLabel = gt({ context: "tool call expansion state" })`Collapsed`;
   const toolCallsStateLabel = effectiveToolCallsExpanded
     ? toolCallsExpandedLabel
     : toolCallsCollapsedLabel;
@@ -119,51 +119,31 @@ export function ThreadDetailsThinking({ threadRef }: { readonly threadRef: Scope
     : toolCallsCollapsedLabel;
   const toolCallsTooltipText = effectiveToolCallsExpanded
     ? hasToolCallOverride
-      ? gt("Expanded in this thread (global: {global}). Click to collapse.", {
-          global: toolCallsGlobalLabel,
-        })
-      : gt("Expanded by default (global: {global}). Click to collapse in this thread.", {
-          global: toolCallsGlobalLabel,
-        })
+      ? gt`Expanded in this thread (global: ${{ global: toolCallsGlobalLabel }}). Click to collapse.`
+      : gt`Expanded by default (global: ${{ global: toolCallsGlobalLabel }}). Click to collapse in this thread.`
     : hasToolCallOverride
-      ? gt("Collapsed in this thread (global: {global}). Click to expand.", {
-          global: toolCallsGlobalLabel,
-        })
-      : gt("Collapsed by default (global: {global}). Click to expand in this thread.", {
-          global: toolCallsGlobalLabel,
-        });
+      ? gt`Collapsed in this thread (global: ${{ global: toolCallsGlobalLabel }}). Click to expand.`
+      : gt`Collapsed by default (global: ${{ global: toolCallsGlobalLabel }}). Click to expand in this thread.`;
 
   const stateLabel = messages(THINKING_VISIBILITY_LABELS[effectiveVisibility]);
   const globalLabel = messages(THINKING_VISIBILITY_LABELS[globalVisibility]);
   const tooltipText =
     effectiveVisibility === "expanded"
       ? hasOverride
-        ? gt("Expanded in this thread (global: {global}). Click to collapse.", {
-            global: globalLabel,
-          })
-        : gt("Expanded by default (global: {global}). Click to collapse in this thread.", {
-            global: globalLabel,
-          })
+        ? gt`Expanded in this thread (global: ${{ global: globalLabel }}). Click to collapse.`
+        : gt`Expanded by default (global: ${{ global: globalLabel }}). Click to collapse in this thread.`
       : effectiveVisibility === "collapsed"
         ? hasOverride
-          ? gt("Collapsed in this thread (global: {global}). Click to expand.", {
-              global: globalLabel,
-            })
-          : gt("Collapsed by default (global: {global}). Click to expand in this thread.", {
-              global: globalLabel,
-            })
+          ? gt`Collapsed in this thread (global: ${{ global: globalLabel }}). Click to expand.`
+          : gt`Collapsed by default (global: ${{ global: globalLabel }}). Click to expand in this thread.`
         : hasOverride
-          ? gt("Hidden in this thread (global: {global}). Click to expand.", {
-              global: globalLabel,
-            })
-          : gt("Hidden by default (global: {global}). Click to expand in this thread.", {
-              global: globalLabel,
-            });
+          ? gt`Hidden in this thread (global: ${{ global: globalLabel }}). Click to expand.`
+          : gt`Hidden by default (global: ${{ global: globalLabel }}). Click to expand in this thread.`;
 
   return (
     <ThreadDetailsSection
       headingId="thread-details-thinking-heading"
-      title={gt("Thinking")}
+      title={gt`Thinking`}
       showHeading={false}
     >
       <div className="flex flex-col">
@@ -209,7 +189,7 @@ export function ThreadDetailsThinking({ threadRef }: { readonly threadRef: Scope
                   variant="ghost"
                   part="secondary"
                   panel
-                  aria-label={gt("Thinking visibility options")}
+                  aria-label={gt`Thinking visibility options`}
                 />
               }
             >
@@ -304,7 +284,7 @@ export function ThreadDetailsThinking({ threadRef }: { readonly threadRef: Scope
                     variant="ghost"
                     part="secondary"
                     panel
-                    aria-label={gt("Tool call expansion options")}
+                    aria-label={gt`Tool call expansion options`}
                   />
                 }
               >

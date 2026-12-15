@@ -107,6 +107,8 @@ function makeShell(
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
     forkedFrom: null,
     linkOrigin: null,
+    handoff: null,
+    workflowRun: null,
     delegatedFrom: null,
     activeProviderThreadId: null,
     latestRun: {

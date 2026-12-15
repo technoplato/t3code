@@ -7,7 +7,7 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
-import type { ThreadFeedActivity } from "../../lib/threadActivity";
+import type { ThreadFeedActivity } from "@t3tools/client-runtime/work-log/thread-feed";
 
 function activityReasoningTiming(row: ThreadFeedActivity) {
   const item = row.projectedItem.item;
@@ -34,6 +34,7 @@ export function ThreadReasoningLedger(props: {
   readonly activities: ReadonlyArray<ThreadFeedActivity>;
   readonly formatClock: (timestampMs: number) => string;
   readonly renderReasoning: (text: string) => ReactNode;
+  readonly renderRow?: (row: ThreadFeedActivity) => ReactNode;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -85,10 +86,9 @@ export function ThreadReasoningLedger(props: {
                   className="text-3xs text-foreground-tertiary"
                   style={{ fontVariant: ["tabular-nums"] }}
                 >
-                  {gt("{duration} later", {
-                    duration: formatDuration(meta.gapBeforeMs, messages),
-                    $context: "elapsed pause between consecutive model thoughts, e.g. 53s later",
-                  })}
+                  {gt({
+                    context: "elapsed pause between consecutive model thoughts, e.g. 53s later",
+                  })`${{ duration: formatDuration(meta.gapBeforeMs, messages) }} later`}
                 </Text>
               </View>
             ) : null}
@@ -137,7 +137,9 @@ export function ThreadReasoningLedger(props: {
                 </Text>
               ) : null}
               <View className={hasMetaLine ? "mt-0.5" : undefined}>
-                {props.renderReasoning(activityReasoningText(row))}
+                {props.renderRow
+                  ? props.renderRow(row)
+                  : props.renderReasoning(activityReasoningText(row))}
               </View>
             </View>
           </Fragment>

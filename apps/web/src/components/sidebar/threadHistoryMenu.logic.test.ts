@@ -29,6 +29,8 @@ function makeShell(overrides: Partial<EnvironmentThreadShell> = {}): Environment
     },
     forkedFrom: null,
     linkOrigin: null,
+    handoff: null,
+    workflowRun: null,
     delegatedFrom: null,
     activeProviderThreadId: null,
     latestRun: {

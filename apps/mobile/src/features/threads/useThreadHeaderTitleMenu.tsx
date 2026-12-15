@@ -14,7 +14,7 @@ import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, type Msg, useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 
 import type { AppBarMenuItem, AppBarTitleMenu } from "../../components/ui/AppBar.types";
@@ -52,12 +52,12 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { threadCanArchive } from "../home/threadArchive";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
-import { getThreadListV2NewBranchMenuTitle } from "./thread-list-v2-row-appearance";
+import { getThreadListNewBranchMenuTitle } from "./thread-list-row-appearance";
 import {
-  resolveThreadListV2SnoozeGateExpiryMs,
-  resolveThreadListV2SnoozeMenuSelection,
-  resolveThreadListV2SnoozePresets,
-} from "./threadListV2";
+  resolveThreadListSnoozeGateExpiryMs,
+  resolveThreadListSnoozeMenuSelection,
+  resolveThreadListSnoozePresets,
+} from "./threadList";
 import { canTurnThreadIntoProject, turnThreadIntoProject } from "./turnThreadIntoProject";
 import { useCanShareWithGuest } from "./useCanShareWithGuest";
 
@@ -67,10 +67,10 @@ const THINKING_VISIBILITY_ORDER: ReadonlyArray<ThinkingVisibility> = [
   "hidden",
 ];
 
-const THINKING_VISIBILITY_LABELS: Record<ThinkingVisibility, string> = {
-  expanded: msg("Expanded", { $context: "thinking visibility state" }),
-  collapsed: msg("Collapsed", { $context: "thinking visibility state" }),
-  hidden: msg("Hidden", { $context: "thinking visibility state" }),
+const THINKING_VISIBILITY_LABELS: Record<ThinkingVisibility, string | Msg> = {
+  expanded: msg({ context: "thinking visibility state" })`Expanded`,
+  collapsed: msg({ context: "thinking visibility state" })`Collapsed`,
+  hidden: msg({ context: "thinking visibility state" })`Hidden`,
 };
 
 export function useThreadHeaderTitleMenu(input: {
@@ -111,7 +111,7 @@ export function useThreadHeaderTitleMenu(input: {
 
   const snoozeGateExpiryMs =
     thread !== null && serverConfig !== null
-      ? resolveThreadListV2SnoozeGateExpiryMs(thread, { now: thread.latestUserMessageAt ?? "" })
+      ? resolveThreadListSnoozeGateExpiryMs(thread, { now: thread.latestUserMessageAt ?? "" })
       : null;
   const nowMs = useNowAfter(snoozeGateExpiryMs);
 
@@ -125,7 +125,7 @@ export function useThreadHeaderTitleMenu(input: {
   const settled = configLoaded && thread.settledOverride === "settled";
   const snoozable = configLoaded && !snoozed && !settled && canSnooze(thread, { now: nowIso });
   const snoozePresets = snoozable
-    ? resolveThreadListV2SnoozePresets(
+    ? resolveThreadListSnoozePresets(
         {
           secondary: "snooze",
           now: nowIso,
@@ -187,7 +187,7 @@ export function useThreadHeaderTitleMenu(input: {
   const primaryItems: AppBarMenuItem[] = [
     {
       id: "artifacts",
-      title: gt("Artifacts & Media"),
+      title: gt`Artifacts & Media`,
       icon: "photo.on.rectangle.angled",
       onPress: () => {
         navigation.navigate("ThreadArtifacts", {
@@ -200,7 +200,7 @@ export function useThreadHeaderTitleMenu(input: {
       ? [
           {
             id: "open-in-new-window",
-            title: gt("Open in new window"),
+            title: gt`Open in new window`,
             icon: "macwindow.badge.plus",
             onPress: () => {
               void openThreadInNewWindow({
@@ -213,7 +213,7 @@ export function useThreadHeaderTitleMenu(input: {
       : []),
     {
       id: "rename",
-      title: gt("Rename", { $context: "verb, thread action" }),
+      title: gt({ context: "verb, thread action" })`Rename`,
       icon: "square.and.pencil",
       onPress: () => renameThread(thread),
     },
@@ -221,7 +221,7 @@ export function useThreadHeaderTitleMenu(input: {
       ? [
           {
             id: "regenerate-title",
-            title: isRegeneratingTitle ? gt("Regenerating…") : gt("Regenerate title"),
+            title: isRegeneratingTitle ? gt`Regenerating…` : gt`Regenerate title`,
             icon: "arrow.clockwise",
             disabled: isRegeneratingTitle,
             onPress: () => {
@@ -235,7 +235,7 @@ export function useThreadHeaderTitleMenu(input: {
           thread.pinnedAt != null
             ? ({
                 id: "unpin",
-                title: gt("Unpin", { $context: "verb, thread action" }),
+                title: gt({ context: "verb, thread action" })`Unpin`,
                 icon: "pin.slash",
                 onPress: () => {
                   void unpinThread(thread);
@@ -243,7 +243,7 @@ export function useThreadHeaderTitleMenu(input: {
               } satisfies AppBarMenuItem)
             : ({
                 id: "pin",
-                title: gt("Pin", { $context: "verb, thread action" }),
+                title: gt({ context: "verb, thread action" })`Pin`,
                 icon: "pin",
                 onPress: () => {
                   void pinThread(thread);
@@ -255,7 +255,7 @@ export function useThreadHeaderTitleMenu(input: {
       ? [
           {
             id: "unsnooze",
-            title: gt("Wake", { $context: "verb, wake a snoozed thread" }),
+            title: gt({ context: "verb, wake a snoozed thread" })`Wake`,
             icon: "alarm",
             onPress: () => {
               void unsnoozeThread(thread);
@@ -267,7 +267,7 @@ export function useThreadHeaderTitleMenu(input: {
             settled
               ? ({
                   id: "unsettle",
-                  title: gt("Un-settle", { $context: "verb, return a settled thread to active" }),
+                  title: gt({ context: "verb, return a settled thread to active" })`Un-settle`,
                   icon: "arrow.uturn.backward",
                   onPress: () => {
                     void unsettleThread(thread);
@@ -275,7 +275,7 @@ export function useThreadHeaderTitleMenu(input: {
                 } satisfies AppBarMenuItem)
               : ({
                   id: "settle",
-                  title: gt("Settle", { $context: "verb, thread action" }),
+                  title: gt({ context: "verb, thread action" })`Settle`,
                   icon: "checkmark.circle",
                   onPress: () => {
                     void settleThread(thread);
@@ -287,7 +287,7 @@ export function useThreadHeaderTitleMenu(input: {
       ? [
           {
             id: "snooze",
-            title: gt("Snooze", { $context: "verb, thread action" }),
+            title: gt({ context: "verb, thread action" })`Snooze`,
             icon: "clock",
             items: [
               ...snoozePresets.map((preset): AppBarMenuItem => ({
@@ -295,25 +295,28 @@ export function useThreadHeaderTitleMenu(input: {
                 title: preset.label,
                 subtitle: preset.whenLabel,
                 onPress: () => {
-                  const selection = resolveThreadListV2SnoozeMenuSelection({
-                    event: `snooze:${preset.id}`,
-                    displayedPresets: snoozePresets,
-                    now: new Date(),
-                    presets: serverConfig?.settings.snoozePresets,
-                  });
+                  const selection = resolveThreadListSnoozeMenuSelection(
+                    {
+                      event: `snooze:${preset.id}`,
+                      displayedPresets: snoozePresets,
+                      now: new Date(),
+                      presets: serverConfig?.settings.snoozePresets,
+                    },
+                    m,
+                  );
                   if (selection._tag === "selected") {
                     void snoozeThread(thread, selection.preset.snoozedUntil);
                   } else if (selection._tag === "expired") {
                     Dialog.alert(
-                      gt("Could not snooze thread"),
-                      gt("That snooze time has passed. Choose another time."),
+                      gt`Could not snooze thread`,
+                      gt`That snooze time has passed. Choose another time.`,
                     );
                   }
                 },
               })),
               {
                 id: "snooze:custom",
-                title: gt("Custom…", { $context: "custom snooze time" }),
+                title: gt({ context: "custom snooze time" })`Custom…`,
                 onPress: () => setCustomSnoozeOpen(true),
               },
             ],
@@ -322,7 +325,7 @@ export function useThreadHeaderTitleMenu(input: {
       : []),
     {
       id: "mark-unread",
-      title: gt("Mark unread"),
+      title: gt`Mark unread`,
       icon: "envelope.badge",
       onPress: () => {
         void markThreadUnread({
@@ -338,13 +341,13 @@ export function useThreadHeaderTitleMenu(input: {
       ? [
           {
             id: "thinking",
-            title: gt("Thinking"),
+            title: gt`Thinking`,
             subtitle: m(THINKING_VISIBILITY_LABELS[effectiveThinking]),
             icon: "brain",
             items: [
               {
                 id: "thinking:thread",
-                title: gt("This thread"),
+                title: gt`This thread`,
                 inline: true,
                 items: [
                   ...THINKING_VISIBILITY_ORDER.map((value): AppBarMenuItem => ({
@@ -359,7 +362,7 @@ export function useThreadHeaderTitleMenu(input: {
                     ? [
                         {
                           id: "thinking:thread:reset",
-                          title: gt("Follow global default"),
+                          title: gt`Follow global default`,
                           onPress: () => {
                             resetMobileThreadThinkingVisibility(threadKey);
                           },
@@ -370,7 +373,7 @@ export function useThreadHeaderTitleMenu(input: {
               },
               {
                 id: "thinking:global",
-                title: gt("Global default"),
+                title: gt`Global default`,
                 inline: true,
                 items: THINKING_VISIBILITY_ORDER.map((value): AppBarMenuItem => ({
                   id: `thinking:global:${value}`,
@@ -393,20 +396,20 @@ export function useThreadHeaderTitleMenu(input: {
       ? [
           {
             id: "tool-calls",
-            title: gt("Tool calls"),
+            title: gt`Tool calls`,
             subtitle: effectiveToolCallsExpanded
-              ? gt("Expanded", { $context: "tool call expansion state" })
-              : gt("Collapsed", { $context: "tool call expansion state" }),
+              ? gt({ context: "tool call expansion state" })`Expanded`
+              : gt({ context: "tool call expansion state" })`Collapsed`,
             icon: "wrench",
             items: [
               {
                 id: "tool-calls:thread",
-                title: gt("This thread"),
+                title: gt`This thread`,
                 inline: true,
                 items: [
                   {
                     id: "tool-calls:thread:expanded",
-                    title: gt("Expanded", { $context: "tool call expansion state" }),
+                    title: gt({ context: "tool call expansion state" })`Expanded`,
                     selected: effectiveToolCallsExpanded,
                     onPress: () => {
                       setMobileThreadToolCallsExpanded(threadKey, true, globalToolCallsExpanded);
@@ -414,7 +417,7 @@ export function useThreadHeaderTitleMenu(input: {
                   },
                   {
                     id: "tool-calls:thread:collapsed",
-                    title: gt("Collapsed", { $context: "tool call expansion state" }),
+                    title: gt({ context: "tool call expansion state" })`Collapsed`,
                     selected: !effectiveToolCallsExpanded,
                     onPress: () => {
                       setMobileThreadToolCallsExpanded(threadKey, false, globalToolCallsExpanded);
@@ -424,7 +427,7 @@ export function useThreadHeaderTitleMenu(input: {
                     ? [
                         {
                           id: "tool-calls:thread:reset",
-                          title: gt("Follow global default"),
+                          title: gt`Follow global default`,
                           onPress: () => {
                             resetMobileThreadToolCallsExpanded(threadKey);
                           },
@@ -435,12 +438,12 @@ export function useThreadHeaderTitleMenu(input: {
               },
               {
                 id: "tool-calls:global",
-                title: gt("Global default"),
+                title: gt`Global default`,
                 inline: true,
                 items: [
                   {
                     id: "tool-calls:global:expanded",
-                    title: gt("Expanded", { $context: "tool call expansion state" }),
+                    title: gt({ context: "tool call expansion state" })`Expanded`,
                     selected: globalToolCallsExpanded,
                     onPress: () => {
                       markMobileGlobalToolCallsChange(threadKey);
@@ -449,7 +452,7 @@ export function useThreadHeaderTitleMenu(input: {
                   },
                   {
                     id: "tool-calls:global:collapsed",
-                    title: gt("Collapsed", { $context: "tool call expansion state" }),
+                    title: gt({ context: "tool call expansion state" })`Collapsed`,
                     selected: !globalToolCallsExpanded,
                     onPress: () => {
                       markMobileGlobalToolCallsChange(threadKey);
@@ -466,20 +469,20 @@ export function useThreadHeaderTitleMenu(input: {
       ? [
           {
             id: "inline-assets",
-            title: gt("Inline previews"),
+            title: gt`Inline previews`,
             subtitle: effectiveInlineAssetsExpanded
-              ? gt("Thumbnails", { $context: "inline asset preview state" })
-              : gt("Links only", { $context: "inline asset preview state" }),
+              ? gt({ context: "inline asset preview state" })`Thumbnails`
+              : gt({ context: "inline asset preview state" })`Links only`,
             icon: "doc.richtext",
             items: [
               {
                 id: "inline-assets:thread",
-                title: gt("This thread"),
+                title: gt`This thread`,
                 inline: true,
                 items: [
                   {
                     id: "inline-assets:thread:expanded",
-                    title: gt("Thumbnails", { $context: "inline asset preview state" }),
+                    title: gt({ context: "inline asset preview state" })`Thumbnails`,
                     selected: effectiveInlineAssetsExpanded,
                     onPress: () => {
                       setMobileThreadInlineAssetsExpanded(
@@ -491,7 +494,7 @@ export function useThreadHeaderTitleMenu(input: {
                   },
                   {
                     id: "inline-assets:thread:collapsed",
-                    title: gt("Links only", { $context: "inline asset preview state" }),
+                    title: gt({ context: "inline asset preview state" })`Links only`,
                     selected: !effectiveInlineAssetsExpanded,
                     onPress: () => {
                       setMobileThreadInlineAssetsExpanded(
@@ -505,7 +508,7 @@ export function useThreadHeaderTitleMenu(input: {
                     ? [
                         {
                           id: "inline-assets:thread:reset",
-                          title: gt("Follow global default"),
+                          title: gt`Follow global default`,
                           onPress: () => {
                             resetMobileThreadInlineAssetsExpanded(threadKey);
                           },
@@ -516,12 +519,12 @@ export function useThreadHeaderTitleMenu(input: {
               },
               {
                 id: "inline-assets:global",
-                title: gt("Global default"),
+                title: gt`Global default`,
                 inline: true,
                 items: [
                   {
                     id: "inline-assets:global:expanded",
-                    title: gt("Thumbnails", { $context: "inline asset preview state" }),
+                    title: gt({ context: "inline asset preview state" })`Thumbnails`,
                     selected: globalInlineAssetsExpanded,
                     onPress: () => {
                       markMobileGlobalInlineAssetsChange(threadKey);
@@ -530,7 +533,7 @@ export function useThreadHeaderTitleMenu(input: {
                   },
                   {
                     id: "inline-assets:global:collapsed",
-                    title: gt("Links only", { $context: "inline asset preview state" }),
+                    title: gt({ context: "inline asset preview state" })`Links only`,
                     selected: !globalInlineAssetsExpanded,
                     onPress: () => {
                       markMobileGlobalInlineAssetsChange(threadKey);
@@ -547,12 +550,12 @@ export function useThreadHeaderTitleMenu(input: {
       ? [
           {
             id: "auto-settle",
-            title: gt("Auto-settle behavior"),
+            title: gt`Auto-settle behavior`,
             icon: "timer",
             items: [
               {
                 id: "auto-settle:enabled",
-                title: gt("Follow settings"),
+                title: gt`Follow settings`,
                 selected: thread.autoSettleDisabledAt == null,
                 onPress: () => {
                   void setThreadAutoSettle(thread, true);
@@ -560,7 +563,7 @@ export function useThreadHeaderTitleMenu(input: {
               },
               {
                 id: "auto-settle:disabled",
-                title: gt("Never", { $context: "never auto-settle this thread" }),
+                title: gt({ context: "never auto-settle this thread" })`Never`,
                 selected: thread.autoSettleDisabledAt != null,
                 onPress: () => {
                   void setThreadAutoSettle(thread, false);
@@ -577,7 +580,7 @@ export function useThreadHeaderTitleMenu(input: {
       ? [
           {
             id: "new-thread-on-branch",
-            title: getThreadListV2NewBranchMenuTitle(thread.branch, m),
+            title: getThreadListNewBranchMenuTitle(thread.branch, m),
             icon: "square.and.pencil",
             onPress: () => onNewThreadOnBranch(thread),
           } satisfies AppBarMenuItem,
@@ -587,7 +590,7 @@ export function useThreadHeaderTitleMenu(input: {
       ? [
           {
             id: "turn-into-project",
-            title: gt("Turn into project"),
+            title: gt`Turn into project`,
             icon: "folder.badge.plus",
             disabled: !canArchive,
             onPress: () => {
@@ -598,7 +601,7 @@ export function useThreadHeaderTitleMenu(input: {
       : []),
     {
       id: "copy-thread",
-      title: gt("Copy thread"),
+      title: gt`Copy thread`,
       icon: "text.bubble",
       onPress: () => {
         const target = threadChipCopyTarget(
@@ -608,19 +611,19 @@ export function useThreadHeaderTitleMenu(input: {
           m,
         );
         void copyThreadReference(target).then((didCopy) => {
-          if (!didCopy) Dialog.alert(target.failureTitle, gt("Try copying this thread again."));
+          if (!didCopy) Dialog.alert(target.failureTitle, gt`Try copying this thread again.`);
         });
       },
     },
     {
       id: "copy-thread-id",
-      title: gt("Copy thread ID"),
+      title: gt`Copy thread ID`,
       icon: "doc.on.doc",
       onPress: () => copyTextWithHaptic(thread.id, { target: "thread-id" }),
     },
     {
       id: "share-link",
-      title: gt("Share link"),
+      title: gt`Share link`,
       icon: "square.and.arrow.up",
       onPress: () => {
         navigation.navigate("ThreadShare", {
@@ -633,7 +636,7 @@ export function useThreadHeaderTitleMenu(input: {
       ? [
           {
             id: "share-guest",
-            title: gt("Share with guest"),
+            title: gt`Share with guest`,
             icon: "person.badge.plus",
             onPress: () => {
               navigation.navigate("ThreadGuestShare", {
@@ -649,7 +652,7 @@ export function useThreadHeaderTitleMenu(input: {
   const destructiveItems: AppBarMenuItem[] = [
     {
       id: "archive",
-      title: gt("Archive", { $context: "verb, thread action" }),
+      title: gt({ context: "verb, thread action" })`Archive`,
       icon: "archivebox",
       disabled: !canArchive,
       onPress: () => {
@@ -658,7 +661,7 @@ export function useThreadHeaderTitleMenu(input: {
     },
     {
       id: "delete",
-      title: gt("Delete", { $context: "verb, thread action" }),
+      title: gt({ context: "verb, thread action" })`Delete`,
       icon: "trash",
       destructive: true,
       onPress: () => confirmDeleteThread(thread),

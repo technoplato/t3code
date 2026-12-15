@@ -28,10 +28,7 @@ import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { useAndroidFloatingTabs } from "../settings/appearance/AppearancePreferencesProvider";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import type { BulkThreadActionTargets } from "./threadMultiSelect";
-import {
-  resolveThreadListV2SnoozeMenuSelection,
-  resolveThreadListV2SnoozePresets,
-} from "./threadListV2";
+import { resolveThreadListSnoozeMenuSelection, resolveThreadListSnoozePresets } from "./threadList";
 
 export function ThreadSelectionActionBar(props: {
   readonly visible: boolean;
@@ -78,7 +75,7 @@ export function ThreadSelectionActionBar(props: {
 
   const snoozePresets = useMemo(
     () =>
-      resolveThreadListV2SnoozePresets(
+      resolveThreadListSnoozePresets(
         {
           secondary: snoozableThreads.length > 0 ? "snooze" : null,
           now: props.snoozePresetMinute,
@@ -96,7 +93,7 @@ export function ThreadSelectionActionBar(props: {
         title: preset.label,
         subtitle: preset.whenLabel,
       })),
-      { id: "snooze:custom", title: gt("Custom…", { $context: "custom snooze time" }) },
+      { id: "snooze:custom", title: gt({ context: "custom snooze time" })`Custom…` },
     ],
     [gt, snoozePresets],
   );
@@ -106,33 +103,33 @@ export function ThreadSelectionActionBar(props: {
     if (props.allVisibleThreadKeys.length > 0) {
       actions.push({
         id: "select-all",
-        title: gt("Select all visible"),
+        title: gt`Select all visible`,
         image: "checkmark.circle",
       });
     }
     if (unsnoozableThreads.length > 0) {
       actions.push({
         id: "unsnooze",
-        title: gt("Wake ({count})", { count: unsnoozableThreads.length }),
+        title: gt`Wake (${{ count: unsnoozableThreads.length }})`,
         image: "clock",
       });
     }
     if (unsettlableThreads.length > 0) {
       actions.push({
         id: "unsettle",
-        title: gt("Un-settle ({count})", { count: unsettlableThreads.length }),
+        title: gt`Un-settle (${{ count: unsettlableThreads.length }})`,
         image: "arrow.uturn.backward",
       });
     }
     if (selectedCount > 0) {
       actions.push({
         id: "mark-unread",
-        title: gt("Mark unread ({count})", { count: selectedCount }),
+        title: gt`Mark unread (${{ count: selectedCount }})`,
         image: "envelope.badge",
       });
       actions.push({
         id: "delete",
-        title: gt("Delete ({count})", { count: selectedCount }),
+        title: gt`Delete (${{ count: selectedCount }})`,
         image: "trash",
         attributes: { destructive: true },
       });
@@ -199,20 +196,23 @@ export function ThreadSelectionActionBar(props: {
       setCustomSnoozeOpen(true);
       return;
     }
-    const selection = resolveThreadListV2SnoozeMenuSelection({
-      event: nativeEvent.event,
-      displayedPresets: snoozePresets,
-      now: new Date(),
-      presets: props.snoozePresets,
-    });
+    const selection = resolveThreadListSnoozeMenuSelection(
+      {
+        event: nativeEvent.event,
+        displayedPresets: snoozePresets,
+        now: new Date(),
+        presets: props.snoozePresets,
+      },
+      m,
+    );
     if (selection._tag === "selected") {
       const targets = snoozableThreads;
       props.onExit();
       void props.onSnoozeThreads(targets, selection.preset.snoozedUntil);
     } else if (selection._tag === "expired") {
       Dialog.alert(
-        gt("Could not snooze threads"),
-        gt("That snooze time has passed. Choose another time."),
+        gt`Could not snooze threads`,
+        gt`That snooze time has passed. Choose another time.`,
       );
     }
   };
@@ -280,21 +280,19 @@ export function ThreadSelectionActionBar(props: {
           <View className="flex-row items-center gap-2">
             <View className="min-w-0 flex-1 pl-1">
               <AppText textRole="footnote" className="font-t3-semibold" numberOfLines={1}>
-                {selectedCount > 0
-                  ? gt("{count} selected", { count: selectedCount })
-                  : gt("Select threads")}
+                {selectedCount > 0 ? gt`${{ count: selectedCount }} selected` : gt`Select threads`}
               </AppText>
             </View>
 
             {canSnooze ? (
               <Menu
-                title={gt("Snooze ({count})", { count: snoozableThreads.length })}
+                title={gt`Snooze (${{ count: snoozableThreads.length }})`}
                 actions={snoozeMenuActions}
                 onPressAction={handleSnoozeMenuAction}
               >
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={gt("Snooze selected threads")}
+                  accessibilityLabel={gt`Snooze selected threads`}
                   className={cn(
                     "flex-row items-center gap-1.5 rounded-full bg-primary",
                     IS_RUNNING_ON_VISION ? "min-h-11 px-4 py-2" : "px-3 py-1.5",
@@ -308,7 +306,7 @@ export function ThreadSelectionActionBar(props: {
                     tintColorClassName="accent-primary-foreground"
                   />
                   <AppText textRole="footnote" className="font-t3-semibold text-primary-foreground">
-                    {gt("Snooze", { $context: "verb, snooze selected threads" })}
+                    {gt({ context: "verb, snooze selected threads" })`Snooze`}
                   </AppText>
                 </Pressable>
               </Menu>
@@ -316,14 +314,14 @@ export function ThreadSelectionActionBar(props: {
               <View className="flex-row items-center gap-1.5 rounded-full bg-subtle px-3 py-1.5 opacity-45">
                 <SymbolView name="clock" size={14} tintColorClassName="accent-foreground-muted" />
                 <AppText textRole="footnote" className="font-t3-medium text-foreground-muted">
-                  {gt("Snooze", { $context: "verb, snooze selected threads" })}
+                  {gt({ context: "verb, snooze selected threads" })`Snooze`}
                 </AppText>
               </View>
             )}
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt("Settle selected threads")}
+              accessibilityLabel={gt`Settle selected threads`}
               accessibilityState={{ disabled: !canSettle }}
               disabled={!canSettle}
               onPress={() => {
@@ -352,7 +350,7 @@ export function ThreadSelectionActionBar(props: {
                   canSettle ? "text-foreground" : "text-foreground-muted",
                 )}
               >
-                {gt("Settle", { $context: "verb, settle selected threads" })}
+                {gt({ context: "verb, settle selected threads" })`Settle`}
               </AppText>
             </Pressable>
 
@@ -360,7 +358,7 @@ export function ThreadSelectionActionBar(props: {
               <Menu actions={moreMenuActions} onPressAction={handleMoreMenuAction}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={gt("More selection actions")}
+                  accessibilityLabel={gt`More selection actions`}
                   className={cn(
                     "items-center justify-center rounded-full bg-subtle",
                     IS_RUNNING_ON_VISION ? "h-11 w-11" : "h-8 w-8",
@@ -375,7 +373,7 @@ export function ThreadSelectionActionBar(props: {
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt("Exit selection mode")}
+              accessibilityLabel={gt`Exit selection mode`}
               onPress={props.onExit}
               className={cn(
                 "items-center justify-center rounded-full bg-subtle",

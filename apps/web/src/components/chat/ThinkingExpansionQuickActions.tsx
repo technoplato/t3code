@@ -33,11 +33,11 @@ export function ThinkingExpansionQuickActions() {
   const showGlobalAction = globalThinkingVisibility !== targetVisibility;
   const Icon = targetExpanded ? UnfoldVerticalIcon : FoldVerticalIcon;
   const threadActionLabel = targetExpanded
-    ? gt("Expand thinking in this thread by default")
-    : gt("Collapse thinking in this thread by default");
+    ? gt`Expand thinking in this thread by default`
+    : gt`Collapse thinking in this thread by default`;
   const globalActionLabel = targetExpanded
-    ? gt("Expand thinking globally by default")
-    : gt("Collapse thinking globally by default");
+    ? gt`Expand thinking globally by default`
+    : gt`Collapse thinking globally by default`;
 
   return (
     <div

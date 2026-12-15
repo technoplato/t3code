@@ -1,9 +1,8 @@
 import type { Action } from "expo-quick-actions";
-import { msg } from "gt-react-native";
+import { type M, mSource, msg } from "gt-react-native";
 import type { NavigationState } from "@react-navigation/native";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 
-import { m } from "../../i18n/messages";
 import type { RecentThreadShortcut } from "../../persistence/imperative";
 import type {
   UnreadNotificationItem,
@@ -64,11 +63,11 @@ export function activeThreadRef(state: NavigationState): ScopedThreadRef | null 
   }
 }
 
-function threadShortcutLabel(thread: RecentThreadShortcut): string {
+function threadShortcutLabel(thread: RecentThreadShortcut, m: M): string {
   const title = thread.title.trim();
   return title.length > 0
     ? title
-    : m(msg("Thread", { $context: "fallback name for an untitled thread" }));
+    : m(msg({ context: "fallback name for an untitled thread" })`Thread`);
 }
 
 /** Launcher shortcuts survive updates; allowlist destinations so malformed or stale paths cannot navigate. */
@@ -104,7 +103,7 @@ export function withRecentThreadShortcut(
   ].slice(0, MAX_RECENT_THREAD_SHORTCUTS);
 }
 
-export function buildShortcutActions(recents: ReadonlyArray<RecentThreadShortcut>): Action[] {
+export function buildShortcutActions(recents: ReadonlyArray<RecentThreadShortcut>, m: M): Action[] {
   return [
     {
       id: NEW_TASK_SHORTCUT_ID,
@@ -115,7 +114,7 @@ export function buildShortcutActions(recents: ReadonlyArray<RecentThreadShortcut
     ...recents.slice(0, MAX_RECENT_THREAD_SHORTCUTS).map((thread): Action => ({
       // URI-encoded hrefs avoid env/thread id collisions that plain hyphen joins allow.
       id: `thread:${threadShortcutHref(thread)}`,
-      title: threadShortcutLabel(thread),
+      title: threadShortcutLabel(thread, m),
       icon: SHORTCUT_ICON,
       params: { href: threadShortcutHref(thread) },
     })),
@@ -137,7 +136,7 @@ function iosUnreadKindIcon(kind: UnreadNotificationKind): Action["icon"] {
   }
 }
 
-function iosUnreadKindLabel(kind: UnreadNotificationKind): string {
+function iosUnreadKindLabel(kind: UnreadNotificationKind, m: M = mSource): string {
   switch (kind) {
     case "approval":
       return m(msg("Approval needed"));
@@ -159,10 +158,10 @@ function iosUnreadKindLabel(kind: UnreadNotificationKind): string {
  */
 export function buildIosUnreadNotificationQuickActions(
   unread: ReadonlyArray<UnreadNotificationItem>,
+  m: M = mSource,
 ): Action[] {
   const count = unread.length;
-  const overviewSubtitle =
-    count > 0 ? m(msg("{count} unread", { count })) : m(msg("All caught up"));
+  const overviewSubtitle = count > 0 ? m(msg`${{ count }} unread`) : m(msg("All caught up"));
 
   return [
     {
@@ -176,8 +175,8 @@ export function buildIosUnreadNotificationQuickActions(
       const title =
         item.title.length > 0
           ? item.title
-          : m(msg("Thread", { $context: "fallback name for an untitled thread" }));
-      const statusLabel = iosUnreadKindLabel(item.kind);
+          : m(msg({ context: "fallback name for an untitled thread" })`Thread`);
+      const statusLabel = iosUnreadKindLabel(item.kind, m);
       const subtitle = item.projectTitle ? `${statusLabel} · ${item.projectTitle}` : statusLabel;
       return {
         id: `unread:${item.deepLink}`,

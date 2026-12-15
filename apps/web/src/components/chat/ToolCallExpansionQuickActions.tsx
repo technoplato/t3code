@@ -36,11 +36,11 @@ export function ToolCallExpansionQuickActions({
   const showGlobalAction = globalExpandToolCallsByDefault !== targetExpanded;
   const Icon = targetExpanded ? UnfoldVerticalIcon : FoldVerticalIcon;
   const threadActionLabel = targetExpanded
-    ? gt("Expand tool calls in this thread by default")
-    : gt("Collapse tool calls in this thread by default");
+    ? gt`Expand tool calls in this thread by default`
+    : gt`Collapse tool calls in this thread by default`;
   const globalActionLabel = targetExpanded
-    ? gt("Expand tool calls globally by default")
-    : gt("Collapse tool calls globally by default");
+    ? gt`Expand tool calls globally by default`
+    : gt`Collapse tool calls globally by default`;
 
   return (
     <div

@@ -3,6 +3,7 @@ import { useGT } from "gt-react-native";
 import { ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import type { parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import { AppText as Text } from "../../components/ui/AppText";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { FilePreviewNotice } from "./FilePreviewFeedback";
 
 export function DelimitedFilePreview(props: {
@@ -11,10 +12,15 @@ export function DelimitedFilePreview(props: {
 }) {
   const gt = useGT();
   return (
-    <ScrollView className="flex-1" scrollEventThrottle={16} onScroll={props.onScroll}>
+    <NativeScrollView
+      className="flex-1"
+      contentInsetAdjustmentBehavior="automatic"
+      scrollEventThrottle={16}
+      onScroll={props.onScroll}
+    >
       {props.table.truncated ? (
         <FilePreviewNotice>
-          {gt("Table limited to the first 100 rows and 30 columns. Source shows the rest.")}
+          {gt`Table limited to the first 100 rows and 30 columns. Source shows the rest.`}
         </FilePreviewNotice>
       ) : null}
       <ScrollView horizontal>
@@ -39,6 +45,6 @@ export function DelimitedFilePreview(props: {
           ))}
         </View>
       </ScrollView>
-    </ScrollView>
+    </NativeScrollView>
   );
 }

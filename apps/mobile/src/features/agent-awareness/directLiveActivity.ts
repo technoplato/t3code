@@ -11,7 +11,7 @@ import {
 import {
   buildDirectLiveActivityAggregate,
   type DirectLiveActivityAggregate,
-  subagentAwaitsUser,
+  subagentUserWait,
   type SubagentRequestAwareness,
 } from "@t3tools/shared/agentAwareness";
 import { executeConnectedEnvironmentHttpRequest } from "@t3tools/client-runtime/state/environmentHttpAuth";
@@ -21,11 +21,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
-import { msg } from "gt-react-native";
+import { mSource as m, msg } from "gt-react-native";
 import { AppState, Platform } from "react-native";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
-import { m } from "../../i18n/messages";
 import { runtime } from "../../lib/runtime";
 import { isRunningOnVision } from "../../native/vision";
 import { loadPreferences } from "../../persistence/imperative";
@@ -149,7 +148,7 @@ function collectPendingSubagentWaits(
 
   for (const shell of shells) {
     if (shell.archivedAt !== null || shell.deletedAt !== null) continue;
-    if (!subagentAwaitsUser(shell)) continue;
+    if (subagentUserWait(shell) === null) continue;
     const requestId = shell.pendingRuntimeRequest?.id;
     if (!requestId) continue;
 
@@ -502,7 +501,7 @@ export function armDirectAppleLiveActivityForLocalWork(input: {
                 threadTitle: input.threadTitle || "T3 Code",
                 modelTitle: "",
                 phase: "starting",
-                status: m(msg("Connecting", { $context: "agent status" })),
+                status: m(msg({ context: "agent status" })`Connecting`),
                 updatedAt: nowIso,
                 deepLink: "/",
               },

@@ -58,7 +58,7 @@ export function ScrollToEndButton(props: {
         <div
           data-timeline-message-nav="true"
           role="group"
-          aria-label={gt("Message navigation")}
+          aria-label={gt`Message navigation`}
           className="pointer-events-auto inline-flex items-center rounded-full border border-border/75 bg-background/85 p-0.5 shadow-xs backdrop-blur-md"
         >
           <Tooltip>
@@ -68,7 +68,7 @@ export function ScrollToEndButton(props: {
                   type="button"
                   size="icon-micro"
                   variant="ghost-muted"
-                  aria-label={gt("Previous message")}
+                  aria-label={gt`Previous message`}
                   onPointerDown={(event) => event.preventDefault()}
                   onClick={props.onPreviousMessage}
                 />
@@ -78,7 +78,7 @@ export function ScrollToEndButton(props: {
             </TooltipTrigger>
             <TooltipPopup side="top">
               <span className="inline-flex items-center gap-1.5">
-                <span>{gt("Previous message")}</span>
+                <span>{gt`Previous message`}</span>
                 {props.previousShortcutLabel ? <Kbd>{props.previousShortcutLabel}</Kbd> : null}
               </span>
             </TooltipPopup>
@@ -92,7 +92,7 @@ export function ScrollToEndButton(props: {
                   size="icon-micro"
                   variant="ghost-muted"
                   disabled={!canStepNext}
-                  aria-label={gt("Next message")}
+                  aria-label={gt`Next message`}
                   onPointerDown={(event) => event.preventDefault()}
                   onClick={props.onNextMessage}
                 />
@@ -102,7 +102,7 @@ export function ScrollToEndButton(props: {
             </TooltipTrigger>
             <TooltipPopup side="top">
               <span className="inline-flex items-center gap-1.5">
-                <span>{gt("Next message")}</span>
+                <span>{gt`Next message`}</span>
                 {props.nextShortcutLabel ? <Kbd>{props.nextShortcutLabel}</Kbd> : null}
               </span>
             </TooltipPopup>

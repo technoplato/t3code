@@ -9,12 +9,16 @@ export interface ThreadSelectionState {
 interface ThreadSelectionStore extends ThreadSelectionState {
   enterSelectionMode: (threadKey?: string) => void;
   selectThreads: (threadKeys: readonly string[]) => void;
-  toggleThread: (threadKey: string) => void;
+  /** The open thread looks selected, so a new selection starts from it. */
+  toggleThread: (threadKey: string, openThreadKey?: string | null) => void;
   /** Requires ordered scoped thread keys from the same project. */
-  rangeSelectTo: (threadKey: string, orderedThreadKeys: readonly string[]) => void;
+  rangeSelectTo: (
+    threadKey: string,
+    orderedThreadKeys: readonly string[],
+    openThreadKey?: string | null,
+  ) => void;
   clearSelection: () => void;
   removeFromSelection: (threadKeys: readonly string[]) => void;
-  setAnchor: (threadKey: string) => void;
   hasSelection: () => boolean;
 }
 
@@ -59,24 +63,28 @@ export const useThreadSelectionStore = create<ThreadSelectionStore>((set, get) =
     });
   },
 
-  toggleThread: (threadKey) => {
+  toggleThread: (threadKey, openThreadKey = null) => {
     set((state) => {
       const next = new Set(state.selectedThreadKeys);
-      if (next.has(threadKey)) {
+      if (next.size === 0 && openThreadKey !== null && openThreadKey !== threadKey) {
+        next.add(openThreadKey);
+        next.add(threadKey);
+      } else if (next.has(threadKey)) {
         next.delete(threadKey);
       } else {
         next.add(threadKey);
       }
+      const keptAnchor = state.anchorThreadKey === threadKey ? null : state.anchorThreadKey;
       return {
         selectedThreadKeys: next,
-        anchorThreadKey: next.has(threadKey) ? threadKey : state.anchorThreadKey,
+        anchorThreadKey: next.has(threadKey) ? threadKey : keptAnchor,
       };
     });
   },
 
-  rangeSelectTo: (threadKey, orderedThreadKeys) => {
+  rangeSelectTo: (threadKey, orderedThreadKeys, openThreadKey = null) => {
     set((state) => {
-      const anchor = state.anchorThreadKey;
+      const anchor = state.selectedThreadKeys.size === 0 ? openThreadKey : state.anchorThreadKey;
       if (anchor === null) {
         const next = new Set(state.selectedThreadKeys);
         next.add(threadKey);
@@ -114,11 +122,6 @@ export const useThreadSelectionStore = create<ThreadSelectionStore>((set, get) =
       return;
     }
     set({ selectedThreadKeys: EMPTY_SET, anchorThreadKey: null, selectionMode: false });
-  },
-
-  setAnchor: (threadKey) => {
-    if (get().anchorThreadKey === threadKey) return;
-    set({ anchorThreadKey: threadKey });
   },
 
   removeFromSelection: (threadKeys) => {

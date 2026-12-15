@@ -104,7 +104,7 @@ export function ReaderChromeOverlay(props: {
   const insets = useSafeAreaInsets();
   if (!props.visible) return null;
 
-  const accessibilityLabel = props.fullScreen ? gt("Exit full screen") : gt("Show toolbar");
+  const accessibilityLabel = props.fullScreen ? gt`Exit full screen` : gt`Show toolbar`;
   const icon = props.fullScreen ? "arrow.down.right.and.arrow.up.left" : "chevron.down";
   const top = Math.max(insets.top, 10);
   const right = Math.max(insets.right, 12);

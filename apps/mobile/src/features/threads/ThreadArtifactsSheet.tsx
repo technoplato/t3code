@@ -23,7 +23,7 @@ import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { type Msg, msg, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -63,28 +63,28 @@ type NonImageArtifact = ThreadCodeArtifact | ThreadDiagramArtifact | ThreadMarkd
 
 const FILTER_OPTIONS: ReadonlyArray<{
   readonly id: ThreadArtifactFilter;
-  readonly label: string;
+  readonly label: string | Msg;
   readonly icon: AppSymbolName;
 }> = [
   {
     id: "all",
-    label: msg("All", { $context: "artifact browser filter" }),
+    label: msg({ context: "artifact browser filter" })`All`,
     icon: "square.grid.2x2",
   },
-  { id: "image", label: msg("Images", { $context: "artifact browser filter" }), icon: "photo" },
+  { id: "image", label: msg({ context: "artifact browser filter" })`Images`, icon: "photo" },
   {
     id: "code",
-    label: msg("Code", { $context: "artifact browser filter" }),
+    label: msg({ context: "artifact browser filter" })`Code`,
     icon: "chevron.left.forwardslash.chevron.right",
   },
   {
     id: "diagram",
-    label: msg("Diagrams", { $context: "artifact browser filter" }),
+    label: msg({ context: "artifact browser filter" })`Diagrams`,
     icon: "point.3.connected.trianglepath.dotted",
   },
   {
     id: "markdown",
-    label: msg("Markdown", { $context: "artifact browser filter" }),
+    label: msg({ context: "artifact browser filter" })`Markdown`,
     icon: "doc.richtext",
   },
 ];
@@ -188,7 +188,7 @@ function ImageArtifactTile(props: {
       {props.onJump ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt("Jump to message")}
+          accessibilityLabel={gt`Jump to message`}
           hitSlop={8}
           onPress={(event) => {
             event.stopPropagation();
@@ -222,7 +222,7 @@ function artifactBadgeMeta(
   if (artifact.kind === "code") {
     return {
       icon: "chevron.left.forwardslash.chevron.right",
-      label: artifact.language || gt("Code", { $context: "artifact browser filter" }),
+      label: artifact.language || gt({ context: "artifact browser filter" })`Code`,
       pillClassName: "bg-update",
       textClassName: "text-update-foreground",
       tintColorClassName: "accent-info",
@@ -236,7 +236,7 @@ function artifactBadgeMeta(
           ? "Mermaid"
           : artifact.format === "svg"
             ? "SVG"
-            : gt("Diagram", { $context: "artifact kind badge" }),
+            : gt({ context: "artifact kind badge" })`Diagram`,
       pillClassName: "bg-adaptive-emerald-500-a12-a16",
       textClassName: "text-adaptive-emerald-700-300",
       tintColorClassName: "accent-success",
@@ -246,8 +246,8 @@ function artifactBadgeMeta(
     icon: "doc.richtext",
     label:
       artifact.sourceType === "plan"
-        ? gt("Plan", { $context: "artifact kind badge" })
-        : gt("Markdown", { $context: "artifact browser filter" }),
+        ? gt({ context: "artifact kind badge" })`Plan`
+        : gt({ context: "artifact browser filter" })`Markdown`,
     pillClassName: "bg-subtle",
     textClassName: "text-foreground-secondary",
     tintColorClassName: "accent-foreground-muted",
@@ -295,7 +295,7 @@ function NonImageArtifactCard(props: {
         </View>
         {lineCount ? (
           <Text className="text-2xs tabular-nums text-foreground-muted">
-            {gt("{count} lines", { count: lineCount })}
+            {gt`${{ count: lineCount }} lines`}
           </Text>
         ) : null}
         <View className="flex-1" />
@@ -331,7 +331,7 @@ function NonImageArtifactCard(props: {
           {props.onJump ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt("Jump to message")}
+              accessibilityLabel={gt`Jump to message`}
               onPress={(event) => {
                 event.stopPropagation();
                 void Haptics.selectionAsync();
@@ -345,14 +345,14 @@ function NonImageArtifactCard(props: {
                 tintColorClassName="accent-foreground-secondary"
               />
               <Text className="text-2xs font-t3-medium text-foreground-secondary">
-                {gt("Jump to message")}
+                {gt`Jump to message`}
               </Text>
             </Pressable>
           ) : null}
           {props.canOpenFile && props.onOpenFile ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt("Open file")}
+              accessibilityLabel={gt`Open file`}
               onPress={(event) => {
                 event.stopPropagation();
                 void Haptics.selectionAsync();
@@ -366,7 +366,7 @@ function NonImageArtifactCard(props: {
                 tintColorClassName="accent-foreground-secondary"
               />
               <Text className="text-2xs font-t3-medium text-foreground-secondary">
-                {gt("Open file")}
+                {gt`Open file`}
               </Text>
             </Pressable>
           ) : null}
@@ -398,7 +398,7 @@ function WorkspaceArtifactFileBody(props: {
     return (
       <View className="p-6">
         <Text className="text-center text-sm text-foreground-muted">
-          {gt("File preview is unavailable for this environment.")}
+          {gt`File preview is unavailable for this environment.`}
         </Text>
       </View>
     );
@@ -408,7 +408,7 @@ function WorkspaceArtifactFileBody(props: {
     return (
       <View className="p-6">
         <Text className="text-center text-sm text-foreground-muted">
-          {gt("Could not load file contents.")}
+          {gt`Could not load file contents.`}
         </Text>
       </View>
     );
@@ -502,21 +502,21 @@ function ArtifactDetailViewer(props: {
           <View className="flex-row items-center gap-1.5">
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt("Back to artifacts")}
+              accessibilityLabel={gt`Back to artifacts`}
               hitSlop={8}
               onPress={props.onBack}
               className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1.5 active:opacity-75"
             >
               <SymbolView name="chevron.left" size={12} tintColorClassName="accent-foreground" />
               <Text className="text-xs font-t3-medium text-foreground">
-                {gt("All", { $context: "artifact browser filter" })}
+                {gt({ context: "artifact browser filter" })`All`}
               </Text>
             </Pressable>
             {props.artifacts.length > 1 ? (
               <>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={gt("Previous artifact")}
+                  accessibilityLabel={gt`Previous artifact`}
                   disabled={!hasPrev}
                   onPress={() => {
                     if (!hasPrev) return;
@@ -536,7 +536,7 @@ function ArtifactDetailViewer(props: {
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={gt("Next artifact")}
+                  accessibilityLabel={gt`Next artifact`}
                   disabled={!hasNext}
                   onPress={() => {
                     if (!hasNext) return;
@@ -562,7 +562,7 @@ function ArtifactDetailViewer(props: {
             {inlineCopyText ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={gt("Copy", { $context: "verb, copies the code" })}
+                accessibilityLabel={gt({ context: "verb, copies the code" })`Copy`}
                 onPress={() => copyTextWithHaptic(inlineCopyText)}
                 className="size-8 items-center justify-center rounded-full bg-subtle active:opacity-75"
               >
@@ -572,18 +572,18 @@ function ArtifactDetailViewer(props: {
             {filePath && props.workspaceRoot ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={gt("Open file")}
+                accessibilityLabel={gt`Open file`}
                 onPress={() => props.onOpenFile(filePath)}
                 className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1.5 active:opacity-75"
               >
                 <SymbolView name="doc.text" size={12} tintColorClassName="accent-foreground" />
-                <Text className="text-xs font-t3-medium text-foreground">{gt("Open file")}</Text>
+                <Text className="text-xs font-t3-medium text-foreground">{gt`Open file`}</Text>
               </Pressable>
             ) : null}
             {artifact.messageId ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={gt("Jump to message")}
+                accessibilityLabel={gt`Jump to message`}
                 onPress={() => props.onJump(artifact.messageId!)}
                 className="flex-row items-center gap-1 rounded-full bg-primary px-2.5 py-1.5 active:opacity-80"
               >
@@ -592,9 +592,7 @@ function ArtifactDetailViewer(props: {
                   size={12}
                   tintColorClassName="accent-primary-foreground"
                 />
-                <Text className="text-xs font-t3-semibold text-primary-foreground">
-                  {gt("Jump")}
-                </Text>
+                <Text className="text-xs font-t3-semibold text-primary-foreground">{gt`Jump`}</Text>
               </Pressable>
             ) : null}
           </View>
@@ -670,7 +668,7 @@ function ArtifactDetailViewer(props: {
         ) : (
           <View className="flex-1 items-center justify-center p-6">
             <Text className="text-center text-sm text-foreground-muted">
-              {gt("Preview unavailable for this artifact.")}
+              {gt`Preview unavailable for this artifact.`}
             </Text>
           </View>
         )}
@@ -808,7 +806,7 @@ export function ThreadArtifactsSheet({ route }: StaticScreenProps<ThreadArtifact
 
   return (
     <ScreenContent>
-      <SheetHeader title={gt("Artifacts & Media")} onClose={() => navigation.goBack()} />
+      <SheetHeader title={gt`Artifacts & Media`} onClose={() => navigation.goBack()} />
 
       <View className="flex-1 bg-sheet" style={{ paddingTop: barOverlap }}>
         {/* Filter pills + search box */}
@@ -874,7 +872,7 @@ export function ThreadArtifactsSheet({ route }: StaticScreenProps<ThreadArtifact
             <TextInput
               value={query}
               onChangeText={setQuery}
-              placeholder={gt("Filter by filename, language, or text…")}
+              placeholder={gt`Filter by filename, language, or text…`}
               autoCorrect={false}
               autoCapitalize="none"
               returnKeyType="search"
@@ -883,7 +881,7 @@ export function ThreadArtifactsSheet({ route }: StaticScreenProps<ThreadArtifact
             {query.length > 0 ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={gt("Clear filter")}
+                accessibilityLabel={gt`Clear filter`}
                 hitSlop={8}
                 onPress={() => setQuery("")}
               >
@@ -910,8 +908,8 @@ export function ThreadArtifactsSheet({ route }: StaticScreenProps<ThreadArtifact
           >
             <Text className="text-center text-sm text-foreground-muted">
               {artifacts.length === 0
-                ? gt("No images, code, diagrams, or Markdown artifacts in this chat yet.")
-                : gt("No artifacts match this filter.")}
+                ? gt`No images, code, diagrams, or Markdown artifacts in this chat yet.`
+                : gt`No artifacts match this filter.`}
             </Text>
           </ScrollView>
         ) : (
@@ -929,7 +927,7 @@ export function ThreadArtifactsSheet({ route }: StaticScreenProps<ThreadArtifact
               <View className="gap-2">
                 {filter === "all" ? (
                   <Text className="text-xs font-t3-semibold uppercase tracking-wide text-foreground-muted">
-                    {gt("Images ({count})", { count: filteredImages.length })}
+                    {gt`Images (${{ count: filteredImages.length }})`}
                   </Text>
                 ) : null}
                 <View className="flex-row flex-wrap" style={{ gap: gridGap }}>
@@ -963,9 +961,7 @@ export function ThreadArtifactsSheet({ route }: StaticScreenProps<ThreadArtifact
               <View className="gap-2.5">
                 {filter === "all" && filteredImages.length > 0 ? (
                   <Text className="text-xs font-t3-semibold uppercase tracking-wide text-foreground-muted">
-                    {gt("Code, Diagrams & Markdown ({count})", {
-                      count: filteredNonImages.length,
-                    })}
+                    {gt`Code, Diagrams & Markdown (${{ count: filteredNonImages.length }})`}
                   </Text>
                 ) : null}
                 {filteredNonImages.map((artifact) => (

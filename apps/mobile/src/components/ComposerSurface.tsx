@@ -53,7 +53,7 @@ export interface CompactComposerEditorOptions {
 
 export function useCompactComposerEditor(
   text: ScaledTextRole,
-  value: string,
+  value: string | boolean,
   animate: boolean,
   options?: CompactComposerEditorOptions,
 ) {
@@ -65,10 +65,11 @@ export function useCompactComposerEditor(
   const editorWidth = useSharedValue(0);
   const inset =
     Platform.OS === "android" ? COLLAPSED_EDITOR_DEFAULT_INSET : collapsedEditorInset(text);
+  const valueLength = typeof value === "boolean" ? (value ? 1 : 0) : value.length;
   const layout = resolveCompactComposerLayout({
     lineHeight: text.lineHeight,
     inset,
-    valueLength: value.length,
+    valueLength,
     contentWidth: contentSize.width,
     contentHeight,
     compactWidth,
@@ -150,7 +151,7 @@ export function useCompactComposerEditor(
     editorProps: {
       singleLineCentered: !isExpanded,
       scrollEnabled:
-        Platform.OS === "android" || (value.length > 0 && contentHeight >= text.lineHeight * 4),
+        Platform.OS === "android" || (valueLength > 0 && contentHeight >= text.lineHeight * 4),
       contentInsetVertical: inset,
       onContentSizeChange: (size: { width: number; height: number }) => {
         setContentSize(size);
@@ -193,6 +194,7 @@ export function ComposerSurface(props: {
   readonly children: ReactNode;
   readonly style: ViewStyle;
   readonly animateLayout?: boolean;
+  readonly tone?: "warning";
 }) {
   const colors = useUniwindTheme();
   const targetBorderRadius =
@@ -241,6 +243,7 @@ export function ComposerSurface(props: {
       </AnimatedGlassSurface>
       <Animated.View
         collapsable={false}
+        className={props.tone === "warning" ? "bg-warning" : undefined}
         layout={layoutTransition}
         style={[props.style, animatedShapeStyle]}
       >

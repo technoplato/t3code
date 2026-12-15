@@ -155,7 +155,7 @@ export function ThreadShareSheet({ route }: StaticScreenProps<ThreadShareTarget>
       setCard(res.value.ogCard);
     } else if (!isAtomCommandInterrupted(res)) {
       const err = squashAtomCommandFailure(res);
-      setError(err instanceof Error ? err.message : gt("Could not create link."));
+      setError(err instanceof Error ? err.message : gt`Could not create link.`);
     }
     setBusy(false);
   };
@@ -169,7 +169,7 @@ export function ThreadShareSheet({ route }: StaticScreenProps<ThreadShareTarget>
       setCard(null);
     } else if (!isAtomCommandInterrupted(res)) {
       const err = squashAtomCommandFailure(res);
-      setError(err instanceof Error ? err.message : gt("Could not revoke link."));
+      setError(err instanceof Error ? err.message : gt`Could not revoke link.`);
     }
     setBusy(false);
   };
@@ -183,7 +183,7 @@ export function ThreadShareSheet({ route }: StaticScreenProps<ThreadShareTarget>
 
   const shareNative = (url: string) => {
     Share.share(Platform.OS === "ios" ? { url } : { message: url }).catch(() => {
-      Dialog.alert(gt("Could not share link"), gt("Copy it instead."));
+      Dialog.alert(gt`Could not share link`, gt`Copy it instead.`);
     });
   };
 
@@ -211,9 +211,9 @@ export function ThreadShareSheet({ route }: StaticScreenProps<ThreadShareTarget>
       <View className="flex-row gap-2">
         {(
           [
-            { id: "public", label: gt("Public") },
-            { id: "cloudflare_users", label: gt("Cloudflare") },
-            { id: "private", label: gt("Private") },
+            { id: "public", label: gt`Public` },
+            { id: "cloudflare_users", label: gt`Cloudflare` },
+            { id: "private", label: gt`Private` },
           ] as const
         ).map((item) => {
           const active = visibility === item.id;
@@ -258,7 +258,7 @@ export function ThreadShareSheet({ route }: StaticScreenProps<ThreadShareTarget>
               onSubmitEditing={addEmail}
               className="flex-1 rounded-xl border border-input-border bg-input px-3 py-2 text-sm text-foreground"
             />
-            <Button label={gt("Add")} onPress={addEmail} />
+            <Button label={gt`Add`} onPress={addEmail} />
           </View>
           {allowedEmails.length > 0 ? (
             <View className="flex-row flex-wrap gap-1.5 pt-1">
@@ -319,7 +319,7 @@ export function ThreadShareSheet({ route }: StaticScreenProps<ThreadShareTarget>
           <View className="flex-row gap-2">
             <View className="flex-1">
               <Button
-                label={copiedTarget === "og" ? gt("Copied") : gt("Copy OG")}
+                label={copiedTarget === "og" ? gt`Copied` : gt`Copy OG`}
                 icon={copiedTarget === "og" ? "checkmark" : "doc.on.doc"}
                 fullWidth
                 onPress={() => void copyLink(ogUrl, "og")}
@@ -327,7 +327,7 @@ export function ThreadShareSheet({ route }: StaticScreenProps<ThreadShareTarget>
             </View>
             <View className="flex-1">
               <Button
-                label={gt("Share")}
+                label={gt`Share`}
                 icon="square.and.arrow.up"
                 tone="primary"
                 fullWidth
@@ -338,7 +338,7 @@ export function ThreadShareSheet({ route }: StaticScreenProps<ThreadShareTarget>
           <View className="flex-row gap-2">
             <View className="flex-1">
               <Button
-                label={copiedTarget === "direct" ? gt("Copied") : gt("Copy /t3 link")}
+                label={copiedTarget === "direct" ? gt`Copied` : gt`Copy /t3 link`}
                 icon="link"
                 fullWidth
                 onPress={() => void copyLink(directUrl, "direct")}
@@ -346,7 +346,7 @@ export function ThreadShareSheet({ route }: StaticScreenProps<ThreadShareTarget>
             </View>
             <View className="flex-1">
               <Button
-                label={gt("New art")}
+                label={gt`New art`}
                 icon="arrow.clockwise"
                 fullWidth
                 disabled={busy}
@@ -366,12 +366,12 @@ export function ThreadShareSheet({ route }: StaticScreenProps<ThreadShareTarget>
       <Button
         label={
           busy
-            ? gt("Generating OG art…")
+            ? gt`Generating OG art…`
             : share && (!messageId || card)
-              ? gt("Save & update link")
+              ? gt`Save & update link`
               : messageId
-                ? gt("Create message OG link")
-                : gt("Create OG link")
+                ? gt`Create message OG link`
+                : gt`Create OG link`
         }
         tone="primary"
         fullWidth
@@ -382,7 +382,7 @@ export function ThreadShareSheet({ route }: StaticScreenProps<ThreadShareTarget>
 
       {share ? (
         <Button
-          label={gt("Revoke link")}
+          label={gt`Revoke link`}
           icon="trash"
           fullWidth
           disabled={busy}

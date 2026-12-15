@@ -30,11 +30,11 @@ export function ToolCallExpansionQuickActions(props: ToolCallExpansionQuickActio
   const targetExpanded = !currentlyExpanded;
   const showGlobalAction = globalExpandToolCallsByDefault !== targetExpanded;
   const threadActionLabel = targetExpanded
-    ? gt("Expand tool calls in this thread by default")
-    : gt("Collapse tool calls in this thread by default");
+    ? gt`Expand tool calls in this thread by default`
+    : gt`Collapse tool calls in this thread by default`;
   const globalActionLabel = targetExpanded
-    ? gt("Expand tool calls globally by default")
-    : gt("Collapse tool calls globally by default");
+    ? gt`Expand tool calls globally by default`
+    : gt`Collapse tool calls globally by default`;
   const iconName = targetExpanded
     ? "arrow.up.left.and.arrow.down.right"
     : "arrow.down.right.and.arrow.up.left";

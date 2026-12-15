@@ -1,5 +1,9 @@
 import { type ConnectionTarget, EnvironmentRegistry } from "@t3tools/client-runtime/connection";
-import { EnvironmentRpcSubscriptionObserver, request } from "@t3tools/client-runtime/rpc";
+import {
+  EnvironmentRpcSubscriptionObserver,
+  type EnvironmentRpcSubscriptionObservation,
+  request,
+} from "@t3tools/client-runtime/rpc";
 import {
   type BackgroundScope,
   type ClientActivityReportInput,
@@ -20,11 +24,6 @@ import { isWorkspaceOverlayRoute } from "../features/layout/workspace-overlay-ro
 import { rootNavigationRef } from "../lib/rootNavigation";
 import { uuidv4 } from "../lib/uuid";
 import * as MobileStorage from "../persistence/mobile-storage";
-import {
-  observeMobileBackgroundActivitySubscription,
-  onRetainedMobileBackgroundScopesChange,
-  retainedMobileBackgroundScopes,
-} from "./background-activity-scopes";
 import { clientViewFor, observeClientView } from "./client-view";
 import { clientViewIdentity } from "./client-view-identity";
 
@@ -33,6 +32,94 @@ const REPORT_INTERVAL_MS = 25_000;
 const REPORT_TIMEOUT_MS = 15_000;
 const LEASE_TTL_MS = 45_000;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
+
+interface RetainedScope {
+  readonly environmentId: EnvironmentId;
+  readonly scope: BackgroundScope;
+  refCount: number;
+}
+
+const retainedScopes = new Map<string, RetainedScope>();
+const scopeListeners = new Set<() => void>();
+
+function notifyScopeListeners(): void {
+  for (const listener of scopeListeners) {
+    try {
+      listener();
+    } catch {}
+  }
+}
+
+function stableScopeKey(environmentId: EnvironmentId, scope: BackgroundScope): string {
+  switch (scope.type) {
+    case "server-config":
+    case "diagnostics":
+      return JSON.stringify([environmentId, scope.type]);
+    case "provider-status":
+      return JSON.stringify([environmentId, scope.type, scope.instanceId ?? null]);
+    case "vcs-status":
+    case "git-refs":
+      return JSON.stringify([environmentId, scope.type, scope.cwd]);
+    case "thread":
+      return JSON.stringify([environmentId, scope.type, scope.threadId]);
+  }
+}
+
+function scopeForSubscription(
+  observation: EnvironmentRpcSubscriptionObservation,
+): BackgroundScope | null {
+  if (observation.method === WS_METHODS.subscribeResourceTelemetry) {
+    return { type: "diagnostics" };
+  }
+  if (observation.method !== WS_METHODS.subscribeVcsStatus) {
+    return null;
+  }
+  const input = observation.input as { readonly cwd?: unknown; readonly includeRemote?: unknown };
+  if (input.includeRemote === false) return null;
+  return typeof input.cwd === "string" ? { type: "vcs-status", cwd: input.cwd } : null;
+}
+
+function retainedMobileBackgroundScopes(
+  environmentId: EnvironmentId,
+): ReadonlyArray<BackgroundScope> {
+  return Array.from(retainedScopes.values(), (entry) =>
+    entry.environmentId === environmentId ? entry.scope : null,
+  ).filter((scope): scope is BackgroundScope => scope !== null);
+}
+
+function observeMobileBackgroundActivitySubscription(
+  observation: EnvironmentRpcSubscriptionObservation,
+): Effect.Effect<Effect.Effect<void>> {
+  const scope = scopeForSubscription(observation);
+  if (scope === null) return Effect.succeed(Effect.void);
+  return Effect.sync(() => {
+    const environmentId = observation.environmentId as EnvironmentId;
+    const key = stableScopeKey(environmentId, scope);
+    const current = retainedScopes.get(key);
+    if (current) {
+      current.refCount += 1;
+    } else {
+      retainedScopes.set(key, { environmentId, scope, refCount: 1 });
+      notifyScopeListeners();
+    }
+    return Effect.sync(() => {
+      const retained = retainedScopes.get(key);
+      if (!retained) return;
+      retained.refCount -= 1;
+      if (retained.refCount <= 0) {
+        retainedScopes.delete(key);
+        notifyScopeListeners();
+      }
+    });
+  });
+}
+
+function onRetainedMobileBackgroundScopesChange(listener: () => void): () => void {
+  scopeListeners.add(listener);
+  return () => {
+    scopeListeners.delete(listener);
+  };
+}
 
 function normalizeAppState(
   state: string | null | undefined,

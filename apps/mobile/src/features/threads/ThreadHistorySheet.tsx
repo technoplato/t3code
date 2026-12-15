@@ -29,25 +29,25 @@ import { useThreadHistoryRows } from "./useThreadHistoryMenu";
 const HISTORY_FILTER_OPTIONS = [
   {
     key: "done" as const,
-    label: msg("Done", { $context: "thread status" }),
+    label: msg({ context: "thread status" })`Done`,
     icon: "checkmark.circle" as AppSymbolName,
     iconSize: 12,
   },
   {
     key: "unread" as const,
-    label: msg("Unread", { $context: "thread history read status" }),
+    label: msg({ context: "thread history read status" })`Unread`,
     icon: "circle.fill" as AppSymbolName,
     iconSize: 7,
   },
   {
     key: "working" as const,
-    label: msg("Working", { $context: "thread status" }),
+    label: msg({ context: "thread status" })`Working`,
     icon: "clock" as AppSymbolName,
     iconSize: 12,
   },
   {
     key: "snoozed" as const,
-    label: msg("Snoozed", { $context: "thread state" }),
+    label: msg({ context: "thread state" })`Snoozed`,
     icon: "alarm" as AppSymbolName,
     iconSize: 12,
   },
@@ -224,13 +224,13 @@ function ThreadHistoryCard(props: {
           {row.readState === "unread" ? (
             <View className="rounded-full bg-update px-2 py-0.5">
               <Text className="text-2xs font-t3-bold text-update-foreground">
-                {gt("Unread", { $context: "thread history read status" })}
+                {gt({ context: "thread history read status" })`Unread`}
               </Text>
             </View>
           ) : row.readState === "read" ? (
             <View className="rounded-full bg-subtle px-2 py-0.5">
               <Text className="text-2xs text-foreground-muted">
-                {gt("Read", { $context: "thread history read status" })}
+                {gt({ context: "thread history read status" })`Read`}
               </Text>
             </View>
           ) : null}
@@ -238,7 +238,7 @@ function ThreadHistoryCard(props: {
             <View className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5">
               <SymbolView name="alarm" size={11} tintColorClassName="accent-foreground-muted" />
               <Text className="text-2xs font-t3-medium text-foreground-secondary">
-                {gt("Snoozed", { $context: "thread state" })}
+                {gt({ context: "thread state" })`Snoozed`}
               </Text>
             </View>
           ) : null}
@@ -252,10 +252,9 @@ function ThreadHistoryCard(props: {
           className="pl-[32px] text-[13px] leading-[18px] text-foreground-secondary"
         >
           {row.summary.role === "user"
-            ? gt("You: {text}", {
-                text: row.summary.text,
-                $context: "prefix before user's latest prompt in history",
-              })
+            ? gt({
+                context: "prefix before user's latest prompt in history",
+              })`You: ${{ text: row.summary.text }}`
             : row.summary.text}
         </Text>
       ) : null}
@@ -327,7 +326,7 @@ export function ThreadHistorySheet({
   return (
     <ScreenContent>
       <SheetHeader
-        title={gt("History", { $context: "button that lists recently opened threads" })}
+        title={gt({ context: "button that lists recently opened threads" })`History`}
         onClose={() => navigation.goBack()}
       />
       <View className="flex-1 bg-sheet" style={{ paddingTop: barOverlap }}>
@@ -357,7 +356,7 @@ export function ThreadHistorySheet({
                       : "font-t3-medium text-foreground",
                   )}
                 >
-                  {gt("All", { $context: "thread history filter" })}
+                  {gt({ context: "thread history filter" })`All`}
                 </Text>
                 <Text
                   className={cn(
@@ -435,9 +434,7 @@ export function ThreadHistorySheet({
             }}
           >
             <Text className="text-center text-sm text-foreground-muted">
-              {rows.length === 0
-                ? gt("No thread history yet")
-                : gt("No threads match these filters")}
+              {rows.length === 0 ? gt`No thread history yet` : gt`No threads match these filters`}
             </Text>
             {rows.length > 0 ? (
               <Pressable
@@ -445,7 +442,7 @@ export function ThreadHistorySheet({
                 onPress={handleClearFilters}
                 className="rounded-full border border-border bg-card px-4 py-2 active:opacity-75"
               >
-                <Text className="text-xs font-t3-medium text-foreground">{gt("Show all")}</Text>
+                <Text className="text-xs font-t3-medium text-foreground">{gt`Show all`}</Text>
               </Pressable>
             ) : null}
           </ScrollView>

@@ -5,8 +5,7 @@ import type {
   MessageId,
   ThreadId,
 } from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { mSource, msg, type M } from "gt-i18n";
 import { imageMimeType } from "@t3tools/shared/image";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { extractMarkdownLinkHrefs, parseMarkdownFileLink } from "@t3tools/shared/markdownLinks";
@@ -1126,16 +1125,16 @@ function splitFilenameParts(name: string): { readonly stem: string; readonly ext
   };
 }
 
-function fallbackKindLabel(link: InlinePreviewLink, resolve: MFunctionType): string {
+function fallbackKindLabel(link: InlinePreviewLink, resolve: M): string {
   switch (link.kind) {
     case "markdown":
-      return resolve(msg("Markdown", { $context: "file kind fallback label" }));
+      return resolve(msg({ context: "file kind fallback label" })`Markdown`);
     case "pdf":
-      return resolve(msg("PDF", { $context: "file kind fallback label" }));
+      return resolve(msg({ context: "file kind fallback label" })`PDF`);
     case "image":
       return link.mimeType === "image/gif"
-        ? resolve(msg("GIF", { $context: "file kind fallback label" }))
-        : resolve(msg("Image", { $context: "file kind fallback label" }));
+        ? resolve(msg({ context: "file kind fallback label" })`GIF`)
+        : resolve(msg({ context: "file kind fallback label" })`Image`);
   }
 }
 
@@ -1191,7 +1190,7 @@ function formatParentContext(segments: ReadonlyArray<string>, depth: number): st
 export function disambiguateInlinePreviewLabels(
   links: ReadonlyArray<InlinePreviewLink>,
   workspaceRoot?: string | null,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mSource,
 ): ReadonlyArray<InlinePreviewDisplayLabel> {
   const entries = links.map((link) => {
     const { stem, ext } = splitFilenameParts(link.title);

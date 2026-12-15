@@ -13,7 +13,7 @@ import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message
 import { AuthFilesystemReadScope, type MessageId, type ScopedThreadRef } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, type Msg, T, useGT, useMessages } from "gt-react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -65,13 +65,13 @@ type NonImageArtifact = ThreadCodeArtifact | ThreadDiagramArtifact | ThreadMarkd
 
 const FILTER_OPTIONS: ReadonlyArray<{
   readonly id: ThreadArtifactFilter;
-  readonly label: string;
+  readonly label: string | Msg;
 }> = [
-  { id: "all", label: msg("All", { $context: "artifact browser filter" }) },
-  { id: "image", label: msg("Images", { $context: "artifact browser filter" }) },
-  { id: "code", label: msg("Code", { $context: "artifact browser filter" }) },
-  { id: "diagram", label: msg("Diagrams", { $context: "artifact browser filter" }) },
-  { id: "markdown", label: msg("Markdown", { $context: "artifact browser filter" }) },
+  { id: "all", label: msg({ context: "artifact browser filter" })`All` },
+  { id: "image", label: msg({ context: "artifact browser filter" })`Images` },
+  { id: "code", label: msg({ context: "artifact browser filter" })`Code` },
+  { id: "diagram", label: msg({ context: "artifact browser filter" })`Diagrams` },
+  { id: "markdown", label: msg({ context: "artifact browser filter" })`Markdown` },
 ];
 
 function resolveRelativePath(workspaceRoot: string, rawPath: string): string {
@@ -97,7 +97,7 @@ export function ThreadArtifactsHeaderButton({
             type="button"
             size="xs"
             variant="ghost-muted"
-            aria-label={gt("Artifacts & Media")}
+            aria-label={gt`Artifacts & Media`}
             onClick={() => openThreadArtifactsDialog(threadRef)}
           />
         }
@@ -186,14 +186,14 @@ function ImageArtifactCard({
               <button
                 type="button"
                 onClick={onJump}
-                aria-label={gt("Jump to message")}
+                aria-label={gt`Jump to message`}
                 className="absolute right-2 top-2 inline-flex size-6 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity hover:bg-black/80 group-hover:opacity-100 focus-visible:opacity-100"
               />
             }
           >
             <ArrowUpRightIcon className="size-3.5" />
           </TooltipTrigger>
-          <TooltipPopup side="top">{gt("Jump to message")}</TooltipPopup>
+          <TooltipPopup side="top">{gt`Jump to message`}</TooltipPopup>
         </Tooltip>
       ) : null}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/45 to-transparent px-2.5 pb-1.5 pt-4">
@@ -227,19 +227,19 @@ function WorkspaceArtifactFilePreview({
   if (!canReadFiles) {
     return (
       <p className="py-8 text-center text-sm text-muted-foreground">
-        {gt("File preview is unavailable for this environment.")}
+        {gt`File preview is unavailable for this environment.`}
       </p>
     );
   }
   if (AsyncResult.isFailure(result)) {
     return (
       <p className="py-8 text-center text-sm text-muted-foreground">
-        {gt("Could not load file contents.")}
+        {gt`Could not load file contents.`}
       </p>
     );
   }
   if (!AsyncResult.isSuccess(result)) {
-    return <p className="py-8 text-center text-sm text-muted-foreground">{gt("Loading file…")}</p>;
+    return <p className="py-8 text-center text-sm text-muted-foreground">{gt`Loading file…`}</p>;
   }
 
   const contents = result.value.contents;
@@ -308,7 +308,7 @@ function ArtifactPreviewPane({
               size="icon-xs"
               variant="outline"
               disabled={index <= 0}
-              aria-label={gt("Previous artifact")}
+              aria-label={gt`Previous artifact`}
               onClick={onPrev}
             >
               <ChevronLeftIcon className="size-3.5" />
@@ -321,7 +321,7 @@ function ArtifactPreviewPane({
               size="icon-xs"
               variant="outline"
               disabled={index >= total - 1}
-              aria-label={gt("Next artifact")}
+              aria-label={gt`Next artifact`}
               onClick={onNext}
             >
               <ChevronRightIcon className="size-3.5" />
@@ -343,9 +343,7 @@ function ArtifactPreviewPane({
               onClick={() => copyToClipboard(copyText, undefined)}
             >
               {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-              <span>
-                {isCopied ? gt("Copied") : gt("Copy", { $context: "verb, copies the code" })}
-              </span>
+              <span>{isCopied ? gt`Copied` : gt({ context: "verb, copies the code" })`Copy`}</span>
             </Button>
           ) : null}
           {artifact.path && workspaceRoot && onOpenFile ? (
@@ -356,13 +354,13 @@ function ArtifactPreviewPane({
               onClick={() => onOpenFile(artifact.path!)}
             >
               <FileCode2Icon className="size-3.5" />
-              <span>{gt("Open file")}</span>
+              <span>{gt`Open file`}</span>
             </Button>
           ) : null}
           {onJump ? (
             <Button type="button" size="xs" variant="default" onClick={onJump}>
               <ArrowUpRightIcon className="size-3.5" />
-              <span>{gt("Jump to message")}</span>
+              <span>{gt`Jump to message`}</span>
             </Button>
           ) : null}
         </div>
@@ -409,7 +407,7 @@ function ArtifactPreviewPane({
           />
         ) : (
           <p className="py-8 text-center text-sm text-muted-foreground">
-            {gt("Preview unavailable for this artifact.")}
+            {gt`Preview unavailable for this artifact.`}
           </p>
         )}
       </div>
@@ -534,14 +532,14 @@ function ThreadArtifactsDialog({
           <DialogTitle>
             <span className="flex items-center gap-2">
               <LayersIcon className="size-4 text-muted-foreground" />
-              <span>{gt("Artifacts & Media")}</span>
+              <span>{gt`Artifacts & Media`}</span>
               <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-normal tabular-nums text-muted-foreground">
                 {artifacts.length}
               </span>
             </span>
           </DialogTitle>
           <DialogDescription className="sr-only">
-            {gt("Browse images, code blocks, diagrams, and Markdown files from this conversation.")}
+            {gt`Browse images, code blocks, diagrams, and Markdown files from this conversation.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -582,14 +580,14 @@ function ThreadArtifactsDialog({
               type="text"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder={gt("Filter by filename, language, or text…")}
-              aria-label={gt("Filter by filename, language, or text…")}
+              placeholder={gt`Filter by filename, language, or text…`}
+              aria-label={gt`Filter by filename, language, or text…`}
               className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
             />
             {query.length > 0 ? (
               <button
                 type="button"
-                aria-label={gt("Clear filter")}
+                aria-label={gt`Clear filter`}
                 onClick={() => setQuery("")}
                 className="shrink-0 text-muted-foreground hover:text-foreground"
               >
@@ -603,8 +601,8 @@ function ThreadArtifactsDialog({
         {filtered.length === 0 ? (
           <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-muted-foreground">
             {artifacts.length === 0
-              ? gt("No images, code, diagrams, or Markdown artifacts in this chat yet.")
-              : gt("No artifacts match this filter.")}
+              ? gt`No images, code, diagrams, or Markdown artifacts in this chat yet.`
+              : gt`No artifacts match this filter.`}
           </div>
         ) : filter === "image" ? (
           <div className="min-h-0 flex-1 overflow-y-auto p-5">
@@ -636,7 +634,7 @@ function ThreadArtifactsDialog({
               {filteredImages.length > 0 ? (
                 <div className="mb-4">
                   <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    {gt("Images ({count})", { count: filteredImages.length })}
+                    {gt`Images (${{ count: filteredImages.length }})`}
                   </p>
                   <div
                     className={cn(
@@ -669,9 +667,7 @@ function ThreadArtifactsDialog({
                 <div className="space-y-1.5">
                   {filteredImages.length > 0 ? (
                     <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      {gt("Code, Diagrams & Markdown ({count})", {
-                        count: filteredNonImages.length,
-                      })}
+                      {gt`Code, Diagrams & Markdown (${{ count: filteredNonImages.length }})`}
                     </p>
                   ) : null}
                   {filteredNonImages.map((artifact, index) => {
@@ -702,13 +698,13 @@ function ThreadArtifactsDialog({
                               : artifact.kind === "diagram"
                                 ? artifact.format
                                 : artifact.sourceType === "plan"
-                                  ? gt("Plan", { $context: "artifact kind badge" })
+                                  ? gt({ context: "artifact kind badge" })`Plan`
                                   : "markdown"}
                           </span>
                           {(artifact.kind === "code" || artifact.kind === "markdown") &&
                           artifact.lineCount ? (
                             <span className="ml-auto tabular-nums">
-                              {gt("{count} lines", { count: artifact.lineCount })}
+                              {gt`${{ count: artifact.lineCount }} lines`}
                             </span>
                           ) : null}
                         </div>

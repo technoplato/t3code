@@ -4,12 +4,11 @@ import { mediaReferenceFileName } from "@t3tools/client-runtime/media-reference"
 import type { EnvironmentId } from "@t3tools/contracts";
 import { splitFilePathPosition } from "@t3tools/shared/fileLinks";
 import { mediaMimeType, mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
-import { msg } from "gt-react";
+import { msg, useMessages } from "gt-react";
 import type { DragEvent, PointerEvent } from "react";
 
 import type { MediaActionSource } from "./components/media/MediaActions";
 import { toastManager } from "./components/ui/toast";
-import { m } from "./i18n/messages";
 import { isMacPlatform, isWindowsPlatform } from "./lib/utils";
 import { hostEnvironmentIdAtom } from "./state/primaryEnvironment";
 
@@ -195,6 +194,7 @@ function isPointerInsideVideoControls(event: DragEvent<HTMLElement>): boolean {
 }
 
 export function useNativeMediaDrag(input: NativeMediaDragInput) {
+  const m = useMessages();
   const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
   const enabled = input.enabled !== false;
   const resolvedUrl = resolveDraggableMediaUrl(input.url);

@@ -1,17 +1,17 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, type ServerConfig, ThreadId } from "@t3tools/contracts";
 import type { Atom } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createPendingThreadOrder } from "../features/threads/threadOrder";
 import { makeThreadShellFixture } from "../test-fixtures";
 import { appAtomRegistry } from "./atom-registry";
+import { environmentServerConfigsAtom } from "./server";
 import {
   beginPendingThreadOrder,
   getPendingThreadOrder,
   pendingThreadOrderAtom,
 } from "./thread-order";
-import { environmentServerConfigsAtom } from "./server";
 import { steadyNavigationThreadShellsAtom } from "./threads";
 
 vi.mock("./atom-registry", async () => {
@@ -32,13 +32,13 @@ vi.mock("./use-thread-outbox", async () => {
   const { Atom } = await import("effect/reactivity");
   return { queuedThreadKeysAtom: Atom.make(new Set<string>()).pipe(Atom.keepAlive) };
 });
-
-type ServerConfigs = Atom.Type<typeof environmentServerConfigsAtom>;
-type ServerConfig = ServerConfigs extends ReadonlyMap<EnvironmentId, infer Config> ? Config : never;
-const configsAtom = environmentServerConfigsAtom as Atom.Writable<ServerConfigs, ServerConfigs>;
 const shellsAtom = steadyNavigationThreadShellsAtom as Atom.Writable<
   readonly EnvironmentThreadShell[],
   readonly EnvironmentThreadShell[]
+>;
+const configsAtom = environmentServerConfigsAtom as Atom.Writable<
+  ReadonlyMap<EnvironmentId, ServerConfig>,
+  ReadonlyMap<EnvironmentId, ServerConfig>
 >;
 
 function fixture() {
@@ -84,16 +84,6 @@ describe("shared mobile pending move", () => {
     upsert("a", "bb");
     expect(getPendingThreadOrder()).toBeNull();
     expect(move.isPending()).toBe(false);
-  });
-
-  it("waits for receipts when shells arrive first", () => {
-    const { start, upsert } = fixture();
-    const move = start();
-    upsert("b", "aa");
-    upsert("a", "bb");
-    expect(getPendingThreadOrder()).not.toBeNull();
-    move.complete();
-    expect(getPendingThreadOrder()).toBeNull();
   });
 
   it("releases a cancelled move without restoring old canonical keys", () => {

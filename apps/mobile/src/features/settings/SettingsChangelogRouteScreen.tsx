@@ -1,5 +1,5 @@
 import { CUSTOM_CHANGELOG, type ChangelogChangeKind } from "@t3tools/shared/customChangelog";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { type Msg, msg, useGT, useMessages } from "gt-react-native";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -9,10 +9,10 @@ import { cn } from "../../lib/cn";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 
-const CHANGE_KIND_LABELS: Record<ChangelogChangeKind, string> = {
-  added: msg("Added", { $context: "changelog badge" }),
-  improved: msg("Improved", { $context: "changelog badge" }),
-  fixed: msg("Fixed", { $context: "changelog badge" }),
+const CHANGE_KIND_LABELS: Record<ChangelogChangeKind, string | Msg> = {
+  added: msg({ context: "changelog badge" })`Added`,
+  improved: msg({ context: "changelog badge" })`Improved`,
+  fixed: msg({ context: "changelog badge" })`Fixed`,
 };
 
 const CHANGE_KIND_BADGE_CLASSES: Record<ChangelogChangeKind, string> = {
@@ -33,7 +33,7 @@ export function SettingsChangelogRouteScreen() {
   const insets = useSafeAreaInsets();
 
   return (
-    <SettingsScreen title={gt("Changelog")}>
+    <SettingsScreen title={gt`Changelog`}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}

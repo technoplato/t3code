@@ -1,7 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { isThreadListV2ListItem } from "./threadListV2";
+import { isThreadListRowItem } from "./threadList";
 import {
   threadDropLifecycle,
   type ThreadDragSection,
@@ -29,9 +29,9 @@ export interface ThreadDragRow {
 }
 
 const SHELF_SECTIONS = {
-  "v2-working-shelf": "working",
-  "v2-snoozed-shelf": "snoozed",
-  "v2-settled-shelf": "settled",
+  "list-working-shelf": "working",
+  "list-snoozed-shelf": "snoozed",
+  "list-settled-shelf": "settled",
 } as const;
 
 /**
@@ -43,14 +43,21 @@ export function describeThreadDragRows(
 ): ThreadDragRow[] {
   let shelf: "working" | "snoozed" | "settled" | null = null;
   return items.map((item, index): ThreadDragRow => {
-    if (!isThreadListV2ListItem(item)) {
+    if (!isThreadListRowItem(item)) {
       // The sidebar's "Show more" row closes the Settled shelf.
       return { index, key: item.key, kind: "other", section: shelf ?? "active" };
     }
-    if (item.type === "v2-pending") {
+    if (item.type === "list-pending") {
       return { index, key: item.key, kind: "other", section: "pending" };
     }
-    if (item.type !== "v2-thread") {
+    if (
+      item.type === "list-group" ||
+      item.type === "list-project-folder" ||
+      item.type === "list-project-folder-more"
+    ) {
+      return { index, key: item.key, kind: "other", section: shelf ?? "active" };
+    }
+    if (item.type !== "list-thread") {
       shelf = SHELF_SECTIONS[item.type];
       return { index, key: item.key, kind: "shelf", section: shelf };
     }

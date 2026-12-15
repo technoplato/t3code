@@ -113,25 +113,25 @@ const WEB_HISTORY_FILTER_OPTIONS = [
     key: "done" as const,
     hotkey: "2",
     letter: "d",
-    label: msg("Done", { $context: "thread status" }),
+    label: msg({ context: "thread status" })`Done`,
   },
   {
     key: "unread" as const,
     hotkey: "3",
     letter: "u",
-    label: msg("Unread", { $context: "thread history read status" }),
+    label: msg({ context: "thread history read status" })`Unread`,
   },
   {
     key: "working" as const,
     hotkey: "4",
     letter: "w",
-    label: msg("Working", { $context: "thread status" }),
+    label: msg({ context: "thread status" })`Working`,
   },
   {
     key: "snoozed" as const,
     hotkey: "5",
     letter: "s",
-    label: msg("Snoozed", { $context: "thread state" }),
+    label: msg({ context: "thread state" })`Snoozed`,
   },
 ] as const;
 
@@ -210,11 +210,9 @@ export function ThreadHistoryMenuButton({
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const menuState = useThreadHistoryMenuState();
   const isOwnerOpen = menuState.open && menuState.owner === owner;
-  const label = gt("History", { $context: "button that lists recently opened threads" });
+  const label = gt({ context: "button that lists recently opened threads" })`History`;
   const shortcutLabel = shortcutLabelForCommand(keybindings, "navigation.history");
-  const tooltipLabel = shortcutLabel
-    ? gt("History ({shortcut})", { shortcut: shortcutLabel })
-    : label;
+  const tooltipLabel = shortcutLabel ? gt`History (${{ shortcut: shortcutLabel }})` : label;
 
   const triggerRef = (node: HTMLButtonElement | null) => {
     registerThreadHistoryTrigger(node, owner);
@@ -992,16 +990,16 @@ function ThreadHistoryDialogContent({
               )}
               <span className="hidden sm:inline">
                 {menuState.expandAll
-                  ? gt("Compact", { $context: "button to collapse all history previews" })
-                  : gt("Expand all", { $context: "button to expand all history previews" })}
+                  ? gt({ context: "button to collapse all history previews" })`Compact`
+                  : gt({ context: "button to expand all history previews" })`Expand all`}
               </span>
             </Button>
           ) : null}
           <Button
             aria-label={
               menuState.wide
-                ? gt("Standard width", { $context: "button to narrow the history dialog" })
-                : gt("Wider view", { $context: "button to widen the history dialog" })
+                ? gt({ context: "button to narrow the history dialog" })`Standard width`
+                : gt({ context: "button to widen the history dialog" })`Wider view`
             }
             aria-pressed={menuState.wide}
             onClick={toggleThreadHistoryMenuWide}
@@ -1016,13 +1014,13 @@ function ThreadHistoryDialogContent({
             )}
             <span className="hidden sm:inline">
               {menuState.wide
-                ? gt("Standard", { $context: "standard reading width toggle" })
-                : gt("Wider", { $context: "expanded width toggle" })}
+                ? gt({ context: "standard reading width toggle" })`Standard`
+                : gt({ context: "expanded width toggle" })`Wider`}
             </span>
           </Button>
           {shortcutLabel ? <Kbd className="hidden sm:inline-flex">{shortcutLabel}</Kbd> : null}
           <Button
-            aria-label={gt("Close", { $context: "button, closes the dialog" })}
+            aria-label={gt({ context: "button, closes the dialog" })`Close`}
             onClick={closeThreadHistoryMenu}
             size="icon-xs"
             type="button"
@@ -1051,18 +1049,18 @@ function ThreadHistoryDialogContent({
               />
               <input
                 ref={searchInputRef}
-                aria-label={gt("Filter recent threads by text", {
-                  $context: "search input inside history dialog",
-                })}
+                aria-label={gt({
+                  context: "search input inside history dialog",
+                })`Filter recent threads by text`}
                 className="h-8.5 w-full rounded-lg border border-border/75 bg-background/85 pr-9 pl-8.5 text-xs text-foreground placeholder:text-muted-foreground/75 transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
                 onChange={(event) => updateSearchQuery(event.target.value)}
-                placeholder={gt("Search titles, prompts, replies, projects, or branches…")}
+                placeholder={gt`Search titles, prompts, replies, projects, or branches…`}
                 type="text"
                 value={searchQuery}
               />
               {searchQuery.length > 0 ? (
                 <button
-                  aria-label={gt("Clear search", { $context: "clear search input" })}
+                  aria-label={gt({ context: "clear search input" })`Clear search`}
                   className="absolute right-2 inline-flex size-5 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   onClick={() => {
                     updateSearchQuery("");
@@ -1079,7 +1077,7 @@ function ThreadHistoryDialogContent({
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
-                aria-label={gt("Filter recent threads")}
+                aria-label={gt`Filter recent threads`}
                 className="flex flex-wrap items-center gap-1.5"
                 role="group"
               >
@@ -1094,7 +1092,7 @@ function ThreadHistoryDialogContent({
                   onClick={() => applyFilterClear("click")}
                   type="button"
                 >
-                  <span>{gt("All", { $context: "thread history filter" })}</span>
+                  <span>{gt({ context: "thread history filter" })`All`}</span>
                   <span
                     className={cn(
                       "tabular-nums",
@@ -1165,7 +1163,7 @@ function ThreadHistoryDialogContent({
                   onClick={resetAllFilters}
                   type="button"
                 >
-                  {gt("Reset", { $context: "reset history filters and search" })}
+                  {gt({ context: "reset history filters and search" })`Reset`}
                 </button>
               ) : null}
             </div>
@@ -1175,19 +1173,19 @@ function ThreadHistoryDialogContent({
           {filteredRows.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-12 text-center">
               <span className="text-muted-foreground text-sm">
-                {gt("No threads match these filters")}
+                {gt`No threads match these filters`}
               </span>
               <button
                 className="inline-flex cursor-pointer items-center rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 onClick={resetAllFilters}
                 type="button"
               >
-                {gt("Show all")}
+                {gt`Show all`}
               </button>
             </div>
           ) : (
             <div
-              aria-label={gt("Recent threads")}
+              aria-label={gt`Recent threads`}
               className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 py-3"
               role="menu"
             >
@@ -1287,17 +1285,17 @@ function ThreadHistoryDialogContent({
                             ) : null}
                             {presentation.readState === "unread" ? (
                               <span className="inline-flex shrink-0 items-center rounded-full bg-primary/16 px-2 py-0.5 text-2xs font-semibold leading-none text-primary dark:bg-primary/28">
-                                {gt("Unread", { $context: "thread history read status" })}
+                                {gt({ context: "thread history read status" })`Unread`}
                               </span>
                             ) : presentation.readState === "read" ? (
                               <span className="inline-flex shrink-0 items-center rounded-full bg-muted/70 px-2 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85">
-                                {gt("Read", { $context: "thread history read status" })}
+                                {gt({ context: "thread history read status" })`Read`}
                               </span>
                             ) : null}
                             {presentation.isSnoozed ? (
                               <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted/70 px-2 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85">
                                 <AlarmClockIcon aria-hidden="true" className="size-3 shrink-0" />
-                                <span>{gt("Snoozed", { $context: "thread state" })}</span>
+                                <span>{gt({ context: "thread state" })`Snoozed`}</span>
                               </span>
                             ) : null}
                             {activityTimeLabel ? (
@@ -1321,9 +1319,9 @@ function ThreadHistoryDialogContent({
                                 )}
                               >
                                 <span className="font-medium text-foreground/85">
-                                  {gt("You:", {
-                                    $context: "prefix before user's latest prompt in history",
-                                  })}
+                                  {gt({
+                                    context: "prefix before user's latest prompt in history",
+                                  })`You:`}
                                 </span>{" "}
                                 {presentation.latestUserText}
                               </p>
@@ -1336,10 +1334,10 @@ function ThreadHistoryDialogContent({
                                   className="size-3 shrink-0 animate-spin"
                                 />
                                 <span className="shrink-0 font-medium">
-                                  {gt("Now:", {
-                                    $context:
+                                  {gt({
+                                    context:
                                       "prefix before the currently running step in thread history",
-                                  })}
+                                  })`Now:`}
                                 </span>
                                 <span
                                   className={cn(
@@ -1387,10 +1385,9 @@ function ThreadHistoryDialogContent({
                                   className="size-2.5 shrink-0 opacity-75"
                                 />
                                 <span>
-                                  {gt("Visited {time}", {
-                                    time: visitedTimeLabel,
-                                    $context: "relative time when the user last viewed a thread",
-                                  })}
+                                  {gt({
+                                    context: "relative time when the user last viewed a thread",
+                                  })`Visited ${{ time: visitedTimeLabel }}`}
                                 </span>
                               </span>
                             ) : null}
@@ -1403,12 +1400,10 @@ function ThreadHistoryDialogContent({
                           aria-expanded={isExpanded}
                           aria-label={
                             isExpanded
-                              ? gt("Collapse preview", {
-                                  $context: "collapse expanded thread history preview",
-                                })
-                              : gt("Expand preview", {
-                                  $context: "expand thread history preview",
-                                })
+                              ? gt({
+                                  context: "collapse expanded thread history preview",
+                                })`Collapse preview`
+                              : gt({ context: "expand thread history preview" })`Expand preview`
                           }
                           className="absolute top-2.5 right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                           onClick={() => toggleCardExpanded(key)}
@@ -1433,33 +1428,33 @@ function ThreadHistoryDialogContent({
             <div className="flex flex-wrap items-center gap-3">
               <span className="inline-flex items-center gap-1">
                 <Kbd>↑↓</Kbd>
-                <span>{gt("Navigate", { $context: "keyboard hint in history dialog" })}</span>
+                <span>{gt({ context: "keyboard hint in history dialog" })`Navigate`}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <Kbd>↵</Kbd>
-                <span>{gt("Open", { $context: "keyboard hint in history dialog" })}</span>
+                <span>{gt({ context: "keyboard hint in history dialog" })`Open`}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <Kbd>/</Kbd>
-                <span>{gt("Search", { $context: "keyboard hint in history dialog" })}</span>
+                <span>{gt({ context: "keyboard hint in history dialog" })`Search`}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <Kbd>1–5</Kbd>
-                <span>{gt("Filter", { $context: "keyboard hint in history dialog" })}</span>
+                <span>{gt({ context: "keyboard hint in history dialog" })`Filter`}</span>
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <span className="inline-flex items-center gap-1">
                 <Kbd>E</Kbd>
-                <span>{gt("Expand", { $context: "keyboard hint to expand selected card" })}</span>
+                <span>{gt({ context: "keyboard hint to expand selected card" })`Expand`}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <Kbd>⇧E</Kbd>
-                <span>{gt("All", { $context: "keyboard hint to expand all cards" })}</span>
+                <span>{gt({ context: "keyboard hint to expand all cards" })`All`}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <Kbd>⇧W</Kbd>
-                <span>{gt("Width", { $context: "keyboard hint to toggle dialog width" })}</span>
+                <span>{gt({ context: "keyboard hint to toggle dialog width" })`Width`}</span>
               </span>
             </div>
           </div>

@@ -1,16 +1,12 @@
 import type { EnvironmentId } from "@t3tools/contracts";
+import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-import type { ThreadFeedActivity } from "../../lib/threadActivity";
-
 type Children = { children?: ReactNode };
 
-vi.mock("expo-haptics", () => ({
-  selectionAsync: () => Promise.resolve(),
-}));
 vi.mock("react-native", () => ({
   View: ({ children }: Children) => <div>{children}</div>,
   Pressable: (props: Children & { accessibilityRole?: string; onPress?: () => void }) => (
@@ -27,31 +23,33 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: Children) => <span>{children}</span>,
 }));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../../components/ProviderIcon", () => ({
-  ProviderIcon: () => null,
-  ProviderInstanceIcon: () => null,
-}));
-vi.mock("../../state/server", () => ({ serverEnvironment: { configValueAtom: () => ({}) } }));
 vi.mock("../../state/threads", () => ({ environmentThreadDetails: { threadAtom: () => ({}) } }));
-vi.mock("../../state/entities", () => ({ useServerConfigs: () => new Map() }));
 vi.mock("../../state/linkedThread", () => ({
   useLinkedThreadReach: () => ({ ownConnection: null, isLinked: () => false }),
 }));
 vi.mock("./SubagentRow", () => ({
-  SubagentRow: (props: { subagent: { title: string } }) => <p>{props.subagent.title}</p>,
+  SubagentProviderMark: () => null,
+  useSubagentProvider: () => null,
 }));
-vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 0 }));
-vi.mock("./threadAgentsPresentation", () => ({ subagentThreadTarget: () => null }));
+vi.mock("./SubagentStatusDot", () => ({
+  SubagentStatusDot: () => null,
+}));
+vi.mock("./use-visible-second-clock", () => ({ useVisibleElapsedClock: () => 0 }));
 vi.mock("./work-log-layout", () => ({
   WorkLogBlock: ({ children }: Children) => <section>{children}</section>,
+  WorkLogIconSlot: ({ children }: Children) => <span>{children}</span>,
+  WorkLogPressable: (props: Children & { accessibilityRole?: string; onPress?: () => void }) => (
+    <div data-role={props.accessibilityRole} onClick={props.onPress}>
+      {props.children}
+    </div>
+  ),
 }));
 vi.mock("./thread-inspector-navigation", () => ({ useOpenThreadInspector: () => () => false }));
 vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThreadRead: () => () => {} }));
 
 import { ThreadSubagentGroup } from "./thread-subagent-group";
 
-const agent = (id: string, title: string) =>
+const agentActivity = (id: string, title: string) =>
   ({
     id,
     projectedItem: {
@@ -66,34 +64,41 @@ const agent = (id: string, title: string) =>
         completedAt: null,
       },
     },
-  }) as unknown as ThreadFeedActivity;
+  }) as unknown as Extract<ThreadFeedEntry, { type: "activity-group" }>["activities"][number];
 
-it("a subagent group the setting opened shows its agents and closes on the first tap", () => {
+it("renders subagent rows directly and toggles expansion when a toggle is present", () => {
   const container = document.createElement("div");
   const root = createRoot(container);
   using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
-  const onToggleRow = vi.fn();
-  const group = (expandedRows: Record<string, boolean>, expandToolCallsByDefault: boolean) => (
-    <ThreadSubagentGroup
-      activities={[agent("agent-1", "Review the diff"), agent("agent-2", "Run the tests")]}
-      environmentId={"env-1" as EnvironmentId}
-      anchorKey="group-1"
-      expandedRows={expandedRows}
-      expandToolCallsByDefault={expandToolCallsByDefault}
-      iconSubtleColor="#000"
-      onToggleRow={onToggleRow}
-    />
+  const onToggle = vi.fn();
+  const entry = {
+    type: "activity-group",
+    id: "group-1",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    runId: null,
+    activities: [
+      agentActivity("agent-1", "Review the diff"),
+      agentActivity("agent-2", "Run the tests"),
+    ],
+    agentToggle: {
+      groupId: "group-1",
+      count: 2,
+      expanded: false,
+      summary: "2 more agents",
+    },
+  } as unknown as Extract<ThreadFeedEntry, { type: "activity-group" }>;
+
+  act(() =>
+    root.render(
+      <ThreadSubagentGroup
+        entry={entry}
+        environmentId={"env-1" as EnvironmentId}
+        onToggle={onToggle}
+      />,
+    ),
   );
-
-  act(() => root.render(group({}, false)));
-  expect(container.textContent).not.toContain("Review the diff");
-
-  act(() => root.render(group({}, true)));
   expect(container.textContent).toContain("Review the diff");
+  expect(container.textContent).toContain("Run the tests");
   act(() => container.querySelector<HTMLElement>('[data-role="button"]')!.click());
-  // The feed flips the state it is told; without it, a group opened by the setting would reopen.
-  expect(onToggleRow).toHaveBeenCalledWith("group-1", "group-1", undefined, true);
-
-  act(() => root.render(group({ "group-1": false }, true)));
-  expect(container.textContent).not.toContain("Review the diff");
+  expect(onToggle).toHaveBeenCalledWith("group-1", "group-1");
 });

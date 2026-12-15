@@ -406,7 +406,7 @@ function InlinePdfThumbnailTile({
         </span>
         {pageCount && pageCount > 0 ? (
           <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded border border-border/60 bg-background/85 px-1.5 py-0.5 text-3xs font-medium tabular-nums leading-none text-muted-foreground">
-            {gt("{count} p", { count: pageCount, $context: "abbreviated PDF page count" })}
+            {gt({ context: "abbreviated PDF page count" })`${{ count: pageCount }} p`}
           </span>
         ) : null}
       </div>
@@ -533,7 +533,7 @@ function InlineMarkdownThumbnailTile({
             </div>
           ) : preview?.empty ? (
             <div className="flex size-full items-center justify-center text-2xs text-muted-foreground/75">
-              {gt("Empty")}
+              {gt`Empty`}
             </div>
           ) : (
             <div
@@ -687,11 +687,11 @@ export const TimelineInlineAssetPreviews = memo(function TimelineInlineAssetPrev
         <button
           type="button"
           onClick={() => openThreadArtifactsDialog(ctx.threadRef!)}
-          aria-label={gt("All artifacts")}
+          aria-label={gt`All artifacts`}
           className={cn(TILE_CLASS, "items-center justify-center gap-1.5 bg-muted/25")}
         >
           <LayersIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-          <span className="text-xs font-medium text-foreground">{gt("All artifacts")}</span>
+          <span className="text-xs font-medium text-foreground">{gt`All artifacts`}</span>
         </button>
       ) : null}
     </div>

@@ -5,7 +5,7 @@ vi.mock("../../lib/composerImageGallery", () => ({
   composerImageGallery: () => [],
 }));
 
-import type { ThreadFeedEntry } from "../../lib/threadActivity";
+import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 import { threadFeedImageGallery } from "./messageImageGallery";
 
 const envId = EnvironmentId.make("env-1");

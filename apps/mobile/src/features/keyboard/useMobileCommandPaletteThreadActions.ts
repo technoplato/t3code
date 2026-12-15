@@ -60,9 +60,9 @@ import { useThreadListActions } from "../home/useThreadListActions";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { readThreadShell, waitForThreadShell } from "../threads/threadForkNavigation";
 import {
-  resolveThreadListV2SnoozeMenuSelection,
-  resolveThreadListV2SnoozePresets,
-} from "../threads/threadListV2";
+  resolveThreadListSnoozeMenuSelection,
+  resolveThreadListSnoozePresets,
+} from "../threads/threadList";
 import type { CommandPaletteItem } from "./commandPaletteItems";
 
 function isThinkingVisibility(value: string): value is ThinkingVisibility {
@@ -71,15 +71,19 @@ function isThinkingVisibility(value: string): value is ThinkingVisibility {
 
 function resolveSnoozeSelectionAtNow(
   event: string,
-  displayedPresets: ReadonlyArray<ReturnType<typeof resolveThreadListV2SnoozePresets>[number]>,
-  presets: Parameters<typeof resolveThreadListV2SnoozeMenuSelection>[0]["presets"],
+  displayedPresets: ReadonlyArray<ReturnType<typeof resolveThreadListSnoozePresets>[number]>,
+  presets: Parameters<typeof resolveThreadListSnoozeMenuSelection>[0]["presets"],
+  m: Parameters<typeof resolveThreadListSnoozeMenuSelection>[1],
 ) {
-  return resolveThreadListV2SnoozeMenuSelection({
-    event,
-    displayedPresets,
-    now: new Date(),
-    presets,
-  });
+  return resolveThreadListSnoozeMenuSelection(
+    {
+      event,
+      displayedPresets,
+      now: new Date(),
+      presets,
+    },
+    m,
+  );
 }
 
 function mobileIconFor(icon: CurrentThreadPaletteIcon): AppSymbolName {
@@ -177,7 +181,7 @@ export function useMobileCommandPaletteThreadActions(input: {
   const canSnoozeNow =
     configLoaded && !isSnoozed && !isSettled && canSnooze(activeThread, { now: nowIso });
   const snoozePresets = canSnoozeNow
-    ? resolveThreadListV2SnoozePresets(
+    ? resolveThreadListSnoozePresets(
         {
           secondary: "snooze",
           now: nowIso,
@@ -362,13 +366,14 @@ export function useMobileCommandPaletteThreadActions(input: {
         actionId,
         snoozePresets,
         serverConfig?.settings.snoozePresets,
+        m,
       );
       if (selection._tag === "selected") {
         void snoozeThread(activeThread, selection.preset.snoozedUntil);
       } else if (selection._tag === "expired") {
         Dialog.alert(
-          gt("Could not snooze thread"),
-          gt("That snooze time has passed. Choose another time."),
+          gt`Could not snooze thread`,
+          gt`That snooze time has passed. Choose another time.`,
         );
       }
       return;
@@ -392,18 +397,16 @@ export function useMobileCommandPaletteThreadActions(input: {
           if (isAtomCommandInterrupted(result)) return;
           if (result._tag !== "Success") {
             Dialog.alert(
-              gt("Could not confirm fork"),
-              gt("Reconnect and check the thread list before trying again."),
+              gt`Could not confirm fork`,
+              gt`Reconnect and check the thread list before trying again.`,
             );
             return;
           }
           const targetThreadReady = await waitForThreadShell(targetRef);
           if (!targetThreadReady) {
             Dialog.alert(
-              gt("Fork created"),
-              gt(
-                "Its thread data did not reach this client. Reconnect and try opening it from the thread list.",
-              ),
+              gt`Fork created`,
+              gt`Its thread data did not reach this client. Reconnect and try opening it from the thread list.`,
             );
             return;
           }

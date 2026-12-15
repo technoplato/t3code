@@ -1,6 +1,6 @@
 import type { WorkLogScrollHeight } from "@t3tools/contracts/settings";
 
-import type { ThreadFeedActivity } from "../../lib/threadActivity";
+import type { ThreadFeedActivity } from "@t3tools/client-runtime/work-log/thread-feed";
 
 const REASONING_MAX_HEIGHT_DEFAULT = 384;
 const REASONING_MAX_HEIGHT_TALL = 560;

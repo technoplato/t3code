@@ -44,6 +44,7 @@ export function AndroidScreenHeader(props: {
   readonly title: string;
   readonly titleContent?: ReactNode;
   readonly subtitle?: string | null;
+  readonly subtitleAccent?: boolean;
   readonly actions?: ReadonlyArray<AndroidHeaderAction>;
   readonly leading?: ReactNode;
   readonly trailing?: ReactNode;
@@ -99,7 +100,7 @@ export function AndroidScreenHeader(props: {
                   >
                     {(open) => (
                       <IconButton
-                        accessibilityLabel={gt("Navigate up")}
+                        accessibilityLabel={gt`Navigate up`}
                         icon="arrow.left"
                         tintColorClassName="accent-header-foreground"
                         onPress={props.onBack}
@@ -109,7 +110,7 @@ export function AndroidScreenHeader(props: {
                   </AndroidAnchoredMenu>
                 ) : (
                   <IconButton
-                    accessibilityLabel={gt("Navigate up")}
+                    accessibilityLabel={gt`Navigate up`}
                     icon="arrow.left"
                     tintColorClassName="accent-header-foreground"
                     onPress={props.onBack}
@@ -147,7 +148,11 @@ export function AndroidScreenHeader(props: {
               </NativeText>
               {props.subtitle ? (
                 <NativeText
-                  color={colors["--color-foreground-muted"]}
+                  color={
+                    props.subtitleAccent
+                      ? colors["--color-primary-text"]
+                      : colors["--color-foreground-muted"]
+                  }
                   maxLines={1}
                   overflow="ellipsis"
                   style={subtitleTypography}
@@ -200,7 +205,7 @@ export function AndroidScreenHeader(props: {
                 >
                   {(open) => (
                     <IconButton
-                      accessibilityLabel={gt("More actions")}
+                      accessibilityLabel={gt`More actions`}
                       icon="ellipsis"
                       tintColorClassName="accent-header-foreground"
                       onPress={open}

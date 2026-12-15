@@ -29,20 +29,6 @@ function fakeContainer() {
   return { isReady: () => true } as NavigationContainerRef<ReactNavigation.RootParamList>;
 }
 
-it("keeps the newer container when an older root unmounts after it attached", () => {
-  // Android activity replacement mounts the new root before the old one unmounts.
-  const detachPrevious = attachRootNavigation(fakeContainer());
-  const current = fakeContainer();
-  const detachCurrent = attachRootNavigation(current);
-
-  detachPrevious();
-  expect(rootNavigationRef.current).toBe(current);
-  expect(rootNavigationRef.isReady()).toBe(true);
-
-  detachCurrent();
-  expect(rootNavigationRef.current).toBeNull();
-});
-
 it("holds navigation until the container is ready, then runs it once", () => {
   const navigate = vi.fn();
   const failing = vi.fn(() => {

@@ -1,4 +1,5 @@
 import { useGT, useLocale, useMessages } from "gt-react-native";
+import { iosThreadMenuTitle } from "@t3tools/client-runtime/mobile-thread-title";
 
 import { Toolbar } from "./Toolbar";
 import { AppActivityIndicator } from "./AppActivityIndicator";
@@ -33,6 +34,8 @@ import { resolveIosAppBarTrailing, resolveIosBarWidth } from "./appBarTrailing.i
 import type { AppSymbolName } from "./AppSymbol";
 import { useNativeMailSearchToolbar } from "../../native/use-native-mail-search-toolbar";
 import { useControlTheme } from "./useControlTheme";
+
+export const listSearchMode = "inline";
 
 function iosIcon(icon: AppSymbolName) {
   return typeof icon === "string" ? icon : icon.ios;
@@ -142,10 +145,6 @@ export function AppBar(props: AppBarProps) {
   // Keep UIKit's native system back button whenever the stack can pop so edge and iOS 26
   // full-content swipe-back gestures stay intact on collapsed split and card stacks.
   const customBack = rootBack;
-  const compose =
-    layout.usesSplitView && !(usesNativeWorkspaceColumns && isDuoDevice(deviceType))
-      ? props.onCompose
-      : undefined;
   const { themeVariables } = useAppearancePreferences();
   const { colors } = useControlTheme();
   const usesNativeMailSearchToolbar = useNativeMailSearchToolbar();
@@ -180,7 +179,6 @@ export function AppBar(props: AppBarProps) {
     : (customBack ? 1 : 0) +
       (splitBack ? 1 : 0) +
       (sidebarToggle ? 1 : 0) +
-      (compose ? 1 : 0) +
       (headerBackVisible && navigation?.canGoBack() ? 1 : 0);
   const reservedTrailingCount =
     (props.trailing ? 1 : 0) + (props.confirm ? 1 : 0) + (closeInspector ? 1 : 0);
@@ -209,7 +207,7 @@ export function AppBar(props: AppBarProps) {
     reservedTrailingCount,
     hasTitle: Boolean(props.title) || props.titleMenu !== undefined,
     forceOverflowAll,
-    moreActionsTitle: gt("More actions"),
+    moreActionsTitle: gt`More actions`,
     resolveIcon: iosIcon,
   });
   // Where the mail toolbar isn't used, the Duo keeps search at the bottom of the pane like its
@@ -221,6 +219,15 @@ export function AppBar(props: AppBarProps) {
     isDuoDevice(deviceType);
   const nativeTitleMenu = iosTitleMenu(props.titleMenu);
   if (props.embedded || props.sheet) return null;
+  const { title, subtitle } =
+    props.titleMenu?.items.length && !forceOverflowAll
+      ? iosThreadMenuTitle(
+          props.title,
+          props.subtitle ?? "",
+          props.titleMenu.paneWidth ?? barWidth,
+          actions.length + visibleMenus.length,
+        )
+      : props;
   return (
     <>
       <NativeStackScreenOptions
@@ -228,9 +235,12 @@ export function AppBar(props: AppBarProps) {
         options={{
           headerShown: !barHidden,
           headerBackVisible,
-          ...(props.guardBack ? { gestureEnabled: false } : undefined),
-          title: props.title,
-          unstable_headerSubtitle: props.subtitle || undefined,
+          ...(props.guardBack !== undefined ? { gestureEnabled: !props.guardBack } : undefined),
+          title,
+          unstable_headerSubtitle: subtitle || undefined,
+          headerSubtitleStyle: props.subtitleAccent
+            ? { color: colors["--color-primary-text"], fontSize: 13 }
+            : undefined,
           unstable_headerTitleMenu: nativeTitleMenu,
           ...(props.matchSearchSurface
             ? { contentStyle: { backgroundColor: themeVariables["--color-sheet-solid"] } }
@@ -275,6 +285,7 @@ export function AppBar(props: AppBarProps) {
                       ref: searchBarRef,
                       onChangeText: (event) => reportSearchText(event.nativeEvent.text),
                       onCancelButtonPress: () => reportSearchText(""),
+                      onSearchButtonPress: search.onSubmit,
                     },
               }
             : undefined),
@@ -285,16 +296,16 @@ export function AppBar(props: AppBarProps) {
         <Toolbar placement="left">
           <Toolbar.Button
             icon="xmark"
-            accessibilityLabel={props.closeAccessibilityLabel ?? gt("Close")}
+            accessibilityLabel={props.closeAccessibilityLabel ?? gt`Close`}
             onPress={props.onClose}
           />
         </Toolbar>
-      ) : customBack || splitBack || sidebarToggle || compose ? (
+      ) : customBack || splitBack || sidebarToggle ? (
         <Toolbar placement="left">
           {customBack ? (
             props.backMenu ? (
               createNativeHeaderBackMenuButton({
-                accessibilityLabel: gt("Back"),
+                accessibilityLabel: gt`Back`,
                 icon: "chevron.left",
                 onPress: customBack,
                 menu: props.backMenu,
@@ -303,7 +314,7 @@ export function AppBar(props: AppBarProps) {
               })
             ) : (
               <ScreenHeaderButton
-                accessibilityLabel={gt("Back")}
+                accessibilityLabel={gt`Back`}
                 icon="chevron.left"
                 onPress={customBack}
                 separateBackground
@@ -331,15 +342,6 @@ export function AppBar(props: AppBarProps) {
               icon={sidebarToggle.icon}
               onPress={sidebarToggle.onPress}
               separateBackground={splitBack ? splitBack.separateBackground : true}
-            />
-          ) : null}
-          {compose ? (
-            <ScreenHeaderButton
-              accessibilityLabel={gt("New task")}
-              label={gt("New task")}
-              icon="square.and.pencil"
-              onPress={compose}
-              separateBackground
             />
           ) : null}
         </Toolbar>
@@ -395,7 +397,7 @@ export function AppBar(props: AppBarProps) {
           ) : null}
           {closeInspector ? (
             <ScreenHeaderButton
-              accessibilityLabel={gt("Close inspector")}
+              accessibilityLabel={gt`Close inspector`}
               icon="xmark"
               onPress={closeInspector}
               separateBackground

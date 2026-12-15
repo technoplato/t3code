@@ -1,4 +1,4 @@
-import { msg, T, useGT, useMessages } from "gt-react-native";
+import { msg, T, useGT, useMessages, type Msg } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import {
   resolveGlobalThinkingVisibility,
@@ -28,21 +28,21 @@ import { SettingsSwitchRow } from "../../components/SettingsSwitchRow";
 
 const TOOL_CALL_VISIBILITY_OPTIONS: ReadonlyArray<{
   readonly value: ToolCallVisibility;
-  readonly label: string;
+  readonly label: string | Msg;
 }> = [
   { value: "showAll", label: msg("Show all") },
   { value: "hideSuccessful", label: msg("Hide successful") },
   { value: "hideAll", label: msg("Hide all") },
-  { value: "zen", label: msg("Zen", { $context: "tool call visibility: only final answers" }) },
+  { value: "zen", label: msg({ context: "tool call visibility: only final answers" })`Zen` },
 ];
 
 const THINKING_VISIBILITY_OPTIONS: ReadonlyArray<{
   readonly value: ThinkingVisibility;
-  readonly label: string;
+  readonly label: string | Msg;
 }> = [
-  { value: "expanded", label: msg("Expanded", { $context: "thinking visibility state" }) },
-  { value: "collapsed", label: msg("Collapsed", { $context: "thinking visibility state" }) },
-  { value: "hidden", label: msg("Hidden", { $context: "thinking visibility state" }) },
+  { value: "expanded", label: msg({ context: "thinking visibility state" })`Expanded` },
+  { value: "collapsed", label: msg({ context: "thinking visibility state" })`Collapsed` },
+  { value: "hidden", label: msg({ context: "thinking visibility state" })`Hidden` },
 ];
 
 const WORK_LOG_SCROLL_HEIGHT_OPTIONS: ReadonlyArray<{
@@ -82,7 +82,7 @@ export function ToolCallsAppearanceSection() {
   return (
     <View className="gap-4">
       <View className="gap-2">
-        <SettingsSection title={gt("Tool calls in chat")}>
+        <SettingsSection title={gt`Tool calls in chat`}>
           {TOOL_CALL_VISIBILITY_OPTIONS.map((option, index) => (
             <ListChoiceRow
               key={option.value}
@@ -105,7 +105,7 @@ export function ToolCallsAppearanceSection() {
       </View>
 
       <View className="gap-2">
-        <SettingsSection title={gt("Thinking in chat")}>
+        <SettingsSection title={gt`Thinking in chat`}>
           {THINKING_VISIBILITY_OPTIONS.map((option, index) => (
             <ListChoiceRow
               key={option.value}
@@ -132,15 +132,13 @@ export function ToolCallsAppearanceSection() {
       </View>
 
       <View className="gap-2">
-        <SettingsSection title={gt("Default expansion")}>
+        <SettingsSection title={gt`Default expansion`}>
           <SettingsSwitchRow
-            label={gt("Expand tool calls by default")}
+            label={gt`Expand tool calls by default`}
             subtitle={
               toolCallsHidden
-                ? gt("Tool calls are currently hidden by Tool calls in chat")
-                : gt(
-                    "Open tool call groups, each tool call and subagent group, and completed turn summaries automatically",
-                  )
+                ? gt`Tool calls are currently hidden by Tool calls in chat`
+                : gt`Open tool call groups, each tool call and subagent group, and completed turn summaries automatically`
             }
             value={toolCallDisplay._tag === "visible" && toolCallDisplay.expandByDefault}
             disabled={!loaded || toolCallsHidden}
@@ -150,10 +148,8 @@ export function ToolCallsAppearanceSection() {
             }}
           />
           <SettingsSwitchRow
-            label={gt("Show inline preview thumbnails by default")}
-            subtitle={gt(
-              "Show compact thumbnail previews for linked images, GIFs, PDF first pages, and Markdown documents beneath messages",
-            )}
+            label={gt`Show inline preview thumbnails by default`}
+            subtitle={gt`Show compact thumbnail previews for linked images, GIFs, PDF first pages, and Markdown documents beneath messages`}
             value={expandInlineAssetsByDefault}
             disabled={!loaded}
             onValueChange={(value) => {
@@ -165,7 +161,7 @@ export function ToolCallsAppearanceSection() {
       </View>
 
       <View className="gap-2">
-        <SettingsSection title={gt("Activity scroll box height")}>
+        <SettingsSection title={gt`Activity scroll box height`}>
           {WORK_LOG_SCROLL_HEIGHT_OPTIONS.map((option, index) => (
             <ListChoiceRow
               key={option.value}

@@ -4,6 +4,7 @@ import {
   deriveTimelineEntriesFromVisibleTurnItemsWithState,
   type TimelineEntriesInput,
   type TimelineEntriesProjection,
+  type TimelineEntry,
 } from "../session-logic";
 import type { ChatMessage } from "../types";
 
@@ -12,6 +13,7 @@ function sameRefArray<T>(
   right: ReadonlyArray<T> | undefined,
 ): boolean {
   if (left === right) return true;
+  if ((left?.length ?? 0) === 0 && (right?.length ?? 0) === 0) return true;
   if (!left || !right || left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
     if (!Object.is(left[index], right[index])) return false;
@@ -24,6 +26,7 @@ function sameChatMessages(
   right: ReadonlyArray<ChatMessage> | undefined,
 ): boolean {
   if (left === right) return true;
+  if ((left?.length ?? 0) === 0 && (right?.length ?? 0) === 0) return true;
   if (!left || !right || left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
     const a = left[index];
@@ -52,6 +55,7 @@ function sameStringMap(
   right: ReadonlyMap<string, string> | undefined,
 ): boolean {
   if (left === right) return true;
+  if ((left?.size ?? 0) === 0 && (right?.size ?? 0) === 0) return true;
   if (!left || !right || left.size !== right.size) return false;
   for (const [key, value] of left) {
     if (right.get(key) !== value) return false;
@@ -77,27 +81,77 @@ export function sameTimelineEntriesInput(
   );
 }
 
+interface ProjectedTimeline {
+  readonly threadKey: string | null;
+  readonly locale: string;
+  readonly customResolve: TimelineEntriesInput["resolve"];
+  readonly projection: TimelineEntriesProjection;
+}
+
+function createTimelineProjector() {
+  let current: ProjectedTimeline | undefined;
+  // Require both the snapshot rows and the remembered timeline to stay alive so
+  // neither cache extends the lifetime of the other.
+  const byRows = new WeakMap<
+    TimelineEntriesInput["visibleTurnItems"],
+    WeakMap<ReadonlyArray<TimelineEntry>, ProjectedTimeline>
+  >();
+  return (
+    threadKey: string | null,
+    locale: string,
+    customResolve: TimelineEntriesInput["resolve"],
+    input: TimelineEntriesInput,
+    remembered: ReadonlyArray<TimelineEntry> | null | undefined,
+  ) => {
+    if (current?.threadKey !== threadKey) {
+      if (current && remembered !== undefined) {
+        const { input: before, entries } = current.projection;
+        if (
+          entries.length > 0 &&
+          before.optimisticMessages.length === 0 &&
+          (before.anchoredMessages?.length ?? 0) === 0 &&
+          (before.attachmentUrlById?.size ?? 0) === 0
+        ) {
+          byRows.set(before.visibleTurnItems, new WeakMap([[entries, current]]));
+        }
+      }
+      const cached = remembered ? byRows.get(input.visibleTurnItems)?.get(remembered) : undefined;
+      current =
+        cached && cached.locale === locale && cached.customResolve === customResolve
+          ? cached
+          : undefined;
+    }
+    const previous =
+      current?.threadKey === threadKey &&
+      current.locale === locale &&
+      current.customResolve === customResolve
+        ? current.projection
+        : null;
+    if (previous && sameTimelineEntriesInput(previous.input, input)) return previous.entries;
+    const projection = deriveTimelineEntriesFromVisibleTurnItemsWithState(input, previous);
+    current = { threadKey, locale, customResolve, projection };
+    return projection.entries;
+  };
+}
+
 export function useIncrementalTimelineEntries(
   threadKey: string | null,
   timelineInput: TimelineEntriesInput,
+  remembered?: ReadonlyArray<TimelineEntry> | null,
 ): TimelineEntriesProjection["entries"] {
   // Keyed on the locale: without a GTProvider, useMessages() returns a new function every render.
   const locale = useLocale();
   const resolve = useMessages();
-  const input = { ...timelineInput, resolve: timelineInput.resolve ?? resolve };
-  const [state, setState] = useState(() => ({
+  const [project] = useState(createTimelineProjector);
+  return project(
     threadKey,
     locale,
-    projection: deriveTimelineEntriesFromVisibleTurnItemsWithState(input),
-  }));
-  const reusable = state.threadKey === threadKey && state.locale === locale;
-  if (reusable && sameTimelineEntriesInput(state.projection.input, input)) {
-    return state.projection.entries;
-  }
-  const projection = deriveTimelineEntriesFromVisibleTurnItemsWithState(
-    input,
-    reusable ? state.projection : null,
+    timelineInput.resolve,
+    {
+      ...timelineInput,
+      resolve: timelineInput.resolve ?? resolve,
+      locale,
+    },
+    remembered,
   );
-  setState({ threadKey, locale, projection });
-  return projection.entries;
 }

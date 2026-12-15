@@ -150,7 +150,7 @@ export function useThreadHistoryAction(currentThread: ScopedThreadRef | null = n
   const openHistory = useOpenThreadHistorySheet(currentThread);
   return {
     identifier: "thread-history",
-    accessibilityLabel: gt("History", { $context: "button that lists recently opened threads" }),
+    accessibilityLabel: gt({ context: "button that lists recently opened threads" })`History`,
     icon: "clock.arrow.circlepath",
     visibilityPriority: "high",
     separateBackground: false,
@@ -184,7 +184,7 @@ export function useThreadHistoryMenu(currentThread: ScopedThreadRef | null = nul
   );
 
   return {
-    title: gt("History", { $context: "button that lists recently opened threads" }),
+    title: gt({ context: "button that lists recently opened threads" })`History`,
     icon: "clock.arrow.circlepath",
     items,
   };
