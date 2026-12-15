@@ -13081,6 +13081,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ...(activeActivity !== undefined ? { activeActivity } : {}),
           };
         }
+        yield* Effect.annotateCurrentSpan({
+          "t3.perf.requested_threads": uniqueThreadIds.length,
+          "t3.perf.returned_previews": Object.keys(previews).length,
+        });
         return previews;
       },
       Effect.mapError(shellSnapshotReadError),

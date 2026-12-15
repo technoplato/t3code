@@ -1,6 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
+import { markMobileThreadOpenIntent } from "../../observability/perfTelemetry";
 import { startOpeningEnvironmentThread } from "../../../state/threads";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { workspaceTabOf } from "./workspace-tabs-state";
@@ -19,6 +20,7 @@ export function startOpeningDetail(detail: WorkspaceDetail) {
   const environmentId = first(detail.params?.environmentId);
   const threadId = first(detail.params?.threadId);
   if (environmentId && threadId) {
+    markMobileThreadOpenIntent(`${environmentId}:${threadId}`, "workspace-select");
     startOpeningEnvironmentThread(EnvironmentId.make(environmentId), ThreadId.make(threadId));
   }
 }

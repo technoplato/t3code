@@ -3,9 +3,10 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import { createBrowserHistory, createHashHistory } from "@tanstack/react-router";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { getMessages, msg, onLocaleChange } from "gt-react";
 
@@ -37,7 +38,8 @@ import { startDefaultThemeAdoption } from "./hooks/useDefaultTheme";
 import { startEnvironmentThemeRepaint } from "./hooks/useEnvironmentTheme";
 import { startThemeBackground } from "./themeBackground";
 import { readLocalStorageValue, subscribeLocalStorageKey } from "./hooks/useLocalStorage";
-import { startHostEnvironmentLookup } from "./state/primaryEnvironment";
+import { primaryEnvironmentIdAtom, startHostEnvironmentLookup } from "./state/primaryEnvironment";
+import { markAppBootMilestone } from "./observability/perfTelemetry";
 import {
   getClientSettings,
   startModelPreferencesMigration,
@@ -259,6 +261,56 @@ function startThreadOverlayRetention(router: AppRouter): void {
   });
 }
 
+/** Records when the primary environment shell hydrates from cache and goes live on app boot. */
+function startAppBootShellTelemetry(): void {
+  let seenCached = false;
+  let unsubShell: (() => void) | null = null;
+  let unsubPrimary: (() => void) | null = null;
+
+  const stop = () => {
+    unsubShell?.();
+    unsubPrimary?.();
+    unsubShell = null;
+    unsubPrimary = null;
+  };
+
+  const watchPrimary = (environmentId: EnvironmentId | null) => {
+    if (environmentId === null) return;
+    unsubPrimary?.();
+    unsubPrimary = null;
+    const inspect = () => {
+      const shell = appAtomRegistry.get(environmentShell.stateValueAtom(environmentId));
+      const threadCount = Option.isSome(shell.snapshot)
+        ? shell.snapshot.value.threads.length
+        : undefined;
+      if (shell.status === "cached" && !seenCached) {
+        seenCached = true;
+        markAppBootMilestone("shell-cached", {
+          coldCache: false,
+          ...(threadCount !== undefined ? { shellThreadCount: threadCount } : {}),
+        });
+      } else if (shell.status === "live") {
+        markAppBootMilestone("shell-live", {
+          coldCache: !seenCached,
+          ...(threadCount !== undefined ? { shellThreadCount: threadCount } : {}),
+        });
+        stop();
+      }
+    };
+    unsubShell = appAtomRegistry.subscribe(
+      environmentShell.stateValueAtom(environmentId),
+      inspect,
+      {
+        immediate: true,
+      },
+    );
+  };
+
+  unsubPrimary = appAtomRegistry.subscribe(primaryEnvironmentIdAtom, watchPrimary, {
+    immediate: true,
+  });
+}
+
 /**
  * Starts every app-lifetime service once, before the first render, and returns the router.
  * They run for the life of the page, so their disposers are dropped here.
@@ -285,6 +337,7 @@ export function startAppServices(): AppRouter {
   startKeybindingsUpdateToasts();
   startThreadNotifications(appAtomRegistry, router);
   startHostEnvironmentLookup();
+  startAppBootShellTelemetry();
   appAtomRegistry.subscribe(primaryRelayTracingAllowedAtom, setServerRelayTelemetry, {
     immediate: true,
   });

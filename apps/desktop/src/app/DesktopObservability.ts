@@ -1,8 +1,12 @@
 import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
 import {
+  DESKTOP_PERF_TRACE_FILE_NAME,
   makeLocalFileTracer,
+  makeTeeTraceSink,
   makeTraceSink,
   nodeProcessRuntimeAttributes,
+  PERF_TRACE_MAX_BYTES,
+  PERF_TRACE_MAX_FILES,
   processServiceInstanceId,
   type SignalExport,
 } from "@t3tools/shared/observability";
@@ -695,12 +699,19 @@ const layerTelemetry = Layer.unwrap(
     const layerTracer = Layer.unwrap(
       Effect.gen(function* () {
         const tracePath = environment.path.join(environment.logDir, "desktop.trace.ndjson");
-        const sink = yield* makeTraceSink({
+        const primarySink = yield* makeTraceSink({
           filePath: tracePath,
           maxBytes: DESKTOP_LOG_FILE_MAX_BYTES,
           maxFiles: DESKTOP_LOG_FILE_MAX_FILES,
           batchWindowMs: DESKTOP_TRACE_BATCH_WINDOW_MS,
         });
+        const perfSink = yield* makeTraceSink({
+          filePath: environment.path.join(environment.logDir, DESKTOP_PERF_TRACE_FILE_NAME),
+          maxBytes: PERF_TRACE_MAX_BYTES,
+          maxFiles: PERF_TRACE_MAX_FILES,
+          batchWindowMs: DESKTOP_TRACE_BATCH_WINDOW_MS,
+        });
+        const sink = makeTeeTraceSink(primarySink, perfSink);
         // Unscoped: Electron can exit without closing the app scope, e.g. when the display drops.
         process.once("exit", sink.flushSync);
         const delegate =
@@ -722,6 +733,7 @@ const layerTelemetry = Layer.unwrap(
           maxFiles: DESKTOP_LOG_FILE_MAX_FILES,
           batchWindowMs: DESKTOP_TRACE_BATCH_WINDOW_MS,
           sink,
+          sampleRoutineSpans: true,
           ...(delegate ? { delegate } : {}),
         });
 

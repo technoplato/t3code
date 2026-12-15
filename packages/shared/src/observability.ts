@@ -949,3 +949,92 @@ export const OtlpHeadersFromString = Schema.String.pipe(
     }),
   ),
 );
+
+export const PERF_TRACE_FILE_NAME = "perf.ndjson";
+export const DESKTOP_PERF_TRACE_FILE_NAME = "desktop.perf.ndjson";
+export const PERF_TRACE_MAX_BYTES = 10 * 1024 * 1024;
+export const PERF_TRACE_MAX_FILES = 5;
+
+const DURABLE_PERF_ALWAYS_SPANS: ReadonlySet<string> = new Set([
+  "server.startup",
+  "desktop.startup",
+  "desktop.startLocalBackend",
+  "desktop.bootstrap",
+  "desktop.electron.whenReady",
+]);
+
+const DURABLE_PERF_HOT_PATH_SPANS: ReadonlySet<string> = new Set([
+  "environment.orchestration.threadBoundedSnapshot",
+  "environment.orchestration.threadHistoryPage",
+  "OrchestratorV2.getShellSnapshot",
+  "OrchestratorV2.getThreadHistoryPreviews",
+  "ProjectionStore.getThreadSnapshot",
+  "ProjectionStore.getThreadHistoryPreviews",
+  "storage.loadShell",
+  "storage.saveShell",
+  "storage.loadThread",
+  "storage.saveThread",
+  "storage.saveServerConfig",
+]);
+
+const DURABLE_PERF_HOT_PATH_MIN_MS = 25;
+const DURABLE_PERF_OUTLIER_MIN_MS = 250;
+
+function isLongLivedSessionOrStreamSpan(record: TraceRecord): boolean {
+  const name = record.name;
+  return (
+    name === "desktop.app" ||
+    name.startsWith("ws.stream.") ||
+    name.startsWith("rpc.stream.") ||
+    name.includes("subscribe") ||
+    name.includes("stream") ||
+    name.includes("Stream") ||
+    record.attributes["rpc.streaming"] === true
+  );
+}
+
+/**
+ * Selects high-signal performance and user-workflow spans for durable local retention
+ * (`perf.ndjson` / `desktop.perf.ndjson`) so app-open, thread-open, and thread-switch
+ * telemetry survives high-volume trace rotation without sending data off-device.
+ */
+export function isDurablePerfRecord(record: TraceRecord): boolean {
+  if (record.name.startsWith("perf.") || DURABLE_PERF_ALWAYS_SPANS.has(record.name)) {
+    return true;
+  }
+  if (DURABLE_PERF_HOT_PATH_SPANS.has(record.name)) {
+    return (
+      record.durationMs >= DURABLE_PERF_HOT_PATH_MIN_MS ||
+      record.attributes["t3.perf.always"] === true
+    );
+  }
+  return (
+    record.durationMs >= DURABLE_PERF_OUTLIER_MIN_MS && !isLongLivedSessionOrStreamSpan(record)
+  );
+}
+
+/**
+ * Mirrors matching records from the primary trace sink into a separate low-volume durable
+ * performance log without altering primary sink behavior.
+ */
+export function makeTeeTraceSink(
+  primary: TraceSink,
+  secondary: TraceSink,
+  predicate: (record: TraceRecord) => boolean = isDurablePerfRecord,
+): TraceSink {
+  return {
+    filePath: primary.filePath,
+    push(record) {
+      primary.push(record);
+      if (predicate(record)) {
+        secondary.push(record);
+      }
+    },
+    flush: Effect.all([primary.flush, secondary.flush], { discard: true }),
+    flushSync() {
+      primary.flushSync();
+      secondary.flushSync();
+    },
+    close: () => Effect.all([primary.close(), secondary.close()], { discard: true }),
+  };
+}

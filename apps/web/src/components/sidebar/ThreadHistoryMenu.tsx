@@ -64,6 +64,7 @@ import {
   describeElementForTelemetry,
   recordInteractionTelemetry,
 } from "../../observability/interactionTelemetry";
+import { markThreadSwitchIntent } from "../../observability/perfTelemetry";
 import {
   useAnyEnvironmentHiding,
   useHiddenThreadKeys,
@@ -656,6 +657,7 @@ function ThreadHistoryDialogContent({
   }, [popupRef, resolvedActiveKey]);
 
   const openThread = (row: (typeof preparedRows)[number]["row"]) => {
+    markThreadSwitchIntent("history-menu", threadKey(row));
     closeThreadHistoryMenu();
     void navigate({
       to: "/$environmentId/$threadId",

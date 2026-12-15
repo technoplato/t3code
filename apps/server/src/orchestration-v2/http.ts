@@ -5,6 +5,7 @@ import {
   type OrchestrationProjectShell,
 } from "@t3tools/contracts";
 import { dedupeHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -309,12 +310,26 @@ export const layer = HttpApiBuilder.group(
               compactItemBodies,
             }),
           };
+          const encodeStartedAtMs = yield* Clock.currentTimeMillis;
           const json = yield* encodeBoundedThreadSnapshotJson(payload).pipe(
             Effect.catch((cause) => Effect.die(new HttpApiSchemaError({ kind: "Body", cause }))),
           );
-          const hash = yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(json));
+          const encodedBytes = new TextEncoder().encode(json);
+          const encodeMs = (yield* Clock.currentTimeMillis) - encodeStartedAtMs;
+          const hash = yield* digest.digestHex(Digest.sha256, encodedBytes);
           const etag = `W/"tbs-${hash.slice(0, 32)}"`;
-          if (matchesIfNoneMatch(args.request.headers["if-none-match"], etag)) {
+          const etagHit = matchesIfNoneMatch(args.request.headers["if-none-match"], etag);
+          yield* Effect.annotateCurrentSpan({
+            "t3.perf.item_count": bounded.projection.visibleTurnItems.length,
+            "t3.perf.message_count": bounded.projection.messages.length,
+            "t3.perf.payload_bytes": encodedBytes.byteLength,
+            "t3.perf.etag_hit": etagHit,
+            "t3.perf.encode_ms": encodeMs,
+            "t3.perf.defer_turns": deferWork && args.query.deferTurns === "1",
+            "t3.perf.history_gap": args.query.historyGap === "1",
+            "t3.perf.has_more_history": bounded.hasMoreHistory,
+          });
+          if (etagHit) {
             return HttpServerResponse.empty({
               status: 304,
               headers: {

@@ -1,6 +1,12 @@
 import { showBootError } from "./lib/bootError";
 import { chunkLoadState, handleChunkLoadErrors } from "./lib/chunkReloadGuard";
 
+try {
+  globalThis.performance?.mark?.("t3:bootstrap");
+} catch {
+  // Ignore environments without User Timing marks.
+}
+
 handleChunkLoadErrors();
 
 // Safari has no Symbol.dispose, so a lowered `using` finds no disposer there and throws.

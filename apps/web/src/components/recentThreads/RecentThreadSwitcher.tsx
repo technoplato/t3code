@@ -36,6 +36,7 @@ import {
   resolveThreadRouteRef,
 } from "../../threadRoutes";
 import { useUiStateStore } from "../../uiStateStore";
+import { markThreadSwitchIntent } from "../../observability/perfTelemetry";
 import { useProjectLookups } from "../CommandPaletteLookups";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { sidebarProviderEntriesAtom } from "../Sidebar";
@@ -116,6 +117,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
   const navigateTo = (key: string) => {
     const ref = parseScopedThreadKey(key);
     if (ref === null) return;
+    markThreadSwitchIntent("recent-switcher", key);
     void router.navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
   };
 

@@ -1,4 +1,5 @@
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -435,10 +436,12 @@ const startup = Effect.gen(function* () {
     awaitLanguageReady: Deferred.await(languageReady),
   });
 
+  const startupOriginMs = yield* Clock.currentTimeMillis;
   yield* electronApp.whenReady.pipe(
     Effect.withSpan("desktop.electron.whenReady"),
     Effect.catchCause((cause) => fatalStartupCause("whenReady", cause)),
   );
+  const whenReadyAtMs = yield* Clock.currentTimeMillis;
   yield* logStartupInfo("app ready");
   if (environment.platform === "linux") {
     const selectedBackend = yield* safeStorage.selectedStorageBackend;
@@ -449,6 +452,7 @@ const startup = Effect.gen(function* () {
   yield* appIdentity.configure;
   // Sets canInstallUpdates, which the backend bootstrap payload reads.
   yield* updates.configure;
+  const updatesConfiguredAtMs = yield* Clock.currentTimeMillis;
   yield* DesktopRemoteUpdates.listen;
   yield* DesktopStartupRecovery.listen;
   // Resolve the saved frontend alongside the backend so the first window usually loads it.
@@ -459,16 +463,33 @@ const startup = Effect.gen(function* () {
   const backendStarted = yield* startLocalBackend.pipe(
     Effect.catchCause((cause) => fatalStartupCause("bootstrap", cause)),
   );
+  const backendStartedAtMs = yield* Clock.currentTimeMillis;
   yield* previewPasskeys.configure;
   yield* Fiber.join(frontendStarted);
+  const previewPasskeysAtMs = yield* Clock.currentTimeMillis;
   yield* applicationMenu.configure.pipe(
     Effect.ensuring(Deferred.succeed(languageReady, undefined)),
   );
+  const menuConfiguredAtMs = yield* Clock.currentTimeMillis;
   // Portal identity is prepared pre-ready; MIME helpers must not gate the backend or window.
   yield* linuxUrlHandler.register.pipe(Effect.forkScoped);
   yield* bootstrap(backendStarted).pipe(
     Effect.catchCause((cause) => fatalStartupCause("bootstrap", cause)),
   );
+  const startupDoneAtMs = yield* Clock.currentTimeMillis;
+  const startupTimings = {
+    whenReadyMs: whenReadyAtMs - startupOriginMs,
+    updatesConfigureMs: updatesConfiguredAtMs - whenReadyAtMs,
+    startLocalBackendMs: backendStartedAtMs - updatesConfiguredAtMs,
+    previewPasskeysMs: previewPasskeysAtMs - backendStartedAtMs,
+    menuConfigureMs: menuConfiguredAtMs - previewPasskeysAtMs,
+    bootstrapMs: startupDoneAtMs - menuConfiguredAtMs,
+    totalMs: startupDoneAtMs - startupOriginMs,
+    backendStarted,
+    isDevelopment: environment.isDevelopment,
+  };
+  yield* Effect.void.pipe(Effect.withSpan("perf.desktop.startup", { attributes: startupTimings }));
+  yield* logStartupInfo("desktop startup timings", startupTimings);
 }).pipe(Effect.withSpan("desktop.startup"));
 
 const scopedProgram = Effect.scoped(

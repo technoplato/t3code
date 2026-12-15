@@ -36,6 +36,7 @@ import { registerDesktopSidebarControl } from "../lib/desktopControlBridge";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { closeOpenModelPickers, isModelPickerOpen } from "../modelPickerVisibility";
+import { markThreadSwitchIntent } from "../observability/perfTelemetry";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { cn, isMacPlatform } from "../lib/utils";
@@ -168,6 +169,7 @@ export function registerNavigationHistoryCommands(router: AnyRouter): () => void
         event.stopPropagation();
         closeThreadHistoryMenu();
         closeOpenModelPickers();
+        markThreadSwitchIntent("back-forward");
         window.history.back();
       },
       "navigation.forward": (event) => {
@@ -175,6 +177,7 @@ export function registerNavigationHistoryCommands(router: AnyRouter): () => void
         event.stopPropagation();
         closeThreadHistoryMenu();
         closeOpenModelPickers();
+        markThreadSwitchIntent("back-forward");
         window.history.forward();
       },
       "navigation.history": (event) => {

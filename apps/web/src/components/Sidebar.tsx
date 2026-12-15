@@ -10,6 +10,7 @@ import {
   moveThreadContextDrag as moveThreadContextDragGhost,
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
+import { markThreadSwitchIntent, type ThreadSwitchTrigger } from "../observability/perfTelemetry";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
@@ -1640,7 +1641,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return mapping;
   })();
 
-  const navigateToThread = (threadRef: ScopedThreadRef, state?: HistoryState) => {
+  const navigateToThread = (
+    threadRef: ScopedThreadRef,
+    state?: HistoryState,
+    trigger: ThreadSwitchTrigger = "sidebar",
+  ) => {
+    markThreadSwitchIntent(trigger, scopedThreadKey(threadRef));
     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
       clearSelection();
     }
@@ -3731,7 +3737,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         event.stopPropagation();
         if (targetDraftId !== undefined) navigateToDraft(targetDraftId);
         else if (targetThread)
-          navigateToThread(scopeThreadRef(targetThread.environmentId, targetThread.id));
+          navigateToThread(
+            scopeThreadRef(targetThread.environmentId, targetThread.id),
+            undefined,
+            "shortcut",
+          );
         return true;
       };
       // Traversal runs before a focused editor can consume the key. Jumps wait for the

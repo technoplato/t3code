@@ -6,6 +6,10 @@ import { Dimensions, Platform } from "react-native";
 import { environmentCatalog } from "./connection/catalog";
 import { prewarmDpopProofKeyPair } from "./features/cloud/dpop";
 import {
+  markMobileBootMilestone,
+  markMobileThreadOpenIntent,
+} from "./features/observability/perfTelemetry";
+import {
   disposeOnFoundationReplace,
   type FoundationHotModule,
 } from "./lib/foundation-fast-refresh";
@@ -22,6 +26,10 @@ const EARLY_STARTUP_CAP_MS = 25;
 // first native HTTP request before App's module graph occupies the JS thread.
 const CONNECTION_KICKOFF_YIELD_MS = 4;
 
+markMobileBootMilestone("startup-eval", {
+  platform: Platform.OS,
+  isPad: Platform.OS === "ios" ? Platform.isPad : false,
+});
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 // The iOS splash shows the welcome art; Home fades in under it rather than cutting. Welcome
 // covers the splash with an identical first frame, so the fade is invisible there.
@@ -70,6 +78,7 @@ function startRememberedThreadPreopen(): () => void {
     if (catalog.entries.get(environmentId)?.enabled !== true) return;
     const { startOpeningEnvironmentThread } =
       require("./state/threads") as typeof import("./state/threads");
+    markMobileThreadOpenIntent(`${environmentId}:${thread.threadId}`, "preopen");
     startOpeningEnvironmentThread(environmentId, thread.threadId as ThreadId);
   };
 
@@ -122,6 +131,7 @@ export function waitForEarlyStartup(): Promise<void> {
       if (settled) return;
       settled = true;
       cleanup();
+      markMobileBootMilestone("early-startup-done");
       resolve();
     };
 
@@ -129,6 +139,7 @@ export function waitForEarlyStartup(): Promise<void> {
       if (settled) return;
       const catalog = appAtomRegistry.get(environmentCatalog.catalogValueAtom);
       if (!catalog.isReady) return;
+      markMobileBootMilestone("catalog-ready");
       unsubCatalog?.();
       unsubCatalog = null;
       let hasEnabled = false;

@@ -36,6 +36,7 @@ import { threadEnvironment } from "../state/threads";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { markThreadSwitchIntent } from "../observability/perfTelemetry";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 import type { SidebarThreadSummary } from "../types";
 import { buildThreadActionItems, ITEM_ICON_CLASS } from "./CommandPalette.logic";
@@ -226,6 +227,10 @@ export function useCommandPaletteThreadItems(input: {
         },
       });
     }
+    markThreadSwitchIntent(
+      "command-palette",
+      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+    );
     await navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),

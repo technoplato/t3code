@@ -1,10 +1,18 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
-import { makeLocalFileTracer, makeTraceSink } from "@t3tools/shared/observability";
+import {
+  makeLocalFileTracer,
+  makeTeeTraceSink,
+  makeTraceSink,
+  PERF_TRACE_FILE_NAME,
+  PERF_TRACE_MAX_BYTES,
+  PERF_TRACE_MAX_FILES,
+} from "@t3tools/shared/observability";
 import * as SharedObservability from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Tracer from "effect/Tracer";
 import * as OtlpExporter from "effect/observability/OtlpExporter";
@@ -40,7 +48,8 @@ export const layer = Layer.unwrap(
 
     const layerTracer = Layer.unwrap(
       Effect.gen(function* () {
-        const sink = yield* makeTraceSink({
+        const path = yield* Path.Path;
+        const primarySink = yield* makeTraceSink({
           filePath: config.serverTracePath,
           maxBytes: config.traceMaxBytes,
           maxFiles: config.traceMaxFiles,
@@ -54,6 +63,13 @@ export const layer = Layer.unwrap(
               durationMs: stats.durationMs,
             }),
         });
+        const perfSink = yield* makeTraceSink({
+          filePath: path.join(config.logsDir, PERF_TRACE_FILE_NAME),
+          maxBytes: PERF_TRACE_MAX_BYTES,
+          maxFiles: PERF_TRACE_MAX_FILES,
+          batchWindowMs: config.traceBatchWindowMs,
+        });
+        const sink = makeTeeTraceSink(primarySink, perfSink);
         const delegate =
           config.otlpTracesUrl === undefined
             ? undefined

@@ -17,8 +17,11 @@ import * as Tracer from "effect/Tracer";
 import {
   compactTraceAttributes,
   errorTag,
+  isDurablePerfRecord,
   makeLocalFileTracer,
+  makeTeeTraceSink,
   makeTraceSink,
+  type EffectTraceRecord,
   type TraceRecord,
   OtlpHeadersFromString,
 } from "./observability.ts";
@@ -416,5 +419,68 @@ describe("OtlpHeadersFromString", () => {
     },
   ])("$name", ({ input, expected }) => {
     expect(decode(input)).toEqual(expected);
+  });
+});
+
+describe("isDurablePerfRecord and makeTeeTraceSink", () => {
+  const makeRecord = (overrides: Partial<EffectTraceRecord>): EffectTraceRecord => ({
+    type: "effect-span",
+    name: "routine.span",
+    kind: "internal",
+    traceId: "1".repeat(32),
+    spanId: "2".repeat(16),
+    sampled: true,
+    startTimeUnixNano: "0",
+    endTimeUnixNano: "1000000",
+    durationMs: 1,
+    attributes: {},
+    events: [],
+    links: [],
+    exit: { _tag: "Success" },
+    ...overrides,
+  });
+
+  it("retains perf.*, startup, slow hot-path, and non-streaming outlier spans while filtering noise", () => {
+    expect(isDurablePerfRecord(makeRecord({ name: "perf.thread.switch", durationMs: 4 }))).toBe(
+      true,
+    );
+    expect(isDurablePerfRecord(makeRecord({ name: "server.startup", durationMs: 12 }))).toBe(true);
+    expect(
+      isDurablePerfRecord(makeRecord({ name: "OrchestratorV2.getShellSnapshot", durationMs: 5 })),
+    ).toBe(false);
+    expect(
+      isDurablePerfRecord(makeRecord({ name: "OrchestratorV2.getShellSnapshot", durationMs: 30 })),
+    ).toBe(true);
+    expect(isDurablePerfRecord(makeRecord({ name: "custom.heavy.op", durationMs: 300 }))).toBe(
+      true,
+    );
+    expect(isDurablePerfRecord(makeRecord({ name: "ws.stream.thread", durationMs: 60_000 }))).toBe(
+      false,
+    );
+  });
+
+  it("mirrors only durable perf records to the secondary sink", () => {
+    const primary: TraceRecord[] = [];
+    const perf: TraceRecord[] = [];
+    const sink = makeTeeTraceSink(
+      {
+        filePath: "server.trace.ndjson",
+        push: (record) => primary.push(record),
+        flush: Effect.void,
+        flushSync: () => {},
+        close: () => Effect.void,
+      },
+      {
+        filePath: "perf.ndjson",
+        push: (record) => perf.push(record),
+        flush: Effect.void,
+        flushSync: () => {},
+        close: () => Effect.void,
+      },
+    );
+    sink.push(makeRecord({ name: "ProjectService.hydrate", durationMs: 1 }));
+    sink.push(makeRecord({ name: "perf.app.open", durationMs: 140 }));
+    expect(primary).toHaveLength(2);
+    expect(perf.map((record) => record.name)).toEqual(["perf.app.open"]);
   });
 });

@@ -137,6 +137,7 @@ import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
 import { installAppUpdateChecks } from "./features/updates/app-updates";
 import { perfProbe } from "./features/development/perf-probe-hooks";
+import { markMobileBootMilestone } from "./features/observability/perfTelemetry";
 
 import "../global.css";
 
@@ -384,6 +385,7 @@ function SplashScreenCoordinator({
     void SplashScreen.hide();
     void clearSceneSplashScreens();
     markLaunchSplashHidden();
+    markMobileBootMilestone("splash-hidden");
   }, [isReady, shellCachesRead, homeRowsPending, waitEnded, welcomeHeld, welcomePending]);
 
   return null;

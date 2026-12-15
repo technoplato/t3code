@@ -20070,8 +20070,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(Effect.mapError(shellProjectionError));
       },
     ),
-    getShellSnapshot: Effect.fn("OrchestratorV2.getShellSnapshot")(function (options) {
-      return projectionStore.getShellSnapshot(options).pipe(Effect.mapError(shellProjectionError));
+    getShellSnapshot: Effect.fn("OrchestratorV2.getShellSnapshot")(function* (options) {
+      const snapshot = yield* projectionStore
+        .getShellSnapshot(options)
+        .pipe(Effect.mapError(shellProjectionError));
+      yield* Effect.annotateCurrentSpan({
+        "t3.perf.thread_count": snapshot.threads.length,
+        "t3.perf.location": options?.location ?? "all",
+        "t3.perf.activity_candidates_only": options?.activityCandidatesOnly === true,
+        "t3.perf.unsettled_only": options?.unsettledOnly === true,
+      });
+      return snapshot;
     }),
     listActiveSubagentThreadIds: Effect.fn("OrchestratorV2.listActiveSubagentThreadIds")(
       function () {

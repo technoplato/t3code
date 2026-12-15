@@ -451,6 +451,7 @@ import {
   useMessageTimeFormatter,
 } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
+import { markMobileThreadVisible } from "../observability/perfTelemetry";
 
 // iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
 // composer, so a drag toward older messages dismisses it explicitly.
@@ -3689,6 +3690,15 @@ function PerfContentMark(props: { readonly probe: PerfProbe; readonly thread: st
   return null;
 }
 
+function MobilePerfTelemetryMark(props: { readonly thread: string; readonly rowCount: number }) {
+  const { thread, rowCount } = props;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records first visible commit of a mobile thread feed for local perf telemetry
+  useLayoutEffect(() => {
+    markMobileThreadVisible({ threadKey: thread, rowCount });
+  }, [rowCount, thread]);
+  return null;
+}
+
 export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const gt = useGT();
   const locale = useLocale();
@@ -5806,6 +5816,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         >
           {perfProbe && !settling && props.feed.length > 0 ? (
             <PerfContentMark key={feedThreadKey} probe={perfProbe} thread={feedThreadKey} />
+          ) : null}
+          {!settling && props.feed.length > 0 ? (
+            <MobilePerfTelemetryMark
+              key={`perf:${feedThreadKey}`}
+              thread={feedThreadKey}
+              rowCount={groupedFeed.length}
+            />
           ) : null}
           {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- ThreadFeedScrollView is passed through the iOS-only spread below; the prop rejects undefined. */}
           <KeyboardAwareLegendList

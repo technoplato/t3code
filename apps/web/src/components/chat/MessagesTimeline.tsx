@@ -204,6 +204,12 @@ import {
   shouldExpandToolCallsByDefault,
 } from "@t3tools/client-runtime/work-log/thinking-visibility";
 import { useClientSettings } from "../../hooks/useSettings";
+import {
+  beginThreadTransition,
+  markThreadTransitionPainted,
+  markThreadTransitionPositioned,
+  type ThreadOpeningMode,
+} from "../../observability/perfTelemetry";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
 import { useThreadInlineAssetsPreference } from "../../threadInlineAssetsStore";
@@ -1421,6 +1427,77 @@ const ConversationTimeline = memo(function ConversationTimeline({
   ) {
     setHeldOpeningTarget(null);
   }
+  const perfOpeningMode: ThreadOpeningMode =
+    citationRequest !== null || activeJumpMessageId !== null
+      ? "jump"
+      : effectiveRememberedPosition?.atEnd === false
+        ? "saved-mid-thread"
+        : anchorLastUserMessage
+          ? "last-user-message"
+          : "end";
+
+  const recordThreadTransitionStart = useEffectEvent((threadKey: string) => {
+    beginThreadTransition({
+      threadKey,
+      cacheState: rows.length > 0 ? (syncing ? "idb-cached" : "memory-warm") : "cold",
+      openingMode: perfOpeningMode,
+      rowCount: rows.length,
+      visibleItemCount: timelineEntries.length,
+      workLogScrollHeight,
+      toolCallVisibility,
+      thinkingVisibility,
+    });
+  });
+
+  const handleThreadPositioned = useStableCallback((key: string) => {
+    setPositionedThreadKey(key);
+    markThreadTransitionPositioned({
+      threadKey: key,
+      rowCount: rows.length,
+      visibleItemCount: timelineEntries.length,
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records per-thread open/switch performance telemetry on identity change
+  useEffect(() => {
+    recordThreadTransitionStart(listIdentityKey);
+  }, [listIdentityKey]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records first paint and immediate-end/empty-thread completion for perf telemetry
+  useEffect(() => {
+    if (rows.length > 0) {
+      markThreadTransitionPainted({
+        threadKey: listIdentityKey,
+        rowCount: rows.length,
+        visibleItemCount: timelineEntries.length,
+        openingMode: perfOpeningMode,
+      });
+      if (!restoringThreadPosition) {
+        markThreadTransitionPositioned({
+          threadKey: listIdentityKey,
+          rowCount: rows.length,
+          visibleItemCount: timelineEntries.length,
+        });
+      }
+      return;
+    }
+    if (!syncing && empty) {
+      markThreadTransitionPositioned({
+        threadKey: listIdentityKey,
+        rowCount: 0,
+        visibleItemCount: 0,
+      });
+    }
+  }, [
+    empty,
+    listIdentityKey,
+    perfOpeningMode,
+    restoringThreadPosition,
+    rows.length,
+    syncing,
+    timelineEntries.length,
+  ]);
+
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore
   // must land before paint, after LegendList's own layout effects applied the
@@ -1442,7 +1519,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       onLeftEnd: reportLeftEnd,
       onAnchored: (target) => setHeldOpeningTarget({ identity: listIdentityKey, target }),
       onAligned: () => setAlignedThreadKey(listIdentityKey),
-      onPositioned: setPositionedThreadKey,
+      onPositioned: handleThreadPositioned,
     });
   }, [
     activeJumpReadyToLand,
@@ -1451,6 +1528,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     citationRequest,
     effectiveRememberedPosition,
     findOpenAtOpening,
+    handleThreadPositioned,
     listIdentityKey,
     listOpenedOn,
     listRef,

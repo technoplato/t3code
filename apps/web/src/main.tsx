@@ -12,11 +12,16 @@ import { startAppServices } from "./appInit";
 import { AppRoot } from "./AppRoot";
 import { whenLocaleReady } from "./i18n/runtime";
 import { chunkLoadState } from "./lib/chunkReloadGuard";
+import { markAppBootMilestone } from "./observability/perfTelemetry";
 
 const stopTrackingKeyboardLayout = trackKeyboardLayout();
 import.meta.hot?.dispose(stopTrackingKeyboardLayout);
 
 const router = startAppServices();
+markAppBootMilestone("main", {
+  surface: isElectron ? "desktop" : "web",
+  initialRoute: router.state.location.pathname,
+});
 
 const cloudConfig = resolveCloudPublicConfig();
 const { clerkPublishableKey } = cloudConfig;
@@ -43,7 +48,10 @@ if (isElectron) {
 export const startup = Promise.all([
   managedAuthShellModule?.then((module) => module.default) ?? null,
   // Chained so settings have usually hydrated; English resolves without a chunk load.
-  initialRouteLoad.then(whenLocaleReady),
+  initialRouteLoad.then(() => {
+    markAppBootMilestone("auth-gate-resolved");
+    return whenLocaleReady();
+  }),
 ])
   .then(([ManagedAuthShell]) => {
     // Route chunk failures resolve router.load() and surface later through the error boundary.
@@ -57,6 +65,7 @@ export const startup = Promise.all([
         )}
       </React.StrictMode>,
     );
+    markAppBootMilestone("react-mounted");
   })
   .catch((error: unknown) => {
     if (chunkLoadState.reloadScheduled) return;

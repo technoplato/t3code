@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { routineSpan } from "@t3tools/shared/observability";
 import * as Clock from "effect/Clock";
 import { isWslSharePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
@@ -257,44 +258,51 @@ export const make = Effect.gen(function* () {
   const scanningRoots = new Set<string>();
   // A snapshot forks one sync per project. Run them one at a time to bound filesystem work.
   const folderScans = yield* Semaphore.make(1);
-  const syncFolders = Effect.fn("ProjectService.syncFolders")(function* (
+  const syncFolders = Effect.fn("ProjectService.syncFolders", { attributes: routineSpan })(
+    function* (row: ProjectStore.ProjectRow) {
+      const now = yield* Clock.currentTimeMillis;
+      // A pending filesystem read can outlive the refresh interval and still hold a libuv worker.
+      if ((folderSyncDue.get(row.projectId) ?? 0) > now || scanningRoots.has(row.workspaceRoot))
+        return;
+      scanningRoots.add(row.workspaceRoot);
+      folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
+      const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        folderScans.withPermits(1),
+        Effect.ensuring(Effect.sync(() => scanningRoots.delete(row.workspaceRoot))),
+      );
+      if (
+        sameProjectFolders(mergeProjectFolders(discovered, row.trackedFolders), row.trackedFolders)
+      )
+        return;
+      const command = {
+        type: "project.meta.update",
+        commandId: CommandId.make(`project-folders:${row.projectId}:${now}`),
+        projectId: row.projectId,
+      } as const;
+      // `row` was read before the scan: an update since then may have added or removed a folder.
+      yield* commit(command, (current) => {
+        if (current?.deletedAt !== null || current.workspaceRoot !== row.workspaceRoot)
+          return Effect.succeed(null);
+        const trackedFolders = mergeProjectFolders(discovered, current.trackedFolders);
+        return Effect.succeed(
+          sameProjectFolders(trackedFolders, current.trackedFolders)
+            ? null
+            : { ...command, trackedFolders },
+        );
+      });
+    },
+  );
+
+  const hydrate = Effect.fn("ProjectService.hydrate", { attributes: routineSpan })(function* (
     row: ProjectStore.ProjectRow,
   ) {
-    const now = yield* Clock.currentTimeMillis;
-    // A pending filesystem read can outlive the refresh interval and still hold a libuv worker.
-    if ((folderSyncDue.get(row.projectId) ?? 0) > now || scanningRoots.has(row.workspaceRoot))
-      return;
-    scanningRoots.add(row.workspaceRoot);
-    folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
-    const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-      folderScans.withPermits(1),
-      Effect.ensuring(Effect.sync(() => scanningRoots.delete(row.workspaceRoot))),
-    );
-    if (sameProjectFolders(mergeProjectFolders(discovered, row.trackedFolders), row.trackedFolders))
-      return;
-    const command = {
-      type: "project.meta.update",
-      commandId: CommandId.make(`project-folders:${row.projectId}:${now}`),
-      projectId: row.projectId,
-    } as const;
-    // `row` was read before the scan: an update since then may have added or removed a folder.
-    yield* commit(command, (current) => {
-      if (current?.deletedAt !== null || current.workspaceRoot !== row.workspaceRoot)
-        return Effect.succeed(null);
-      const trackedFolders = mergeProjectFolders(discovered, current.trackedFolders);
-      return Effect.succeed(
-        sameProjectFolders(trackedFolders, current.trackedFolders)
-          ? null
-          : { ...command, trackedFolders },
-      );
-    });
-  });
-
-  const hydrate = Effect.fn("ProjectService.hydrate")(function* (row: ProjectStore.ProjectRow) {
     if (row.deletedAt === null) {
-      yield* syncFolders(row).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
+      const now = yield* Clock.currentTimeMillis;
+      if ((folderSyncDue.get(row.projectId) ?? 0) <= now && !scanningRoots.has(row.workspaceRoot)) {
+        yield* syncFolders(row).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
+      }
     }
     const enrichment =
       row.deletedAt === null
