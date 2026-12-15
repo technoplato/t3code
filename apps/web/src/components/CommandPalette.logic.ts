@@ -23,6 +23,7 @@ import {
   type ScopedThreadRef,
   type EnvironmentId,
   type ProjectId,
+  type ThreadId,
   type EnvironmentMachineKind,
   type FilesystemBrowseEntry,
   type KeybindingCommand,
@@ -82,6 +83,12 @@ export type SearchOverlayMode = "command" | "files" | "content";
 export type CommandPaletteOpenIntent =
   | { readonly kind: "add-project" | "new-thread-in" | "change-theme" }
   | {
+      readonly kind: "rename-thread";
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly title: string;
+    }
+  | {
       readonly kind: "search";
       readonly query: string;
       readonly linkedThreads?: CommandPaletteLinkedThreads;
@@ -109,6 +116,12 @@ export type CommandPaletteUiAction =
   | { readonly _tag: "OpenAddProject" }
   | { readonly _tag: "OpenNewThreadIn" }
   | { readonly _tag: "OpenChangeTheme" }
+  | {
+      readonly _tag: "OpenRenameThread";
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly title: string;
+    }
   | {
       readonly _tag: "OpenChildSearch";
       readonly mode: "files" | "content";
@@ -166,6 +179,13 @@ export function reduceCommandPaletteUiState(
       return openWithIntent({ kind: "new-thread-in" });
     case "OpenChangeTheme":
       return openWithIntent({ kind: "change-theme" });
+    case "OpenRenameThread":
+      return openWithIntent({
+        kind: "rename-thread",
+        environmentId: action.environmentId,
+        threadId: action.threadId,
+        title: action.title,
+      });
   }
 }
 

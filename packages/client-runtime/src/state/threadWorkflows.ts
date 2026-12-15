@@ -3,6 +3,9 @@ import {
   isCompactionCommandMessage,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ProviderCapabilities,
+  type OrchestrationV2ThreadProjection,
+  type RunId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { copySorted } from "@t3tools/shared/Array";
 import { mFallback, msg } from "gt-i18n";
@@ -71,7 +74,9 @@ export function resolveLatestMergeBackRun(projection: Projection): Run | null {
   return hasNewerActiveRun ? null : latestProviderFinishedRun;
 }
 
-function resolveThreadProviderSession(projection: Projection): ProviderSession | null {
+function resolveThreadProviderSession(
+  projection: Pick<Projection, "thread" | "runs" | "providerThreads" | "providerSessions">,
+): ProviderSession | null {
   const activeRun = resolveActiveThreadRun(projection);
   const providerThreadId = activeRun?.providerThreadId ?? projection.thread.activeProviderThreadId;
   const activeProviderThread =
@@ -222,6 +227,35 @@ export function deriveThreadQueueWorkflowState(
   };
 }
 
+const FORKABLE_RUN_STATUSES = new Set<Run["status"]>([
+  "completed",
+  "waiting",
+  "failed",
+  "interrupted",
+  "cancelled",
+]);
+
+export interface ThreadForkSourceTarget {
+  readonly sourceThreadId: ThreadId;
+  readonly runId: RunId;
+}
+
+function capabilitiesAllowFork(
+  capabilities: OrchestrationV2ProviderCapabilities | undefined,
+): boolean {
+  if (capabilities === undefined) {
+    // Historical and inherited rows may outlive their provider-session record.
+    // Keep the portable server-side fallback available when capability evidence
+    // is absent; a known incapable provider is rejected below.
+    return true;
+  }
+  const canForkNatively =
+    capabilities.threads.canForkThread &&
+    capabilities.threads.canForkFromTurn &&
+    capabilities.identity.nativeThreadIds === "strong";
+  return canForkNatively || capabilities.context.supportsFullThreadHandoff;
+}
+
 export function canForkProjectedAssistantItem(input: {
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly capabilities?: OrchestrationV2ProviderCapabilities | undefined;
@@ -230,18 +264,77 @@ export function canForkProjectedAssistantItem(input: {
   if (item.type !== "assistant_message" || item.runId === null || item.status !== "completed") {
     return false;
   }
-  if (input.capabilities === undefined) {
-    // Historical and inherited rows may outlive their provider-session record.
-    // Keep the portable server-side fallback available when capability evidence
-    // is absent; a known incapable provider is rejected below.
-    return true;
+  return capabilitiesAllowFork(input.capabilities);
+}
+
+/**
+ * Resolves the latest forkable source point for a thread (matching the newest forkable assistant
+ * response, falling back to the newest forkable local run or inherited fork origin).
+ */
+export function resolveLatestThreadForkTarget(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "visibleTurnItems" | "providerThreads" | "providerSessions"
+  >,
+): ThreadForkSourceTarget | null {
+  const providerThreadById = new Map(
+    projection.providerThreads.map(
+      (providerThread) => [providerThread.id, providerThread] as const,
+    ),
+  );
+  const providerSessionById = new Map(
+    projection.providerSessions.map(
+      (providerSession) => [providerSession.id, providerSession] as const,
+    ),
+  );
+  const capabilitiesForProviderThreadId = (
+    providerThreadId:
+      | OrchestrationV2ThreadProjection["providerThreads"][number]["id"]
+      | null
+      | undefined,
+  ) => {
+    if (providerThreadId == null) return undefined;
+    const providerThread = providerThreadById.get(providerThreadId);
+    if (!providerThread?.providerSessionId) return undefined;
+    return providerSessionById.get(providerThread.providerSessionId)?.capabilities;
+  };
+
+  for (let index = projection.visibleTurnItems.length - 1; index >= 0; index -= 1) {
+    const projectedItem = projection.visibleTurnItems[index]!;
+    if (projectedItem.item.type !== "assistant_message" || projectedItem.item.runId === null) {
+      continue;
+    }
+    const capabilities = capabilitiesForProviderThreadId(projectedItem.item.providerThreadId);
+    if (canForkProjectedAssistantItem({ projectedItem, capabilities })) {
+      return {
+        sourceThreadId: projectedItem.sourceThreadId,
+        runId: projectedItem.item.runId,
+      };
+    }
   }
-  const capabilities = input.capabilities;
-  const canForkNatively =
-    capabilities.threads.canForkThread &&
-    capabilities.threads.canForkFromTurn &&
-    capabilities.identity.nativeThreadIds === "strong";
-  return canForkNatively || capabilities.context.supportsFullThreadHandoff;
+
+  const activeSession = resolveThreadProviderSession(projection);
+  if (capabilitiesAllowFork(activeSession?.capabilities)) {
+    const latestRun = copySorted(
+      projection.runs.filter((run) => FORKABLE_RUN_STATUSES.has(run.status)),
+      (left, right) => right.ordinal - left.ordinal,
+    )[0];
+    if (latestRun !== undefined) {
+      return {
+        sourceThreadId: projection.thread.id,
+        runId: latestRun.id,
+      };
+    }
+  }
+
+  if (projection.thread.forkedFrom?.type === "run") {
+    return {
+      sourceThreadId: projection.thread.forkedFrom.threadId,
+      runId: projection.thread.forkedFrom.runId,
+    };
+  }
+
+  return null;
 }
 
 export function canDetachThreadProviderSession(projection: Projection): boolean {

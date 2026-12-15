@@ -6,6 +6,7 @@ import {
   deriveThreadQueueWorkflowState,
   getUserQueuedThreadRuns,
   resolveLatestMergeBackRun,
+  resolveLatestThreadForkTarget,
   threadCanSteer,
   threadSupportsProviderHandoff,
 } from "./threadWorkflows.ts";
@@ -451,4 +452,102 @@ describe("thread workflows", () => {
       expect(resolveLatestMergeBackRun(projection)).toBeNull();
     },
   );
+
+  it("resolves the latest forkable target from assistant responses, runs, or fork origin", () => {
+    expect(
+      resolveLatestThreadForkTarget({
+        thread: { id: "thread-1", activeProviderThreadId: "pt-1", forkedFrom: null },
+        runs: [
+          { id: "run-1", status: "completed", ordinal: 1 },
+          { id: "run-2", status: "running", ordinal: 2 },
+        ],
+        visibleTurnItems: [
+          {
+            sourceThreadId: "parent-thread",
+            item: {
+              type: "assistant_message",
+              runId: "run-0",
+              status: "completed",
+              providerThreadId: null,
+            },
+          },
+          {
+            sourceThreadId: "thread-1",
+            item: {
+              type: "assistant_message",
+              runId: "run-1",
+              status: "completed",
+              providerThreadId: "pt-1",
+            },
+          },
+          {
+            sourceThreadId: "thread-1",
+            item: {
+              type: "assistant_message",
+              runId: "run-2",
+              status: "running",
+              providerThreadId: "pt-1",
+            },
+          },
+        ],
+        providerThreads: [{ id: "pt-1", appThreadId: "thread-1", providerSessionId: "ps-1" }],
+        providerSessions: [
+          { id: "ps-1", status: "ready", capabilities: capabilities({ nativeFork: true }) },
+        ],
+      } as never),
+    ).toEqual({ sourceThreadId: "thread-1", runId: "run-1" });
+
+    // Rejects incapable providers when no forkable fallback exists.
+    expect(
+      resolveLatestThreadForkTarget({
+        thread: { id: "thread-1", activeProviderThreadId: "pt-1", forkedFrom: null },
+        runs: [{ id: "run-1", status: "completed", ordinal: 1 }],
+        visibleTurnItems: [
+          {
+            sourceThreadId: "thread-1",
+            item: {
+              type: "assistant_message",
+              runId: "run-1",
+              status: "completed",
+              providerThreadId: "pt-1",
+            },
+          },
+        ],
+        providerThreads: [{ id: "pt-1", appThreadId: "thread-1", providerSessionId: "ps-1" }],
+        providerSessions: [
+          {
+            id: "ps-1",
+            status: "ready",
+            capabilities: capabilities({ nativeFork: false, portableFork: false }),
+          },
+        ],
+      } as never),
+    ).toBeNull();
+
+    // Falls back to an unused fork's inherited source point when it has no local runs yet.
+    expect(
+      resolveLatestThreadForkTarget({
+        thread: {
+          id: "fork-1",
+          activeProviderThreadId: null,
+          forkedFrom: { type: "run", threadId: "origin-thread", runId: "origin-run" },
+        },
+        runs: [],
+        visibleTurnItems: [],
+        providerThreads: [],
+        providerSessions: [],
+      } as never),
+    ).toEqual({ sourceThreadId: "origin-thread", runId: "origin-run" });
+
+    // Empty brand-new threads cannot be forked yet.
+    expect(
+      resolveLatestThreadForkTarget({
+        thread: { id: "empty-thread", activeProviderThreadId: null, forkedFrom: null },
+        runs: [],
+        visibleTurnItems: [],
+        providerThreads: [],
+        providerSessions: [],
+      } as never),
+    ).toBeNull();
+  });
 });

@@ -127,6 +127,7 @@ describe("buildCurrentThreadPaletteActions", () => {
 
     const fullContext = buildCurrentThreadPaletteActions(
       baseInput({
+        canFork: true,
         canOpenInNewWindow: true,
         canTurnIntoProject: true,
         branch: "feat/custom",
@@ -148,6 +149,7 @@ describe("buildCurrentThreadPaletteActions", () => {
       "thread-tool-calls",
       "thread-inline-assets",
       "thread-auto-settle",
+      "fork",
       "rename",
       "open-in-new-window",
       "new-thread-on-branch",

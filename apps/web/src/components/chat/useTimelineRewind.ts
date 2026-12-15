@@ -24,10 +24,11 @@ import { readLocalApi } from "../../localApi";
 import { findRevertCheckpoint } from "../../session-logic";
 import { type ChatMessage } from "../../types";
 import { newThreadId } from "~/lib/utils";
+import { openRenameThreadPalette } from "../../commandPaletteBus";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { threadEnvironment } from "../../state/threads";
-import { waitForThreadShell } from "../../state/entities";
+import { readThreadShell, waitForThreadShell } from "../../state/entities";
 import { openRevertConfirm } from "./ChatOverlayHosts";
 import { assetEnvironment } from "../../state/assets";
 import { readEnvironmentScope } from "../../state/session";
@@ -192,13 +193,14 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     if (!activeThread || activeEnvironmentUnavailable) return;
     const targetThreadId = newThreadId();
     const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);
+    const defaultTitle = `${activeThread.title} fork`;
     const result = await forkThreadFromRun({
       environmentId,
       input: {
         sourceThreadId: input.sourceThreadId,
         targetThreadId,
         runId: input.runId,
-        title: `${activeThread.title} fork`,
+        title: defaultTitle,
       },
     });
     if (result._tag === "Failure") {
@@ -226,6 +228,12 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     await navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(targetThreadRef),
+    });
+    const forkedTitle = readThreadShell(targetThreadRef)?.title ?? defaultTitle;
+    openRenameThreadPalette({
+      environmentId: targetThreadRef.environmentId,
+      threadId: targetThreadRef.threadId,
+      title: forkedTitle,
     });
   };
   const onForkFromRunStable = useStableCallback(onForkFromRun);

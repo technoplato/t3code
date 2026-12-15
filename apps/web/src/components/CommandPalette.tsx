@@ -337,6 +337,7 @@ function openIntentView(
         addonIcon: <PaletteIcon className={ADDON_ICON_CLASS} />,
         groups: [{ value: "themes", label: resolve(msg("Change theme")), items: [] }],
       };
+    case "rename-thread":
     case "search":
     case undefined:
       return null;
@@ -455,12 +456,19 @@ function OpenCommandPaletteDialog(props: {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { openChildSearch, setOpen } = props;
+  const initialRenameIntent =
+    !props.initialContext && props.openIntent?.kind === "rename-thread" ? props.openIntent : null;
   // Keyed by palette session: the intent and restored search only seed this
   // mount, and closing must not change what the closing palette shows.
   const [initialSearch] = useState(
     () =>
       props.initialContext ?? {
-        query: props.openIntent?.kind === "search" ? props.openIntent.query : "",
+        query:
+          props.openIntent?.kind === "search"
+            ? props.openIntent.query
+            : props.openIntent?.kind === "rename-thread"
+              ? props.openIntent.title
+              : "",
         linkedThreadSearch: props.openIntent?.kind === "search" ? props.openIntent : null,
       },
   );
@@ -483,9 +491,18 @@ function OpenCommandPaletteDialog(props: {
   const [highlightedItemValue, setHighlightedItemValue] = useState<string | null>(null);
   const resultListRef = useRef<LegendListRef | null>(null);
   // Browse / clone / new-project flows drop the typed highlight until the user moves it again.
-  const highlightClearedRef = useRef(false);
+  const highlightClearedRef = useRef(initialRenameIntent !== null);
   // Entering or leaving browse mode remounts the input; carry the caret across it.
-  const remountSelectionRef = useRef<PendingInputSelection | null>(null);
+  const remountSelectionRef = useRef<PendingInputSelection | null>(
+    initialRenameIntent
+      ? {
+          value: initialRenameIntent.title,
+          start: 0,
+          end: initialRenameIntent.title.length,
+          direction: "forward",
+        }
+      : null,
+  );
   function clearTypedHighlight(): void {
     highlightClearedRef.current = true;
     setHighlightedItemValue(null);
@@ -579,7 +596,15 @@ function OpenCommandPaletteDialog(props: {
     readonly environmentId: EnvironmentId;
     readonly threadId: SidebarThreadSummary["id"];
     readonly originalTitle: string;
-  } | null>(null);
+  } | null>(() =>
+    initialRenameIntent
+      ? {
+          environmentId: initialRenameIntent.environmentId,
+          threadId: initialRenameIntent.threadId,
+          originalTitle: initialRenameIntent.title,
+        }
+      : null,
+  );
   const [isRenamingThread, setIsRenamingThread] = useState(false);
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
@@ -610,6 +635,7 @@ function OpenCommandPaletteDialog(props: {
   const currentThreadPalette = useCommandPaletteCurrentThreadItems(activeThread ?? null, {
     activeProjectCwd: activeThreadProjectCwd,
     onStartRenameThread: startRenameThreadFlow,
+    onClosePalette: () => setOpen(false),
   });
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,

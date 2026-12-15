@@ -5,6 +5,7 @@ import type { MFunctionType } from "gt-i18n/types";
 import type { SnoozePreset } from "./threadSettled.ts";
 
 export type CurrentThreadPaletteIcon =
+  | "fork"
   | "rename"
   | "settle"
   | "unsettle"
@@ -28,6 +29,7 @@ export type CurrentThreadPaletteIcon =
   | "delete";
 
 export type CurrentThreadPaletteActionId =
+  | "fork"
   | "rename"
   | "settle"
   | "unsettle"
@@ -103,6 +105,7 @@ export type CurrentThreadPaletteItemDescriptor =
 
 export interface CurrentThreadPaletteInput {
   readonly canOperate: boolean;
+  readonly canFork?: boolean;
   readonly canRename?: boolean;
   readonly canOpenInNewWindow?: boolean;
   readonly canTurnIntoProject?: boolean;
@@ -560,6 +563,25 @@ export function buildCurrentThreadPaletteActions(
           ],
         },
       ],
+    });
+  }
+
+  if (input.canOperate && input.canFork) {
+    items.push({
+      kind: "action",
+      id: "fork",
+      title: resolve(msg("Fork thread")),
+      searchTerms: [
+        "fork",
+        "branch",
+        "clone",
+        "split",
+        "duplicate",
+        "conversation",
+        "thread",
+        "chat",
+      ],
+      icon: "fork",
     });
   }
 

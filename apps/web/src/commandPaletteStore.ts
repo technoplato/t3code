@@ -28,10 +28,16 @@ export function dispatchCommandPalette(action: CommandPaletteUiAction): void {
     closeThreadHistoryMenu();
     closeOpenModelPickers();
   }
-  if (!state.open && next.open) {
+  if ((!state.open && next.open) || action._tag === "OpenRenameThread") {
     // The workspace turns inert before the popup mounts, which blurs the opener.
+    // Refreshing on OpenRenameThread ensures focus returns to the newly navigated thread's composer.
     returnFocus = {
-      element: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      element:
+        action._tag === "OpenRenameThread"
+          ? null
+          : document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null,
       href: window.location.href,
       focusRequest: getWorkspaceFocusRequestVersion(),
     };

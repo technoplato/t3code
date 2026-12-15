@@ -1,3 +1,4 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -5,6 +6,10 @@ import { environmentThreadShells } from "../../state/threads";
 
 const TIMEOUT_MS = 2_000;
 const POLL_INTERVAL_MS = 40;
+
+export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | null {
+  return appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+}
 
 /** Resolves true once a thread this client just created, such as a fork, reaches its state. */
 export async function waitForThreadShell(ref: ScopedThreadRef): Promise<boolean> {

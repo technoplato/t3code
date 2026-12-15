@@ -350,7 +350,8 @@ import {
   resolveWorkspaceFilePath,
   resolveWorkspaceRelativeFilePath,
 } from "../files/filePath";
-import { waitForThreadShell } from "./threadForkNavigation";
+import { readThreadShell, waitForThreadShell } from "./threadForkNavigation";
+import { resolveThreadTitleRename } from "./thread-title-rename";
 import { resolveUserMessageIntentBadge } from "./userMessageIntentBadge";
 import { fileChipClipboardPath, fileChipMenu, resolveFileChipTarget } from "./fileChipMenu";
 import { useFileChipShare } from "./useFileChipShare";
@@ -559,6 +560,9 @@ function AssistantForkButton(props: {
   });
   const gt = useGT();
   const forkFromRun = useAtomCommand(threadEnvironment.forkFromRun, "fork from response");
+  const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
   const selectDetail = useSelectWorkspaceDetail();
   const [busy, setBusy] = useState(false);
   const canFork = canForkProjectedAssistantItem({
@@ -576,6 +580,8 @@ function AssistantForkButton(props: {
       disabled={busy}
       onPress={() => {
         const targetThreadId = ThreadId.make(uuidv4());
+        const targetRef = scopeThreadRef(props.environmentId, targetThreadId);
+        const defaultTitle = `${props.sourceTitle} fork`;
         setBusy(true);
         void Haptics.selectionAsync();
         void forkFromRun({
@@ -584,7 +590,7 @@ function AssistantForkButton(props: {
             sourceThreadId: props.projectedItem.sourceThreadId,
             targetThreadId,
             runId,
-            title: `${props.sourceTitle} fork`,
+            title: defaultTitle,
             creationSource: "mobile",
           },
         })
@@ -597,9 +603,7 @@ function AssistantForkButton(props: {
               );
               return;
             }
-            const targetThreadReady = await waitForThreadShell(
-              scopeThreadRef(props.environmentId, targetThreadId),
-            );
+            const targetThreadReady = await waitForThreadShell(targetRef);
             if (!targetThreadReady) {
               Dialog.alert(
                 gt("Fork created"),
@@ -612,6 +616,28 @@ function AssistantForkButton(props: {
             selectDetail({
               name: "Thread",
               params: { environmentId: props.environmentId, threadId: targetThreadId },
+            });
+            const forkedTitle = readThreadShell(targetRef)?.title ?? defaultTitle;
+            Dialog.prompt({
+              title: gt("Rename thread"),
+              initialValue: forkedTitle,
+              confirmText: gt("Rename", { $context: "verb, confirms renaming a thread" }),
+              onConfirm: (nextTitle) => {
+                const resolution = resolveThreadTitleRename({
+                  title: nextTitle,
+                  originalTitle: forkedTitle,
+                });
+                if (resolution.action === "reject-empty") {
+                  Dialog.alert(gt("Could not rename thread"), gt("Thread title cannot be empty."));
+                  return;
+                }
+                if (resolution.action === "noop") return;
+                void Haptics.selectionAsync();
+                void updateThreadMetadata({
+                  environmentId: props.environmentId,
+                  input: { threadId: targetThreadId, title: resolution.title },
+                });
+              },
             });
           })
           .finally(() => setBusy(false));

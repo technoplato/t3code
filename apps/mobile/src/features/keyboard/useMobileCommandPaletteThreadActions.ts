@@ -1,4 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   buildCurrentThreadPaletteActions,
@@ -8,6 +10,7 @@ import {
   type CurrentThreadPaletteItemDescriptor,
 } from "@t3tools/client-runtime/state/thread-command-palette-actions";
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+import { resolveLatestThreadForkTarget } from "@t3tools/client-runtime/state/thread-workflows";
 import {
   resolveGlobalThinkingVisibility,
   resolveThreadInlineAssetsExpansion,
@@ -16,7 +19,7 @@ import {
   resolveToolCallDisplay,
   shouldExpandToolCallsByDefault,
 } from "@t3tools/client-runtime/work-log/thinking-visibility";
-import type { ServerConfig } from "@t3tools/contracts";
+import { type ServerConfig, ThreadId } from "@t3tools/contracts";
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 import { AsyncResult } from "effect/reactivity";
 import * as Clipboard from "expo-clipboard";
@@ -25,6 +28,7 @@ import { useGT, useMessages } from "gt-react-native";
 import type { AppSymbolName } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { uuidv4 } from "../../lib/uuid";
 import {
   EXPAND_INLINE_ASSETS_BY_DEFAULT,
   EXPAND_THINKING_BY_DEFAULT,
@@ -50,8 +54,11 @@ import {
 } from "../../state/thread-tool-calls";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useSelectedThreadProjection } from "../../state/use-thread-detail";
 import { threadCanArchive } from "../home/threadArchive";
 import { useThreadListActions } from "../home/useThreadListActions";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { readThreadShell, waitForThreadShell } from "../threads/threadForkNavigation";
 import {
   resolveThreadListV2SnoozeMenuSelection,
   resolveThreadListV2SnoozePresets,
@@ -77,6 +84,8 @@ function resolveSnoozeSelectionAtNow(
 
 function mobileIconFor(icon: CurrentThreadPaletteIcon): AppSymbolName {
   switch (icon) {
+    case "fork":
+      return "arrow.triangle.branch";
     case "rename":
       return "pencil";
     case "settle":
@@ -145,6 +154,9 @@ export function useMobileCommandPaletteThreadActions(input: {
     unsnoozeThread,
   } = useThreadListActions();
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread);
+  const forkFromRun = useAtomCommand(threadEnvironment.forkFromRun, "fork thread");
+  const selectDetail = useSelectWorkspaceDetail();
+  const selectedThreadProjection = useSelectedThreadProjection();
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferences = useAtomValue(mobilePreferencesAtom);
   const threadKey = activeThread
@@ -211,9 +223,26 @@ export function useMobileCommandPaletteThreadActions(input: {
     globalInlineAssetsExpanded,
   );
 
+  const matchingProjection =
+    selectedThreadProjection !== null &&
+    selectedThreadProjection.environmentId === activeThread.environmentId &&
+    selectedThreadProjection.projection.thread.id === activeThread.id
+      ? selectedThreadProjection
+      : null;
+  const forkTarget =
+    matchingProjection !== null
+      ? resolveLatestThreadForkTarget(matchingProjection.projection)
+      : activeThread.forkedFrom?.type === "run"
+        ? {
+            sourceThreadId: activeThread.forkedFrom.threadId,
+            runId: activeThread.forkedFrom.runId,
+          }
+        : null;
+
   const descriptors = buildCurrentThreadPaletteActions(
     {
       canOperate: true,
+      canFork: forkTarget !== null,
       canRename: true,
       branch: activeThread.branch ?? null,
       hasWorkspacePath: Boolean(activeThread.worktreePath),
@@ -346,6 +375,49 @@ export function useMobileCommandPaletteThreadActions(input: {
     }
 
     switch (actionId) {
+      case "fork": {
+        if (forkTarget === null) return;
+        const targetThreadId = ThreadId.make(uuidv4());
+        const targetRef = scopeThreadRef(activeThread.environmentId, targetThreadId);
+        void forkFromRun({
+          environmentId: activeThread.environmentId,
+          input: {
+            sourceThreadId: forkTarget.sourceThreadId,
+            targetThreadId,
+            runId: forkTarget.runId,
+            title: `${activeThread.title} fork`,
+            creationSource: "mobile",
+          },
+        }).then(async (result) => {
+          if (isAtomCommandInterrupted(result)) return;
+          if (result._tag !== "Success") {
+            Dialog.alert(
+              gt("Could not confirm fork"),
+              gt("Reconnect and check the thread list before trying again."),
+            );
+            return;
+          }
+          const targetThreadReady = await waitForThreadShell(targetRef);
+          if (!targetThreadReady) {
+            Dialog.alert(
+              gt("Fork created"),
+              gt(
+                "Its thread data did not reach this client. Reconnect and try opening it from the thread list.",
+              ),
+            );
+            return;
+          }
+          selectDetail({
+            name: "Thread",
+            params: { environmentId: activeThread.environmentId, threadId: targetThreadId },
+          });
+          const forkedShell = readThreadShell(targetRef);
+          if (forkedShell !== null) {
+            renameThread(forkedShell);
+          }
+        });
+        return;
+      }
       case "rename":
         renameThread(activeThread);
         return;

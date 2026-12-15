@@ -1,4 +1,4 @@
-import type { EnvironmentId, PullRequestLinkedThreadsResult } from "@t3tools/contracts";
+import type { EnvironmentId, PullRequestLinkedThreadsResult, ThreadId } from "@t3tools/contracts";
 
 import { dispatchCommandPalette, isCommandPaletteMounted } from "./commandPaletteStore";
 
@@ -30,6 +30,20 @@ export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void 
   } else {
     dispatchCommandPalette({ _tag: "SetOpen", open: true });
   }
+}
+
+export function openRenameThreadPalette(thread: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly title: string;
+}): void {
+  if (!isCommandPaletteMounted()) return;
+  dispatchCommandPalette({
+    _tag: "OpenRenameThread",
+    environmentId: thread.environmentId,
+    threadId: thread.threadId,
+    title: thread.title,
+  });
 }
 
 /** True while the palette popup is on screen, including its closing animation. */
