@@ -1,5 +1,11 @@
 import type { MenuAction } from "@react-native-menu/menu";
-import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  StackActions,
+  useNavigation,
+  useNavigationState,
+  type StaticScreenProps,
+} from "@react-navigation/native";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -37,10 +43,12 @@ import { useBarOverlap } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
 import { threadCanArchive } from "../home/threadArchive";
 import { useThreadListActions } from "../home/useThreadListActions";
+import { workspaceRoutesOf } from "../layout/workspace-overlay-routes";
 import {
   startOpeningDetail,
   useSelectWorkspaceDetail,
 } from "../layout/workspace/useSelectWorkspaceDetail";
+import { recordMobileThreadVisit } from "../../state/thread-navigation-history";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import {
   clearMobileThreadHistoryFilters,
@@ -231,6 +239,7 @@ function ThreadHistoryCard(props: {
   const gt = useGT();
   const m = useMessages();
   const { row, shell, serverConfig, isWide, expanded } = props;
+  const isCurrent = row.isCurrent;
   const isUnread = row.readState === "unread";
   const statusStyle = row.status ? statusBadgeStyle(row.status.kind, isUnread) : null;
   const configLoaded = serverConfig !== null;
@@ -257,6 +266,8 @@ function ThreadHistoryCard(props: {
     shell !== null &&
     !isUnread &&
     shell.latestRun?.completedAt != null &&
+    shell.latestRun.status !== "interrupted" &&
+    shell.latestRun.status !== "cancelled" &&
     threadCanArchive(shell.runtime);
   const promptText = row.latestUserText;
   const assistantText = row.latestAssistantText;
@@ -404,6 +415,19 @@ function ThreadHistoryCard(props: {
     }
   };
 
+  const currentPill = isCurrent ? (
+    <View className="flex-row items-center gap-1 rounded-full bg-foreground/12 px-2 py-0.5">
+      <SymbolView
+        name="circle.inset.filled"
+        size={10}
+        tintColorClassName="accent-foreground-secondary"
+      />
+      <Text className="text-2xs font-t3-bold text-foreground">
+        {gt({ context: "the thread you are on now" })`Current`}
+      </Text>
+    </View>
+  ) : null;
+
   const statusPill =
     row.status && statusStyle ? (
       <View
@@ -430,6 +454,27 @@ function ThreadHistoryCard(props: {
       </Text>
     </View>
   ) : null;
+
+  const markUnreadButton =
+    canMarkUnread && shell !== null ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt({ context: "verb, thread action" })`Mark unread`}
+        hitSlop={6}
+        onPress={(event) => {
+          event.stopPropagation();
+          void Haptics.selectionAsync();
+          props.onMarkUnread(shell);
+        }}
+        className="size-7 items-center justify-center rounded-full active:bg-subtle"
+      >
+        <SymbolView
+          name="envelope.badge"
+          size={13}
+          tintColorClassName="accent-foreground-secondary"
+        />
+      </Pressable>
+    ) : null;
 
   const secondaryBadges = (
     <>
@@ -520,27 +565,43 @@ function ThreadHistoryCard(props: {
     </View>
   );
 
+  const showVisitedFooter = !isCurrent && Boolean(row.visitedTimeLabel);
+
   const showWideFooter =
     Boolean(row.projectDisplayTitle) ||
     Boolean(row.branch) ||
     Boolean(row.environmentLabel) ||
-    Boolean(row.visitedTimeLabel);
+    showVisitedFooter;
 
-  const showCompactFooter = Boolean(row.branch) || Boolean(row.visitedTimeLabel);
+  const showCompactFooter = Boolean(row.branch) || showVisitedFooter;
 
   const card = isWide ? (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[row.projectDisplayTitle, row.title, row.status?.label]
+      accessibilityLabel={[
+        isCurrent ? gt({ context: "the thread you are on now" })`Current` : null,
+        row.projectDisplayTitle,
+        row.title,
+        row.status?.label,
+      ]
         .filter(Boolean)
         .join(", ")}
-      onPress={() => {
-        void Haptics.selectionAsync();
-        props.onSelect({ environmentId: row.environmentId, threadId: row.threadId });
-      }}
-      className="gap-1.5 rounded-xl border border-border bg-card px-4 py-2.5 active:opacity-80"
+      accessibilityState={isCurrent ? { disabled: true, selected: true } : undefined}
+      disabled={isCurrent}
+      onPress={
+        isCurrent
+          ? undefined
+          : () => {
+              void Haptics.selectionAsync();
+              props.onSelect({ environmentId: row.environmentId, threadId: row.threadId });
+            }
+      }
+      className={cn(
+        "gap-1.5 rounded-xl border px-4 py-2.5",
+        isCurrent ? "border-foreground/20 bg-subtle" : "border-border bg-card active:opacity-80",
+      )}
     >
-      {/* Row 1: Favicon + unread dot + title ... status pills + time + expand + actions */}
+      {/* Row 1: Favicon + unread dot + title ... current + status pills + time + actions */}
       <View className="flex-row items-center gap-2">
         <View className="min-w-0 flex-1 flex-row items-center gap-2">
           {projectIcon}
@@ -548,7 +609,8 @@ function ThreadHistoryCard(props: {
           <Text
             numberOfLines={expanded ? undefined : 1}
             className={cn(
-              "min-w-0 flex-1 text-[14.5px] leading-[20px] text-foreground",
+              "min-w-0 flex-1 text-[14.5px] leading-[20px]",
+              isCurrent ? "text-foreground-secondary" : "text-foreground",
               isUnread ? "font-t3-bold" : "font-t3-semibold",
             )}
           >
@@ -556,6 +618,7 @@ function ThreadHistoryCard(props: {
           </Text>
         </View>
         <View className="shrink-0 flex-row items-center gap-1.5">
+          {currentPill}
           {statusPill}
           {unreadPill}
           {secondaryBadges}
@@ -564,6 +627,7 @@ function ThreadHistoryCard(props: {
               {row.activityTimeLabel}
             </Text>
           ) : null}
+          {markUnreadButton}
           {hasExpandableBody ? (
             <Pressable
               accessibilityRole="button"
@@ -603,7 +667,10 @@ function ThreadHistoryCard(props: {
               {activityPill}
               <Text
                 numberOfLines={expanded ? 12 : 2}
-                className="text-[13px] leading-[18.5px] text-foreground-secondary"
+                className={cn(
+                  "text-[13px] leading-[18.5px]",
+                  isCurrent ? "text-foreground-muted" : "text-foreground-secondary",
+                )}
               >
                 {assistantText}
               </Text>
@@ -614,14 +681,20 @@ function ThreadHistoryCard(props: {
               {assistantText ? (
                 <Text
                   numberOfLines={expanded ? 12 : 2}
-                  className="text-[13px] leading-[18.5px] text-foreground-secondary"
+                  className={cn(
+                    "text-[13px] leading-[18.5px]",
+                    isCurrent ? "text-foreground-muted" : "text-foreground-secondary",
+                  )}
                 >
                   {assistantText}
                 </Text>
               ) : promptText ? (
                 <Text
                   numberOfLines={expanded ? 8 : 2}
-                  className="text-[13px] leading-[18.5px] text-foreground-secondary"
+                  className={cn(
+                    "text-[13px] leading-[18.5px]",
+                    isCurrent ? "text-foreground-muted" : "text-foreground-secondary",
+                  )}
                 >
                   {gt({
                     context: "prefix before user's latest prompt in history",
@@ -630,7 +703,10 @@ function ThreadHistoryCard(props: {
               ) : row.summary ? (
                 <Text
                   numberOfLines={expanded ? 10 : 2}
-                  className="text-[13px] leading-[18.5px] text-foreground-secondary"
+                  className={cn(
+                    "text-[13px] leading-[18.5px]",
+                    isCurrent ? "text-foreground-muted" : "text-foreground-secondary",
+                  )}
                 >
                   {row.summary.role === "user"
                     ? gt({
@@ -672,7 +748,7 @@ function ThreadHistoryCard(props: {
               </Text>
             ) : null}
           </View>
-          {row.visitedTimeLabel ? (
+          {showVisitedFooter && row.visitedTimeLabel ? (
             <View className="shrink-0 flex-row items-center gap-1">
               <SymbolView name="clock" size={11} tintColorClassName="accent-foreground-muted" />
               <Text className="text-[11.5px] tabular-nums text-foreground-muted">
@@ -688,15 +764,31 @@ function ThreadHistoryCard(props: {
   ) : (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[row.projectDisplayTitle, row.title, row.status?.label]
+      accessibilityLabel={[
+        isCurrent ? gt({ context: "the thread you are on now" })`Current` : null,
+        row.projectDisplayTitle,
+        row.title,
+        row.status?.label,
+      ]
         .filter(Boolean)
         .join(", ")}
-      onPress={() => {
-        void Haptics.selectionAsync();
-        props.onSelect({ environmentId: row.environmentId, threadId: row.threadId });
-      }}
-      className="gap-1.5 rounded-2xl border border-border bg-card px-3.5 py-2.5 active:opacity-80"
+      accessibilityState={isCurrent ? { disabled: true, selected: true } : undefined}
+      disabled={isCurrent}
+      onPress={
+        isCurrent
+          ? undefined
+          : () => {
+              void Haptics.selectionAsync();
+              props.onSelect({ environmentId: row.environmentId, threadId: row.threadId });
+            }
+      }
+      className={cn(
+        "gap-1.5 rounded-2xl border px-3.5 py-2.5",
+        isCurrent ? "border-foreground/20 bg-subtle" : "border-border bg-card active:opacity-80",
+      )}
     >
+      {currentPill ? <View className="flex-row items-center">{currentPill}</View> : null}
+
       {/* Row 1: Project + status + unread + time + actions */}
       <View className="flex-row items-center gap-1.5">
         {projectIcon}
@@ -713,6 +805,7 @@ function ThreadHistoryCard(props: {
             {row.activityTimeLabel}
           </Text>
         ) : null}
+        {markUnreadButton}
         {actionsMenuButton}
       </View>
 
@@ -722,7 +815,8 @@ function ThreadHistoryCard(props: {
         <Text
           numberOfLines={expanded ? undefined : 2}
           className={cn(
-            "min-w-0 flex-1 text-[15px] leading-[20px] text-foreground",
+            "min-w-0 flex-1 text-[15px] leading-[20px]",
+            isCurrent ? "text-foreground-secondary" : "text-foreground",
             isUnread ? "font-t3-bold" : "font-t3-medium",
           )}
         >
@@ -745,21 +839,33 @@ function ThreadHistoryCard(props: {
               context: "prefix before user's latest prompt in history",
             })`You: ${{ text: promptText }}`}
           </Text>
-          <Text numberOfLines={8} className="text-[13px] leading-[18px] text-foreground-secondary">
+          <Text
+            numberOfLines={8}
+            className={cn(
+              "text-[13px] leading-[18px]",
+              isCurrent ? "text-foreground-muted" : "text-foreground-secondary",
+            )}
+          >
             {assistantText}
           </Text>
         </View>
       ) : assistantText ? (
         <Text
           numberOfLines={expanded ? 8 : 2}
-          className="text-[13px] leading-[18px] text-foreground-secondary"
+          className={cn(
+            "text-[13px] leading-[18px]",
+            isCurrent ? "text-foreground-muted" : "text-foreground-secondary",
+          )}
         >
           {assistantText}
         </Text>
       ) : promptText ? (
         <Text
           numberOfLines={expanded ? 6 : 2}
-          className="text-[13px] leading-[18px] text-foreground-secondary"
+          className={cn(
+            "text-[13px] leading-[18px]",
+            isCurrent ? "text-foreground-muted" : "text-foreground-secondary",
+          )}
         >
           {gt({
             context: "prefix before user's latest prompt in history",
@@ -768,7 +874,10 @@ function ThreadHistoryCard(props: {
       ) : row.summary ? (
         <Text
           numberOfLines={expanded ? 8 : 2}
-          className="text-[13px] leading-[18px] text-foreground-secondary"
+          className={cn(
+            "text-[13px] leading-[18px]",
+            isCurrent ? "text-foreground-muted" : "text-foreground-secondary",
+          )}
         >
           {row.summary.role === "user"
             ? gt({
@@ -795,7 +904,7 @@ function ThreadHistoryCard(props: {
               </View>
             ) : null}
           </View>
-          {row.visitedTimeLabel ? (
+          {showVisitedFooter && row.visitedTimeLabel ? (
             <View className="shrink-0 flex-row items-center gap-1">
               <SymbolView name="clock" size={11} tintColorClassName="accent-foreground-muted" />
               <Text className="text-[11.5px] tabular-nums text-foreground-muted">
@@ -851,14 +960,38 @@ export function ThreadHistorySheet({
   const isWide = effectiveWidth >= 700;
   const isSingleRowControls = effectiveWidth >= 860;
 
+  const workspaceCurrentThread = useNavigationState((state) => {
+    const routes = state?.routes;
+    if (!routes || routes.length === 0) return null;
+    const { workspace } = workspaceRoutesOf(routes.slice(0, state.index + 1));
+    const topRoute = workspace[workspace.length - 1];
+    if (topRoute?.name !== "Thread") return null;
+    const topParams = topRoute.params as
+      | { readonly environmentId?: unknown; readonly threadId?: unknown }
+      | undefined;
+    const environmentId =
+      typeof topParams?.environmentId === "string" ? topParams.environmentId : null;
+    const threadId = typeof topParams?.threadId === "string" ? topParams.threadId : null;
+    if (!environmentId || !threadId) return null;
+    return `${environmentId}\0${threadId}`;
+  });
+
   const params = route.params;
-  const currentThread: ScopedThreadRef | null =
-    params?.environmentId && params?.threadId
-      ? {
-          environmentId: EnvironmentId.make(params.environmentId),
-          threadId: ThreadId.make(params.threadId),
-        }
-      : null;
+  const currentThread: ScopedThreadRef | null = (() => {
+    if (params?.environmentId && params?.threadId) {
+      return {
+        environmentId: EnvironmentId.make(params.environmentId),
+        threadId: ThreadId.make(params.threadId),
+      };
+    }
+    if (!workspaceCurrentThread) return null;
+    const [environmentId, threadId] = workspaceCurrentThread.split("\0");
+    if (!environmentId || !threadId) return null;
+    return {
+      environmentId: EnvironmentId.make(environmentId),
+      threadId: ThreadId.make(threadId),
+    };
+  })();
 
   const { rows, shellsByKey, serverConfigs } = useThreadHistorySheetData(currentThread);
   const selectedFilters = useMobileThreadHistoryFilters();
@@ -985,8 +1118,19 @@ export function ThreadHistorySheet({
       ref.environmentId === currentThread.environmentId &&
       ref.threadId === currentThread.threadId
     ) {
-      navigation.goBack();
       return;
+    }
+    const selectedShell = shellsByKey.get(threadKey(ref));
+    if (selectedShell && selectedShell.lineage.relationshipToParent !== "subagent") {
+      recordMobileThreadVisit(
+        {
+          environmentId: selectedShell.environmentId,
+          threadId: selectedShell.id,
+          projectId: selectedShell.projectId,
+          title: selectedShell.title,
+        },
+        { refreshTimestamp: true },
+      );
     }
     const targetParams = {
       environmentId: String(ref.environmentId),

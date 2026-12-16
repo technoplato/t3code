@@ -98,11 +98,19 @@ describe("buildThreadHistoryMenuItems", () => {
       onSelectThread,
     });
 
-    expect(items).toHaveLength(2);
-    const first = items[0]!;
-    const second = items[1]!;
-    expect("items" in first || "items" in second).toBe(false);
-    if (!("items" in first) && !("items" in second)) {
+    expect(items).toHaveLength(3);
+    const current = items[0]!;
+    const first = items[1]!;
+    const second = items[2]!;
+    expect("items" in current || "items" in first || "items" in second).toBe(false);
+    if (!("items" in current) && !("items" in first) && !("items" in second)) {
+      expect(current.title).toBe("Current");
+      expect(current.disabled).toBe(true);
+      expect(current.selected).toBe(true);
+      expect(current.subtitle).toBe("Current · t3code · Mac Mini");
+      current.onPress();
+      expect(onSelectThread).not.toHaveBeenCalled();
+
       expect(first.title).toBe("Live renamed title");
       expect(first.subtitle).toBe("t3code · Mac Mini");
       expect(second.title).toBe("Older settled thread");

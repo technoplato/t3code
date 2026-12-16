@@ -64,4 +64,12 @@ it("records a thread once the route has stayed on it, also when Settings opens o
   await screen.rerender(<Recorder visit={visit("stayed", "Fix the login bug")} shown />);
   vi.advanceTimersByTime(400);
   expect(stored()[0]).toEqual({ ...revisited, title: "Fix the login bug" });
+
+  // Returning to a previously committed thread refreshes its visit timestamp.
+  await screen.rerender(<Recorder visit={visit("stayed", "Fix the login bug")} shown={false} />);
+  vi.advanceTimersByTime(5_000);
+  await screen.rerender(<Recorder visit={visit("stayed", "Fix the login bug")} shown />);
+  vi.advanceTimersByTime(400);
+  expect(stored()[0]?.threadId).toBe("stayed");
+  expect(stored()[0]?.visitedAt).toBeGreaterThan(revisited!.visitedAt);
 });

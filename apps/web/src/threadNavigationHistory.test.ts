@@ -60,7 +60,7 @@ describe("thread navigation history", () => {
     expect(ids(next)).not.toContain(`local:t${THREAD_NAVIGATION_HISTORY_LIMIT - 1}`);
   });
 
-  it("refreshes the title and project of the thread on top without counting a new visit", () => {
+  it("refreshes the title and project of the thread on top without counting a new visit, unless refreshTimestamp is set", () => {
     const history = withThreadVisit(visits("a"), details("b", { title: "New thread" }), 200);
     const titled = withThreadVisit(
       history,
@@ -71,6 +71,14 @@ describe("thread navigation history", () => {
       { ...details("b"), title: "Fix the login bug", projectId: "moved", visitedAt: 200 },
       history[1],
     ]);
+
+    const revisited = withThreadVisit(
+      titled,
+      details("b", { title: "Fix the login bug", projectId: ProjectId.make("moved") }),
+      1_500,
+      { refreshTimestamp: true },
+    );
+    expect(revisited[0]?.visitedAt).toBe(1_500);
   });
 
   it("removes only the named thread", () => {
@@ -110,20 +118,26 @@ describe("thread history rows", () => {
     currentThread: { environmentId: LOCAL, threadId: ThreadId.make("open") },
   };
 
-  it("shows live titles, keeps threads the shell leaves out, and drops the rest", () => {
+  it("features the current thread first, shows live titles, keeps threads the shell leaves out, and drops the rest", () => {
     expect(
-      resolveThreadHistoryRows(base).map((row) => [row.threadId, row.title, row.projectId]),
+      resolveThreadHistoryRows(base).map((row) => [
+        row.threadId,
+        row.title,
+        row.projectId,
+        row.isCurrent,
+      ]),
     ).toEqual([
-      ["live", "Live title", "live-project"],
+      ["open", "open", "live-project", true],
+      ["live", "Live title", "live-project", false],
       // Never pruned for being unlisted: it shows what was stored at the visit.
-      ["settled", "settled", "project"],
+      ["settled", "settled", "project", false],
     ]);
   });
 
   it("leaves unlisted threads out while an environment hides tagged threads", () => {
     expect(
       resolveThreadHistoryRows({ ...base, hidingAnywhere: true }).map((row) => row.threadId),
-    ).toEqual(["live"]);
+    ).toEqual(["open", "live"]);
   });
 
   it("merges local, server, and shell open histories by recency and excludes deleted or archived opens", () => {

@@ -4,7 +4,6 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   EMPTY_THREAD_NAVIGATION_HISTORY,
   mergeThreadNavigationHistories,
-  THREAD_VISIT_DWELL_MS,
   withoutThreadVisit,
   withThreadVisit,
   type ThreadVisit,
@@ -13,11 +12,12 @@ import {
 import {
   AuthSettingsWriteScope,
   type EnvironmentId,
+  type ProjectId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useEffect, useState } from "react";
+import { useEffect, useRef } from "react";
 
 import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "./atom-registry";
@@ -99,9 +99,17 @@ function syncRemovedMobileThreadVisit(ref: ScopedThreadRef): void {
   }
 }
 
-export function recordMobileThreadVisit(visit: ThreadVisitDetails): void {
+export function recordMobileThreadVisit(
+  visit: ThreadVisitDetails,
+  options?: { readonly refreshTimestamp?: boolean },
+): void {
   const now = Date.now();
-  const nextLocalHistory = withThreadVisit(readLocalMobileThreadNavigationHistory(), visit, now);
+  const nextLocalHistory = withThreadVisit(
+    readLocalMobileThreadNavigationHistory(),
+    visit,
+    now,
+    options,
+  );
   void runAtomCommand(
     appAtomRegistry,
     saveMobilePreferences,
@@ -111,6 +119,7 @@ export function recordMobileThreadVisit(visit: ThreadVisitDetails): void {
           current.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
           visit,
           now,
+          options,
         ),
       }),
     },
@@ -210,35 +219,50 @@ export function startMobileThreadNavigationHistorySync(): () => void {
 }
 
 /**
- * Records `visit` once the route has stayed on it, and again when its title or project changes.
- * `shown` is false while the thread is covered or has no view yet.
+ * Records `visit` immediately whenever a thread becomes visible (including returning to a mounted
+ * thread via Back/Split View), and updates metadata in-place when its title or project changes.
  */
 export function useRecordMobileThreadVisit(visit: ThreadVisitDetails | null, shown: boolean): void {
   const key = visit === null ? null : threadKey(visit);
-  // Sticks once the thread shows, so opening a sheet over it does not cancel the wait.
-  const [arrivedKey, setArrivedKey] = useState<string | null>(null);
-  const nextArrivedKey = key !== null && (shown || arrivedKey === key) ? key : null;
-  if (nextArrivedKey !== arrivedKey) setArrivedKey(nextArrivedKey);
-
   const environmentId = visit?.environmentId;
   const threadId = visit?.threadId;
   const projectId = visit?.projectId;
   const title = visit?.title;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- persists the visit after the dwell; leaving the thread first cancels it
+  const lastStateRef = useRef<{
+    key: string | null;
+    shown: boolean;
+    projectId: ProjectId | undefined;
+    title: string | undefined;
+  }>({ key: null, shown: false, projectId: undefined, title: undefined });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- persists the visit immediately on thread entry or return and refreshes metadata in-place
   useEffect(() => {
     if (
-      arrivedKey === null ||
+      !shown ||
+      key === null ||
       environmentId === undefined ||
       threadId === undefined ||
       projectId === undefined ||
       title === undefined
     ) {
+      lastStateRef.current.shown = false;
       return;
     }
-    const timer = setTimeout(
-      () => recordMobileThreadVisit({ environmentId, threadId, projectId, title }),
-      THREAD_VISIT_DWELL_MS,
-    );
-    return () => clearTimeout(timer);
-  }, [arrivedKey, environmentId, threadId, projectId, title]);
+    const previous = lastStateRef.current;
+    const isNewArrival = !previous.shown || previous.key !== key;
+    const metadataChanged =
+      previous.key === key && (previous.projectId !== projectId || previous.title !== title);
+    lastStateRef.current = { key, shown: true, projectId, title };
+    if (isNewArrival) {
+      recordMobileThreadVisit(
+        { environmentId, threadId, projectId, title },
+        { refreshTimestamp: true },
+      );
+    } else if (metadataChanged) {
+      recordMobileThreadVisit(
+        { environmentId, threadId, projectId, title },
+        { refreshTimestamp: false },
+      );
+    }
+  }, [key, shown, environmentId, threadId, projectId, title]);
 }

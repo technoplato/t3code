@@ -8,6 +8,7 @@ import {
   EMPTY_THREAD_NAVIGATION_HISTORY,
   mergeThreadNavigationHistories,
   resolveThreadHistoryRows,
+  shellOpensToThreadVisits,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
 import {
   EnvironmentId,
@@ -25,7 +26,10 @@ import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types"
 import { useProjects, useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
-import { useMobileThreadNavigationHistory } from "../../state/thread-navigation-history";
+import {
+  recordMobileThreadVisit,
+  useMobileThreadNavigationHistory,
+} from "../../state/thread-navigation-history";
 import { environmentThreadShells } from "../../state/threads";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import {
@@ -91,6 +95,7 @@ function useThreadHistoryData(currentThread: ScopedThreadRef | null) {
       serverConfigs.values(),
       (config) => config.settings.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
     ),
+    shellOpensToThreadVisits(shells),
   ]);
 
   const visibleRows = resolveThreadHistoryRows({
@@ -212,6 +217,21 @@ export function useThreadHistoryMenu(currentThread: ScopedThreadRef | null = nul
           ref.threadId === currentThread.threadId
         ) {
           return;
+        }
+        const selectedShell = data.shells.find(
+          (candidate) =>
+            candidate.environmentId === ref.environmentId && candidate.id === ref.threadId,
+        );
+        if (selectedShell && selectedShell.lineage.relationshipToParent !== "subagent") {
+          recordMobileThreadVisit(
+            {
+              environmentId: selectedShell.environmentId,
+              threadId: selectedShell.id,
+              projectId: selectedShell.projectId,
+              title: selectedShell.title,
+            },
+            { refreshTimestamp: true },
+          );
         }
         const targetParams = {
           environmentId: String(ref.environmentId),

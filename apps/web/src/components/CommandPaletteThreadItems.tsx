@@ -35,6 +35,7 @@ import { primaryServerProvidersAtom } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useAtomCommand } from "../state/use-atom-command";
+import { recordThreadVisit } from "../threadNavigationHistory";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { markThreadSwitchIntent } from "../observability/perfTelemetry";
 import { formatRelativeTimeLabel } from "../timestampFormat";
@@ -231,6 +232,17 @@ export function useCommandPaletteThreadItems(input: {
       "command-palette",
       scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
     );
+    if (thread.lineage.relationshipToParent !== "subagent") {
+      recordThreadVisit(
+        {
+          environmentId: thread.environmentId,
+          threadId: thread.id,
+          projectId: thread.projectId,
+          title: thread.title,
+        },
+        { refreshTimestamp: true },
+      );
+    }
     await navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),

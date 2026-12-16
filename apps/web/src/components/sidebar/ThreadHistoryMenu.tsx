@@ -100,6 +100,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import {
   EMPTY_THREAD_NAVIGATION_HISTORY,
   mergeThreadNavigationHistories,
+  recordThreadVisit,
   resolveThreadHistoryRows,
   shellOpensToThreadVisits,
   THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
@@ -482,6 +483,46 @@ function HistoryStatusBadge({
   );
 }
 
+const CURRENT_THREAD_FRESH_VISIT_WINDOW_MS = 2_000;
+
+function syncCurrentThreadVisitOnOpen(
+  shell: {
+    readonly environmentId: EnvironmentId;
+    readonly id: ThreadId;
+    readonly projectId: (typeof EMPTY_THREAD_NAVIGATION_HISTORY)[number]["projectId"];
+    readonly title: string;
+    readonly deletedAt: string | null;
+    readonly archivedAt: string | null;
+    readonly lineage: { readonly relationshipToParent: string | null };
+  },
+  history: ReadonlyArray<(typeof EMPTY_THREAD_NAVIGATION_HISTORY)[number]>,
+): void {
+  if (
+    shell.lineage.relationshipToParent === "subagent" ||
+    shell.deletedAt !== null ||
+    shell.archivedAt !== null
+  ) {
+    return;
+  }
+  const head = history[0];
+  const isFreshHead =
+    head !== undefined &&
+    head.environmentId === shell.environmentId &&
+    head.threadId === shell.id &&
+    Date.now() - head.visitedAt < CURRENT_THREAD_FRESH_VISIT_WINDOW_MS;
+  if (!isFreshHead) {
+    recordThreadVisit(
+      {
+        environmentId: shell.environmentId,
+        threadId: shell.id,
+        projectId: shell.projectId,
+        title: shell.title,
+      },
+      { refreshTimestamp: true },
+    );
+  }
+}
+
 function ThreadHistoryDialogContent({
   owner,
   shortcutLabel,
@@ -566,6 +607,7 @@ function ThreadHistoryDialogContent({
     reportFailure: true,
   });
 
+  const currentThread = useThreadRouteRef();
   const syncedHistory = mergeThreadNavigationHistories([
     history,
     ...Array.from(
@@ -579,7 +621,7 @@ function ThreadHistoryDialogContent({
     shells,
     hiddenThreadKeys: useHiddenThreadKeys(),
     hidingAnywhere: useAnyEnvironmentHiding(),
-    currentThread: useThreadRouteRef(),
+    currentThread,
   });
 
   const byEnv = new Map<EnvironmentId, ThreadId[]>();
@@ -728,16 +770,31 @@ function ThreadHistoryDialogContent({
     rowFilterSubject,
   );
 
+  const firstSelectableIndex = filteredRows.findIndex((entry) => !entry.row.isCurrent);
   const resolvedActiveIndex = (() => {
     if (filteredRows.length === 0) return -1;
-    if (activeKey === null) return 0;
-    const found = filteredRows.findIndex((entry) => entry.key === activeKey);
-    return found >= 0 ? found : 0;
+    if (activeKey !== null) {
+      const found = filteredRows.findIndex(
+        (entry) => entry.key === activeKey && !entry.row.isCurrent,
+      );
+      if (found >= 0) return found;
+    }
+    return firstSelectableIndex;
   })();
   const resolvedActiveKey =
     resolvedActiveIndex >= 0 ? (filteredRows[resolvedActiveIndex]?.key ?? null) : null;
 
   const logDialogOpen = useEffectEvent(() => {
+    if (currentThread !== null) {
+      const currentShell = shells.find(
+        (shell) =>
+          shell.environmentId === currentThread.environmentId &&
+          shell.id === currentThread.threadId,
+      );
+      if (currentShell) {
+        syncCurrentThreadVisitOnOpen(currentShell, history);
+      }
+    }
     recordInteractionTelemetry("web.historyDialog.open", {
       owner,
       totalRows: preparedRows.length,
@@ -788,6 +845,16 @@ function ThreadHistoryDialogContent({
   }, [popupRef, resolvedActiveKey]);
 
   const openThread = (row: (typeof preparedRows)[number]["row"]) => {
+    if (row.isCurrent) return;
+    recordThreadVisit(
+      {
+        environmentId: row.environmentId,
+        threadId: row.threadId,
+        projectId: row.projectId,
+        title: row.title,
+      },
+      { refreshTimestamp: true },
+    );
     markThreadSwitchIntent("history-menu", threadKey(row));
     closeThreadHistoryMenu();
     void navigate({
@@ -893,9 +960,32 @@ function ThreadHistoryDialogContent({
     });
   };
 
+  const findNextSelectableIndex = (fromIndex: number, direction: 1 | -1): number => {
+    if (filteredRows.length === 0) return -1;
+    let cursor =
+      fromIndex < 0 ? (direction === 1 ? 0 : filteredRows.length - 1) : fromIndex + direction;
+    while (cursor >= 0 && cursor < filteredRows.length) {
+      if (!filteredRows[cursor]?.row.isCurrent) return cursor;
+      cursor += direction;
+    }
+    return fromIndex >= 0 && !filteredRows[fromIndex]?.row.isCurrent
+      ? fromIndex
+      : firstSelectableIndex;
+  };
+
+  const findEdgeSelectableIndex = (edge: "start" | "end"): number => {
+    if (edge === "start") {
+      return filteredRows.findIndex((entry) => !entry.row.isCurrent);
+    }
+    for (let index = filteredRows.length - 1; index >= 0; index -= 1) {
+      if (!filteredRows[index]?.row.isCurrent) return index;
+    }
+    return -1;
+  };
+
   const moveSelection = (nextIndex: number, focusItem: boolean) => {
     const target = filteredRows[nextIndex];
-    if (!target) return;
+    if (!target || target.row.isCurrent) return;
     setActiveKey(target.key);
     const node = itemRefs.current.get(target.key);
     if (node) {
@@ -959,24 +1049,21 @@ function ThreadHistoryDialogContent({
     if (event.key === "ArrowDown") {
       if (filteredRows.length === 0) return;
       event.preventDefault();
-      const nextIndex =
-        resolvedActiveIndex < 0 ? 0 : Math.min(filteredRows.length - 1, resolvedActiveIndex + 1);
-      moveSelection(nextIndex, !inSearchInput);
+      moveSelection(findNextSelectableIndex(resolvedActiveIndex, 1), !inSearchInput);
       return;
     }
 
     if (event.key === "ArrowUp") {
       if (filteredRows.length === 0) return;
       event.preventDefault();
-      const nextIndex = Math.max(0, resolvedActiveIndex - 1);
-      moveSelection(nextIndex, !inSearchInput);
+      moveSelection(findNextSelectableIndex(resolvedActiveIndex, -1), !inSearchInput);
       return;
     }
 
     if (inSearchInput) {
       if (event.key === "Enter" && resolvedActiveIndex >= 0) {
         const activeEntry = filteredRows[resolvedActiveIndex];
-        if (activeEntry) {
+        if (activeEntry && !activeEntry.row.isCurrent) {
           event.preventDefault();
           openThread(activeEntry.row);
         }
@@ -1002,25 +1089,25 @@ function ThreadHistoryDialogContent({
 
     if (event.key === "Home" && filteredRows.length > 0) {
       event.preventDefault();
-      moveSelection(0, true);
+      moveSelection(findEdgeSelectableIndex("start"), true);
       return;
     }
 
     if (event.key === "End" && filteredRows.length > 0) {
       event.preventDefault();
-      moveSelection(filteredRows.length - 1, true);
+      moveSelection(findEdgeSelectableIndex("end"), true);
       return;
     }
 
     if (!event.shiftKey && keyLower === "j" && filteredRows.length > 0) {
       event.preventDefault();
-      moveSelection(Math.min(filteredRows.length - 1, Math.max(0, resolvedActiveIndex) + 1), true);
+      moveSelection(findNextSelectableIndex(resolvedActiveIndex, 1), true);
       return;
     }
 
     if (!event.shiftKey && keyLower === "k" && filteredRows.length > 0) {
       event.preventDefault();
-      moveSelection(Math.max(0, resolvedActiveIndex - 1), true);
+      moveSelection(findNextSelectableIndex(resolvedActiveIndex, -1), true);
       return;
     }
 
@@ -1426,13 +1513,15 @@ function ThreadHistoryDialogContent({
                   activityTimeLabel,
                   visitedTimeLabel,
                 }) => {
+                  const isCurrent = row.isCurrent;
                   const isUnread = presentation.readState === "unread";
-                  const isHighlighted = key === resolvedActiveKey;
+                  const isHighlighted = !isCurrent && key === resolvedActiveKey;
                   const isExpanded = expandedByKey[key] ?? menuState.expandAll;
                   const isRenaming = renamingKey === key;
                   const isActionMenuOpen = openActionMenuKey === key;
                   const shell = row.shell;
                   const isSettled = shell?.settledOverride === "settled";
+                  const canMarkUnread = canMarkShellUnread(shell, presentation.readState);
                   const activeSubtaskCount = Math.max(
                     shell?.runningSubagentCount ?? 0,
                     shell?.pendingBackgroundTasks?.filter((task) => task.kind === "subagent")
@@ -1464,6 +1553,11 @@ function ThreadHistoryDialogContent({
                     assistantOrStatusText !== null ||
                     presentation.activeActivity !== null ||
                     row.title.length > 60;
+                  const displayVisitedTimeLabel = isCurrent ? null : visitedTimeLabel;
+                  const topRightActionCount =
+                    (canMarkUnread ? 1 : 0) +
+                    (shell !== undefined || canEditProject ? 1 : 0) +
+                    (hasExpandableBody ? 1 : 0);
                   const commitRename = () => {
                     const trimmed = renameDraft.trim();
                     setRenamingKey(null);
@@ -1479,10 +1573,13 @@ function ThreadHistoryDialogContent({
                       key={key}
                       className={cn(
                         "group/history-item relative rounded-xl border transition-colors",
-                        isHighlighted
-                          ? "border-primary/55 bg-primary/12 shadow-xs dark:border-primary/65 dark:bg-primary/24"
-                          : "border-border/70 bg-background/60 hover:border-border hover:bg-foreground/5 dark:border-foreground/12 dark:bg-foreground/4 dark:hover:border-foreground/20 dark:hover:bg-foreground/8",
+                        isCurrent
+                          ? "border-foreground/15 bg-muted/65 dark:border-foreground/15 dark:bg-muted/35"
+                          : isHighlighted
+                            ? "border-primary/55 bg-primary/12 shadow-xs dark:border-primary/65 dark:bg-primary/24"
+                            : "border-border/70 bg-background/60 hover:border-border hover:bg-foreground/5 dark:border-foreground/12 dark:bg-foreground/4 dark:hover:border-foreground/20 dark:hover:bg-foreground/8",
                       )}
+                      data-current={isCurrent ? "" : undefined}
                       data-expanded={isExpanded ? "" : undefined}
                       data-highlighted={isHighlighted ? "" : undefined}
                       onContextMenu={(event) => {
@@ -1491,7 +1588,12 @@ function ThreadHistoryDialogContent({
                         setOpenActionMenuKey(key);
                       }}
                     >
-                      {isHighlighted ? (
+                      {isCurrent ? (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute top-2.5 bottom-2.5 left-0 w-0.5 rounded-r-full bg-muted-foreground/45"
+                        />
+                      ) : isHighlighted ? (
                         <span
                           aria-hidden="true"
                           className="pointer-events-none absolute top-2.5 bottom-2.5 left-0 w-0.5 rounded-r-full bg-primary"
@@ -1506,15 +1608,26 @@ function ThreadHistoryDialogContent({
                             itemRefs.current.delete(key);
                           }
                         }}
+                        aria-disabled={isCurrent || undefined}
                         className={cn(
-                          "flex w-full cursor-pointer flex-col gap-2 rounded-xl px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                          hasExpandableBody ? "pr-18" : "pr-11",
+                          "flex w-full flex-col gap-2 rounded-xl px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                          isCurrent ? "cursor-default" : "cursor-pointer",
+                          topRightActionCount >= 3
+                            ? "pr-24"
+                            : topRightActionCount === 2
+                              ? "pr-18"
+                              : topRightActionCount === 1
+                                ? "pr-11"
+                                : "pr-4",
                         )}
+                        disabled={isCurrent}
                         onClick={() => {
-                          if (isRenaming) return;
+                          if (isRenaming || isCurrent) return;
                           openThread(row);
                         }}
-                        onFocus={() => setActiveKey(key)}
+                        onFocus={() => {
+                          if (!isCurrent) setActiveKey(key);
+                        }}
                         role="menuitem"
                         tabIndex={isHighlighted ? 0 : -1}
                         type="button"
@@ -1564,7 +1677,8 @@ function ThreadHistoryDialogContent({
                             ) : (
                               <span
                                 className={cn(
-                                  "min-w-0 text-sm leading-snug text-foreground",
+                                  "min-w-0 text-sm leading-snug",
+                                  isCurrent ? "text-foreground/75" : "text-foreground",
                                   isUnread ? "font-semibold" : "font-medium",
                                   isExpanded ? "break-words" : "truncate",
                                 )}
@@ -1575,6 +1689,15 @@ function ThreadHistoryDialogContent({
                           </div>
 
                           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                            {isCurrent ? (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-foreground/12 px-2 py-0.5 text-2xs font-semibold leading-none text-foreground/85">
+                                <span
+                                  aria-hidden="true"
+                                  className="size-1.5 shrink-0 rounded-full bg-foreground/65"
+                                />
+                                <span>{gt({ context: "the thread you are on now" })`Current`}</span>
+                              </span>
+                            ) : null}
                             {presentation.status ? (
                               <HistoryStatusBadge
                                 environmentId={row.environmentId}
@@ -1586,7 +1709,7 @@ function ThreadHistoryDialogContent({
                               <span className="inline-flex shrink-0 items-center rounded-full bg-primary/16 px-2 py-0.5 text-2xs font-semibold leading-none text-primary dark:bg-primary/28">
                                 {gt({ context: "thread history read status" })`Unread`}
                               </span>
-                            ) : presentation.readState === "read" ? (
+                            ) : !isCurrent && presentation.readState === "read" ? (
                               <span className="inline-flex shrink-0 items-center rounded-full bg-muted/70 px-2 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85">
                                 {gt({ context: "thread history read status" })`Read`}
                               </span>
@@ -1614,10 +1737,16 @@ function ThreadHistoryDialogContent({
                               <p
                                 className={cn(
                                   "text-xs leading-relaxed text-muted-foreground group-data-highlighted/history-item:text-foreground/85",
+                                  isCurrent && "text-muted-foreground/80",
                                   isExpanded ? "break-words whitespace-pre-wrap" : "line-clamp-2",
                                 )}
                               >
-                                <span className="font-medium text-foreground/85">
+                                <span
+                                  className={cn(
+                                    "font-medium",
+                                    isCurrent ? "text-foreground/70" : "text-foreground/85",
+                                  )}
+                                >
                                   {gt({
                                     context: "prefix before user's latest prompt in history",
                                   })`You:`}
@@ -1653,9 +1782,11 @@ function ThreadHistoryDialogContent({
                               <p
                                 className={cn(
                                   "text-xs leading-relaxed",
-                                  isUnread
-                                    ? "text-foreground/90"
-                                    : "text-muted-foreground group-data-highlighted/history-item:text-foreground/90",
+                                  isCurrent
+                                    ? "text-muted-foreground/80"
+                                    : isUnread
+                                      ? "text-foreground/90"
+                                      : "text-muted-foreground group-data-highlighted/history-item:text-foreground/90",
                                   isExpanded ? "break-words whitespace-pre-wrap" : "line-clamp-3",
                                 )}
                               >
@@ -1666,7 +1797,7 @@ function ThreadHistoryDialogContent({
                         ) : null}
 
                         {/* Row 3: Project, Environment, Branch & Visited time */}
-                        {context || presentation.branch || visitedTimeLabel ? (
+                        {context || presentation.branch || displayVisitedTimeLabel ? (
                           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pl-6 text-2xs text-muted-foreground/85 group-data-highlighted/history-item:text-foreground/80">
                             <div className="flex min-w-0 items-center gap-2">
                               {context ? <span className="min-w-0 truncate">{context}</span> : null}
@@ -1677,7 +1808,7 @@ function ThreadHistoryDialogContent({
                                 </span>
                               ) : null}
                             </div>
-                            {visitedTimeLabel ? (
+                            {displayVisitedTimeLabel ? (
                               <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
                                 <ClockIcon
                                   aria-hidden="true"
@@ -1686,7 +1817,7 @@ function ThreadHistoryDialogContent({
                                 <span>
                                   {gt({
                                     context: "relative time when the user last viewed a thread",
-                                  })`Visited ${{ time: visitedTimeLabel }}`}
+                                  })`Visited ${{ time: displayVisitedTimeLabel }}`}
                                 </span>
                               </span>
                             ) : null}
@@ -1695,6 +1826,30 @@ function ThreadHistoryDialogContent({
                       </button>
 
                       <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
+                        {canMarkUnread ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  aria-label={gt({
+                                    context: "verb, thread action",
+                                  })`Mark unread`}
+                                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    markShellUnread(key, row, presentation.readState);
+                                  }}
+                                  type="button"
+                                />
+                              }
+                            >
+                              <MailIcon aria-hidden="true" className="size-3.5" />
+                            </TooltipTrigger>
+                            <TooltipPopup side="bottom">
+                              {gt({ context: "verb, thread action" })`Mark unread`}
+                            </TooltipPopup>
+                          </Tooltip>
+                        ) : null}
                         {shell !== undefined || canEditProject ? (
                           <Menu
                             open={isActionMenuOpen}

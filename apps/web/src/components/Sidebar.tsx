@@ -188,6 +188,7 @@ import {
   useEnvironmentScope,
   useEnvironmentsWithScope,
 } from "../state/session";
+import { recordThreadVisit } from "../threadNavigationHistory";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
@@ -1647,6 +1648,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     trigger: ThreadSwitchTrigger = "sidebar",
   ) => {
     markThreadSwitchIntent(trigger, scopedThreadKey(threadRef));
+    const targetShell = readThreadShell(threadRef);
+    if (targetShell !== null && targetShell.lineage.relationshipToParent !== "subagent") {
+      recordThreadVisit(
+        {
+          environmentId: targetShell.environmentId,
+          threadId: targetShell.id,
+          projectId: targetShell.projectId,
+          title: targetShell.title,
+        },
+        { refreshTimestamp: true },
+      );
+    }
     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
       clearSelection();
     }

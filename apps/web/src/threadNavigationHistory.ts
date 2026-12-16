@@ -20,7 +20,7 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useEffect, useState } from "react";
+import { useEffect, useRef } from "react";
 
 import { environmentCatalog } from "./connection/catalog";
 import {
@@ -105,20 +105,23 @@ function syncRemovedThreadVisit(ref: ScopedThreadRef): void {
   }
 }
 
-function recordThreadVisit(visit: ThreadVisitDetails): void {
+export function recordThreadVisit(
+  visit: ThreadVisitDetails,
+  options?: { readonly refreshTimestamp?: boolean },
+): void {
   let updatedHistory: ReadonlyArray<ThreadVisit> | null = null;
   const now = Date.now();
   writeLocalStorageValue(
     THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
     (history) => {
-      updatedHistory = withThreadVisit(history, visit, now);
+      updatedHistory = withThreadVisit(history, visit, now, options);
       return updatedHistory;
     },
     EMPTY_THREAD_NAVIGATION_HISTORY,
     ThreadNavigationHistory,
   );
   const nextHistory =
-    updatedHistory ?? withThreadVisit(EMPTY_THREAD_NAVIGATION_HISTORY, visit, now);
+    updatedHistory ?? withThreadVisit(EMPTY_THREAD_NAVIGATION_HISTORY, visit, now, options);
   const entry = nextHistory[0];
   if (entry !== undefined) {
     syncRecordedThreadVisits(entry, nextHistory);
@@ -208,35 +211,119 @@ export function startThreadNavigationHistorySync(): () => void {
 }
 
 /**
- * Records `visit` once the route has stayed on it, and again when its title or project changes.
- * `shown` is false while the thread sits behind Settings or Usage, or has no view yet.
+ * Records `visit` once the route has stayed on it, again when returning to a previously committed
+ * thread, and in-place when its title or project changes. `shown` is false while the thread sits
+ * behind Settings or Usage, or has no view yet.
  */
 export function useRecordThreadVisit(visit: ThreadVisitDetails | null, shown: boolean): void {
   const key = visit === null ? null : threadKey(visit);
-  // Sticks once the thread shows, so opening Settings over it does not cancel the wait.
-  const [arrivedKey, setArrivedKey] = useState<string | null>(null);
-  const nextArrivedKey = key !== null && (shown || arrivedKey === key) ? key : null;
-  if (nextArrivedKey !== arrivedKey) setArrivedKey(nextArrivedKey);
-
   const environmentId = visit?.environmentId;
   const threadId = visit?.threadId;
   const projectId = visit?.projectId;
   const title = visit?.title;
+
+  const stateRef = useRef<{
+    arrivedKey: string | null;
+    committedKey: string | null;
+    leftWhileCommitted: boolean;
+    shown: boolean;
+    latestVisit: ThreadVisitDetails | null;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({
+    arrivedKey: null,
+    committedKey: null,
+    leftWhileCommitted: false,
+    shown: false,
+    latestVisit: null,
+    timer: null,
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any pending dwell timer when unmounting
+  useEffect(
+    () => () => {
+      if (stateRef.current.timer !== null) {
+        clearTimeout(stateRef.current.timer);
+        stateRef.current.timer = null;
+      }
+    },
+    [],
+  );
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes the visit to localStorage after the dwell; leaving the thread first cancels it
   useEffect(() => {
+    const state = stateRef.current;
+    state.shown = shown;
+    const clearPending = () => {
+      if (state.timer !== null) {
+        clearTimeout(state.timer);
+        state.timer = null;
+      }
+    };
+
     if (
-      arrivedKey === null ||
+      key === null ||
       environmentId === undefined ||
       threadId === undefined ||
       projectId === undefined ||
       title === undefined
     ) {
+      clearPending();
+      state.arrivedKey = null;
+      state.committedKey = null;
+      state.leftWhileCommitted = false;
+      state.latestVisit = null;
       return;
     }
-    const timer = setTimeout(
-      () => recordThreadVisit({ environmentId, threadId, projectId, title }),
-      THREAD_VISIT_DWELL_MS,
-    );
-    return () => clearTimeout(timer);
-  }, [arrivedKey, environmentId, threadId, projectId, title]);
+
+    const nextVisit: ThreadVisitDetails = { environmentId, threadId, projectId, title };
+    state.latestVisit = nextVisit;
+
+    const scheduleCommit = (refreshTimestamp: boolean) => {
+      clearPending();
+      const targetKey = key;
+      state.timer = setTimeout(() => {
+        state.timer = null;
+        if (state.arrivedKey !== targetKey || state.latestVisit === null) return;
+        state.committedKey = targetKey;
+        if (!state.shown) {
+          state.leftWhileCommitted = true;
+        }
+        recordThreadVisit(state.latestVisit, { refreshTimestamp });
+      }, THREAD_VISIT_DWELL_MS);
+    };
+
+    if (key !== state.arrivedKey) {
+      clearPending();
+      if (!shown) {
+        state.arrivedKey = null;
+        state.committedKey = null;
+        state.leftWhileCommitted = false;
+        return;
+      }
+      state.arrivedKey = key;
+      state.committedKey = null;
+      state.leftWhileCommitted = false;
+      scheduleCommit(true);
+      return;
+    }
+
+    if (!shown) {
+      if (state.committedKey === key) {
+        state.leftWhileCommitted = true;
+      }
+      return;
+    }
+
+    if (state.leftWhileCommitted) {
+      state.leftWhileCommitted = false;
+      state.committedKey = null;
+      scheduleCommit(true);
+      return;
+    }
+
+    if (state.committedKey === key) {
+      // Metadata-only update (e.g. generated title) refreshes stored title without bumping visitedAt.
+      scheduleCommit(false);
+    }
+  }, [key, shown, environmentId, threadId, projectId, title]);
 }

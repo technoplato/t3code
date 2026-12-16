@@ -38,6 +38,7 @@ const threadB = ThreadId.make("thread-b");
 
 const state = vi.hoisted(() => ({
   navigate: vi.fn(),
+  routeParams: {} as Record<string, string | undefined>,
   shells: [] as EnvironmentThreadShell[],
   previews: {} as Record<string, OrchestrationV2ThreadHistoryPreview>,
 }));
@@ -45,6 +46,8 @@ const state = vi.hoisted(() => ({
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
   useNavigate: (() => state.navigate) as never,
+  useParams: ((options?: { select?: (params: Record<string, string | undefined>) => unknown }) =>
+    options?.select ? options.select(state.routeParams) : state.routeParams) as never,
 }));
 
 vi.mock(import("../../state/server"), async (original) => {
@@ -154,6 +157,7 @@ function makeShell(
 
 function setup() {
   vi.clearAllMocks();
+  state.routeParams = {};
   resetThreadHistoryMenuStateForTests();
   const history: ThreadVisit[] = [
     {
@@ -676,5 +680,49 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
           event.attributes.reason === "escape-recapture",
       ),
     ).toBe(true);
+  });
+
+  it("features the current thread as muted/non-selectable, skips it in keyboard navigation, and provides one-tap Mark unread", async () => {
+    setup();
+    state.routeParams = { environmentId: envId, threadId: threadB };
+    state.shells = [
+      makeShell(threadA, "Fix Antigravity session open", {
+        // Read thread (lastVisitedAt >= completedAt) so Mark unread is enabled.
+        lastVisitedAt: "2026-12-02T13:59:00.000Z",
+      }),
+      state.shells[1]!,
+    ];
+
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(<ThreadHistoryMenuButton onBackdrop={false} />, {
+      router: `/${envId}/${threadB}`,
+    });
+    using _commands = { [Symbol.dispose]: registerNavigationHistoryCommands(screen.router!) };
+
+    await userEvent.keyboard("{Control>}y{/Control}");
+    await expect.element(page.getByText("Recent threads")).toBeVisible();
+
+    const items = document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+    expect(items).toHaveLength(2);
+    expect(items[0]?.getAttribute("aria-disabled")).toBe("true");
+    expect(items[0]?.disabled).toBe(true);
+    expect(items[0]?.textContent).toContain("Current");
+    expect(items[0]?.textContent).toContain("Build iPad multi-window");
+    expect(items[1]?.textContent).toContain("Fix Antigravity session open");
+
+    // Initial focus skips the current thread and lands on the first selectable thread.
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(items[1]);
+    });
+
+    // ArrowUp does not move focus onto the non-selectable current thread.
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(items[1]);
+
+    // Clicking the one-tap Mark unread button marks the read thread unread without navigating.
+    const markUnreadButton = page.getByRole("button", { name: "Mark unread" });
+    await expect.element(markUnreadButton).toBeVisible();
+    await userEvent.click(markUnreadButton);
+    expect(state.navigate).not.toHaveBeenCalled();
   });
 });

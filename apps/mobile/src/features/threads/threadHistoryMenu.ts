@@ -39,6 +39,7 @@ export interface MobileThreadHistoryRow {
   readonly key: string;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadHistoryRowShell["id"];
+  readonly isCurrent: boolean;
   readonly title: string;
   readonly project:
     | (Pick<
@@ -377,6 +378,7 @@ export function buildMobileThreadHistoryRows(
       key,
       environmentId: row.environmentId,
       threadId: row.threadId,
+      isCurrent: row.isCurrent,
       title: row.title,
       project,
       projectDisplayTitle,
@@ -452,6 +454,7 @@ export function buildThreadHistoryMenuItems(
       resolve,
     );
     const meta = [
+      row.isCurrent ? resolve(msg({ context: "the thread you are on now" })`Current`) : null,
       ...details.statusParts,
       details.timeLabel,
       project?.title,
@@ -471,11 +474,14 @@ export function buildThreadHistoryMenuItems(
       title: row.title,
       subtitle: subtitle || undefined,
       icon: details.icon,
-      onPress: () =>
+      ...(row.isCurrent ? { disabled: true, selected: true } : {}),
+      onPress: () => {
+        if (row.isCurrent) return;
         input.onSelectThread({
           environmentId: row.environmentId,
           threadId: row.threadId,
-        }),
+        });
+      },
     };
   });
 
