@@ -582,6 +582,73 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   return profile;
 });
 
+/**
+ * Isolated helper GEMINI_HOME for text generation: copies only auth/identity files
+ * and omits config/mcp_config.json, config/hooks.json, rules, plugins, and skills so
+ * global hooks and MCP servers can never execute during a text-generation helper run.
+ */
+export const prepareIsolatedAntigravityTextProfile = Effect.fn(
+  "prepareIsolatedAntigravityTextProfile",
+)(function* (input: {
+  readonly sourceProfileDirectory: string;
+  readonly isolatedProfileDirectory: string;
+  readonly profile: AntigravityProfile;
+  readonly auth?: AntigravityAuthConfig;
+}): Effect.fn.Return<AntigravityProfile, AcpErrors.AcpError, FileSystem.FileSystem | Path.Path> {
+  const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const geminiHome = path.resolve(input.isolatedProfileDirectory);
+  const acpDirectory = path.join(geminiHome, "antigravity-acp");
+  const sourceAcpDirectory = path.join(
+    path.resolve(input.sourceProfileDirectory),
+    "antigravity-acp",
+  );
+  for (const directory of [geminiHome, acpDirectory]) {
+    yield* fs
+      .makeDirectory(directory, { recursive: true, mode: 0o700 })
+      .pipe(
+        Effect.mapError(() =>
+          authSupportError("The isolated Antigravity text profile directory could not be created."),
+        ),
+      );
+    if (input.profile.platform !== "win32") {
+      yield* fs
+        .chmod(directory, 0o700)
+        .pipe(
+          Effect.mapError(() =>
+            authSupportError("The isolated Antigravity text profile permissions could not be set."),
+          ),
+        );
+    }
+  }
+  for (const filename of ["acp_token.json", "installation_id"]) {
+    const source = path.join(sourceAcpDirectory, filename);
+    if (yield* fs.exists(source).pipe(Effect.orElseSucceed(() => false))) {
+      yield* fs
+        .copyFile(source, path.join(acpDirectory, filename))
+        .pipe(
+          Effect.mapError(() =>
+            authSupportError("Antigravity credentials could not be copied for text generation."),
+          ),
+        );
+    }
+  }
+  yield* fs
+    .writeFileString(path.join(acpDirectory, "settings.json"), antigravityProfileSettings(auth))
+    .pipe(
+      Effect.mapError(() =>
+        authSupportError("The isolated Antigravity text profile settings could not be written."),
+      ),
+    );
+  return {
+    ...input.profile,
+    geminiHome,
+    acpDirectory,
+    tokenPath: path.join(acpDirectory, "acp_token.json"),
+  } satisfies AntigravityProfile;
+});
+
 export function buildAntigravityAcpSpawnInput(input: {
   readonly installation: { readonly executablePath: string };
   readonly profile: AntigravityProfile;
@@ -589,6 +656,7 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
   readonly logFile?: string | undefined;
+  readonly includeDefaultCustomizations?: boolean | undefined;
 }): AcpSessionRuntime.AcpSpawnInput {
   return {
     command: input.installation.executablePath,
@@ -599,6 +667,9 @@ export function buildAntigravityAcpSpawnInput(input: {
       "--app-data-dir",
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
       "antigravity-acp",
+      ...(input.includeDefaultCustomizations === false
+        ? ["--include-default-customizations=false"]
+        : []),
       ...(input.logFile === undefined ? [] : ["--log-file", input.logFile]),
     ],
     cwd: input.cwd,
