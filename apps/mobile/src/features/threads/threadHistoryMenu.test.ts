@@ -234,13 +234,11 @@ describe("buildThreadHistoryMenuItems", () => {
     const second = items[1]!;
     expect("items" in first || "items" in second).toBe(false);
     if (!("items" in first) && !("items" in second)) {
-      expect(first.icon).toBe("checkmark.circle.fill");
-      expect(first.subtitle).toBe(
-        "Done · Unread · 5m · t3code\nBrowser suppression now verifies the marker line-by-line.",
-      );
-      expect(second.icon).toBe("clock");
+      expect(first.icon).toBe("clock");
+      expect(first.subtitle).toBe("Working · 1m · t3code\nYou: Install on iPhone and laptop next.");
+      expect(second.icon).toBe("checkmark.circle.fill");
       expect(second.subtitle).toBe(
-        "Working · 1m · t3code\nYou: Install on iPhone and laptop next.",
+        "Done · Unread · 5m · t3code\nBrowser suppression now verifies the marker line-by-line.",
       );
     }
 

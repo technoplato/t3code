@@ -17,6 +17,8 @@ import {
   providerQuotaForModel,
   quotaLineFor,
   sortByMostRemaining,
+  weeklyResetMillis,
+  weeklyResetWindow,
 } from "./providerQuotaRemaining.ts";
 
 const NOW = Date.parse("2026-03-10T12:00:00.000Z");
@@ -456,5 +458,74 @@ describe("most remaining order", () => {
   it("never chooses a login that is spent or has no usage data", () => {
     expect(choice({ a: exhausted(HOUR), b: unknown, c: exhausted(2 * HOUR) }, "a")).toBeNull();
     expect(choice({ a: unknown, b: unknown }, "a")).toBeNull();
+  });
+
+  it("extracts the login's shared weekly reset window ahead of session or model-scoped windows", () => {
+    const quota = providerQuota(login(CLAUDE_MAX));
+    expect(weeklyResetWindow(quota, NOW)?.id).toBe("seven_day");
+    expect(weeklyResetMillis(quota, NOW)).toBe(NOW + 72 * HOUR);
+
+    const antigravity = providerQuota(
+      login(
+        [
+          usageWindow("gemini-5h", 20, 4 * HOUR, { kind: "session" }),
+          usageWindow("gemini-weekly", 35, 90 * HOUR, { kind: "weekly" }),
+          usageWindow("3p-weekly", 60, 6 * HOUR, { kind: "weekly" }),
+        ],
+        { driver: "antigravity", models: GEMINI_MODELS },
+      ),
+    );
+    expect(weeklyResetWindow(antigravity, NOW)?.id).toBe("3p-weekly");
+    expect(weeklyResetMillis(antigravity, NOW)).toBe(NOW + 6 * HOUR);
+  });
+
+  it("sorts same-provider logins by soonest weekly reset while keeping provider order and spent logins last", () => {
+    const claudeSoon = providerQuota(
+      login([usageWindow("five_hour", 10, 2 * HOUR), usageWindow("seven_day", 10, 6 * HOUR)]),
+    );
+    const claudeMid = providerQuota(
+      login([usageWindow("five_hour", 60, HOUR), usageWindow("seven_day", 70, 48 * HOUR)]),
+    );
+    const claudeLate = providerQuota(
+      login([usageWindow("five_hour", 5, 3 * HOUR), usageWindow("seven_day", 5, 120 * HOUR)]),
+    );
+    const claudeSpent = providerQuota(
+      login([usageWindow("five_hour", 100, HOUR), usageWindow("seven_day", 100, 3 * HOUR)]),
+    );
+    const claudeUnknown = providerQuota(login(null));
+    const codexSoon = providerQuota(
+      login([usageWindow("weekly", 15, 12 * HOUR)], { driver: "codex" }),
+    );
+    const codexLate = providerQuota(
+      login([usageWindow("weekly", 80, 96 * HOUR)], { driver: "codex" }),
+    );
+
+    const entries = [
+      { id: "claude:late", driver: "claudeAgent", quota: claudeLate },
+      { id: "claude:spent", driver: "claudeAgent", quota: claudeSpent },
+      { id: "codex:late", driver: "codex", quota: codexLate },
+      { id: "claude:unknown", driver: "claudeAgent", quota: claudeUnknown },
+      { id: "claude:mid", driver: "claudeAgent", quota: claudeMid },
+      { id: "claude:soon", driver: "claudeAgent", quota: claudeSoon },
+      { id: "codex:soon", driver: "codex", quota: codexSoon },
+    ];
+
+    const sorted = orderLoginsForPicker(entries, {
+      driverOf: (entry) => entry.driver,
+      quotaOf: (entry) => quotaLineFor(entry.quota, null, NOW),
+      weeklyResetOf: (entry) => weeklyResetMillis(entry.quota, NOW),
+      providerOrder: ["claudeAgent", "codex"],
+      sort: "soonestWeeklyReset",
+    });
+
+    expect(sorted.map((entry) => entry.id)).toEqual([
+      "claude:soon",
+      "claude:mid",
+      "claude:late",
+      "claude:unknown",
+      "claude:spent",
+      "codex:soon",
+      "codex:late",
+    ]);
   });
 });

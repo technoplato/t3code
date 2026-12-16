@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   EMPTY_THREAD_NAVIGATION_HISTORY,
   mergeThreadNavigationHistories,
@@ -11,6 +13,7 @@ import {
   ThreadId,
   type OrchestrationV2ThreadHistoryPreview,
   type ScopedThreadRef,
+  type ServerConfig,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -20,6 +23,7 @@ import { useGT, useMessages } from "gt-react-native";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
 import { useProjects, useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
+import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import { useMobileThreadNavigationHistory } from "../../state/thread-navigation-history";
 import { environmentThreadShells } from "../../state/threads";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -66,7 +70,16 @@ function useThreadHistoryData(currentThread: ScopedThreadRef | null) {
   const hiddenThreadKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const hidingAnywhere = useAtomValue(environmentThreadShells.anyEnvironmentHidingAtom);
   const projects = useProjects();
+  const groupingSettings = useMobileProjectGroupingSettings();
   const { savedConnectionsById } = useSavedRemoteConnections();
+
+  const projectDisplayTitlesByKey = new Map<string, string>();
+  for (const project of projects) {
+    projectDisplayTitlesByKey.set(
+      `${project.environmentId}:${project.id}`,
+      resolveProjectDisplayTitle(project, projects, groupingSettings),
+    );
+  }
 
   const history = mergeThreadNavigationHistories([
     localHistory,
@@ -112,9 +125,11 @@ function useThreadHistoryData(currentThread: ScopedThreadRef | null) {
   return {
     history,
     shells,
+    serverConfigs,
     hiddenThreadKeys,
     hidingAnywhere,
     projects,
+    projectDisplayTitlesByKey,
     environmentLabelsById,
     previewsByThreadKey,
   };
@@ -126,6 +141,21 @@ export function useThreadHistoryRows(
   const messages = useMessages();
   const data = useThreadHistoryData(currentThread);
   return buildMobileThreadHistoryRows({ ...data, currentThread }, messages);
+}
+
+export function useThreadHistorySheetData(currentThread: ScopedThreadRef | null = null): {
+  readonly rows: ReadonlyArray<MobileThreadHistoryRow>;
+  readonly shellsByKey: ReadonlyMap<string, EnvironmentThreadShell>;
+  readonly serverConfigs: ReadonlyMap<EnvironmentId, ServerConfig>;
+} {
+  const messages = useMessages();
+  const data = useThreadHistoryData(currentThread);
+  const rows = buildMobileThreadHistoryRows({ ...data, currentThread }, messages);
+  const shellsByKey = new Map<string, EnvironmentThreadShell>();
+  for (const shell of data.shells) {
+    shellsByKey.set(threadKey({ environmentId: shell.environmentId, threadId: shell.id }), shell);
+  }
+  return { rows, shellsByKey, serverConfigs: data.serverConfigs };
 }
 
 export function useOpenThreadHistorySheet(

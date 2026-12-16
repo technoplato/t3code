@@ -4,6 +4,11 @@ import { toServerClock } from "@t3tools/client-runtime/clock";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/models";
 import {
+  deriveLogicalProjectKeyFromSettings,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
+import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
+import {
   countThreadHistoryFilterMatches,
   filterThreadHistoryItems,
   type ThreadHistoryFilterKey,
@@ -13,6 +18,7 @@ import {
   ThreadId,
   type OrchestrationV2ThreadHistoryPreview,
 } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -20,6 +26,7 @@ import * as Schema from "effect/Schema";
 import { msg, T, useGT, useMessages } from "gt-react";
 import {
   AlarmClockIcon,
+  AlarmClockOffIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
@@ -28,16 +35,21 @@ import {
   CircleDashedIcon,
   CircleDotDashedIcon,
   ClockIcon,
+  EllipsisIcon,
   FoldVerticalIcon,
+  FolderCogIcon,
   GitBranchIcon,
   HistoryIcon,
   Maximize2Icon,
   MessageCircleQuestionIcon,
   MessageSquareIcon,
   Minimize2Icon,
+  OctagonXIcon,
   SearchIcon,
   ShieldQuestionIcon,
   SquareIcon,
+  SquarePenIcon,
+  Undo2Icon,
   UnfoldVerticalIcon,
   UserRoundIcon,
   XIcon,
@@ -75,10 +87,17 @@ import {
 import { useEnvironments } from "../../state/environments";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { primaryServerKeybindingsAtom } from "../../state/server";
+import { threadEnvironment } from "../../state/threads";
+import {
+  threadTriagePermitted,
+  useOrchestrationCommand,
+} from "../../state/use-orchestration-command";
+import { useClientSettings } from "../../hooks/useSettings";
 import {
   EMPTY_THREAD_NAVIGATION_HISTORY,
   mergeThreadNavigationHistories,
   resolveThreadHistoryRows,
+  shellOpensToThreadVisits,
   THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
   ThreadNavigationHistory,
 } from "../../threadNavigationHistory";
@@ -86,10 +105,23 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useUiStateStore } from "../../uiStateStore";
 import { useEnvironmentLookups } from "../CommandPaletteLookups";
+import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
 import { Button } from "../ui/button";
 import { DIALOG_BACKDROP_CLASS, DIALOG_POPUP_CLASS } from "../ui/dialog-styles";
 import { Kbd } from "../ui/kbd";
+import {
+  Menu,
+  MenuItem,
+  MenuItemDetail,
+  MenuPopup,
+  MenuSeparator,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
+  MenuTrigger,
+} from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   matchesThreadHistorySearch,
@@ -481,8 +513,45 @@ function ThreadHistoryDialogContent({
 
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [expandedByKey, setExpandedByKey] = useState<Record<string, boolean>>({});
+  const [openActionMenuKey, setOpenActionMenuKey] = useState<string | null>(null);
+  const [renamingKey, setRenamingKey] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
   const updateSearchQuery = onSearchQueryChange;
+  const clientSettings = useClientSettings();
+  const projectGroupingSettings = selectProjectGroupingSettings(
+    clientSettings ?? DEFAULT_CLIENT_SETTINGS,
+  );
+  const timestampFormat =
+    clientSettings?.timestampFormat ?? DEFAULT_CLIENT_SETTINGS.timestampFormat;
+  const renameThreadMutation = useOrchestrationCommand(threadEnvironment.updateMetadata, {
+    label: "rename thread",
+    reportFailure: true,
+  });
+  const settleThreadMutation = useOrchestrationCommand(
+    threadEnvironment.settle,
+    { label: "settle thread", reportFailure: true },
+    threadTriagePermitted,
+  );
+  const unsettleThreadMutation = useOrchestrationCommand(
+    threadEnvironment.unsettle,
+    { label: "unsettle thread", reportFailure: true },
+    threadTriagePermitted,
+  );
+  const snoozeThreadMutation = useOrchestrationCommand(
+    threadEnvironment.snooze,
+    { label: "snooze thread", reportFailure: true },
+    threadTriagePermitted,
+  );
+  const unsnoozeThreadMutation = useOrchestrationCommand(
+    threadEnvironment.unsnooze,
+    { label: "wake thread", reportFailure: true },
+    threadTriagePermitted,
+  );
+  const stopSubtasksMutation = useOrchestrationCommand(orchestrationEnvironment.stopSubtasks, {
+    label: "cancel subtasks",
+    reportFailure: true,
+  });
 
   const syncedHistory = mergeThreadNavigationHistories([
     history,
@@ -490,6 +559,7 @@ function ThreadHistoryDialogContent({
       serverConfigs.values(),
       (config) => config.settings.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
     ),
+    shellOpensToThreadVisits(shells),
   ]);
   const rows = resolveThreadHistoryRows({
     history: syncedHistory,
@@ -752,6 +822,7 @@ function ThreadHistoryDialogContent({
     // Never interfere with Cmd+K, Cmd+Y, or other modifier commands, or another top-level modal.
     if (event.isComposing || event.metaKey || event.ctrlKey) return;
     if (isCommandPaletteOpen() || isModelPickerOpen()) return;
+    if (renamingKey !== null || openActionMenuKey !== null) return;
 
     const popup = popupRef.current;
     const activeElement = document.activeElement;
@@ -919,6 +990,7 @@ function ThreadHistoryDialogContent({
   const handleDocumentFocusIn = useEffectEvent((event: FocusEvent) => {
     const popup = popupRef.current;
     if (!popup || isCommandPaletteOpen() || isModelPickerOpen()) return;
+    if (openActionMenuKey !== null || renamingKey !== null) return;
     if (event.target instanceof Node && popup.contains(event.target)) return;
     const escapedTo = describeElementForTelemetry(event.target);
     const target = popup.querySelector<HTMLElement>('[role="menuitem"][tabindex="0"]') ?? popup;
@@ -1204,6 +1276,34 @@ function ThreadHistoryDialogContent({
                   const isUnread = presentation.readState === "unread";
                   const isHighlighted = key === resolvedActiveKey;
                   const isExpanded = expandedByKey[key] ?? menuState.expandAll;
+                  const isRenaming = renamingKey === key;
+                  const isActionMenuOpen = openActionMenuKey === key;
+                  const shell = row.shell;
+                  const isSettled = shell?.settledOverride === "settled";
+                  const activeSubtaskCount = Math.max(
+                    shell?.runningSubagentCount ?? 0,
+                    shell?.pendingBackgroundTasks?.filter((task) => task.kind === "subagent")
+                      .length ?? 0,
+                  );
+                  const hasRunningWork =
+                    activeSubtaskCount > 0 ||
+                    presentation.status?.kind === "working" ||
+                    presentation.status?.kind === "waiting" ||
+                    presentation.status?.kind === "preparing";
+                  const canSnoozeRow =
+                    shell !== undefined &&
+                    !presentation.isSnoozed &&
+                    !isSettled &&
+                    canSnooze(shell, { now: nowIso });
+                  const snoozePresets = canSnoozeRow
+                    ? resolveSnoozePresets(
+                        new Date(nowMs),
+                        timestampFormat,
+                        row.environmentId,
+                        messages,
+                      )
+                    : [];
+                  const canEditProject = project !== null && !project.isScratch;
                   const assistantOrStatusText =
                     presentation.latestAssistantText ?? presentation.fallbackStatusText;
                   const hasExpandableBody =
@@ -1211,6 +1311,15 @@ function ThreadHistoryDialogContent({
                     assistantOrStatusText !== null ||
                     presentation.activeActivity !== null ||
                     row.title.length > 60;
+                  const commitRename = () => {
+                    const trimmed = renameDraft.trim();
+                    setRenamingKey(null);
+                    if (!trimmed || trimmed === row.title) return;
+                    void renameThreadMutation({
+                      environmentId: row.environmentId,
+                      input: { threadId: row.threadId, title: trimmed },
+                    });
+                  };
 
                   return (
                     <div
@@ -1223,6 +1332,11 @@ function ThreadHistoryDialogContent({
                       )}
                       data-expanded={isExpanded ? "" : undefined}
                       data-highlighted={isHighlighted ? "" : undefined}
+                      onContextMenu={(event) => {
+                        if (!shell && !canEditProject) return;
+                        event.preventDefault();
+                        setOpenActionMenuKey(key);
+                      }}
                     >
                       {isHighlighted ? (
                         <span
@@ -1241,9 +1355,12 @@ function ThreadHistoryDialogContent({
                         }}
                         className={cn(
                           "flex w-full cursor-pointer flex-col gap-2 rounded-xl px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                          hasExpandableBody && "pr-11",
+                          hasExpandableBody ? "pr-18" : "pr-11",
                         )}
-                        onClick={() => openThread(row)}
+                        onClick={() => {
+                          if (isRenaming) return;
+                          openThread(row);
+                        }}
                         onFocus={() => setActiveKey(key)}
                         role="menuitem"
                         tabIndex={isHighlighted ? 0 : -1}
@@ -1260,21 +1377,48 @@ function ThreadHistoryDialogContent({
                                 className="size-4 shrink-0 text-muted-foreground"
                               />
                             )}
+                            {project ? (
+                              <span className="max-w-36 shrink-0 truncate text-xs font-medium text-muted-foreground group-data-highlighted/history-item:text-foreground/80">
+                                {project.title}
+                              </span>
+                            ) : null}
                             {isUnread ? (
                               <span
                                 aria-hidden="true"
                                 className="size-2 shrink-0 rounded-full bg-primary"
                               />
                             ) : null}
-                            <span
-                              className={cn(
-                                "min-w-0 text-sm leading-snug text-foreground",
-                                isUnread ? "font-semibold" : "font-medium",
-                                isExpanded ? "break-words" : "truncate",
-                              )}
-                            >
-                              {row.title}
-                            </span>
+                            {isRenaming ? (
+                              <input
+                                autoFocus
+                                aria-label={gt`Rename thread`}
+                                className="min-w-0 flex-1 rounded border border-ring bg-background px-2 py-0.5 text-sm font-medium text-foreground outline-none"
+                                onBlur={commitRename}
+                                onChange={(event) => setRenameDraft(event.target.value)}
+                                onClick={(event) => event.stopPropagation()}
+                                onKeyDown={(event) => {
+                                  event.stopPropagation();
+                                  if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    commitRename();
+                                  } else if (event.key === "Escape") {
+                                    event.preventDefault();
+                                    setRenamingKey(null);
+                                  }
+                                }}
+                                value={renameDraft}
+                              />
+                            ) : (
+                              <span
+                                className={cn(
+                                  "min-w-0 text-sm leading-snug text-foreground",
+                                  isUnread ? "font-semibold" : "font-medium",
+                                  isExpanded ? "break-words" : "truncate",
+                                )}
+                              >
+                                {row.title}
+                              </span>
+                            )}
                           </div>
 
                           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -1397,27 +1541,210 @@ function ThreadHistoryDialogContent({
                         ) : null}
                       </button>
 
-                      {hasExpandableBody ? (
-                        <button
-                          aria-expanded={isExpanded}
-                          aria-label={
-                            isExpanded
-                              ? gt({
-                                  context: "collapse expanded thread history preview",
-                                })`Collapse preview`
-                              : gt({ context: "expand thread history preview" })`Expand preview`
-                          }
-                          className="absolute top-2.5 right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                          onClick={() => toggleCardExpanded(key)}
-                          type="button"
-                        >
-                          {isExpanded ? (
-                            <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-                          ) : (
-                            <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-                          )}
-                        </button>
-                      ) : null}
+                      <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
+                        {shell !== undefined || canEditProject ? (
+                          <Menu
+                            open={isActionMenuOpen}
+                            onOpenChange={(nextOpen) => setOpenActionMenuKey(nextOpen ? key : null)}
+                          >
+                            <MenuTrigger
+                              render={
+                                <button
+                                  aria-label={gt`Thread actions`}
+                                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                                  onClick={(event) => event.stopPropagation()}
+                                  type="button"
+                                />
+                              }
+                            >
+                              <EllipsisIcon aria-hidden="true" className="size-3.5" />
+                            </MenuTrigger>
+                            <MenuPopup align="end" side="bottom">
+                              {shell !== undefined ? (
+                                <>
+                                  <MenuItem
+                                    onClick={() => {
+                                      setRenameDraft(row.title);
+                                      setRenamingKey(key);
+                                    }}
+                                  >
+                                    <SquarePenIcon aria-hidden="true" className="size-3.5" />
+                                    <span>{gt({ context: "verb, thread action" })`Rename`}</span>
+                                  </MenuItem>
+                                  {presentation.isSnoozed ? (
+                                    <MenuItem
+                                      onClick={() => {
+                                        void unsnoozeThreadMutation({
+                                          environmentId: row.environmentId,
+                                          input: { threadId: row.threadId, reason: "user" },
+                                        });
+                                      }}
+                                    >
+                                      <AlarmClockOffIcon aria-hidden="true" className="size-3.5" />
+                                      <span>
+                                        {gt({ context: "verb, wake a snoozed thread" })`Wake`}
+                                      </span>
+                                    </MenuItem>
+                                  ) : (
+                                    <>
+                                      {isSettled ? (
+                                        <MenuItem
+                                          onClick={() => {
+                                            void unsettleThreadMutation({
+                                              environmentId: row.environmentId,
+                                              input: { threadId: row.threadId, reason: "user" },
+                                            });
+                                          }}
+                                        >
+                                          <Undo2Icon aria-hidden="true" className="size-3.5" />
+                                          <span>
+                                            {gt({
+                                              context: "verb, return a settled thread to active",
+                                            })`Un-settle`}
+                                          </span>
+                                        </MenuItem>
+                                      ) : (
+                                        <MenuItem
+                                          onClick={() => {
+                                            void settleThreadMutation({
+                                              environmentId: row.environmentId,
+                                              input: { threadId: row.threadId },
+                                            });
+                                          }}
+                                        >
+                                          <CircleCheckIcon
+                                            aria-hidden="true"
+                                            className="size-3.5"
+                                          />
+                                          <span>
+                                            {gt({ context: "verb, thread action" })`Settle`}
+                                          </span>
+                                        </MenuItem>
+                                      )}
+                                      {canSnoozeRow ? (
+                                        <MenuSub>
+                                          <MenuSubTrigger>
+                                            <ClockIcon aria-hidden="true" className="size-3.5" />
+                                            <span>
+                                              {gt({ context: "verb, thread action" })`Snooze`}
+                                            </span>
+                                          </MenuSubTrigger>
+                                          <MenuSubPopup>
+                                            {snoozePresets.map((preset) => (
+                                              <MenuItem
+                                                key={preset.id}
+                                                onClick={() => {
+                                                  const picked = pickSnoozePreset(
+                                                    snoozePresets,
+                                                    preset.id,
+                                                    timestampFormat,
+                                                    row.environmentId,
+                                                    messages,
+                                                  );
+                                                  if (!picked) return;
+                                                  void snoozeThreadMutation({
+                                                    environmentId: row.environmentId,
+                                                    input: {
+                                                      threadId: row.threadId,
+                                                      snoozedUntil: picked.snoozedUntil,
+                                                    },
+                                                  });
+                                                }}
+                                              >
+                                                <span>{preset.label}</span>
+                                                <MenuItemDetail>{preset.whenLabel}</MenuItemDetail>
+                                              </MenuItem>
+                                            ))}
+                                            {snoozePresets.length > 0 ? <MenuSeparator /> : null}
+                                            <MenuItem
+                                              onClick={async () => {
+                                                const choice = await requestCustomSnooze();
+                                                if (!choice) return;
+                                                void snoozeThreadMutation({
+                                                  environmentId: row.environmentId,
+                                                  input: {
+                                                    threadId: row.threadId,
+                                                    snoozedUntil: choice.snoozedUntil,
+                                                  },
+                                                });
+                                              }}
+                                            >
+                                              <span>
+                                                {gt({ context: "custom snooze time" })`Custom…`}
+                                              </span>
+                                            </MenuItem>
+                                          </MenuSubPopup>
+                                        </MenuSub>
+                                      ) : null}
+                                    </>
+                                  )}
+                                  <MenuSeparator />
+                                  <MenuItem
+                                    disabled={!hasRunningWork}
+                                    variant="destructive"
+                                    onClick={() => {
+                                      void stopSubtasksMutation({
+                                        environmentId: row.environmentId,
+                                        input: { threadId: row.threadId },
+                                      });
+                                    }}
+                                  >
+                                    <OctagonXIcon aria-hidden="true" className="size-3.5" />
+                                    <span>
+                                      {activeSubtaskCount > 0
+                                        ? gt`Cancel all subtasks (${{ count: activeSubtaskCount }})`
+                                        : gt`Cancel all subtasks`}
+                                    </span>
+                                  </MenuItem>
+                                </>
+                              ) : null}
+                              {canEditProject && project !== null ? (
+                                <>
+                                  {shell !== undefined ? <MenuSeparator /> : null}
+                                  <MenuItem
+                                    onClick={() => {
+                                      const projectKey = deriveLogicalProjectKeyFromSettings(
+                                        project,
+                                        projectGroupingSettings,
+                                      );
+                                      closeThreadHistoryMenu();
+                                      void navigate({
+                                        to: "/projects/$projectKey",
+                                        params: { projectKey },
+                                      });
+                                    }}
+                                  >
+                                    <FolderCogIcon aria-hidden="true" className="size-3.5" />
+                                    <span>{gt`Edit project…`}</span>
+                                  </MenuItem>
+                                </>
+                              ) : null}
+                            </MenuPopup>
+                          </Menu>
+                        ) : null}
+
+                        {hasExpandableBody ? (
+                          <button
+                            aria-expanded={isExpanded}
+                            aria-label={
+                              isExpanded
+                                ? gt({
+                                    context: "collapse expanded thread history preview",
+                                  })`Collapse preview`
+                                : gt({ context: "expand thread history preview" })`Expand preview`
+                            }
+                            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                            onClick={() => toggleCardExpanded(key)}
+                            type="button"
+                          >
+                            {isExpanded ? (
+                              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+                            ) : (
+                              <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   );
                 },

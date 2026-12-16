@@ -123,18 +123,65 @@ export function shellOpensToThreadVisits(
 export type ThreadHistoryRowShell = Pick<
   EnvironmentThreadShell,
   "environmentId" | "id" | "projectId" | "title" | "archivedAt" | "deletedAt"
-> & {
-  readonly lineage?: Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> | undefined;
-};
+> &
+  Partial<
+    Pick<
+      EnvironmentThreadShell,
+      "latestRun" | "latestUserMessageAt" | "opens" | "delegatedFrom" | "handoff"
+    >
+  > & {
+    readonly lineage?: Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> | undefined;
+  };
 
 export type ThreadHistoryRow<TShell extends ThreadHistoryRowShell = ThreadHistoryRowShell> =
   ThreadVisit & {
     readonly shell: TShell | undefined;
   };
 
+function parseHistoryActivityMs(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
 /**
- * The history rows to show, most recent first. A listed thread shows its live title; one the
- * shell leaves out (an older settled thread) shows the title it had when visited.
+ * Latest real conversation activity timestamp for a thread shell (completion, run start/request,
+ * or user message). Silent metadata edits (`updatedAt`) are ignored so renaming/pinning never
+ * pushes an old thread ahead of recently active conversations.
+ */
+export function resolveThreadHistoryActivityMs(
+  shell: ThreadHistoryRowShell | undefined,
+): number | null {
+  if (shell === undefined) return null;
+  let latest = Number.NEGATIVE_INFINITY;
+  for (const candidate of [
+    shell.latestRun?.completedAt,
+    shell.latestRun?.startedAt,
+    shell.latestRun?.requestedAt,
+    shell.latestUserMessageAt,
+  ]) {
+    const ms = parseHistoryActivityMs(candidate);
+    if (ms !== null && ms > latest) latest = ms;
+  }
+  return Number.isFinite(latest) ? latest : null;
+}
+
+function threadHistoryRowChronologicalAt<TShell extends ThreadHistoryRowShell>(
+  row: ThreadHistoryRow<TShell>,
+): number {
+  const activityMs = resolveThreadHistoryActivityMs(row.shell) ?? 0;
+  const openedAt =
+    typeof row.shell?.opens?.openedAt === "number" && Number.isFinite(row.shell.opens.openedAt)
+      ? row.shell.opens.openedAt
+      : 0;
+  return Math.max(row.visitedAt, openedAt, activityMs);
+}
+
+/**
+ * The history rows to show, ordered chronologically by the latest of visit time and live thread
+ * activity (such as a newly finished run or recent message). Live top-level threads with recent
+ * activity that are not yet in the saved visit list are included so newly completed threads
+ * surface at the top right away.
  */
 export function resolveThreadHistoryRows<
   TShell extends ThreadHistoryRowShell = ThreadHistoryRowShell,
@@ -151,18 +198,65 @@ export function resolveThreadHistoryRows<
       shell,
     ]),
   );
-  return input.history.flatMap<ThreadHistoryRow<TShell>>((entry) => {
-    if (input.currentThread !== null && isSameThread(entry, input.currentThread)) return [];
-    if (isSubagentThreadId(entry.threadId)) return [];
+  const seenKeys = new Set<string>();
+  const rows: Array<ThreadHistoryRow<TShell>> = [];
+
+  for (const entry of input.history) {
     const key = threadKey(entry);
-    if (input.hiddenThreadKeys.has(key)) return [];
+    seenKeys.add(key);
+    if (input.currentThread !== null && isSameThread(entry, input.currentThread)) continue;
+    if (isSubagentThreadId(entry.threadId)) continue;
+    if (input.hiddenThreadKeys.has(key)) continue;
     const shell = shellByKey.get(key);
     // An unlisted thread's tags are unknown, so while any environment hides threads it stays out.
-    if (shell === undefined) return input.hidingAnywhere ? [] : [{ ...entry, shell: undefined }];
-    if (shell.deletedAt !== null || shell.archivedAt !== null) return [];
-    if (isSubagentThreadShell(shell)) return [];
-    return [{ ...entry, projectId: shell.projectId, title: shell.title, shell }];
-  });
+    if (shell === undefined) {
+      if (!input.hidingAnywhere) rows.push({ ...entry, shell: undefined });
+      continue;
+    }
+    if (shell.deletedAt !== null || shell.archivedAt !== null) continue;
+    if (isSubagentThreadShell(shell)) continue;
+    rows.push({ ...entry, projectId: shell.projectId, title: shell.title, shell });
+  }
+
+  for (const shell of input.shells) {
+    const key = threadKey({ environmentId: shell.environmentId, threadId: shell.id });
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    if (
+      input.currentThread !== null &&
+      isSameThread({ environmentId: shell.environmentId, threadId: shell.id }, input.currentThread)
+    ) {
+      continue;
+    }
+    if (shell.deletedAt !== null || shell.archivedAt !== null) continue;
+    if (shell.delegatedFrom != null || shell.handoff?.state === "departed") continue;
+    if (isSubagentThreadShell(shell)) continue;
+    if (input.hiddenThreadKeys.has(key)) continue;
+    const activityMs = resolveThreadHistoryActivityMs(shell);
+    if (activityMs === null) continue;
+    const openedAt =
+      typeof shell.opens?.openedAt === "number" &&
+      Number.isFinite(shell.opens.openedAt) &&
+      shell.opens.openedAt > 0
+        ? shell.opens.openedAt
+        : 0;
+    rows.push({
+      environmentId: shell.environmentId,
+      threadId: shell.id,
+      projectId: shell.projectId,
+      title: shell.title,
+      visitedAt: openedAt,
+      shell,
+    });
+  }
+
+  return rows
+    .sort(
+      (left, right) =>
+        threadHistoryRowChronologicalAt(right) - threadHistoryRowChronologicalAt(left) ||
+        right.visitedAt - left.visitedAt,
+    )
+    .slice(0, THREAD_NAVIGATION_HISTORY_LIMIT);
 }
 
 export type ThreadHistoryFilterKey = "done" | "unread" | "working" | "snoozed";

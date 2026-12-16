@@ -49,6 +49,7 @@ import { useSubagentStop } from "./useSubagentStop";
 import { MetaSeparator, ThreadWorkflowGroup } from "./ThreadWorkflowGroup";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useLinkedThreadReach } from "../../state/linkedThread";
+import { useThreadListActions } from "../home/useThreadListActions";
 
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
@@ -150,6 +151,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(target));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(target));
+  const threadShell = useAtomValue(environmentThreadShells.quietThreadShellAtom(target));
+  const { confirmCancelSubtasks } = useThreadListActions();
   const overview = deriveThreadSubagentsOverview({
     currentThreadId: target.threadId,
     projection: subagentsSource,
@@ -299,11 +302,23 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const subtitle = hasLiveAgent
     ? gt`${plural({ count }, { one: part`${{ count }} running`, other: part`${{ count }} running` })}`
     : undefined;
+  const cancelAllActions =
+    hasLiveAgent && threadShell !== null
+      ? [
+          {
+            identifier: "cancel-all-subtasks",
+            accessibilityLabel: gt`Cancel all subtasks`,
+            icon: "xmark.circle" as const,
+            destructive: true,
+            onPress: () => confirmCancelSubtasks(threadShell),
+          },
+        ]
+      : undefined;
 
   if (isInspector) {
     return (
       <SheetPane surface="screen">
-        <AppBar title={gt`Agents`} subtitle={subtitle} />
+        <AppBar title={gt`Agents`} subtitle={subtitle} actions={cancelAllActions} />
         <ScreenContent insetHorizontal>{content}</ScreenContent>
       </SheetPane>
     );
@@ -311,7 +326,12 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
-      <SheetHeader title={gt`Agents`} subtitle={subtitle} onClose={() => navigation.goBack()} />
+      <SheetHeader
+        title={gt`Agents`}
+        subtitle={subtitle}
+        actions={cancelAllActions}
+        onClose={() => navigation.goBack()}
+      />
       <ScreenContent>{content}</ScreenContent>
     </View>
   );

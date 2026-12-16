@@ -23,7 +23,9 @@ import { useNowAfter } from "../../lib/clock";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { copyThreadReference } from "../../lib/copyThreadReference";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { uuidv4 } from "../../lib/uuid";
 import { openThreadInNewWindow, supportsMultipleWindows } from "../../native/multiWindow";
+import { useProjects } from "../../state/entities";
 import {
   EXPAND_INLINE_ASSETS_BY_DEFAULT,
   EXPAND_THINKING_BY_DEFAULT,
@@ -50,7 +52,8 @@ import {
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { threadCanArchive } from "../home/threadArchive";
-import { useThreadListActions } from "../home/useThreadListActions";
+import { threadActiveSubtaskCount, useThreadListActions } from "../home/useThreadListActions";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { getThreadListNewBranchMenuTitle } from "./thread-list-row-appearance";
 import {
@@ -85,10 +88,13 @@ export function useThreadHeaderTitleMenu(input: {
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
+  const selectDetail = useSelectWorkspaceDetail();
+  const projects = useProjects();
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false);
 
   const {
     archiveThread,
+    confirmCancelSubtasks,
     confirmDeleteThread,
     pinThread,
     regenerateThreadTitle,
@@ -183,8 +189,43 @@ export function useThreadHeaderTitleMenu(input: {
   const hasThreadInlineAssetsOverride = resolvedInlineAssets.source === "thread";
 
   const canOpenInNewWindow = supportsMultipleWindows();
+  const project =
+    projects.find(
+      (candidate) =>
+        candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
+    ) ?? null;
+  const activeSubtasks = threadActiveSubtaskCount(thread);
 
   const primaryItems: AppBarMenuItem[] = [
+    {
+      id: "search-threads",
+      title: gt`Search threads`,
+      icon: "magnifyingglass",
+      onPress: () => {
+        navigation.navigate("ThreadSearch", {
+          environmentId: String(thread.environmentId),
+          projectId: String(thread.projectId),
+          threadId: String(thread.id),
+        });
+      },
+    },
+    {
+      id: "new-thread",
+      title: gt`New thread`,
+      icon: "square.and.pencil",
+      onPress: () => {
+        selectDetail({
+          name: "Thread",
+          params: {
+            draft: {
+              requestId: uuidv4(),
+              environmentId: String(thread.environmentId),
+              projectId: String(thread.projectId),
+            },
+          },
+        });
+      },
+    },
     {
       id: "artifacts",
       title: gt`Artifacts & Media`,
@@ -576,6 +617,22 @@ export function useThreadHeaderTitleMenu(input: {
   ];
 
   const utilityItems: AppBarMenuItem[] = [
+    ...(project && !project.isScratch
+      ? [
+          {
+            id: "edit-project",
+            title: gt`Edit project…`,
+            subtitle: project.title,
+            icon: "folder",
+            onPress: () => {
+              navigation.navigate("EditProject", {
+                environmentId: String(project.environmentId),
+                projectId: String(project.id),
+              });
+            },
+          } satisfies AppBarMenuItem,
+        ]
+      : []),
     ...(thread.branch
       ? [
           {
@@ -650,6 +707,17 @@ export function useThreadHeaderTitleMenu(input: {
   ];
 
   const destructiveItems: AppBarMenuItem[] = [
+    ...(activeSubtasks > 0
+      ? [
+          {
+            id: "cancel-subtasks",
+            title: gt`Cancel all subtasks (${{ count: activeSubtasks }})`,
+            icon: "xmark.circle",
+            destructive: true,
+            onPress: () => confirmCancelSubtasks(thread),
+          } satisfies AppBarMenuItem,
+        ]
+      : []),
     {
       id: "archive",
       title: gt({ context: "verb, thread action" })`Archive`,

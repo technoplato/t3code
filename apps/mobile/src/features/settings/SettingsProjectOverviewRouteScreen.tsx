@@ -148,8 +148,15 @@ function ProjectOverviewContent(props: {
 }) {
   const m = useMessages();
   const gt = useGT();
+  const navigation = useNavigation();
   const { isRemoving, setIsRemoving, startRemoval, finishRemoval } = props;
   const representative = props.members[0]!;
+  const openEditProject = () => {
+    navigation.navigate("EditProject", {
+      environmentId: String(representative.environmentId),
+      projectId: String(representative.id),
+    });
+  };
   const displayName = deriveProjectGroupLabel({
     groupKey: props.group.key,
     representative,
@@ -334,14 +341,21 @@ function ProjectOverviewContent(props: {
   return (
     <>
       <View className="flex-row items-center gap-4 px-2">
-        <ProjectFavicon
-          environmentId={representative.environmentId}
-          projectTitle={representative.title}
-          workspaceRoot={representative.workspaceRoot}
-          faviconPath={representative.faviconPath}
-          projectIcon={representative.projectIcon}
-          size={48}
-        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Edit project icon`}
+          onPress={openEditProject}
+          className="active:opacity-70"
+        >
+          <ProjectFavicon
+            environmentId={representative.environmentId}
+            projectTitle={representative.title}
+            workspaceRoot={representative.workspaceRoot}
+            faviconPath={representative.faviconPath}
+            projectIcon={representative.projectIcon}
+            size={48}
+          />
+        </Pressable>
         <View className="min-w-0 flex-1">
           <Text className="text-xl font-t3-semibold text-foreground" numberOfLines={2}>
             {displayName}
@@ -382,6 +396,14 @@ function ProjectOverviewContent(props: {
               />
             ) : null}
           </View>
+        </View>
+        <View className="border-t border-border-subtle">
+          <SettingsActionRow
+            icon="paintbrush"
+            label={gt`Name & icon`}
+            description={gt`Change this project's display name, emoji, icon, or monogram across all chats.`}
+            onPress={openEditProject}
+          />
         </View>
       </SettingsSection>
 

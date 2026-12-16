@@ -1,6 +1,7 @@
 import type {
   ProviderConsumeResetCreditInput,
   ProviderQuotaLine,
+  ProviderQuotaWindow,
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
@@ -284,4 +285,40 @@ export function formatQuotaLine(
     short,
     full: [`${window.label}: ${short}`, resets, age].filter((part) => part !== null).join(" · "),
   };
+}
+
+/** Compact reset countdown for model picker headers, e.g. "↻ 1d 4h" or "↻ now". */
+export function formatQuotaResetShort(
+  window: Pick<ProviderQuotaWindow, "resetsAt"> | null,
+  now: number,
+  resolve: M = mSource,
+): string | null {
+  if (!window?.resetsAt) return null;
+  const resetsAt = Date.parse(window.resetsAt);
+  if (!Number.isFinite(resetsAt)) return null;
+  const remaining = resetsAt - now;
+  if (remaining <= 0) return null;
+  if (remaining < MINUTE) return resolve(msg`↻ now`);
+  return resolve(msg`↻ ${{ duration: formatDuration(remaining, resolve) }}`);
+}
+
+/** Full reset copy for tooltips and screen readers, e.g. "weekly resets in 1d 4h". */
+export function formatWeeklyResetFull(
+  window: Pick<ProviderQuotaWindow, "resetsAt" | "kind"> | null,
+  now: number,
+  resolve: M = mSource,
+): string | null {
+  if (!window?.resetsAt) return null;
+  const resetsAt = Date.parse(window.resetsAt);
+  if (!Number.isFinite(resetsAt)) return null;
+  const remaining = resetsAt - now;
+  if (remaining <= 0) return null;
+  if (window.kind === "weekly") {
+    return remaining < MINUTE
+      ? resolve(msg("weekly resets now"))
+      : resolve(msg`weekly resets in ${{ duration: formatDuration(remaining, resolve) }}`);
+  }
+  return remaining < MINUTE
+    ? resolve(msg("resets now"))
+    : resolve(msg`resets in ${{ duration: formatDuration(remaining, resolve) }}`);
 }

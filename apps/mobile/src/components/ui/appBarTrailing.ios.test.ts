@@ -199,6 +199,56 @@ describe("resolveIosAppBarTrailing", () => {
     expect(result.visibleActions.map((item) => item.identifier)).toEqual(["thread-history"]);
     expect(result.visibleMenus.map((menu) => menu.identifier)).toEqual(["app-bar-more-actions"]);
   });
+
+  it("keeps overflowOnly actions inside the overflow menu even on wide bars", () => {
+    const { actions, menus } = threadBarInputs();
+    const withOverflowOnly: AppBarAction[] = [
+      actions[0]!,
+      {
+        identifier: "thread-search",
+        accessibilityLabel: "Search threads",
+        icon: "magnifyingglass",
+        overflowOnly: true,
+        separateBackground: false,
+        onPress: vi.fn(),
+      },
+      {
+        identifier: "thread-new",
+        accessibilityLabel: "New thread",
+        icon: "square.and.pencil",
+        overflowOnly: true,
+        separateBackground: false,
+        onPress: vi.fn(),
+      },
+      ...actions.slice(1),
+    ];
+
+    const wide = resolveIosAppBarTrailing({
+      actions: withOverflowOnly,
+      menus,
+      barWidth: 900,
+      leadingCount: 1,
+      reservedTrailingCount: 0,
+      hasTitle: true,
+      forceOverflowAll: false,
+      moreActionsTitle: "More actions",
+      resolveIcon,
+    });
+    expect(wide.visibleActions.map((item) => item.identifier)).toEqual([
+      "thread-history",
+      "thread-artifacts",
+      "thread-files",
+    ]);
+    expect(wide.visibleMenus.map((menu) => menu.identifier)).toEqual([
+      "thread-git",
+      "thread-terminal",
+      "app-bar-more-actions",
+    ]);
+    expect(wide.visibleMenus.at(-1)?.items.map((item) => item.id)).toEqual([
+      "thread-search",
+      "thread-new",
+    ]);
+  });
 });
 
 describe("resolveIosBarWidth and computePreferredTitleMenuWidth", () => {

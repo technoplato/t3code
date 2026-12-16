@@ -76,6 +76,7 @@ import { ThreadGuestShareSheet } from "./features/threads/ThreadGuestShareSheet"
 import { ThreadWorkspaceSheet } from "./features/threads/ThreadWorkspaceSheet";
 import { ThreadHandoffSheet } from "./features/threads/ThreadHandoffSheet";
 import { ThreadHistorySheet } from "./features/threads/ThreadHistorySheet";
+import { ThreadSearchSheet } from "./features/threads/ThreadSearchSheet";
 import { ThreadShareSheet } from "./features/threads/ThreadShareSheet";
 import { ThreadArtifactsSheet } from "./features/threads/ThreadArtifactsSheet";
 import { ThreadBackgroundWorkSheet } from "./features/threads/ThreadBackgroundWorkSheet";
@@ -96,6 +97,7 @@ import {
 import { AddProjectNewRoute } from "./features/projects/AddProjectNewRoute";
 import { AddProjectRepositoryRoute } from "./features/projects/AddProjectRepositoryRoute";
 import { AddProjectSourceRoute } from "./features/projects/AddProjectSourceRoute";
+import { EditProjectSheet } from "./features/projects/EditProjectSheet";
 import {
   NewTaskBranchPickerRouteScreen,
   NewTaskEnvironmentPickerRouteScreen,
@@ -232,8 +234,10 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   NewTaskBranch: msg("Branch"),
   NewTaskRepositories: msg("Repositories"),
   AddProject: msg("Add project"),
+  EditProject: msg("Edit project"),
   ThreadFiles: msg("Files"),
   ThreadHistory: msg({ context: "button that lists recently opened threads" })`History`,
+  ThreadSearch: msg("Search threads"),
   ThreadArtifacts: msg("Artifacts & Media"),
   SettingsLegal: msg("Legal"),
   ConnectOnboarding: msg`Set up ${{ product: "T3 Connect" }}`,
@@ -853,6 +857,14 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadHistory: createNativeStackScreen({
       screen: ThreadHistorySheet,
       options: sheetRoute({ detent: "full", android: "card", itemStyle: "editor" }),
+    }),
+    ThreadSearch: createNativeStackScreen({
+      screen: ThreadSearchSheet,
+      options: sheetRoute({ detent: "full", android: "card", itemStyle: "editor" }),
+    }),
+    EditProject: createNativeStackScreen({
+      screen: EditProjectSheet,
+      options: sheetRoute({ detent: 0.9, android: "card", itemStyle: "editor" }),
     }),
     ThreadArtifacts: createNativeStackScreen({
       screen: ThreadArtifactsSheet,

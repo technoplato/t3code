@@ -1,30 +1,44 @@
+import type { MenuAction } from "@react-native-menu/menu";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import {
   countThreadHistoryFilterMatches,
   filterThreadHistoryItems,
   type ThreadHistoryFilterKey,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  type ScopedThreadRef,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, part, plural, useGT, useMessages } from "gt-react-native";
+import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import * as Dialog from "../../components/ui/Dialog";
+import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
+import { useThreadListActions } from "../home/useThreadListActions";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import {
   clearMobileThreadHistoryFilters,
   toggleMobileThreadHistoryFilter,
   useMobileThreadHistoryFilters,
 } from "./threadHistoryFilterStore";
 import type { MobileThreadHistoryRow, MobileThreadHistoryStatusKind } from "./threadHistoryMenu";
-import { useThreadHistoryRows } from "./useThreadHistoryMenu";
+import { resolveThreadListSnoozeMenuSelection, resolveThreadListSnoozePresets } from "./threadList";
+import { useThreadHistorySheetData } from "./useThreadHistoryMenu";
 
 const HISTORY_FILTER_OPTIONS = [
   {
@@ -151,40 +165,217 @@ function statusBadgeStyle(
 
 function ThreadHistoryCard(props: {
   readonly row: MobileThreadHistoryRow;
+  readonly shell: EnvironmentThreadShell | null;
+  readonly serverConfig: ServerConfig | null;
+  readonly nowIso: string;
   readonly onSelect: (ref: ScopedThreadRef) => void;
+  readonly onRename: (shell: EnvironmentThreadShell) => void;
+  readonly onSettle: (shell: EnvironmentThreadShell) => void;
+  readonly onUnsettle: (shell: EnvironmentThreadShell) => void;
+  readonly onSnooze: (shell: EnvironmentThreadShell, snoozedUntil: string) => void;
+  readonly onOpenCustomSnooze: (shell: EnvironmentThreadShell) => void;
+  readonly onUnsnooze: (shell: EnvironmentThreadShell) => void;
+  readonly onCancelSubtasks: (shell: EnvironmentThreadShell) => void;
+  readonly onEditProject: (project: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: string;
+  }) => void;
 }) {
   const gt = useGT();
-  const { row } = props;
+  const m = useMessages();
+  const { row, shell, serverConfig } = props;
   const isUnread = row.readState === "unread";
   const statusStyle = row.status ? statusBadgeStyle(row.status.kind, isUnread) : null;
+  const configLoaded = serverConfig !== null;
+  const snoozable =
+    shell !== null &&
+    configLoaded &&
+    !row.isSnoozed &&
+    !row.isSettled &&
+    canSnooze(shell, { now: props.nowIso });
+  const snoozePresets = snoozable
+    ? resolveThreadListSnoozePresets(
+        {
+          secondary: "snooze",
+          now: props.nowIso,
+          presets: serverConfig.settings.snoozePresets,
+        },
+        m,
+      )
+    : [];
+  const hasRunningWork =
+    row.activeSubtaskCount > 0 || row.status?.kind === "working" || row.status?.kind === "waiting";
+  const canEditProject = row.project !== null && row.project.isScratch !== true;
 
-  return (
+  const menuActions: MenuAction[] = [];
+  if (shell !== null) {
+    menuActions.push({
+      id: "rename",
+      title: gt({ context: "verb, thread action" })`Rename`,
+      image: "square.and.pencil",
+    });
+    if (row.isSnoozed) {
+      menuActions.push({
+        id: "unsnooze",
+        title: gt({ context: "verb, wake a snoozed thread" })`Wake`,
+        image: "alarm",
+      });
+    } else if (configLoaded) {
+      menuActions.push(
+        row.isSettled
+          ? {
+              id: "unsettle",
+              title: gt({ context: "verb, return a settled thread to active" })`Un-settle`,
+              image: "arrow.uturn.backward",
+            }
+          : {
+              id: "settle",
+              title: gt({ context: "verb, thread action" })`Settle`,
+              image: "checkmark.circle",
+            },
+      );
+    }
+    if (snoozable) {
+      menuActions.push({
+        id: "snooze",
+        title: gt({ context: "verb, thread action" })`Snooze`,
+        image: "clock",
+        subactions: [
+          ...snoozePresets.map((preset) => ({
+            id: `snooze:${preset.id}`,
+            title: preset.label,
+            subtitle: preset.whenLabel,
+          })),
+          {
+            id: "snooze:custom",
+            title: gt({ context: "custom snooze time" })`Custom…`,
+          },
+        ],
+      });
+    }
+    menuActions.push({
+      id: "cancel-subtasks",
+      title:
+        row.activeSubtaskCount > 0
+          ? gt`Cancel all subtasks (${{ count: row.activeSubtaskCount }})`
+          : gt`Cancel all subtasks`,
+      image: "xmark.circle",
+      attributes: {
+        destructive: true,
+        disabled: !hasRunningWork,
+      },
+    });
+  }
+  if (canEditProject && row.project !== null) {
+    menuActions.push({
+      id: "edit-project",
+      title: gt`Edit project…`,
+      subtitle: row.projectDisplayTitle ?? row.project.title,
+      image: "folder",
+    });
+  }
+
+  const handleMenuAction = ({
+    nativeEvent,
+  }: {
+    readonly nativeEvent: { readonly event: string };
+  }) => {
+    const event = nativeEvent.event;
+    if (event === "edit-project" && row.project !== null) {
+      props.onEditProject({
+        environmentId: row.project.environmentId,
+        projectId: String(row.project.id),
+      });
+      return;
+    }
+    if (shell === null) return;
+    if (event === "rename") {
+      props.onRename(shell);
+      return;
+    }
+    if (event === "settle") {
+      props.onSettle(shell);
+      return;
+    }
+    if (event === "unsettle") {
+      props.onUnsettle(shell);
+      return;
+    }
+    if (event === "unsnooze") {
+      props.onUnsnooze(shell);
+      return;
+    }
+    if (event === "cancel-subtasks") {
+      props.onCancelSubtasks(shell);
+      return;
+    }
+    if (event === "snooze:custom") {
+      props.onOpenCustomSnooze(shell);
+      return;
+    }
+    const selection = resolveThreadListSnoozeMenuSelection(
+      {
+        event,
+        displayedPresets: snoozePresets,
+        now: new Date(),
+        presets: serverConfig?.settings.snoozePresets,
+      },
+      m,
+    );
+    if (selection._tag === "selected") {
+      props.onSnooze(shell, selection.preset.snoozedUntil);
+    } else if (selection._tag === "expired") {
+      Dialog.alert(
+        gt`Could not snooze thread`,
+        gt`That snooze time has passed. Choose another time.`,
+      );
+    }
+  };
+
+  const card = (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[row.title, row.status?.label, row.context].filter(Boolean).join(", ")}
+      accessibilityLabel={[row.projectDisplayTitle, row.title, row.status?.label]
+        .filter(Boolean)
+        .join(", ")}
       onPress={() => {
         void Haptics.selectionAsync();
         props.onSelect({ environmentId: row.environmentId, threadId: row.threadId });
       }}
       className="gap-2 rounded-2xl border border-border bg-card px-3.5 py-3 active:opacity-75"
     >
-      {/* Row 1: Project icon, unread dot, thread title, activity timestamp */}
-      <View className="flex-row items-center gap-2.5">
+      {/* Row 1: Project icon + project name (and env if multi-env) + activity time */}
+      <View className="flex-row items-center gap-2">
         {row.project ? (
           <ProjectFavicon
             environmentId={row.environmentId}
-            size={22}
+            size={18}
             projectTitle={row.project.title}
             workspaceRoot={row.project.workspaceRoot}
             faviconPath={row.project.faviconPath}
             projectIcon={row.project.projectIcon}
           />
         ) : (
-          <View className="size-[22px] items-center justify-center rounded-md bg-subtle">
-            <SymbolView name="bubble.left" size={12} tintColorClassName="accent-foreground-muted" />
+          <View className="size-[18px] items-center justify-center rounded-md bg-subtle">
+            <SymbolView name="bubble.left" size={10} tintColorClassName="accent-foreground-muted" />
           </View>
         )}
-        {isUnread ? <View className="size-2 shrink-0 rounded-full bg-primary" /> : null}
+        <Text
+          numberOfLines={1}
+          className="min-w-0 flex-1 text-xs font-t3-medium text-foreground-secondary"
+        >
+          {row.context ?? gt`No project`}
+        </Text>
+        {row.activityTimeLabel ? (
+          <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
+            {row.activityTimeLabel}
+          </Text>
+        ) : null}
+      </View>
+
+      {/* Row 2: Unread dot + Thread title */}
+      <View className="flex-row items-start gap-2">
+        {isUnread ? <View className="mt-[7px] size-2 shrink-0 rounded-full bg-primary" /> : null}
         <Text
           numberOfLines={2}
           className={cn(
@@ -194,16 +385,15 @@ function ThreadHistoryCard(props: {
         >
           {row.title}
         </Text>
-        {row.activityTimeLabel ? (
-          <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
-            {row.activityTimeLabel}
-          </Text>
-        ) : null}
       </View>
 
-      {/* Row 2: Semantic status pill + Unread/Read pill + Snoozed pill */}
-      {row.status || row.readState || row.isSnoozed ? (
-        <View className="flex-row flex-wrap items-center gap-1.5 pl-[32px]">
+      {/* Row 3: Semantic status pill + Unread/Read pill + Snoozed / Settled / Subtasks pills */}
+      {row.status ||
+      row.readState ||
+      row.isSnoozed ||
+      row.isSettled ||
+      row.activeSubtaskCount > 0 ? (
+        <View className="flex-row flex-wrap items-center gap-1.5">
           {row.status && statusStyle ? (
             <View
               className={cn(
@@ -242,15 +432,38 @@ function ThreadHistoryCard(props: {
               </Text>
             </View>
           ) : null}
+          {row.isSettled && !row.isSnoozed ? (
+            <View className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5">
+              <SymbolView
+                name="checkmark.circle"
+                size={11}
+                tintColorClassName="accent-foreground-muted"
+              />
+              <Text className="text-2xs font-t3-medium text-foreground-muted">
+                {gt({ context: "thread state" })`Settled`}
+              </Text>
+            </View>
+          ) : null}
+          {row.activeSubtaskCount > 0 ? (
+            <View className="flex-row items-center gap-1 rounded-full bg-update px-2 py-0.5">
+              <SymbolView name="bolt.circle" size={10} tintColorClassName="accent-info" />
+              <Text className="text-2xs font-t3-medium text-update-foreground">
+                {gt`${plural(
+                  { count: row.activeSubtaskCount },
+                  {
+                    one: part`${{ count: row.activeSubtaskCount }} subtask`,
+                    other: part`${{ count: row.activeSubtaskCount }} subtasks`,
+                  },
+                )}`}
+              </Text>
+            </View>
+          ) : null}
         </View>
       ) : null}
 
-      {/* Row 3: Latest message preview */}
+      {/* Row 4: Latest message preview */}
       {row.summary ? (
-        <Text
-          numberOfLines={3}
-          className="pl-[32px] text-[13px] leading-[18px] text-foreground-secondary"
-        >
+        <Text numberOfLines={3} className="text-[13px] leading-[18px] text-foreground-secondary">
           {row.summary.role === "user"
             ? gt({
                 context: "prefix before user's latest prompt in history",
@@ -259,23 +472,24 @@ function ThreadHistoryCard(props: {
         </Text>
       ) : null}
 
-      {/* Row 4: Project · environment context & visited timestamp */}
-      {row.context || row.visitedTimeLabel ? (
-        <View className="flex-row items-center justify-between gap-2 pl-[32px]">
-          <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
-            {row.context ?? ""}
-          </Text>
-          {row.visitedTimeLabel ? (
-            <View className="flex-row items-center gap-1 shrink-0">
-              <SymbolView name="clock" size={11} tintColorClassName="accent-foreground-muted" />
-              <Text className="text-xs tabular-nums text-foreground-muted">
-                {row.visitedTimeLabel}
-              </Text>
-            </View>
-          ) : null}
+      {/* Row 5: Visited timestamp when distinct */}
+      {row.visitedTimeLabel ? (
+        <View className="flex-row items-center justify-end gap-1">
+          <SymbolView name="clock" size={11} tintColorClassName="accent-foreground-muted" />
+          <Text className="text-xs tabular-nums text-foreground-muted">{row.visitedTimeLabel}</Text>
         </View>
       ) : null}
     </Pressable>
+  );
+
+  if (menuActions.length === 0) {
+    return card;
+  }
+
+  return (
+    <Menu actions={menuActions} onPressAction={handleMenuAction} shouldOpenOnLongPress>
+      {card}
+    </Menu>
   );
 }
 
@@ -288,6 +502,17 @@ export function ThreadHistorySheet({
   const insets = useSafeAreaInsets();
   const barOverlap = useBarOverlap();
   const selectDetail = useSelectWorkspaceDetail();
+  const [customSnoozeThread, setCustomSnoozeThread] = useState<EnvironmentThreadShell | null>(null);
+  const [openedNowIso] = useState(() => new Date().toISOString());
+  const {
+    renameThread,
+    settleThread,
+    unsettleThread,
+    snoozeThread,
+    unsnoozeThread,
+    confirmCancelSubtasks,
+  } = useThreadListActions();
+
   const params = route.params;
   const currentThread: ScopedThreadRef | null =
     params?.environmentId && params?.threadId
@@ -297,7 +522,7 @@ export function ThreadHistorySheet({
         }
       : null;
 
-  const rows = useThreadHistoryRows(currentThread);
+  const { rows, shellsByKey, serverConfigs } = useThreadHistorySheetData(currentThread);
   const selectedFilters = useMobileThreadHistoryFilters();
   const counts = countThreadHistoryFilterMatches(rows, selectedFilters, mobileRowFilterSubject);
   const filteredRows = filterThreadHistoryItems(rows, selectedFilters, mobileRowFilterSubject);
@@ -320,6 +545,16 @@ export function ThreadHistorySheet({
         environmentId: String(ref.environmentId),
         threadId: String(ref.threadId),
       },
+    });
+  };
+
+  const handleEditProject = (project: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: string;
+  }) => {
+    navigation.navigate("EditProject", {
+      environmentId: String(project.environmentId),
+      projectId: project.projectId,
     });
   };
 
@@ -457,11 +692,36 @@ export function ThreadHistorySheet({
             }}
           >
             {filteredRows.map((row) => (
-              <ThreadHistoryCard key={row.key} row={row} onSelect={handleSelectThread} />
+              <ThreadHistoryCard
+                key={row.key}
+                row={row}
+                shell={shellsByKey.get(row.key) ?? null}
+                serverConfig={serverConfigs.get(row.environmentId) ?? null}
+                nowIso={openedNowIso}
+                onSelect={handleSelectThread}
+                onRename={renameThread}
+                onSettle={(shell) => void settleThread(shell)}
+                onUnsettle={(shell) => void unsettleThread(shell)}
+                onSnooze={(shell, until) => void snoozeThread(shell, until)}
+                onOpenCustomSnooze={setCustomSnoozeThread}
+                onUnsnooze={(shell) => void unsnoozeThread(shell)}
+                onCancelSubtasks={confirmCancelSubtasks}
+                onEditProject={handleEditProject}
+              />
             ))}
           </ScrollView>
         )}
       </View>
+      {customSnoozeThread ? (
+        <CustomSnoozeSheet
+          onClose={() => setCustomSnoozeThread(null)}
+          onSnooze={(until) => {
+            const target = customSnoozeThread;
+            setCustomSnoozeThread(null);
+            void snoozeThread(target, until);
+          }}
+        />
+      ) : null}
     </ScreenContent>
   );
 }

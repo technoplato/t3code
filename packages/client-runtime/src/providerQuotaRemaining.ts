@@ -121,6 +121,64 @@ const resetMillis = (window: ProviderQuotaWindow) => {
   return Number.isFinite(at) ? at : null;
 };
 
+function earliestFutureResetWindow(
+  windows: ReadonlyArray<ProviderQuotaWindow>,
+  now: number,
+): ProviderQuotaWindow | null {
+  let best: ProviderQuotaWindow | null = null;
+  let bestAt = Number.POSITIVE_INFINITY;
+  for (const window of windows) {
+    const at = resetMillis(window);
+    if (at === null || at <= now) continue;
+    if (at < bestAt) {
+      best = window;
+      bestAt = at;
+    }
+  }
+  return best;
+}
+
+/**
+ * The login's soonest upcoming weekly reset window, or its soonest upcoming reset when
+ * no weekly window reports one. Prefers shared plan-wide weekly windows over model-scoped ones.
+ */
+export function weeklyResetWindow(quota: ProviderQuota, now: number): ProviderQuotaWindow | null {
+  switch (quota._tag) {
+    case "Unavailable":
+      return null;
+    case "CreditCap":
+      return earliestFutureResetWindow([quota.cap], now);
+    case "Plan": {
+      const sharedWeekly = earliestFutureResetWindow(
+        quota.shared.filter((window) => window.kind === "weekly"),
+        now,
+      );
+      if (sharedWeekly !== null) return sharedWeekly;
+      const scopedWindows = quota.modelScoped.flatMap((group) => group.windows);
+      const scopedWeekly = earliestFutureResetWindow(
+        scopedWindows.filter((window) => window.kind === "weekly"),
+        now,
+      );
+      if (scopedWeekly !== null) return scopedWeekly;
+      return earliestFutureResetWindow([...quota.shared, ...scopedWindows], now);
+    }
+    case "ModelGroups": {
+      const allWindows = quota.groups.flatMap((group) => group.windows);
+      const weekly = earliestFutureResetWindow(
+        allWindows.filter((window) => window.kind === "weekly"),
+        now,
+      );
+      return weekly ?? earliestFutureResetWindow(allWindows, now);
+    }
+  }
+}
+
+/** Epoch ms of the login's soonest upcoming weekly reset, or null if none is known. */
+export function weeklyResetMillis(quota: ProviderQuota, now: number): number | null {
+  const window = weeklyResetWindow(quota, now);
+  return window === null ? null : resetMillis(window);
+}
+
 /** Equally spent windows keep the later reset: the login stays this low until then. */
 const laterReset = (left: ProviderQuotaWindow, right: ProviderQuotaWindow) =>
   (resetMillis(left) ?? Number.POSITIVE_INFINITY) >=
@@ -283,8 +341,33 @@ function compareRunningOut(left: ProviderQuotaLine, right: ProviderQuotaLine): n
 }
 
 /**
+ * Soonest weekly reset first among usable logins so the user can exhaust soonest-replenishing
+ * accounts before their weekly allowance rolls over. Unread logins follow, spent logins last.
+ */
+function compareSoonestWeeklyReset(
+  left: { readonly quota: ProviderQuotaLine; readonly weeklyResetAt: number | null },
+  right: { readonly quota: ProviderQuotaLine; readonly weeklyResetAt: number | null },
+): number {
+  const rank = QUOTA_RANK[left.quota._tag] - QUOTA_RANK[right.quota._tag];
+  if (rank !== 0) return rank;
+  const leftReset =
+    left.weeklyResetAt ??
+    (left.quota._tag === "Unknown" ? Number.POSITIVE_INFINITY : resetOrder(left.quota));
+  const rightReset =
+    right.weeklyResetAt ??
+    (right.quota._tag === "Unknown" ? Number.POSITIVE_INFINITY : resetOrder(right.quota));
+  if (leftReset !== rightReset) return leftReset - rightReset;
+  if (left.quota._tag === "Remaining" && right.quota._tag === "Remaining") {
+    return left.quota.remainingPercent - right.quota.remainingPercent;
+  }
+  return 0;
+}
+
+export type PickerLoginSort = "runningOut" | "soonestWeeklyReset";
+
+/**
  * The order a picker lists logins in: providers as the user arranged them on Usage (the rest keep
- * their place after those), and each provider's logins by which runs out first. Stable for ties.
+ * their place after those), and each provider's logins by the chosen within-provider sort. Stable for ties.
  */
 export function orderLoginsForPicker<T>(
   items: ReadonlyArray<T>,
@@ -292,6 +375,8 @@ export function orderLoginsForPicker<T>(
     readonly driverOf: (item: T) => string;
     readonly quotaOf: (item: T) => ProviderQuotaLine;
     readonly providerOrder: ReadonlyArray<string> | undefined;
+    readonly sort?: PickerLoginSort;
+    readonly weeklyResetOf?: (item: T) => number | null;
   },
 ): ReadonlyArray<T> {
   const placed = new Map((input.providerOrder ?? []).map((driver, index) => [driver, index]));
@@ -300,10 +385,17 @@ export function orderLoginsForPicker<T>(
     const driver = input.driverOf(item);
     if (!seen.has(driver)) seen.set(driver, seen.size);
   }
+  const sortMode = input.sort ?? "runningOut";
   return items
     .map((item, index) => {
       const driver = input.driverOf(item);
-      return { item, index, driver, quota: input.quotaOf(item) };
+      return {
+        item,
+        index,
+        driver,
+        quota: input.quotaOf(item),
+        weeklyResetAt: input.weeklyResetOf ? input.weeklyResetOf(item) : null,
+      };
     })
     .sort((left, right) => {
       if (left.driver !== right.driver) {
@@ -312,7 +404,11 @@ export function orderLoginsForPicker<T>(
         if (a !== undefined || b !== undefined) return a === undefined ? 1 : -1;
         return seen.get(left.driver)! - seen.get(right.driver)!;
       }
-      return compareRunningOut(left.quota, right.quota) || left.index - right.index;
+      const order =
+        sortMode === "soonestWeeklyReset"
+          ? compareSoonestWeeklyReset(left, right)
+          : compareRunningOut(left.quota, right.quota);
+      return order || left.index - right.index;
     })
     .map((entry) => entry.item);
 }

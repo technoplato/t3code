@@ -82,6 +82,7 @@ vi.mock(import("../ProjectFavicon"), () => ({
 vi.mock(import("../../state/orchestration"), () => ({
   orchestrationEnvironment: {
     threadHistoryPreviews: () => Atom.make(AsyncResult.success(state.previews)),
+    stopSubtasks: Atom.fn(() => Atom.make(AsyncResult.success({ totalStoppedCount: 0 })) as never),
   } as never,
 }));
 
@@ -237,9 +238,9 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
 
     const items = document.querySelectorAll<HTMLElement>('[role="menuitem"]');
     expect(items).toHaveLength(2);
-    expect(items[0]?.textContent).toContain("Done");
-    expect(items[0]?.textContent).toContain("Unread");
-    expect(items[1]?.textContent).toContain("Working");
+    expect(items[0]?.textContent).toContain("Working");
+    expect(items[1]?.textContent).toContain("Done");
+    expect(items[1]?.textContent).toContain("Unread");
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(items[0]);
     });
@@ -253,7 +254,7 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
     await vi.waitFor(() => {
       expect(state.navigate).toHaveBeenCalledWith({
         to: "/$environmentId/$threadId",
-        params: { environmentId: envId, threadId: threadB },
+        params: { environmentId: envId, threadId: threadA },
       });
     });
   });

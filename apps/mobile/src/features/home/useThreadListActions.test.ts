@@ -172,6 +172,30 @@ vi.mock("../../state/thread-order", () => ({
     };
   },
 }));
+vi.mock("../../state/orchestration", () => ({
+  orchestrationEnvironment: {
+    stopSubtasks: async (request: {
+      environmentId: string;
+      input: { threadId: string; reason?: string };
+    }) => {
+      state.requests.push({ action: "stopSubtasks", ...request });
+      await state.heldActions.get("stopSubtasks");
+      if ("stopSubtasks" === state.thrownAction) throw new Error("Connection dropped");
+      if (!state.scopes.get(request.environmentId)?.has(AuthOrchestrationOperateScope)) {
+        return AsyncResult.failure(Cause.fail(new Error("Thread operation denied")));
+      }
+      if ("stopSubtasks" === state.failedAction)
+        return AsyncResult.failure(Cause.fail(new Error("Server rejected action")));
+      state.afterRequest?.();
+      return AsyncResult.success({
+        stoppedDelegatedTaskCount: 1,
+        stoppedWorkflowCount: 0,
+        stoppedProviderSubagentCount: 0,
+        totalStoppedCount: 1,
+      });
+    },
+  },
+}));
 vi.mock("../../state/threads", () => ({
   environmentThreadShells: { threadShellsAtom: "thread-shells" },
   showLatestThreadRows: () => {

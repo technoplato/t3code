@@ -17,6 +17,7 @@ import {
   filterSearchableThreads,
   threadSearchSubject,
 } from "@t3tools/client-runtime/state/thread-search";
+import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import type { CommandPaletteLinkedThreads } from "../commandPaletteBus";
 import type { DraftId } from "../composerDraftStore";
 import {
@@ -490,6 +491,7 @@ export type BuildThreadActionItemsThread = Pick<
       | "linkedPullRequest"
       | "branchPullRequest"
       | "opens"
+      | "latestRun"
       | "latestUserAuthoredMessageAt"
       | "delegatedFrom"
       | "handoff"
@@ -559,7 +561,14 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
         description,
         descriptionBelow: true,
         timestamp: formatRelativeTimeLabel(
-          thread.latestUserMessageAt ?? thread.updatedAt ?? thread.createdAt,
+          resolveThreadActivityTimestamp({
+            latestUserMessageAt: thread.latestUserMessageAt,
+            latestRun: thread.latestRun ?? null,
+            updatedAt: thread.updatedAt,
+          }) ??
+            thread.latestUserMessageAt ??
+            thread.updatedAt ??
+            thread.createdAt,
           undefined,
           resolve,
         ),

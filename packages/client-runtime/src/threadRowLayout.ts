@@ -77,12 +77,12 @@ function parseToken(stored: string): Omit<SidebarRowToken, "key"> | null {
   };
 }
 
-/** Mobile's thread list keeps its two-line look until someone edits the layout. */
+/** Mobile's thread list shows the project icon and name on the top line until edited in Settings. */
 export const MOBILE_DEFAULT_STORED_LAYOUT: DefaultStoredSidebarRowLayout = {
-  top: ["projectIcon", "title:wrap", "time"],
-  middle: [],
+  top: ["projectIcon", "projectName", "spacer", "time"],
+  middle: ["title:wrap"],
   bottom: ["environment:wide", "spacer", "pullRequest", "agents"],
-  hidden: ["projectName", "branch:wide", "terminals", "subagents", "issues"],
+  hidden: ["branch:wide", "terminals", "subagents", "issues"],
   keep: ["middle", "bottom"],
 };
 

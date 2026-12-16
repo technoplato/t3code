@@ -40,10 +40,14 @@ export interface MobileThreadHistoryRow {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadHistoryRowShell["id"];
   readonly title: string;
-  readonly project: Pick<
-    EnvironmentProject,
-    "environmentId" | "id" | "title" | "workspaceRoot" | "faviconPath" | "projectIcon"
-  > | null;
+  readonly project:
+    | (Pick<
+        EnvironmentProject,
+        "environmentId" | "id" | "title" | "workspaceRoot" | "faviconPath" | "projectIcon"
+      > & { readonly isScratch?: boolean })
+    | null;
+  readonly projectDisplayTitle: string | null;
+  readonly environmentLabel: string | null;
   readonly context: string | null;
   readonly status: {
     readonly kind: MobileThreadHistoryStatusKind;
@@ -51,6 +55,8 @@ export interface MobileThreadHistoryRow {
   } | null;
   readonly readState: "unread" | "read" | null;
   readonly isSnoozed: boolean;
+  readonly isSettled: boolean;
+  readonly activeSubtaskCount: number;
   readonly summary: {
     readonly role: "user" | "assistant";
     readonly text: string;
@@ -80,6 +86,8 @@ export type MobileThreadHistoryShell = ThreadHistoryRowShell &
       | "snoozedUntil"
       | "snoozedAt"
       | "settledOverride"
+      | "runningSubagentCount"
+      | "pendingBackgroundTasks"
     >
   >;
 
@@ -285,8 +293,9 @@ export function buildMobileThreadHistoryRows(
       Pick<
         EnvironmentProject,
         "environmentId" | "id" | "title" | "workspaceRoot" | "faviconPath" | "projectIcon"
-      >
+      > & { readonly isScratch?: boolean }
     >;
+    readonly projectDisplayTitlesByKey?: ReadonlyMap<string, string>;
     readonly environmentLabelsById: ReadonlyMap<EnvironmentId, string>;
     readonly previewsByThreadKey?: ReadonlyMap<string, OrchestrationV2ThreadHistoryPreview>;
     readonly nowMs?: number;
@@ -318,20 +327,34 @@ export function buildMobileThreadHistoryRows(
       nowMs,
       resolve,
     );
-    const contextParts = [
-      project?.title,
-      showEnvironmentLabel ? input.environmentLabelsById.get(row.environmentId) : null,
-    ].filter((part): part is string => Boolean(part));
+    const projectDisplayTitle =
+      project !== null
+        ? (input.projectDisplayTitlesByKey?.get(`${project.environmentId}:${project.id}`) ??
+          project.title)
+        : null;
+    const environmentLabel = showEnvironmentLabel
+      ? (input.environmentLabelsById.get(row.environmentId) ?? null)
+      : null;
+    const contextParts = [projectDisplayTitle, environmentLabel].filter((part): part is string =>
+      Boolean(part),
+    );
+    const pendingSubagents =
+      row.shell?.pendingBackgroundTasks?.filter((task) => task.kind === "subagent").length ?? 0;
+    const activeSubtaskCount = Math.max(row.shell?.runningSubagentCount ?? 0, pendingSubagents);
     return {
       key,
       environmentId: row.environmentId,
       threadId: row.threadId,
       title: row.title,
       project,
+      projectDisplayTitle,
+      environmentLabel,
       context: contextParts.length > 0 ? contextParts.join(" · ") : null,
       status: details.status,
       readState: details.readState,
       isSnoozed: details.isSnoozed,
+      isSettled: row.shell?.settledOverride === "settled",
+      activeSubtaskCount,
       summary: details.summaryData,
       activityTimestamp: details.activityTimestamp,
       activityTimeLabel: details.timeLabel,

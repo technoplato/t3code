@@ -65,25 +65,40 @@ export function resolveIosAppBarTrailing(input: {
   readonly visibleActions: ReadonlyArray<AppBarAction>;
   readonly visibleMenus: ReadonlyArray<AppBarMenu>;
 } {
-  const pinnedActions = input.actions.filter((action) => action.visibilityPriority === "high");
-  const overflowableActions = input.actions.filter(
-    (action) => action.visibilityPriority !== "high",
+  const pinnedActions = input.actions.filter(
+    (action) => action.visibilityPriority === "high" && action.overflowOnly !== true,
   );
-  const overflowableCount = overflowableActions.length + input.menus.length;
+  const explicitOverflowActions = input.actions.filter((action) => action.overflowOnly === true);
+  const overflowableActions = input.actions.filter(
+    (action) => action.visibilityPriority !== "high" && action.overflowOnly !== true,
+  );
+  const overflowableCount =
+    overflowableActions.length + explicitOverflowActions.length + input.menus.length;
   const totalCandidates = pinnedActions.length + overflowableCount;
 
   if (overflowableCount === 0) {
     return { visibleActions: input.actions, visibleMenus: input.menus };
   }
 
+  const orderOverflowActions = (directSet: ReadonlySet<AppBarAction>) =>
+    input.actions.filter(
+      (action) =>
+        action.overflowOnly === true ||
+        (action.visibilityPriority !== "high" && !directSet.has(action)),
+    );
+
   if (input.forceOverflowAll) {
-    if (overflowableActions.length === 0 && input.menus.length <= 1) {
+    if (
+      explicitOverflowActions.length === 0 &&
+      overflowableActions.length === 0 &&
+      input.menus.length <= 1
+    ) {
       return { visibleActions: pinnedActions, visibleMenus: input.menus };
     }
     return buildOverflowResult({
       pinnedActions,
       directActions: [],
-      overflowActions: overflowableActions,
+      overflowActions: orderOverflowActions(new Set()),
       directMenus: [],
       overflowMenus: input.menus,
       moreActionsTitle: input.moreActionsTitle,
@@ -92,7 +107,18 @@ export function resolveIosAppBarTrailing(input: {
   }
 
   if (input.barWidth <= 0) {
-    return { visibleActions: input.actions, visibleMenus: input.menus };
+    if (explicitOverflowActions.length === 0) {
+      return { visibleActions: input.actions, visibleMenus: input.menus };
+    }
+    return buildOverflowResult({
+      pinnedActions,
+      directActions: overflowableActions,
+      overflowActions: explicitOverflowActions,
+      directMenus: input.menus,
+      overflowMenus: [],
+      moreActionsTitle: input.moreActionsTitle,
+      resolveIcon: input.resolveIcon,
+    });
   }
 
   const titleReservation = input.hasTitle ? IOS_MIN_TITLE_WIDTH + IOS_TITLE_HORIZONTAL_GAPS : 0;
@@ -107,13 +133,13 @@ export function resolveIosAppBarTrailing(input: {
     rawSlots - input.reservedTrailingCount,
   );
 
-  // Everything fits directly beside the title without crowding it.
-  if (totalCandidates <= availableForActionsAndMenus) {
+  // Everything fits directly beside the title without crowding it (when no item requests overflowOnly).
+  if (explicitOverflowActions.length === 0 && totalCandidates <= availableForActionsAndMenus) {
     return { visibleActions: input.actions, visibleMenus: input.menus };
   }
 
-  // Never wrap a single overflowable item in an ellipsis menu (saves zero slots and adds a tap).
-  if (overflowableCount <= 1) {
+  // Never wrap a single non-overflowOnly item in an ellipsis menu (saves zero slots and adds a tap).
+  if (explicitOverflowActions.length === 0 && overflowableCount <= 1) {
     return { visibleActions: input.actions, visibleMenus: input.menus };
   }
 
@@ -123,7 +149,7 @@ export function resolveIosAppBarTrailing(input: {
     availableForActionsAndMenus - pinnedActions.length - 1,
   );
   const directActions = overflowableActions.slice(0, directOverflowableSlots);
-  const overflowActions = overflowableActions.slice(directActions.length);
+  const overflowActions = orderOverflowActions(new Set(directActions));
   const remainingDirectSlots = Math.max(0, directOverflowableSlots - directActions.length);
   const directMenus = input.menus.slice(0, remainingDirectSlots);
   const overflowMenus = input.menus.slice(directMenus.length);

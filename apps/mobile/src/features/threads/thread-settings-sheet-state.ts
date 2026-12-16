@@ -6,6 +6,8 @@ import {
   providerQuotaForModel,
   quotaLineFor,
   sortByMostRemaining,
+  weeklyResetMillis,
+  type PickerLoginSort,
   type ProviderQuota,
   type ProviderQuotaLine,
   type QuotaProvider,
@@ -169,12 +171,13 @@ export function loginQuotas(input: {
   return quotas;
 }
 
-/** The sheet's provider sections: the user's Usage provider order, logins running out first. */
+/** The sheet's provider sections: the user's Usage provider order, ordered per-login within each provider. */
 export function pickerGroupOrder(input: {
   readonly groups: ReadonlyArray<ProviderGroup>;
   readonly quotas: ReadonlyMap<string, ProviderQuota>;
   readonly providerOrder: ReadonlyArray<string> | undefined;
   readonly now: number;
+  readonly sort?: PickerLoginSort;
 }): ReadonlyArray<ProviderGroup> {
   return orderLoginsForPicker(input.groups, {
     driverOf: (group) => group.models[0]?.providerDriver ?? group.providerKey,
@@ -182,7 +185,12 @@ export function pickerGroupOrder(input: {
       const quota = input.quotas.get(group.providerKey);
       return quota ? quotaLineFor(quota, null, input.now) : UNKNOWN_QUOTA;
     },
+    weeklyResetOf: (group) => {
+      const quota = input.quotas.get(group.providerKey);
+      return quota ? weeklyResetMillis(quota, input.now) : null;
+    },
     providerOrder: input.providerOrder,
+    ...(input.sort ? { sort: input.sort } : {}),
   });
 }
 

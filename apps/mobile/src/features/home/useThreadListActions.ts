@@ -18,6 +18,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
@@ -60,6 +61,23 @@ function environmentSupportsAutoSettleOptOut(
     appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
       .threadAutoSettleOptOut === true
   );
+}
+
+function environmentSupportsStopSubtasks(environmentId: EnvironmentThreadShell["environmentId"]) {
+  return (
+    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+      .threadStopSubtasks === true
+  );
+}
+
+export function threadActiveSubtaskCount(
+  thread: Pick<EnvironmentThreadShell, "runningSubagentCount" | "pendingBackgroundTasks">,
+): number {
+  const runningSubagents = thread.runningSubagentCount ?? 0;
+  const pendingSubagents = thread.pendingBackgroundTasks.filter(
+    (task) => task.kind === "subagent",
+  ).length;
+  return Math.max(runningSubagents, pendingSubagents);
 }
 
 type ThreadListAction = "archive" | "unarchive" | "delete" | "settle" | "unsettle";
@@ -379,6 +397,8 @@ export function useThreadListActions(): {
   ) => Promise<boolean>;
   readonly renameThread: (thread: EnvironmentThreadShell) => void;
   readonly regenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  readonly cancelSubtasks: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  readonly confirmCancelSubtasks: (thread: EnvironmentThreadShell) => void;
   readonly settleThreads: (threads: ReadonlyArray<EnvironmentThreadShell>) => Promise<number>;
   readonly unsettleThreads: (threads: ReadonlyArray<EnvironmentThreadShell>) => Promise<number>;
   readonly snoozeThreads: (
@@ -419,8 +439,15 @@ export function useThreadListActions(): {
   const regenerateTitle = useAtomCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
+  const stopSubtasksMutation = useAtomCommand(orchestrationEnvironment.stopSubtasks, {
+    reportFailure: false,
+  });
+  const interruptTurnMutation = useAtomCommand(threadEnvironment.interruptTurn, {
+    reportFailure: false,
+  });
   const snoozeInFlightThreadKeys = useRef(new Set<string>());
   const titleRegenerationInFlightThreadKeys = useRef(new Set<string>());
+  const cancelSubtasksInFlightThreadKeys = useRef(new Set<string>());
   const bulkDeleteInFlight = useRef(false);
 
   const archiveThread = (thread: EnvironmentThreadShell) => executeAction("archive", thread);
@@ -1097,6 +1124,101 @@ export function useThreadListActions(): {
 
   const confirmDeleteThread = (thread: EnvironmentThreadShell) =>
     confirmThreadDeletion(m, executeAction, thread);
+
+  const cancelSubtasks = async (thread: EnvironmentThreadShell) => {
+    if (!checkThreadOperationPermission(m, thread, m(msg("Could not cancel subtasks")))) {
+      return false;
+    }
+    const key = scopedThreadKey(thread.environmentId, thread.id);
+    if (cancelSubtasksInFlightThreadKeys.current.has(key)) {
+      return false;
+    }
+    cancelSubtasksInFlightThreadKeys.current.add(key);
+    selectionHaptic();
+    return runThenRelease(
+      async () => {
+        if (environmentSupportsStopSubtasks(thread.environmentId)) {
+          const result = await stopSubtasksMutation({
+            environmentId: thread.environmentId,
+            input: { threadId: thread.id },
+          });
+          if (result._tag === "Failure") {
+            Dialog.alert(
+              m(msg("Could not cancel subtasks")),
+              causeErrorText(result.cause, m(msg("The subtasks could not be canceled.")), m),
+            );
+            return false;
+          }
+          return true;
+        }
+        const descendants = appAtomRegistry.get(
+          environmentThreadShells.descendantSubagentsAtom({
+            environmentId: thread.environmentId,
+            threadId: thread.id,
+          }),
+        );
+        const activeDescendants = descendants.filter(
+          (child) =>
+            child.activeRunId !== null ||
+            child.activityRunStatus === "running" ||
+            child.activityRunStatus === "starting" ||
+            child.activityRunStatus === "preparing" ||
+            child.activityRunStatus === "waiting",
+        );
+        const results = await Promise.all(
+          activeDescendants.map((child) => {
+            const runId = child.activeRunId ?? child.latestRunId;
+            return interruptTurnMutation({
+              environmentId: thread.environmentId,
+              input: {
+                threadId: child.id,
+                ...(runId ? { runId } : {}),
+              },
+            });
+          }),
+        );
+        const failed = results.find((entry) => entry._tag === "Failure");
+        if (failed && failed._tag === "Failure") {
+          Dialog.alert(
+            m(msg("Could not cancel subtasks")),
+            causeErrorText(failed.cause, m(msg("The subtasks could not be canceled.")), m),
+          );
+          return false;
+        }
+        return true;
+      },
+      () => {
+        cancelSubtasksInFlightThreadKeys.current.delete(key);
+      },
+    );
+  };
+
+  const confirmCancelSubtasks = (thread: EnvironmentThreadShell) => {
+    if (!checkThreadOperationPermission(m, thread, m(msg("Could not cancel subtasks")))) return;
+    const count = threadActiveSubtaskCount(thread);
+    Dialog.confirm({
+      title: m(msg("Cancel all subtasks?")),
+      message:
+        count > 0
+          ? m(
+              msg`${plural(
+                { count },
+                {
+                  one: part`Stops ${{ count }} active subtask under “${{ title: thread.title }}”. The main thread stays open.`,
+                  other: part`Stops all ${{ count }} active subtasks under “${{ title: thread.title }}”. The main thread stays open.`,
+                },
+              )}`,
+            )
+          : m(
+              msg`Stops any active subagents and workflows under “${{ title: thread.title }}”. The main thread stays open.`,
+            ),
+      confirmText: m(msg({ context: "verb, confirms canceling subtasks" })`Cancel subtasks`),
+      destructive: true,
+      onConfirm: () => {
+        void cancelSubtasks(thread);
+      },
+    });
+  };
 
   const settleThreads = async (inputThreads: ReadonlyArray<EnvironmentThreadShell>) => {
     const threads = deduplicateLiveThreads(inputThreads);
@@ -1894,6 +2016,12 @@ export function useThreadListActions(): {
     ),
     regenerateThreadTitle: useStableCallback((thread: EnvironmentThreadShell) =>
       regenerateThreadTitle(liveThread(thread)),
+    ),
+    cancelSubtasks: useStableCallback((thread: EnvironmentThreadShell) =>
+      cancelSubtasks(liveThread(thread)),
+    ),
+    confirmCancelSubtasks: useStableCallback((thread: EnvironmentThreadShell) =>
+      confirmCancelSubtasks(liveThread(thread)),
     ),
     settleThreads: useStableCallback(settleThreads),
     unsettleThreads: useStableCallback(unsettleThreads),

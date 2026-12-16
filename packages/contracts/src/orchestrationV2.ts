@@ -4431,6 +4431,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
+  stopSubtasks: "orchestration.stopSubtasks",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
   launchThread: "orchestration.launchThread",
@@ -5004,6 +5005,35 @@ export class OrchestrationV2StopWorkflowError extends Schema.TaggedError<Orchest
   }
 }
 
+export const OrchestrationV2StopSubtasksInput = Schema.Struct({
+  threadId: ThreadId,
+  reason: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type OrchestrationV2StopSubtasksInput = typeof OrchestrationV2StopSubtasksInput.Type;
+
+export const OrchestrationV2StopSubtasksResult = Schema.Struct({
+  stoppedCount: NonNegativeInt,
+});
+export type OrchestrationV2StopSubtasksResult = typeof OrchestrationV2StopSubtasksResult.Type;
+
+export class OrchestrationV2StopSubtasksError extends Schema.TaggedError<OrchestrationV2StopSubtasksError>()(
+  "OrchestrationV2StopSubtasksError",
+  {
+    threadId: ThreadId,
+    reason: Schema.Literals(["unavailable", "stop-failed"]),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "unavailable":
+        return "This thread is no longer available.";
+      case "stop-failed":
+        return "Failed to stop subtasks.";
+    }
+  }
+}
+
 export const OrchestrationV2ForceStopThreadInput = Schema.Struct({
   threadId: ThreadId,
   /** The run the user saw ignore Stop; Force stop refuses once a newer run has started. */
@@ -5300,6 +5330,10 @@ export const OrchestrationV2RpcSchemas = {
   stopWorkflow: {
     input: OrchestrationV2StopWorkflowInput,
     output: Schema.Void,
+  },
+  stopSubtasks: {
+    input: OrchestrationV2StopSubtasksInput,
+    output: OrchestrationV2StopSubtasksResult,
   },
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,

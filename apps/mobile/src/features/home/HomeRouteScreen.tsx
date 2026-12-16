@@ -121,6 +121,7 @@ export function HomeRouteScreen() {
   const threadListActions = useThreadListActions();
   const {
     archiveThread,
+    confirmCancelSubtasks,
     confirmDeleteThread,
     settleThread,
     snoozeThread,
@@ -251,6 +252,7 @@ export function HomeRouteScreen() {
         environments={environments}
         onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
         onArchiveThread={archiveThread}
+        onCancelSubtasks={confirmCancelSubtasks}
         onDeleteThread={confirmDeleteThread}
         onSettleThread={settleThread}
         onSnoozeThread={snoozeThread}

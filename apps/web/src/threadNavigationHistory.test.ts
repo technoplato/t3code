@@ -198,4 +198,74 @@ describe("thread history rows", () => {
       ]).map((entry) => entry.threadId),
     ).toEqual(["opened-live"]);
   });
+
+  it("orders history chronologically by latest activity or visit and surfaces unvisited recently finished threads", () => {
+    const now = Date.parse("2026-12-16T15:55:00.000Z");
+    const min = 60 * 1000;
+    const hr = 60 * min;
+    const rows = resolveThreadHistoryRows({
+      history: [
+        { ...details("visited-recently"), visitedAt: now - 10 * min },
+        { ...details("finished-after-old-visit"), visitedAt: now - 19 * hr },
+        { ...details("quiet-old"), visitedAt: now - 21 * hr },
+      ],
+      shells: [
+        {
+          ...shell("visited-recently", { title: "Visited 10m ago" }),
+          latestRun: {
+            runId: "run-1" as never,
+            status: "completed",
+            requestedAt: new Date(now - 12 * min).toISOString(),
+            startedAt: new Date(now - 12 * min).toISOString(),
+            completedAt: new Date(now - 6 * min).toISOString(),
+            assistantMessageId: null,
+          },
+        },
+        {
+          ...shell("finished-after-old-visit", { title: "Insurance fix" }),
+          latestRun: {
+            runId: "run-2" as never,
+            status: "completed",
+            requestedAt: new Date(now - 4 * min).toISOString(),
+            startedAt: new Date(now - 4 * min).toISOString(),
+            completedAt: new Date(now - 2 * min).toISOString(),
+            assistantMessageId: null,
+          },
+        },
+        {
+          ...shell("quiet-old", { title: "Old thread" }),
+          latestRun: {
+            runId: "run-3" as never,
+            status: "completed",
+            requestedAt: new Date(now - 21 * hr).toISOString(),
+            startedAt: new Date(now - 21 * hr).toISOString(),
+            completedAt: new Date(now - 21 * hr).toISOString(),
+            assistantMessageId: null,
+          },
+        },
+        {
+          ...shell("unvisited-just-finished", { title: "Notified just now" }),
+          latestRun: {
+            runId: "run-4" as never,
+            status: "completed",
+            requestedAt: new Date(now - 3 * min).toISOString(),
+            startedAt: new Date(now - 3 * min).toISOString(),
+            completedAt: new Date(now - 1 * min).toISOString(),
+            assistantMessageId: null,
+          },
+        },
+      ],
+      hiddenThreadKeys: new Set(),
+      hidingAnywhere: false,
+      currentThread: null,
+    });
+
+    expect(rows.map((row) => row.threadId)).toEqual([
+      "unvisited-just-finished",
+      "finished-after-old-visit",
+      "visited-recently",
+      "quiet-old",
+    ]);
+    expect(rows[0]?.visitedAt).toBe(0);
+  });
 });

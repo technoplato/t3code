@@ -231,6 +231,10 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:stop-workflow",
       tag: ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
     }),
+    stopSubtasks: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:stop-subtasks",
+      tag: ORCHESTRATION_V2_WS_METHODS.stopSubtasks,
+    }),
     forceStopThread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:orchestration:force-stop-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.forceStopThread,

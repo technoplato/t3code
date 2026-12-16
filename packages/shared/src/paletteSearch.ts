@@ -1242,6 +1242,8 @@ export function splitSearchText(
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Both activity recency and open counts halve every two weeks. */
 export const SEARCH_RECENCY_HALF_LIFE_MS = 14 * DAY_MS;
+/** Fresh-activity half-life so a thread active minutes ago clearly outranks one from days ago. */
+const FRESH_RECENCY_HALF_LIFE_MS = 12 * 60 * 60 * 1000;
 /**
  * Opens closer together than this count once toward `score`, so flipping
  * between threads is not frequency. `openedAt` still advances so recency
@@ -1265,6 +1267,10 @@ export function pickedQuery(query: string): string {
 
 function decay(ageMs: number): number {
   return 2 ** (-Math.max(0, ageMs) / SEARCH_RECENCY_HALF_LIFE_MS);
+}
+
+function freshDecay(ageMs: number): number {
+  return 2 ** (-Math.max(0, ageMs) / FRESH_RECENCY_HALF_LIFE_MS);
 }
 
 /** Server-stored open history; see `OrchestrationV2ThreadOpens`. */
@@ -1355,7 +1361,8 @@ function threadUse(thread: ThreadSearchSubject, now: number): number {
   if (thread.untouchedAutomated === true) {
     return UNTOUCHED_AUTOMATED_BOOST;
   }
-  const recency = thread.activityAt === null ? 0 : decay(now - thread.activityAt);
+  const ageMs = thread.activityAt === null ? null : Math.max(0, now - thread.activityAt);
+  const recency = ageMs === null ? 0 : 0.65 * decay(ageMs) + 0.85 * freshDecay(ageMs);
   const opens = thread.opens
     ? thread.opens.score * decay(now - (thread.opens.scoredAt ?? thread.opens.openedAt))
     : 0;
@@ -1557,6 +1564,8 @@ export interface ThreadSearchMatch {
   readonly linked?: boolean;
   /** Settled threads yield equal-score ties to active ones; see `rankSearchGroups`. */
   readonly settled?: boolean;
+  /** Latest real thread activity timestamp (ms); breaks equal-score ties before uncapped use. */
+  readonly recentActivityAt?: number;
   /** Use past the cap; breaks ties between equal scores. */
   readonly use: number;
 }
@@ -1762,6 +1771,9 @@ export function scoreThreadSearch(
     ...(pick?.query === pickedQuery(normalizedQuery) ? { pickedExactly: true } : {}),
     ...(linkedHint ? { linked: true } : {}),
     ...(thread.settled ? { settled: true } : {}),
+    ...(thread.activityAt !== null && Number.isFinite(thread.activityAt)
+      ? { recentActivityAt: thread.activityAt }
+      : {}),
   };
 }
 
@@ -1867,6 +1879,7 @@ export function rankSearchGroups<
     readonly groupQuality?: number;
     readonly wholeWords?: boolean;
     readonly settled?: boolean;
+    readonly recentActivityAt?: number;
     readonly use?: number;
     readonly linked?: boolean;
   },
@@ -1909,6 +1922,7 @@ export function rankSearchGroups<
           wholeWord(right.match) - wholeWord(left.match) ||
           right.match.score - left.match.score ||
           Number(left.match.settled ?? false) - Number(right.match.settled ?? false) ||
+          (right.match.recentActivityAt ?? 0) - (left.match.recentActivityAt ?? 0) ||
           (right.match.use ?? 0) - (left.match.use ?? 0),
       );
       const best = Math.max(

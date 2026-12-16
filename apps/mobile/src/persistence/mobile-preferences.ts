@@ -84,7 +84,11 @@ export const EXPAND_THINKING_BY_DEFAULT = true;
 /** Linked images, GIFs, PDFs, and Markdown files preview inline until turned off. */
 export const EXPAND_INLINE_ASSETS_BY_DEFAULT = true;
 
-export const ThreadSettingsModelSort = Schema.Literals(["default", "mostRemaining"]);
+export const ThreadSettingsModelSort = Schema.Literals([
+  "soonestReset",
+  "default",
+  "mostRemaining",
+]);
 export type ThreadSettingsModelSort = typeof ThreadSettingsModelSort.Type;
 const isThreadSettingsModelSort = Schema.is(ThreadSettingsModelSort);
 const isLimitAccountsView = Schema.is(LimitAccountsView);

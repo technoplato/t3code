@@ -134,6 +134,7 @@ import {
   type ThreadSwipePreferences,
 } from "@t3tools/client-runtime/state/thread-list";
 import { threadCanArchive } from "../home/threadArchive";
+import { threadActiveSubtaskCount } from "../home/useThreadListActions";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import {
   THREAD_LIST_SETTLED_PAGE_COUNT,
@@ -589,6 +590,7 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
   readonly onNewThreadInProject?: ((project: EnvironmentProject) => void) | undefined;
 }) {
   const gt = useGT();
+  const navigation = useNavigation();
   const { scope, targetProject, onNewThreadInProject } = props;
   const project = scope.representative;
   const sidebarPane = props.pane === "sidebar";
@@ -604,44 +606,86 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
           : props.dot === "working"
             ? gt`${{ project: scope.title }}, working`
             : scope.title;
+  const folderMenuActions: MenuAction[] = [
+    ...(!project.isScratch
+      ? [
+          {
+            id: "edit-project",
+            title: gt`Edit project…`,
+            image: "folder",
+          } satisfies MenuAction,
+        ]
+      : []),
+    ...(targetProject && onNewThreadInProject
+      ? [
+          {
+            id: "new-thread",
+            title: gt`New thread`,
+            image: "square.and.pencil",
+          } satisfies MenuAction,
+        ]
+      : []),
+  ];
+  const folderPressable = (
+    <Pressable
+      accessibilityLabel={folderLabel}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
+      className="min-h-10 flex-1 flex-row items-center gap-2 pr-2"
+      disabled={props.disabled}
+      onPress={() => props.onToggle(scope.key)}
+      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+    >
+      <ProjectFavicon
+        environmentId={project.environmentId}
+        faviconPath={project.faviconPath}
+        projectIcon={project.projectIcon}
+        size={20}
+        projectTitle={project.title}
+        workspaceRoot={project.workspaceRoot}
+        fallbackProjects={groupIconFallbacks(scope.projects, project)}
+      />
+      <Text
+        className={cn(
+          "min-w-0 flex-1 text-base font-t3-medium",
+          sidebarPane ? "text-drawer-foreground" : "text-foreground",
+        )}
+        numberOfLines={1}
+      >
+        {scope.title}
+      </Text>
+      {props.dot ? (
+        <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[props.dot])} />
+      ) : null}
+      {props.collapsed && props.hiddenCount > 0 ? (
+        <Text className={cn("shrink-0 text-xs tabular-nums", mutedText)}>{props.hiddenCount}</Text>
+      ) : null}
+    </Pressable>
+  );
   return (
     <View className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}>
-      <Pressable
-        accessibilityLabel={folderLabel}
-        accessibilityRole="button"
-        accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
-        className="min-h-10 flex-1 flex-row items-center gap-2 pr-2"
-        disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
-        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-      >
-        <ProjectFavicon
-          environmentId={project.environmentId}
-          faviconPath={project.faviconPath}
-          projectIcon={project.projectIcon}
-          size={20}
-          projectTitle={project.title}
-          workspaceRoot={project.workspaceRoot}
-          fallbackProjects={groupIconFallbacks(scope.projects, project)}
-        />
-        <Text
-          className={cn(
-            "min-w-0 flex-1 text-base font-t3-medium",
-            sidebarPane ? "text-drawer-foreground" : "text-foreground",
-          )}
-          numberOfLines={1}
-        >
-          {scope.title}
-        </Text>
-        {props.dot ? (
-          <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[props.dot])} />
-        ) : null}
-        {props.collapsed && props.hiddenCount > 0 ? (
-          <Text className={cn("shrink-0 text-xs tabular-nums", mutedText)}>
-            {props.hiddenCount}
-          </Text>
-        ) : null}
-      </Pressable>
+      {folderMenuActions.length > 0 ? (
+        <View className="flex-1">
+          <Menu
+            actions={folderMenuActions}
+            shouldOpenOnLongPress
+            onPressAction={({ nativeEvent }) => {
+              if (nativeEvent.event === "edit-project") {
+                navigation.navigate("EditProject", {
+                  environmentId: String(project.environmentId),
+                  projectId: String(project.id),
+                });
+              } else if (nativeEvent.event === "new-thread" && targetProject) {
+                onNewThreadInProject?.(targetProject);
+              }
+            }}
+          >
+            {folderPressable}
+          </Menu>
+        </View>
+      ) : (
+        folderPressable
+      )}
       {targetProject && onNewThreadInProject ? (
         <Pressable
           accessibilityLabel={gt`New thread in ${{ project: scope.title }}`}
@@ -1315,6 +1359,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     pr: ThreadPrPresentation,
   ) => void;
   readonly onDeleteThread: (thread: EnvironmentThreadShell) => void;
+  readonly onCancelSubtasks?: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onRenameThread: (thread: EnvironmentThreadShell) => void;
   readonly onRegenerateThreadTitle: (thread: EnvironmentThreadShell) => void;
@@ -1367,6 +1412,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onSelectThread,
     onOpenThreadPullRequests,
     onDeleteThread,
+    onCancelSubtasks,
     onRenameThread,
     onRegenerateThreadTitle,
     onNewThreadOnBranch,
@@ -1772,6 +1818,15 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     const groupsUnderMore = Platform.OS === "ios";
     const organizeBase: MenuAction[] = [
       ...(groupsUnderMore ? [] : groupMenuItems),
+      ...(props.project && !props.project.isScratch
+        ? [
+            {
+              id: "edit-project",
+              title: gt`Edit project…`,
+              image: "folder",
+            } satisfies MenuAction,
+          ]
+        : []),
       ...(canMoveWorkspace
         ? [
             {
@@ -1834,6 +1889,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       { id: "copy-thread-id", title: gt`Copy thread ID`, image: "doc.on.doc" },
     ];
     const archiveAction = localized(LEGACY_MENU_ACTIONS[0]!);
+    const activeSubtaskCount = threadActiveSubtaskCount(thread);
+    const cancelSubtasksActions: MenuAction[] =
+      onCancelSubtasks && activeSubtaskCount > 0
+        ? [
+            {
+              id: "cancel-subtasks",
+              title: gt`Cancel all subtasks (${{ count: activeSubtaskCount }})`,
+              image: "xmark.circle",
+              attributes: { destructive: true },
+            },
+          ]
+        : [];
     const shared = {
       secondary: groupsUnderMore ? [...secondaryMetaItems, ...groupMenuItems] : secondaryMetaItems,
       handOff: handOffActions,
@@ -1846,7 +1913,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           direct: [localized(SNOOZED_MENU_ACTIONS[0]!), ...quickTail],
           organize: organizeBase,
           trailing: trailingWithArchive,
-          destructive: [localized(SNOOZED_MENU_ACTIONS[1]!)],
+          destructive: [...cancelSubtasksActions, localized(SNOOZED_MENU_ACTIONS[1]!)],
         },
         m,
       );
@@ -1858,7 +1925,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           direct: [archiveAction, ...pinMenuItems, ...quickTail],
           organize: [...organizeBase, ...reorderMenuItems],
           trailing: copyActions,
-          destructive: [localized(LEGACY_MENU_ACTIONS[1]!)],
+          destructive: [...cancelSubtasksActions, localized(LEGACY_MENU_ACTIONS[1]!)],
         },
         m,
       );
@@ -1875,7 +1942,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             ),
           ],
           trailing: trailingWithArchive,
-          destructive: [localized(SLIM_MENU_ACTIONS[1]!)],
+          destructive: [...cancelSubtasksActions, localized(SLIM_MENU_ACTIONS[1]!)],
         },
         m,
       );
@@ -1900,7 +1967,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         ],
         organize: [...organizeBase, ...reorderMenuItems],
         trailing: trailingWithArchive,
-        destructive: [localized(CARD_MENU_ACTIONS[1]!)],
+        destructive: [...cancelSubtasksActions, localized(CARD_MENU_ACTIONS[1]!)],
       },
       m,
     );
@@ -1911,8 +1978,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     canMoveWorkspace,
     canTurnIntoProject,
     groupMenuItems,
+    onCancelSubtasks,
     onStartMultiSelect,
-    thread.runtime,
+    props.project,
+    thread,
     canUnsettle,
     pinMenuItems,
     props.settlementSupported,
@@ -1923,7 +1992,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     gt,
     m,
     swipeActions.secondary,
-    thread.branch,
   ]);
   const handleMenuAction = useCallback(
     ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
@@ -1992,6 +2060,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           threadId: thread.id,
         });
       }
+      if (nativeEvent.event === "edit-project" && props.project) {
+        navigation.navigate("EditProject", {
+          environmentId: String(props.project.environmentId),
+          projectId: String(props.project.id),
+        });
+      }
+      if (nativeEvent.event === "cancel-subtasks") onCancelSubtasks?.(thread);
       if (nativeEvent.event === "move-workspace") {
         navigation.navigate("ThreadWorkspace", {
           environmentId: thread.environmentId,
@@ -2039,6 +2114,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       handleDelete,
       handleRegenerateTitle,
       handleRename,
+      onCancelSubtasks,
+      props.project,
       handleMoveDown,
       handleMoveUp,
       handlePin,

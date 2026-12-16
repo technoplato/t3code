@@ -22,7 +22,7 @@ import { foldLatinDiacritics } from "@t3tools/shared/path";
 import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 
 import type { EnvironmentThreadShell } from "./models.ts";
-import { getThreadSortTimestamp } from "./threadSort.ts";
+import { getThreadSortTimestamp, resolveThreadActivityTimestamp } from "./threadSort.ts";
 
 // When this client last sent an open per thread, by its own clock: a server
 // timestamp would be off by any clock skew. Reopening the same active thread
@@ -298,6 +298,7 @@ export type ThreadSearchShell = Pick<
     Pick<
       EnvironmentThreadShell,
       | "projectId"
+      | "latestRun"
       | "settledOverride"
       | "pinnedAt"
       | "pullRequests"
@@ -348,7 +349,21 @@ const subjectCache = new WeakMap<
 
 /** A thread search subject's recency alone, for callers that rank without searching. */
 export function threadSearchRecency(thread: ThreadSearchShell) {
-  const activityAt = getThreadSortTimestamp(thread, "updated_at");
+  const sortTimestamp = getThreadSortTimestamp(thread, "updated_at");
+  const latestActivityIso =
+    thread.latestRun != null
+      ? resolveThreadActivityTimestamp({
+          latestUserMessageAt: thread.latestUserMessageAt,
+          latestRun: thread.latestRun,
+          updatedAt: thread.updatedAt,
+        })
+      : null;
+  const latestActivityMs = latestActivityIso ? Date.parse(latestActivityIso) : Number.NaN;
+  const activityAt = Number.isFinite(latestActivityMs)
+    ? Number.isFinite(sortTimestamp)
+      ? Math.max(sortTimestamp, latestActivityMs)
+      : latestActivityMs
+    : sortTimestamp;
   const localOpenedAt = localThreadOpens.get(`${thread.environmentId}:${thread.id}`) ?? 0;
   // This client's own latest open counts too: the server merged it, or has
   // no record yet (an older server ignores opens).

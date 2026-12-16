@@ -1,6 +1,11 @@
 import { Toolbar } from "@base-ui/react/toolbar";
 import { type ProviderInstanceId } from "@t3tools/contracts";
-import { providerQuota, quotaLineFor } from "@t3tools/client-runtime/provider-quota-remaining";
+import {
+  providerQuota,
+  quotaLineFor,
+  weeklyResetWindow,
+} from "@t3tools/client-runtime/provider-quota-remaining";
+import { formatWeeklyResetFull } from "@t3tools/shared/usageLimitsCopy";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { msg, T, useMessages } from "gt-react";
 import { PlusIcon, StarIcon } from "lucide-react";
@@ -159,10 +164,19 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             const isHovered = hoveredInstanceId === entry.instanceId;
             const showInstanceBadge = shouldShowInstanceBadge(entry, props.instanceEntries);
 
-            const quota = isDisabled
-              ? null
-              : quotaLineFor(providerQuota(entry.snapshot), null, now);
-            const quotaText = quota ? quotaCopy(quota, now).full : null;
+            const parsedQuota = isDisabled ? null : providerQuota(entry.snapshot);
+            const quota = parsedQuota ? quotaLineFor(parsedQuota, null, now) : null;
+            const weeklyWindow = parsedQuota ? weeklyResetWindow(parsedQuota, now) : null;
+            const weeklyResetText =
+              quota &&
+              quota._tag !== "Unknown" &&
+              weeklyWindow &&
+              weeklyWindow.id !== quota.window.id
+                ? formatWeeklyResetFull(weeklyWindow, now, m)
+                : null;
+            const quotaText = quota
+              ? [quotaCopy(quota, now).full, weeklyResetText].filter(Boolean).join(" · ")
+              : null;
             const quotaLabel = quotaText
               ? `${entry.displayName} · ${quotaText}`
               : entry.displayName;

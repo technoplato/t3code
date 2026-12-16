@@ -37,8 +37,11 @@ import {
   providerQuota,
   quotaLineFor,
   quotaTone,
+  weeklyResetMillis,
+  weeklyResetWindow,
   type ProviderQuota,
 } from "@t3tools/client-runtime/provider-quota-remaining";
+import { formatQuotaResetShort } from "@t3tools/shared/usageLimitsCopy";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
 import { getProviderStatusMessage, hasProviderSetup } from "./ProviderStatusBanner";
 import {
@@ -76,7 +79,7 @@ import {
 import { announce } from "~/lib/announce";
 import { cn } from "~/lib/utils";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
-import { TooltipProvider } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { InlineButton } from "../ui/button";
 import { Badge } from "../ui/badge";
 import {
@@ -406,7 +409,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const instanceEntries = orderLoginsForPicker(props.instanceEntries, {
     driverOf: (entry) => entry.driverKind,
     quotaOf: (entry) => quotaLineFor(providerQuota(entry.snapshot), null, quotaNow),
+    weeklyResetOf: (entry) => weeklyResetMillis(providerQuota(entry.snapshot), quotaNow),
     providerOrder,
+    sort: "soonestWeeklyReset",
   });
   const [searchQuery, setSearchQuery] = useState("");
   const modelListRef = useRef<LegendListRef | null>(null);
@@ -687,6 +692,26 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   );
   const isLocked = lockedProvider !== null;
   const isSearching = searchQuery.trim().length > 0;
+  const selectedTabQuotaHeader = (() => {
+    if (isSearching || selectedInstanceId === "favorites") return null;
+    const entry = entryByInstanceId.get(selectedInstanceId);
+    const quota = quotaByInstanceId.get(selectedInstanceId);
+    if (!entry || !quota) return null;
+    const line = quotaLineFor(quota, null, quotaNow);
+    if (line._tag === "Unknown") return null;
+    const copy = quotaCopy(line, quotaNow);
+    const resetShort = formatQuotaResetShort(
+      weeklyResetWindow(quota, quotaNow),
+      quotaNow,
+      messages,
+    );
+    return {
+      label: entry.displayName,
+      short: resetShort ? `${copy.short} · ${resetShort}` : copy.short,
+      full: copy.full,
+      tone: quotaTone(line),
+    };
+  })();
   // Fit the tallest tab so switching tabs never resizes the popup and moves the rail under the cursor.
   const tallestTabUnits = (() => {
     const unitsByTab = new Map<ProviderInstanceId | "favorites", number>();
@@ -1187,6 +1212,33 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               onMouseDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
             />
+
+            {selectedTabQuotaHeader ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <div
+                      data-model-picker-provider-header="true"
+                      className="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 py-1.5 text-2xs text-muted-foreground"
+                    />
+                  }
+                >
+                  <span className="min-w-0 truncate font-medium text-foreground/80">
+                    {selectedTabQuotaHeader.label}
+                  </span>
+                  <span
+                    className={cn(
+                      "shrink-0 tabular-nums",
+                      selectedTabQuotaHeader.tone === "exhausted" && "text-destructive-foreground",
+                      selectedTabQuotaHeader.tone === "low" && "text-warning-foreground",
+                    )}
+                  >
+                    {selectedTabQuotaHeader.short}
+                  </span>
+                </TooltipTrigger>
+                <TooltipPopup side="top">{selectedTabQuotaHeader.full}</TooltipPopup>
+              </Tooltip>
+            ) : null}
 
             <ModelPickerList
               listRef={modelListRef}

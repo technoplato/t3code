@@ -19,6 +19,9 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   OrchestrationV2StopWorkflowError,
   type OrchestrationV2StopWorkflowInput,
+  OrchestrationV2StopSubtasksError,
+  type OrchestrationV2StopSubtasksInput,
+  type OrchestrationV2StopSubtasksResult,
   OrchestrationV2ForceStopThreadError,
   type OrchestrationV2ForceStopThreadInput,
   type OrchestrationV2ForceStopThreadResult,
@@ -584,6 +587,9 @@ export interface ThreadManagementServiceShape {
   readonly stopWorkflow: (
     input: OrchestrationV2StopWorkflowInput,
   ) => Effect.Effect<void, OrchestrationV2StopWorkflowError>;
+  readonly stopSubtasks: (
+    input: OrchestrationV2StopSubtasksInput,
+  ) => Effect.Effect<OrchestrationV2StopSubtasksResult, OrchestrationV2StopSubtasksError>;
   /**
    * Kills the thread's agent for a provider that no longer responds, then ends
    * its turn as interrupted. Never kills a process other working threads share.
@@ -2226,6 +2232,159 @@ const make = Effect.gen(function* () {
     if (failures[0] !== undefined) return yield* failures[0];
   });
 
+  const stopSubtasks: ThreadManagementServiceShape["stopSubtasks"] = Effect.fn(
+    "ThreadManagementService.stopSubtasks",
+  )(function* (input) {
+    const records = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestrationV2StopSubtasksError({
+            threadId: input.threadId,
+            reason: "unavailable",
+            cause,
+          }),
+      ),
+    );
+    if (records.thread.deletedAt !== null) {
+      return yield* new OrchestrationV2StopSubtasksError({
+        threadId: input.threadId,
+        reason: "unavailable",
+      });
+    }
+    const limit = yield* DispatchModeLimit;
+    const exceeded =
+      limit === undefined ? undefined : exceededDispatchModeLimit(limit, records.thread);
+    if (limit !== undefined && exceeded !== undefined) {
+      if (limit.refused !== undefined) {
+        yield* Ref.set(limit.refused, {
+          threadId: input.threadId,
+          runtimeMode: records.thread.runtimeMode,
+          interactionMode: records.thread.interactionMode,
+          mode: exceeded,
+        });
+      }
+      return yield* new OrchestrationV2StopSubtasksError({
+        threadId: input.threadId,
+        reason: "unavailable",
+      });
+    }
+
+    const stamp = yield* Clock.currentTimeMillis;
+    const baseCommandId = CommandId.make(`server:stop-subtasks:${input.threadId}:${stamp}`);
+    let stoppedCount = 0;
+    const failures: Array<unknown> = [];
+
+    const activeWorkflows = records.subagents.filter(
+      (task) =>
+        task.workflow !== undefined &&
+        task.status === "running" &&
+        task.origin === "provider_native" &&
+        task.driver === "claudeAgent" &&
+        Boolean(task.nativeTaskRef?.nativeId),
+    );
+    for (const workflow of activeWorkflows) {
+      const exit = yield* Effect.exit(
+        stopWorkflow({ threadId: input.threadId, subagentId: workflow.id }),
+      );
+      if (exit._tag === "Success") {
+        stoppedCount += 1;
+      } else {
+        failures.push(exit.cause);
+        yield* Effect.logWarning("ThreadManagementService.stopSubtasks workflow stop failed", {
+          threadId: input.threadId,
+          subagentId: workflow.id,
+          cause: exit.cause,
+        });
+      }
+    }
+
+    const activeNativeSubagents = records.subagents.filter(
+      (task) =>
+        task.workflow === undefined &&
+        task.origin === "provider_native" &&
+        task.driver === "claudeAgent" &&
+        task.runId !== null &&
+        isOrchestrationV2WorkActive(task.status) &&
+        task.nativeTaskRef?.strength === "strong" &&
+        task.nativeTaskRef.nativeId !== null,
+    );
+    for (const task of activeNativeSubagents) {
+      const exit = yield* Effect.exit(
+        dispatch({
+          type: "subagent.stop",
+          commandId: CommandId.make(`${baseCommandId}:native:${task.id}`),
+          threadId: input.threadId,
+          runId: task.runId!,
+          subagentId: task.id,
+        }),
+      );
+      if (exit._tag === "Success") {
+        stoppedCount += 1;
+      } else {
+        failures.push(exit.cause);
+        yield* Effect.logWarning(
+          "ThreadManagementService.stopSubtasks native subagent stop failed",
+          {
+            threadId: input.threadId,
+            subagentId: task.id,
+            cause: exit.cause,
+          },
+        );
+      }
+    }
+
+    const appOwnedTasks = records.subagents.filter(
+      (task) =>
+        task.origin === "app_owned" &&
+        (task.childThreadId !== null || task.remoteChild !== undefined),
+    );
+    if (appOwnedTasks.length > 0) {
+      const activeAppOwnedCount = appOwnedTasks.filter((task) =>
+        isOrchestrationV2WorkActive(task.status),
+      ).length;
+      for (const task of appOwnedTasks) {
+        if (
+          task.childThreadId !== null &&
+          task.runId !== null &&
+          isOrchestrationV2WorkActive(task.status)
+        ) {
+          yield* dispatch({
+            type: "subagent.stop",
+            commandId: CommandId.make(`${baseCommandId}:app:${task.id}`),
+            threadId: input.threadId,
+            runId: task.runId,
+            subagentId: task.id,
+          }).pipe(Effect.ignore);
+        }
+      }
+      const exit = yield* Effect.exit(
+        stopDelegatedTasks({
+          threadId: input.threadId,
+          commandId: baseCommandId,
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
+        }),
+      );
+      if (exit._tag === "Success") {
+        stoppedCount += Math.max(activeAppOwnedCount, 0);
+      } else {
+        failures.push(exit.cause);
+        yield* Effect.logWarning("ThreadManagementService.stopSubtasks delegated stop failed", {
+          threadId: input.threadId,
+          cause: exit.cause,
+        });
+      }
+    }
+
+    if (stoppedCount === 0 && failures.length > 0) {
+      return yield* new OrchestrationV2StopSubtasksError({
+        threadId: input.threadId,
+        reason: "stop-failed",
+        cause: failures[0],
+      });
+    }
+    return { stoppedCount };
+  });
+
   return ThreadManagementService.of({
     ensureLegacyTranscript,
     searchThreadStream: (input) =>
@@ -2350,6 +2509,7 @@ const make = Effect.gen(function* () {
     interruptThread,
     stopDelegatedTasks,
     stopWorkflow,
+    stopSubtasks,
     forceStopThread,
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,

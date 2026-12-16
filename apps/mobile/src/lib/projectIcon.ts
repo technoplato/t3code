@@ -1,8 +1,17 @@
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
-import { ProjectIconColor, type ProjectIconOverride } from "@t3tools/contracts";
+import {
+  ProjectIconColor,
+  ProjectMonogramText,
+  type ProjectIconOverride,
+} from "@t3tools/contracts";
 import { isProjectFaviconFallbackUrl } from "@t3tools/shared/projectFavicon";
 import { projectMonogram } from "@t3tools/shared/projectMonogram";
+import * as Schema from "effect/Schema";
+import { msg, type Msg } from "gt-react-native";
 import type { AppSymbolName } from "../components/ui/AppSymbol";
+import { PullRequestGlyph } from "../features/pull-requests/pullRequestGlyphs";
+
+const isProjectMonogramText = Schema.is(ProjectMonogramText);
 
 export type ProjectIconGlyph =
   | { readonly kind: "emoji"; readonly emoji: string }
@@ -49,8 +58,190 @@ export function resolveProjectIconGlyph(
 }
 
 const SYMBOL_BY_LUCIDE_NAME: Partial<Record<string, AppSymbolName>> = {
+  archive: "archivebox",
+  bell: "bell.badge",
+  "book-open": "doc.text",
+  bot: "robot",
+  braces: "chevron.left.forwardslash.chevron.right",
+  brain: "brain",
+  briefcase: "folder",
+  camera: "camera",
+  "chart-line": "chart.bar.xaxis",
+  "chart-pie": "chart.bar.xaxis",
+  "circle-check": "checkmark.circle",
+  clock: "clock",
+  cloud: "cloud",
+  "cloud-cog": "cloud",
+  "code-2": "chevron.left.forwardslash.chevron.right",
+  cog: "gearshape",
+  database: "internaldrive",
+  eye: "eye",
+  file: "doc",
+  "file-code": "doc.text",
+  "file-text": "doc.text",
+  files: "doc.on.doc",
+  "flask-conical": "flask",
+  folder: "folder",
+  "folder-code": "folder",
+  "folder-git-2": "folder",
+  "folder-open": "folder",
+  "git-branch": "arrow.triangle.branch",
+  "git-commit-horizontal": "git.commit",
+  "git-merge": PullRequestGlyph.merged,
+  "git-pull-request": PullRequestGlyph.pullRequest,
+  "globe-2": "globe",
+  hammer: "hammer",
+  hourglass: "clock",
+  house: "house",
+  image: "photo",
+  inbox: "archivebox",
+  "layers-3": PullRequestGlyph.stack,
+  lock: PullRequestGlyph.private,
+  mail: "envelope.badge",
+  "message-square": "text.bubble",
   "message-square-dashed": "text.bubble",
+  monitor: "desktopcomputer",
+  moon: "moon",
+  music: "headphones",
+  "notebook-pen": "doc.text",
+  package: "cube",
+  palette: "paintbrush",
+  paperclip: "link",
+  pin: "pin",
+  server: "server.rack",
+  smartphone: "iphone",
+  sparkles: "star",
+  star: "star",
+  sun: "sun.max",
+  tag: "tag",
+  target: "target",
+  terminal: "terminal",
+  timer: "timer",
+  users: "person.2",
+  workflow: "flowchart",
+  wrench: "wrench.and.screwdriver",
+  zap: "bolt.circle",
 };
+
+export interface MobileProjectEmojiOption {
+  readonly emoji: string;
+  readonly label: string | Msg;
+}
+
+export const MOBILE_PROJECT_EMOJI_CATEGORIES: ReadonlyArray<{
+  readonly label: string | Msg;
+  readonly emojis: ReadonlyArray<MobileProjectEmojiOption>;
+}> = [
+  {
+    label: msg({ context: "emoji picker section" })`Files and records`,
+    emojis: [
+      { emoji: "🗄️", label: msg({ context: "emoji name, project icon" })`Filing cabinet` },
+      { emoji: "🗂️", label: msg({ context: "emoji name, project icon" })`Card index dividers` },
+      { emoji: "📁", label: msg({ context: "emoji name, project icon" })`Folder` },
+      { emoji: "📂", label: msg({ context: "emoji name, project icon" })`Open folder` },
+      { emoji: "📋", label: msg({ context: "emoji name, project icon" })`Clipboard` },
+      { emoji: "📚", label: msg({ context: "emoji name, project icon" })`Books` },
+      { emoji: "🧾", label: msg({ context: "emoji name, project icon" })`Receipt` },
+      { emoji: "🏥", label: msg({ context: "emoji name, project icon" })`Hospital` },
+      { emoji: "🏦", label: msg({ context: "emoji name, project icon" })`Bank` },
+      { emoji: "📦", label: msg({ context: "emoji name, project icon" })`Package` },
+      { emoji: "🔒", label: msg({ context: "emoji name, project icon" })`Lock` },
+      { emoji: "🏠", label: msg({ context: "emoji name, project icon" })`House` },
+    ],
+  },
+  {
+    label: msg({ context: "emoji picker section" })`Work and tech`,
+    emojis: [
+      { emoji: "💻", label: msg({ context: "emoji name, project icon" })`Computer` },
+      { emoji: "🖥️", label: msg({ context: "emoji name, project icon" })`Desktop` },
+      { emoji: "📱", label: msg({ context: "emoji name, project icon" })`Mobile` },
+      { emoji: "🌐", label: msg({ context: "emoji name, project icon" })`Web` },
+      { emoji: "🤖", label: msg({ context: "emoji name, project icon" })`Robot` },
+      { emoji: "🧠", label: msg({ context: "emoji name, project icon" })`Brain` },
+      { emoji: "⚙️", label: msg({ context: "emoji name, project icon" })`Gear` },
+      { emoji: "🛠️", label: msg({ context: "emoji name, project icon" })`Tools` },
+      { emoji: "🧪", label: msg({ context: "emoji name, project icon" })`Test tube` },
+      { emoji: "☁️", label: msg({ context: "emoji name, project icon" })`Cloud` },
+      { emoji: "🚀", label: msg({ context: "emoji name, project icon" })`Rocket` },
+      { emoji: "⚡", label: msg({ context: "emoji name, project icon" })`Lightning` },
+    ],
+  },
+  {
+    label: msg({ context: "emoji picker section" })`Creative and life`,
+    emojis: [
+      { emoji: "✨", label: msg({ context: "emoji name, project icon" })`Sparkles` },
+      { emoji: "🔥", label: msg({ context: "emoji name, project icon" })`Fire` },
+      { emoji: "💡", label: msg({ context: "emoji name, project icon" })`Idea` },
+      { emoji: "🧩", label: msg({ context: "emoji name, project icon" })`Puzzle` },
+      { emoji: "📊", label: msg({ context: "emoji name, project icon" })`Chart` },
+      { emoji: "🎙️", label: msg({ context: "emoji name, project icon" })`Microphone` },
+      { emoji: "🎵", label: msg({ context: "emoji name, project icon" })`Music` },
+      { emoji: "🎬", label: msg({ context: "emoji name, project icon" })`Movie` },
+      { emoji: "🖼️", label: msg({ context: "emoji name, project icon" })`Picture` },
+      { emoji: "🎮", label: msg({ context: "emoji name, project icon" })`Game` },
+      { emoji: "🚗", label: msg({ context: "emoji name, project icon" })`Car` },
+      { emoji: "🌱", label: msg({ context: "emoji name, project icon" })`Seedling` },
+    ],
+  },
+];
+
+export const MOBILE_PROJECT_EMOJIS = MOBILE_PROJECT_EMOJI_CATEGORIES.flatMap(
+  (category) => category.emojis,
+);
+
+export const MOBILE_PROJECT_LUCIDE_ICON_OPTIONS: ReadonlyArray<{
+  readonly name: string;
+  readonly symbol: AppSymbolName;
+}> = [
+  { name: "archive", symbol: "archivebox" },
+  { name: "folder-code", symbol: "folder" },
+  { name: "file-text", symbol: "doc.text" },
+  { name: "files", symbol: "doc.on.doc" },
+  { name: "database", symbol: "internaldrive" },
+  { name: "server", symbol: "server.rack" },
+  { name: "terminal", symbol: "terminal" },
+  { name: "code-2", symbol: "chevron.left.forwardslash.chevron.right" },
+  { name: "git-branch", symbol: "arrow.triangle.branch" },
+  { name: "bot", symbol: "robot" },
+  { name: "brain", symbol: "brain" },
+  { name: "flask-conical", symbol: "flask" },
+  { name: "wrench", symbol: "wrench.and.screwdriver" },
+  { name: "cog", symbol: "gearshape" },
+  { name: "globe-2", symbol: "globe" },
+  { name: "cloud", symbol: "cloud" },
+  { name: "package", symbol: "cube" },
+  { name: "smartphone", symbol: "iphone" },
+  { name: "monitor", symbol: "desktopcomputer" },
+  { name: "house", symbol: "house" },
+  { name: "lock", symbol: PullRequestGlyph.private },
+  { name: "star", symbol: "star" },
+  { name: "zap", symbol: "bolt.circle" },
+  { name: "target", symbol: "target" },
+  { name: "chart-line", symbol: "chart.bar.xaxis" },
+  { name: "palette", symbol: "paintbrush" },
+  { name: "camera", symbol: "camera" },
+  { name: "music", symbol: "headphones" },
+  { name: "users", symbol: "person.2" },
+  { name: "mail", symbol: "envelope.badge" },
+  { name: "workflow", symbol: "flowchart" },
+  { name: "layers-3", symbol: PullRequestGlyph.stack },
+];
+
+export function isValidMobileProjectMonogram(text: string): boolean {
+  const normalized = text.normalize("NFKC").trim().toUpperCase();
+  return isProjectMonogramText(normalized) && countGlyphs(normalized) <= 2;
+}
+
+/** Extracts the first emoji (including VS-16, skin tone, ZWJ, flags, keycaps) without Intl.Segmenter. */
+export function firstProjectEmoji(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const match =
+    /^(?:\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)*)/u.exec(
+      trimmed,
+    );
+  return match?.[0] ?? null;
+}
 
 export function resolveProjectIconSymbol(
   projectIcon: ProjectIconOverride | null | undefined,

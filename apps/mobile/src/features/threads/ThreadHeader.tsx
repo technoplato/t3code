@@ -22,6 +22,7 @@ import {
   useEnvironmentScopeDenied,
 } from "../../state/session";
 import { useNowAfter } from "../../lib/clock";
+import { uuidv4 } from "../../lib/uuid";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { useThreadListNow } from "./use-thread-list-now";
@@ -66,7 +67,7 @@ export function ThreadHeader(props: {
   const m = useMessages();
   const navigation = useNavigation();
   const goBack = useWorkspaceBackNavigation();
-  const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
+  const { toggleAuxiliaryPane, startNewTask, selectDetail } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = threadTerminalMenu(props.gitControls, m);
@@ -145,6 +146,51 @@ export function ThreadHeader(props: {
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [
     historyAction,
+    {
+      identifier: "thread-search",
+      accessibilityLabel: gt`Search threads`,
+      icon: "magnifyingglass" as const,
+      overflowOnly: true,
+      separateBackground: false,
+      onPress: () => {
+        navigation.navigate("ThreadSearch", {
+          ...(currentThread
+            ? {
+                environmentId: String(currentThread.environmentId),
+                threadId: String(currentThread.threadId),
+              }
+            : {}),
+          ...(props.thread ? { projectId: String(props.thread.projectId) } : {}),
+        });
+      },
+    },
+    ...(!props.draft
+      ? [
+          {
+            identifier: "thread-new",
+            accessibilityLabel: gt`New thread`,
+            icon: "square.and.pencil" as const,
+            overflowOnly: true,
+            separateBackground: false,
+            onPress: () => {
+              if (props.thread && selectDetail) {
+                selectDetail({
+                  name: "Thread",
+                  params: {
+                    draft: {
+                      requestId: uuidv4(),
+                      environmentId: String(props.thread.environmentId),
+                      projectId: String(props.thread.projectId),
+                    },
+                  },
+                });
+                return;
+              }
+              startNewTask();
+            },
+          } satisfies AppBarAction,
+        ]
+      : []),
     ...(currentThread
       ? [
           {

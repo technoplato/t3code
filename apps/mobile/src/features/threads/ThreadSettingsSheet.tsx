@@ -77,10 +77,15 @@ import {
   modelQuotaLine,
   quotaLineFor,
   quotaTone,
+  weeklyResetWindow,
   type ProviderQuota,
   type ProviderQuotaLine,
 } from "@t3tools/client-runtime/provider-quota-remaining";
-import { formatQuotaLine } from "@t3tools/shared/usageLimitsCopy";
+import {
+  formatQuotaLine,
+  formatQuotaResetShort,
+  formatWeeklyResetFull,
+} from "@t3tools/shared/usageLimitsCopy";
 import { applyProviderOptionSelection } from "../../lib/providerOptions";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import {
@@ -161,11 +166,23 @@ const EMPTY_MODEL_FAVORITES: ReadonlyArray<{
 const FAVORITES_SECTION_KEY = "section:favorites";
 const NO_PROVIDER_QUOTAS: ReadonlyMap<string, ProviderQuotaLine> = new Map();
 
-function quotaBadge(line: ProviderQuotaLine, now: number, resolve: MessageResolver): QuotaBadge {
+function quotaBadge(
+  line: ProviderQuotaLine,
+  now: number,
+  resolve: MessageResolver,
+  loginQuota?: ProviderQuota,
+): QuotaBadge {
   const copy = formatQuotaLine(line, now, resolve);
+  const weeklyWindow = loginQuota ? weeklyResetWindow(loginQuota, now) : null;
+  const resetShort =
+    line._tag !== "Unknown" ? formatQuotaResetShort(weeklyWindow, now, resolve) : null;
+  const weeklyFull =
+    line._tag !== "Unknown" && weeklyWindow && weeklyWindow.id !== line.window.id
+      ? formatWeeklyResetFull(weeklyWindow, now, resolve)
+      : null;
   return {
-    short: copy.short,
-    full: copy.full,
+    short: resetShort ? `${copy.short} · ${resetShort}` : copy.short,
+    full: weeklyFull ? `${copy.full} · ${weeklyFull}` : copy.full,
     tone: quotaTone(line),
     stale: line._tag !== "Unknown" && line.stale,
   };
@@ -527,14 +544,15 @@ function ThreadSettingsSessionProvider(
   const now = useNowMinuteMs();
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const modelSort: ThreadSettingsModelSort = AsyncResult.isSuccess(preferences)
-    ? (preferences.value.threadSettingsModelSort ?? "default")
-    : "default";
+    ? (preferences.value.threadSettingsModelSort ?? "soonestReset")
+    : "soonestReset";
   const quotasByLogin = loginQuotas({ groups: providerGroups, providers: config?.providers ?? [] });
   const orderedGroups = pickerGroupOrder({
     groups: providerGroups,
     quotas: quotasByLogin,
     providerOrder: limitAccountsView?.view.providerOrder,
     now,
+    sort: modelSort === "soonestReset" ? "soonestWeeklyReset" : "runningOut",
   });
   const mostRemaining =
     modelSort === "mostRemaining"
@@ -694,7 +712,7 @@ function ThreadSettingsSessionProvider(
           cwd={workspaceScan.cwd}
         />
       ) : null}
-      {environmentId && modelSort === "mostRemaining" ? (
+      {environmentId && (modelSort === "soonestReset" || modelSort === "mostRemaining") ? (
         <ProviderLimitsRefresh environmentId={environmentId} />
       ) : null}
       {props.children}
@@ -1206,7 +1224,9 @@ function ThreadSettingsMainContent(props: {
         ? (session.providerQuotas.get(item.group.providerKey) ??
           (headerLoginQuota ? quotaLineFor(headerLoginQuota, null, session.now) : undefined))
         : undefined;
-      const headerQuota = headerQuotaLine ? quotaBadge(headerQuotaLine, session.now, m) : undefined;
+      const headerQuota = headerQuotaLine
+        ? quotaBadge(headerQuotaLine, session.now, m, headerLoginQuota)
+        : undefined;
       return (
         <View
           accessibilityRole="header"
@@ -1352,12 +1372,23 @@ function ThreadSettingsModelsScreen() {
     readonly value: ThreadSettingsModelSort;
     readonly title: string;
   }> = [
-    { value: "default", title: gt`Default` },
+    {
+      value: "soonestReset",
+      title: gt({
+        context: "sort order: logins whose weekly usage quota resets soonest come first",
+      })`Soonest weekly reset`,
+    },
     {
       value: "mostRemaining",
       title: gt({
         context: "sort order: the provider logins with the most usage quota left come first",
       })`Most remaining`,
+    },
+    {
+      value: "default",
+      title: gt({
+        context: "sort order: the provider logins running out soonest come first",
+      })`Least remaining`,
     },
   ];
   return (
@@ -1370,7 +1401,7 @@ function ThreadSettingsModelsScreen() {
           {
             title: gt({ context: "noun, sort order menu" })`Sort`,
             icon:
-              session.modelSort !== "default"
+              session.modelSort !== "soonestReset"
                 ? "line.3.horizontal.decrease.circle.fill"
                 : "line.3.horizontal.decrease",
             items: modelSorts.map((sort) => ({

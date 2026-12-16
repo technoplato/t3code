@@ -141,6 +141,40 @@ describe("scoreThreadSearch", () => {
     ]);
   });
 
+  it("ranks freshly active threads ahead of older threads with equal match quality even across typos and frequent opens", () => {
+    const minute = 60 * 1000;
+    const threads = [
+      thread("insurance fix cobra/florida blue/aetna fork", {
+        activityAt: NOW - DAY,
+        opens: { openedAt: NOW - DAY, score: 12, picks: [] },
+      }),
+      thread("insurance fix cobra/florida blue/aetna", {
+        activityAt: NOW - 2 * minute,
+        opens: { openedAt: NOW - 19 * 60 * minute, score: 2, picks: [] },
+      }),
+      thread("Health insurance plan pricing", {
+        activityAt: NOW - 429 * DAY,
+        settled: true,
+      }),
+      thread("Insurance for Yulee Doctors", {
+        activityAt: NOW - 155 * DAY,
+        settled: true,
+      }),
+    ];
+    expect(rankTitles("insuraqnc", threads)).toEqual([
+      "insurance fix cobra/florida blue/aetna",
+      "insurance fix cobra/florida blue/aetna fork",
+      "Insurance for Yulee Doctors",
+      "Health insurance plan pricing",
+    ]);
+    expect(rankTitles("insurance", threads)).toEqual([
+      "insurance fix cobra/florida blue/aetna",
+      "insurance fix cobra/florida blue/aetna fork",
+      "Insurance for Yulee Doctors",
+      "Health insurance plan pricing",
+    ]);
+  });
+
   it("puts the thread picked for a query first when that query is typed again", () => {
     const threads = [
       thread("Release checklist", {
