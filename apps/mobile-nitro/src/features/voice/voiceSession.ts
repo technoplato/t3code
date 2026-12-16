@@ -304,6 +304,8 @@ class GlobalVoiceSession {
     });
     this.unsubscribeAppState = onAppStateChange((state) => {
       if (state === "background") {
+        // On iOS, background audio mode keeps an active recording alive when switching apps or locking.
+        if (Platform.OS === "ios" && this.controller?.currentState.phase === "recording") return;
         void this.controller?.appMovedToBackground();
       }
     });

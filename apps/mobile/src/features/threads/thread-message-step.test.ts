@@ -123,6 +123,23 @@ describe("threadMessageStepCandidates", () => {
     const withSent = [...rows, sent("sent-1")];
     expect(threadMessageStepCandidates(withSent).at(-1)?.rowId).toBe("sent-1");
   });
+
+  it("filters to agent replies or human user prompts while skipping agent-sent and automation messages", () => {
+    const withAgentAndSent = [
+      ...rows,
+      message("subcoord", "user", { createdBy: "agent", senderThreadId: "thread-sub" }),
+      message("system", "user", { createdBy: "agent", creationSource: "server" }),
+      sent("sent-1"),
+    ];
+    expect(
+      threadMessageStepCandidates(withAgentAndSent, "assistant").map(
+        (candidate) => candidate.rowId,
+      ),
+    ).toEqual(["reply-1", "reply-2", "sent-1"]);
+    expect(
+      threadMessageStepCandidates(withAgentAndSent, "user").map((candidate) => candidate.rowId),
+    ).toEqual(["you-1", "you-2"]);
+  });
 });
 
 // Top edge 900 puts the line at 1016: you-2 (960) is the step before, reply-2 (1040) is not.

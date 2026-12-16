@@ -1,5 +1,5 @@
 import type { MenuAction } from "@react-native-menu/menu";
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -16,25 +16,32 @@ import {
 import * as Haptics from "expo-haptics";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
-import { AppText as Text } from "../../components/ui/AppText";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
+import { threadCanArchive } from "../home/threadArchive";
 import { useThreadListActions } from "../home/useThreadListActions";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import {
+  startOpeningDetail,
+  useSelectWorkspaceDetail,
+} from "../layout/workspace/useSelectWorkspaceDetail";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import {
   clearMobileThreadHistoryFilters,
+  clearMobileThreadHistoryProject,
   toggleMobileThreadHistoryFilter,
+  toggleMobileThreadHistoryProject,
   useMobileThreadHistoryFilters,
+  useMobileThreadHistoryProject,
 } from "./threadHistoryFilterStore";
 import type { MobileThreadHistoryRow, MobileThreadHistoryStatusKind } from "./threadHistoryMenu";
 import { resolveThreadListSnoozeMenuSelection, resolveThreadListSnoozePresets } from "./threadList";
@@ -73,6 +80,31 @@ function mobileRowFilterSubject(row: MobileThreadHistoryRow) {
     readState: row.readState,
     isSnoozed: row.isSnoozed,
   };
+}
+
+function mobileRowProjectKey(row: MobileThreadHistoryRow): string | null {
+  if (row.project === null) return null;
+  const label = (row.projectDisplayTitle ?? row.project.title).trim().toLowerCase();
+  return label.length > 0 ? label : `${row.project.environmentId}:${row.project.id}`;
+}
+
+function matchesMobileHistorySearch(row: MobileThreadHistoryRow, query: string): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (normalized.length === 0) return true;
+  const tokens = normalized.split(/\s+/).filter((token) => token.length > 0);
+  if (tokens.length === 0) return true;
+  const haystack = [
+    row.title,
+    row.projectDisplayTitle,
+    row.project?.title,
+    row.context,
+    row.status?.label,
+    row.summary?.text,
+  ]
+    .filter((value): value is string => typeof value === "string" && value.length > 0)
+    .join(" ")
+    .toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
 }
 
 export type ThreadHistorySheetParams = {
@@ -170,6 +202,7 @@ function ThreadHistoryCard(props: {
   readonly nowIso: string;
   readonly onSelect: (ref: ScopedThreadRef) => void;
   readonly onRename: (shell: EnvironmentThreadShell) => void;
+  readonly onMarkUnread: (shell: EnvironmentThreadShell) => void;
   readonly onSettle: (shell: EnvironmentThreadShell) => void;
   readonly onUnsettle: (shell: EnvironmentThreadShell) => void;
   readonly onSnooze: (shell: EnvironmentThreadShell, snoozedUntil: string) => void;
@@ -206,6 +239,11 @@ function ThreadHistoryCard(props: {
   const hasRunningWork =
     row.activeSubtaskCount > 0 || row.status?.kind === "working" || row.status?.kind === "waiting";
   const canEditProject = row.project !== null && row.project.isScratch !== true;
+  const canMarkUnread =
+    shell !== null &&
+    !isUnread &&
+    shell.latestRun?.completedAt != null &&
+    threadCanArchive(shell.runtime);
 
   const menuActions: MenuAction[] = [];
   if (shell !== null) {
@@ -214,6 +252,13 @@ function ThreadHistoryCard(props: {
       title: gt({ context: "verb, thread action" })`Rename`,
       image: "square.and.pencil",
     });
+    if (canMarkUnread) {
+      menuActions.push({
+        id: "mark-unread",
+        title: gt({ context: "verb, thread action" })`Mark unread`,
+        image: "envelope.badge",
+      });
+    }
     if (row.isSnoozed) {
       menuActions.push({
         id: "unsnooze",
@@ -293,6 +338,10 @@ function ThreadHistoryCard(props: {
       props.onRename(shell);
       return;
     }
+    if (event === "mark-unread") {
+      props.onMarkUnread(shell);
+      return;
+    }
     if (event === "settle") {
       props.onSettle(shell);
       return;
@@ -370,6 +419,17 @@ function ThreadHistoryCard(props: {
           <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
             {row.activityTimeLabel}
           </Text>
+        ) : null}
+        {menuActions.length > 0 ? (
+          <Menu actions={menuActions} onPressAction={handleMenuAction}>
+            <View
+              accessibilityRole="button"
+              accessibilityLabel={gt`Thread actions`}
+              className="size-6 items-center justify-center rounded-full"
+            >
+              <SymbolView name="ellipsis" size={14} tintColorClassName="accent-foreground-muted" />
+            </View>
+          </Menu>
         ) : null}
       </View>
 
@@ -504,8 +564,10 @@ export function ThreadHistorySheet({
   const selectDetail = useSelectWorkspaceDetail();
   const [customSnoozeThread, setCustomSnoozeThread] = useState<EnvironmentThreadShell | null>(null);
   const [openedNowIso] = useState(() => new Date().toISOString());
+  const [searchQuery, setSearchQuery] = useState("");
   const {
     renameThread,
+    markThreadsUnread,
     settleThread,
     unsettleThread,
     snoozeThread,
@@ -524,8 +586,58 @@ export function ThreadHistorySheet({
 
   const { rows, shellsByKey, serverConfigs } = useThreadHistorySheetData(currentThread);
   const selectedFilters = useMobileThreadHistoryFilters();
-  const counts = countThreadHistoryFilterMatches(rows, selectedFilters, mobileRowFilterSubject);
-  const filteredRows = filterThreadHistoryItems(rows, selectedFilters, mobileRowFilterSubject);
+  const selectedProjectKey = useMobileThreadHistoryProject();
+  const searchFilteredRows =
+    searchQuery.trim().length > 0
+      ? rows.filter((row) => matchesMobileHistorySearch(row, searchQuery))
+      : rows;
+  const statusFilteredForProjects = filterThreadHistoryItems(
+    searchFilteredRows,
+    selectedFilters,
+    mobileRowFilterSubject,
+  );
+  const projectCounts = new Map<string, number>();
+  for (const row of statusFilteredForProjects) {
+    const key = mobileRowProjectKey(row);
+    if (key === null) continue;
+    projectCounts.set(key, (projectCounts.get(key) ?? 0) + 1);
+  }
+  const projectFilterOptions: Array<{
+    readonly key: string;
+    readonly title: string;
+    readonly project: NonNullable<MobileThreadHistoryRow["project"]>;
+    readonly count: number;
+  }> = [];
+  const seenProjectKeys = new Set<string>();
+  for (const row of rows) {
+    const key = mobileRowProjectKey(row);
+    if (key === null || row.project === null || seenProjectKeys.has(key)) continue;
+    seenProjectKeys.add(key);
+    projectFilterOptions.push({
+      key,
+      title: row.projectDisplayTitle ?? row.project.title,
+      project: row.project,
+      count: projectCounts.get(key) ?? 0,
+    });
+  }
+  const activeProjectKey =
+    selectedProjectKey !== null && seenProjectKeys.has(selectedProjectKey)
+      ? selectedProjectKey
+      : null;
+  const projectFilteredRows =
+    activeProjectKey !== null
+      ? searchFilteredRows.filter((row) => mobileRowProjectKey(row) === activeProjectKey)
+      : searchFilteredRows;
+  const counts = countThreadHistoryFilterMatches(
+    projectFilteredRows,
+    selectedFilters,
+    mobileRowFilterSubject,
+  );
+  const filteredRows = filterThreadHistoryItems(
+    projectFilteredRows,
+    selectedFilters,
+    mobileRowFilterSubject,
+  );
   const isAllActive = selectedFilters.length === 0;
 
   const handleToggleFilter = (key: ThreadHistoryFilterKey) => {
@@ -533,18 +645,50 @@ export function ThreadHistorySheet({
     toggleMobileThreadHistoryFilter(key);
   };
 
-  const handleClearFilters = () => {
+  const handleClearStatusFilters = () => {
     void Haptics.selectionAsync();
     clearMobileThreadHistoryFilters();
   };
 
+  const handleToggleProject = (projectKey: string) => {
+    void Haptics.selectionAsync();
+    toggleMobileThreadHistoryProject(projectKey);
+  };
+
+  const handleClearProject = () => {
+    void Haptics.selectionAsync();
+    clearMobileThreadHistoryProject();
+  };
+
+  const handleResetAllFilters = () => {
+    void Haptics.selectionAsync();
+    clearMobileThreadHistoryFilters();
+    clearMobileThreadHistoryProject();
+    setSearchQuery("");
+  };
+
   const handleSelectThread = (ref: ScopedThreadRef) => {
+    if (
+      currentThread !== null &&
+      ref.environmentId === currentThread.environmentId &&
+      ref.threadId === currentThread.threadId
+    ) {
+      navigation.goBack();
+      return;
+    }
+    const targetParams = {
+      environmentId: String(ref.environmentId),
+      threadId: String(ref.threadId),
+    };
+    // Stack directly over the active thread on iOS so Back / swipe-back returns to the first chat.
+    if (currentThread !== null && Platform.OS === "ios") {
+      startOpeningDetail({ name: "Thread", params: targetParams });
+      navigation.dispatch(StackActions.replace("Thread", targetParams));
+      return;
+    }
     selectDetail({
       name: "Thread",
-      params: {
-        environmentId: String(ref.environmentId),
-        threadId: String(ref.threadId),
-      },
+      params: targetParams,
     });
   };
 
@@ -566,7 +710,42 @@ export function ThreadHistorySheet({
       />
       <View className="flex-1 bg-sheet" style={{ paddingTop: barOverlap }}>
         {rows.length > 0 ? (
-          <View className="border-b border-border pt-1 pb-2.5">
+          <View className="gap-2 border-b border-border pt-1 pb-2.5">
+            <View className="px-4">
+              <View className="min-h-10 flex-row items-center gap-2 rounded-xl border border-border bg-card px-3">
+                <SymbolView
+                  name="magnifyingglass"
+                  size={14}
+                  tintColorClassName="accent-foreground-muted"
+                  type="monochrome"
+                />
+                <AppTextInput
+                  accessibilityLabel={gt`Search recent threads or projects`}
+                  className="min-h-9 min-w-0 flex-1 text-sm text-foreground"
+                  clearButtonMode="never"
+                  onChangeText={setSearchQuery}
+                  placeholder={gt`Search threads or projects…`}
+                  returnKeyType="search"
+                  value={searchQuery}
+                />
+                {searchQuery.length > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={gt`Clear search`}
+                    hitSlop={8}
+                    onPress={() => setSearchQuery("")}
+                    className="size-6 items-center justify-center rounded-full active:opacity-70"
+                  >
+                    <SymbolView
+                      name="xmark.circle.fill"
+                      size={15}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -575,7 +754,7 @@ export function ThreadHistorySheet({
               <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ selected: isAllActive }}
-                onPress={handleClearFilters}
+                onPress={handleClearStatusFilters}
                 className={cn(
                   "min-h-[34px] flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
                   isAllActive
@@ -652,6 +831,82 @@ export function ThreadHistorySheet({
                 );
               })}
             </ScrollView>
+
+            {projectFilterOptions.length > 1 || activeProjectKey !== null ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerClassName="flex-row items-center gap-1.5 px-4"
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: activeProjectKey === null }}
+                  onPress={handleClearProject}
+                  className={cn(
+                    "min-h-[30px] flex-row items-center gap-1.5 rounded-full border px-2.5 py-1",
+                    activeProjectKey === null
+                      ? "border-foreground/30 bg-subtle"
+                      : "border-border bg-card active:opacity-80",
+                  )}
+                >
+                  <Text
+                    className={cn(
+                      "text-xs",
+                      activeProjectKey === null
+                        ? "font-t3-semibold text-foreground"
+                        : "font-t3-medium text-foreground-secondary",
+                    )}
+                  >
+                    {gt({ context: "project filter option showing all projects" })`All projects`}
+                  </Text>
+                </Pressable>
+                {projectFilterOptions.map((option) => {
+                  const active = activeProjectKey === option.key;
+                  return (
+                    <Pressable
+                      key={option.key}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => handleToggleProject(option.key)}
+                      className={cn(
+                        "min-h-[30px] max-w-[180px] flex-row items-center gap-1.5 rounded-full border px-2.5 py-1",
+                        active
+                          ? "border-primary bg-primary"
+                          : "border-border bg-card active:opacity-80",
+                      )}
+                    >
+                      <ProjectFavicon
+                        environmentId={option.project.environmentId}
+                        size={14}
+                        projectTitle={option.project.title}
+                        workspaceRoot={option.project.workspaceRoot}
+                        faviconPath={option.project.faviconPath}
+                        projectIcon={option.project.projectIcon}
+                      />
+                      <Text
+                        numberOfLines={1}
+                        className={cn(
+                          "shrink text-xs",
+                          active
+                            ? "font-t3-semibold text-primary-foreground"
+                            : "font-t3-medium text-foreground",
+                        )}
+                      >
+                        {option.title}
+                      </Text>
+                      <Text
+                        className={cn(
+                          "text-2xs tabular-nums",
+                          active ? "text-primary-foreground/80" : "text-foreground-muted",
+                        )}
+                      >
+                        {option.count}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
           </View>
         ) : null}
 
@@ -674,7 +929,7 @@ export function ThreadHistorySheet({
             {rows.length > 0 ? (
               <Pressable
                 accessibilityRole="button"
-                onPress={handleClearFilters}
+                onPress={handleResetAllFilters}
                 className="rounded-full border border-border bg-card px-4 py-2 active:opacity-75"
               >
                 <Text className="text-xs font-t3-medium text-foreground">{gt`Show all`}</Text>
@@ -685,6 +940,8 @@ export function ThreadHistorySheet({
           <ScrollView
             className="flex-1"
             contentInsetAdjustmentBehavior="never"
+            keyboardDismissMode="on-drag"
+            keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator
             contentContainerClassName="gap-2.5 px-4 pt-3"
             contentContainerStyle={{
@@ -700,6 +957,7 @@ export function ThreadHistorySheet({
                 nowIso={openedNowIso}
                 onSelect={handleSelectThread}
                 onRename={renameThread}
+                onMarkUnread={(shell) => void markThreadsUnread([shell])}
                 onSettle={(shell) => void settleThread(shell)}
                 onUnsettle={(shell) => void unsettleThread(shell)}
                 onSnooze={(shell, until) => void snoozeThread(shell, until)}

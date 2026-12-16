@@ -565,11 +565,13 @@ export function FoldedMessageHeader(props: {
   label: string;
   /** A generic label (not a thread title) never truncates, whatever its length in the UI language. */
   fitLabel?: boolean;
+  tone?: "default" | "agent";
   summary: string;
   expanded: boolean;
   onToggle: () => void;
 }) {
   const Icon = props.icon;
+  const agentTone = props.tone === "agent";
   return (
     <button
       type="button"
@@ -578,10 +580,16 @@ export function FoldedMessageHeader(props: {
       onClick={props.onToggle}
       className="flex w-full min-w-0 items-center gap-1.5 rounded-2xl px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring"
     >
-      <Icon className="size-4 shrink-0 stroke-2 text-muted-foreground" />
+      <Icon
+        className={cn(
+          "size-4 shrink-0 stroke-2",
+          agentTone ? "text-agent-message-foreground" : "text-muted-foreground",
+        )}
+      />
       <span
         className={cn(
-          "shrink-0 text-muted-foreground",
+          "shrink-0",
+          agentTone ? "font-medium text-agent-message-foreground" : "text-muted-foreground",
           props.fitLabel !== true && "max-w-1/2 truncate",
         )}
       >
@@ -1156,7 +1164,9 @@ function UserTimelineRow({
           BUBBLE_CHIP_CLASS_NAME,
           userMessage.attribution === "guest"
             ? guestBubbleClassName(false)
-            : !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
+            : folded
+              ? "border border-agent-message/25 bg-agent-message-surface"
+              : !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
           !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
           folded && expanded && "w-full",
         )}
@@ -1177,6 +1187,7 @@ function UserTimelineRow({
             icon={MessagesSquareIcon}
             label={senderLabel}
             fitLabel={!senderTitle}
+            tone="agent"
             summary={foldSummary}
             expanded={expanded}
             onToggle={() => setExpanded((value) => !value)}

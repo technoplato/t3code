@@ -4,6 +4,7 @@ import { useTheme } from "../../ui/theme.ts";
 
 // Web's 14% fuchsia mix over the bubble color, without needing a per-theme token.
 const GUEST_TINT_COLOR = "rgba(217, 70, 239, 0.14)";
+const AGENT_TINT_COLOR = "rgba(99, 102, 241, 0.14)";
 const GUEST_PENDING_BORDER_LIGHT = "rgba(217, 70, 239, 0.5)";
 const GUEST_PENDING_BORDER_DARK = "rgba(240, 171, 252, 0.4)";
 
@@ -31,6 +32,20 @@ export function GuestBubbleTint() {
       isUserInteractionEnabled={false}
       layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
       style={{ background: GUEST_TINT_COLOR, cornerRadius: 20 }}
+    />
+  );
+}
+
+/** First child of an agent-sent bubble so inter-agent coordination stands apart from human prompts. */
+export function AgentBubbleTint() {
+  return (
+    <View
+      isUserInteractionEnabled={false}
+      layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+      style={{
+        background: AGENT_TINT_COLOR,
+        cornerRadius: 20,
+      }}
     />
   );
 }

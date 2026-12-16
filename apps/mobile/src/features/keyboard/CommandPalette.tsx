@@ -1,7 +1,7 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import {
   claimThreadOpen,
   filterSearchableThreads,
@@ -28,6 +28,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   Text as NativeText,
   TextInput,
@@ -88,7 +89,10 @@ import { threadJumpIndex } from "./threadKeyboardShortcuts";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import {
+  startOpeningDetail,
+  useSelectWorkspaceDetail,
+} from "../layout/workspace/useSelectWorkspaceDetail";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
 
 const PALETTE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
@@ -638,11 +642,28 @@ export function CommandPalette(props: {
         ...(thread.environmentId === activeThread?.environmentId && thread.id === activeThread.id
           ? { secondary: true }
           : {}),
-        run: () =>
+        run: () => {
+          const targetParams = {
+            environmentId: String(thread.environmentId),
+            threadId: String(thread.id),
+          };
+          if (
+            activeThreadRef !== null &&
+            activeThreadRef.environmentId === thread.environmentId &&
+            activeThreadRef.threadId === thread.id
+          ) {
+            return;
+          }
+          if (activeThreadRef !== null && Platform.OS === "ios") {
+            startOpeningDetail({ name: "Thread", params: targetParams });
+            navigation.dispatch(StackActions.push("Thread", targetParams));
+            return;
+          }
           selectDetail({
             name: "Thread",
-            params: { environmentId: String(thread.environmentId), threadId: String(thread.id) },
-          }),
+            params: targetParams,
+          });
+        },
       };
     });
     // Recent means used recently: written in or opened, whichever is later.

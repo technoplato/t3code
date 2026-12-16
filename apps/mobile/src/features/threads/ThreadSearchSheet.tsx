@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
 import type {
   EnvironmentProject,
@@ -16,7 +16,7 @@ import { AsyncResult } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
@@ -38,7 +38,10 @@ import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-re
 import { useWorkspaceState } from "../../state/workspace";
 import { useThreadSearchHistory } from "../home/useThreadSearchHistory";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import {
+  startOpeningDetail,
+  useSelectWorkspaceDetail,
+} from "../layout/workspace/useSelectWorkspaceDetail";
 import { requestThreadMessageJump } from "./threadMessageJump";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
 import { useThreadListSearchMatches } from "./useThreadListSearchMatches";
@@ -221,12 +224,28 @@ export function ThreadSearchSheet({
         entry.messageMatch.messageId,
       );
     }
+    const targetParams = {
+      environmentId: String(entry.thread.environmentId),
+      threadId: String(entry.thread.id),
+    };
+    const fromThread = Boolean(route.params?.environmentId && route.params?.threadId);
+    if (
+      fromThread &&
+      route.params?.environmentId === targetParams.environmentId &&
+      route.params?.threadId === targetParams.threadId
+    ) {
+      navigation.goBack();
+      return;
+    }
+    // Stack directly over the active thread on iOS so Back / swipe-back returns to the first chat.
+    if (fromThread && Platform.OS === "ios") {
+      startOpeningDetail({ name: "Thread", params: targetParams });
+      navigation.dispatch(StackActions.replace("Thread", targetParams));
+      return;
+    }
     selectDetail({
       name: "Thread",
-      params: {
-        environmentId: String(entry.thread.environmentId),
-        threadId: String(entry.thread.id),
-      },
+      params: targetParams,
     });
   };
 

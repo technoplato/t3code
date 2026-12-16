@@ -1,4 +1,5 @@
 import type { LegendListRef } from "@legendapp/list/react-native";
+import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import {
   CHAT_LIST_ANCHOR_OFFSET,
   resolveChatListMessageStep,
@@ -10,6 +11,7 @@ import { isCompactionCommandFeedEntry, type ThreadFeedRow } from "./pending-thre
 import { threadFeedViewportStart } from "./thread-feed-view";
 
 export type ThreadMessageStepDirection = "previous" | "next";
+export type ThreadMessageStepFilter = "all" | "user" | "assistant";
 /**
  * "end" leaves the scroll to the screen, which owns scrolling to the end. "start" is a step back
  * with no earlier message loaded: `anchorRowId` is the row a later step counts back from, once
@@ -26,6 +28,8 @@ export interface ThreadMessageStepOptions {
   readonly animated?: boolean;
   /** False leaves a row that settled off its line where it is; `settle` puts it right later. */
   readonly snap?: boolean;
+  /** Restricts stepping to human user messages or agent replies; defaults to `"all"`. */
+  readonly filter?: ThreadMessageStepFilter;
 }
 
 export interface ThreadMessageStepRequest extends ThreadMessageStepOptions {
@@ -73,23 +77,36 @@ const LANDED_REST_TOLERANCE = 4;
 const LANDED_SNAP_THRESHOLD = 2;
 const NONE = { kind: "none" } as const;
 
-/** The feed rows a step may land on: the messages that show. */
+/** The feed rows a step may land on: the messages that show, optionally filtered by sender role. */
 export function threadMessageStepCandidates(
   rows: ReadonlyArray<ThreadFeedRow>,
+  filter: ThreadMessageStepFilter = "all",
 ): ChatListMessageStepCandidate[] {
   const candidates: ChatListMessageStepCandidate[] = [];
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex];
     // Text the agent showed with `send_to_user` reads as one of its replies.
     if (row?.type === "sent-message") {
-      candidates.push({ rowIndex, rowId: row.id });
+      if (filter === "all" || filter === "assistant") {
+        candidates.push({ rowIndex, rowId: row.id });
+      }
       continue;
     }
     if (row?.type !== "message" || isCompactionCommandFeedEntry(row)) continue;
     const { role } = row.message;
     if (role === "assistant") {
+      if (filter === "user") continue;
       if (!row.message.streaming && row.message.text.trim().length === 0) continue;
-    } else if (role !== "user") {
+    } else if (role === "user") {
+      if (filter === "assistant") continue;
+      if (filter === "user") {
+        // Skip inter-agent coordination, scheduled automations, and system-injected prompts.
+        const { attribution } = resolveUserMessagePresentation(row.message);
+        if (attribution === "agent" || attribution === "automation" || attribution === "t3code") {
+          continue;
+        }
+      }
+    } else {
       continue;
     }
     candidates.push({ rowIndex, rowId: row.id });
@@ -173,7 +190,7 @@ export function createThreadMessageStepper(): ThreadMessageStepper {
     const scroll = threadFeedViewportStart(list);
     if (scroll === undefined) return NONE;
     const rows = state.data as ReadonlyArray<ThreadFeedRow>;
-    const candidates = threadMessageStepCandidates(rows);
+    const candidates = threadMessageStepCandidates(rows, options.filter ?? "all");
     const targetOffset = current.anchorTopInset + CHAT_LIST_ANCHOR_OFFSET;
 
     const landedIndex = landed ? state.indexByKey(landed.rowId) : undefined;

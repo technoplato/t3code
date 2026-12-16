@@ -126,6 +126,10 @@ export const voiceInputAtom = Atom.make((get) => {
   let audioToken: ReturnType<typeof acquireAudioSession> | null = null;
   let recordingMicrophoneOrder: ReadonlyArray<MicrophoneEntry> | null = null;
   const permission = createVoiceRecordingPermission(() => {
+    // On iOS, background audio mode keeps an active recording alive when switching apps or locking.
+    if (Platform.OS === "ios" && session.controller.currentState.phase === "recording") {
+      return;
+    }
     void session.controller.appMovedToBackground();
   });
   const recorder = createLazyVoiceRecorder({
@@ -190,6 +194,7 @@ export const voiceInputAtom = Atom.make((get) => {
         // iOS doNotMix adds ~800 ms to AVAudioSession.setActive(true) even when idle.
         await activateAudioSession(token, {
           allowBluetoothRecording: !builtInMicFirst,
+          backgroundRecording: Platform.OS === "ios",
           mixWithOthers: Platform.OS === "ios",
         });
       } catch (error) {
@@ -204,9 +209,13 @@ export const voiceInputAtom = Atom.make((get) => {
     deleteRecording: (uri) => new File(uri).delete(),
     sampleRecording: () => {
       const status = recorder.getStatus();
-      return status?.isRecording
-        ? { durationMillis: status.durationMillis, metering: status.metering }
-        : null;
+      if (status?.isRecording) {
+        return { durationMillis: status.durationMillis, metering: status.metering };
+      }
+      if (status?.isPausedBySystem) {
+        return { durationMillis: status.durationMillis, metering: -160 };
+      }
+      return null;
     },
     publishAudioLevels: (levels) => audioLevels.set(levels),
     keepAwake: () => keepScreenAwake(`voice-input:${++keepAwakeSequence}`),

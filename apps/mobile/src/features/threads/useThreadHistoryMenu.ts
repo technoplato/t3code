@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
+import { Platform } from "react-native";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -27,7 +28,10 @@ import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import { useMobileThreadNavigationHistory } from "../../state/thread-navigation-history";
 import { environmentThreadShells } from "../../state/threads";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import {
+  startOpeningDetail,
+  useSelectWorkspaceDetail,
+} from "../layout/workspace/useSelectWorkspaceDetail";
 import {
   buildMobileThreadHistoryRows,
   buildThreadHistoryMenuItems,
@@ -191,6 +195,7 @@ export function useThreadHistoryAction(currentThread: ScopedThreadRef | null = n
 export function useThreadHistoryMenu(currentThread: ScopedThreadRef | null = null): AppBarMenu {
   const gt = useGT();
   const messages = useMessages();
+  const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
   const openHistory = useOpenThreadHistorySheet(currentThread);
   const data = useThreadHistoryData(currentThread);
@@ -201,12 +206,25 @@ export function useThreadHistoryMenu(currentThread: ScopedThreadRef | null = nul
       currentThread,
       onOpenFullHistory: openHistory,
       onSelectThread: (ref) => {
+        if (
+          currentThread !== null &&
+          ref.environmentId === currentThread.environmentId &&
+          ref.threadId === currentThread.threadId
+        ) {
+          return;
+        }
+        const targetParams = {
+          environmentId: String(ref.environmentId),
+          threadId: String(ref.threadId),
+        };
+        if (currentThread !== null && Platform.OS === "ios") {
+          startOpeningDetail({ name: "Thread", params: targetParams });
+          navigation.dispatch(StackActions.push("Thread", targetParams));
+          return;
+        }
         selectDetail({
           name: "Thread",
-          params: {
-            environmentId: String(ref.environmentId),
-            threadId: String(ref.threadId),
-          },
+          params: targetParams,
         });
       },
     },

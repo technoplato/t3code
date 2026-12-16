@@ -2,7 +2,10 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
-import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/models";
+import {
+  formatWorkingDurationLabel,
+  threadRuntimeCanArchive,
+} from "@t3tools/client-runtime/state/models";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
@@ -40,6 +43,7 @@ import {
   FolderCogIcon,
   GitBranchIcon,
   HistoryIcon,
+  MailIcon,
   Maximize2Icon,
   MessageCircleQuestionIcon,
   MessageSquareIcon,
@@ -108,6 +112,7 @@ import { useEnvironmentLookups } from "../CommandPaletteLookups";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
+import { canMarkLatestRunUnread } from "../threadActionMenu.logic";
 import { Button } from "../ui/button";
 import { DIALOG_BACKDROP_CLASS, DIALOG_POPUP_CLASS } from "../ui/dialog-styles";
 import { Kbd } from "../ui/kbd";
@@ -130,12 +135,14 @@ import {
 } from "./threadHistoryMenu.logic";
 import {
   clearThreadHistoryMenuFilters,
+  clearThreadHistoryMenuProject,
   closeThreadHistoryMenu,
   isThreadHistoryMenuOpen,
   registerThreadHistoryTrigger,
   setThreadHistoryMenuOpen,
   toggleThreadHistoryMenuExpandAll,
   toggleThreadHistoryMenuFilter,
+  toggleThreadHistoryMenuProject,
   toggleThreadHistoryMenuWide,
   type ThreadHistoryMenuTriggerOwner,
   useThreadHistoryMenuState,
@@ -507,8 +514,10 @@ function ThreadHistoryDialogContent({
   const shells = useQuietThreadShells();
   const serverConfigs = useServerConfigs();
   const localLastVisitedById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const markThreadUnreadLocal = useUiStateStore((state) => state.markThreadUnread);
   const menuState = useThreadHistoryMenuState();
   const selectedFilters = menuState.filters;
+  const selectedProjectKey = menuState.projectKey;
   const isAllActive = selectedFilters.length === 0;
 
   const [activeKey, setActiveKey] = useState<string | null>(null);
@@ -550,6 +559,10 @@ function ThreadHistoryDialogContent({
   );
   const stopSubtasksMutation = useOrchestrationCommand(orchestrationEnvironment.stopSubtasks, {
     label: "cancel subtasks",
+    reportFailure: true,
+  });
+  const markUnreadMutation = useOrchestrationCommand(threadEnvironment.markUnread, {
+    label: "mark thread unread",
     reportFailure: true,
   });
 
@@ -619,10 +632,18 @@ function ThreadHistoryDialogContent({
         ? formatRelativeTimeLabel(presentation.visitedTimestamp, nowMs, messages)
         : null;
 
+    const logicalProjectKey =
+      project === null
+        ? null
+        : typeof project.workspaceRoot === "string" && project.workspaceRoot.length > 0
+          ? deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings)
+          : `${project.environmentId}:${project.id}`;
+
     return {
       key,
       row,
       project,
+      logicalProjectKey,
       context,
       presentation,
       activityTimeLabel,
@@ -642,6 +663,7 @@ function ThreadHistoryDialogContent({
           matchesThreadHistorySearch(
             [
               entry.row.title,
+              entry.project?.title,
               entry.context,
               entry.presentation.branch,
               entry.presentation.status?.label,
@@ -656,13 +678,52 @@ function ThreadHistoryDialogContent({
         )
       : preparedRows;
 
-  const counts = countThreadHistoryFilterMatches(
+  const statusFilteredForProjectCounts = filterThreadHistoryItems(
     searchFilteredRows,
     selectedFilters,
     rowFilterSubject,
   );
+  const projectCountByKey = new Map<string, number>();
+  for (const entry of statusFilteredForProjectCounts) {
+    if (entry.logicalProjectKey === null) continue;
+    projectCountByKey.set(
+      entry.logicalProjectKey,
+      (projectCountByKey.get(entry.logicalProjectKey) ?? 0) + 1,
+    );
+  }
+  const projectFilterOptions: Array<{
+    readonly key: string;
+    readonly project: NonNullable<(typeof preparedRows)[number]["project"]>;
+    readonly count: number;
+  }> = [];
+  const seenProjectKeys = new Set<string>();
+  for (const entry of preparedRows) {
+    if (entry.project === null || entry.logicalProjectKey === null) continue;
+    if (seenProjectKeys.has(entry.logicalProjectKey)) continue;
+    seenProjectKeys.add(entry.logicalProjectKey);
+    projectFilterOptions.push({
+      key: entry.logicalProjectKey,
+      project: entry.project,
+      count: projectCountByKey.get(entry.logicalProjectKey) ?? 0,
+    });
+  }
+  const activeProjectKey =
+    selectedProjectKey !== null && seenProjectKeys.has(selectedProjectKey)
+      ? selectedProjectKey
+      : null;
+
+  const projectFilteredRows =
+    activeProjectKey !== null
+      ? searchFilteredRows.filter((entry) => entry.logicalProjectKey === activeProjectKey)
+      : searchFilteredRows;
+
+  const counts = countThreadHistoryFilterMatches(
+    projectFilteredRows,
+    selectedFilters,
+    rowFilterSubject,
+  );
   const filteredRows = filterThreadHistoryItems(
-    searchFilteredRows,
+    projectFilteredRows,
     selectedFilters,
     rowFilterSubject,
   );
@@ -776,8 +837,35 @@ function ThreadHistoryDialogContent({
     });
   };
 
+  const canMarkShellUnread = (
+    shell: (typeof preparedRows)[number]["row"]["shell"],
+    readState: (typeof preparedRows)[number]["presentation"]["readState"],
+  ) =>
+    shell !== undefined &&
+    readState !== "unread" &&
+    canMarkLatestRunUnread(shell.latestRun) &&
+    threadRuntimeCanArchive(shell.runtime);
+
+  const markShellUnread = (
+    key: string,
+    row: (typeof preparedRows)[number]["row"],
+    readState: (typeof preparedRows)[number]["presentation"]["readState"],
+  ) => {
+    const shell = row.shell;
+    if (!shell || !canMarkShellUnread(shell, readState)) return;
+    if (serverConfigs.has(row.environmentId) && shell.lastVisitedAt !== undefined) {
+      void markUnreadMutation({
+        environmentId: row.environmentId,
+        input: { threadId: row.threadId },
+      });
+      return;
+    }
+    markThreadUnreadLocal(key, shell.latestRun?.completedAt);
+  };
+
   const resetAllFilters = () => {
     clearThreadHistoryMenuFilters();
+    clearThreadHistoryMenuProject();
     updateSearchQuery("");
     recordInteractionTelemetry("web.historyDialog.filter", {
       action: "reset",
@@ -959,6 +1047,18 @@ function ThreadHistoryDialogContent({
       return;
     }
 
+    if (!event.shiftKey && keyLower === "m" && resolvedActiveIndex >= 0) {
+      const activeEntry = filteredRows[resolvedActiveIndex];
+      if (
+        activeEntry &&
+        canMarkShellUnread(activeEntry.row.shell, activeEntry.presentation.readState)
+      ) {
+        event.preventDefault();
+        markShellUnread(activeEntry.key, activeEntry.row, activeEntry.presentation.readState);
+      }
+      return;
+    }
+
     if (!event.shiftKey) {
       if (event.key === "1" || keyLower === "a") {
         event.preventDefault();
@@ -1022,7 +1122,8 @@ function ThreadHistoryDialogContent({
     };
   }, [popupRef]);
 
-  const hasActiveFilterOrSearch = !isAllActive || searchQuery.trim().length > 0;
+  const hasActiveFilterOrSearch =
+    !isAllActive || activeProjectKey !== null || searchQuery.trim().length > 0;
   const proseWidthClass = menuState.wide ? "max-w-[122ch]" : "max-w-[98ch]";
 
   return (
@@ -1241,6 +1342,58 @@ function ThreadHistoryDialogContent({
                 </button>
               ) : null}
             </div>
+
+            {projectFilterOptions.length > 1 || activeProjectKey !== null ? (
+              <div
+                aria-label={gt`Filter recent threads by project`}
+                className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+                role="group"
+              >
+                <button
+                  aria-pressed={activeProjectKey === null}
+                  className={cn(
+                    "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    activeProjectKey === null
+                      ? "border-foreground/25 bg-foreground/10 text-foreground"
+                      : "border-border/70 bg-background/60 text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+                  )}
+                  onClick={clearThreadHistoryMenuProject}
+                  type="button"
+                >
+                  <span>{gt({
+                    context: "project filter option showing all projects",
+                  })`All projects`}</span>
+                </button>
+                {projectFilterOptions.map(({ key: projectKey, project, count }) => {
+                  const active = activeProjectKey === projectKey;
+                  return (
+                    <button
+                      key={projectKey}
+                      aria-pressed={active}
+                      className={cn(
+                        "inline-flex max-w-44 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                        active
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border/70 bg-background/60 text-foreground hover:bg-muted/70",
+                      )}
+                      onClick={() => toggleThreadHistoryMenuProject(projectKey)}
+                      type="button"
+                    >
+                      <ProjectFavicon project={project} className="size-3.5 shrink-0" />
+                      <span className="truncate">{project.title}</span>
+                      <span
+                        className={cn(
+                          "tabular-nums",
+                          active ? "text-primary-foreground/80" : "text-muted-foreground",
+                        )}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
 
           {/* Scrollable thread list */}
@@ -1571,6 +1724,18 @@ function ThreadHistoryDialogContent({
                                     <SquarePenIcon aria-hidden="true" className="size-3.5" />
                                     <span>{gt({ context: "verb, thread action" })`Rename`}</span>
                                   </MenuItem>
+                                  {canMarkShellUnread(shell, presentation.readState) ? (
+                                    <MenuItem
+                                      onClick={() => {
+                                        markShellUnread(key, row, presentation.readState);
+                                      }}
+                                    >
+                                      <MailIcon aria-hidden="true" className="size-3.5" />
+                                      <span>
+                                        {gt({ context: "verb, thread action" })`Mark unread`}
+                                      </span>
+                                    </MenuItem>
+                                  ) : null}
                                   {presentation.isSnoozed ? (
                                     <MenuItem
                                       onClick={() => {
@@ -1773,6 +1938,12 @@ function ThreadHistoryDialogContent({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center gap-1">
+                <Kbd>M</Kbd>
+                <span>{gt({
+                  context: "keyboard hint to mark selected thread unread",
+                })`Unread`}</span>
+              </span>
               <span className="inline-flex items-center gap-1">
                 <Kbd>E</Kbd>
                 <span>{gt({ context: "keyboard hint to expand selected card" })`Expand`}</span>

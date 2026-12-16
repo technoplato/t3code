@@ -35,7 +35,11 @@ import {
   resolveFloatingWorkingControlMetrics,
 } from "./floating-working-control-layout";
 import type { ThreadMessageStepDirection, ThreadMessageStepRequest } from "./thread-message-step";
-import { createMessageStepScrub, type MessageStepScrub } from "./thread-message-step-scrub";
+import {
+  createMessageStepScrub,
+  type MessageStepScrub,
+  type MessageStepScrubHudState,
+} from "./thread-message-step-scrub";
 import { ShimmeringWorkContent } from "./thread-work-log";
 
 const METRICS = resolveFloatingWorkingControlMetrics(IS_RUNNING_ON_VISION);
@@ -124,6 +128,7 @@ export function FloatingWorkingControl(props: {
   const hasQueue = props.queuedCount > 0;
   const hasPreview = props.devicePreview !== null || props.browserPreview !== null;
   const [previewWidth, setPreviewWidth] = useState(0);
+  const [stepScrubHud, setStepScrubHud] = useState<MessageStepScrubHudState | null>(null);
   const { onStepMessage } = props;
   const onSettleMessageStep = props.onSettleMessageStep ?? NO_SETTLE;
   const { reservedWidth, controlSeparation } = resolveFloatingWorkingControlHorizontalLayout({
@@ -337,6 +342,24 @@ export function FloatingWorkingControl(props: {
       entering={useGlass || extensionOnly || reducedMotion ? undefined : CONTROL_ENTERING}
       exiting={useGlass || extensionOnly || reducedMotion ? undefined : CONTROL_EXITING}
     >
+      {stepScrubHud !== null ? (
+        <View
+          pointerEvents="none"
+          style={{ bottom: METRICS.buttonSize + 8 }}
+          className="absolute z-30 flex-row items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 shadow-sm shadow-black/15"
+        >
+          <Text className="font-t3-semibold text-2xs text-foreground">
+            {stepScrubHud.filter === "assistant"
+              ? gt`← Agent`
+              : stepScrubHud.filter === "user"
+                ? gt`You →`
+                : gt`All`}
+          </Text>
+          <Text className="font-t3-medium text-2xs tabular-nums text-foreground-muted">
+            {`· ${(stepScrubHud.intervalMs / 1000).toFixed(1)}s`}
+          </Text>
+        </View>
+      ) : null}
       {IS_RUNNING_ON_VISION ? (
         hasCapsule ? (
           <View
@@ -383,6 +406,7 @@ export function FloatingWorkingControl(props: {
                   disabled={!props.showScrollToEnd}
                   onStep={onStepMessage}
                   onSettle={onSettleMessageStep}
+                  onHudChange={setStepScrubHud}
                   useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
                   visible={props.showScrollToEnd}
                 />
@@ -407,6 +431,7 @@ export function FloatingWorkingControl(props: {
                 disabled={false}
                 onStep={onStepMessage}
                 onSettle={onSettleMessageStep}
+                onHudChange={setStepScrubHud}
                 useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
                 visible
               />
@@ -457,6 +482,7 @@ export function FloatingWorkingControl(props: {
                   disabled={!props.showScrollToEnd}
                   onStep={onStepMessage}
                   onSettle={onSettleMessageStep}
+                  onHudChange={setStepScrubHud}
                 />
               </Animated.View>
             </AnimatedGlassView>
@@ -499,6 +525,7 @@ export function FloatingWorkingControl(props: {
                 disabled={!props.showScrollToEnd}
                 onStep={onStepMessage}
                 onSettle={onSettleMessageStep}
+                onHudChange={setStepScrubHud}
               />
             </Animated.View>
           ) : null}
@@ -531,7 +558,11 @@ export function FloatingWorkingControl(props: {
               isInteractive
               className="h-11 overflow-hidden rounded-full"
             >
-              <MessageStepButtons onStep={onStepMessage} onSettle={onSettleMessageStep} />
+              <MessageStepButtons
+                onStep={onStepMessage}
+                onSettle={onSettleMessageStep}
+                onHudChange={setStepScrubHud}
+              />
             </UniwindGlassView>
           ) : null}
           <UniwindGlassView
@@ -547,7 +578,11 @@ export function FloatingWorkingControl(props: {
         <View pointerEvents="box-none" className="flex-row items-center gap-4">
           {onStepMessage ? (
             <View className="h-11 overflow-hidden rounded-full border border-border bg-glass-fallback shadow-md shadow-black/10">
-              <MessageStepButtons onStep={onStepMessage} onSettle={onSettleMessageStep} />
+              <MessageStepButtons
+                onStep={onStepMessage}
+                onSettle={onSettleMessageStep}
+                onHudChange={setStepScrubHud}
+              />
             </View>
           ) : null}
           <ControlPill
@@ -861,8 +896,8 @@ function ScrollToEndButton(props: { readonly disabled?: boolean; readonly onPres
 }
 
 /**
- * Previous and next message. A press steps once; holding repeats, faster as the finger drags
- * away from the arrow, and a double tap then hold starts faster still.
+ * Previous and next message. A press steps once; holding repeats at a calm pace scaled by
+ * vertical drag, while horizontal drag filters to agent replies (left) or human prompts (right).
  */
 function MessageStepButtons(props: {
   readonly colorScheme?: "light" | "dark";
@@ -874,14 +909,20 @@ function MessageStepButtons(props: {
     request: ThreadMessageStepRequest,
   ) => ChatListStepOutcome;
   readonly onSettle: () => void;
+  readonly onHudChange?: (state: MessageStepScrubHudState | null) => void;
 }) {
   // One for both arrows, so a finger on each cannot run two loops.
   const [scrub] = useState(createMessageStepScrub);
-  const { disabled = false, onStep, onSettle } = props;
+  const { disabled = false, onStep, onSettle, onHudChange } = props;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the scrub the screen's step and settle handlers its next press uses
   useLayoutEffect(() => {
-    scrub.setHandlers({ step: onStep, settle: onSettle, haptics: MESSAGE_STEP_HAPTICS });
-  }, [scrub, onStep, onSettle]);
+    scrub.setHandlers({
+      step: onStep,
+      settle: onSettle,
+      haptics: MESSAGE_STEP_HAPTICS,
+      ...(onHudChange ? { onHudChange } : {}),
+    });
+  }, [scrub, onStep, onSettle, onHudChange]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ends a hold when the arrows go inert under the finger, as at the end of the feed
   useEffect(() => {
     if (disabled) scrub.end();
@@ -929,10 +970,11 @@ function MessageStepButton(props: {
   const previous = direction === "previous";
   const originX = useSharedValue(0);
   const originY = useSharedValue(0);
-  const lastBucket = useSharedValue(0);
+  const lastBucketX = useSharedValue(0);
+  const lastBucketY = useSharedValue(0);
   const pressedProgress = useSharedValue(0);
   const handleBegin = () => scrub.begin(direction);
-  const handleDistance = (distancePt: number) => scrub.setDistance(distancePt);
+  const handleOffset = (deltaXPt: number, deltaYPt: number) => scrub.setOffset(deltaXPt, deltaYPt);
   const handleEnd = () => scrub.end();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pressed highlight if the button disables mid-pinch
   useEffect(() => {
@@ -948,7 +990,7 @@ function MessageStepButton(props: {
     transform: [{ scale: 1 - pressedProgress.value * 0.06 }],
   }));
   // A pan never activates while the finger rests, so the press runs from begin to finalize and
-  // reads the drag from raw touches. Every option is named: the worklets Babel plugin rejects a
+  // reads the 2D drag from raw touches. Every option is named: the worklets Babel plugin rejects a
   // spread in a gesture's options.
   const gesture = usePanGesture({
     enabled: !props.disabled,
@@ -959,7 +1001,8 @@ function MessageStepButton(props: {
       "worklet";
       originX.set(event.absoluteX);
       originY.set(event.absoluteY);
-      lastBucket.set(0);
+      lastBucketX.set(0);
+      lastBucketY.set(0);
       pressedProgress.set(1);
       runOnJS(handleBegin)();
     },
@@ -967,13 +1010,19 @@ function MessageStepButton(props: {
       "worklet";
       const touch = event.changedTouches[0];
       if (touch === undefined) return;
-      const bucket = Math.floor(
-        Math.hypot(touch.absoluteX - originX.value, touch.absoluteY - originY.value) /
-          MESSAGE_STEP_DISTANCE_BUCKET_PT,
+      const bucketX = Math.trunc(
+        (touch.absoluteX - originX.value) / MESSAGE_STEP_DISTANCE_BUCKET_PT,
       );
-      if (bucket === lastBucket.value) return;
-      lastBucket.set(bucket);
-      runOnJS(handleDistance)(bucket * MESSAGE_STEP_DISTANCE_BUCKET_PT);
+      const bucketY = Math.trunc(
+        (touch.absoluteY - originY.value) / MESSAGE_STEP_DISTANCE_BUCKET_PT,
+      );
+      if (bucketX === lastBucketX.value && bucketY === lastBucketY.value) return;
+      lastBucketX.set(bucketX);
+      lastBucketY.set(bucketY);
+      runOnJS(handleOffset)(
+        bucketX * MESSAGE_STEP_DISTANCE_BUCKET_PT,
+        bucketY * MESSAGE_STEP_DISTANCE_BUCKET_PT,
+      );
     },
     onFinalize: () => {
       "worklet";

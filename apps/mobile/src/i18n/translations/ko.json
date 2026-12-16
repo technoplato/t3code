@@ -12129,6 +12129,7 @@
   "f61fc0aa98d97f1e": "Un-settle",
   "93e89934abf85565": ["Cancel all subtasks (", ["count"], ")"],
   "3f88dce1c0e1404a": "Edit project…",
+  "48d13bc9ce37be5e": "Thread actions",
   "721cb639ea5ceb9c": "제공자가 관리하는 에이전트입니다. 작업 내용은 대화 기록에 표시됩니다.",
   "80c7d5ba3fa1bc47": "이 에이전트의 스레드를 엽니다",
   "1d6d80b2f96bbc4e": [["label"], "에 있는 이 에이전트 스레드의 읽기 전용 보기를 엽니다"],
@@ -12269,6 +12270,7 @@
   "195408eb265c7db4": "파일 닫기",
   "3289313a9cc92802": "Done",
   "43586af346f2bc03": "Unread",
+  "7631491ed81914ab": "Mark unread",
   "9195fdda7c5c84df": "Read",
   "06740b7eb595e055": [
     [
@@ -12281,7 +12283,10 @@
     ]
   ],
   "7d2bd6fb9dcfffaf": ["You: ", ["text"]],
+  "d2cb87d4df29bf32": "Search recent threads or projects",
+  "aa73a39f87aabbe1": "Search threads or projects…",
   "9b5daf4f1138886c": "All",
+  "92235f7147380a65": "All projects",
   "6ecea0b0ecd5d9b6": "No thread history yet",
   "91fb0ba95c0cc368": "No threads match these filters",
   "d9f96ffb6e808f9f": [["count"], " p"],
@@ -12444,6 +12449,9 @@
     ]
   ],
   "ae8b77333f48483d": "대기 메시지를 열어 지금 보내거나, 편집하거나, 제거합니다",
+  "3a53027be9fd1f29": "← Agent",
+  "eb4b5ffdb26c142e": "You →",
+  "cc61c0e08d01bcfe": "All",
   "17b875b68b15c9d7": "끝으로 스크롤",
   "0670e7f30dbecd48": "기기 승인 대기 중",
   "54749e4dbf685fcb": "다시 연결하는 중…",

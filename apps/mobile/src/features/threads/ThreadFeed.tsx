@@ -366,6 +366,7 @@ import {
   createThreadMessageStepper,
   threadMessageStepCandidates,
   type ThreadMessageStepControl,
+  type ThreadMessageStepFilter,
 } from "./thread-message-step";
 import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
@@ -1949,12 +1950,12 @@ function AgentMessageFoldHeader(props: {
         name="bubble.left.and.bubble.right"
         size={14}
         weight="medium"
-        tintColorClassName="accent-user-bubble-foreground-muted"
+        tintColorClassName="accent-adaptive-indigo-600-300"
         type="monochrome"
       />
       <Text
         numberOfLines={1}
-        className="max-w-[50%] shrink-0 font-t3-medium text-sm text-user-bubble-foreground-muted"
+        className="max-w-[50%] shrink-0 font-t3-semibold text-sm text-adaptive-indigo-700-300"
       >
         {label}
       </Text>
@@ -2866,6 +2867,12 @@ function renderFeedEntry(
               }}
             >
               {presentation.attribution === "guest" ? <GuestBubbleTint /> : null}
+              {presentation.attribution === "agent" ? (
+                <View
+                  pointerEvents="none"
+                  className="absolute inset-0 rounded-[20px] border border-indigo-500/25 bg-adaptive-indigo-500-a12-a16"
+                />
+              ) : null}
               {foldRowId !== null ? (
                 <AgentMessageFoldHeader
                   environmentId={senderRef?.environmentId ?? props.environmentId}
@@ -3947,6 +3954,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const [messageStepper] = useState(createThreadMessageStepper);
   // Loads earlier history when steps back reach the start of what the feed has loaded.
   const [messageStepPaging] = useState(createChatListHistoryPaging);
+  const lastStepFilterRef = useRef<ThreadMessageStepFilter>("all");
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the stepper the insets and motion setting its next step lands with
   useLayoutEffect(() => {
     messageStepper.setContext(() => ({
@@ -3967,11 +3975,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         const index = state?.indexByKey(anchorRowId);
         if (!list || !state || index === undefined) return undefined;
         if (threadFeedViewportStart(list) === undefined) return undefined;
-        return threadMessageStepCandidates(state.data as ReadonlyArray<ThreadFeedRow>).some(
-          (candidate) => candidate.rowIndex < index,
-        );
+        return threadMessageStepCandidates(
+          state.data as ReadonlyArray<ThreadFeedRow>,
+          lastStepFilterRef.current,
+        ).some((candidate) => candidate.rowIndex < index);
       },
-      stepFrom: (anchorRowId) => messageStepper.stepFrom(anchorRowId).kind === "row",
+      stepFrom: (anchorRowId) =>
+        messageStepper.stepFrom(anchorRowId, { filter: lastStepFilterRef.current }).kind === "row",
       onStepped: () => void Haptics.selectionAsync(),
       onExhausted: () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid),
       requestFrame: (callback) => requestAnimationFrame(callback),
@@ -3980,12 +3990,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   useImperativeHandle(
     props.messageStepRef,
     () => ({
-      step: (direction, request = {}) =>
-        messageStepPaging.afterStep(
+      step: (direction, request = {}) => {
+        lastStepFilterRef.current = request.filter ?? "all";
+        return messageStepPaging.afterStep(
           direction,
           messageStepper.step(direction, request),
           request.repeat === true,
-        ),
+        );
+      },
       settle: messageStepper.settle,
     }),
     [messageStepper, messageStepPaging],

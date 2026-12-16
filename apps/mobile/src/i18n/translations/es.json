@@ -12892,6 +12892,7 @@
   "f61fc0aa98d97f1e": "Un-settle",
   "93e89934abf85565": ["Cancel all subtasks (", ["count"], ")"],
   "3f88dce1c0e1404a": "Edit project…",
+  "48d13bc9ce37be5e": "Thread actions",
   "721cb639ea5ceb9c": "Agente gestionado por el proveedor. Su trabajo aparece en la transcripción.",
   "80c7d5ba3fa1bc47": "Abre el hilo de este agente",
   "1d6d80b2f96bbc4e": ["Abre una vista de solo lectura del hilo de este agente en ", ["label"]],
@@ -13029,6 +13030,7 @@
   "195408eb265c7db4": "Cerrar archivos",
   "3289313a9cc92802": "Done",
   "43586af346f2bc03": "Unread",
+  "7631491ed81914ab": "Mark unread",
   "9195fdda7c5c84df": "Read",
   "06740b7eb595e055": [
     [
@@ -13041,7 +13043,10 @@
     ]
   ],
   "7d2bd6fb9dcfffaf": ["You: ", ["text"]],
+  "d2cb87d4df29bf32": "Search recent threads or projects",
+  "aa73a39f87aabbe1": "Search threads or projects…",
   "9b5daf4f1138886c": "All",
+  "92235f7147380a65": "All projects",
   "6ecea0b0ecd5d9b6": "No thread history yet",
   "91fb0ba95c0cc368": "No threads match these filters",
   "d9f96ffb6e808f9f": [["count"], " p"],
@@ -13208,6 +13213,9 @@
     ]
   ],
   "ae8b77333f48483d": "Abre los mensajes en cola para enviarlos ahora, editarlos o quitarlos",
+  "3a53027be9fd1f29": "← Agent",
+  "eb4b5ffdb26c142e": "You →",
+  "cc61c0e08d01bcfe": "All",
   "17b875b68b15c9d7": "Desplazarse al final",
   "0670e7f30dbecd48": "Esperando la aprobación del dispositivo",
   "54749e4dbf685fcb": "Reconectando…",
