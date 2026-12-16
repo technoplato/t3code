@@ -84,18 +84,7 @@ export function WorkspaceToolbar(props: {
     workspace.dispatch({ type: "search", tab: selectedTab });
     if (props.sidebar && !panes.primarySidebarVisible) togglePrimarySidebar();
   }, [workspace, selectedTab, props.sidebar, panes.primarySidebarVisible, togglePrimarySidebar]);
-  const searchHistory = useThreadSearchHistory(
-    (query) => {
-      enterSearch();
-      workspace.dispatch({ type: "query", query, tab: "threads" });
-      searchRef.current?.setText(query);
-      searchRef.current?.focus();
-    },
-    () => {
-      workspace.dispatch({ type: "query", query: "", tab: "threads" });
-      searchRef.current?.setText("");
-    },
-  );
+  const { remember: rememberSearchQuery } = useThreadSearchHistory(() => {});
   const focusSearch = () => {
     if (!isTabActive(selectedTab)) return false;
     if (duoSearch || !NATIVE_LIQUID_GLASS_SUPPORTED) enterSearch();
@@ -103,7 +92,7 @@ export function WorkspaceToolbar(props: {
     return true;
   };
   const cancelSearch = () => {
-    if (selectedTab === "threads") searchHistory.remember(tab.query);
+    if (selectedTab === "threads") rememberSearchQuery(tab.query);
     workspace.cancelSearch(selectedTab);
   };
   const searchFocused = () =>
@@ -214,7 +203,7 @@ export function WorkspaceToolbar(props: {
                   onFocus: searchFocused,
                   onBlur: () => workspace.dispatch({ type: "expand", tab: selectedTab }),
                   onSearchButtonPress: () => {
-                    if (selectedTab === "threads") searchHistory.remember(tab.query);
+                    if (selectedTab === "threads") rememberSearchQuery(tab.query);
                     if (selectedTab === "pullRequests" && openPullRequestReference(tab.query)) {
                       workspace.dispatch({ type: "query", query: "", tab: selectedTab });
                       searchRef.current?.setText("");
@@ -253,9 +242,6 @@ export function WorkspaceToolbar(props: {
           />
           {searchButton}
           {nativeToolbarCompose && foldedSearch ? <Toolbar.Spacer width={8} /> : null}
-          {selectedTab === "threads" && searchHistory.menu
-            ? createNativeHeaderMenu(searchHistory.menu)
-            : null}
           {nativeToolbarCompose ? composeButton : null}
           {headerComposeButton}
           {NATIVE_LIQUID_GLASS_SUPPORTED ? null : (
