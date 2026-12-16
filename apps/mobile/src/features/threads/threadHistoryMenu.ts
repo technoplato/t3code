@@ -57,10 +57,14 @@ export interface MobileThreadHistoryRow {
   readonly isSnoozed: boolean;
   readonly isSettled: boolean;
   readonly activeSubtaskCount: number;
+  readonly branch: string | null;
   readonly summary: {
     readonly role: "user" | "assistant";
     readonly text: string;
   } | null;
+  readonly latestUserText: string | null;
+  readonly latestAssistantText: string | null;
+  readonly activeActivity: string | null;
   readonly activityTimestamp: string | null;
   readonly activityTimeLabel: string | null;
   readonly visitedTimeLabel: string | null;
@@ -81,6 +85,7 @@ export type MobileThreadHistoryShell = ThreadHistoryRowShell &
       | "latestUserMessageAt"
       | "lastVisitedAt"
       | "goal"
+      | "branch"
       | "updatedAt"
       | "source"
       | "snoozedUntil"
@@ -92,15 +97,17 @@ export type MobileThreadHistoryShell = ThreadHistoryRowShell &
   >;
 
 const MAX_MOBILE_PREVIEW_CHARS = 180;
+const MAX_SHEET_USER_PREVIEW_CHARS = 480;
+const MAX_SHEET_ASSISTANT_PREVIEW_CHARS = 960;
+const MAX_SHEET_ACTIVITY_CHARS = 160;
 const VISITED_TIME_DIFF_MS = 60_000;
 
-function trimPreviewSnippet(text: string): string {
+function trimPreviewSnippet(text: string, maxChars = MAX_MOBILE_PREVIEW_CHARS): string {
   const cleaned = text.replace(/\s+/g, " ").trim();
-  if (cleaned.length <= MAX_MOBILE_PREVIEW_CHARS) return cleaned;
-  const slice = cleaned.slice(0, MAX_MOBILE_PREVIEW_CHARS);
+  if (cleaned.length <= maxChars) return cleaned;
+  const slice = cleaned.slice(0, maxChars);
   const lastSpace = slice.lastIndexOf(" ");
-  const cut =
-    lastSpace >= Math.floor(MAX_MOBILE_PREVIEW_CHARS * 0.65) ? slice.slice(0, lastSpace) : slice;
+  const cut = lastSpace >= Math.floor(maxChars * 0.65) ? slice.slice(0, lastSpace) : slice;
   return `${cut.replace(/[,;:\-\s]+$/, "")}…`;
 }
 
@@ -121,6 +128,9 @@ function resolveMobileHistoryItemDetails(
   readonly visitedTimeLabel: string | null;
   readonly summaryData: MobileThreadHistoryRow["summary"];
   readonly summary: string | null;
+  readonly latestUserText: string | null;
+  readonly latestAssistantText: string | null;
+  readonly activeActivity: string | null;
 } {
   let icon = "bubble.left";
   let status: MobileThreadHistoryRow["status"] = null;
@@ -264,6 +274,25 @@ function resolveMobileHistoryItemDetails(
     summary = snippet;
   }
 
+  const latestUserText =
+    preview?.latestUserText && preview.latestUserText.trim().length > 0
+      ? trimPreviewSnippet(preview.latestUserText, MAX_SHEET_USER_PREVIEW_CHARS)
+      : preview?.role === "user" && preview.text.trim().length > 0
+        ? trimPreviewSnippet(preview.text, MAX_SHEET_USER_PREVIEW_CHARS)
+        : null;
+  const latestAssistantText =
+    preview?.latestAssistantText && preview.latestAssistantText.trim().length > 0
+      ? trimPreviewSnippet(preview.latestAssistantText, MAX_SHEET_ASSISTANT_PREVIEW_CHARS)
+      : preview?.role === "assistant" && preview.text.trim().length > 0
+        ? trimPreviewSnippet(preview.text, MAX_SHEET_ASSISTANT_PREVIEW_CHARS)
+        : shell?.source?.lastError
+          ? trimPreviewSnippet(shell.source.lastError, MAX_SHEET_ASSISTANT_PREVIEW_CHARS)
+          : null;
+  const activeActivity =
+    preview?.activeActivity && preview.activeActivity.trim().length > 0
+      ? trimPreviewSnippet(preview.activeActivity, MAX_SHEET_ACTIVITY_CHARS)
+      : null;
+
   if (isSnoozed) {
     statusParts.push(resolve(msg({ context: "thread state" })`Snoozed`));
   }
@@ -279,6 +308,9 @@ function resolveMobileHistoryItemDetails(
     visitedTimeLabel,
     summaryData,
     summary,
+    latestUserText,
+    latestAssistantText,
+    activeActivity,
   };
 }
 
@@ -355,7 +387,11 @@ export function buildMobileThreadHistoryRows(
       isSnoozed: details.isSnoozed,
       isSettled: row.shell?.settledOverride === "settled",
       activeSubtaskCount,
+      branch: row.shell?.branch?.trim() || null,
       summary: details.summaryData,
+      latestUserText: details.latestUserText,
+      latestAssistantText: details.latestAssistantText,
+      activeActivity: details.activeActivity,
       activityTimestamp: details.activityTimestamp,
       activityTimeLabel: details.timeLabel,
       visitedTimeLabel: details.visitedTimeLabel,

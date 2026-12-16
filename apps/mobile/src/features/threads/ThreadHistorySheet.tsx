@@ -16,12 +16,19 @@ import {
 import * as Haptics from "expo-haptics";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Platform, Pressable, ScrollView, View } from "react-native";
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
-import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -98,7 +105,11 @@ function matchesMobileHistorySearch(row: MobileThreadHistoryRow, query: string):
     row.projectDisplayTitle,
     row.project?.title,
     row.context,
+    row.branch,
     row.status?.label,
+    row.activeActivity,
+    row.latestUserText,
+    row.latestAssistantText,
     row.summary?.text,
   ]
     .filter((value): value is string => typeof value === "string" && value.length > 0)
@@ -200,6 +211,9 @@ function ThreadHistoryCard(props: {
   readonly shell: EnvironmentThreadShell | null;
   readonly serverConfig: ServerConfig | null;
   readonly nowIso: string;
+  readonly isWide: boolean;
+  readonly expanded: boolean;
+  readonly onToggleExpand: (key: string) => void;
   readonly onSelect: (ref: ScopedThreadRef) => void;
   readonly onRename: (shell: EnvironmentThreadShell) => void;
   readonly onMarkUnread: (shell: EnvironmentThreadShell) => void;
@@ -216,7 +230,7 @@ function ThreadHistoryCard(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { row, shell, serverConfig } = props;
+  const { row, shell, serverConfig, isWide, expanded } = props;
   const isUnread = row.readState === "unread";
   const statusStyle = row.status ? statusBadgeStyle(row.status.kind, isUnread) : null;
   const configLoaded = serverConfig !== null;
@@ -244,6 +258,15 @@ function ThreadHistoryCard(props: {
     !isUnread &&
     shell.latestRun?.completedAt != null &&
     threadCanArchive(shell.runtime);
+  const promptText = row.latestUserText;
+  const assistantText = row.latestAssistantText;
+  const hasDistinctPromptAndReply =
+    promptText !== null && assistantText !== null && promptText !== assistantText;
+  const hasExpandableBody =
+    promptText !== null ||
+    assistantText !== null ||
+    row.activeActivity !== null ||
+    row.summary !== null;
 
   const menuActions: MenuAction[] = [];
   if (shell !== null) {
@@ -381,7 +404,131 @@ function ThreadHistoryCard(props: {
     }
   };
 
-  const card = (
+  const statusPill =
+    row.status && statusStyle ? (
+      <View
+        className={cn(
+          "flex-row items-center gap-1 rounded-full px-2 py-0.5",
+          statusStyle.pillClassName,
+        )}
+      >
+        <SymbolView
+          name={statusStyle.icon}
+          size={11}
+          tintColorClassName={statusStyle.tintColorClassName}
+        />
+        <Text className={cn("text-2xs font-t3-medium", statusStyle.textClassName)}>
+          {row.status.label}
+        </Text>
+      </View>
+    ) : null;
+
+  const unreadPill = isUnread ? (
+    <View className="rounded-full bg-update px-2 py-0.5">
+      <Text className="text-2xs font-t3-bold text-update-foreground">
+        {gt({ context: "thread history read status" })`Unread`}
+      </Text>
+    </View>
+  ) : null;
+
+  const secondaryBadges = (
+    <>
+      {row.isSnoozed ? (
+        <View className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5">
+          <SymbolView name="alarm" size={11} tintColorClassName="accent-foreground-muted" />
+          <Text className="text-2xs font-t3-medium text-foreground-secondary">
+            {gt({ context: "thread state" })`Snoozed`}
+          </Text>
+        </View>
+      ) : null}
+      {row.isSettled && !row.isSnoozed ? (
+        <View className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5">
+          <SymbolView
+            name="checkmark.circle"
+            size={11}
+            tintColorClassName="accent-foreground-muted"
+          />
+          <Text className="text-2xs font-t3-medium text-foreground-muted">
+            {gt({ context: "thread state" })`Settled`}
+          </Text>
+        </View>
+      ) : null}
+      {row.activeSubtaskCount > 0 ? (
+        <View className="flex-row items-center gap-1 rounded-full bg-update px-2 py-0.5">
+          <SymbolView name="bolt.circle" size={10} tintColorClassName="accent-info" />
+          <Text className="text-2xs font-t3-medium text-update-foreground">
+            {gt`${plural(
+              { count: row.activeSubtaskCount },
+              {
+                one: part`${{ count: row.activeSubtaskCount }} subtask`,
+                other: part`${{ count: row.activeSubtaskCount }} subtasks`,
+              },
+            )}`}
+          </Text>
+        </View>
+      ) : null}
+    </>
+  );
+
+  const hasSecondaryBadges =
+    row.isSnoozed || (row.isSettled && !row.isSnoozed) || row.activeSubtaskCount > 0;
+
+  const activityPill = row.activeActivity ? (
+    <View className="flex-row items-center gap-1.5 self-start rounded-lg bg-update px-2.5 py-1">
+      <SymbolView name="circle.dashed" size={11} tintColorClassName="accent-info" />
+      <Text
+        numberOfLines={expanded ? 3 : 1}
+        className="min-w-0 shrink text-xs font-t3-medium text-update-foreground"
+      >
+        {gt({
+          context: "prefix before active agent activity in thread history",
+        })`Now: ${{ activity: row.activeActivity }}`}
+      </Text>
+    </View>
+  ) : null;
+
+  const actionsMenuButton =
+    menuActions.length > 0 ? (
+      <Menu actions={menuActions} onPressAction={handleMenuAction}>
+        <View
+          accessibilityRole="button"
+          accessibilityLabel={gt`Thread actions`}
+          className="size-7 items-center justify-center rounded-full"
+        >
+          <SymbolView name="ellipsis" size={14} tintColorClassName="accent-foreground-muted" />
+        </View>
+      </Menu>
+    ) : null;
+
+  const projectIcon = row.project ? (
+    <ProjectFavicon
+      environmentId={row.environmentId}
+      size={isWide ? 18 : 16}
+      projectTitle={row.project.title}
+      workspaceRoot={row.project.workspaceRoot}
+      faviconPath={row.project.faviconPath}
+      projectIcon={row.project.projectIcon}
+    />
+  ) : (
+    <View
+      className={cn(
+        "items-center justify-center rounded-md bg-subtle",
+        isWide ? "size-[18px]" : "size-4",
+      )}
+    >
+      <SymbolView name="bubble.left" size={10} tintColorClassName="accent-foreground-muted" />
+    </View>
+  );
+
+  const showWideFooter =
+    Boolean(row.projectDisplayTitle) ||
+    Boolean(row.branch) ||
+    Boolean(row.environmentLabel) ||
+    Boolean(row.visitedTimeLabel);
+
+  const showCompactFooter = Boolean(row.branch) || Boolean(row.visitedTimeLabel);
+
+  const card = isWide ? (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={[row.projectDisplayTitle, row.title, row.status?.label]
@@ -391,53 +538,189 @@ function ThreadHistoryCard(props: {
         void Haptics.selectionAsync();
         props.onSelect({ environmentId: row.environmentId, threadId: row.threadId });
       }}
-      className="gap-2 rounded-2xl border border-border bg-card px-3.5 py-3 active:opacity-75"
+      className="gap-1.5 rounded-xl border border-border bg-card px-4 py-2.5 active:opacity-80"
     >
-      {/* Row 1: Project icon + project name (and env if multi-env) + activity time */}
+      {/* Row 1: Favicon + unread dot + title ... status pills + time + expand + actions */}
       <View className="flex-row items-center gap-2">
-        {row.project ? (
-          <ProjectFavicon
-            environmentId={row.environmentId}
-            size={18}
-            projectTitle={row.project.title}
-            workspaceRoot={row.project.workspaceRoot}
-            faviconPath={row.project.faviconPath}
-            projectIcon={row.project.projectIcon}
-          />
-        ) : (
-          <View className="size-[18px] items-center justify-center rounded-md bg-subtle">
-            <SymbolView name="bubble.left" size={10} tintColorClassName="accent-foreground-muted" />
+        <View className="min-w-0 flex-1 flex-row items-center gap-2">
+          {projectIcon}
+          {isUnread ? <View className="size-2 shrink-0 rounded-full bg-primary" /> : null}
+          <Text
+            numberOfLines={expanded ? undefined : 1}
+            className={cn(
+              "min-w-0 flex-1 text-[14.5px] leading-[20px] text-foreground",
+              isUnread ? "font-t3-bold" : "font-t3-semibold",
+            )}
+          >
+            {row.title}
+          </Text>
+        </View>
+        <View className="shrink-0 flex-row items-center gap-1.5">
+          {statusPill}
+          {unreadPill}
+          {secondaryBadges}
+          {row.activityTimeLabel ? (
+            <Text className="pl-0.5 text-xs tabular-nums text-foreground-muted">
+              {row.activityTimeLabel}
+            </Text>
+          ) : null}
+          {hasExpandableBody ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={expanded ? gt`Collapse preview` : gt`Expand preview`}
+              hitSlop={6}
+              onPress={(event) => {
+                event.stopPropagation();
+                void Haptics.selectionAsync();
+                props.onToggleExpand(row.key);
+              }}
+              className="size-7 items-center justify-center rounded-full active:bg-subtle"
+            >
+              <SymbolView
+                name={expanded ? "chevron.up" : "chevron.down"}
+                size={12}
+                tintColorClassName="accent-foreground-muted"
+              />
+            </Pressable>
+          ) : null}
+          {actionsMenuButton}
+        </View>
+      </View>
+
+      {/* Body: Prompt + live activity + reply, indented cleanly beneath the title */}
+      {hasExpandableBody ? (
+        <View className="gap-1.5 pl-[26px]">
+          {hasDistinctPromptAndReply ? (
+            <>
+              <Text
+                numberOfLines={expanded ? 6 : 1}
+                className="text-[12.5px] leading-[17.5px] text-foreground-muted"
+              >
+                {gt({
+                  context: "prefix before user's latest prompt in history",
+                })`You: ${{ text: promptText }}`}
+              </Text>
+              {activityPill}
+              <Text
+                numberOfLines={expanded ? 12 : 2}
+                className="text-[13px] leading-[18.5px] text-foreground-secondary"
+              >
+                {assistantText}
+              </Text>
+            </>
+          ) : (
+            <>
+              {activityPill}
+              {assistantText ? (
+                <Text
+                  numberOfLines={expanded ? 12 : 2}
+                  className="text-[13px] leading-[18.5px] text-foreground-secondary"
+                >
+                  {assistantText}
+                </Text>
+              ) : promptText ? (
+                <Text
+                  numberOfLines={expanded ? 8 : 2}
+                  className="text-[13px] leading-[18.5px] text-foreground-secondary"
+                >
+                  {gt({
+                    context: "prefix before user's latest prompt in history",
+                  })`You: ${{ text: promptText }}`}
+                </Text>
+              ) : row.summary ? (
+                <Text
+                  numberOfLines={expanded ? 10 : 2}
+                  className="text-[13px] leading-[18.5px] text-foreground-secondary"
+                >
+                  {row.summary.role === "user"
+                    ? gt({
+                        context: "prefix before user's latest prompt in history",
+                      })`You: ${{ text: row.summary.text }}`
+                    : row.summary.text}
+                </Text>
+              ) : null}
+            </>
+          )}
+        </View>
+      ) : null}
+
+      {/* Compact metadata footer: project + branch + environment on left, Visited time on right */}
+      {showWideFooter ? (
+        <View className="mt-0.5 flex-row items-center justify-between gap-3 pl-[26px]">
+          <View className="min-w-0 flex-1 flex-row items-center gap-2">
+            <Text
+              numberOfLines={1}
+              className="shrink text-[11.5px] font-t3-medium text-foreground-muted"
+            >
+              {row.projectDisplayTitle ?? gt`No project`}
+            </Text>
+            {row.branch ? (
+              <View className="max-w-[220px] flex-row items-center gap-1 rounded bg-subtle px-1.5 py-0.5">
+                <SymbolView
+                  name="arrow.triangle.branch"
+                  size={10}
+                  tintColorClassName="accent-foreground-muted"
+                />
+                <Text numberOfLines={1} className="shrink text-[11px] text-foreground-muted">
+                  {row.branch}
+                </Text>
+              </View>
+            ) : null}
+            {row.environmentLabel ? (
+              <Text numberOfLines={1} className="shrink text-[11.5px] text-foreground-muted">
+                {row.environmentLabel}
+              </Text>
+            ) : null}
           </View>
-        )}
+          {row.visitedTimeLabel ? (
+            <View className="shrink-0 flex-row items-center gap-1">
+              <SymbolView name="clock" size={11} tintColorClassName="accent-foreground-muted" />
+              <Text className="text-[11.5px] tabular-nums text-foreground-muted">
+                {gt({
+                  context: "when a thread was last visited in history",
+                })`Visited ${{ time: row.visitedTimeLabel }}`}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </Pressable>
+  ) : (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={[row.projectDisplayTitle, row.title, row.status?.label]
+        .filter(Boolean)
+        .join(", ")}
+      onPress={() => {
+        void Haptics.selectionAsync();
+        props.onSelect({ environmentId: row.environmentId, threadId: row.threadId });
+      }}
+      className="gap-1.5 rounded-2xl border border-border bg-card px-3.5 py-2.5 active:opacity-80"
+    >
+      {/* Row 1: Project + status + unread + time + actions */}
+      <View className="flex-row items-center gap-1.5">
+        {projectIcon}
         <Text
           numberOfLines={1}
           className="min-w-0 flex-1 text-xs font-t3-medium text-foreground-secondary"
         >
           {row.context ?? gt`No project`}
         </Text>
+        {statusPill}
+        {unreadPill}
         {row.activityTimeLabel ? (
           <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
             {row.activityTimeLabel}
           </Text>
         ) : null}
-        {menuActions.length > 0 ? (
-          <Menu actions={menuActions} onPressAction={handleMenuAction}>
-            <View
-              accessibilityRole="button"
-              accessibilityLabel={gt`Thread actions`}
-              className="size-6 items-center justify-center rounded-full"
-            >
-              <SymbolView name="ellipsis" size={14} tintColorClassName="accent-foreground-muted" />
-            </View>
-          </Menu>
-        ) : null}
+        {actionsMenuButton}
       </View>
 
       {/* Row 2: Unread dot + Thread title */}
       <View className="flex-row items-start gap-2">
         {isUnread ? <View className="mt-[7px] size-2 shrink-0 rounded-full bg-primary" /> : null}
         <Text
-          numberOfLines={2}
+          numberOfLines={expanded ? undefined : 2}
           className={cn(
             "min-w-0 flex-1 text-[15px] leading-[20px] text-foreground",
             isUnread ? "font-t3-bold" : "font-t3-medium",
@@ -447,83 +730,46 @@ function ThreadHistoryCard(props: {
         </Text>
       </View>
 
-      {/* Row 3: Semantic status pill + Unread/Read pill + Snoozed / Settled / Subtasks pills */}
-      {row.status ||
-      row.readState ||
-      row.isSnoozed ||
-      row.isSettled ||
-      row.activeSubtaskCount > 0 ? (
-        <View className="flex-row flex-wrap items-center gap-1.5">
-          {row.status && statusStyle ? (
-            <View
-              className={cn(
-                "flex-row items-center gap-1 rounded-full px-2 py-0.5",
-                statusStyle.pillClassName,
-              )}
-            >
-              <SymbolView
-                name={statusStyle.icon}
-                size={11}
-                tintColorClassName={statusStyle.tintColorClassName}
-              />
-              <Text className={cn("text-2xs font-t3-medium", statusStyle.textClassName)}>
-                {row.status.label}
-              </Text>
-            </View>
-          ) : null}
-          {row.readState === "unread" ? (
-            <View className="rounded-full bg-update px-2 py-0.5">
-              <Text className="text-2xs font-t3-bold text-update-foreground">
-                {gt({ context: "thread history read status" })`Unread`}
-              </Text>
-            </View>
-          ) : row.readState === "read" ? (
-            <View className="rounded-full bg-subtle px-2 py-0.5">
-              <Text className="text-2xs text-foreground-muted">
-                {gt({ context: "thread history read status" })`Read`}
-              </Text>
-            </View>
-          ) : null}
-          {row.isSnoozed ? (
-            <View className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5">
-              <SymbolView name="alarm" size={11} tintColorClassName="accent-foreground-muted" />
-              <Text className="text-2xs font-t3-medium text-foreground-secondary">
-                {gt({ context: "thread state" })`Snoozed`}
-              </Text>
-            </View>
-          ) : null}
-          {row.isSettled && !row.isSnoozed ? (
-            <View className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5">
-              <SymbolView
-                name="checkmark.circle"
-                size={11}
-                tintColorClassName="accent-foreground-muted"
-              />
-              <Text className="text-2xs font-t3-medium text-foreground-muted">
-                {gt({ context: "thread state" })`Settled`}
-              </Text>
-            </View>
-          ) : null}
-          {row.activeSubtaskCount > 0 ? (
-            <View className="flex-row items-center gap-1 rounded-full bg-update px-2 py-0.5">
-              <SymbolView name="bolt.circle" size={10} tintColorClassName="accent-info" />
-              <Text className="text-2xs font-t3-medium text-update-foreground">
-                {gt`${plural(
-                  { count: row.activeSubtaskCount },
-                  {
-                    one: part`${{ count: row.activeSubtaskCount }} subtask`,
-                    other: part`${{ count: row.activeSubtaskCount }} subtasks`,
-                  },
-                )}`}
-              </Text>
-            </View>
-          ) : null}
-        </View>
+      {/* Optional secondary badges (only when snoozed, settled, or running subtasks) */}
+      {hasSecondaryBadges ? (
+        <View className="flex-row flex-wrap items-center gap-1.5">{secondaryBadges}</View>
       ) : null}
 
-      {/* Row 4: Latest message preview */}
-      {row.summary ? (
-        <Text numberOfLines={3} className="text-[13px] leading-[18px] text-foreground-secondary">
+      {activityPill}
+
+      {/* Latest message preview */}
+      {expanded && hasDistinctPromptAndReply ? (
+        <View className="gap-1">
+          <Text numberOfLines={4} className="text-xs leading-[17px] text-foreground-muted">
+            {gt({
+              context: "prefix before user's latest prompt in history",
+            })`You: ${{ text: promptText }}`}
+          </Text>
+          <Text numberOfLines={8} className="text-[13px] leading-[18px] text-foreground-secondary">
+            {assistantText}
+          </Text>
+        </View>
+      ) : assistantText ? (
+        <Text
+          numberOfLines={expanded ? 8 : 2}
+          className="text-[13px] leading-[18px] text-foreground-secondary"
+        >
+          {assistantText}
+        </Text>
+      ) : promptText ? (
+        <Text
+          numberOfLines={expanded ? 6 : 2}
+          className="text-[13px] leading-[18px] text-foreground-secondary"
+        >
+          {gt({
+            context: "prefix before user's latest prompt in history",
+          })`You: ${{ text: promptText }}`}
+        </Text>
+      ) : row.summary ? (
+        <Text
+          numberOfLines={expanded ? 8 : 2}
+          className="text-[13px] leading-[18px] text-foreground-secondary"
+        >
           {row.summary.role === "user"
             ? gt({
                 context: "prefix before user's latest prompt in history",
@@ -532,11 +778,33 @@ function ThreadHistoryCard(props: {
         </Text>
       ) : null}
 
-      {/* Row 5: Visited timestamp when distinct */}
-      {row.visitedTimeLabel ? (
-        <View className="flex-row items-center justify-end gap-1">
-          <SymbolView name="clock" size={11} tintColorClassName="accent-foreground-muted" />
-          <Text className="text-xs tabular-nums text-foreground-muted">{row.visitedTimeLabel}</Text>
+      {/* Compact metadata footer when branch or distinct visited time exists */}
+      {showCompactFooter ? (
+        <View className="flex-row items-center justify-between gap-2 pt-0.5">
+          <View className="min-w-0 flex-1 flex-row items-center">
+            {row.branch ? (
+              <View className="max-w-[180px] flex-row items-center gap-1 rounded bg-subtle px-1.5 py-0.5">
+                <SymbolView
+                  name="arrow.triangle.branch"
+                  size={10}
+                  tintColorClassName="accent-foreground-muted"
+                />
+                <Text numberOfLines={1} className="shrink text-[11px] text-foreground-muted">
+                  {row.branch}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+          {row.visitedTimeLabel ? (
+            <View className="shrink-0 flex-row items-center gap-1">
+              <SymbolView name="clock" size={11} tintColorClassName="accent-foreground-muted" />
+              <Text className="text-[11.5px] tabular-nums text-foreground-muted">
+                {gt({
+                  context: "when a thread was last visited in history",
+                })`Visited ${{ time: row.visitedTimeLabel }}`}
+              </Text>
+            </View>
+          ) : null}
         </View>
       ) : null}
     </Pressable>
@@ -560,11 +828,15 @@ export function ThreadHistorySheet({
   const m = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const [containerWidth, setContainerWidth] = useState(windowWidth);
   const barOverlap = useBarOverlap();
   const selectDetail = useSelectWorkspaceDetail();
   const [customSnoozeThread, setCustomSnoozeThread] = useState<EnvironmentThreadShell | null>(null);
   const [openedNowIso] = useState(() => new Date().toISOString());
   const [searchQuery, setSearchQuery] = useState("");
+  const [expandAll, setExpandAll] = useState(false);
+  const [toggledExpandKeys, setToggledExpandKeys] = useState<ReadonlySet<string>>(() => new Set());
   const {
     renameThread,
     markThreadsUnread,
@@ -574,6 +846,10 @@ export function ThreadHistorySheet({
     unsnoozeThread,
     confirmCancelSubtasks,
   } = useThreadListActions();
+
+  const effectiveWidth = containerWidth > 0 ? containerWidth : windowWidth;
+  const isWide = effectiveWidth >= 700;
+  const isSingleRowControls = effectiveWidth >= 860;
 
   const params = route.params;
   const currentThread: ScopedThreadRef | null =
@@ -639,6 +915,24 @@ export function ThreadHistorySheet({
     mobileRowFilterSubject,
   );
   const isAllActive = selectedFilters.length === 0;
+  const hasActiveFilter =
+    selectedFilters.length > 0 || activeProjectKey !== null || searchQuery.trim().length > 0;
+
+  const horizontalInsetLeft = Math.max(insets.left, isWide ? 24 : 16);
+  const horizontalInsetRight = Math.max(insets.right, isWide ? 24 : 16);
+  const laneStyle = isWide
+    ? {
+        width: "100%" as const,
+        maxWidth: 1120,
+        alignSelf: "center" as const,
+        paddingLeft: horizontalInsetLeft,
+        paddingRight: horizontalInsetRight,
+      }
+    : {
+        width: "100%" as const,
+        paddingLeft: horizontalInsetLeft,
+        paddingRight: horizontalInsetRight,
+      };
 
   const handleToggleFilter = (key: ThreadHistoryFilterKey) => {
     void Haptics.selectionAsync();
@@ -665,6 +959,24 @@ export function ThreadHistorySheet({
     clearMobileThreadHistoryFilters();
     clearMobileThreadHistoryProject();
     setSearchQuery("");
+  };
+
+  const handleToggleExpandAll = () => {
+    void Haptics.selectionAsync();
+    setExpandAll((previous) => !previous);
+    setToggledExpandKeys(new Set());
+  };
+
+  const handleToggleCardExpand = (key: string) => {
+    setToggledExpandKeys((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
   };
 
   const handleSelectThread = (ref: ScopedThreadRef) => {
@@ -702,211 +1014,323 @@ export function ThreadHistorySheet({
     });
   };
 
+  const searchInputControl = (
+    <View
+      className={cn(
+        "h-9 flex-row items-center gap-2 rounded-xl border border-border bg-card px-2.5",
+        isSingleRowControls ? "min-w-[220px] max-w-[380px] flex-1" : "w-full",
+      )}
+    >
+      <SymbolView
+        name="magnifyingglass"
+        size={13}
+        tintColorClassName="accent-foreground-muted"
+        type="monochrome"
+      />
+      <TextInput
+        accessibilityLabel={gt`Search recent threads or projects`}
+        autoCorrect={false}
+        className="min-w-0 flex-1 py-0 text-[13.5px] text-foreground"
+        clearButtonMode="never"
+        cursorColorClassName="accent-focus"
+        onChangeText={setSearchQuery}
+        placeholder={
+          isWide
+            ? gt`Search titles, prompts, replies, projects, or branches…`
+            : gt`Search threads or projects…`
+        }
+        placeholderTextColorClassName="accent-placeholder"
+        returnKeyType="search"
+        selectionColorClassName="accent-focus/32"
+        value={searchQuery}
+      />
+      {searchQuery.length > 0 ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Clear search`}
+          hitSlop={8}
+          onPress={() => setSearchQuery("")}
+          className="size-6 items-center justify-center rounded-full active:opacity-70"
+        >
+          <SymbolView
+            name="xmark.circle.fill"
+            size={15}
+            tintColorClassName="accent-foreground-muted"
+          />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+
+  const statusFilterPills = (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: isAllActive }}
+        onPress={handleClearStatusFilters}
+        className={cn(
+          "flex-row items-center gap-1.5 rounded-full border px-2.5",
+          isWide ? "h-8" : "min-h-[30px] py-1",
+          isAllActive ? "border-primary bg-primary" : "border-border bg-card active:opacity-80",
+        )}
+      >
+        <Text
+          className={cn(
+            "text-xs",
+            isAllActive
+              ? "font-t3-semibold text-primary-foreground"
+              : "font-t3-medium text-foreground",
+          )}
+        >
+          {gt({ context: "thread history filter" })`All`}
+        </Text>
+        <Text
+          className={cn(
+            "text-2xs tabular-nums",
+            isAllActive ? "text-primary-foreground/80" : "text-foreground-muted",
+          )}
+        >
+          {counts.total}
+        </Text>
+      </Pressable>
+
+      {HISTORY_FILTER_OPTIONS.map((option) => {
+        const active = selectedFilters.includes(option.key);
+        const count = counts[option.key];
+        return (
+          <Pressable
+            key={option.key}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: active }}
+            onPress={() => handleToggleFilter(option.key)}
+            className={cn(
+              "flex-row items-center gap-1.5 rounded-full border px-2.5",
+              isWide ? "h-8" : "min-h-[30px] py-1",
+              active ? "border-primary bg-primary" : "border-border bg-card active:opacity-80",
+            )}
+          >
+            <SymbolView
+              name={active ? "checkmark" : option.icon}
+              size={active ? 11 : option.iconSize}
+              tintColorClassName={
+                active
+                  ? "accent-primary-foreground"
+                  : option.key === "unread" && count > 0
+                    ? "accent-info"
+                    : "accent-foreground-secondary"
+              }
+            />
+            <Text
+              className={cn(
+                "text-xs",
+                active
+                  ? "font-t3-semibold text-primary-foreground"
+                  : "font-t3-medium text-foreground",
+              )}
+            >
+              {m(option.label)}
+            </Text>
+            <Text
+              className={cn(
+                "text-2xs tabular-nums",
+                active ? "text-primary-foreground/80" : "text-foreground-muted",
+              )}
+            >
+              {count}
+            </Text>
+          </Pressable>
+        );
+      })}
+
+      {hasActiveFilter ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={handleResetAllFilters}
+          className={cn(
+            "flex-row items-center rounded-full border border-border bg-subtle px-2.5 active:opacity-80",
+            isWide ? "h-8" : "min-h-[30px] py-1",
+          )}
+        >
+          <Text className="text-xs font-t3-medium text-foreground-secondary">
+            {gt({ context: "verb, clear active filters" })`Reset`}
+          </Text>
+        </Pressable>
+      ) : null}
+    </>
+  );
+
+  const projectFilterPills = (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: activeProjectKey === null }}
+        onPress={handleClearProject}
+        className={cn(
+          "flex-row items-center gap-1.5 rounded-full border px-2.5",
+          isWide ? "h-7" : "min-h-[28px] py-0.5",
+          activeProjectKey === null
+            ? "border-foreground/30 bg-subtle"
+            : "border-border bg-card active:opacity-80",
+        )}
+      >
+        <Text
+          className={cn(
+            "text-xs",
+            activeProjectKey === null
+              ? "font-t3-semibold text-foreground"
+              : "font-t3-medium text-foreground-secondary",
+          )}
+        >
+          {gt({ context: "project filter option showing all projects" })`All projects`}
+        </Text>
+      </Pressable>
+      {projectFilterOptions.map((option) => {
+        const active = activeProjectKey === option.key;
+        return (
+          <Pressable
+            key={option.key}
+            accessibilityRole="button"
+            accessibilityState={{ selected: active }}
+            onPress={() => handleToggleProject(option.key)}
+            className={cn(
+              "flex-row items-center gap-1.5 rounded-full border px-2.5",
+              isWide ? "h-7 max-w-[220px]" : "min-h-[28px] max-w-[180px] py-0.5",
+              active ? "border-primary bg-primary" : "border-border bg-card active:opacity-80",
+            )}
+          >
+            <ProjectFavicon
+              environmentId={option.project.environmentId}
+              size={13}
+              projectTitle={option.project.title}
+              workspaceRoot={option.project.workspaceRoot}
+              faviconPath={option.project.faviconPath}
+              projectIcon={option.project.projectIcon}
+            />
+            <Text
+              numberOfLines={1}
+              className={cn(
+                "shrink text-xs",
+                active
+                  ? "font-t3-semibold text-primary-foreground"
+                  : "font-t3-medium text-foreground",
+              )}
+            >
+              {option.title}
+            </Text>
+            <Text
+              className={cn(
+                "text-2xs tabular-nums",
+                active ? "text-primary-foreground/80" : "text-foreground-muted",
+              )}
+            >
+              {option.count}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </>
+  );
+
+  const hasProjectFilterRow = projectFilterOptions.length > 1 || activeProjectKey !== null;
+
+  const headerSubtitle =
+    rows.length > 0
+      ? hasActiveFilter
+        ? `${filteredRows.length} / ${rows.length}`
+        : String(rows.length)
+      : undefined;
+
   return (
     <ScreenContent>
       <SheetHeader
         title={gt({ context: "button that lists recently opened threads" })`History`}
+        subtitle={headerSubtitle}
+        actions={
+          rows.length > 0
+            ? [
+                {
+                  icon: expandAll
+                    ? "arrow.down.right.and.arrow.up.left"
+                    : "arrow.up.left.and.arrow.down.right",
+                  accessibilityLabel: expandAll ? gt`Collapse previews` : gt`Expand previews`,
+                  onPress: handleToggleExpandAll,
+                },
+              ]
+            : undefined
+        }
         onClose={() => navigation.goBack()}
       />
-      <View className="flex-1 bg-sheet" style={{ paddingTop: barOverlap }}>
+      <View
+        className="flex-1 bg-sheet"
+        style={{ paddingTop: barOverlap }}
+        onLayout={(event) => {
+          const nextWidth = Math.round(event.nativeEvent.layout.width);
+          if (nextWidth > 0 && nextWidth !== containerWidth) {
+            setContainerWidth(nextWidth);
+          }
+        }}
+      >
         {rows.length > 0 ? (
-          <View className="gap-2 border-b border-border pt-1 pb-2.5">
-            <View className="px-4">
-              <View className="min-h-10 flex-row items-center gap-2 rounded-xl border border-border bg-card px-3">
-                <SymbolView
-                  name="magnifyingglass"
-                  size={14}
-                  tintColorClassName="accent-foreground-muted"
-                  type="monochrome"
-                />
-                <AppTextInput
-                  accessibilityLabel={gt`Search recent threads or projects`}
-                  className="min-h-9 min-w-0 flex-1 text-sm text-foreground"
-                  clearButtonMode="never"
-                  onChangeText={setSearchQuery}
-                  placeholder={gt`Search threads or projects…`}
-                  returnKeyType="search"
-                  value={searchQuery}
-                />
-                {searchQuery.length > 0 ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={gt`Clear search`}
-                    hitSlop={8}
-                    onPress={() => setSearchQuery("")}
-                    className="size-6 items-center justify-center rounded-full active:opacity-70"
+          <View className="border-b border-border pt-1 pb-2">
+            {isSingleRowControls ? (
+              <View className="gap-1.5" style={laneStyle}>
+                <View className="flex-row items-center gap-2.5">
+                  {searchInputControl}
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    className="min-w-0 shrink grow-0"
+                    contentContainerClassName="flex-row items-center gap-1.5"
                   >
-                    <SymbolView
-                      name="xmark.circle.fill"
-                      size={15}
-                      tintColorClassName="accent-foreground-muted"
-                    />
-                  </Pressable>
+                    {statusFilterPills}
+                  </ScrollView>
+                </View>
+
+                {hasProjectFilterRow ? (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerClassName="flex-row items-center gap-1.5"
+                  >
+                    {projectFilterPills}
+                  </ScrollView>
                 ) : null}
               </View>
-            </View>
+            ) : (
+              <View className="gap-1.5">
+                <View style={laneStyle}>{searchInputControl}</View>
 
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerClassName="flex-row items-center gap-2 px-4"
-            >
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ selected: isAllActive }}
-                onPress={handleClearStatusFilters}
-                className={cn(
-                  "min-h-[34px] flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
-                  isAllActive
-                    ? "border-primary bg-primary"
-                    : "border-border bg-card active:opacity-80",
-                )}
-              >
-                <Text
-                  className={cn(
-                    "text-xs",
-                    isAllActive
-                      ? "font-t3-semibold text-primary-foreground"
-                      : "font-t3-medium text-foreground",
-                  )}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    paddingLeft: horizontalInsetLeft,
+                    paddingRight: horizontalInsetRight,
+                  }}
                 >
-                  {gt({ context: "thread history filter" })`All`}
-                </Text>
-                <Text
-                  className={cn(
-                    "text-2xs tabular-nums",
-                    isAllActive ? "text-primary-foreground/80" : "text-foreground-muted",
-                  )}
-                >
-                  {counts.total}
-                </Text>
-              </Pressable>
+                  {statusFilterPills}
+                </ScrollView>
 
-              {HISTORY_FILTER_OPTIONS.map((option) => {
-                const active = selectedFilters.includes(option.key);
-                const count = counts[option.key];
-                return (
-                  <Pressable
-                    key={option.key}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: active }}
-                    onPress={() => handleToggleFilter(option.key)}
-                    className={cn(
-                      "min-h-[34px] flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
-                      active
-                        ? "border-primary bg-primary"
-                        : "border-border bg-card active:opacity-80",
-                    )}
+                {hasProjectFilterRow ? (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      paddingLeft: horizontalInsetLeft,
+                      paddingRight: horizontalInsetRight,
+                    }}
                   >
-                    <SymbolView
-                      name={active ? "checkmark" : option.icon}
-                      size={active ? 11 : option.iconSize}
-                      tintColorClassName={
-                        active
-                          ? "accent-primary-foreground"
-                          : option.key === "unread" && count > 0
-                            ? "accent-info"
-                            : "accent-foreground-secondary"
-                      }
-                    />
-                    <Text
-                      className={cn(
-                        "text-xs",
-                        active
-                          ? "font-t3-semibold text-primary-foreground"
-                          : "font-t3-medium text-foreground",
-                      )}
-                    >
-                      {m(option.label)}
-                    </Text>
-                    <Text
-                      className={cn(
-                        "text-2xs tabular-nums",
-                        active ? "text-primary-foreground/80" : "text-foreground-muted",
-                      )}
-                    >
-                      {count}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-
-            {projectFilterOptions.length > 1 || activeProjectKey !== null ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerClassName="flex-row items-center gap-1.5 px-4"
-              >
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: activeProjectKey === null }}
-                  onPress={handleClearProject}
-                  className={cn(
-                    "min-h-[30px] flex-row items-center gap-1.5 rounded-full border px-2.5 py-1",
-                    activeProjectKey === null
-                      ? "border-foreground/30 bg-subtle"
-                      : "border-border bg-card active:opacity-80",
-                  )}
-                >
-                  <Text
-                    className={cn(
-                      "text-xs",
-                      activeProjectKey === null
-                        ? "font-t3-semibold text-foreground"
-                        : "font-t3-medium text-foreground-secondary",
-                    )}
-                  >
-                    {gt({ context: "project filter option showing all projects" })`All projects`}
-                  </Text>
-                </Pressable>
-                {projectFilterOptions.map((option) => {
-                  const active = activeProjectKey === option.key;
-                  return (
-                    <Pressable
-                      key={option.key}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: active }}
-                      onPress={() => handleToggleProject(option.key)}
-                      className={cn(
-                        "min-h-[30px] max-w-[180px] flex-row items-center gap-1.5 rounded-full border px-2.5 py-1",
-                        active
-                          ? "border-primary bg-primary"
-                          : "border-border bg-card active:opacity-80",
-                      )}
-                    >
-                      <ProjectFavicon
-                        environmentId={option.project.environmentId}
-                        size={14}
-                        projectTitle={option.project.title}
-                        workspaceRoot={option.project.workspaceRoot}
-                        faviconPath={option.project.faviconPath}
-                        projectIcon={option.project.projectIcon}
-                      />
-                      <Text
-                        numberOfLines={1}
-                        className={cn(
-                          "shrink text-xs",
-                          active
-                            ? "font-t3-semibold text-primary-foreground"
-                            : "font-t3-medium text-foreground",
-                        )}
-                      >
-                        {option.title}
-                      </Text>
-                      <Text
-                        className={cn(
-                          "text-2xs tabular-nums",
-                          active ? "text-primary-foreground/80" : "text-foreground-muted",
-                        )}
-                      >
-                        {option.count}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            ) : null}
+                    {projectFilterPills}
+                  </ScrollView>
+                ) : null}
+              </View>
+            )}
           </View>
         ) : null}
 
@@ -943,30 +1367,41 @@ export function ThreadHistorySheet({
             keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator
-            contentContainerClassName="gap-2.5 px-4 pt-3"
             contentContainerStyle={{
+              alignItems: "center",
+              paddingTop: 10,
               paddingBottom: Math.max(insets.bottom, 20) + 16,
             }}
           >
-            {filteredRows.map((row) => (
-              <ThreadHistoryCard
-                key={row.key}
-                row={row}
-                shell={shellsByKey.get(row.key) ?? null}
-                serverConfig={serverConfigs.get(row.environmentId) ?? null}
-                nowIso={openedNowIso}
-                onSelect={handleSelectThread}
-                onRename={renameThread}
-                onMarkUnread={(shell) => void markThreadsUnread([shell])}
-                onSettle={(shell) => void settleThread(shell)}
-                onUnsettle={(shell) => void unsettleThread(shell)}
-                onSnooze={(shell, until) => void snoozeThread(shell, until)}
-                onOpenCustomSnooze={setCustomSnoozeThread}
-                onUnsnooze={(shell) => void unsnoozeThread(shell)}
-                onCancelSubtasks={confirmCancelSubtasks}
-                onEditProject={handleEditProject}
-              />
-            ))}
+            <View className={isWide ? "gap-2" : "gap-2.5"} style={laneStyle}>
+              {filteredRows.map((row) => {
+                const cardExpanded = expandAll
+                  ? !toggledExpandKeys.has(row.key)
+                  : toggledExpandKeys.has(row.key);
+                return (
+                  <ThreadHistoryCard
+                    key={row.key}
+                    row={row}
+                    shell={shellsByKey.get(row.key) ?? null}
+                    serverConfig={serverConfigs.get(row.environmentId) ?? null}
+                    nowIso={openedNowIso}
+                    isWide={isWide}
+                    expanded={cardExpanded}
+                    onToggleExpand={handleToggleCardExpand}
+                    onSelect={handleSelectThread}
+                    onRename={renameThread}
+                    onMarkUnread={(shell) => void markThreadsUnread([shell])}
+                    onSettle={(shell) => void settleThread(shell)}
+                    onUnsettle={(shell) => void unsettleThread(shell)}
+                    onSnooze={(shell, until) => void snoozeThread(shell, until)}
+                    onOpenCustomSnooze={setCustomSnoozeThread}
+                    onUnsnooze={(shell) => void unsnoozeThread(shell)}
+                    onCancelSubtasks={confirmCancelSubtasks}
+                    onEditProject={handleEditProject}
+                  />
+                );
+              })}
+            </View>
           </ScrollView>
         )}
       </View>

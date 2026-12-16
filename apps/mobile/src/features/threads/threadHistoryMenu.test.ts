@@ -381,5 +381,56 @@ describe("buildThreadHistoryMenuItems", () => {
       readState: "read",
       isSnoozed: true,
     });
+
+    const richPreviews = new Map<string, OrchestrationV2ThreadHistoryPreview>([
+      [
+        threadKey({ environmentId: envA, threadId: thread1 }),
+        {
+          role: "assistant",
+          text: "Finished the iPad full-screen history modal layout.",
+          latestUserText: "Make the History popover use the whole iPad screen.",
+          latestAssistantText: "Finished the iPad full-screen history modal layout.",
+          activeActivity: "Read: apps/mobile/src/features/threads/ThreadHistorySheet.tsx",
+          updatedAt: "2026-12-02T13:59:00.000Z",
+        },
+      ],
+    ]);
+    const richRows = buildMobileThreadHistoryRows({
+      history: [
+        {
+          environmentId: envA,
+          threadId: thread1,
+          projectId: projA,
+          title: "iPad history layout",
+          visitedAt: Date.parse("2026-12-02T13:50:00.000Z"),
+        },
+      ],
+      shells: [
+        {
+          environmentId: envA,
+          id: thread1,
+          projectId: projA,
+          title: "iPad history layout",
+          branch: "custom",
+          archivedAt: null,
+          deletedAt: null,
+          runtime: null,
+          latestRun: null,
+        },
+      ],
+      hiddenThreadKeys: new Set(),
+      hidingAnywhere: false,
+      currentThread: null,
+      projects: [],
+      environmentLabelsById: new Map([[envA, "Mac Mini"]]),
+      previewsByThreadKey: richPreviews,
+      nowMs,
+    });
+    expect(richRows[0]).toMatchObject({
+      branch: "custom",
+      latestUserText: "Make the History popover use the whole iPad screen.",
+      latestAssistantText: "Finished the iPad full-screen history modal layout.",
+      activeActivity: "Read: apps/mobile/src/features/threads/ThreadHistorySheet.tsx",
+    });
   });
 });

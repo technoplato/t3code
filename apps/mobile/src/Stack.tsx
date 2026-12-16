@@ -856,7 +856,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     }),
     ThreadHistory: createNativeStackScreen({
       screen: ThreadHistorySheet,
-      options: sheetRoute({ detent: "full", android: "card", itemStyle: "editor" }),
+      options: modalRoute({ header: "glass", itemStyle: "editor" }),
     }),
     ThreadSearch: createNativeStackScreen({
       screen: ThreadSearchSheet,
