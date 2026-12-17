@@ -75,6 +75,10 @@ export type ResolvedProviderInstanceEnvironment = ReadonlyArray<
 export const ProviderUsageAccess = Schema.Literals(["allowed", "denied"]);
 export type ProviderUsageAccess = typeof ProviderUsageAccess.Type;
 
+/** Role this instance plays in unified multi-account model routing. */
+export const ProviderRoutingTier = Schema.Literals(["credits", "subscription", "excluded"]);
+export type ProviderRoutingTier = typeof ProviderRoutingTier.Type;
+
 /** Drivers decode their own config; unknown-driver envelopes round-trip verbatim across versions. */
 export const ProviderInstanceConfig = Schema.Struct({
   driver: ProviderDriverKind,
@@ -83,6 +87,7 @@ export const ProviderInstanceConfig = Schema.Struct({
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),
+  routingTier: Schema.optionalKey(ProviderRoutingTier),
   config: Schema.optionalKey(Schema.Unknown),
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;

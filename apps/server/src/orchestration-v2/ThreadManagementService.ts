@@ -87,6 +87,7 @@ import {
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ProviderRouting from "../provider/ProviderRoutingService.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -910,10 +911,64 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const routingOption = yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService);
+
+  const routeCommandModelSelection = (
+    command: OrchestrationV2ServerCommand,
+  ): Effect.Effect<OrchestrationV2ServerCommand> => {
+    if (Option.isNone(routingOption)) {
+      return Effect.succeed(command);
+    }
+    const routing = routingOption.value;
+    if (command.type === "thread.create") {
+      return routing
+        .resolveModelSelection({
+          modelSelection: command.modelSelection,
+          projectId: command.projectId,
+        })
+        .pipe(
+          Effect.map((resolved) =>
+            resolved.routed ? { ...command, modelSelection: resolved.modelSelection } : command,
+          ),
+          Effect.orElseSucceed(() => command),
+        );
+    }
+    if (command.type === "message.dispatch") {
+      if (String(command.commandId).startsWith("routing-failover:")) {
+        return Effect.succeed(command);
+      }
+      return orchestrator.getThreadRecords(command.threadId, ["runs"]).pipe(
+        Effect.flatMap((projection) => {
+          const requestedSelection = command.modelSelection ?? projection.thread.modelSelection;
+          const hasExecutedRun = projection.runs.length > 0;
+          return routing
+            .resolveModelSelection({
+              modelSelection: requestedSelection,
+              projectId: projection.thread.projectId,
+              preferStickyInstanceId: hasExecutedRun
+                ? projection.thread.modelSelection.instanceId
+                : undefined,
+            })
+            .pipe(
+              Effect.map((resolved) =>
+                resolved.routed ? { ...command, modelSelection: resolved.modelSelection } : command,
+              ),
+            );
+        }),
+        Effect.orElseSucceed(() => command),
+      );
+    }
+    return Effect.succeed(command);
+  };
+
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) => {
     const result = ensureCommandTranscripts(command).pipe(
-      Effect.andThen(assertDispatchTargetEnabled(command)),
-      Effect.andThen(orchestrator.dispatch(command)),
+      Effect.andThen(routeCommandModelSelection(command)),
+      Effect.flatMap((routedCommand) =>
+        assertDispatchTargetEnabled(routedCommand).pipe(
+          Effect.andThen(orchestrator.dispatch(routedCommand)),
+        ),
+      ),
     );
     if (!observe || command.type !== "thread.visit" || !command.opened) return result;
     return result.pipe(

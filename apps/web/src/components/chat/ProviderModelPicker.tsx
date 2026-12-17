@@ -1,11 +1,13 @@
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  DEFAULT_SERVER_SETTINGS,
   type ProviderInstanceId,
   type EnvironmentId,
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
-import { RegistryContext } from "@effect/atom-react";
+import { isPooledRoutingInstance } from "@t3tools/client-runtime/unified-model-catalog";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { T, useGT, plural, part } from "gt-react";
 import {
   createContext,
@@ -167,8 +169,22 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const size = props.size ?? "sm";
   const docked = props.effortColumn !== undefined;
 
+  const envServerSettings = useAtomValue(
+    props.environmentId !== null
+      ? serverEnvironment.settingsValueAtom(props.environmentId)
+      : serverEnvironment.settingsValueAtom("" as EnvironmentId),
+  );
+  const effectiveServerSettings =
+    props.environmentId !== null ? (envServerSettings ?? DEFAULT_SERVER_SETTINGS) : undefined;
   const activeEntry =
     props.instanceEntries.find((entry) => entry.instanceId === props.activeInstanceId) ?? null;
+  const isActivePooled =
+    activeEntry !== null &&
+    isPooledRoutingInstance({
+      instanceId: activeEntry.instanceId,
+      provider: activeEntry.snapshot,
+      settings: effectiveServerSettings,
+    });
 
   const activeInstanceId = props.activeInstanceId;
   const selectedInstanceOptions = props.modelOptionsByInstance.get(activeInstanceId) ?? [];
@@ -193,7 +209,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     ? withUnavailable(getDisplayModelName(selectedModel), selectedModel.isUnavailable)
     : triggerTitle;
   const showInstanceBadge =
-    activeEntry !== null && shouldShowInstanceBadge(activeEntry, props.instanceEntries);
+    !isActivePooled &&
+    activeEntry !== null &&
+    shouldShowInstanceBadge(activeEntry, props.instanceEntries);
 
   const setIsMenuOpen = (open: boolean) => {
     props.onOpenChange?.(open);

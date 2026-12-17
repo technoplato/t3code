@@ -61,6 +61,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProviderRouting from "../provider/ProviderRoutingService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -1572,10 +1573,23 @@ const make = Effect.gen(function* () {
       }
 
       const launchReceipt = yield* readReceipt(input, input.commandId);
+      const routingOption = yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService);
+      const effectiveModelSelection =
+        Option.isNone(launchReceipt) && Option.isSome(routingOption)
+          ? yield* routingOption.value
+              .resolveModelSelection({
+                modelSelection: input.modelSelection,
+                projectId: input.projectId,
+              })
+              .pipe(
+                Effect.map((resolved) => resolved.modelSelection),
+                Effect.orElseSucceed(() => input.modelSelection),
+              )
+          : input.modelSelection;
       yield* threads.assertProviderInstanceEnabled({
         projectId: input.projectId,
         commandId: input.commandId,
-        instanceId: input.modelSelection.instanceId,
+        instanceId: effectiveModelSelection.instanceId,
       });
       // Recover ids from accepted launch receipts before allocating; retries have no client id and new ids collide with receipts.
       const reusableLaunchReceipt =
@@ -1671,7 +1685,7 @@ const make = Effect.gen(function* () {
               projectId: input.projectId,
               title: input.title,
               ...(input.titleRenamed === true ? { titleRenamed: true } : {}),
-              modelSelection: input.modelSelection,
+              modelSelection: effectiveModelSelection,
               runtimeMode: input.runtimeMode,
               interactionMode: input.interactionMode,
               branch: initialBranch,
@@ -1725,7 +1739,7 @@ const make = Effect.gen(function* () {
               type: "message.dispatch",
               commandId: messageCommandId,
               threadId,
-              modelSelection: input.modelSelection,
+              modelSelection: effectiveModelSelection,
               dispatchMode: { type: "defer_start", workspaceStrategy },
               createdBy: input.createdBy,
               creationSource: input.creationSource,

@@ -130,6 +130,7 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProviderRouting from "../provider/ProviderRoutingService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -1964,6 +1965,33 @@ const make = Effect.gen(function* () {
     const requestedDriver = input.target?.driverKind;
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
     let instanceId = requestedInstanceId;
+    let routedModelOverride: string | undefined;
+
+    if (instanceId === undefined) {
+      const routingOption = yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService);
+      if (Option.isSome(routingOption) && input.target?.model !== undefined) {
+        const healthyRoutableProviders = input.providers.filter(
+          (provider) =>
+            orchestrationCapableInstanceIds.has(provider.instanceId) &&
+            providerConstraints(provider, true).length === 0,
+        );
+        const routed = yield* routingOption.value.resolveModelSelection({
+          modelSelection: {
+            instanceId: input.parent.thread.modelSelection.instanceId,
+            model: input.target.model,
+          },
+          projectId:
+            input.skipProjectEnablementFilter === true ? undefined : input.parent.thread.projectId,
+          driverKind: requestedDriver,
+          providersOverride: healthyRoutableProviders,
+          explicitInstanceRequested: false,
+        });
+        if (routed.choice !== null) {
+          instanceId = routed.choice.instanceId;
+          routedModelOverride = routed.choice.model;
+        }
+      }
+    }
 
     if (instanceId === undefined && requestedDriver !== undefined) {
       const candidates = input.providers.filter(
@@ -2035,7 +2063,7 @@ const make = Effect.gen(function* () {
     }
 
     const inheritedSelection = input.parent.thread.modelSelection;
-    const requestedModel = input.target?.model;
+    const requestedModel = routedModelOverride ?? input.target?.model;
     const antigravityTarget =
       requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
     const model =

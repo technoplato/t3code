@@ -76,6 +76,7 @@ const withoutPresentation = ({
   displayName: _displayName,
   accentColor: _accentColor,
   usageAccess: _usageAccess,
+  routingTier: _routingTier,
   ...runtime
 }: ProviderInstanceConfig) => runtime;
 

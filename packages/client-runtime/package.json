@@ -827,6 +827,10 @@
       "types": "./src/providerQuotaRemaining.ts",
       "default": "./src/providerQuotaRemaining.ts"
     },
+    "./unified-model-catalog": {
+      "types": "./src/unifiedModelCatalog.ts",
+      "default": "./src/unifiedModelCatalog.ts"
+    },
     "./state/usage-limit-accounts": {
       "types": "./src/state/usageLimitAccounts.ts",
       "default": "./src/state/usageLimitAccounts.ts"

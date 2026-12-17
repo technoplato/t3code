@@ -47,6 +47,7 @@ const UsageBucket = Schema.Struct({
   window: Schema.optional(Schema.String),
   remaining_fraction: Schema.optional(Schema.Number),
   reset_time: Schema.optional(Schema.String),
+  disabled: Schema.optional(Schema.Boolean),
 });
 
 const UsageOutput = Schema.Struct({
@@ -92,7 +93,10 @@ function antigravityUsageOutputToLimits(
   const windows: ServerProviderUsageWindow[] = [];
   for (const group of decoded.value.command.data.groups) {
     const name = group.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
-    for (const bucket of group.buckets ?? []) {
+    const groupBuckets = group.buckets ?? [];
+    const hasEnabledBucket = groupBuckets.some((bucket) => bucket.disabled !== true);
+    for (const bucket of groupBuckets) {
+      if (bucket.disabled === true && hasEnabledBucket) continue;
       const fraction = bucket.remaining_fraction;
       if (fraction === undefined || !Number.isFinite(fraction)) continue;
       const window = WINDOWS[bucket.window ?? ""];

@@ -2,12 +2,17 @@ import { T, useGT, useLocale, useMessages, plural, part } from "gt-react";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  DEFAULT_SERVER_SETTINGS,
   type ProviderInstanceId,
   type EnvironmentId,
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
+import {
+  buildUnifiedModelCatalog,
+  type UnifiedModelEntry,
+} from "@t3tools/client-runtime/unified-model-catalog";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -45,9 +50,11 @@ import { formatQuotaResetShort } from "@t3tools/shared/usageLimitsCopy";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
 import { getProviderStatusMessage, hasProviderSetup } from "./ProviderStatusBanner";
 import {
+  modelPickerGroupHeaderKey,
   modelPickerLegacySectionKey,
   modelPickerModelKey,
   modelPickerSubProviderSectionKey,
+  parseModelPickerGroupHeaderKey,
   parseModelPickerLegacySectionKey,
   parseModelPickerModelKey,
 } from "./modelPickerKeys";
@@ -65,7 +72,7 @@ import { useOwnerWindow } from "../../lib/ownerWindow";
 import { registerModelPickerContent } from "../../modelPickerVisibility";
 import { localLimitAccountsView, useLatestLimitAccountsView } from "../usage/limitAccountsSync";
 import { readUsagePagePreferences } from "../usage/usagePagePreferences";
-import { primaryServerKeybindingsAtom } from "../../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import {
   modelPickerJumpCommandForIndex,
   modelPickerJumpIndexFromCommand,
@@ -193,6 +200,15 @@ const MODEL_LIST_ESTIMATED_ITEM_SIZE = 32;
 const ROW_UNITS = 8;
 const ROW_SEPARATOR_UNITS = 0.5;
 const LIST_CHROME_UNITS = 15.5;
+
+function formatCompactResetDelta(deltaMs: number): string | null {
+  if (!Number.isFinite(deltaMs) || deltaMs <= 0) return null;
+  const totalMinutes = Math.max(1, Math.round(deltaMs / 60_000));
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const totalHours = Math.round(totalMinutes / 60);
+  if (totalHours < 48) return `${totalHours}h`;
+  return `${Math.round(totalHours / 24)}d`;
+}
 
 function ModelListSeparator() {
   return <div className="h-0.5" />;
@@ -402,6 +418,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     onRequestClose,
     onOpenProviderSetup,
   } = props;
+  const envServerSettings = useAtomValue(
+    props.environmentId !== null
+      ? serverEnvironment.settingsValueAtom(props.environmentId)
+      : serverEnvironment.settingsValueAtom("" as EnvironmentId),
+  );
+  const effectiveServerSettings =
+    props.environmentId !== null ? (envServerSettings ?? DEFAULT_SERVER_SETTINGS) : null;
   const quotaNow = useQuotaNow();
   // Read once per open: the Usage page saves it, and the picker never shows both at once.
   const [localLimitAccounts] = useState(() => localLimitAccountsView(readUsagePagePreferences()));
@@ -692,8 +715,112 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   );
   const isLocked = lockedProvider !== null;
   const isSearching = searchQuery.trim().length > 0;
+  const unifiedCatalog = effectiveServerSettings
+    ? buildUnifiedModelCatalog({
+        providers: instanceEntries
+          .filter((entry) => matchesLockedProvider(entry))
+          .map((entry) => entry.snapshot),
+        settings: effectiveServerSettings,
+        projectId: null,
+        nowMs: quotaNow,
+        includeAllModels: isSearching,
+        lockedProvider,
+      })
+    : {
+        enabled: false,
+        groups: [],
+        models: [],
+        pooledInstanceIds: new Set<ProviderInstanceId>(),
+      };
+  const isUnifiedRoutingActive = unifiedCatalog.enabled && unifiedCatalog.models.length > 0;
+  const unifiedEntryByKey = new Map<string, UnifiedModelEntry>(
+    unifiedCatalog.models.map(
+      (entry) => [modelPickerModelKey(entry.instanceId, entry.slug), entry] as const,
+    ),
+  );
+  const unifiedGroupLabelByHeaderKey = new Map<string, string>(
+    unifiedCatalog.groups.map(
+      (group) => [modelPickerGroupHeaderKey(group.groupKey), group.groupLabel] as const,
+    ),
+  );
+  const toUnifiedPickerItem = (entry: UnifiedModelEntry): ModelPickerItem => {
+    const sourceEntry = entryByInstanceId.get(entry.instanceId);
+    return {
+      slug: entry.slug,
+      name: entry.name,
+      ...(entry.shortName ? { shortName: entry.shortName } : {}),
+      ...(entry.subProvider ? { subProvider: entry.subProvider } : {}),
+      ...(entry.isLegacy ? { isLegacy: true } : {}),
+      instanceId: entry.instanceId,
+      driverKind: entry.driverKind,
+      instanceDisplayName: entry.pooled
+        ? entry.groupLabel
+        : (sourceEntry?.displayName ?? entry.instanceDisplayName),
+      ...(!entry.pooled && sourceEntry?.accentColor
+        ? { instanceAccentColor: sourceEntry.accentColor }
+        : {}),
+      ...(!entry.pooled && sourceEntry?.acpRegistryAgentId
+        ? { acpRegistryAgentId: sourceEntry.acpRegistryAgentId }
+        : {}),
+      ...(!entry.pooled && sourceEntry?.acpRegistryIconUrl
+        ? { acpRegistryIconUrl: sourceEntry.acpRegistryIconUrl }
+        : {}),
+      ...(sourceEntry?.continuationGroupKey
+        ? { continuationGroupKey: sourceEntry.continuationGroupKey }
+        : {}),
+    };
+  };
+  const unifiedMatchedActiveKey = isUnifiedRoutingActive
+    ? (() => {
+        const matched = unifiedCatalog.models.find((entry) =>
+          entry.pooled
+            ? entry.driverKind === activeEntry?.driverKind && entry.slug === activeModelSlug
+            : entry.instanceId === props.activeInstanceId && entry.slug === activeModelSlug,
+        );
+        return matched ? modelPickerModelKey(matched.instanceId, matched.slug) : activeModelKey;
+      })()
+    : activeModelKey;
+  const effectiveActiveModelKey = unifiedMatchedActiveKey;
+  const unifiedQuotaFor = (entry: UnifiedModelEntry) => {
+    if (!entry.pooled) {
+      return modelQuota(entry.instanceId, entry.slug);
+    }
+    const resetShort =
+      entry.nextResetAtMs !== null ? formatCompactResetDelta(entry.nextResetAtMs - quotaNow) : null;
+    if (entry.allExhausted) {
+      return {
+        quotaShort: resetShort ? gt`Reset ${{ time: resetShort }}` : gt`Spent`,
+        quotaFull: resetShort
+          ? gt`All pooled accounts are exhausted. Next reset in ${{ time: resetShort }}.`
+          : gt`All pooled accounts for this model are currently exhausted.`,
+        quotaTone: "exhausted" as const,
+        quotaStale: false,
+      };
+    }
+    if (
+      entry.creditLaneCount > 0 &&
+      (effectiveServerSettings?.modelRouting.preferApiCreditsFirst ?? true)
+    ) {
+      return {
+        quotaShort: gt`Credits`,
+        quotaFull: gt`Uses complementary API credits first (${{ available: entry.availableAccountCount }}/${{ total: entry.totalAccountCount }} pool slots ready).`,
+        quotaTone: "remaining" as const,
+        quotaStale: false,
+      };
+    }
+    if (entry.totalAccountCount > 1) {
+      const counts = `${entry.availableAccountCount}/${entry.totalAccountCount}`;
+      return {
+        quotaShort: resetShort ? `${counts} · ${resetShort}` : counts,
+        quotaFull: gt`${{ available: entry.availableAccountCount }} of ${{ total: entry.totalAccountCount }} accounts available; routing soonest expiring first.`,
+        quotaTone: entry.availableAccountCount <= 1 ? ("low" as const) : ("remaining" as const),
+        quotaStale: false,
+      };
+    }
+    return modelQuota(entry.instanceId, entry.slug);
+  };
   const selectedTabQuotaHeader = (() => {
-    if (isSearching || selectedInstanceId === "favorites") return null;
+    if (isUnifiedRoutingActive || isSearching || selectedInstanceId === "favorites") return null;
     const entry = entryByInstanceId.get(selectedInstanceId);
     const quota = quotaByInstanceId.get(selectedInstanceId);
     if (!entry || !quota) return null;
@@ -767,10 +894,26 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     }
     return [...available, ...disabled];
   })();
-  const showSidebar = !isSearching && sidebarInstanceEntries.length > 0;
+  const showSidebar = !isUnifiedRoutingActive && !isSearching && sidebarInstanceEntries.length > 0;
   const instanceOrder = instanceEntries.map((entry) => entry.instanceId);
 
   const filteredModels = (() => {
+    if (isUnifiedRoutingActive) {
+      const items = unifiedCatalog.models.map(toUnifiedPickerItem);
+      if (searchQuery.trim()) {
+        return rankModelPickerSearch(items, searchQuery, (model) => ({
+          name: model.name,
+          slug: model.slug,
+          ...(model.shortName ? { shortName: model.shortName } : {}),
+          ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+          driverKind: model.driverKind,
+          providerDisplayName: model.instanceDisplayName,
+          isFavorite: favoritesSet.has(providerModelKey(model.instanceId, model.slug)),
+        }));
+      }
+      return items;
+    }
+
     let result = flatModels;
 
     if (searchQuery.trim()) {
@@ -808,7 +951,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   })();
 
   const legacySection = (() => {
-    if (isSearching || selectedInstanceId === "favorites") {
+    if (isUnifiedRoutingActive || isSearching || selectedInstanceId === "favorites") {
       return null;
     }
     const currentModels: ModelPickerItem[] = [];
@@ -833,7 +976,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   // backend as a collapsible heading. Search and Favorites stay flat.
   const subProviderSections = (() => {
     const subProviders =
-      isSearching || selectedInstanceId === "favorites"
+      isUnifiedRoutingActive || isSearching || selectedInstanceId === "favorites"
         ? undefined
         : subProvidersByInstance.get(selectedInstanceId);
     if (!subProviders || selectedInstanceId === "favorites") return null;
@@ -917,21 +1060,38 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     .filter((model) => !getModelDisabledReason?.(model.instanceId, model.slug))
     .slice(0, MODEL_PICKER_JUMP_KEYBINDING_COMMANDS.length)
     .map((model) => modelPickerModelKey(model.instanceId, model.slug));
-  const allItemKeys = ((): string[] => [
-    ...flatModels.map((model) => modelPickerModelKey(model.instanceId, model.slug)),
-    ...new Set(
-      flatModels
-        .filter((model) => model.isLegacy)
-        .map((model) => modelPickerLegacySectionKey(model.instanceId)),
-    ),
-    ...[...subProvidersByInstance].flatMap(([instanceId, subProviders]) =>
-      subProviders.map((subProvider) =>
-        modelPickerSubProviderSectionKey(instanceId, subProvider.name),
+  const allItemKeys = ((): string[] => {
+    if (isUnifiedRoutingActive) {
+      return [
+        ...unifiedCatalog.groups.map((group) => modelPickerGroupHeaderKey(group.groupKey)),
+        ...unifiedCatalog.models.map((entry) => modelPickerModelKey(entry.instanceId, entry.slug)),
+      ];
+    }
+    return [
+      ...flatModels.map((model) => modelPickerModelKey(model.instanceId, model.slug)),
+      ...new Set(
+        flatModels
+          .filter((model) => model.isLegacy)
+          .map((model) => modelPickerLegacySectionKey(model.instanceId)),
       ),
-    ),
-  ])();
+      ...[...subProvidersByInstance].flatMap(([instanceId, subProviders]) =>
+        subProviders.map((subProvider) =>
+          modelPickerSubProviderSectionKey(instanceId, subProvider.name),
+        ),
+      ),
+    ];
+  })();
   const filteredItemKeys = ((): string[] => {
     const keyOf = (model: ModelPickerItem) => modelPickerModelKey(model.instanceId, model.slug);
+    if (isUnifiedRoutingActive) {
+      if (isSearching) {
+        return visibleModels.map(keyOf);
+      }
+      return unifiedCatalog.groups.flatMap((group) => [
+        modelPickerGroupHeaderKey(group.groupKey),
+        ...group.models.map((entry) => modelPickerModelKey(entry.instanceId, entry.slug)),
+      ]);
+    }
     if (subProviderSections) {
       return [
         ...subProviderSections.ungrouped.map(keyOf),
@@ -945,6 +1105,15 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     // The toggle trails the list, so expanding it reveals older models above it.
     return legacySection ? [...modelKeys, legacySection.key] : modelKeys;
   })();
+  const selectableItemKeys = filteredItemKeys.filter(
+    (key) => parseModelPickerGroupHeaderKey(key) === null,
+  );
+  const selectableIndexByKey = new Map(
+    selectableItemKeys.map((key, index) => [key, index] as const),
+  );
+  const allSelectableItemKeys = allItemKeys.filter(
+    (key) => parseModelPickerGroupHeaderKey(key) === null,
+  );
   const filteredModelByKey = ((): ReadonlyMap<string, ModelPickerItem> =>
     new Map(
       visibleModels.map(
@@ -966,8 +1135,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     badgedInstanceIds,
     favoritesSet,
     modelJumpLabelByKey,
-    activeModelKey,
+    activeModelKey: effectiveActiveModelKey,
     selectedModelKeySet,
+    isUnifiedRoutingActive,
   };
 
   const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -985,7 +1155,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       platform: navigator.platform,
       context: modelJumpShortcutContext,
     });
-    if (command === "modelPicker.previousProvider" || command === "modelPicker.nextProvider") {
+    if (
+      !isUnifiedRoutingActive &&
+      (command === "modelPicker.previousProvider" || command === "modelPicker.nextProvider")
+    ) {
       event.preventDefault();
       event.stopPropagation();
       const next = adjacentModelPickerProvider({
@@ -1043,7 +1216,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             : isSearching
               ? { height: searchHeight }
               : {
-                  minHeight: `min(calc(var(--spacing) * ${tallestTabUnits + LIST_CHROME_UNITS} + 1px), calc(var(--spacing) * 86.5))`,
+                  minHeight: `min(calc(var(--spacing) * ${
+                    (isUnifiedRoutingActive
+                      ? filteredItemKeys.length * (ROW_UNITS + ROW_SEPARATOR_UNITS)
+                      : tallestTabUnits) + LIST_CHROME_UNITS
+                  } + 1px), calc(var(--spacing) * 86.5))`,
                 }
         }
         data-model-picker-content="true"
@@ -1069,21 +1246,24 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
 
         <Combobox<string, boolean>
           inline
-          items={allItemKeys}
-          filteredItems={filteredItemKeys}
+          items={allSelectableItemKeys}
+          filteredItems={selectableItemKeys}
           filter={null}
           autoHighlight
           open
           virtualized
           multiple={onToggleModel !== undefined}
-          value={onToggleModel ? [...selectedModelKeySet] : activeModelKey}
+          value={onToggleModel ? [...selectedModelKeySet] : effectiveActiveModelKey}
           onItemHighlighted={(modelKey, eventDetails) => {
             highlightedModelKeyRef.current = typeof modelKey === "string" ? modelKey : null;
-            if (eventDetails.reason === "keyboard" && eventDetails.index >= 0) {
-              void modelListRef.current?.scrollIndexIntoView?.({
-                index: eventDetails.index,
-                animated: false,
-              });
+            if (eventDetails.reason === "keyboard" && typeof modelKey === "string") {
+              const listIndex = filteredItemKeys.indexOf(modelKey);
+              if (listIndex >= 0) {
+                void modelListRef.current?.scrollIndexIntoView?.({
+                  index: listIndex,
+                  animated: false,
+                });
+              }
             }
           }}
           onValueChange={(value, details) => {
@@ -1091,7 +1271,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               ? (value.find((key) => !selectedModelKeySet.has(key)) ??
                 [...selectedModelKeySet].find((key) => !value.includes(key)))
               : value;
-            if (typeof modelKey !== "string") {
+            if (typeof modelKey !== "string" || parseModelPickerGroupHeaderKey(modelKey) !== null) {
               return;
             }
             const legacyInstanceId = parseModelPickerLegacySectionKey(modelKey);
@@ -1188,6 +1368,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   (e as typeof e & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
                   e.preventDefault();
                   e.stopPropagation();
+                  if (parseModelPickerGroupHeaderKey(highlightedModelKeyRef.current) !== null) {
+                    return;
+                  }
                   const legacyInstanceId = parseModelPickerLegacySectionKey(
                     highlightedModelKeyRef.current,
                   );
@@ -1245,11 +1428,26 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               itemKeys={filteredItemKeys}
               extraData={modelListExtraData}
               renderItem={({ item: modelKey, index }) => {
+                const unifiedGroupLabel = unifiedGroupLabelByHeaderKey.get(modelKey);
+                if (unifiedGroupLabel !== undefined) {
+                  return (
+                    <div
+                      role="presentation"
+                      className={cn(
+                        "px-2 pb-1 text-2xs font-medium uppercase tracking-wider text-muted-foreground/80 select-none",
+                        index === 0 ? "pt-1" : "pt-2.5",
+                      )}
+                    >
+                      {unifiedGroupLabel}
+                    </div>
+                  );
+                }
+                const comboboxIndex = selectableIndexByKey.get(modelKey) ?? index;
                 if (legacySection?.key === modelKey) {
                   return (
                     <ComboboxItem
                       hideIndicator
-                      index={index}
+                      index={comboboxIndex}
                       value={modelKey}
                       aria-expanded={legacySection.isExpanded}
                       className="group w-full cursor-pointer"
@@ -1268,7 +1466,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   return (
                     <ComboboxItem
                       hideIndicator
-                      index={index}
+                      index={comboboxIndex}
                       value={modelKey}
                       disabled={unavailable}
                       aria-expanded={unavailable ? undefined : subProviderSection.isExpanded}
@@ -1313,10 +1511,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 }
                 const disabledReason =
                   getModelDisabledReason?.(model.instanceId, model.slug) ?? null;
+                const unifiedEntry = isUnifiedRoutingActive
+                  ? unifiedEntryByKey.get(modelKey)
+                  : undefined;
                 return (
                   <ModelListRow
                     key={modelKey}
-                    index={index}
+                    index={comboboxIndex}
                     slug={model.slug}
                     name={model.name}
                     subProvider={model.subProvider}
@@ -1330,15 +1531,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     isSelected={
                       selectedModelKeys !== undefined
                         ? selectedModelKeySet.has(modelKey)
-                        : modelKey === activeModelKey
+                        : modelKey === effectiveActiveModelKey
                     }
                     favoriteStarOnHover={selectedInstanceId === "favorites" && !isSearching}
-                    showInstanceBadge={badgedInstanceIds.has(model.instanceId)}
+                    showInstanceBadge={
+                      unifiedEntry?.pooled ? false : badgedInstanceIds.has(model.instanceId)
+                    }
                     showNewBadge={model.badge === "new"}
                     unavailable={model.isUnavailable === true}
                     jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
                     disabledReason={disabledReason}
-                    {...modelQuota(model.instanceId, model.slug)}
+                    {...(unifiedEntry
+                      ? unifiedQuotaFor(unifiedEntry)
+                      : modelQuota(model.instanceId, model.slug))}
                     onToggleFavorite={toggleFavorite}
                   />
                 );

@@ -231,6 +231,7 @@ import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
+import * as ProviderRouting from "./provider/ProviderRoutingService.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -1230,6 +1231,8 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.subscribeServerConfig,
   WS_METHODS.serverGetSettings,
   WS_METHODS.serverUpdateSettings,
+  WS_METHODS.serverGetModelRoutingStatus,
+  WS_METHODS.serverRunModelRoutingAction,
   WS_METHODS.serverUpsertKeybinding,
   WS_METHODS.serverRemoveKeybinding,
   WS_METHODS.serverRefreshProviders,
@@ -2255,6 +2258,9 @@ export const layerServerConfigWsRpc = (options: {
       const remoteOpenTargets = yield* RemoteOpenTargets.RemoteOpenTargets;
       const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+      const providerRoutingOption = yield* Effect.serviceOption(
+        ProviderRouting.ProviderRoutingService,
+      );
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -2450,6 +2456,32 @@ export const layerServerConfigWsRpc = (options: {
           Effect.map(serverSettings.getSettings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
           ),
+        [WS_METHODS.serverGetModelRoutingStatus]: (_input) =>
+          Option.match(providerRoutingOption, {
+            onNone: () =>
+              Effect.map(DateTime.now, (now) => ({
+                checkedAt: DateTime.formatIso(now),
+                families: [],
+                members: [],
+                cooldowns: [],
+              })),
+            onSome: (providerRouting) => providerRouting.getStatus,
+          }),
+        [WS_METHODS.serverRunModelRoutingAction]: (input) =>
+          Option.match(providerRoutingOption, {
+            onNone: () =>
+              Effect.map(DateTime.now, (now) => ({
+                status: {
+                  checkedAt: DateTime.formatIso(now),
+                  families: [],
+                  members: [],
+                  cooldowns: [],
+                },
+                addedCreditLaneIds: [],
+                upgradedSelections: 0,
+              })),
+            onSome: (providerRouting) => providerRouting.runAction(input),
+          }),
         [WS_METHODS.serverUpdateSettings]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* ({

@@ -20,10 +20,12 @@ const decodeOnePasswordConfig = Schema.decodeUnknownOption(OnePasswordSecretProv
 
 export type ClassifiedSecretProvider =
   | { readonly kind: "one_password"; readonly account: OnePasswordAccount }
+  | { readonly kind: "macos_keychain" }
   | { readonly kind: "unsupported" };
 
 /** Unknown kinds and configs that no longer decode are shown read-only; removal stays available. */
 export function classifySecretProvider(provider: SecretProviderConfig): ClassifiedSecretProvider {
+  if (provider.kind === "macos_keychain") return { kind: "macos_keychain" };
   if (provider.kind !== "one_password") return { kind: "unsupported" };
   const decoded = decodeOnePasswordConfig(provider.config);
   return decoded._tag === "Some"

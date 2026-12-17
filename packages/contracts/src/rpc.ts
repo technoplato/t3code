@@ -1,4 +1,10 @@
 import {
+  ModelRoutingActionInput,
+  ModelRoutingActionResult,
+  ModelRoutingError,
+  ModelRoutingStatus,
+} from "./modelRouting.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -652,6 +658,8 @@ export const WS_METHODS = {
   serverRemoveKeybinding: "server.removeKeybinding",
   serverRunStorageCleanup: "server.runStorageCleanup",
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
+  serverGetModelRoutingStatus: "server.getModelRoutingStatus",
+  serverRunModelRoutingAction: "server.runModelRoutingAction",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
   peerLinksList: "peerLinks.list",
@@ -1039,6 +1047,16 @@ const WsServerGetStorageCleanupReportRpc = Rpc.make(WS_METHODS.serverGetStorageC
   success: Schema.NullOr(StorageCleanupReport),
   stream: true,
   error: EnvironmentAuthorizationError,
+});
+const WsServerGetModelRoutingStatusRpc = Rpc.make(WS_METHODS.serverGetModelRoutingStatus, {
+  payload: Schema.Struct({}),
+  success: ModelRoutingStatus,
+  error: Schema.Union([ModelRoutingError, EnvironmentAuthorizationError]),
+});
+const WsServerRunModelRoutingActionRpc = Rpc.make(WS_METHODS.serverRunModelRoutingAction, {
+  payload: ModelRoutingActionInput,
+  success: ModelRoutingActionResult,
+  error: Schema.Union([ModelRoutingError, ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetDatabaseStorageRpc = Rpc.make(WS_METHODS.serverGetDatabaseStorage, {
@@ -2819,6 +2837,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRemoveKeybindingRpc,
   WsServerRunStorageCleanupRpc,
   WsServerGetStorageCleanupReportRpc,
+  WsServerGetModelRoutingStatusRpc,
+  WsServerRunModelRoutingActionRpc,
   WsServerGetDatabaseStorageRpc,
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,

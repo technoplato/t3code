@@ -29,6 +29,7 @@ import {
   type EnvironmentId,
   type ProjectId,
   type ProviderDriverKind,
+  type ProviderRoutingTier,
   type SecretReference,
   type ServerProvider,
   type ServerProviderModel,
@@ -48,6 +49,7 @@ import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { SecretSourceInput, type SecretSource } from "./SecretSourceInput";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { ManagedControl, ManagedNotice } from "../ManagedPolicy";
 import { managedInstanceLocks, useManagedPolicy } from "../../state/managedPolicy";
@@ -1435,10 +1437,62 @@ export function ProviderInstanceCard({
     />
   );
 
+  const updateRoutingTier = (nextTier: ProviderRoutingTier) => {
+    const { routingTier: _existing, ...rest } = instance;
+    void onUpdate(nextTier === "subscription" ? rest : { ...rest, routingTier: nextTier });
+  };
+
+  const routingTierLabel = (tier: ProviderRoutingTier) =>
+    tier === "credits"
+      ? gt`API credits (priority)`
+      : tier === "excluded"
+        ? gt`Excluded from routing pool`
+        : gt`Subscription pool`;
+
+  const currentRoutingTier: ProviderRoutingTier = instance.routingTier ?? "subscription";
+  const supportsRoutingTier =
+    instance.driver === "claudeAgent" || instance.driver === "antigravity";
+
   return (
     <>
       <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
         <SettingsRow title={gt`Status`} status={statusContent} />
+        {supportsRoutingTier ? (
+          <SettingsRow
+            title={gt`Routing pool role`}
+            description={gt`Controls whether unified routing treats this login as priority API credits, a subscription pool account, or excluded.`}
+            control={
+              <Select
+                value={currentRoutingTier}
+                disabled={readOnly}
+                onValueChange={(value) => {
+                  if (value === "credits" || value === "subscription" || value === "excluded") {
+                    updateRoutingTier(value);
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full sm:w-56"
+                  aria-label={gt`Routing pool role`}
+                >
+                  <SelectValue>{routingTierLabel(currentRoutingTier)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem hideIndicator value="subscription">
+                    {routingTierLabel("subscription")}
+                  </SelectItem>
+                  <SelectItem hideIndicator value="credits">
+                    {routingTierLabel("credits")}
+                  </SelectItem>
+                  <SelectItem hideIndicator value="excluded">
+                    {routingTierLabel("excluded")}
+                  </SelectItem>
+                </SelectPopup>
+              </Select>
+            }
+          />
+        ) : null}
         <SettingsRow
           title={gt`Display name`}
           control={

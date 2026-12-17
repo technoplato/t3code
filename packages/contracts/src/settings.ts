@@ -44,6 +44,11 @@ import {
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import {
+  DEFAULT_MODEL_ROUTING_SETTINGS,
+  ModelRoutingSettings,
+  ModelRoutingSettingsPatch,
+} from "./modelRouting.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
@@ -1893,6 +1898,10 @@ export const ServerSettings = Schema.Struct({
 
   /** Opt-in local client-view snapshot export (`client-view.json` in the state dir); off by default. */
   exportClientView: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Unified multi-account model picker, curated SOTA families, API-credit-first and expiration-first routing. */
+  modelRouting: ModelRoutingSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_MODEL_ROUTING_SETTINGS)),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -1929,6 +1938,7 @@ const SPARSE_NESTED_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "cloudSpeechCredentials",
   "observability",
   "sourceControlWritingStyle",
+  "modelRouting",
 ]);
 
 const LEGACY_PROJECT_OVERRIDE_KEYS = [
@@ -2587,6 +2597,7 @@ export const ServerSettingsPatch = Schema.Struct({
   disabledSkills: Schema.optionalKey(DisabledSkills),
 
   exportClientView: Schema.optionalKey(Schema.Boolean),
+  modelRouting: Schema.optionalKey(ModelRoutingSettingsPatch),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

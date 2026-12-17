@@ -1,5 +1,6 @@
 import {
   DEFAULT_CLIENT_SETTINGS,
+  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ModelSelection,
@@ -403,4 +404,92 @@ it("lets Mod+Y and Mod+K bubble out of the model picker search input", async () 
   await userEvent.keyboard("{Control>}y{/Control}{Control>}k{/Control}");
 
   expect(triggered).toEqual(["navigation.history", "commandPalette.toggle"]);
+});
+
+it("bundles multiple Google and Anthropic accounts into one curated unified picker without a sidebar", async () => {
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: ProviderInstanceId.make("antigravity_2"),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "antigravity-h22",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-12-17T12:00:00.000Z",
+      models: [
+        { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: {} },
+        { slug: "gemini-4-carbon", name: "Gemini 4 Carbon", isCustom: false, capabilities: {} },
+        { slug: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: ProviderInstanceId.make("antigravity_sl"),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "antigravity-sl",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-12-17T12:00:00.000Z",
+      models: [
+        { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: {} },
+        { slug: "gemini-4-carbon", name: "Gemini 4 Carbon", isCustom: false, capabilities: {} },
+        { slug: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: ProviderInstanceId.make("claude_sl"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude SL",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-12-17T12:00:00.000Z",
+      models: [
+        { slug: "claude-opus-5-5", name: "Claude Opus 5.5", isCustom: false, capabilities: {} },
+        { slug: "claude-fable-5-2", name: "Claude Fable 5.2", isCustom: false, capabilities: {} },
+        { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5", isCustom: false, capabilities: {} },
+        { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+
+  const picked: Array<{ instanceId: ProviderInstanceId; model: string }> = [];
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={EnvironmentId.make("unified-test-env")}
+      activeInstanceId={entries[0]!.instanceId}
+      model="gemini-4-neon"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={(instanceId, model) => picked.push({ instanceId, model })}
+    />,
+  );
+  await screen.getByRole("button", { name: "Choose model" }).click();
+
+  expect(document.querySelector("[data-model-picker-sidebar]")).toBeNull();
+  await expect.element(page.getByRole("option", { name: /Gemini 4 Neon/ })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /Gemini 4 Carbon/ })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /Gemini 4 Hydrogen/ })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /Claude Opus 5.5/ })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /Claude Fable 5.2/ })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /Claude Haiku 5.5/ })).toBeVisible();
+
+  await page.getByRole("option", { name: /Claude Fable 5.2/ }).click();
+  expect(picked).toEqual([
+    { instanceId: ProviderInstanceId.make("claude_sl"), model: "claude-fable-5-2" },
+  ]);
 });

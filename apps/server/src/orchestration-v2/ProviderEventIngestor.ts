@@ -24,6 +24,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 
@@ -35,6 +36,7 @@ import {
 } from "../telemetry/ProviderUsageAnalytics.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderRouting from "../provider/ProviderRoutingService.ts";
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -981,10 +983,33 @@ export const layer: Layer.Layer<
                   if (
                     storedEvents.length === 0 ||
                     input.event.type !== "turn.terminal" ||
-                    input.event.status !== "failed" ||
-                    input.event.failure.class !== "usage_limit"
+                    input.event.status !== "failed"
                   )
                     return;
+                  const failure = input.event.failure;
+                  const routingOption = yield* Effect.serviceOption(
+                    ProviderRouting.ProviderRoutingService,
+                  );
+                  if (Option.isSome(routingOption)) {
+                    const reason =
+                      failure.code === "credit_balance_exhausted"
+                        ? ("credit_exhausted" as const)
+                        : failure.class === "usage_limit"
+                          ? ("usage_limit" as const)
+                          : failure.code === "model_unsupported"
+                            ? ("model_unsupported" as const)
+                            : null;
+                    if (reason !== null) {
+                      yield* routingOption.value
+                        .recordLimitHit({
+                          instanceId: input.providerInstanceId,
+                          resetAt: failure.resetAt ?? null,
+                          reason,
+                        })
+                        .pipe(Effect.ignore);
+                    }
+                  }
+                  if (failure.class !== "usage_limit") return;
                   const instance = yield* instances.getInstance(input.providerInstanceId);
                   if (!instance?.snapshot.refreshUsage) return;
                   yield* instance.snapshot

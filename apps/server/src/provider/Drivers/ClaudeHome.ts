@@ -163,7 +163,10 @@ export const makeClaudeContinuationGroupKey = Effect.fn("makeClaudeContinuationG
     const canonicalHomePath = yield* fileSystem
       .realPath(resolvedHomePath)
       .pipe(Effect.orElseSucceed(() => resolvedHomePath));
-    return `claude:home:${canonicalHomePath}`;
+    const customHeaders = environment?.ANTHROPIC_CUSTOM_HEADERS?.trim();
+    return customHeaders
+      ? `claude:home:${canonicalHomePath}:headers:${customHeaders}`
+      : `claude:home:${canonicalHomePath}`;
   },
 );
 
@@ -174,7 +177,10 @@ export const makeClaudeCapabilitiesCacheKey = Effect.fn("makeClaudeCapabilitiesC
     environment?: NodeJS.ProcessEnv,
   ): Effect.fn.Return<string, never, Path.Path> {
     const resolvedHomePath = yield* resolveClaudeHomePath(config, environment);
-    return `${config.binaryPath}\0${resolvedHomePath}\0${cwd ?? ""}`;
+    const customHeaders = environment?.ANTHROPIC_CUSTOM_HEADERS?.trim();
+    return customHeaders
+      ? `${config.binaryPath}\0${resolvedHomePath}\0${cwd ?? ""}\0${customHeaders}`
+      : `${config.binaryPath}\0${resolvedHomePath}\0${cwd ?? ""}`;
   },
 );
 

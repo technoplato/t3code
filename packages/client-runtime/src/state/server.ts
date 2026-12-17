@@ -1987,6 +1987,15 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverRunStorageCleanup,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    getModelRoutingStatus: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:get-model-routing-status",
+      tag: WS_METHODS.serverGetModelRoutingStatus,
+    }),
+    runModelRoutingAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:run-model-routing-action",
+      tag: WS_METHODS.serverRunModelRoutingAction,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     prepareTriage: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:prepare-triage",
       tag: WS_METHODS.serverPrepareTriage,

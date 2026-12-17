@@ -1,5 +1,6 @@
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
+import { buildUnifiedModelCatalog } from "@t3tools/client-runtime/unified-model-catalog";
 import {
   isManagedDriverAllowed,
   isProviderDriverKind,
@@ -59,11 +60,17 @@ export function findModelOption(
     (candidate) => candidate.instanceId === selection.instanceId,
   );
   const slug = findSelectedModel(provider, selection.model)?.slug ?? selection.model;
+  const driver =
+    provider?.driver ?? config?.settings?.providerInstances[selection.instanceId]?.driver;
   return (
     options.find(
       (option) =>
         option.selection.instanceId === selection.instanceId && option.selection.model === slug,
-    ) ?? null
+    ) ??
+    (config?.settings?.modelRouting?.enabled && driver
+      ? (options.find((option) => option.driver === driver && option.selection.model === slug) ??
+        null)
+      : null)
   );
 }
 
@@ -102,6 +109,31 @@ function computeModelOptions(
   current: ModelSelection | null,
   projectId: ProjectId | null,
 ): ReadonlyArray<ModelOption> {
+  if (config?.settings?.modelRouting?.enabled) {
+    const unified = buildUnifiedModelCatalog({
+      providers: config.providers,
+      settings: config.settings,
+      managedPolicy: config.managedPolicy,
+      projectId,
+      nowMs: Date.now(),
+    });
+    if (unified.enabled && unified.models.length > 0) {
+      return unified.models.map((entry) => ({
+        key: entry.key,
+        label: entry.name,
+        shortName: entry.shortName ?? entry.name,
+        providerKey: entry.groupKey,
+        providerLabel: entry.groupLabel,
+        driver: entry.driverKind,
+        isDefault: false,
+        isLegacy: entry.isLegacy,
+        capabilities: entry.capabilities,
+        supportedRuntimeModes: entry.supportedRuntimeModes,
+        selection: { instanceId: entry.instanceId, model: entry.slug },
+      }));
+    }
+  }
+
   const options = new Map<string, ModelOption>();
   const usable = (provider: Provider) =>
     (!isProviderDriverKind(provider.driver) ||

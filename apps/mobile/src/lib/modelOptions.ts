@@ -3,6 +3,10 @@ import {
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
+import {
+  buildUnifiedModelCatalog,
+  isPooledRoutingInstance,
+} from "@t3tools/client-runtime/unified-model-catalog";
 import { msg, type M, mSource } from "gt-react-native";
 
 import type {
@@ -52,6 +56,14 @@ export type ModelOption = {
   readonly isHidden?: boolean;
   readonly capabilities: ModelCapabilities | null;
   readonly selection: ModelSelection;
+  readonly pooled?: boolean;
+  readonly unifiedPoolStatus?: {
+    readonly availableAccountCount: number;
+    readonly totalAccountCount: number;
+    readonly creditLaneCount: number;
+    readonly nextResetAtMs: number | null;
+    readonly allExhausted: boolean;
+  };
   readonly providerUpdateRequired?: ProviderUpdateRequired;
   readonly providerSubProviders?: T3ServerConfig["providers"][number]["subProviders"];
 };
@@ -331,11 +343,12 @@ export function withStoredThreadModelOptions(
   stored: ModelSelection,
 ): ModelSelection {
   const { selection } = option;
+  const matchesStored =
+    selection.model === stored.model &&
+    (selection.instanceId === stored.instanceId || option.pooled === true);
   const pick =
-    !selection.options?.length &&
-    selection.instanceId === stored.instanceId &&
-    selection.model === stored.model
-      ? stored
+    !selection.options?.length && matchesStored
+      ? { ...stored, instanceId: selection.instanceId }
       : selection;
   return normalizeSelectionOptions(pick, option.providerDriver, option.capabilities);
 }
@@ -426,6 +439,11 @@ function computeModelOptions(
     const accentColor = normalizeProviderAccentColor(
       snapshot?.accentColor ?? instance?.accentColor,
     );
+    const pooled = isPooledRoutingInstance({
+      instanceId,
+      provider: snapshot,
+      settings: config?.settings,
+    });
     return {
       displayName: resolveProviderInstanceDisplayName({
         instanceId,
@@ -433,15 +451,17 @@ function computeModelOptions(
         displayName: snapshot?.displayName ?? instance?.displayName,
       }),
       ...(accentColor ? { accentColor } : {}),
-      showBadge: shouldShowInstanceBadge(
-        {
-          driverKind: driver,
-          accentColor,
-          acpRegistryAgentId: registryAgentId(instanceId),
-          enabled: snapshot?.enabled ?? instance?.enabled ?? false,
-        },
-        badgeEntries,
-      ),
+      showBadge: pooled
+        ? false
+        : shouldShowInstanceBadge(
+            {
+              driverKind: driver,
+              accentColor,
+              acpRegistryAgentId: registryAgentId(instanceId),
+              enabled: snapshot?.enabled ?? instance?.enabled ?? false,
+            },
+            badgeEntries,
+          ),
     };
   };
 
@@ -599,5 +619,115 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
     models: group.models,
     ...(group.updateRequired ? { updateRequired: group.updateRequired } : {}),
     ...(group.subProviders ? { subProviders: group.subProviders } : {}),
+  }));
+}
+
+/**
+ * Builds the bundled Google / Anthropic (plus any standalone authenticated providers)
+ * picker groups for mobile when unified model routing is enabled.
+ */
+export function buildUnifiedMobileProviderGroups(input: {
+  readonly config: T3ServerConfig | null | undefined;
+  readonly fallbackModelSelection: ModelSelection | null;
+  readonly lockedProviderInstanceId: ModelSelection["instanceId"] | undefined;
+  readonly projectId: ProjectId | null;
+  readonly nowMs: number;
+  readonly includeAllModels?: boolean;
+}): ReadonlyArray<ProviderGroup> | null {
+  const { config } = input;
+  if (!config?.settings?.modelRouting?.enabled) {
+    return null;
+  }
+  const lockedProviderSnapshot = input.lockedProviderInstanceId
+    ? config.providers.find((provider) => provider.instanceId === input.lockedProviderInstanceId)
+    : undefined;
+  const lockedDriver =
+    lockedProviderSnapshot && isProviderDriverKind(lockedProviderSnapshot.driver)
+      ? lockedProviderSnapshot.driver
+      : null;
+
+  const catalog = buildUnifiedModelCatalog({
+    providers: config.providers,
+    settings: config.settings,
+    managedPolicy: config.managedPolicy,
+    projectId: input.projectId,
+    nowMs: input.nowMs,
+    includeAllModels: input.includeAllModels === true,
+    lockedProvider: lockedDriver,
+  });
+  if (!catalog.enabled || catalog.models.length === 0) {
+    return null;
+  }
+
+  return catalog.groups.map((group) => ({
+    providerKey: group.groupKey,
+    providerLabel: group.groupLabel,
+    models: group.models.map((entry) => {
+      const providerSnapshot = config.providers.find(
+        (candidate) => candidate.instanceId === entry.instanceId,
+      );
+      const isActiveMatch =
+        input.fallbackModelSelection !== null &&
+        input.fallbackModelSelection.model === entry.slug &&
+        (entry.pooled
+          ? (config.providers.find(
+              (candidate) => candidate.instanceId === input.fallbackModelSelection!.instanceId,
+            )?.driver ??
+              config.settings.providerInstances[input.fallbackModelSelection.instanceId]
+                ?.driver) === entry.driverKind
+          : input.fallbackModelSelection.instanceId === entry.instanceId);
+      const baseSelection: ModelSelection = isActiveMatch
+        ? normalizeSelectionOptions(
+            {
+              ...input.fallbackModelSelection!,
+              instanceId: entry.instanceId,
+              model: entry.slug,
+            },
+            entry.driverKind,
+            entry.capabilities,
+          )
+        : { instanceId: entry.instanceId, model: entry.slug };
+      const accentColor = entry.pooled
+        ? undefined
+        : normalizeProviderAccentColor(
+            providerSnapshot?.accentColor ??
+              config.settings.providerInstances[entry.instanceId]?.accentColor,
+          );
+      return {
+        key: entry.key,
+        slug: entry.slug,
+        label: entry.name,
+        ...(entry.shortName ? { shortName: entry.shortName } : {}),
+        subtitle: entry.subProvider ?? "",
+        providerKey: group.groupKey,
+        providerLabel: group.groupLabel,
+        providerDriver: entry.driverKind,
+        ...(entry.supportedRuntimeModes
+          ? { supportedRuntimeModes: entry.supportedRuntimeModes }
+          : {}),
+        ...(providerSnapshot?.iconUrl ? { providerIconUrl: providerSnapshot.iconUrl } : {}),
+        providerBadge: {
+          displayName: group.groupLabel,
+          ...(accentColor ? { accentColor } : {}),
+          showBadge: false,
+        },
+        isDefault: false,
+        isLegacy: entry.isLegacy,
+        capabilities: entry.capabilities,
+        selection: baseSelection,
+        pooled: entry.pooled,
+        ...(entry.pooled
+          ? {
+              unifiedPoolStatus: {
+                availableAccountCount: entry.availableAccountCount,
+                totalAccountCount: entry.totalAccountCount,
+                creditLaneCount: entry.creditLaneCount,
+                nextResetAtMs: entry.nextResetAtMs,
+                allExhausted: entry.allExhausted,
+              },
+            }
+          : {}),
+      } satisfies ModelOption;
+    }),
   }));
 }

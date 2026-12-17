@@ -1282,6 +1282,17 @@ const SETTINGS_SEARCH_ITEMS = [
     targetId: "snap-shot-enabled",
   },
   {
+    id: "model-routing",
+    title: msg("Model routing"),
+    to: "/settings/providers",
+    searchTerms: [
+      msg(
+        "unified model picker automatic routing api credits earliest reset failover failover quota pool google anthropic neon carbon hydrogen opus fable haiku sota auto increment exclude claude-ie",
+      ),
+    ],
+    providerSettingsOnly: true,
+  },
+  {
     id: "providers",
     title: msg("Providers"),
     to: "/settings/providers",

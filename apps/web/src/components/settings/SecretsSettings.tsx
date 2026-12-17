@@ -1,5 +1,5 @@
 import type { EnvironmentId, SecretProviderConfig, SecretProviderId } from "@t3tools/contracts";
-import { PlusIcon } from "lucide-react";
+import { KeyRoundIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 
@@ -33,6 +33,7 @@ const SECRET_PROVIDER_KINDS: Readonly<
   Record<string, { readonly name: string; readonly icon: Icon }>
 > = {
   one_password: { name: "1Password", icon: OnePasswordIcon },
+  macos_keychain: { name: "macOS Keychain", icon: KeyRoundIcon },
 };
 
 export function SecretsSettingsPanel() {
@@ -157,6 +158,10 @@ function EnvironmentSecretProviders({
                         className="max-w-full truncate"
                       />
                     </span>
+                  ) : classified.kind === "macos_keychain" && kind ? (
+                    <span className="text-xs text-muted-foreground">
+                      <T>Local macOS login Keychain</T>
+                    </span>
                   ) : (
                     gt`Unsupported provider (${{ kind: config.kind }})`
                   )
@@ -164,7 +169,7 @@ function EnvironmentSecretProviders({
                 control={
                   !readOnly ? (
                     <div className="flex items-center gap-1">
-                      {kind ? (
+                      {classified.kind === "one_password" && kind ? (
                         <Button
                           size="xs"
                           variant="ghost"

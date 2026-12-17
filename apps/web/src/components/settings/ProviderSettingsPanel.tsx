@@ -103,6 +103,7 @@ import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
+import { ModelRoutingSettings } from "./ModelRoutingSettings";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
@@ -1044,6 +1045,14 @@ export function EnvironmentProviderSettings({
 
   return (
     <>
+      <ModelRoutingSettings
+        environmentId={environmentId}
+        routing={settings.modelRouting}
+        readOnly={readOnly}
+        canWriteSettings={canWriteSettings}
+        onUpdateSettings={updateSettings}
+      />
+
       <SettingsSection
         {...searchableSetting("providers")}
         variant="plain"

@@ -7,6 +7,10 @@
       "types": "./src/shared/definition.ts",
       "import": "./src/shared/definition.ts"
     },
+    "./shared/macosKeychain": {
+      "types": "./src/shared/macosKeychain.ts",
+      "import": "./src/shared/macosKeychain.ts"
+    },
     "./server/driver": {
       "types": "./src/server/driver.ts",
       "import": "./src/server/driver.ts"

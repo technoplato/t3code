@@ -66,6 +66,8 @@ import { cn } from "../../lib/cn";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import {
   buildModelOptions,
+  buildUnifiedMobileProviderGroups,
+  findSelectedModel,
   groupByProvider,
   serverConfigForCwd,
   type ModelOption,
@@ -165,6 +167,15 @@ const EMPTY_MODEL_FAVORITES: ReadonlyArray<{
 }> = [];
 const FAVORITES_SECTION_KEY = "section:favorites";
 const NO_PROVIDER_QUOTAS: ReadonlyMap<string, ProviderQuotaLine> = new Map();
+
+function formatCompactResetDelta(deltaMs: number): string | null {
+  if (!Number.isFinite(deltaMs) || deltaMs <= 0) return null;
+  const totalMinutes = Math.max(1, Math.round(deltaMs / 60_000));
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const totalHours = Math.round(totalMinutes / 60);
+  if (totalHours < 48) return `${totalHours}h`;
+  return `${Math.round(totalHours / 24)}d`;
+}
 
 function quotaBadge(
   line: ProviderQuotaLine,
@@ -363,6 +374,8 @@ export type ExistingThreadSettingsRouteParams = {
 type ThreadSettingsSessionValue = {
   readonly environmentId: EnvironmentId | null;
   readonly providerInstanceId?: ProviderInstanceId;
+  readonly unifiedRouting: boolean;
+  readonly preferApiCreditsFirst: boolean;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
   readonly modelSort: ThreadSettingsModelSort;
   readonly selectModelSort: (sort: ThreadSettingsModelSort) => void;
@@ -415,23 +428,59 @@ function ThreadSettingsSessionProvider(
   const pendingFavorites = useRef(
     new Map<string, { favorite: boolean; settings: ServerSettings; pending: boolean }>(),
   );
-  const isApplied = (option: ModelOption) =>
-    option.selection.instanceId === props.selectedModel?.instanceId &&
-    option.selection.model === props.selectedModel.model;
+  const selectedProviderSnapshot = props.selectedModel
+    ? config?.providers.find(
+        (candidate) => candidate.instanceId === props.selectedModel!.instanceId,
+      )
+    : undefined;
+  const selectedModelDriver =
+    selectedProviderSnapshot?.driver ??
+    (props.selectedModel
+      ? settings?.providerInstances[props.selectedModel.instanceId]?.driver
+      : undefined);
+  const selectedModelSlug = props.selectedModel
+    ? (findSelectedModel(selectedProviderSnapshot, props.selectedModel.model)?.slug ??
+      props.selectedModel.model)
+    : undefined;
+  const isApplied = (option: ModelOption) => {
+    if (!props.selectedModel) return false;
+    if (option.pooled === true) {
+      return option.providerDriver === selectedModelDriver && option.slug === selectedModelSlug;
+    }
+    return (
+      option.selection.instanceId === props.selectedModel.instanceId &&
+      option.selection.model === props.selectedModel.model
+    );
+  };
+  const [searchQuery, setSearchQuery] = useState("");
+  const now = useNowMinuteMs();
+  const cwdConfig = serverConfigForCwd(config, props.cwd);
+  const unifiedGroups = buildUnifiedMobileProviderGroups({
+    config: cwdConfig,
+    fallbackModelSelection: props.selectedModel,
+    lockedProviderInstanceId: props.lockedProviderInstanceId,
+    projectId: props.projectId,
+    nowMs: now,
+    includeAllModels: searchQuery.trim().length > 0,
+  });
+  const unifiedRouting = unifiedGroups !== null;
   const needsHiddenSelection =
-    props.selectedModel && !props.providerGroups.some((group) => group.models.some(isApplied));
+    !unifiedRouting &&
+    props.selectedModel &&
+    !props.providerGroups.some((group) => group.models.some(isApplied));
   const providerGroups =
-    needsHiddenSelection && config
+    unifiedGroups ??
+    (needsHiddenSelection && config
       ? groupByProvider(
           buildModelOptions(
-            serverConfigForCwd(config, props.cwd),
+            cwdConfig,
             props.selectedModel,
             props.lockedProviderInstanceId,
             props.projectId,
             true,
           ).filter((model) => !model.isHidden || isApplied(model)),
         )
-      : props.providerGroups;
+      : props.providerGroups);
   const legacyFavorites = AsyncResult.isSuccess(preferences)
     ? (preferences.value.modelFavorites ?? EMPTY_MODEL_FAVORITES)
     : EMPTY_MODEL_FAVORITES;
@@ -535,27 +584,27 @@ function ThreadSettingsSessionProvider(
       }
     }
   };
-  const [searchQuery, setSearchQuery] = useState("");
   const [providerExpansionOverrides, setProviderExpansionOverrides] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const appliedModel =
     providerGroups.flatMap((group) => group.models).find((option) => isApplied(option)) ?? null;
-  const now = useNowMinuteMs();
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const modelSort: ThreadSettingsModelSort = AsyncResult.isSuccess(preferences)
     ? (preferences.value.threadSettingsModelSort ?? "soonestReset")
     : "soonestReset";
   const quotasByLogin = loginQuotas({ groups: providerGroups, providers: config?.providers ?? [] });
-  const orderedGroups = pickerGroupOrder({
-    groups: providerGroups,
-    quotas: quotasByLogin,
-    providerOrder: limitAccountsView?.view.providerOrder,
-    now,
-    sort: modelSort === "soonestReset" ? "soonestWeeklyReset" : "runningOut",
-  });
+  const orderedGroups = unifiedRouting
+    ? providerGroups
+    : pickerGroupOrder({
+        groups: providerGroups,
+        quotas: quotasByLogin,
+        providerOrder: limitAccountsView?.view.providerOrder,
+        now,
+        sort: modelSort === "soonestReset" ? "soonestWeeklyReset" : "runningOut",
+      });
   const mostRemaining =
-    modelSort === "mostRemaining"
+    !unifiedRouting && modelSort === "mostRemaining"
       ? mostRemainingOrder({
           groups: orderedGroups,
           selected: appliedModel,
@@ -643,7 +692,7 @@ function ThreadSettingsSessionProvider(
       pressedIsApplied: isApplied(option),
       restoreSelection: props.restoreSelection,
     });
-    if (selection && !canCommitPendingModel(selection, props.providerGroups)) {
+    if (selection && !canCommitPendingModel(selection, sortedProviderGroups)) {
       Dialog.alert(
         gt`Model unavailable`,
         gt`Set up this provider on web or desktop, or select another model.`,
@@ -666,13 +715,17 @@ function ThreadSettingsSessionProvider(
   // Like the web picker's open tab: scanning every provider would spawn a probe per provider.
   const providerInstanceId = props.selectedModel?.instanceId;
   const scannedInstanceId =
-    rail === FAVORITES_SECTION_KEY ? providerInstanceId : ProviderInstanceId.make(rail);
+    unifiedRouting || rail === FAVORITES_SECTION_KEY
+      ? providerInstanceId
+      : ProviderInstanceId.make(rail);
   const workspaceScan =
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
   const value = {
     environmentId,
     ...(providerInstanceId ? { providerInstanceId } : {}),
+    unifiedRouting,
+    preferApiCreditsFirst: settings?.modelRouting?.preferApiCreditsFirst ?? true,
     providerGroups: sortedProviderGroups,
     modelSort,
     selectModelSort,
@@ -780,14 +833,51 @@ function ThreadSettingsModelListRow(props: {
   readonly option: ModelOption;
   readonly showProvider?: boolean | undefined;
 }) {
+  const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
   const onPress = () => session.pressModel(props.option);
+  const poolStatus = props.option.unifiedPoolStatus;
+  const pooledQuota: QuotaBadge | undefined = (() => {
+    if (!poolStatus) return undefined;
+    const resetShort =
+      poolStatus.nextResetAtMs !== null
+        ? formatCompactResetDelta(poolStatus.nextResetAtMs - session.now)
+        : null;
+    if (poolStatus.allExhausted) {
+      return {
+        short: resetShort ? gt`Reset ${{ time: resetShort }}` : gt`Spent`,
+        full: resetShort
+          ? gt`All pooled accounts are exhausted. Next reset in ${{ time: resetShort }}.`
+          : gt`All pooled accounts for this model are currently exhausted.`,
+        tone: "exhausted",
+        stale: false,
+      };
+    }
+    if (poolStatus.creditLaneCount > 0 && session.preferApiCreditsFirst) {
+      return {
+        short: gt`Credits`,
+        full: gt`Uses complementary API credits first (${{ available: poolStatus.availableAccountCount }}/${{ total: poolStatus.totalAccountCount }} pool slots ready).`,
+        tone: "remaining",
+        stale: false,
+      };
+    }
+    if (poolStatus.totalAccountCount > 1) {
+      const counts = `${poolStatus.availableAccountCount}/${poolStatus.totalAccountCount}`;
+      return {
+        short: resetShort ? `${counts} · ${resetShort}` : counts,
+        full: gt`${{ available: poolStatus.availableAccountCount }} of ${{ total: poolStatus.totalAccountCount }} accounts available.`,
+        tone: poolStatus.availableAccountCount <= 1 ? "low" : "remaining",
+        stale: false,
+      };
+    }
+    return undefined;
+  })();
   const loginQuota = session.loginQuotas.get(props.option.providerKey);
   const quotaLine = loginQuota
     ? modelQuotaLine(loginQuota, props.option.selection.model, session.now)
     : undefined;
-  const quota = quotaLine ? quotaBadge(quotaLine, session.now, m) : undefined;
+  const quota = pooledQuota ?? (quotaLine ? quotaBadge(quotaLine, session.now, m) : undefined);
 
   return (
     <ModelRow
@@ -885,6 +975,23 @@ function buildThreadSettingsCatalogItems(
   const searching = session.searchQuery.trim().length > 0;
   const groups = session.providerGroups;
   const items: ThreadSettingsCatalogItem[] = [];
+  if (session.unifiedRouting) {
+    if (searching) {
+      const models = searchCatalogModels(groups, session.searchQuery, session.favoriteKeys);
+      items.push(...modelItems(models, true));
+    } else {
+      for (const group of groups) {
+        const models = group.models.filter(isCatalogModelVisible);
+        if (models.length === 0) continue;
+        items.push({ kind: "header", key: `header:${group.providerKey}`, group });
+        items.push(...modelItems(models));
+      }
+    }
+    if (!items.some((item) => item.kind !== "header")) {
+      return [...items, { kind: "empty", key: "empty" }];
+    }
+    return items;
+  }
   if (searching || session.rail === FAVORITES_SECTION_KEY) {
     const models = searching
       ? searchCatalogModels(groups, session.searchQuery, session.favoriteKeys)
@@ -1217,13 +1324,15 @@ function ThreadSettingsMainContent(props: {
     const item = itemProps.item;
     if (item.kind === "header") {
       const model = item.group?.models[0];
-      const headerLoginQuota = item.group
-        ? session.loginQuotas.get(item.group.providerKey)
-        : undefined;
-      const headerQuotaLine = item.group
-        ? (session.providerQuotas.get(item.group.providerKey) ??
-          (headerLoginQuota ? quotaLineFor(headerLoginQuota, null, session.now) : undefined))
-        : undefined;
+      const headerLoginQuota =
+        !session.unifiedRouting && item.group
+          ? session.loginQuotas.get(item.group.providerKey)
+          : undefined;
+      const headerQuotaLine =
+        !session.unifiedRouting && item.group
+          ? (session.providerQuotas.get(item.group.providerKey) ??
+            (headerLoginQuota ? quotaLineFor(headerLoginQuota, null, session.now) : undefined))
+          : undefined;
       const headerQuota = headerQuotaLine
         ? quotaBadge(headerQuotaLine, session.now, m, headerLoginQuota)
         : undefined;
@@ -1306,8 +1415,12 @@ function ThreadSettingsMainContent(props: {
         { paddingTop: props.topInset, paddingBottom: props.bottomInset },
       ]}
     >
-      <ModelRail />
-      <View className="my-2 w-px bg-foreground/[0.08]" />
+      {session.unifiedRouting ? null : (
+        <>
+          <ModelRail />
+          <View className="my-2 w-px bg-foreground/[0.08]" />
+        </>
+      )}
       <View className="flex-1" onLayout={(event) => setHeight(event.nativeEvent.layout.height)}>
         <View className="flex-1">
           {
@@ -1315,7 +1428,7 @@ function ThreadSettingsMainContent(props: {
             <AnimatedLegendList
               alwaysBounceVertical
               automaticallyAdjustsScrollIndicatorInsets
-              key={searching ? "search" : session.rail}
+              key={searching ? "search" : session.unifiedRouting ? "unified" : session.rail}
               className="flex-1"
               contentContainerStyle={{ paddingTop: 6, paddingBottom: pinsOptions ? 20 : 16 }}
               contentInsetAdjustmentBehavior="never"
@@ -1397,21 +1510,25 @@ function ThreadSettingsModelsScreen() {
         title=""
         onBack={() => navigation.goBack()}
         search={search}
-        menus={[
-          {
-            title: gt({ context: "noun, sort order menu" })`Sort`,
-            icon:
-              session.modelSort !== "soonestReset"
-                ? "line.3.horizontal.decrease.circle.fill"
-                : "line.3.horizontal.decrease",
-            items: modelSorts.map((sort) => ({
-              id: `sort:${sort.value}`,
-              title: sort.title,
-              selected: session.modelSort === sort.value,
-              onPress: () => session.selectModelSort(sort.value),
-            })),
-          },
-        ]}
+        menus={
+          session.unifiedRouting
+            ? []
+            : [
+                {
+                  title: gt({ context: "noun, sort order menu" })`Sort`,
+                  icon:
+                    session.modelSort !== "soonestReset"
+                      ? "line.3.horizontal.decrease.circle.fill"
+                      : "line.3.horizontal.decrease",
+                  items: modelSorts.map((sort) => ({
+                    id: `sort:${sort.value}`,
+                    title: sort.title,
+                    selected: session.modelSort === sort.value,
+                    onPress: () => session.selectModelSort(sort.value),
+                  })),
+                },
+              ]
+        }
         hideBarWithBottomSearch
         hideBottomBorder
       />

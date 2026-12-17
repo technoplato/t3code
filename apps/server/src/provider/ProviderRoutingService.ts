@@ -1,0 +1,860 @@
+import * as NodeOS from "node:os";
+import {
+  type ModelRoutingActionInput,
+  type ModelRoutingActionResult,
+  type ModelRoutingCooldownEntry,
+  ModelRoutingError,
+  type ModelRoutingPoolMember,
+  type ModelRoutingResolvedFamily,
+  type ModelRoutingStatus,
+  type ModelSelection,
+  type ProjectId,
+  ProviderDriverKind,
+  type ProviderInstanceConfig,
+  ProviderInstanceId,
+  type ProviderOptionSelection,
+  resolveProjectProviderInstanceEnabled,
+  SecretProviderId,
+  SecretProviderKind,
+  type ServerProvider,
+  type ServerProviderModel,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts";
+import {
+  activeCooldownFor,
+  cooldownLookupKey,
+  evaluateRoutingQuota,
+  isInstanceExcludedFromRouting,
+  matchesExcludedRoutingPattern,
+  POOLED_ROUTING_DRIVERS,
+  resolveInstanceRoutingTier,
+  resolveSotaModelFamilies,
+  resolveTargetModelSlug,
+  type RoutedInstanceChoice,
+  type RuntimeCooldown,
+  selectRoutedInstance,
+  upgradeModelSelectionToSota,
+} from "@t3tools/shared/modelRouting";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import { forkParked } from "../serverActivation.ts";
+import { hasMacOsKeychainItem } from "../secrets/macosKeychainDriver.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as ProviderRegistry from "./ProviderRegistry.ts";
+
+const DEFAULT_MODEL_UNSUPPORTED_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const DEFAULT_USAGE_LIMIT_FALLBACK_COOLDOWN_MS = 30 * 60 * 1000;
+const KEYCHAIN_PROVIDER_ID = SecretProviderId.make("macos-keychain");
+const KEYCHAIN_PROVIDER_KIND = SecretProviderKind.make("macos_keychain");
+const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
+
+const LocalCreditLaneSchema = Schema.Struct({
+  account: Schema.String,
+  keychainAccount: Schema.optional(Schema.String),
+  workspace: Schema.String,
+});
+
+const LocalAccountsFileSchema = Schema.Struct({
+  dispatch: Schema.optional(
+    Schema.Struct({
+      "api-credits": Schema.optional(
+        Schema.Struct({
+          configDir: Schema.optional(Schema.String),
+          keychainService: Schema.optional(Schema.String),
+          lanes: Schema.optional(Schema.Array(LocalCreditLaneSchema)),
+        }),
+      ),
+    }),
+  ),
+});
+
+const decodeLocalAccountsFile = Schema.decodeUnknownOption(
+  Schema.fromJsonString(LocalAccountsFileSchema),
+);
+
+function realLoginHome(): string {
+  try {
+    const dir = NodeOS.userInfo().homedir;
+    if (dir && dir.trim().length > 0) return dir;
+  } catch {
+    // Fallback below if userInfo is unavailable.
+  }
+  return NodeOS.homedir();
+}
+
+function sanitizeInstanceSlug(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "_")
+    .replace(/^[^a-z]+/, "")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+  return cleaned.length > 0 ? cleaned.slice(0, 40) : "lane";
+}
+
+function normalizeOptionsForModel(
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+  model: ServerProviderModel | undefined,
+): ReadonlyArray<ProviderOptionSelection> | undefined {
+  if (!options || options.length === 0) return undefined;
+  const descriptors = model?.capabilities?.optionDescriptors;
+  if (!descriptors || descriptors.length === 0) return options;
+  const filtered: Array<ProviderOptionSelection> = [];
+  for (const selection of options) {
+    const descriptor = descriptors.find((entry) => entry.id === selection.id);
+    if (!descriptor) continue;
+    if (descriptor.type === "boolean") {
+      if (typeof selection.value === "boolean") filtered.push(selection);
+      continue;
+    }
+    if (
+      typeof selection.value === "string" &&
+      descriptor.options.some((choice) => choice.id === selection.value)
+    ) {
+      filtered.push(selection);
+    }
+  }
+  return filtered.length > 0 ? filtered : undefined;
+}
+
+function parseIsoMs(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function formatEpochIso(epochMs: number): string {
+  return DateTime.formatIso(DateTime.makeUnsafe(epochMs));
+}
+
+function parseCooldownEntry(key: string, entry: RuntimeCooldown): ModelRoutingCooldownEntry {
+  const separator = key.indexOf("\0");
+  const instanceId = ProviderInstanceId.make(separator === -1 ? key : key.slice(0, separator));
+  const model = separator === -1 ? null : key.slice(separator + 1);
+  return {
+    instanceId,
+    model,
+    reason: entry.reason,
+    until: formatEpochIso(entry.untilMs),
+  };
+}
+
+export interface ResolveModelSelectionInput {
+  readonly modelSelection: ModelSelection;
+  readonly projectId?: ProjectId | undefined;
+  readonly preferStickyInstanceId?: ProviderInstanceId | null | undefined;
+  readonly excludeInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+  readonly driverKind?: ProviderDriverKind | string | undefined;
+  readonly providersOverride?: ReadonlyArray<ServerProvider> | undefined;
+  /** False when the caller passed only a model/driver and filled instanceId from a parent default. */
+  readonly explicitInstanceRequested?: boolean | undefined;
+  /** Bypass the settings.modelRouting.enabled guard (used only for explicit tests/probes). */
+  readonly force?: boolean | undefined;
+}
+
+export interface ResolveModelSelectionResult {
+  readonly modelSelection: ModelSelection;
+  readonly routed: boolean;
+  readonly choice: RoutedInstanceChoice | null;
+}
+
+export interface RecordLimitHitInput {
+  readonly instanceId: ProviderInstanceId;
+  readonly model?: string | null | undefined;
+  readonly resetAt?: string | null | undefined;
+  readonly reason: RuntimeCooldown["reason"];
+}
+
+export interface ProviderRoutingServiceShape {
+  readonly resolveModelSelection: (
+    input: ResolveModelSelectionInput,
+  ) => Effect.Effect<ResolveModelSelectionResult>;
+
+  readonly recordLimitHit: (input: RecordLimitHitInput) => Effect.Effect<void>;
+
+  readonly clearCooldown: (instanceId?: ProviderInstanceId) => Effect.Effect<void>;
+
+  readonly getStatus: Effect.Effect<ModelRoutingStatus, ModelRoutingError>;
+
+  readonly scanLocalCreditLanes: Effect.Effect<
+    ReadonlyArray<ProviderInstanceId>,
+    ModelRoutingError
+  >;
+
+  readonly reconcileSotaSelections: Effect.Effect<number, ModelRoutingError>;
+
+  readonly runAction: (
+    input: ModelRoutingActionInput,
+  ) => Effect.Effect<ModelRoutingActionResult, ModelRoutingError>;
+}
+
+export class ProviderRoutingService extends Context.Service<
+  ProviderRoutingService,
+  ProviderRoutingServiceShape
+>()("t3/provider/ProviderRoutingService") {}
+
+export interface ProviderRoutingServiceOptions {
+  readonly localAccountsConfigPath?: string | undefined;
+  readonly disableBackgroundReconcile?: boolean | undefined;
+}
+
+const make = Effect.fn("ProviderRoutingService.make")(function* (
+  options?: ProviderRoutingServiceOptions,
+) {
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+  const cooldownsRef = yield* Ref.make<ReadonlyMap<string, RuntimeCooldown>>(new Map());
+  const reconcileLock = yield* Semaphore.make(1);
+  const localAccountsPath =
+    options?.localAccountsConfigPath ??
+    path.join(realLoginHome(), "Scribe", "tools", "llm-accounts.json");
+
+  const pruneCooldowns = Effect.fn("ProviderRoutingService.pruneCooldowns")(function* (
+    nowMs: number,
+  ) {
+    return yield* Ref.modify(cooldownsRef, (current) => {
+      let changed = false;
+      const next = new Map<string, RuntimeCooldown>();
+      for (const [key, entry] of current.entries()) {
+        if (entry.untilMs > nowMs) {
+          next.set(key, entry);
+        } else {
+          changed = true;
+        }
+      }
+      const resolved = changed ? next : current;
+      return [resolved, resolved] as const;
+    });
+  });
+
+  const recordLimitHit: ProviderRoutingServiceShape["recordLimitHit"] = Effect.fn(
+    "ProviderRoutingService.recordLimitHit",
+  )(function* (input) {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    const creditCooldownMs = (settings?.modelRouting.apiCreditsCooldownMinutes ?? 60) * 60 * 1000;
+    const parsedReset = parseIsoMs(input.resetAt);
+    const defaultDurationMs =
+      input.reason === "model_unsupported"
+        ? DEFAULT_MODEL_UNSUPPORTED_COOLDOWN_MS
+        : input.reason === "credit_exhausted"
+          ? creditCooldownMs
+          : DEFAULT_USAGE_LIMIT_FALLBACK_COOLDOWN_MS;
+    const untilMs =
+      parsedReset !== null && parsedReset > nowMs ? parsedReset : nowMs + defaultDurationMs;
+    const key =
+      input.reason === "model_unsupported" && input.model
+        ? cooldownLookupKey(input.instanceId, input.model)
+        : cooldownLookupKey(input.instanceId);
+    yield* Ref.update(cooldownsRef, (current) => {
+      const next = new Map(current);
+      next.set(key, { untilMs, reason: input.reason });
+      return next;
+    });
+  });
+
+  const clearCooldown: ProviderRoutingServiceShape["clearCooldown"] = Effect.fn(
+    "ProviderRoutingService.clearCooldown",
+  )(function* (instanceId) {
+    yield* Ref.update(cooldownsRef, (current) => {
+      if (!instanceId) return new Map();
+      const next = new Map<string, RuntimeCooldown>();
+      const prefix = `${instanceId}\0`;
+      for (const [key, value] of current.entries()) {
+        if (key !== String(instanceId) && !key.startsWith(prefix)) {
+          next.set(key, value);
+        }
+      }
+      return next;
+    });
+  });
+
+  const resolveModelSelection: ProviderRoutingServiceShape["resolveModelSelection"] = Effect.fn(
+    "ProviderRoutingService.resolveModelSelection",
+  )(function* (input) {
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    if (!settings || (!settings.modelRouting.enabled && input.force !== true)) {
+      return { modelSelection: input.modelSelection, routed: false, choice: null };
+    }
+
+    const allProviders = input.providersOverride ?? (yield* providerRegistry.getProviders);
+    const requestedProvider = allProviders.find(
+      (candidate) => candidate.instanceId === input.modelSelection.instanceId,
+    );
+    const requestedConfig = settings.providerInstances[input.modelSelection.instanceId];
+
+    // Never reroute an explicitly excluded instance (such as a custom local gateway or Claude IE)
+    // when the caller intentionally targeted it by instanceId without a different driver override.
+    if (
+      input.explicitInstanceRequested !== false &&
+      input.driverKind === undefined &&
+      requestedConfig !== undefined &&
+      isInstanceExcludedFromRouting(
+        input.modelSelection.instanceId,
+        requestedConfig,
+        requestedProvider,
+        settings.modelRouting,
+      )
+    ) {
+      return { modelSelection: input.modelSelection, routed: false, choice: null };
+    }
+
+    const inferredTarget = resolveTargetModelSlug({
+      model: input.modelSelection.model,
+      driverKind: input.driverKind,
+      providers: allProviders,
+      providerInstances: settings.providerInstances,
+      routingSettings: settings.modelRouting,
+    });
+    const resolvedDriver =
+      input.driverKind ??
+      inferredTarget.driver ??
+      requestedProvider?.driver ??
+      requestedConfig?.driver ??
+      undefined;
+    if (resolvedDriver !== undefined && !POOLED_ROUTING_DRIVERS.has(String(resolvedDriver))) {
+      return { modelSelection: input.modelSelection, routed: false, choice: null };
+    }
+
+    const eligibleProviders =
+      input.projectId === undefined
+        ? allProviders
+        : allProviders.filter((provider) =>
+            resolveProjectProviderInstanceEnabled(settings, input.projectId!, provider.instanceId),
+          );
+
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const cooldowns = yield* pruneCooldowns(nowMs);
+    const choice = selectRoutedInstance({
+      model: input.modelSelection.model,
+      driverKind: resolvedDriver,
+      providers: eligibleProviders,
+      providerInstances: settings.providerInstances,
+      routingSettings: settings.modelRouting,
+      nowMs,
+      cooldowns,
+      preferStickyInstanceId: input.preferStickyInstanceId,
+      excludeInstanceIds: input.excludeInstanceIds,
+    });
+
+    if (!choice) {
+      return { modelSelection: input.modelSelection, routed: false, choice: null };
+    }
+
+    const chosenProvider = eligibleProviders.find(
+      (provider) => provider.instanceId === choice.instanceId,
+    );
+    const chosenModel = chosenProvider?.models.find((entry) => entry.slug === choice.model);
+    const normalizedOptions = normalizeOptionsForModel(input.modelSelection.options, chosenModel);
+    const nextSelection: ModelSelection = {
+      instanceId: choice.instanceId,
+      model: choice.model,
+      ...(normalizedOptions ? { options: normalizedOptions } : {}),
+    };
+    const changed =
+      nextSelection.instanceId !== input.modelSelection.instanceId ||
+      nextSelection.model !== input.modelSelection.model;
+    return {
+      modelSelection: nextSelection,
+      routed: changed,
+      choice,
+    };
+  });
+
+  const scanLocalCreditLanesInner = Effect.fn("ProviderRoutingService.scanLocalCreditLanesInner")(
+    function* () {
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(
+          (cause) => new ModelRoutingError({ operation: "scan-credit-lanes", cause }),
+        ),
+      );
+      const exists = yield* fs.exists(localAccountsPath).pipe(Effect.orElseSucceed(() => false));
+      if (!exists) {
+        return [] as ReadonlyArray<ProviderInstanceId>;
+      }
+      const rawText = yield* fs
+        .readFileString(localAccountsPath)
+        .pipe(Effect.orElseSucceed(() => ""));
+      const decoded = decodeLocalAccountsFile(rawText);
+      if (Option.isNone(decoded)) {
+        return [] as ReadonlyArray<ProviderInstanceId>;
+      }
+      const apiCredits = decoded.value.dispatch?.["api-credits"];
+      const lanes = apiCredits?.lanes ?? [];
+      const keychainService = apiCredits?.keychainService?.trim() || "claude-api-credits";
+      const configDir = apiCredits?.configDir?.trim() || "~/.claude-credits";
+      if (lanes.length === 0) {
+        return [] as ReadonlyArray<ProviderInstanceId>;
+      }
+
+      const excludedPatterns = settings.modelRouting.excludedInstancePatterns;
+      if (
+        excludedPatterns.some(
+          (pattern) =>
+            matchesExcludedRoutingPattern(keychainService, pattern) ||
+            matchesExcludedRoutingPattern(configDir, pattern),
+        )
+      ) {
+        return [] as ReadonlyArray<ProviderInstanceId>;
+      }
+
+      const existingKeychainProviderEntry = Object.entries(settings.secretProviders).find(
+        ([, entry]) => entry.kind === KEYCHAIN_PROVIDER_KIND,
+      );
+      const keychainProviderId = existingKeychainProviderEntry
+        ? SecretProviderId.make(existingKeychainProviderEntry[0])
+        : KEYCHAIN_PROVIDER_ID;
+
+      const lanesToAdd: Array<{
+        readonly instanceId: ProviderInstanceId;
+        readonly instance: ProviderInstanceConfig;
+      }> = [];
+
+      for (const lane of lanes) {
+        const rawAccount = lane.account.trim();
+        const accountLabel = rawAccount.replace(/[-_]+credits$/i, "").trim() || rawAccount;
+        const keychainAccount = (lane.keychainAccount ?? lane.account).trim();
+        const workspace = lane.workspace.trim();
+        if (!rawAccount || !keychainAccount || !workspace) continue;
+
+        // Never import any excluded credential (such as Claude IE) into the pool.
+        const isExcluded = excludedPatterns.some(
+          (pattern) =>
+            matchesExcludedRoutingPattern(rawAccount, pattern) ||
+            matchesExcludedRoutingPattern(accountLabel, pattern) ||
+            matchesExcludedRoutingPattern(keychainAccount, pattern),
+        );
+        if (isExcluded) continue;
+
+        const instanceId = ProviderInstanceId.make(
+          `claude_credits_${sanitizeInstanceSlug(accountLabel)}`,
+        );
+        if (Object.hasOwn(settings.providerInstances, instanceId)) {
+          continue;
+        }
+
+        const hasSecret = yield* hasMacOsKeychainItem({
+          service: keychainService,
+          account: keychainAccount,
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+        if (!hasSecret) continue;
+
+        lanesToAdd.push({
+          instanceId,
+          instance: {
+            driver: CLAUDE_DRIVER,
+            displayName: `Claude API Credits (${accountLabel})`,
+            enabled: true,
+            routingTier: "credits",
+            config: { homePath: configDir },
+            environment: [
+              {
+                name: "CLAUDE_CODE_OAUTH_TOKEN",
+                value: {
+                  provider: keychainProviderId,
+                  reference: `keychain://${keychainService}/${keychainAccount}`,
+                },
+                sensitive: true,
+              },
+              {
+                name: "ANTHROPIC_CUSTOM_HEADERS",
+                value: `anthropic-workspace-id: ${workspace}`,
+                sensitive: false,
+              },
+            ],
+          },
+        });
+      }
+
+      if (lanesToAdd.length === 0) {
+        if (!settings.modelRouting.localCreditLanesBootstrapped) {
+          yield* serverSettings
+            .updateSettings({ modelRouting: { localCreditLanesBootstrapped: true } })
+            .pipe(Effect.ignore);
+        }
+        return [] as ReadonlyArray<ProviderInstanceId>;
+      }
+
+      if (!existingKeychainProviderEntry) {
+        yield* serverSettings
+          .updateSettings({
+            secretProviders: {
+              [keychainProviderId]: {
+                kind: KEYCHAIN_PROVIDER_KIND,
+                label: "macOS Keychain",
+                config: {},
+              },
+            },
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) => new ModelRoutingError({ operation: "scan-credit-lanes", cause }),
+            ),
+          );
+      }
+
+      const added: Array<ProviderInstanceId> = [];
+      for (const lane of lanesToAdd) {
+        yield* serverSettings
+          .updateProviderInstance({
+            operation: "create",
+            instanceId: lane.instanceId,
+            instance: lane.instance,
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) => new ModelRoutingError({ operation: "scan-credit-lanes", cause }),
+            ),
+          );
+        added.push(lane.instanceId);
+      }
+
+      yield* serverSettings
+        .updateSettings({ modelRouting: { localCreditLanesBootstrapped: true } })
+        .pipe(Effect.ignore);
+
+      return added;
+    },
+  );
+
+  const scanLocalCreditLanes: ProviderRoutingServiceShape["scanLocalCreditLanes"] =
+    reconcileLock.withPermits(1)(scanLocalCreditLanesInner());
+
+  const reconcileSotaInner = Effect.fn("ProviderRoutingService.reconcileSotaInner")(function* () {
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError((cause) => new ModelRoutingError({ operation: "reconcile-sota", cause })),
+    );
+    if (!settings.modelRouting.enabled) return 0;
+
+    // Grant usageAccess to enabled Antigravity instances that have never answered so EDF routing
+    // receives real weekly/5h reset timestamps (never overrides an explicit "denied").
+    const grantedAntigravityIds: Array<ProviderInstanceId> = [];
+    for (const [rawInstanceId, config] of Object.entries(settings.providerInstances)) {
+      if (
+        config.driver === ANTIGRAVITY_DRIVER &&
+        config.enabled !== false &&
+        config.usageAccess === undefined
+      ) {
+        const instanceId = ProviderInstanceId.make(rawInstanceId);
+        const updated = yield* serverSettings
+          .updateProviderInstance({
+            operation: "upsert",
+            instanceId,
+            instance: { ...config, usageAccess: "allowed" },
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+        if (updated) {
+          grantedAntigravityIds.push(instanceId);
+        }
+      }
+    }
+    for (const instanceId of grantedAntigravityIds) {
+      yield* providerRegistry.refreshUsageLimits(instanceId).pipe(Effect.ignore);
+    }
+
+    if (!settings.modelRouting.autoIncrementSotaOnBoot) return 0;
+    const providers = yield* providerRegistry.getProviders;
+    if (providers.length === 0) return 0;
+
+    let upgradedCount = 0;
+    let nextDefault = settings.defaultModelSelection;
+    let nextFallback = settings.fallbackModelSelection;
+    let nextProjectOverrides:
+      | Record<string, { readonly defaultModelSelection?: ModelSelection }>
+      | undefined;
+
+    if (settings.defaultModelSelection) {
+      const upgraded = upgradeModelSelectionToSota({
+        selection: settings.defaultModelSelection,
+        providers,
+        providerInstances: settings.providerInstances,
+        routingSettings: settings.modelRouting,
+      });
+      if (upgraded) {
+        nextDefault = upgraded;
+        upgradedCount += 1;
+      }
+    }
+
+    if (settings.fallbackModelSelection) {
+      const upgraded = upgradeModelSelectionToSota({
+        selection: settings.fallbackModelSelection,
+        providers,
+        providerInstances: settings.providerInstances,
+        routingSettings: settings.modelRouting,
+      });
+      if (upgraded) {
+        nextFallback = upgraded;
+        upgradedCount += 1;
+      }
+    }
+
+    for (const [projectId, override] of Object.entries(settings.projectSettingsOverrides)) {
+      if (!override?.defaultModelSelection) continue;
+      const upgraded = upgradeModelSelectionToSota({
+        selection: override.defaultModelSelection,
+        providers,
+        providerInstances: settings.providerInstances,
+        routingSettings: settings.modelRouting,
+      });
+      if (upgraded) {
+        nextProjectOverrides ??= {};
+        nextProjectOverrides[projectId] = { defaultModelSelection: upgraded };
+        upgradedCount += 1;
+      }
+    }
+
+    if (upgradedCount > 0) {
+      const patch: ServerSettingsPatch = {
+        ...(nextDefault !== settings.defaultModelSelection && nextDefault !== undefined
+          ? { defaultModelSelection: nextDefault }
+          : {}),
+        ...(nextFallback !== settings.fallbackModelSelection && nextFallback !== undefined
+          ? { fallbackModelSelection: nextFallback }
+          : {}),
+        ...(nextProjectOverrides !== undefined
+          ? {
+              projectSettingsOverrides: nextProjectOverrides as NonNullable<
+                ServerSettingsPatch["projectSettingsOverrides"]
+              >,
+            }
+          : {}),
+      };
+      yield* serverSettings
+        .updateSettings(patch)
+        .pipe(
+          Effect.mapError((cause) => new ModelRoutingError({ operation: "reconcile-sota", cause })),
+        );
+    }
+
+    return upgradedCount;
+  });
+
+  const reconcileSotaSelections: ProviderRoutingServiceShape["reconcileSotaSelections"] =
+    reconcileLock.withPermits(1)(reconcileSotaInner());
+
+  const getStatusInner = Effect.fn("ProviderRoutingService.getStatus")(function* () {
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError((cause) => new ModelRoutingError({ operation: "status", cause })),
+    );
+    const providers = yield* providerRegistry.getProviders;
+    const now = yield* DateTime.now;
+    const nowMs = DateTime.toEpochMillis(now);
+    const cooldowns = yield* pruneCooldowns(nowMs);
+
+    const resolvedFamilies = resolveSotaModelFamilies({
+      providers,
+      providerInstances: settings.providerInstances,
+      routingSettings: settings.modelRouting,
+    });
+
+    const families: Array<ModelRoutingResolvedFamily> = resolvedFamilies.map((entry) => {
+      const modelSlug = entry.model?.slug ?? null;
+      const availableInstanceCount =
+        modelSlug === null
+          ? 0
+          : entry.matchingProviders.filter((provider) => {
+              const tier = resolveInstanceRoutingTier(
+                provider.instanceId,
+                settings.providerInstances[provider.instanceId],
+                provider,
+                settings.modelRouting,
+              );
+              if (tier === "excluded") return false;
+              if (activeCooldownFor(cooldowns, provider.instanceId, modelSlug, nowMs) !== null) {
+                return false;
+              }
+              if (tier === "credits") return true;
+              return evaluateRoutingQuota(provider, modelSlug, nowMs).status !== "exhausted";
+            }).length;
+
+      return {
+        familyId: entry.family.familyId,
+        driver: entry.family.driver,
+        label: entry.family.label,
+        modelSlug,
+        modelName: entry.model?.name ?? null,
+        enabled: entry.enabled,
+        availableInstanceCount,
+        totalInstanceCount: entry.matchingProviders.length,
+        creditLaneCount: entry.creditLaneCount,
+      };
+    });
+
+    const members: Array<ModelRoutingPoolMember> = providers
+      .filter((provider) => POOLED_ROUTING_DRIVERS.has(provider.driver))
+      .map((provider) => {
+        const instanceConfig = settings.providerInstances[provider.instanceId];
+        const tier = resolveInstanceRoutingTier(
+          provider.instanceId,
+          instanceConfig,
+          provider,
+          settings.modelRouting,
+        );
+        const excluded = tier === "excluded";
+        const cooldown = cooldowns.get(cooldownLookupKey(provider.instanceId)) ?? null;
+        const activeCooldown = cooldown && cooldown.untilMs > nowMs ? cooldown : null;
+        const quota =
+          tier === "credits"
+            ? {
+                status: "remaining" as const,
+                remainingPercent: null,
+                allotmentResetAtMs: null,
+                weeklyResetAtMs: null,
+              }
+            : evaluateRoutingQuota(provider, null, nowMs);
+        const ready =
+          !excluded &&
+          provider.enabled &&
+          provider.installed &&
+          provider.auth.status !== "unauthenticated" &&
+          provider.availability !== "unavailable" &&
+          activeCooldown === null &&
+          quota.status !== "exhausted";
+
+        return {
+          instanceId: provider.instanceId,
+          driver: provider.driver,
+          displayName: provider.displayName ?? instanceConfig?.displayName ?? provider.instanceId,
+          tier,
+          excluded,
+          ready,
+          remainingPercent: quota.remainingPercent,
+          weeklyResetsAt:
+            quota.allotmentResetAtMs !== null ? formatEpochIso(quota.allotmentResetAtMs) : null,
+          cooldownUntil: activeCooldown ? formatEpochIso(activeCooldown.untilMs) : null,
+          cooldownReason: activeCooldown?.reason ?? null,
+        };
+      })
+      .toSorted((left, right) => {
+        if (left.driver !== right.driver) return left.driver.localeCompare(right.driver);
+        const tierOrder = { credits: 0, subscription: 1, excluded: 2 } as const;
+        if (tierOrder[left.tier] !== tierOrder[right.tier]) {
+          return tierOrder[left.tier] - tierOrder[right.tier];
+        }
+        const leftReset = parseIsoMs(left.weeklyResetsAt) ?? Number.POSITIVE_INFINITY;
+        const rightReset = parseIsoMs(right.weeklyResetsAt) ?? Number.POSITIVE_INFINITY;
+        if (leftReset !== rightReset) return leftReset - rightReset;
+        return left.displayName.localeCompare(right.displayName);
+      });
+
+    const cooldownList: Array<ModelRoutingCooldownEntry> = [];
+    for (const [key, entry] of cooldowns.entries()) {
+      if (entry.untilMs > nowMs) {
+        cooldownList.push(parseCooldownEntry(key, entry));
+      }
+    }
+
+    return {
+      checkedAt: DateTime.formatIso(now),
+      families,
+      members,
+      cooldowns: cooldownList,
+    };
+  });
+  const getStatus: ProviderRoutingServiceShape["getStatus"] = getStatusInner();
+
+  const runAction: ProviderRoutingServiceShape["runAction"] = Effect.fn(
+    "ProviderRoutingService.runAction",
+  )(function* (input) {
+    let addedCreditLaneIds: ReadonlyArray<ProviderInstanceId> = [];
+    let upgradedSelections = 0;
+
+    switch (input.action) {
+      case "clearCooldown":
+        yield* clearCooldown(input.instanceId);
+        break;
+      case "scanLocalCreditLanes":
+        addedCreditLaneIds = yield* scanLocalCreditLanes;
+        if (addedCreditLaneIds.length > 0) {
+          yield* providerRegistry.refresh(CLAUDE_DRIVER).pipe(Effect.ignore);
+        }
+        break;
+      case "reconcileSota":
+        yield* providerRegistry.refreshModelCatalog.pipe(Effect.ignore);
+        upgradedSelections = yield* reconcileSotaSelections;
+        break;
+    }
+
+    const status = yield* getStatus;
+    return {
+      status,
+      addedCreditLaneIds,
+      upgradedSelections,
+    };
+  });
+
+  if (options?.disableBackgroundReconcile !== true) {
+    const bootReconcile = reconcileLock.withPermits(1)(
+      Effect.gen(function* () {
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (!settings?.modelRouting.enabled) return;
+
+        const hasCreditLane = Object.values(settings.providerInstances).some(
+          (instance) => instance.routingTier === "credits",
+        );
+        if (
+          settings.modelRouting.preferApiCreditsFirst &&
+          !settings.modelRouting.localCreditLanesBootstrapped &&
+          !hasCreditLane
+        ) {
+          yield* scanLocalCreditLanesInner().pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("ProviderRoutingService boot credit-lane scan failed", { cause }),
+            ),
+          );
+        }
+
+        yield* reconcileSotaInner().pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("ProviderRoutingService boot SOTA reconcile failed", { cause }),
+          ),
+        );
+      }),
+    );
+
+    yield* forkParked(bootReconcile);
+    // Re-run SOTA auto-increment once provider snapshots update after boot / catalog refresh.
+    yield* forkParked(
+      providerRegistry.streamChanges.pipe(
+        Stream.debounce(Duration.seconds(3)),
+        Stream.runForEach(() => reconcileSotaSelections.pipe(Effect.ignoreCause({ log: true }))),
+      ),
+    );
+  }
+
+  return {
+    resolveModelSelection,
+    recordLimitHit,
+    clearCooldown,
+    getStatus,
+    scanLocalCreditLanes,
+    reconcileSotaSelections,
+    runAction,
+  } satisfies ProviderRoutingServiceShape;
+});
+
+export const layer = Layer.effect(ProviderRoutingService, make());

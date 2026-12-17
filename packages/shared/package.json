@@ -772,6 +772,10 @@
     "./customChangelog": {
       "types": "./src/customChangelog.ts",
       "import": "./src/customChangelog.ts"
+    },
+    "./modelRouting": {
+      "types": "./src/modelRouting.ts",
+      "import": "./src/modelRouting.ts"
     }
   },
   "scripts": {

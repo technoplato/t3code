@@ -5916,6 +5916,12 @@ function claudeRewrittenVersion(
     : undefined;
 }
 
+const CLAUDE_CREDIT_EXHAUSTED_PATTERN =
+  /\b(?:credit balance is too low|insufficient[_ ]credits?|out of credits?|spend(?:ing)? limit|billing(?:_error| limit| quota)?|exceeded your (?:current )?(?:credit|spend|budget|billing))\b/i;
+
+const CLAUDE_MODEL_UNSUPPORTED_PATTERN =
+  /\b(?:model[_ ]not[_ ]found|not available on (?:this|your) (?:plan|tier|account|workspace)|does not have access to model|unsupported model)\b/i;
+
 function providerFailureFromResult(
   message: SDKResultMessage,
   receivedAt: DateTime.Utc,
@@ -5944,11 +5950,29 @@ function providerFailureFromResult(
       resetAt: gatewayResetAt,
     });
   }
+  const listedError = resultUserFacingError(message);
+  const rawErrorText = [
+    listedError,
+    failureHint,
+    message.subtype === "success" ? message.result : message.errors.join("\n"),
+  ]
+    .filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+    .join("\n");
+  const isCreditExhausted =
+    (message.subtype === "success" && message.api_error_status === 402) ||
+    CLAUDE_CREDIT_EXHAUSTED_PATTERN.test(rawErrorText);
+  const isModelUnsupported =
+    !isCreditExhausted &&
+    ((message.subtype === "success" &&
+      message.api_error_status === 404 &&
+      /\bmodel\b/i.test(rawErrorText)) ||
+      CLAUDE_MODEL_UNSUPPORTED_PATTERN.test(rawErrorText));
   const failureClass =
-    (message.subtype === "success" && message.api_error_status === 429) || usageLimited
+    (message.subtype === "success" && message.api_error_status === 429) ||
+    usageLimited ||
+    isCreditExhausted
       ? "usage_limit"
       : "provider_error";
-  const listedError = resultUserFacingError(message);
   const apiErrorMessage =
     message.subtype === "success" &&
     message.terminal_reason === "api_error" &&
@@ -5965,7 +5989,11 @@ function providerFailureFromResult(
   if (message.subtype !== "success") {
     return makeProviderFailure({
       message: listedError ?? structuredError ?? message.errors.join("\n"),
-      code: message.subtype,
+      code: isCreditExhausted
+        ? "credit_balance_exhausted"
+        : isModelUnsupported
+          ? "model_unsupported"
+          : message.subtype,
       class: failureClass,
     });
   }
@@ -5993,10 +6021,13 @@ function providerFailureFromResult(
       : undefined;
   return makeProviderFailure({
     message: listedError ?? structuredError ?? failureHint ?? message.result,
-    code:
-      apiErrorStatus === null
-        ? (message.terminal_reason ?? "sdk_result_error")
-        : `api_error_${apiErrorStatus}`,
+    code: isCreditExhausted
+      ? "credit_balance_exhausted"
+      : isModelUnsupported
+        ? "model_unsupported"
+        : apiErrorStatus === null
+          ? (message.terminal_reason ?? "sdk_result_error")
+          : `api_error_${apiErrorStatus}`,
     class: failureClass,
     retryable: apiErrorStatus === 429 || apiErrorStatus === 529 ? true : null,
     resetAt: resetAt ?? null,
