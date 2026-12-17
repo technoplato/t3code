@@ -4020,7 +4020,7 @@
   "f4371ee0a9c00c07": "This account is no longer reporting limits on the selected environments.",
   "48ccf4190b671dc7": ["Resets ", ["time"]],
   "5b31351313f09d8a": ["Even pace: ", ["evenPace"], "% left by now"],
-  "2de85d59e0eebe92": ["Restores ", ["percent"], "% of the pool"],
+  "1cf99fe12eb01f91": ["Restores +", ["percent"], "% on reset"],
   "fb2fe827fc0ce688": "Signed in",
   "689e6589f69aad05": "Source",
   "70fa821e7d835c51": "Reset credits",
@@ -12959,10 +12959,20 @@
   ],
   "de533f3b7a625f7b": "Model unavailable",
   "a7a253c5faa4cd0d": "Set up this provider on web or desktop, or select another model.",
+  "ea98a5af266f1a8b": ["+", ["percent"], "% in ", ["time"]],
+  "7783246c7e690305": ["resets in ", ["time"]],
   "13f0cac5dac09ff9": "Spent",
   "b948cafda67ec758": ["All pooled accounts are exhausted. Next reset in ", ["time"], "."],
   "c011f3884a3d006f": "All pooled accounts for this model are currently exhausted.",
+  "44c78a5f3259d3ec": ["Credits · ", ["percent"], "%"],
   "ec862d197fafa23c": "Credits",
+  "2d0035a329483977": [
+    "Uses complementary API credits first (",
+    ["lanes"],
+    " lanes). ",
+    ["percent"],
+    "% subscription reserve left."
+  ],
   "7a18bcbbb4189657": [
     "Uses complementary API credits first (",
     ["available"],
@@ -12970,7 +12980,8 @@
     ["total"],
     " pool slots ready)."
   ],
-  "1705543fa4a71ac7": [["available"], " of ", ["total"], " accounts available."],
+  "3d50c9e59958a039": [["percent"], "% left across ", ["count"], " accounts"],
+  "dc2dba10a4ff852d": [["percent"], "% left"],
   "645c4ef157beeaf7": "Could not refresh models",
   "9aef4e693bfe2e42": "Soonest weekly reset",
   "bfe26ebd9eb97d4f": "Default",
@@ -13378,6 +13389,21 @@
   ],
   "d0fa717d49d42313": "Hide account email",
   "9028c87074e02483": "Reveal account email",
+  "5b846858b8f65524": [
+    {
+      "t": "Text",
+      "i": 1,
+      "c": [
+        {
+          "i": 2,
+          "v": "v"
+        },
+        "%"
+      ]
+    },
+    " ",
+    "used"
+  ],
   "15e5138588b1ae1d": [
     {
       "t": "Text",
@@ -13424,13 +13450,13 @@
     },
     "% left by now"
   ],
-  "f0dc6d49a7bbbd01": [
-    "Restores ",
+  "7220039d1965e6b4": [
+    "Restores +",
     {
       "i": 1,
       "v": "v"
     },
-    "% of the pool"
+    "% on reset"
   ],
   "427c46cf712e8cb6": "Reset credits",
   "79846f578813afa9": "Hide account label",

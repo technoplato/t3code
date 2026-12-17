@@ -440,8 +440,9 @@ function PoolWindowCard({
     : null;
   const reset = refill ?? (single && resetLabels(single.window, now, m)?.full);
   const timeLeft = single ? paceRemainingPercent(single.window, now) : null;
+  const displayedPoolPercent = showUsed ? pool.usedPercent : pool.remainingPercent;
   const quotaLabel = showUsed
-    ? gt`${{ used: usageLimitDisplayPercent(pool.remainingPercent, true) }}% used`
+    ? gt`${{ used: pool.usedPercent }}% used`
     : gt`${{ remaining: pool.remainingPercent }}% left`;
   const summary = (
     <View className="gap-1.5">
@@ -452,12 +453,21 @@ function PoolWindowCard({
           ) : null}
           <View className="flex-row items-baseline gap-1.5">
             <Text className="text-sm leading-(--text-3xl--line-height) text-foreground-muted">
-              <T>
-                <Text className="text-3xl font-t3-bold tabular-nums text-foreground">
-                  <Var>{pool.remainingPercent}</Var>%
-                </Text>{" "}
-                left
-              </T>
+              {showUsed ? (
+                <T>
+                  <Text className="text-3xl font-t3-bold tabular-nums text-foreground">
+                    <Var>{displayedPoolPercent}</Var>%
+                  </Text>{" "}
+                  used
+                </T>
+              ) : (
+                <T>
+                  <Text className="text-3xl font-t3-bold tabular-nums text-foreground">
+                    <Var>{displayedPoolPercent}</Var>%
+                  </Text>{" "}
+                  left
+                </T>
+              )}
             </Text>
           </View>
         </View>
@@ -1184,7 +1194,7 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
               {reset && reset.restoresPercent > 0 ? (
                 <Text className="text-sm text-foreground-muted">
                   <T>
-                    Restores <Var>{reset.restoresPercent}</Var>% of the pool
+                    Restores +<Var>{reset.restoresPercent}</Var>% on reset
                   </T>
                 </Text>
               ) : null}

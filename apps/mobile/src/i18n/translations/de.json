@@ -4064,7 +4064,7 @@
   "f4371ee0a9c00c07": "Dieses Konto meldet in den ausgewählten Umgebungen keine Limits mehr.",
   "48ccf4190b671dc7": ["Zurücksetzung ", ["time"]],
   "5b31351313f09d8a": ["Gleichmäßiges Tempo: jetzt ", ["evenPace"], " % übrig"],
-  "2de85d59e0eebe92": ["Stellt ", ["percent"], " % des Pools wieder her"],
+  "1cf99fe12eb01f91": ["Restores +", ["percent"], "% on reset"],
   "fb2fe827fc0ce688": "Angemeldet",
   "689e6589f69aad05": "Quelle",
   "70fa821e7d835c51": "Reset-Guthaben",
@@ -13211,10 +13211,20 @@
   ],
   "de533f3b7a625f7b": "Modell nicht verfügbar",
   "a7a253c5faa4cd0d": "Richte diesen Anbieter im Web oder auf dem Desktop ein oder wähle ein anderes Modell.",
+  "ea98a5af266f1a8b": ["+", ["percent"], "% in ", ["time"]],
+  "7783246c7e690305": ["resets in ", ["time"]],
   "13f0cac5dac09ff9": "Spent",
   "b948cafda67ec758": ["All pooled accounts are exhausted. Next reset in ", ["time"], "."],
   "c011f3884a3d006f": "All pooled accounts for this model are currently exhausted.",
+  "44c78a5f3259d3ec": ["Credits · ", ["percent"], "%"],
   "ec862d197fafa23c": "Credits",
+  "2d0035a329483977": [
+    "Uses complementary API credits first (",
+    ["lanes"],
+    " lanes). ",
+    ["percent"],
+    "% subscription reserve left."
+  ],
   "7a18bcbbb4189657": [
     "Uses complementary API credits first (",
     ["available"],
@@ -13222,7 +13232,8 @@
     ["total"],
     " pool slots ready)."
   ],
-  "1705543fa4a71ac7": [["available"], " of ", ["total"], " accounts available."],
+  "3d50c9e59958a039": [["percent"], "% left across ", ["count"], " accounts"],
+  "dc2dba10a4ff852d": [["percent"], "% left"],
   "645c4ef157beeaf7": "Modelle konnten nicht aktualisiert werden",
   "9aef4e693bfe2e42": "Soonest weekly reset",
   "bfe26ebd9eb97d4f": "Default",
@@ -13637,6 +13648,21 @@
   ],
   "d0fa717d49d42313": "Konto-E-Mail ausblenden",
   "9028c87074e02483": "Konto-E-Mail anzeigen",
+  "5b846858b8f65524": [
+    {
+      "t": "Text",
+      "i": 1,
+      "c": [
+        {
+          "i": 2,
+          "v": "v"
+        },
+        "%"
+      ]
+    },
+    " ",
+    "used"
+  ],
   "15e5138588b1ae1d": [
     {
       "t": "Text",
@@ -13683,13 +13709,13 @@
     },
     " % sollten jetzt übrig sein"
   ],
-  "f0dc6d49a7bbbd01": [
-    "Stellt ",
+  "7220039d1965e6b4": [
+    "Restores +",
     {
       "i": 1,
       "v": "v"
     },
-    " % des Kontingents wieder her"
+    "% on reset"
   ],
   "427c46cf712e8cb6": "Reset-Guthaben",
   "79846f578813afa9": "Kontobezeichnung ausblenden",

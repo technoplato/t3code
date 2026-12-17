@@ -172,7 +172,10 @@ function SubscriptionUsage(
             </Text>
           </HStack>
           {tightest ? (
-            <ProgressView value={tightest.remaining / 100} modifiers={barModifiers} />
+            <ProgressView
+              value={Math.min(1, Math.max(0, tightest.remaining / (tightest.capacity ?? 100)))}
+              modifiers={barModifiers}
+            />
           ) : null}
         </VStack>
       );
@@ -250,7 +253,10 @@ function SubscriptionUsage(
                 {text.percentLeft.replace("{remaining}", String(window.remaining))}
               </Text>
             </HStack>
-            <ProgressView value={window.remaining / 100} modifiers={barModifiers} />
+            <ProgressView
+              value={Math.min(1, Math.max(0, window.remaining / (window.capacity ?? 100)))}
+              modifiers={barModifiers}
+            />
             {!compact ? (
               <Text modifiers={[font({ size: 10 }), foregroundStyle(secondary), lineLimit(1)]}>
                 {window.reset}

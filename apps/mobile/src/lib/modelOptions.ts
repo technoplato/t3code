@@ -6,6 +6,7 @@ import {
 import {
   buildUnifiedModelCatalog,
   isPooledRoutingInstance,
+  type UnifiedGroupAccount,
 } from "@t3tools/client-runtime/unified-model-catalog";
 import { msg, type M, mSource } from "gt-react-native";
 
@@ -61,7 +62,11 @@ export type ModelOption = {
     readonly availableAccountCount: number;
     readonly totalAccountCount: number;
     readonly creditLaneCount: number;
+    readonly remainingPercentSum: number | null;
+    readonly capacityPercent: number | null;
     readonly nextResetAtMs: number | null;
+    readonly nextResetRestoresPercent: number | null;
+    readonly reportingAccountCount: number;
     readonly allExhausted: boolean;
   };
   readonly providerUpdateRequired?: ProviderUpdateRequired;
@@ -79,6 +84,14 @@ export type ProviderGroup = {
   readonly models: ReadonlyArray<ModelOption>;
   readonly updateRequired?: ProviderUpdateRequired;
   readonly subProviders?: ModelOption["providerSubProviders"];
+  readonly unifiedGroup?: {
+    readonly pooled: boolean;
+    readonly accounts: ReadonlyArray<UnifiedGroupAccount>;
+    readonly planSummary: string | null;
+    readonly remainingPercentSum: number | null;
+    readonly nextResetAtMs: number | null;
+    readonly nextResetRestoresPercent: number | null;
+  };
 };
 
 function providerDisplayLabel(provider: {
@@ -662,6 +675,14 @@ export function buildUnifiedMobileProviderGroups(input: {
   return catalog.groups.map((group) => ({
     providerKey: group.groupKey,
     providerLabel: group.groupLabel,
+    unifiedGroup: {
+      pooled: group.pooled,
+      accounts: group.accounts,
+      planSummary: group.planSummary,
+      remainingPercentSum: group.remainingPercentSum,
+      nextResetAtMs: group.nextResetAtMs,
+      nextResetRestoresPercent: group.nextResetRestoresPercent,
+    },
     models: group.models.map((entry) => {
       const providerSnapshot = config.providers.find(
         (candidate) => candidate.instanceId === entry.instanceId,
@@ -722,7 +743,11 @@ export function buildUnifiedMobileProviderGroups(input: {
                 availableAccountCount: entry.availableAccountCount,
                 totalAccountCount: entry.totalAccountCount,
                 creditLaneCount: entry.creditLaneCount,
+                remainingPercentSum: entry.remainingPercentSum,
+                capacityPercent: entry.capacityPercent,
                 nextResetAtMs: entry.nextResetAtMs,
+                nextResetRestoresPercent: entry.nextResetRestoresPercent,
+                reportingAccountCount: entry.reportingAccountCount,
                 allExhausted: entry.allExhausted,
               },
             }

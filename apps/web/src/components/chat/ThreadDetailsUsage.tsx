@@ -420,13 +420,18 @@ function limitReading(
     pool?.kind === "weekly" && pool.columns.length > 1
       ? pool.columns.filter((column) => column.window !== null)
       : null;
-  let left = pool ? pool.remainingPercent : remainingPercent(window);
-  if (weeklyMembers) {
-    // The Usage page weights some plans by capacity. Here each reporting account counts once.
-    const used = weeklyMembers.reduce((sum, member) => sum + member.window.usedPercent, 0);
-    left = Math.round(100 - used / weeklyMembers.length);
-  }
-  const displayed = usageLimitDisplayPercent(left, showUsed);
+  const left = pool ? pool.remainingPercent : remainingPercent(window);
+  const displayed = pool
+    ? showUsed
+      ? pool.usedPercent
+      : pool.remainingPercent
+    : usageLimitDisplayPercent(left, showUsed);
+  const fillPercent = pool
+    ? Math.max(
+        0,
+        Math.min(100, Math.round((displayed / Math.max(100, pool.capacityPercent)) * 100)),
+      )
+    : displayed;
   const pace = pool ? pool.pace : paceOf(window, now);
   const timeLeft = pool ? pool.paceRemainingPercent : paceRemainingPercent(window, now);
   const next = pool && nextPoolReset(pool, now);
@@ -435,7 +440,19 @@ function limitReading(
   const ahead =
     pace === "ahead" && left > 0 && untilReset !== null && left < untilReset && untilReset < 100;
   const tone = limitTone(left, ahead);
-  return { window, pool, weeklyMembers, left, displayed, pace, timeLeft, next, ahead, tone };
+  return {
+    window,
+    pool,
+    weeklyMembers,
+    left,
+    displayed,
+    fillPercent,
+    pace,
+    timeLeft,
+    next,
+    ahead,
+    tone,
+  };
 }
 
 function limitValueColor(tone: UsageTone) {
@@ -464,7 +481,7 @@ function LimitRow({
   const gt = useGT();
   const m = useMessages();
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
-  const { window, pool, left, displayed, pace, timeLeft, next, ahead, tone } = reading;
+  const { window, pool, left, displayed, fillPercent, pace, timeLeft, next, ahead, tone } = reading;
   const accounts = pool?.members.length ?? 1;
   const from = member ? poolSources({ members: [member] }) : pool && poolSources(pool);
   const name = member?.account.displayName ?? member?.account.email;
@@ -538,7 +555,7 @@ function LimitRow({
                   ? "bg-warning/15"
                   : "bg-foreground/10",
             )}
-            style={{ width: `${displayed}%` }}
+            style={{ width: `${fillPercent}%` }}
           />
           {tick !== null ? (
             <span

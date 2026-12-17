@@ -40,7 +40,7 @@ function usageWindowMetersModel(
         scopeToken(model).includes(window.id.slice(CLAUDE_SCOPED_WINDOW_PREFIX.length))
       );
     case "antigravity":
-      return antigravityWindowLimitsModel(window, model);
+      return antigravityWindowLimitsModel(window, model, provider.usageLimits?.windows);
     case "opencode":
       return !window.id.startsWith("go_") || model.startsWith("opencode-go/");
     default:

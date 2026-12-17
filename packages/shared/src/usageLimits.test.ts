@@ -725,14 +725,15 @@ describe("pools", () => {
       now,
     );
     const [pooledWeekly] = pool?.windows ?? [];
-    // Pro 20x holds 20 of the pool's 21 capacity parts.
+    // Pro 20x is scaled to 100%, so Plus 1x contributes 5% of one Pro account.
     expect(pooledWeekly?.remainingPercent).toBe(5);
+    expect(pooledWeekly?.capacityPercent).toBe(105);
     expect(
       pooledWeekly?.resets.map(({ member, restoresPercent }) => [
         member.account.email,
         restoresPercent,
       ]),
-    ).toContainEqual(["pro@example.com", 95]);
+    ).toContainEqual(["pro@example.com", 100]);
   });
 
   it("pools windows by id across accounts and orders resets by when they land", () => {
@@ -810,16 +811,17 @@ describe("pools", () => {
     expect(untimed[0]?.windows[0]?.pace).toBe("on");
     expect(session).toMatchObject({
       id: "five_hour",
-      remainingPercent: 40,
-      usedPercent: 60,
+      remainingPercent: 80,
+      usedPercent: 120,
+      capacityPercent: 200,
       pace: "under",
       paceRemainingPercent: 30,
     });
     expect(
       session?.resets.map((reset) => [reset.member.account.key, reset.restoresPercent]),
     ).toEqual([
-      ["env-a:hub:a", 40],
-      ["env-a:hub:b", 20],
+      ["env-a:hub:a", 80],
+      ["env-a:hub:b", 40],
     ]);
     expect(week).toMatchObject({ id: "seven_day", remainingPercent: 80, members: [{}] });
     // Codex reports `primary` for both its five-hour and (on Go) monthly window.
@@ -869,8 +871,8 @@ describe("pools", () => {
 
     // Changing reset order must preserve the rounded percentages for the same readings.
     for (const { readings, used, left } of [
-      { readings: [94, 94.3, 97.9, 99.8], used: 97, left: 4 },
-      { readings: [70, 87, 85.50000000000001, 1e-30, 1e-30], used: 49, left: 51 },
+      { readings: [94, 94.3, 97.9, 99.8], used: 386, left: 14 },
+      { readings: [70, 87, 85.50000000000001, 1e-30, 1e-30], used: 243, left: 257 },
     ]) {
       const resetTimes = readings.map((_, index) => `2026-09-03T1${3 + index}:00:00.000Z`);
       for (const order of [resetTimes, [...resetTimes].reverse()]) {
@@ -968,9 +970,138 @@ describe("pooled account columns", () => {
     ];
     const snapshot = structuredClone(accounts);
     const [claude, cursor] = collectLimitPools(accounts, now);
-    expect.soft(claude?.windows.map((row) => row.remainingPercent)).toEqual([40, 1, 70]);
+    expect.soft(claude?.windows.map((row) => row.remainingPercent)).toEqual([80, 1, 140]);
     expect.soft(cursor?.windows.map((row) => row.remainingPercent)).toEqual([60, 0, 80]);
     expect(accounts).toEqual(snapshot);
+  });
+
+  it("sums multi-account remaining and reset gains on the single-account scale", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const [geminiPool] = collectLimitPools(
+      [
+        {
+          ...account("h22", [
+            { id: "gemini-5h", kind: "session", label: "Session", usedPercent: 0 },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: 100,
+              resetsAt: "2026-09-05T12:00:00.000Z",
+            },
+          ]),
+          driver: antigravity,
+        },
+        {
+          ...account("sl", [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              label: "Session",
+              usedPercent: 13,
+              resetsAt: "2026-09-03T13:30:00.000Z",
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: 5,
+              resetsAt: "2026-09-10T08:00:00.000Z",
+            },
+          ]),
+          driver: antigravity,
+        },
+      ],
+      now,
+    );
+    const geminiSession = geminiPool?.windows.find((w) => w.id === "gemini-5h");
+    const geminiWeekly = geminiPool?.windows.find((w) => w.id === "gemini-weekly");
+    expect(geminiSession).toMatchObject({
+      remainingPercent: 187,
+      usedPercent: 13,
+      capacityPercent: 200,
+    });
+    expect(geminiSession?.resets[0]?.restoresPercent).toBe(13);
+    expect(geminiWeekly).toMatchObject({
+      remainingPercent: 95,
+      usedPercent: 105,
+      capacityPercent: 200,
+    });
+    expect(geminiWeekly?.resets[0]?.restoresPercent).toBe(100);
+
+    const [claudePool] = collectLimitPools(
+      [
+        account("bsj", [
+          {
+            ...weekly,
+            usedPercent: 51,
+            resetsAt: "2026-09-03T21:51:00.000Z",
+          },
+          {
+            ...weekly,
+            id: "seven_day_fable",
+            label: "Fable",
+            usedPercent: 99,
+            resetsAt: "2026-09-03T21:51:00.000Z",
+          },
+        ]),
+        account("sl", [
+          { ...weekly, usedPercent: 51, resetsAt: "2026-09-04T00:51:00.000Z" },
+          {
+            ...weekly,
+            id: "seven_day_fable",
+            label: "Fable",
+            usedPercent: 100,
+            resetsAt: "2026-09-04T00:51:00.000Z",
+          },
+        ]),
+        account("ld", [
+          { ...weekly, usedPercent: 51, resetsAt: "2026-09-04T22:00:00.000Z" },
+          {
+            ...weekly,
+            id: "seven_day_fable",
+            label: "Fable",
+            usedPercent: 100,
+            resetsAt: "2026-09-04T22:00:00.000Z",
+          },
+        ]),
+        account("h22", [
+          { ...weekly, usedPercent: 51, resetsAt: "2026-09-09T05:00:00.000Z" },
+          {
+            ...weekly,
+            id: "seven_day_fable",
+            label: "Fable",
+            usedPercent: 100,
+            resetsAt: "2026-09-09T05:00:00.000Z",
+          },
+        ]),
+        account("pp", [
+          { ...weekly, usedPercent: 26, resetsAt: "2026-09-10T00:00:00.000Z" },
+          {
+            ...weekly,
+            id: "seven_day_fable",
+            label: "Fable",
+            usedPercent: 50,
+            resetsAt: "2026-09-10T00:00:00.000Z",
+          },
+        ]),
+      ],
+      now,
+    );
+    const claudeWeekly = claudePool?.windows.find((w) => w.id === "seven_day");
+    const claudeFable = claudePool?.windows.find((w) => w.id === "seven_day_fable");
+    expect(claudeWeekly).toMatchObject({
+      remainingPercent: 270,
+      usedPercent: 230,
+      capacityPercent: 500,
+    });
+    expect(claudeWeekly?.resets[0]?.restoresPercent).toBe(51);
+    expect(claudeFable).toMatchObject({
+      remainingPercent: 51,
+      usedPercent: 449,
+      capacityPercent: 500,
+    });
+    expect(claudeFable?.resets.map((r) => r.restoresPercent)).toEqual([99, 100, 100, 100, 50]);
   });
 
   it.each([false, true])("groups Antigravity model families (unnamed: %s)", (unnamed) => {

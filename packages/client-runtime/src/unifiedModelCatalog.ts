@@ -22,9 +22,24 @@ import {
   POOLED_ROUTING_DRIVERS,
   resolveSotaModelFamilies,
   selectRoutedInstance,
+  summarizePooledQuotaForModel,
   unifiedGroupLabelForDriver,
 } from "@t3tools/shared/modelRouting";
+import {
+  normalizeProviderAccentColor,
+  resolveProviderInstanceDisplayName,
+} from "./state/providerInstanceDisplay.ts";
 import { resolveModelShortName } from "./providerClients.ts";
+
+export interface UnifiedGroupAccount {
+  readonly instanceId: ProviderInstanceId;
+  readonly driverKind: ProviderDriverKind;
+  readonly displayName: string;
+  readonly email?: string;
+  readonly accentColor?: string;
+  readonly tier: "credits" | "subscription";
+  readonly planTier: string | null;
+}
 
 export interface UnifiedModelEntry {
   readonly key: string;
@@ -46,7 +61,11 @@ export interface UnifiedModelEntry {
   readonly availableAccountCount: number;
   readonly totalAccountCount: number;
   readonly creditLaneCount: number;
+  readonly remainingPercentSum: number | null;
+  readonly capacityPercent: number | null;
   readonly nextResetAtMs: number | null;
+  readonly nextResetRestoresPercent: number | null;
+  readonly reportingAccountCount: number;
   readonly allExhausted: boolean;
 }
 
@@ -55,6 +74,14 @@ export interface UnifiedModelGroup {
   readonly groupLabel: string;
   readonly driverKind: ProviderDriverKind;
   readonly pooled: boolean;
+  readonly accounts: ReadonlyArray<UnifiedGroupAccount>;
+  readonly subscriptionAccountCount: number;
+  readonly creditLaneCount: number;
+  readonly planSummary: string | null;
+  readonly remainingPercentSum: number | null;
+  readonly capacityPercent: number | null;
+  readonly nextResetAtMs: number | null;
+  readonly nextResetRestoresPercent: number | null;
   readonly models: ReadonlyArray<UnifiedModelEntry>;
 }
 
@@ -63,6 +90,77 @@ export interface UnifiedModelCatalog {
   readonly groups: ReadonlyArray<UnifiedModelGroup>;
   readonly models: ReadonlyArray<UnifiedModelEntry>;
   readonly pooledInstanceIds: ReadonlySet<ProviderInstanceId>;
+}
+
+const PLAN_TIER_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bultra\b/i, "Ultra"],
+  [/\bmax\b/i, "Max"],
+  [/\bpro\b/i, "Pro"],
+  [/\bteam\b/i, "Team"],
+  [/\benterprise\b/i, "Enterprise"],
+];
+
+function resolveAccountPlanTier(
+  provider: ServerProvider,
+  tier: "credits" | "subscription",
+  poolHasAntigravityUltraModels: boolean,
+): string | null {
+  if (tier === "credits") {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- short routing tier badge shared across clients
+    return "Credits";
+  }
+  const authText = `${provider.auth.label ?? ""} ${provider.auth.type ?? ""}`.trim();
+  for (const [pattern, label] of PLAN_TIER_PATTERNS) {
+    if (pattern.test(authText)) return label;
+  }
+  // Antigravity CLI reports generic "Google account" even on Google AI Ultra logins.
+  if (
+    provider.driver === "antigravity" &&
+    provider.auth.type === "oauth-personal" &&
+    poolHasAntigravityUltraModels
+  ) {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- Google AI Ultra plan tier proper name
+    return "Ultra";
+  }
+  return null;
+}
+
+function formatGroupPlanSummary(accounts: ReadonlyArray<UnifiedGroupAccount>): string | null {
+  if (accounts.length === 0) return null;
+  const subscriptionCounts = new Map<string, number>();
+  let untieredSubscriptions = 0;
+  let creditCount = 0;
+  for (const account of accounts) {
+    if (account.tier === "credits") {
+      creditCount += 1;
+      continue;
+    }
+    if (account.planTier) {
+      subscriptionCounts.set(account.planTier, (subscriptionCounts.get(account.planTier) ?? 0) + 1);
+    } else {
+      untieredSubscriptions += 1;
+    }
+  }
+  const tierOrder = ["Ultra", "Max", "Pro", "Team", "Enterprise"];
+  const parts: Array<string> = [];
+  const sortedTiers = [...subscriptionCounts.entries()].sort(([left], [right]) => {
+    const leftRank = tierOrder.indexOf(left);
+    const rightRank = tierOrder.indexOf(right);
+    if (leftRank !== rightRank) {
+      return (leftRank < 0 ? 99 : leftRank) - (rightRank < 0 ? 99 : rightRank);
+    }
+    return left.localeCompare(right);
+  });
+  for (const [tier, count] of sortedTiers) {
+    parts.push(`${count} ${tier}`);
+  }
+  if (untieredSubscriptions > 0) {
+    parts.push(untieredSubscriptions === 1 ? "1 account" : `${untieredSubscriptions} accounts`);
+  }
+  if (creditCount > 0) {
+    parts.push(creditCount === 1 ? "1 Credit" : `${creditCount} Credits`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 export function isPooledRoutingInstance(input: {
@@ -191,12 +289,22 @@ export function buildUnifiedModelCatalog(input: {
       routingSettings: routing,
       nowMs: input.nowMs,
     });
+    const pooledQuota = summarizePooledQuotaForModel({
+      providers: matching,
+      providerInstances: input.settings.providerInstances,
+      model: slug,
+      nowMs: input.nowMs,
+    });
     return {
       instanceId: routed?.instanceId ?? matching[0]!.instanceId,
       availableAccountCount,
       totalAccountCount: matching.length,
       creditLaneCount,
-      nextResetAtMs: nextUsableResetMs ?? nextAnyResetMs,
+      remainingPercentSum: pooledQuota.remainingPercentSum,
+      capacityPercent: pooledQuota.capacityPercent,
+      nextResetAtMs: pooledQuota.nextResetAtMs ?? nextUsableResetMs ?? nextAnyResetMs,
+      nextResetRestoresPercent: pooledQuota.nextResetRestoresPercent,
+      reportingAccountCount: pooledQuota.reportingAccountCount,
       allExhausted: matching.length > 0 && availableAccountCount === 0,
     };
   };
@@ -252,7 +360,11 @@ export function buildUnifiedModelCatalog(input: {
         availableAccountCount: summary.availableAccountCount,
         totalAccountCount: summary.totalAccountCount,
         creditLaneCount: summary.creditLaneCount,
+        remainingPercentSum: summary.remainingPercentSum,
+        capacityPercent: summary.capacityPercent,
         nextResetAtMs: summary.nextResetAtMs,
+        nextResetRestoresPercent: summary.nextResetRestoresPercent,
+        reportingAccountCount: summary.reportingAccountCount,
         allExhausted: summary.allExhausted,
       };
       groupModels.push(item);
@@ -311,7 +423,11 @@ export function buildUnifiedModelCatalog(input: {
           availableAccountCount: summary.availableAccountCount,
           totalAccountCount: summary.totalAccountCount,
           creditLaneCount: summary.creditLaneCount,
+          remainingPercentSum: summary.remainingPercentSum,
+          capacityPercent: summary.capacityPercent,
           nextResetAtMs: summary.nextResetAtMs,
+          nextResetRestoresPercent: summary.nextResetRestoresPercent,
+          reportingAccountCount: summary.reportingAccountCount,
           allExhausted: summary.allExhausted,
         };
         groupModels.push(item);
@@ -320,11 +436,65 @@ export function buildUnifiedModelCatalog(input: {
     }
 
     if (groupModels.length > 0) {
+      const poolHasAntigravityUltraModels =
+        driver === "antigravity" &&
+        driverProviders.some((provider) =>
+          provider.models.some((model) =>
+            /^gemini-4-(?:neon|carbon)|^gemini-pro-orchestrator/i.test(model.slug),
+          ),
+        );
+      const groupAccounts: Array<UnifiedGroupAccount> = driverProviders
+        .map((provider): UnifiedGroupAccount => {
+          const instanceConfig = input.settings.providerInstances[provider.instanceId];
+          const tier: "credits" | "subscription" =
+            instanceConfig?.routingTier === "credits" ? "credits" : "subscription";
+          const accentColor = normalizeProviderAccentColor(
+            provider.accentColor ?? instanceConfig?.accentColor,
+          );
+          const displayName = resolveProviderInstanceDisplayName({
+            instanceId: provider.instanceId,
+            driver: provider.driver,
+            displayName: provider.displayName ?? instanceConfig?.displayName,
+          });
+          return {
+            instanceId: provider.instanceId,
+            driverKind: provider.driver,
+            displayName,
+            ...(provider.auth.email ? { email: provider.auth.email } : {}),
+            ...(accentColor ? { accentColor } : {}),
+            tier,
+            planTier: resolveAccountPlanTier(provider, tier, poolHasAntigravityUltraModels),
+          };
+        })
+        .sort((left, right) => {
+          if (left.tier !== right.tier) {
+            return left.tier === "subscription" ? -1 : 1;
+          }
+          return left.displayName.localeCompare(right.displayName);
+        });
+      const subscriptionAccountCount = groupAccounts.filter(
+        (account) => account.tier === "subscription",
+      ).length;
+      const creditLaneCount = groupAccounts.length - subscriptionAccountCount;
+      const groupQuota = summarizePooledQuotaForModel({
+        providers: driverProviders,
+        providerInstances: input.settings.providerInstances,
+        model: null,
+        nowMs: input.nowMs,
+      });
       groups.push({
         groupKey,
         groupLabel,
         driverKind: driver,
         pooled: true,
+        accounts: groupAccounts,
+        subscriptionAccountCount,
+        creditLaneCount,
+        planSummary: formatGroupPlanSummary(groupAccounts),
+        remainingPercentSum: groupQuota.remainingPercentSum,
+        capacityPercent: groupQuota.capacityPercent,
+        nextResetAtMs: groupQuota.nextResetAtMs,
+        nextResetRestoresPercent: groupQuota.nextResetRestoresPercent,
         models: groupModels,
       });
     }
@@ -367,18 +537,52 @@ export function buildUnifiedModelCatalog(input: {
         availableAccountCount: quota.status === "exhausted" ? 0 : 1,
         totalAccountCount: 1,
         creditLaneCount: 0,
+        remainingPercentSum: quota.remainingPercent,
+        capacityPercent: quota.remainingPercent !== null ? 100 : null,
         nextResetAtMs: quota.allotmentResetAtMs,
+        nextResetRestoresPercent:
+          quota.remainingPercent !== null && quota.remainingPercent < 100
+            ? 100 - quota.remainingPercent
+            : null,
+        reportingAccountCount: quota.remainingPercent !== null ? 1 : 0,
         allExhausted: quota.status === "exhausted",
       };
       groupModels.push(item);
       allModels.push(item);
     }
     if (groupModels.length > 0) {
+      const instanceConfig = input.settings.providerInstances[provider.instanceId];
+      const accentColor = normalizeProviderAccentColor(
+        provider.accentColor ?? instanceConfig?.accentColor,
+      );
+      const standaloneAccount: UnifiedGroupAccount = {
+        instanceId: provider.instanceId,
+        driverKind: provider.driver,
+        displayName: groupLabel,
+        ...(provider.auth.email ? { email: provider.auth.email } : {}),
+        ...(accentColor ? { accentColor } : {}),
+        tier: "subscription",
+        planTier: resolveAccountPlanTier(provider, "subscription", false),
+      };
+      const standaloneQuota = summarizePooledQuotaForModel({
+        providers: [provider],
+        providerInstances: input.settings.providerInstances,
+        model: null,
+        nowMs: input.nowMs,
+      });
       groups.push({
         groupKey,
         groupLabel,
         driverKind: provider.driver,
         pooled: false,
+        accounts: [standaloneAccount],
+        subscriptionAccountCount: 1,
+        creditLaneCount: 0,
+        planSummary: standaloneAccount.planTier ? `1 ${standaloneAccount.planTier}` : null,
+        remainingPercentSum: standaloneQuota.remainingPercentSum,
+        capacityPercent: standaloneQuota.capacityPercent,
+        nextResetAtMs: standaloneQuota.nextResetAtMs,
+        nextResetRestoresPercent: standaloneQuota.nextResetRestoresPercent,
         models: groupModels,
       });
     }

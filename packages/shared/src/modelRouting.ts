@@ -309,6 +309,7 @@ function windowMetersModel(
   driver: string,
   window: ServerProviderUsageWindow,
   model: string,
+  allWindows?: ReadonlyArray<ServerProviderUsageWindow>,
 ): boolean {
   if (window.modelIds !== undefined && !window.modelIds.includes(model)) return false;
   if (window.providerIds !== undefined && !window.providerIds.includes(model.split("/")[0] ?? "")) {
@@ -322,7 +323,7 @@ function windowMetersModel(
           scopeToken(model).includes(window.id.slice(CLAUDE_SCOPED_WINDOW_PREFIX.length)))
       );
     case "antigravity":
-      return antigravityWindowLimitsModel(window, model);
+      return antigravityWindowLimitsModel(window, model, allWindows);
     case "opencode":
       return !window.id.startsWith("go_") || model.startsWith("opencode-go/");
     default:
@@ -378,7 +379,9 @@ export function evaluateRoutingQuota(
 
   const activeWindows = limits.windows
     .filter((window) => !isOverageWindow(provider.driver, window.id))
-    .filter((window) => (model === null ? true : windowMetersModel(provider.driver, window, model)))
+    .filter((window) =>
+      model === null ? true : windowMetersModel(provider.driver, window, model, limits.windows),
+    )
     .map((window) => {
       const resetMs = parseResetMs(window.resetsAt);
       const resetPassed = resetMs !== null && resetMs <= nowMs;
@@ -433,6 +436,144 @@ export function evaluateRoutingQuota(
   };
 }
 
+export interface PooledModelQuotaSummary {
+  /** Summed remaining % across reporting subscription accounts on the single-account scale (e.g. 95, 187, 51, 270). */
+  readonly remainingPercentSum: number | null;
+  readonly capacityPercent: number | null;
+  readonly nextResetAtMs: number | null;
+  readonly nextResetRestoresPercent: number | null;
+  readonly reportingAccountCount: number;
+}
+
+function windowAppliesToGroupHeader(
+  driver: string,
+  window: ServerProviderUsageWindow,
+  allWindows: ReadonlyArray<ServerProviderUsageWindow>,
+): boolean {
+  if (isOverageWindow(driver, window.id)) return false;
+  if (driver === "claudeAgent") {
+    return !window.id.startsWith(CLAUDE_SCOPED_WINDOW_PREFIX);
+  }
+  if (driver === "antigravity") {
+    return antigravityWindowLimitsModel(window, "gemini-4-neon", allWindows);
+  }
+  return true;
+}
+
+/**
+ * Sums remaining quota across subscription accounts on the single-account scale (same math
+ * as Usage -> Limits) and picks the tightest pooled window for a model or provider group.
+ */
+export function summarizePooledQuotaForModel(input: {
+  readonly providers: ReadonlyArray<
+    Pick<ServerProvider, "instanceId" | "driver" | "auth" | "usageLimits">
+  >;
+  readonly providerInstances?: Readonly<Record<string, ProviderInstanceConfig>> | undefined;
+  readonly model: string | null;
+  readonly nowMs: number;
+}): PooledModelQuotaSummary {
+  const byWindowKey = new Map<
+    string,
+    Array<{
+      readonly kind: ServerProviderUsageWindow["kind"];
+      readonly usedPercent: number;
+      readonly remainingPercent: number;
+      readonly futureResetMs: number | null;
+    }>
+  >();
+  const reportingInstanceIds = new Set<ProviderInstanceId>();
+
+  for (const provider of input.providers) {
+    const tier = input.providerInstances?.[provider.instanceId]?.routingTier;
+    if (tier === "credits" || tier === "excluded") continue;
+    const limits = provider.usageLimits;
+    if (
+      !limits ||
+      limits.unavailable !== undefined ||
+      limits.needsUsageAccess === true ||
+      provider.auth.endpoint !== undefined
+    ) {
+      continue;
+    }
+
+    const windows = limits.windows.filter((window) =>
+      input.model === null
+        ? windowAppliesToGroupHeader(provider.driver, window, limits.windows)
+        : !isOverageWindow(provider.driver, window.id) &&
+          windowMetersModel(provider.driver, window, input.model, limits.windows),
+    );
+    if (windows.length === 0) continue;
+    reportingInstanceIds.add(provider.instanceId);
+
+    for (const window of windows) {
+      const resetMs = parseResetMs(window.resetsAt);
+      const resetPassed = resetMs !== null && resetMs <= input.nowMs;
+      const usedPercent = resetPassed ? 0 : Math.max(0, Math.min(100, window.usedPercent));
+      const remainingPercent = 100 - usedPercent;
+      const key = provider.driver === "codex" ? window.kind : `${window.kind}:${window.id}`;
+      const list = byWindowKey.get(key);
+      const entry = {
+        kind: window.kind,
+        usedPercent,
+        remainingPercent,
+        futureResetMs: resetPassed ? null : resetMs,
+      };
+      if (list) list.push(entry);
+      else byWindowKey.set(key, [entry]);
+    }
+  }
+
+  if (byWindowKey.size === 0) {
+    return {
+      remainingPercentSum: null,
+      capacityPercent: null,
+      nextResetAtMs: null,
+      nextResetRestoresPercent: null,
+      reportingAccountCount: reportingInstanceIds.size,
+    };
+  }
+
+  const summaries = [...byWindowKey.values()].map((members) => {
+    const remainingSum = Math.round(
+      members.reduce((sum, member) => sum + member.remainingPercent, 0),
+    );
+    const capacityPercent = members.length * 100;
+    const upcomingResets = members
+      .filter((member) => member.futureResetMs !== null && member.usedPercent > 0)
+      .sort((left, right) => left.futureResetMs! - right.futureResetMs!);
+    const nextReset = upcomingResets[0];
+    return {
+      kind: members[0]!.kind,
+      remainingPercentSum: remainingSum,
+      capacityPercent,
+      nextResetAtMs: nextReset?.futureResetMs ?? null,
+      nextResetRestoresPercent: nextReset ? Math.round(nextReset.usedPercent) : null,
+    };
+  });
+
+  // For a group header, prefer the primary weekly pool when available (matching Usage -> Limits).
+  const preferredPool =
+    input.model === null ? summaries.filter((entry) => entry.kind === "weekly") : summaries;
+  const candidates = preferredPool.length > 0 ? preferredPool : summaries;
+  candidates.sort((left, right) => {
+    if (left.remainingPercentSum !== right.remainingPercentSum) {
+      return left.remainingPercentSum - right.remainingPercentSum;
+    }
+    return (
+      (left.nextResetAtMs ?? Number.POSITIVE_INFINITY) -
+      (right.nextResetAtMs ?? Number.POSITIVE_INFINITY)
+    );
+  });
+  const tightest = candidates[0]!;
+  return {
+    remainingPercentSum: tightest.remainingPercentSum,
+    capacityPercent: tightest.capacityPercent,
+    nextResetAtMs: tightest.nextResetAtMs,
+    nextResetRestoresPercent: tightest.nextResetRestoresPercent,
+    reportingAccountCount: reportingInstanceIds.size,
+  };
+}
+
 export interface RuntimeCooldown {
   readonly untilMs: number;
   readonly reason: "usage_limit" | "credit_exhausted" | "model_unsupported";
@@ -473,6 +614,19 @@ function providerModelBySlugOrAlias(
       candidate.aliases?.some((alias) => alias.toLowerCase() === lowered),
     )
   );
+}
+
+function hasColdStartAntigravityAuth(provider: ServerProvider): boolean {
+  if (provider.driver !== "antigravity" || provider.models.length > 0) return false;
+  if (provider.auth.status === "authenticated") return true;
+  if (
+    provider.usageLimits !== undefined &&
+    provider.usageLimits.unavailable === undefined &&
+    provider.usageLimits.windows.length > 0
+  ) {
+    return true;
+  }
+  return Boolean(provider.auth.email?.trim());
 }
 
 export function isProviderInstanceUsableForRouting(
@@ -587,7 +741,15 @@ export function resolveSotaModelFamilies(input: {
           capabilities,
         }
       : null;
-    const matchingProviders = winner?.providers ?? [];
+    const coldStartAntigravitySiblings =
+      family.driver === "antigravity" && winner
+        ? driverProviders.filter(
+            (provider) =>
+              hasColdStartAntigravityAuth(provider) &&
+              !winner.providers.some((existing) => existing.instanceId === provider.instanceId),
+          )
+        : [];
+    const matchingProviders = winner ? [...winner.providers, ...coldStartAntigravitySiblings] : [];
     const creditLaneCount = matchingProviders.filter(
       (provider) => input.providerInstances[provider.instanceId]?.routingTier === "credits",
     ).length;
@@ -712,6 +874,14 @@ export function selectRoutedInstance(input: {
   const target = resolveTargetModelSlug(input);
   const matching: Array<RankedRoutingCandidate> = [];
 
+  const siblingModelByDriver = new Map<string, ServerProviderModel>();
+  for (const provider of input.providers) {
+    if (target.driver !== null && provider.driver !== target.driver) continue;
+    if (siblingModelByDriver.has(provider.driver)) continue;
+    const found = providerModelBySlugOrAlias(provider, target.model);
+    if (found) siblingModelByDriver.set(provider.driver, found);
+  }
+
   for (const provider of input.providers) {
     if (target.driver !== null && provider.driver !== target.driver) continue;
     if (input.excludeInstanceIds?.has(provider.instanceId)) continue;
@@ -719,7 +889,11 @@ export function selectRoutedInstance(input: {
     if (!isProviderInstanceUsableForRouting(provider, instanceConfig, input.routingSettings)) {
       continue;
     }
-    const model = providerModelBySlugOrAlias(provider, target.model);
+    const model =
+      providerModelBySlugOrAlias(provider, target.model) ??
+      (hasColdStartAntigravityAuth(provider)
+        ? siblingModelByDriver.get(provider.driver)
+        : undefined);
     if (!model) continue;
 
     const tier = resolveInstanceRoutingTier(

@@ -302,7 +302,7 @@ function SegmentPopover({
         ) : null}
         {reset && reset.restoresPercent > 0 ? (
           <Row label={gt({ context: "a reset credit restores part of the pool" })`Restores`}>
-            {gt`+${{ percent: reset.restoresPercent }}% of pool`}
+            {gt`+${{ percent: reset.restoresPercent }}% on reset`}
           </Row>
         ) : null}
       </dl>
@@ -829,7 +829,7 @@ function PoolWindowCard({
         ) : null}
         <span className="flex items-baseline gap-2">
           <span className="text-3xl font-semibold text-foreground tabular-nums">
-            {usageLimitDisplayPercent(pool.remainingPercent, showUsed)}%
+            {showUsed ? pool.usedPercent : pool.remainingPercent}%
           </span>
           <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
             <span>

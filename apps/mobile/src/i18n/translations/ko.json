@@ -3955,7 +3955,7 @@
   "f4371ee0a9c00c07": "이 계정은 선택한 환경에서 더 이상 한도를 보고하지 않습니다.",
   "48ccf4190b671dc7": [["time"], "에 초기화"],
   "5b31351313f09d8a": ["균등 사용 기준: 지금쯤 ", ["evenPace"], "% 남음"],
-  "2de85d59e0eebe92": ["풀의 ", ["percent"], "% 복원"],
+  "1cf99fe12eb01f91": ["Restores +", ["percent"], "% on reset"],
   "fb2fe827fc0ce688": "로그인됨",
   "689e6589f69aad05": "소스",
   "70fa821e7d835c51": "초기화 크레딧",
@@ -12406,10 +12406,20 @@
   ],
   "de533f3b7a625f7b": "모델을 사용할 수 없음",
   "a7a253c5faa4cd0d": "웹이나 데스크톱에서 이 제공자를 설정하거나 다른 모델을 선택하세요.",
+  "ea98a5af266f1a8b": ["+", ["percent"], "% in ", ["time"]],
+  "7783246c7e690305": ["resets in ", ["time"]],
   "13f0cac5dac09ff9": "Spent",
   "b948cafda67ec758": ["All pooled accounts are exhausted. Next reset in ", ["time"], "."],
   "c011f3884a3d006f": "All pooled accounts for this model are currently exhausted.",
+  "44c78a5f3259d3ec": ["Credits · ", ["percent"], "%"],
   "ec862d197fafa23c": "Credits",
+  "2d0035a329483977": [
+    "Uses complementary API credits first (",
+    ["lanes"],
+    " lanes). ",
+    ["percent"],
+    "% subscription reserve left."
+  ],
   "7a18bcbbb4189657": [
     "Uses complementary API credits first (",
     ["available"],
@@ -12417,7 +12427,8 @@
     ["total"],
     " pool slots ready)."
   ],
-  "1705543fa4a71ac7": [["available"], " of ", ["total"], " accounts available."],
+  "3d50c9e59958a039": [["percent"], "% left across ", ["count"], " accounts"],
+  "dc2dba10a4ff852d": [["percent"], "% left"],
   "645c4ef157beeaf7": "모델을 새로 고칠 수 없습니다",
   "9aef4e693bfe2e42": "Soonest weekly reset",
   "bfe26ebd9eb97d4f": "Default",
@@ -12814,6 +12825,21 @@
   ],
   "d0fa717d49d42313": "계정 이메일 숨기기",
   "9028c87074e02483": "계정 이메일 표시",
+  "5b846858b8f65524": [
+    {
+      "t": "Text",
+      "i": 1,
+      "c": [
+        {
+          "i": 2,
+          "v": "v"
+        },
+        "%"
+      ]
+    },
+    " ",
+    "used"
+  ],
   "15e5138588b1ae1d": [
     {
       "t": "Text",
@@ -12860,13 +12886,13 @@
     },
     "% 남음"
   ],
-  "f0dc6d49a7bbbd01": [
-    "풀의 ",
+  "7220039d1965e6b4": [
+    "Restores +",
     {
       "i": 1,
       "v": "v"
     },
-    "% 복원"
+    "% on reset"
   ],
   "427c46cf712e8cb6": "초기화 크레딧",
   "79846f578813afa9": "계정 레이블 숨기기",

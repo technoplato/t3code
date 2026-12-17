@@ -844,6 +844,14 @@ function ThreadSettingsModelListRow(props: {
       poolStatus.nextResetAtMs !== null
         ? formatCompactResetDelta(poolStatus.nextResetAtMs - session.now)
         : null;
+    const refillDetail =
+      resetShort &&
+      poolStatus.nextResetRestoresPercent !== null &&
+      poolStatus.nextResetRestoresPercent > 0
+        ? gt`+${{ percent: poolStatus.nextResetRestoresPercent }}% in ${{ time: resetShort }}`
+        : resetShort
+          ? gt`resets in ${{ time: resetShort }}`
+          : null;
     if (poolStatus.allExhausted) {
       return {
         short: resetShort ? gt`Reset ${{ time: resetShort }}` : gt`Spent`,
@@ -855,19 +863,28 @@ function ThreadSettingsModelListRow(props: {
       };
     }
     if (poolStatus.creditLaneCount > 0 && session.preferApiCreditsFirst) {
+      const remaining = poolStatus.remainingPercentSum;
       return {
-        short: gt`Credits`,
-        full: gt`Uses complementary API credits first (${{ available: poolStatus.availableAccountCount }}/${{ total: poolStatus.totalAccountCount }} pool slots ready).`,
+        short: remaining !== null ? gt`Credits · ${{ percent: remaining }}%` : gt`Credits`,
+        full:
+          remaining !== null
+            ? gt`Uses complementary API credits first (${{ lanes: poolStatus.creditLaneCount }} lanes). ${{ percent: remaining }}% subscription reserve left.`
+            : gt`Uses complementary API credits first (${{ available: poolStatus.availableAccountCount }}/${{ total: poolStatus.totalAccountCount }} pool slots ready).`,
         tone: "remaining",
         stale: false,
       };
     }
-    if (poolStatus.totalAccountCount > 1) {
-      const counts = `${poolStatus.availableAccountCount}/${poolStatus.totalAccountCount}`;
+    if (poolStatus.remainingPercentSum !== null) {
+      const remaining = poolStatus.remainingPercentSum;
+      const accountCount = poolStatus.reportingAccountCount || poolStatus.totalAccountCount;
+      const baseSummary =
+        accountCount > 1
+          ? gt`${{ percent: remaining }}% left across ${{ count: accountCount }} accounts`
+          : gt`${{ percent: remaining }}% left`;
       return {
-        short: resetShort ? `${counts} · ${resetShort}` : counts,
-        full: gt`${{ available: poolStatus.availableAccountCount }} of ${{ total: poolStatus.totalAccountCount }} accounts available.`,
-        tone: poolStatus.availableAccountCount <= 1 ? "low" : "remaining",
+        short: `${remaining}%`,
+        full: refillDetail ? `${baseSummary} · ${refillDetail}` : baseSummary,
+        tone: remaining <= 0 ? "exhausted" : remaining <= 20 ? "low" : "remaining",
         stale: false,
       };
     }
@@ -1336,12 +1353,61 @@ function ThreadSettingsMainContent(props: {
       const headerQuota = headerQuotaLine
         ? quotaBadge(headerQuotaLine, session.now, m, headerLoginQuota)
         : undefined;
+      const unifiedGroup = item.group?.unifiedGroup;
+      const subscriptionAccounts =
+        unifiedGroup?.accounts.filter((account) => account.tier === "subscription") ?? [];
+      const avatarAccounts = (
+        subscriptionAccounts.length > 0 ? subscriptionAccounts : (unifiedGroup?.accounts ?? [])
+      ).slice(0, 5);
+      const overflowCount = Math.max(
+        0,
+        (subscriptionAccounts.length > 0
+          ? subscriptionAccounts.length
+          : (unifiedGroup?.accounts.length ?? 0)) - avatarAccounts.length,
+      );
+      const unifiedHeaderQuota: QuotaBadge | undefined =
+        unifiedGroup?.pooled && unifiedGroup.remainingPercentSum !== null
+          ? {
+              short: `${unifiedGroup.remainingPercentSum}%`,
+              full: gt`${{ percent: unifiedGroup.remainingPercentSum }}% left`,
+              tone:
+                unifiedGroup.remainingPercentSum <= 0
+                  ? "exhausted"
+                  : unifiedGroup.remainingPercentSum <= 20
+                    ? "low"
+                    : "remaining",
+              stale: false,
+            }
+          : undefined;
+      const resolvedHeaderQuota = unifiedHeaderQuota ?? headerQuota;
       return (
         <View
           accessibilityRole="header"
           className="flex-row items-center gap-[6px] px-[14px] pt-[5px] pb-[6px]"
         >
-          {model ? (
+          {unifiedGroup?.pooled && avatarAccounts.length > 0 ? (
+            <View className="flex-row items-center">
+              {avatarAccounts.map((account, avatarIndex) => (
+                <View
+                  key={account.instanceId}
+                  className={cn(
+                    "size-[16px] items-center justify-center rounded-full border border-screen bg-grouped-card",
+                    avatarIndex > 0 && "-ml-[5px]",
+                  )}
+                  style={account.accentColor ? { borderColor: account.accentColor } : undefined}
+                >
+                  <ProviderIcon provider={account.driverKind} size={10} />
+                </View>
+              ))}
+              {overflowCount > 0 ? (
+                <View className="-ml-[4px] h-[16px] min-w-[16px] items-center justify-center rounded-full border border-screen bg-grouped-card px-[3px]">
+                  <Text className="text-[9px] font-t3-medium text-foreground-muted">
+                    +{overflowCount}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          ) : model ? (
             <ProviderIcon
               provider={model.providerDriver}
               iconUrl={model.providerIconUrl}
@@ -1359,10 +1425,15 @@ function ThreadSettingsMainContent(props: {
             {item.group?.providerLabel ??
               gt({ context: "section heading for favorite models" })`Favorites`}
           </Text>
-          {headerQuota ? (
+          {unifiedGroup?.pooled && unifiedGroup.planSummary ? (
+            <Text className="shrink text-xs text-foreground-tertiary" numberOfLines={1}>
+              {unifiedGroup.planSummary}
+            </Text>
+          ) : null}
+          {resolvedHeaderQuota ? (
             <>
               <View className="flex-1" />
-              <QuotaBadgeText quota={headerQuota} />
+              <QuotaBadgeText quota={resolvedHeaderQuota} />
             </>
           ) : null}
         </View>

@@ -52,6 +52,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { forkParked } from "../serverActivation.ts";
 import { hasMacOsKeychainItem } from "../secrets/macosKeychainDriver.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 
 const DEFAULT_MODEL_UNSUPPORTED_COOLDOWN_MS = 6 * 60 * 60 * 1000;
@@ -217,11 +218,15 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
 ) {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const instanceRegistryOption = yield* Effect.serviceOption(
+    ProviderInstanceRegistry.ProviderInstanceRegistry,
+  );
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
   const cooldownsRef = yield* Ref.make<ReadonlyMap<string, RuntimeCooldown>>(new Map());
+  const warmedAntigravityIds = new Set<ProviderInstanceId>();
   const reconcileLock = yield* Semaphore.make(1);
   const localAccountsPath =
     options?.localAccountsConfigPath ??
@@ -571,6 +576,55 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     }
     for (const instanceId of grantedAntigravityIds) {
       yield* providerRegistry.refreshUsageLimits(instanceId).pipe(Effect.ignore);
+    }
+
+    // Warm any cold-start Antigravity account whose usage probe already confirmed sign-in
+    // so its real model catalog populates without requiring a manual refresh or first turn.
+    if (Option.isSome(instanceRegistryOption)) {
+      const currentProviders = yield* providerRegistry.getProviders;
+      const coldAntigravityIds = currentProviders
+        .filter((provider) => {
+          if (provider.driver !== ANTIGRAVITY_DRIVER) return false;
+          if (!provider.enabled || !provider.installed) return false;
+          if (provider.auth.status === "unauthenticated") return false;
+          if (provider.availability === "unavailable") return false;
+          if (provider.models.length > 0) return false;
+          if (warmedAntigravityIds.has(provider.instanceId)) return false;
+          if (
+            isInstanceExcludedFromRouting(
+              provider.instanceId,
+              settings.providerInstances[provider.instanceId],
+              provider,
+              settings.modelRouting,
+            )
+          ) {
+            return false;
+          }
+          return (
+            provider.auth.status === "authenticated" ||
+            Boolean(provider.auth.email?.trim()) ||
+            (provider.usageLimits !== undefined &&
+              provider.usageLimits.unavailable === undefined &&
+              provider.usageLimits.windows.length > 0)
+          );
+        })
+        .map((provider) => provider.instanceId);
+
+      for (const instanceId of coldAntigravityIds) {
+        warmedAntigravityIds.add(instanceId);
+        const instance = yield* instanceRegistryOption.value
+          .getInstance(instanceId)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (instance?.refreshModels) {
+          yield* instance
+            .refreshModels()
+            .pipe(
+              Effect.timeoutOption(Duration.seconds(30)),
+              Effect.andThen(providerRegistry.refreshInstance(instanceId)),
+              Effect.ignoreCause({ log: true }),
+            );
+        }
+      }
     }
 
     if (!settings.modelRouting.autoIncrementSotaOnBoot) return 0;

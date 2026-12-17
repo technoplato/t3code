@@ -537,6 +537,7 @@ export interface LimitPoolWindow {
   >;
   readonly remainingPercent: number;
   readonly usedPercent: number;
+  readonly capacityPercent: number;
   readonly pace: LimitPace | null;
   readonly paceRemainingPercent: number | null;
   readonly resets: ReadonlyArray<{
@@ -796,18 +797,30 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       ? capacities
       : members.map(() => 1);
     const weightOf = new Map(members.map((m, index) => [m, weights[index]!]));
-    const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+    // Scale to one unit of the highest plan in the pool (e.g. 2 equal Ultra accounts = 200%).
+    const referenceWeight = Math.max(...weights, 1);
+    const scaleOf = (member: LimitPoolMember) => weightOf.get(member)! / referenceWeight;
+    const clampedMemberUsed = (member: LimitPoolMember) =>
+      Math.max(0, Math.min(100, member.window.usedPercent));
     // Sum in value order so reset order cannot change the rounded result.
-    const usedPercent =
-      compensatedSum(
-        members.map((m) => m.window.usedPercent * weightOf.get(m)!).sort((a, b) => a - b),
-      ) / totalWeight;
+    const capacityPercent = Math.round(
+      compensatedSum(members.map((m) => 100 * scaleOf(m)).sort((a, b) => a - b)),
+    );
+    const rawUsed = Math.max(
+      0,
+      Math.min(
+        capacityPercent,
+        compensatedSum(members.map((m) => clampedMemberUsed(m) * scaleOf(m)).sort((a, b) => a - b)),
+      ),
+    );
+    const usedPercent = Math.round(rawUsed);
+    const remainingPercent = Math.max(0, capacityPercent - usedPercent);
     // Judge pace only for windows with reset clocks; others add spend without elapsed time.
     const timed = members.flatMap((m) => {
       const share = elapsedShare(m.window, now);
       return share === null
         ? []
-        : [{ used: m.window.usedPercent, elapsed: share, weight: weightOf.get(m)! }];
+        : [{ used: clampedMemberUsed(m), elapsed: share, weight: weightOf.get(m)! }];
     });
     const timedWeight = timed.reduce((sum, t) => sum + t.weight, 0);
     const timedUsed = timed.reduce((sum, t) => sum + t.used * t.weight, 0) / timedWeight;
@@ -824,14 +837,11 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
               {
                 member,
                 at,
-                restoresPercent: Math.round(
-                  (member.refillPercent * weightOf.get(member)!) / totalWeight,
-                ),
+                restoresPercent: Math.round(member.refillPercent * scaleOf(member)),
               },
             ];
       })
       .sort((left, right) => left.at - right.at);
-    const clampedUsed = Math.max(0, Math.min(100, usedPercent));
     return {
       id,
       kind: first.kind,
@@ -840,8 +850,9 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       columns: accounts.map(
         (account) => memberByAccount.get(account.key) ?? { account, window: null },
       ),
-      usedPercent: Math.round(clampedUsed),
-      remainingPercent: Math.round(100 - clampedUsed),
+      usedPercent,
+      remainingPercent,
+      capacityPercent,
       pace: meanElapsed === null ? null : paceOfShares(timedUsed, meanElapsed),
       paceRemainingPercent: meanElapsed === null ? null : Math.round((1 - meanElapsed) * 100),
       resets,
@@ -865,8 +876,12 @@ export function remainingPercent(window: ServerProviderUsageWindow): number {
   return Math.round(100 - Math.max(0, Math.min(100, window.usedPercent)));
 }
 
-export function usageLimitDisplayPercent(remaining: number, showUsed: boolean): number {
-  return showUsed ? 100 - remaining : remaining;
+export function usageLimitDisplayPercent(
+  remaining: number,
+  showUsed: boolean,
+  capacity = 100,
+): number {
+  return showUsed ? Math.max(0, capacity - remaining) : remaining;
 }
 
 function resetMillis(window: ServerProviderUsageWindow): number | null {
@@ -1025,12 +1040,25 @@ function antigravityQuotaFamily(id: string) {
 export function antigravityWindowLimitsModel(
   window: Pick<ServerProviderUsageWindow, "id">,
   model: string | null,
+  allWindows?: ReadonlyArray<Pick<ServerProviderUsageWindow, "id">>,
 ): boolean {
   // A hub can prefix model ids, such as "ag/gemini-3.1-pro".
   const base = model?.slice(model.lastIndexOf("/") + 1);
   // An alias such as "fast" may route to either quota, so both hold it back.
   if (base === undefined || !/^(gemini|claude|gpt)/.test(base)) return true;
-  return antigravityQuotaFamily(window.id) === antigravityQuotaFamily(base);
+  const windowFamily = antigravityQuotaFamily(window.id);
+  const modelFamily = antigravityQuotaFamily(base);
+  if (windowFamily === modelFamily) return true;
+  // Antigravity 1.6+ meters Gemini Carbon/Argon inside the shared `gemini-*` buckets when no dedicated sub-bucket exists.
+  if (
+    windowFamily === "gemini" &&
+    (modelFamily === "carbon" || modelFamily === "argon") &&
+    allWindows !== undefined &&
+    !allWindows.some((candidate) => antigravityQuotaFamily(candidate.id) === modelFamily)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** The hub accounts that serve a model: those that list it, else every account of the driver. */

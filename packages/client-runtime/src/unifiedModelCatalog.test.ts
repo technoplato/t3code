@@ -120,4 +120,176 @@ describe("buildUnifiedModelCatalog", () => {
     });
     expect(searchable.models.some((m) => m.slug === "claude-sonnet-5-5")).toBe(true);
   });
+
+  it("includes cold-start Antigravity accounts with live usage and computes single-account-scale sums and tier labels", () => {
+    const nowMs = Date.parse("2026-12-17T12:00:00.000Z");
+    const agyExhausted: ServerProvider = {
+      ...provider({
+        id: "antigravity_2",
+        driver: ANTIGRAVITY,
+        models: [
+          { slug: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { slug: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+          { slug: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+        ],
+      }),
+      displayName: "antigravity-h22",
+      auth: { status: "authenticated", type: "oauth-personal", label: "Google account" },
+      usageLimits: {
+        checkedAt: "2026-12-17T11:55:00.000Z",
+        windows: [
+          { id: "gemini-5h", kind: "session", label: "Session", usedPercent: 0 },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 100,
+            resetsAt: "2026-12-19T12:00:00.000Z",
+          },
+        ],
+      },
+    };
+    // Simulates a freshly booted Antigravity instance whose usage probe succeeded before any ACP session populated models.
+    const agyColdStartSl: ServerProvider = {
+      ...provider({
+        id: "antigravity_sl",
+        driver: ANTIGRAVITY,
+        models: [],
+      }),
+      status: "warning",
+      displayName: "antigravity-sl",
+      auth: {
+        status: "unknown",
+        type: "oauth-personal",
+        email: "strangelearning@gmail.com",
+      },
+      usageLimits: {
+        checkedAt: "2026-12-17T11:55:00.000Z",
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Session",
+            usedPercent: 13,
+            resetsAt: "2026-12-17T13:30:00.000Z",
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 5,
+            resetsAt: "2026-12-24T08:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const claudeUltraA: ServerProvider = {
+      ...provider({
+        id: "claude_bsj",
+        driver: CLAUDE,
+        models: [
+          { slug: "claude-opus-5-5", name: "Claude Opus 5.5" },
+          { slug: "claude-fable-5-2", name: "Claude Fable 5.2" },
+          { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
+        ],
+      }),
+      displayName: "claude-bsj",
+      auth: { status: "authenticated", type: "Claude Ultra", label: "Claude Ultra Subscription" },
+      usageLimits: {
+        checkedAt: "2026-12-17T11:55:00.000Z",
+        windows: [
+          {
+            id: "seven_day",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 51,
+            resetsAt: "2026-12-17T21:51:00.000Z",
+          },
+          {
+            id: "seven_day_fable",
+            kind: "weekly",
+            label: "Fable",
+            usedPercent: 99,
+            resetsAt: "2026-12-17T21:51:00.000Z",
+          },
+        ],
+      },
+    };
+    const claudeUltraB: ServerProvider = {
+      ...provider({
+        id: "claude_pp",
+        driver: CLAUDE,
+        models: [
+          { slug: "claude-opus-5-5", name: "Claude Opus 5.5" },
+          { slug: "claude-fable-5-2", name: "Claude Fable 5.2" },
+          { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
+        ],
+      }),
+      displayName: "claude-pp",
+      auth: { status: "authenticated", type: "Claude Ultra", label: "Claude Ultra Subscription" },
+      usageLimits: {
+        checkedAt: "2026-12-17T11:55:00.000Z",
+        windows: [
+          {
+            id: "seven_day",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 26,
+            resetsAt: "2026-12-24T00:00:00.000Z",
+          },
+          {
+            id: "seven_day_fable",
+            kind: "weekly",
+            label: "Fable",
+            usedPercent: 50,
+            resetsAt: "2026-12-24T00:00:00.000Z",
+          },
+        ],
+      },
+    };
+
+    const settings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [agyExhausted.instanceId]: { driver: ANTIGRAVITY, enabled: true },
+        [agyColdStartSl.instanceId]: { driver: ANTIGRAVITY, enabled: true },
+        [claudeUltraA.instanceId]: { driver: CLAUDE, enabled: true },
+        [claudeUltraB.instanceId]: { driver: CLAUDE, enabled: true },
+      },
+    };
+
+    const catalog = buildUnifiedModelCatalog({
+      providers: [agyExhausted, agyColdStartSl, claudeUltraA, claudeUltraB],
+      settings,
+      projectId: null,
+      nowMs,
+    });
+
+    const google = catalog.groups.find((g) => g.driverKind === ANTIGRAVITY)!;
+    expect(google.accounts).toHaveLength(2);
+    expect(google.planSummary).toBe("2 Ultra");
+    expect(google.remainingPercentSum).toBe(95);
+    expect(google.nextResetRestoresPercent).toBe(100);
+    // Every Gemini family model (including Carbon!) gets the 95% summed pool quota and routes to antigravity_sl.
+    for (const slug of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]) {
+      const entry = google.models.find((m) => m.slug === slug)!;
+      expect(entry.allExhausted).toBe(false);
+      expect(entry.instanceId).toBe(agyColdStartSl.instanceId);
+      expect(entry.remainingPercentSum).toBe(95);
+      expect(entry.nextResetRestoresPercent).toBe(100);
+    }
+
+    const anthropic = catalog.groups.find((g) => g.driverKind === CLAUDE)!;
+    expect(anthropic.planSummary).toBe("2 Ultra");
+    expect(anthropic.remainingPercentSum).toBe(123);
+    expect(anthropic.models.find((m) => m.slug === "claude-fable-5-2")?.remainingPercentSum).toBe(
+      51,
+    );
+    expect(
+      anthropic.models.find((m) => m.slug === "claude-fable-5-2")?.nextResetRestoresPercent,
+    ).toBe(99);
+    expect(anthropic.models.find((m) => m.slug === "claude-opus-5-5")?.remainingPercentSum).toBe(
+      123,
+    );
+  });
 });

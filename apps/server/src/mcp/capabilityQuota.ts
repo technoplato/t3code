@@ -23,7 +23,7 @@ function windowMetersModel(
     case "claudeAgent":
       return windowLimitsModel(window, model);
     case "antigravity":
-      return antigravityWindowLimitsModel(window, model);
+      return antigravityWindowLimitsModel(window, model, provider.usageLimits?.windows);
     case "opencode":
       return !window.id.startsWith("go_") || model.startsWith("opencode-go/");
     default:

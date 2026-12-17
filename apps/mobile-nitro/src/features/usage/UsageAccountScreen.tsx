@@ -260,7 +260,7 @@ export function UsageAccountScreen() {
             )}
             {reset && reset.restoresPercent > 0 ? (
               <Text fontSize={14} color={theme.secondary}>
-                {m(msg`Restores ${{ percent: reset.restoresPercent }}% of the pool`)}
+                {m(msg`Restores +${{ percent: reset.restoresPercent }}% on reset`)}
               </Text>
             ) : null}
           </Card>

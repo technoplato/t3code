@@ -368,5 +368,9 @@ describe("modelRouting", () => {
     const reading = evaluateRoutingQuota(exhausted, "gemini-4-neon", nowMs);
     expect(reading.status).toBe("exhausted");
     expect(reading.remainingPercent).toBe(0);
+    // Antigravity 1.6+ meters Gemini 4 Carbon inside gemini-weekly when no gemini-carbon-* bucket exists.
+    const carbonReading = evaluateRoutingQuota(exhausted, "gemini-4-carbon", nowMs);
+    expect(carbonReading.status).toBe("exhausted");
+    expect(carbonReading.remainingPercent).toBe(0);
   });
 });

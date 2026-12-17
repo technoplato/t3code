@@ -4194,7 +4194,7 @@
   "f4371ee0a9c00c07": "Этот аккаунт больше не сообщает лимиты в выбранных окружениях.",
   "48ccf4190b671dc7": ["Сброс ", ["time"]],
   "5b31351313f09d8a": ["При равномерном темпе: к этому моменту осталось бы ", ["evenPace"], "%"],
-  "2de85d59e0eebe92": ["Восстанавливает ", ["percent"], "% пула"],
+  "1cf99fe12eb01f91": ["Restores +", ["percent"], "% on reset"],
   "fb2fe827fc0ce688": "Вход выполнен",
   "689e6589f69aad05": "Источник",
   "70fa821e7d835c51": "Кредиты на сброс",
@@ -13980,10 +13980,20 @@
   ],
   "de533f3b7a625f7b": "Модель недоступна",
   "a7a253c5faa4cd0d": "Настройте этого провайдера в веб- или десктопной версии либо выберите другую модель.",
+  "ea98a5af266f1a8b": ["+", ["percent"], "% in ", ["time"]],
+  "7783246c7e690305": ["resets in ", ["time"]],
   "13f0cac5dac09ff9": "Spent",
   "b948cafda67ec758": ["All pooled accounts are exhausted. Next reset in ", ["time"], "."],
   "c011f3884a3d006f": "All pooled accounts for this model are currently exhausted.",
+  "44c78a5f3259d3ec": ["Credits · ", ["percent"], "%"],
   "ec862d197fafa23c": "Credits",
+  "2d0035a329483977": [
+    "Uses complementary API credits first (",
+    ["lanes"],
+    " lanes). ",
+    ["percent"],
+    "% subscription reserve left."
+  ],
   "7a18bcbbb4189657": [
     "Uses complementary API credits first (",
     ["available"],
@@ -13991,7 +14001,8 @@
     ["total"],
     " pool slots ready)."
   ],
-  "1705543fa4a71ac7": [["available"], " of ", ["total"], " accounts available."],
+  "3d50c9e59958a039": [["percent"], "% left across ", ["count"], " accounts"],
+  "dc2dba10a4ff852d": [["percent"], "% left"],
   "645c4ef157beeaf7": "Не удалось обновить модели",
   "9aef4e693bfe2e42": "Soonest weekly reset",
   "bfe26ebd9eb97d4f": "Default",
@@ -14417,6 +14428,21 @@
   ],
   "d0fa717d49d42313": "Скрыть email аккаунта",
   "9028c87074e02483": "Показать email аккаунта",
+  "5b846858b8f65524": [
+    {
+      "t": "Text",
+      "i": 1,
+      "c": [
+        {
+          "i": 2,
+          "v": "v"
+        },
+        "%"
+      ]
+    },
+    " ",
+    "used"
+  ],
   "15e5138588b1ae1d": [
     {
       "t": "Text",
@@ -14464,13 +14490,13 @@
     },
     "%"
   ],
-  "f0dc6d49a7bbbd01": [
-    "Восстанавливает ",
+  "7220039d1965e6b4": [
+    "Restores +",
     {
       "i": 1,
       "v": "v"
     },
-    "% пула"
+    "% on reset"
   ],
   "427c46cf712e8cb6": "Кредиты на сброс",
   "79846f578813afa9": "Скрыть название аккаунта",

@@ -12,6 +12,7 @@ import {
 import {
   buildUnifiedModelCatalog,
   type UnifiedModelEntry,
+  type UnifiedModelGroup,
 } from "@t3tools/client-runtime/unified-model-catalog";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { useAtomValue } from "@effect/atom-react";
@@ -35,6 +36,7 @@ import {
 import { ChevronRightIcon } from "lucide-react";
 import { ModelListRow } from "./ModelListRow";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
+import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { useQuotaCopy, useQuotaNow } from "./ModelPickerQuota";
 import {
   modelQuotaLine,
@@ -738,9 +740,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       (entry) => [modelPickerModelKey(entry.instanceId, entry.slug), entry] as const,
     ),
   );
-  const unifiedGroupLabelByHeaderKey = new Map<string, string>(
+  const unifiedGroupByHeaderKey = new Map<string, UnifiedModelGroup>(
     unifiedCatalog.groups.map(
-      (group) => [modelPickerGroupHeaderKey(group.groupKey), group.groupLabel] as const,
+      (group) => [modelPickerGroupHeaderKey(group.groupKey), group] as const,
     ),
   );
   const toUnifiedPickerItem = (entry: UnifiedModelEntry): ModelPickerItem => {
@@ -787,6 +789,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     }
     const resetShort =
       entry.nextResetAtMs !== null ? formatCompactResetDelta(entry.nextResetAtMs - quotaNow) : null;
+    const refillDetail =
+      resetShort && entry.nextResetRestoresPercent !== null && entry.nextResetRestoresPercent > 0
+        ? gt`+${{ percent: entry.nextResetRestoresPercent }}% in ${{ time: resetShort }}`
+        : resetShort
+          ? gt`resets in ${{ time: resetShort }}`
+          : null;
     if (entry.allExhausted) {
       return {
         quotaShort: resetShort ? gt`Reset ${{ time: resetShort }}` : gt`Spent`,
@@ -801,19 +809,38 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       entry.creditLaneCount > 0 &&
       (effectiveServerSettings?.modelRouting.preferApiCreditsFirst ?? true)
     ) {
+      const remaining = entry.remainingPercentSum;
+      const reserveDetail =
+        remaining !== null
+          ? refillDetail
+            ? gt`${{ percent: remaining }}% subscription reserve left · ${{ refill: refillDetail }}`
+            : gt`${{ percent: remaining }}% subscription reserve left`
+          : null;
       return {
-        quotaShort: gt`Credits`,
-        quotaFull: gt`Uses complementary API credits first (${{ available: entry.availableAccountCount }}/${{ total: entry.totalAccountCount }} pool slots ready).`,
+        quotaShort: remaining !== null ? gt`Credits · ${{ percent: remaining }}%` : gt`Credits`,
+        quotaFull: reserveDetail
+          ? gt`Uses complementary API credits first (${{ lanes: entry.creditLaneCount }} lanes). ${{ reserve: reserveDetail }}.`
+          : gt`Uses complementary API credits first (${{ available: entry.availableAccountCount }}/${{ total: entry.totalAccountCount }} pool slots ready).`,
         quotaTone: "remaining" as const,
         quotaStale: false,
       };
     }
-    if (entry.totalAccountCount > 1) {
-      const counts = `${entry.availableAccountCount}/${entry.totalAccountCount}`;
+    if (entry.remainingPercentSum !== null) {
+      const remaining = entry.remainingPercentSum;
+      const accountCount = entry.reportingAccountCount || entry.totalAccountCount;
+      const baseSummary =
+        accountCount > 1
+          ? gt`${{ percent: remaining }}% left across ${{ count: accountCount }} accounts`
+          : gt`${{ percent: remaining }}% left`;
       return {
-        quotaShort: resetShort ? `${counts} · ${resetShort}` : counts,
-        quotaFull: gt`${{ available: entry.availableAccountCount }} of ${{ total: entry.totalAccountCount }} accounts available; routing soonest expiring first.`,
-        quotaTone: entry.availableAccountCount <= 1 ? ("low" as const) : ("remaining" as const),
+        quotaShort: `${remaining}%`,
+        quotaFull: refillDetail ? `${baseSummary} · ${refillDetail}` : baseSummary,
+        quotaTone:
+          remaining <= 0
+            ? ("exhausted" as const)
+            : remaining <= 20
+              ? ("low" as const)
+              : ("remaining" as const),
         quotaStale: false,
       };
     }
@@ -1428,18 +1455,121 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               itemKeys={filteredItemKeys}
               extraData={modelListExtraData}
               renderItem={({ item: modelKey, index }) => {
-                const unifiedGroupLabel = unifiedGroupLabelByHeaderKey.get(modelKey);
-                if (unifiedGroupLabel !== undefined) {
-                  return (
+                const unifiedGroup = unifiedGroupByHeaderKey.get(modelKey);
+                if (unifiedGroup !== undefined) {
+                  const subscriptionAccounts = unifiedGroup.accounts.filter(
+                    (account) => account.tier === "subscription",
+                  );
+                  const avatarAccounts = (
+                    subscriptionAccounts.length > 0 ? subscriptionAccounts : unifiedGroup.accounts
+                  ).slice(0, 6);
+                  const overflowCount = Math.max(
+                    0,
+                    (subscriptionAccounts.length > 0
+                      ? subscriptionAccounts.length
+                      : unifiedGroup.accounts.length) - avatarAccounts.length,
+                  );
+                  const resetShort =
+                    unifiedGroup.nextResetAtMs !== null
+                      ? formatCompactResetDelta(unifiedGroup.nextResetAtMs - quotaNow)
+                      : null;
+                  const tooltipAccounts = unifiedGroup.accounts
+                    .map((account) =>
+                      account.planTier
+                        ? `${account.displayName} (${account.planTier})`
+                        : account.displayName,
+                    )
+                    .join(", ");
+                  const tooltipQuota =
+                    unifiedGroup.remainingPercentSum !== null
+                      ? resetShort &&
+                        unifiedGroup.nextResetRestoresPercent !== null &&
+                        unifiedGroup.nextResetRestoresPercent > 0
+                        ? gt`${{ percent: unifiedGroup.remainingPercentSum }}% left · +${{ restores: unifiedGroup.nextResetRestoresPercent }}% in ${{ time: resetShort }}`
+                        : gt`${{ percent: unifiedGroup.remainingPercentSum }}% left`
+                      : null;
+                  const headerRow = (
                     <div
                       role="presentation"
+                      data-unified-group-header={unifiedGroup.groupKey}
                       className={cn(
-                        "px-2 pb-1 text-2xs font-medium uppercase tracking-wider text-muted-foreground/80 select-none",
+                        "flex items-center justify-between gap-2 px-2 pb-1 select-none",
                         index === 0 ? "pt-1" : "pt-2.5",
                       )}
                     >
-                      {unifiedGroupLabel}
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="shrink-0 text-2xs font-medium uppercase tracking-wider text-muted-foreground/85">
+                          {unifiedGroup.groupLabel}
+                        </span>
+                        {unifiedGroup.pooled && avatarAccounts.length > 0 ? (
+                          <span
+                            className="inline-flex shrink-0 items-center -space-x-1"
+                            aria-hidden="true"
+                          >
+                            {avatarAccounts.map((account) => (
+                              <span
+                                key={account.instanceId}
+                                className="inline-flex size-4 items-center justify-center rounded-full border border-border/70 bg-popover shadow-2xs"
+                                style={
+                                  account.accentColor
+                                    ? { borderColor: account.accentColor }
+                                    : undefined
+                                }
+                              >
+                                <ProviderInstanceIcon
+                                  driverKind={account.driverKind}
+                                  displayName={account.displayName}
+                                  accentColor={account.accentColor}
+                                  showBadge={false}
+                                  className="size-2.5"
+                                  iconClassName="size-2.5"
+                                />
+                              </span>
+                            ))}
+                            {overflowCount > 0 ? (
+                              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/70 bg-muted px-1 text-4xs font-medium text-muted-foreground">
+                                +{overflowCount}
+                              </span>
+                            ) : null}
+                          </span>
+                        ) : null}
+                        {unifiedGroup.planSummary ? (
+                          <span className="min-w-0 truncate text-2xs font-normal text-muted-foreground/75">
+                            {unifiedGroup.planSummary}
+                          </span>
+                        ) : null}
+                      </div>
+                      {unifiedGroup.remainingPercentSum !== null ? (
+                        <span
+                          className={cn(
+                            "shrink-0 text-2xs font-medium tabular-nums",
+                            unifiedGroup.remainingPercentSum <= 0
+                              ? "text-destructive-foreground"
+                              : unifiedGroup.remainingPercentSum <= 20
+                                ? "text-warning-foreground"
+                                : "text-muted-foreground",
+                          )}
+                        >
+                          {unifiedGroup.remainingPercentSum}%
+                        </span>
+                      ) : null}
                     </div>
+                  );
+                  if (!unifiedGroup.pooled || (!tooltipAccounts && !tooltipQuota)) {
+                    return headerRow;
+                  }
+                  return (
+                    <Tooltip>
+                      <TooltipTrigger render={headerRow} />
+                      <TooltipPopup side="top">
+                        <div className="flex flex-col gap-0.5 text-xs">
+                          {tooltipAccounts ? <span>{tooltipAccounts}</span> : null}
+                          {tooltipQuota ? (
+                            <span className="text-muted-foreground">{tooltipQuota}</span>
+                          ) : null}
+                        </div>
+                      </TooltipPopup>
+                    </Tooltip>
                   );
                 }
                 const comboboxIndex = selectableIndexByKey.get(modelKey) ?? index;

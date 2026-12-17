@@ -10306,6 +10306,7 @@
   "d0caab10e0d663f5": ["Modèle ", ["label"]],
   "fb5da2e7b41533ea": ["Configurer ", ["provider"]],
   "b89a621d9a9fe022": "Ouvrir la configuration du fournisseur",
+  "ea98a5af266f1a8b": ["+", ["percent"], "% in ", ["time"]],
   "d410bd202b803e05": "Favoris",
   "d7ed4bbe19b84933": ["Modèle : ", ["name"]],
   "2ca3de6595dfc9f1": [
@@ -10313,6 +10314,7 @@
     " n’est pas disponible dans ce fil. Démarrez un nouveau fil pour changer de fournisseur."
   ],
   "23272f8283b03525": "Rechercher des modèles...",
+  "173d388f76b83d5c": [["percent"], "% left · +", ["restores"], "% in ", ["time"]],
   "7c8d8879807f87f4": "Afficher moins",
   "31339673e5f0d894": "Afficher plus",
   "15d6b137becbec62": "Indisponible",
@@ -11363,7 +11365,17 @@
   "13f0cac5dac09ff9": "Spent",
   "b948cafda67ec758": ["All pooled accounts are exhausted. Next reset in ", ["time"], "."],
   "c011f3884a3d006f": "All pooled accounts for this model are currently exhausted.",
+  "ef928cf5a45be852": [["percent"], "% subscription reserve left · ", ["refill"]],
+  "1ddc21f93911c94e": [["percent"], "% subscription reserve left"],
+  "44c78a5f3259d3ec": ["Credits · ", ["percent"], "%"],
   "ec862d197fafa23c": "Credits",
+  "46a11a5056d9a856": [
+    "Uses complementary API credits first (",
+    ["lanes"],
+    " lanes). ",
+    ["reserve"],
+    "."
+  ],
   "7a18bcbbb4189657": [
     "Uses complementary API credits first (",
     ["available"],
@@ -11371,12 +11383,7 @@
     ["total"],
     " pool slots ready)."
   ],
-  "1e026551157c40a1": [
-    ["available"],
-    " of ",
-    ["total"],
-    " accounts available; routing soonest expiring first."
-  ],
+  "3d50c9e59958a039": [["percent"], "% left across ", ["count"], " accounts"],
   "48ccf4190b671dc7": ["Réinitialisation ", ["time"]],
   "80dfbd830cae1af9": "Heure de réinitialisation indisponible ; réessayez manuellement",
   "79a3055f03746fc2": "Limite d’utilisation ChatGPT atteinte",
@@ -22580,7 +22587,7 @@
   "e686e0ac1986b577": "Rythme régulier",
   "9915572f1f5d2fac": [["timeLeft"], " % restant à ce stade"],
   "1c882890d60a10ff": "Restaure",
-  "978ddc74c8ebe025": ["+", ["percent"], " % du quota"],
+  "2dfaaa478b431fc0": ["+", ["percent"], "% on reset"],
   "1d276746d73a51bd": "Utilisation du crédit de réinitialisation…",
   "06ec0d8964fa64d8": [["name"], " : ", ["remaining"], " % restant"],
   "a8a79aa2f38c0d46": "Segment",

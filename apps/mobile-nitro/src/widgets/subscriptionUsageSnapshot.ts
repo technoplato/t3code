@@ -53,6 +53,7 @@ export interface SubscriptionUsageSnapshot {
       readonly kind?: string;
       readonly label: string;
       readonly remaining: number;
+      readonly capacity?: number;
       readonly reset: string;
       readonly accounts?: ReadonlyArray<WidgetLimitAccount>;
     }>;
@@ -285,6 +286,7 @@ function subscriptionUsageProps(
                 kind: window.kind,
                 label: window.label,
                 remaining: Math.round(window.remainingPercent),
+                capacity: window.capacityPercent,
                 reset: window.resets[0]
                   ? isUpcoming(window.resets[0])
                     ? resolve(msg`Next reset ${{ time: resetTime(window.resets[0].at) }}`)

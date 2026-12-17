@@ -4048,7 +4048,7 @@
   "f4371ee0a9c00c07": "Kontot rapporterar inte längre gränser i de valda miljöerna.",
   "48ccf4190b671dc7": ["Återställs ", ["time"]],
   "5b31351313f09d8a": ["Jämn takt: ", ["evenPace"], " % kvar vid det här laget"],
-  "2de85d59e0eebe92": ["Återställer ", ["percent"], " % av poolen"],
+  "1cf99fe12eb01f91": ["Restores +", ["percent"], "% on reset"],
   "fb2fe827fc0ce688": "Inloggad",
   "689e6589f69aad05": "Källa",
   "70fa821e7d835c51": "Återställningskrediter",
@@ -13058,10 +13058,20 @@
   ],
   "de533f3b7a625f7b": "Modellen är inte tillgänglig",
   "a7a253c5faa4cd0d": "Konfigurera leverantören på webben eller skrivbordet, eller välj en annan modell.",
+  "ea98a5af266f1a8b": ["+", ["percent"], "% in ", ["time"]],
+  "7783246c7e690305": ["resets in ", ["time"]],
   "13f0cac5dac09ff9": "Spent",
   "b948cafda67ec758": ["All pooled accounts are exhausted. Next reset in ", ["time"], "."],
   "c011f3884a3d006f": "All pooled accounts for this model are currently exhausted.",
+  "44c78a5f3259d3ec": ["Credits · ", ["percent"], "%"],
   "ec862d197fafa23c": "Credits",
+  "2d0035a329483977": [
+    "Uses complementary API credits first (",
+    ["lanes"],
+    " lanes). ",
+    ["percent"],
+    "% subscription reserve left."
+  ],
   "7a18bcbbb4189657": [
     "Uses complementary API credits first (",
     ["available"],
@@ -13069,7 +13079,8 @@
     ["total"],
     " pool slots ready)."
   ],
-  "1705543fa4a71ac7": [["available"], " of ", ["total"], " accounts available."],
+  "3d50c9e59958a039": [["percent"], "% left across ", ["count"], " accounts"],
+  "dc2dba10a4ff852d": [["percent"], "% left"],
   "645c4ef157beeaf7": "Kunde inte uppdatera modeller",
   "9aef4e693bfe2e42": "Soonest weekly reset",
   "bfe26ebd9eb97d4f": "Default",
@@ -13476,6 +13487,21 @@
   ],
   "d0fa717d49d42313": "Dölj kontots e-postadress",
   "9028c87074e02483": "Visa kontots e-postadress",
+  "5b846858b8f65524": [
+    {
+      "t": "Text",
+      "i": 1,
+      "c": [
+        {
+          "i": 2,
+          "v": "v"
+        },
+        "%"
+      ]
+    },
+    " ",
+    "used"
+  ],
   "15e5138588b1ae1d": [
     {
       "t": "Text",
@@ -13522,13 +13548,13 @@
     },
     " % kvar vid det här laget"
   ],
-  "f0dc6d49a7bbbd01": [
-    "Återställer ",
+  "7220039d1965e6b4": [
+    "Restores +",
     {
       "i": 1,
       "v": "v"
     },
-    " % av poolen"
+    "% on reset"
   ],
   "427c46cf712e8cb6": "Återställningskrediter",
   "79846f578813afa9": "Dölj kontoetikett",

@@ -118,19 +118,30 @@ function computeModelOptions(
       nowMs: Date.now(),
     });
     if (unified.enabled && unified.models.length > 0) {
-      return unified.models.map((entry) => ({
-        key: entry.key,
-        label: entry.name,
-        shortName: entry.shortName ?? entry.name,
-        providerKey: entry.groupKey,
-        providerLabel: entry.groupLabel,
-        driver: entry.driverKind,
-        isDefault: false,
-        isLegacy: entry.isLegacy,
-        capabilities: entry.capabilities,
-        supportedRuntimeModes: entry.supportedRuntimeModes,
-        selection: { instanceId: entry.instanceId, model: entry.slug },
-      }));
+      const groupByKey = new Map(unified.groups.map((group) => [group.groupKey, group] as const));
+      return unified.models.map((entry) => {
+        const group = groupByKey.get(entry.groupKey);
+        const headerParts = [
+          entry.groupLabel,
+          group?.planSummary,
+          group?.remainingPercentSum !== null && group?.remainingPercentSum !== undefined
+            ? `${group.remainingPercentSum}%`
+            : null,
+        ].filter(Boolean);
+        return {
+          key: entry.key,
+          label: entry.name,
+          shortName: entry.shortName ?? entry.name,
+          providerKey: entry.groupKey,
+          providerLabel: group?.pooled ? headerParts.join(" · ") : entry.groupLabel,
+          driver: entry.driverKind,
+          isDefault: false,
+          isLegacy: entry.isLegacy,
+          capabilities: entry.capabilities,
+          supportedRuntimeModes: entry.supportedRuntimeModes,
+          selection: { instanceId: entry.instanceId, model: entry.slug },
+        };
+      });
     }
   }
 

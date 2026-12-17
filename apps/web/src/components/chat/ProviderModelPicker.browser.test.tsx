@@ -416,13 +416,29 @@ it("bundles multiple Google and Anthropic accounts into one curated unified pick
       installed: true,
       version: "1.0.0",
       status: "ready" as const,
-      auth: { status: "authenticated" as const },
+      auth: {
+        status: "authenticated" as const,
+        type: "oauth-personal",
+        label: "Google account",
+      },
       checkedAt: "2026-12-17T12:00:00.000Z",
       models: [
         { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: {} },
         { slug: "gemini-4-carbon", name: "Gemini 4 Carbon", isCustom: false, capabilities: {} },
         { slug: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", isCustom: false, capabilities: {} },
       ],
+      usageLimits: {
+        checkedAt: "2026-12-17T12:00:00.000Z",
+        windows: [
+          {
+            id: "gemini-weekly",
+            kind: "weekly" as const,
+            label: "Weekly",
+            usedPercent: 100,
+            resetsAt: "2099-12-19T12:00:00.000Z",
+          },
+        ],
+      },
       slashCommands: [],
       skills: [],
     },
@@ -434,13 +450,29 @@ it("bundles multiple Google and Anthropic accounts into one curated unified pick
       installed: true,
       version: "1.0.0",
       status: "ready" as const,
-      auth: { status: "authenticated" as const },
+      auth: {
+        status: "authenticated" as const,
+        type: "oauth-personal",
+        label: "Google account",
+      },
       checkedAt: "2026-12-17T12:00:00.000Z",
       models: [
         { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: {} },
         { slug: "gemini-4-carbon", name: "Gemini 4 Carbon", isCustom: false, capabilities: {} },
         { slug: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", isCustom: false, capabilities: {} },
       ],
+      usageLimits: {
+        checkedAt: "2026-12-17T12:00:00.000Z",
+        windows: [
+          {
+            id: "gemini-weekly",
+            kind: "weekly" as const,
+            label: "Weekly",
+            usedPercent: 5,
+            resetsAt: "2099-12-24T12:00:00.000Z",
+          },
+        ],
+      },
       slashCommands: [],
       skills: [],
     },
@@ -452,7 +484,11 @@ it("bundles multiple Google and Anthropic accounts into one curated unified pick
       installed: true,
       version: "1.0.0",
       status: "ready" as const,
-      auth: { status: "authenticated" as const },
+      auth: {
+        status: "authenticated" as const,
+        type: "Claude Ultra",
+        label: "Claude Ultra Subscription",
+      },
       checkedAt: "2026-12-17T12:00:00.000Z",
       models: [
         { slug: "claude-opus-5-5", name: "Claude Opus 5.5", isCustom: false, capabilities: {} },
@@ -460,6 +496,25 @@ it("bundles multiple Google and Anthropic accounts into one curated unified pick
         { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5", isCustom: false, capabilities: {} },
         { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", isCustom: false, capabilities: {} },
       ],
+      usageLimits: {
+        checkedAt: "2026-12-17T12:00:00.000Z",
+        windows: [
+          {
+            id: "seven_day",
+            kind: "weekly" as const,
+            label: "Weekly",
+            usedPercent: 51,
+            resetsAt: "2099-12-18T12:00:00.000Z",
+          },
+          {
+            id: "seven_day_fable",
+            kind: "weekly" as const,
+            label: "Fable",
+            usedPercent: 99,
+            resetsAt: "2099-12-18T12:00:00.000Z",
+          },
+        ],
+      },
       slashCommands: [],
       skills: [],
     },
@@ -481,6 +536,16 @@ it("bundles multiple Google and Anthropic accounts into one curated unified pick
   await screen.getByRole("button", { name: "Choose model" }).click();
 
   expect(document.querySelector("[data-model-picker-sidebar]")).toBeNull();
+  const googleHeader = document.querySelector('[data-unified-group-header="unified:antigravity"]');
+  expect(googleHeader?.textContent).toContain("Google");
+  expect(googleHeader?.textContent).toContain("2 Ultra");
+  expect(googleHeader?.textContent).toContain("95%");
+  const anthropicHeader = document.querySelector(
+    '[data-unified-group-header="unified:claudeAgent"]',
+  );
+  expect(anthropicHeader?.textContent).toContain("Anthropic");
+  expect(anthropicHeader?.textContent).toContain("1 Ultra");
+  expect(anthropicHeader?.textContent).toContain("49%");
   await expect.element(page.getByRole("option", { name: /Gemini 4 Neon/ })).toBeVisible();
   await expect.element(page.getByRole("option", { name: /Gemini 4 Carbon/ })).toBeVisible();
   await expect.element(page.getByRole("option", { name: /Gemini 4 Hydrogen/ })).toBeVisible();
