@@ -88,7 +88,26 @@ export interface AntigravityProfile {
   readonly tokenPath: string;
   readonly browserCommand: string;
   readonly caBundlePath?: string;
+  readonly forceFileTokenStorage?: boolean;
 }
+
+const ANTIGRAVITY_FILE_TOKEN_FILES = [
+  "antigravity-oauth-token",
+  "antigravity-oauth-token-unified",
+  "antigravity-oauth-token-unified-session",
+] as const;
+
+const ANTIGRAVITY_ISOLATED_TEXT_PROFILE_FILES = [
+  "acp_token.json",
+  ...ANTIGRAVITY_FILE_TOKEN_FILES,
+  "installation_id",
+] as const;
+
+const ANTIGRAVITY_SECRET_TOKEN_FILES: ReadonlySet<string> = new Set([
+  "acp_token.json",
+  "antigravity-oauth-token",
+  "antigravity-oauth-token-unified",
+]);
 
 export interface AntigravityAuthConfig {
   readonly authMethod: AntigravityAuthMethod;
@@ -223,10 +242,13 @@ function antigravityEnvironment(
     baseEnv.SSL_CERT_DIR === undefined
       ? { SSL_CERT_FILE: profile.caBundlePath }
       : {}),
-    // The 1.5 CLI ignores AGY_ACP_FORCE_FILE_STORAGE and keeps Google sign-ins in one OS keyring
-    // entry for every profile, unless it believes it runs over SSH. Sign-in then uses `--login`.
+    // 1.5 CLI uses SSH_CONNECTION to avoid sharing one OS keyring; 1.6+ on macOS still reads the
+    // Keychain unless AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 is set, so force it for file-backed profiles.
     ...(auth.authMethod === "oauth-personal"
-      ? { SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
+      ? {
+          SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+          ...(profile.forceFileTokenStorage ? { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" } : {}),
+        }
       : {}),
     GEMINI_HOME: profile.geminiHome,
     AGY_ACP_FORCE_FILE_STORAGE: "1",
@@ -502,6 +524,18 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   const geminiHome = path.resolve(input.profileDirectory);
   const acpDirectory = path.join(geminiHome, "antigravity-acp");
   const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.baseEnv ?? process.env);
+  let hasFileToken = false;
+  for (const filename of ANTIGRAVITY_FILE_TOKEN_FILES) {
+    if (
+      yield* fs.exists(path.join(acpDirectory, filename)).pipe(Effect.orElseSucceed(() => false))
+    ) {
+      hasFileToken = true;
+      break;
+    }
+  }
+  const forceFileTokenStorage =
+    hasFileToken ||
+    Boolean((input.baseEnv ?? process.env).AGY_CLI_FORCE_FILE_TOKEN_STORAGE?.trim());
   const profile: AntigravityProfile = {
     platform,
     geminiHome,
@@ -509,6 +543,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     tokenPath: path.join(acpDirectory, "acp_token.json"),
     browserCommand,
     ...(caBundlePath === undefined ? {} : { caBundlePath }),
+    ...(forceFileTokenStorage ? { forceFileTokenStorage: true } : {}),
   };
   const environment = antigravityEnvironment(profile, input.baseEnv ?? process.env, auth);
   yield* Effect.gen(function* () {
@@ -622,16 +657,28 @@ export const prepareIsolatedAntigravityTextProfile = Effect.fn(
         );
     }
   }
-  for (const filename of ["acp_token.json", "installation_id"]) {
+  for (const filename of ANTIGRAVITY_ISOLATED_TEXT_PROFILE_FILES) {
     const source = path.join(sourceAcpDirectory, filename);
     if (yield* fs.exists(source).pipe(Effect.orElseSucceed(() => false))) {
+      const destination = path.join(acpDirectory, filename);
       yield* fs
-        .copyFile(source, path.join(acpDirectory, filename))
+        .copyFile(source, destination)
         .pipe(
           Effect.mapError(() =>
             authSupportError("Antigravity credentials could not be copied for text generation."),
           ),
         );
+      if (input.profile.platform !== "win32" && ANTIGRAVITY_SECRET_TOKEN_FILES.has(filename)) {
+        yield* fs
+          .chmod(destination, 0o600)
+          .pipe(
+            Effect.mapError(() =>
+              authSupportError(
+                "Antigravity credential permissions could not be set for text generation.",
+              ),
+            ),
+          );
+      }
     }
   }
   yield* fs

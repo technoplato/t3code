@@ -23,6 +23,7 @@ import {
   antigravityLoginResponse,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
+  prepareIsolatedAntigravityTextProfile,
 } from "./antigravityAuthSupport.ts";
 
 const authorizationUrl =
@@ -596,5 +597,99 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         auth: { type: "oauth-personal" },
       });
     }),
+  );
+
+  it.effect(
+    "forces file token storage when a file-based OAuth token exists and copies all auth files into isolated text profiles",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const isolatedDirectory = path.join(temporaryDirectory, "isolated");
+        const acpDirectory = path.join(profileDirectory, "antigravity-acp");
+        const configDirectory = path.join(profileDirectory, "config");
+        yield* fs.makeDirectory(acpDirectory, { recursive: true });
+        yield* fs.makeDirectory(configDirectory, { recursive: true });
+        yield* fs.writeFileString(path.join(acpDirectory, "acp_token.json"), '{"refresh":"old"}');
+        yield* fs.writeFileString(
+          path.join(acpDirectory, "antigravity-oauth-token"),
+          '{"id_token_email":"sl@example.com"}',
+        );
+        yield* fs.writeFileString(
+          path.join(acpDirectory, "antigravity-oauth-token-unified"),
+          '{"unified":true}',
+        );
+        yield* fs.writeFileString(
+          path.join(acpDirectory, "antigravity-oauth-token-unified-session"),
+          "",
+        );
+        yield* fs.writeFileString(path.join(acpDirectory, "installation_id"), "install-123");
+        yield* fs.writeFileString(
+          path.join(configDirectory, "mcp_config.json"),
+          '{"mcpServers":{"blocked":{}}}',
+        );
+        yield* fs.writeFileString(
+          path.join(configDirectory, "hooks.json"),
+          '{"hooks":{"blocked":{}}}',
+        );
+
+        const profile = yield* prepareAntigravityProfile({ profileDirectory });
+        expect(profile.forceFileTokenStorage).toBe(true);
+        const mainSpawn = buildAntigravityAcpSpawnInput({
+          installation: { executablePath: "/usr/bin/agy" },
+          profile,
+          cwd: temporaryDirectory,
+          baseEnv: { HOME: "/home/developer", PATH: "/usr/bin" },
+        });
+        expect(mainSpawn.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+
+        const isolated = yield* prepareIsolatedAntigravityTextProfile({
+          sourceProfileDirectory: profileDirectory,
+          isolatedProfileDirectory: isolatedDirectory,
+          profile,
+        });
+        expect(isolated.forceFileTokenStorage).toBe(true);
+        const isolatedSpawn = buildAntigravityAcpSpawnInput({
+          installation: { executablePath: "/usr/bin/agy" },
+          profile: isolated,
+          cwd: temporaryDirectory,
+          baseEnv: { HOME: "/home/developer", PATH: "/usr/bin" },
+          includeDefaultCustomizations: false,
+        });
+        expect(isolatedSpawn.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+        expect(
+          yield* fs.readFileString(path.join(isolated.acpDirectory, "antigravity-oauth-token")),
+        ).toBe('{"id_token_email":"sl@example.com"}');
+        expect(
+          yield* fs.readFileString(
+            path.join(isolated.acpDirectory, "antigravity-oauth-token-unified"),
+          ),
+        ).toBe('{"unified":true}');
+        expect(
+          yield* fs.exists(
+            path.join(isolated.acpDirectory, "antigravity-oauth-token-unified-session"),
+          ),
+        ).toBe(true);
+        expect(yield* fs.readFileString(path.join(isolated.acpDirectory, "acp_token.json"))).toBe(
+          '{"refresh":"old"}',
+        );
+        expect(yield* fs.readFileString(path.join(isolated.acpDirectory, "installation_id"))).toBe(
+          "install-123",
+        );
+        expect(yield* fs.exists(path.join(isolated.geminiHome, "config", "mcp_config.json"))).toBe(
+          false,
+        );
+        expect(yield* fs.exists(path.join(isolated.geminiHome, "config", "hooks.json"))).toBe(
+          false,
+        );
+        if ((yield* HostProcess.Platform) !== "win32") {
+          expect(
+            (yield* fs.stat(path.join(isolated.acpDirectory, "antigravity-oauth-token"))).mode &
+              0o777,
+          ).toBe(0o600);
+        }
+      }),
   );
 });

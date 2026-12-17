@@ -832,6 +832,7 @@ export const AntigravityDriver: ProviderDriver<
           startCompatible().pipe(
             Effect.tapError((cause): Effect.Effect<void> =>
               runtimeInput.onAuthorizationUrl === undefined &&
+              isolatedTextGeneration !== true &&
               isAntigravitySignInRequiredError(cause)
                 ? provider.onAuthRequired
                 : Effect.void,
@@ -908,7 +909,10 @@ export const AntigravityDriver: ProviderDriver<
       const failed = (detail: string, cause?: unknown) =>
         new ProviderSetupError({ instanceId, operation: "start", detail, cause });
       // Without a display it prints the link only, instead of opening a browser on this machine.
-      const { DISPLAY: _display, WAYLAND_DISPLAY: _wayland, ...env } = spawn.env ?? {};
+      // Force file-based token storage so multi-instance logins persist in this profile's
+      // `--gemini-dir` instead of overwriting the shared OS Keychain entry.
+      const { DISPLAY: _display, WAYLAND_DISPLAY: _wayland, ...baseLoginEnv } = spawn.env ?? {};
+      const env = { ...baseLoginEnv, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
       const resolvedLogin = yield* resolveSpawnCommand(spawn.command, [...spawn.args, "--login"], {
         env,
       }).pipe(Effect.provideService(HostProcess.Platform, hostPlatform));
