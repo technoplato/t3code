@@ -1816,7 +1816,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       }),
   );
 
-  // #3394: an invoke_subagent child that sent one interim report and then ran `scribe tail` in
+  // An invoke_subagent child that sent one interim report and then ran `scribe tail` in
   // the background was read as done, so the 10 s silent-prompt check recycled agy and killed it.
   it.effect("holds for a reported invoke_subagent child whose background command still runs", () =>
     Effect.gen(function* () {

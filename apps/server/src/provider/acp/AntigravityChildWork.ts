@@ -2304,9 +2304,58 @@ async function readWorkerTranscriptProgress(
 }
 
 /**
- * Native swarm work the watchdog cannot see over ACP. A worker the roster marks working counts by
- * its transcript progress and open tool call; any live worker counts while a command it started
- * runs. A parked roster entry alone reports nothing. Fails closed to `undefined`.
+ * A command a classic `invoke_subagent` child (or its own children) backgrounded and that still
+ * runs. Such a child reads as done once it reports, yet its command dies when agy recycles, so
+ * it must hold the prompt like a swarm worker's command. A transcript last written before
+ * the current agent process started cannot hold a live task, so it is not opened.
+ */
+async function hasClassicDescendantRunningCommand(
+  profileRoot: string,
+  parentId: string,
+  swarmMembers: ReadonlyMap<string, DiskSwarmMember>,
+  agentStartedAt: number,
+  depth = 0,
+): Promise<boolean> {
+  if (depth >= MAX_DESCENDANT_DEPTH) return false;
+  const childIds = await listDetachedChildIds(profileRoot, parentId);
+  if (childIds === undefined) return false;
+  for (const childId of childIds) {
+    if (swarmMembers.has(childId)) continue;
+    const record = await readDetachedSubagent(profileRoot, parentId, childId);
+    if (record === undefined || record.state === "SUBAGENT_STATE_KILLED") continue;
+    const transcript = await antigravityManagedPath(
+      profileRoot,
+      ["antigravity-acp", "brain", childId, ".system_generated", "logs", "transcript.jsonl"],
+      "file",
+    );
+    if (transcript !== undefined && transcript.info.mtimeMs >= agentStartedAt) {
+      const progress = await readWorkerTranscriptProgress(
+        profileRoot,
+        childId,
+        agentStartedAt,
+      ).catch(() => undefined);
+      if (progress?.hasRunningCommand === true) return true;
+    }
+    if (
+      await hasClassicDescendantRunningCommand(
+        profileRoot,
+        childId,
+        swarmMembers,
+        agentStartedAt,
+        depth + 1,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Native work the watchdog cannot see over ACP. A swarm worker the roster marks working counts by
+ * its transcript progress and open tool call; any live swarm worker or classic child counts while
+ * a command it started runs. A parked roster entry alone reports nothing. Fails closed to
+ * `undefined`.
  */
 export const readAntigravityPromptBackgroundActivity = Effect.fn(
   "readAntigravityPromptBackgroundActivity",
@@ -2329,7 +2378,7 @@ export const readAntigravityPromptBackgroundActivity = Effect.fn(
         member.killed || member.stopped ? [] : [conversationId],
       )
       .sort();
-    if (memberIds.length === 0 || memberIds.length > MAX_DETACHED_CHILDREN) return undefined;
+    if (memberIds.length > MAX_DETACHED_CHILDREN) return undefined;
     const transcripts: Array<[string, WorkerTranscriptProgress]> = [];
     for (const conversationId of memberIds) {
       const subagent = await readDetachedSubagent(profileRoot, input.rootSessionId, conversationId);
@@ -2342,12 +2391,17 @@ export const readAntigravityPromptBackgroundActivity = Effect.fn(
       if (transcript !== undefined) transcripts.push([conversationId, transcript]);
     }
     // A worker woken during the reads counts; one parked in both samples stays inert.
-    const latestMembers = await readDiskSwarmMembersByConversationId(
+    const latestMembers =
+      memberIds.length === 0
+        ? swarmMembers
+        : await readDiskSwarmMembersByConversationId(profileRoot, input.rootSessionId);
+    let holdsDeadline = await hasClassicDescendantRunningCommand(
       profileRoot,
       input.rootSessionId,
+      swarmMembers,
+      input.agentStartedAt,
     );
-    let holdsDeadline = false;
-    let atWork = false;
+    let atWork = holdsDeadline;
     const progressTokens: Array<string> = [];
     for (const [conversationId, transcript] of transcripts) {
       const working =
