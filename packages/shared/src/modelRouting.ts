@@ -39,6 +39,13 @@ export const KNOWN_MODEL_FAMILIES: ReadonlyArray<KnownModelFamily> = [
     aliases: ["carbon", "gemini-carbon"],
   },
   {
+    familyId: "gemini-helium",
+    driver: ProviderDriverKind.make("antigravity"),
+    groupLabel: "Google",
+    label: "Helium",
+    aliases: ["helium", "gemini-helium"],
+  },
+  {
     familyId: "gemini-hydrogen",
     driver: ProviderDriverKind.make("antigravity"),
     groupLabel: "Google",
@@ -131,7 +138,7 @@ function compareVersionTuples(left: ReadonlyArray<number>, right: ReadonlyArray<
 
 const CLAUDE_FAMILY_SLUG =
   /^claude-(opus|fable|sonnet|haiku)-(\d+(?:[.-]\d+)*)(?:-(20\d{6}))?(?:\[[^\]]+\])?$/i;
-const GEMINI_ELEMENT_SLUG = /^gemini-(\d+(?:[.-]\d+)*)-(neon|carbon|hydrogen|argon)$/i;
+const GEMINI_ELEMENT_SLUG = /^gemini-(?:(\d+(?:[.-]\d+)*)-)?(neon|carbon|helium|hydrogen|argon)$/i;
 const GEMINI_FLASH_SLUG = /^gemini-(\d+(?:[.-]\d+)*)-flash(?:-(low|medium|high))?$/i;
 
 /**
@@ -163,7 +170,9 @@ export function parseModelFamily(driver: string, slug: string): ParsedModelFamil
       return {
         familyId: `gemini-${elementMatch[2]!}`,
         driver: ProviderDriverKind.make("antigravity"),
-        version: parseVersionSegments(elementMatch[1]!),
+        // Generation-less element slugs (e.g. `gemini-helium`, which replaced `gemini-4-hydrogen`)
+        // sort above generation-4 numbered slugs in the same family if both ever coexist.
+        version: elementMatch[1] ? parseVersionSegments(elementMatch[1]) : [5, 0],
         variantPenalty: 0,
       };
     }
@@ -251,6 +260,48 @@ function hasCustomNonFirstPartyBaseUrl(instance: ProviderInstanceConfig | undefi
   return false;
 }
 
+/**
+ * Returns true if an instance points to a custom / remote hosted endpoint (such as Google Colab,
+ * Modal, or a local OpenAI/Anthropic-compatible server) rather than a first-party vendor API.
+ */
+export function isCustomHostedProviderInstance(
+  instanceConfig: ProviderInstanceConfig | undefined,
+  provider: Pick<ServerProvider, "auth"> | undefined,
+): boolean {
+  if (provider?.auth.endpoint !== undefined) return true;
+  return hasCustomNonFirstPartyBaseUrl(instanceConfig);
+}
+
+/**
+ * Returns true if an instance matches a user/default routing exclusion pattern (e.g. Claude IE).
+ */
+export function matchesExcludedInstancePatterns(
+  instanceId: ProviderInstanceId | string,
+  instanceConfig: ProviderInstanceConfig | undefined,
+  provider: Pick<ServerProvider, "displayName"> | undefined,
+  routingSettings: Pick<
+    ModelRoutingSettings,
+    "excludedInstancePatterns"
+  > = DEFAULT_MODEL_ROUTING_SETTINGS,
+): boolean {
+  const patterns = routingSettings.excludedInstancePatterns;
+  const candidates: Array<string | undefined> = [
+    String(instanceId),
+    instanceConfig?.displayName,
+    provider?.displayName,
+    readConfigHomePath(instanceConfig?.config),
+    ...(instanceConfig?.environment ?? []).flatMap((variable) =>
+      typeof variable.value === "string" ? [] : [variable.value.provider, variable.value.reference],
+    ),
+  ];
+  for (const pattern of patterns) {
+    if (candidates.some((candidate) => matchesExcludedRoutingPattern(candidate, pattern))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function resolveInstanceRoutingTier(
   instanceId: ProviderInstanceId,
   instanceConfig: ProviderInstanceConfig | undefined,
@@ -281,25 +332,8 @@ export function isInstanceExcludedFromRouting(
   > = DEFAULT_MODEL_ROUTING_SETTINGS,
 ): boolean {
   if (instanceConfig?.routingTier === "excluded") return true;
-  if (provider?.auth.endpoint !== undefined) return true;
-  if (hasCustomNonFirstPartyBaseUrl(instanceConfig)) return true;
-
-  const patterns = routingSettings.excludedInstancePatterns;
-  const candidates: Array<string | undefined> = [
-    String(instanceId),
-    instanceConfig?.displayName,
-    provider?.displayName,
-    readConfigHomePath(instanceConfig?.config),
-    ...(instanceConfig?.environment ?? []).flatMap((variable) =>
-      typeof variable.value === "string" ? [] : [variable.value.provider, variable.value.reference],
-    ),
-  ];
-  for (const pattern of patterns) {
-    if (candidates.some((candidate) => matchesExcludedRoutingPattern(candidate, pattern))) {
-      return true;
-    }
-  }
-  return false;
+  if (isCustomHostedProviderInstance(instanceConfig, provider)) return true;
+  return matchesExcludedInstancePatterns(instanceId, instanceConfig, provider, routingSettings);
 }
 
 const CLAUDE_SCOPED_WINDOW_PREFIX = "seven_day_";

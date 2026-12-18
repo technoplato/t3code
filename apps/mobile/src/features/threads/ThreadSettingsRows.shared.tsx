@@ -124,6 +124,8 @@ export function ModelRowContent(
               <ProviderIcon
                 iconUrl={props.option.providerIconUrl}
                 provider={props.option.providerDriver}
+                displayName={badge?.displayName ?? props.option.providerLabel}
+                instanceId={props.option.selection.instanceId}
                 size={20}
               />
             )}

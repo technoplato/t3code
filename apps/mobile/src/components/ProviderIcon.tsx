@@ -15,6 +15,7 @@ import { AppText as Text } from "./ui/AppText";
 import { cn } from "../lib/cn";
 import {
   elevenLabsIcon,
+  getCustomHostedProviderIcon,
   getProviderClient,
   openRouterIcon,
   xaiIcon,
@@ -22,6 +23,8 @@ import {
 
 type ProviderIconProps = {
   readonly provider: string | null | undefined;
+  readonly displayName?: string | null | undefined;
+  readonly instanceId?: string | null | undefined;
   readonly iconUrl?: string | null | undefined;
   readonly size?: number;
 };
@@ -82,7 +85,12 @@ export function ProviderIcon(props: ProviderIconProps) {
   const size = props.size ?? 16;
   const mono = isDarkMode ? "#e5e5e5" : "#171717";
 
-  if (props.provider?.trim().toLowerCase() === "antigravity") {
+  const customHostedIcon = getCustomHostedProviderIcon({
+    displayName: props.displayName,
+    instanceId: props.instanceId,
+  });
+
+  if (!customHostedIcon && props.provider?.trim().toLowerCase() === "antigravity") {
     return (
       <Image
         source={require("../../assets/antigravity.png")}
@@ -91,11 +99,11 @@ export function ProviderIcon(props: ProviderIconProps) {
       />
     );
   }
-  if (props.provider === "acpRegistry") {
+  if (!customHostedIcon && props.provider === "acpRegistry") {
     return <AcpRegistryProviderIcon color={mono} iconUrl={props.iconUrl} size={size} />;
   }
 
-  if (props.provider === "claudeAgent") {
+  if (!customHostedIcon && props.provider === "claudeAgent") {
     return (
       <Svg width={size} height={size} viewBox="0 0 256 257" fill="none">
         <Path
@@ -107,13 +115,14 @@ export function ProviderIcon(props: ProviderIconProps) {
   }
 
   const packageIcon =
-    props.provider === "openrouter"
+    customHostedIcon ??
+    (props.provider === "openrouter"
       ? openRouterIcon
       : props.provider === "xai" || props.provider === "grok"
         ? xaiIcon
         : props.provider === "elevenlabs"
           ? elevenLabsIcon
-          : getProviderClient(props.provider)?.icon;
+          : getProviderClient(props.provider)?.icon);
   if (packageIcon) {
     const themeFill = (fill: { readonly light: string; readonly dark: string }) =>
       isDarkMode ? fill.dark : fill.light;
@@ -180,7 +189,12 @@ export function ProviderInstanceIcon(props: {
   return (
     <View style={{ position: "relative" }}>
       <View style={{ opacity: 0.6 }}>
-        <ProviderIcon iconUrl={props.iconUrl} provider={props.provider} size={props.size} />
+        <ProviderIcon
+          iconUrl={props.iconUrl}
+          provider={props.provider}
+          displayName={props.displayName}
+          size={props.size}
+        />
       </View>
       {props.showBadge ? (
         // An absolute badge alone is capped at icon width and clips initials.

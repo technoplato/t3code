@@ -3047,7 +3047,13 @@ export function threadRowItemNode(
             // Clipped, not covered: the next logo starts 6px in, and a clip holds on any row
             // background, including the hover one.
             <View key={provider.instanceId} className="mr-px w-[5px] overflow-hidden opacity-30">
-              <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={12} />
+              <ProviderIcon
+                provider={provider.driver}
+                displayName={provider.displayName}
+                instanceId={provider.instanceId}
+                iconUrl={provider.iconUrl}
+                size={12}
+              />
             </View>
           ))}
           <ProviderInstanceIcon

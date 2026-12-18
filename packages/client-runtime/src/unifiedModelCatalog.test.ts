@@ -7,6 +7,12 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import { buildUnifiedModelCatalog } from "./unifiedModelCatalog.ts";
+import {
+  colabIcon,
+  getCustomHostedProviderIcon,
+  modalIcon,
+  resolveCustomHostedProviderIconKey,
+} from "./providerClients.ts";
 
 const CLAUDE = ProviderDriverKind.make("claudeAgent");
 const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
@@ -14,7 +20,11 @@ const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
 function provider(input: {
   readonly id: string;
   readonly driver: ProviderDriverKind;
-  readonly models: ReadonlyArray<{ readonly slug: string; readonly name: string }>;
+  readonly models: ReadonlyArray<{
+    readonly slug: string;
+    readonly name: string;
+    readonly isCustom?: boolean;
+  }>;
 }): ServerProvider {
   return {
     instanceId: ProviderInstanceId.make(input.id),
@@ -28,7 +38,7 @@ function provider(input: {
     models: input.models.map((m) => ({
       slug: m.slug,
       name: m.name,
-      isCustom: false,
+      isCustom: m.isCustom ?? false,
       capabilities: null,
     })),
     slashCommands: [],
@@ -291,5 +301,89 @@ describe("buildUnifiedModelCatalog", () => {
     expect(anthropic.models.find((m) => m.slug === "claude-opus-5-5")?.remainingPercentSum).toBe(
       123,
     );
+  });
+
+  it("shows custom-hosted Colab/Modal endpoints as standalone drawer sections while excluding them from Anthropic pooling", () => {
+    const nowMs = Date.parse("2026-12-18T21:50:00.000Z");
+    const claudeSub = provider({
+      id: "claude_sl",
+      driver: CLAUDE,
+      models: [{ slug: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+    });
+    const claudeIe = provider({
+      id: "claude_ie",
+      driver: CLAUDE,
+      models: [{ slug: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+    });
+    const colab: ServerProvider = {
+      ...provider({
+        id: "colab",
+        driver: CLAUDE,
+        models: [
+          { slug: "claude-opus-5-5", name: "Claude Opus 5.5" },
+          {
+            slug: "OBLITERATUS/NemoChonk-Nano-95B-A7B-OBLITERATED",
+            name: "NemoChonk-Nano-95B-A7B-OBLITERATED",
+            isCustom: true,
+          },
+        ],
+      }),
+      displayName: "Colab",
+      auth: { status: "authenticated", endpoint: "http://127.0.0.1:18105" },
+    };
+
+    const settings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [claudeSub.instanceId]: { driver: CLAUDE, enabled: true },
+        [claudeIe.instanceId]: { driver: CLAUDE, enabled: true },
+        [colab.instanceId]: {
+          driver: CLAUDE,
+          displayName: "Colab",
+          routingTier: "excluded",
+          enabled: true,
+          environment: [
+            { name: "ANTHROPIC_BASE_URL", value: "http://127.0.0.1:18105", sensitive: false },
+          ],
+        },
+      },
+      providerModelPreferences: {
+        [colab.instanceId]: {
+          hiddenModels: ["claude-opus-5-5"],
+          modelOrder: ["OBLITERATUS/NemoChonk-Nano-95B-A7B-OBLITERATED"],
+        },
+      },
+    };
+
+    const catalog = buildUnifiedModelCatalog({
+      providers: [claudeSub, claudeIe, colab],
+      settings,
+      projectId: null,
+      nowMs,
+    });
+
+    // Colab must NOT enter the Anthropic pool, and Claude IE must stay completely hidden.
+    expect(catalog.pooledInstanceIds.has(claudeSub.instanceId)).toBe(true);
+    expect(catalog.pooledInstanceIds.has(colab.instanceId)).toBe(false);
+    expect(catalog.pooledInstanceIds.has(claudeIe.instanceId)).toBe(false);
+    expect(catalog.groups.some((g) => g.groupKey === "standalone:claude_ie")).toBe(false);
+
+    // Colab MUST appear as its own standalone section with only its non-hidden custom model.
+    const colabGroup = catalog.groups.find((g) => g.groupKey === "standalone:colab");
+    expect(colabGroup).toBeDefined();
+    expect(colabGroup?.groupLabel).toBe("Colab");
+    expect(colabGroup?.pooled).toBe(false);
+    expect(colabGroup?.planSummary).toBeNull();
+    expect(colabGroup?.models.map((m) => m.slug)).toEqual([
+      "OBLITERATUS/NemoChonk-Nano-95B-A7B-OBLITERATED",
+    ]);
+
+    // Custom hosted brand icons resolve cleanly without falling back to Claude's icon.
+    expect(resolveCustomHostedProviderIconKey({ displayName: "Colab" })).toBe("colab");
+    expect(resolveCustomHostedProviderIconKey({ instanceId: "glm53_colab" })).toBe("colab");
+    expect(resolveCustomHostedProviderIconKey({ displayName: "Modal" })).toBe("modal");
+    expect(resolveCustomHostedProviderIconKey({ displayName: "claude-sl" })).toBeNull();
+    expect(getCustomHostedProviderIcon({ displayName: "Colab" })).toBe(colabIcon);
+    expect(getCustomHostedProviderIcon({ displayName: "Modal" })).toBe(modalIcon);
   });
 });

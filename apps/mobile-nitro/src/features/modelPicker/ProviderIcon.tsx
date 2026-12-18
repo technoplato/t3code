@@ -3,6 +3,7 @@ import {
   providerAccentForegroundColor,
   providerInstanceInitials,
 } from "@t3tools/client-runtime/state/provider-instance-display";
+import { resolveCustomHostedProviderIconKey } from "@t3tools/client-runtime/provider-clients";
 import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts";
 import { memo } from "react";
 import { Image, type ImageStyleProps, Text, View } from "nitro-ui-renderer";
@@ -59,6 +60,8 @@ function acpImageStyle(tintColor: string, opacity?: number): ImageStyleProps {
  */
 export const ProviderIcon = memo(function ProviderIcon(props: {
   readonly driver: string;
+  readonly displayName?: string | null | undefined;
+  readonly instanceId?: string | null | undefined;
   readonly size: number;
   readonly iconUrl?: string | null | undefined;
   readonly opacity?: number;
@@ -73,8 +76,14 @@ export const ProviderIcon = memo(function ProviderIcon(props: {
         : props.opacity === 0.3
           ? OPACITY_STYLE_03
           : { opacity: props.opacity };
+  const customKey = resolveCustomHostedProviderIconKey({
+    displayName: props.displayName,
+    instanceId: props.instanceId,
+  });
   const acpIconUrl =
-    props.driver === "acpRegistry" ? resolveOfficialAcpRegistryIconUrl(props.iconUrl) : null;
+    !customKey && props.driver === "acpRegistry"
+      ? resolveOfficialAcpRegistryIconUrl(props.iconUrl)
+      : null;
   if (acpIconUrl !== null) {
     return (
       <Image
@@ -85,7 +94,7 @@ export const ProviderIcon = memo(function ProviderIcon(props: {
       />
     );
   }
-  const icon = providerIcons[props.driver];
+  const icon = customKey ? providerIcons[customKey] : providerIcons[props.driver];
   if (icon === undefined) {
     return <Icon name="cpu" size={props.size} color={theme.secondary} opacity={props.opacity} />;
   }
@@ -118,6 +127,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
     return (
       <ProviderIcon
         driver={props.driver}
+        displayName={props.displayName}
         size={props.size}
         iconUrl={props.iconUrl}
         opacity={iconOpacity}
@@ -130,6 +140,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
     <View layout={boxLayout(props.size)}>
       <ProviderIcon
         driver={props.driver}
+        displayName={props.displayName}
         size={props.size}
         iconUrl={props.iconUrl}
         opacity={iconOpacity}

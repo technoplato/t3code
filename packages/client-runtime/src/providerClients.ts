@@ -47,6 +47,77 @@ export const xaiIcon: ProviderIcon = {
   ],
 };
 
+// Google Colab interlocking CO ribbon mark (Simple Icons CC0 geometry, official Colab two-tone).
+export const colabIcon: ProviderIcon = {
+  viewBox: "0 0 24 24",
+  fill: { light: "#F9AB00", dark: "#F9AB00" },
+  paths: [
+    {
+      d: "M16.9414 4.9757a7.033 7.033 0 0 0-4.9308 2.0646 7.033 7.033 0 0 0-.1232 9.8068l2.395-2.395a3.6455 3.6455 0 0 1 5.1497-5.1478l2.397-2.3989a7.033 7.033 0 0 0-4.8877-1.9297z",
+      fill: { light: "#E8710A", dark: "#E8710A" },
+    },
+    {
+      d: "M1.932 7.1674a7.033 7.033 0 0 0-.002 9.6816l2.397-2.397a3.6434 3.6434 0 0 1-.004-4.8916z",
+      fill: { light: "#E8710A", dark: "#E8710A" },
+    },
+    {
+      d: "M7.07 4.9855a7.033 7.033 0 0 0-4.8878 1.9316l2.3911 2.3911a3.6434 3.6434 0 0 1 5.0227.1271l1.7341-2.9737-.0997-.0802A7.033 7.033 0 0 0 7.07 4.9855z",
+      fill: { light: "#F9AB00", dark: "#F9AB00" },
+    },
+    {
+      d: "M22.0793 7.1576l-2.3892 2.3911a3.6455 3.6455 0 0 1-5.1497 5.1497l-2.4067 2.4068a7.0362 7.0362 0 0 0 9.9456-9.9476z",
+      fill: { light: "#F9AB00", dark: "#F9AB00" },
+    },
+    {
+      d: "M9.596 14.5909c-1.38 1.3816-3.5863 1.411-5.0168.1134l-2.397 2.395c2.4693 2.3328 6.263 2.5753 9.0072.5455l.1368-.1115z",
+      fill: { light: "#F9AB00", dark: "#F9AB00" },
+    },
+  ],
+};
+
+// Modal mark (Simple Icons CC0 geometry, Modal green).
+export const modalIcon: ProviderIcon = {
+  viewBox: "0 0 24 24",
+  fill: { light: "#16A34A", dark: "#7FEE64" },
+  paths: [
+    {
+      d: "M4.89 5.57 0 14.002l2.521 4.4h5.05l4.396-7.718 4.512 7.709 4.996.037L24 14.057l-4.857-8.452-5.073-.015-2.076 3.598L9.94 5.57Zm.837.729h3.787l1.845 3.252H7.572Zm9.189.021 3.803.012 4.228 7.355-3.736-.027zm-9.82.346L6.94 9.914l-4.209 7.389-1.892-3.3Zm9.187.014 4.297 7.343-1.892 3.282-4.3-7.344zm-6.713 3.6h3.79l-4.212 7.394H3.361Zm11.64 4.109 3.74.027-1.893 3.281-3.74-.027z",
+    },
+  ],
+};
+
+export type CustomHostedProviderIconKey = "colab" | "modal";
+
+const CUSTOM_HOSTED_PROVIDER_ICONS: Readonly<Record<CustomHostedProviderIconKey, ProviderIcon>> = {
+  colab: colabIcon,
+  modal: modalIcon,
+};
+
+/**
+ * Resolves a dedicated brand icon key for custom/remote-hosted provider instances (such as Google
+ * Colab or Modal) so they do not inherit their underlying transport driver's icon (e.g. Claude).
+ */
+export function resolveCustomHostedProviderIconKey(input: {
+  readonly instanceId?: string | null | undefined;
+  readonly displayName?: string | null | undefined;
+}): CustomHostedProviderIconKey | null {
+  const tokens = `${input.instanceId ?? ""} ${input.displayName ?? ""}`
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (tokens.includes("colab")) return "colab";
+  if (tokens.includes("modal")) return "modal";
+  return null;
+}
+
+export function getCustomHostedProviderIcon(input: {
+  readonly instanceId?: string | null | undefined;
+  readonly displayName?: string | null | undefined;
+}): ProviderIcon | null {
+  const key = resolveCustomHostedProviderIconKey(input);
+  return key ? CUSTOM_HOSTED_PROVIDER_ICONS[key] : null;
+}
+
 export const providerClients = makeProviderClientRegistry([
   {
     driverKind: ProviderDriverKind.make("codex"),

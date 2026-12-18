@@ -16,8 +16,10 @@ import {
 } from "@t3tools/contracts";
 import {
   evaluateRoutingQuota,
+  isCustomHostedProviderInstance,
   isInstanceExcludedFromRouting,
   isProviderInstanceUsableForRouting,
+  matchesExcludedInstancePatterns,
   mergePooledModelCapabilities,
   POOLED_ROUTING_DRIVERS,
   resolveSotaModelFamilies,
@@ -238,6 +240,8 @@ export function buildUnifiedModelCatalog(input: {
       pooledProviders.push(provider);
       pooledInstanceIds.add(provider.instanceId);
     } else if (
+      (isCustomHostedProviderInstance(instanceConfig, provider) &&
+        !matchesExcludedInstancePatterns(provider.instanceId, instanceConfig, provider, routing)) ||
       !isInstanceExcludedFromRouting(provider.instanceId, instanceConfig, provider, routing)
     ) {
       standaloneProviders.push(provider);
@@ -552,6 +556,7 @@ export function buildUnifiedModelCatalog(input: {
     }
     if (groupModels.length > 0) {
       const instanceConfig = input.settings.providerInstances[provider.instanceId];
+      const isCustomHosted = isCustomHostedProviderInstance(instanceConfig, provider);
       const accentColor = normalizeProviderAccentColor(
         provider.accentColor ?? instanceConfig?.accentColor,
       );
@@ -562,7 +567,7 @@ export function buildUnifiedModelCatalog(input: {
         ...(provider.auth.email ? { email: provider.auth.email } : {}),
         ...(accentColor ? { accentColor } : {}),
         tier: "subscription",
-        planTier: resolveAccountPlanTier(provider, "subscription", false),
+        planTier: isCustomHosted ? null : resolveAccountPlanTier(provider, "subscription", false),
       };
       const standaloneQuota = summarizePooledQuotaForModel({
         providers: [provider],

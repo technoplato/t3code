@@ -453,7 +453,13 @@ function ProviderAccount({
         }
       >
         <View className="min-w-0 shrink grow flex-row items-center gap-3">
-          <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={22} />
+          <ProviderIcon
+            provider={provider.driver}
+            displayName={provider.displayName ?? name}
+            instanceId={provider.instanceId}
+            iconUrl={provider.iconUrl}
+            size={22}
+          />
           <ProviderAccountSummary
             key={email}
             name={name}

@@ -262,6 +262,8 @@ function HandoffEndpoint(props: {
       ) : (
         <ProviderIcon
           provider={provider?.driver ?? props.instanceId}
+          displayName={provider?.displayName}
+          instanceId={provider?.instanceId ?? props.instanceId}
           iconUrl={provider?.iconUrl}
           size={12}
         />

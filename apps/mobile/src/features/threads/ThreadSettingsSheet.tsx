@@ -1226,6 +1226,8 @@ function ModelRail() {
                   ) : (
                     <ProviderIcon
                       provider={model.providerDriver}
+                      displayName={model.providerLabel}
+                      instanceId={model.selection.instanceId}
                       iconUrl={model.providerIconUrl}
                       size={24}
                     />
@@ -1410,6 +1412,8 @@ function ThreadSettingsMainContent(props: {
           ) : model ? (
             <ProviderIcon
               provider={model.providerDriver}
+              displayName={item.group?.providerLabel ?? model.providerLabel}
+              instanceId={model.selection.instanceId}
               iconUrl={model.providerIconUrl}
               size={15}
             />
@@ -1717,7 +1721,7 @@ export function NewTaskThreadSettingsRouteScreen() {
       selectedModel={flow.selectedModel}
       prompt={flow.prompt}
       onPromptChange={flow.setPrompt}
-      onSelectModel={(option) => flow.setSelectedModelKey(option.key, option.selection.options)}
+      onSelectModel={flow.selectModelOption}
       restoreSelection={withRememberedModelOptions}
       onUpdateOptionSelections={flow.setSelectedModelOptions}
       runtimeMode={flow.runtimeMode}

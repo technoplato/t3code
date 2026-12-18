@@ -6,6 +6,7 @@ import {
   providerInstanceGlyphs,
   providerInstanceInitials,
 } from "@t3tools/client-runtime/state/provider-instance-display";
+import { getCustomHostedProviderIcon } from "@t3tools/client-runtime/provider-clients";
 
 import { ProviderDriverKind } from "@t3tools/contracts";
 import {
@@ -101,8 +102,9 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   badgeClassName?: string;
   indicatorBackground?: string;
 }) {
+  const customHostedIcon = getCustomHostedProviderIcon({ displayName: props.displayName });
   const Icon = PROVIDER_ICON_BY_PROVIDER[props.driverKind] ?? null;
-  const packageIcon = providerClients.get(props.driverKind)?.icon;
+  const packageIcon = customHostedIcon ?? providerClients.get(props.driverKind)?.icon;
   const indicatorBackground = props.indicatorBackground ?? "var(--card)";
   const accentColor = normalizeProviderAccentColor(props.accentColor);
   const accentStyle = accentColor

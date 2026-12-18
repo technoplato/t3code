@@ -479,7 +479,14 @@ it("saves the effort chosen in the picker over the previously remembered effort"
     ...selection,
     options: [{ id: "reasoningEffort", value: "low" }],
   });
-  act(() => screen.current.setSelectedModelKey("codex:test-model", options));
+  // A pooled row is keyed by driver, so its key matches no per-instance option.
+  const pressed = { ...screen.current.modelOptions[0]!, key: "pooled:test-model" };
+  act(() =>
+    screen.current.selectModelOption({
+      ...pressed,
+      selection: { ...pressed.selection, options },
+    }),
+  );
   expect(screen.snapshot(screen.current.draftKey).modelSelection).toEqual({
     ...selection,
     options,

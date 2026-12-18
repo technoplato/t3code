@@ -373,4 +373,13 @@ describe("modelRouting", () => {
     expect(carbonReading.status).toBe("exhausted");
     expect(carbonReading.remainingPercent).toBe(0);
   });
+
+  it("classifies generation-less Gemini Helium slugs cleanly", () => {
+    expect(parseModelFamily(ANTIGRAVITY, "gemini-helium")).toEqual({
+      familyId: "gemini-helium",
+      driver: ANTIGRAVITY,
+      version: [5, 0],
+      variantPenalty: 0,
+    });
+  });
 });

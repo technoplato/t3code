@@ -1498,6 +1498,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                       )}
                     >
                       <div className="flex min-w-0 items-center gap-1.5">
+                        {!unifiedGroup.pooled ? (
+                          <ProviderInstanceIcon
+                            driverKind={unifiedGroup.driverKind}
+                            displayName={unifiedGroup.groupLabel}
+                            accentColor={unifiedGroup.accounts[0]?.accentColor}
+                            showBadge={false}
+                            className="size-3.5"
+                            iconClassName="size-3.5"
+                          />
+                        ) : null}
                         <span className="shrink-0 text-2xs font-medium uppercase tracking-wider text-muted-foreground/85">
                           {unifiedGroup.groupLabel}
                         </span>

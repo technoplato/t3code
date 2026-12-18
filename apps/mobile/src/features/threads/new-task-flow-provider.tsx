@@ -212,10 +212,7 @@ type NewTaskFlowContextValue = {
   readonly selectEnvironment: (environmentId: EnvironmentId) => void;
   readonly switchEnvironment: (environmentId: EnvironmentId) => Promise<boolean>;
   readonly switchingToEnvironmentId: EnvironmentId | null;
-  readonly setSelectedModelKey: (
-    key: string | null,
-    options?: ReadonlyArray<ProviderOptionSelection>,
-  ) => void;
+  readonly selectModelOption: (option: ModelOption) => void;
   readonly setWorkspaceMode: (mode: WorkspaceMode) => void;
   readonly selectBranch: (branch: VcsRef) => void;
   readonly setStartFromOrigin: (value: boolean) => void;
@@ -527,19 +524,13 @@ export function NewTaskFlowProvider(
     selectedEnvironmentServerConfig?.providers.find(
       (provider) => provider.instanceId === selectedModel?.instanceId,
     ) ?? null;
-  const setSelectedModelKey = (
-    key: string | null,
-    options?: ReadonlyArray<ProviderOptionSelection>,
-  ) => {
-    if (!key || !selectedProjectDraftKey) {
-      return;
-    }
-    const option = modelOptions.find((candidate) => candidate.key === key);
-    if (!option) {
+  // Takes the pressed option itself: a pooled row is keyed by driver, so it is not in `modelOptions`.
+  const selectModelOption = (option: ModelOption) => {
+    if (!selectedProjectDraftKey) {
       return;
     }
     const selection = normalizeSelectionOptions(
-      options ? { ...option.selection, options } : withRememberedModelOptions(option.selection),
+      option.selection.options ? option.selection : withRememberedModelOptions(option.selection),
       option.providerDriver,
       option.capabilities,
     );
@@ -1033,7 +1024,7 @@ export function NewTaskFlowProvider(
     selectEnvironment,
     switchEnvironment,
     switchingToEnvironmentId,
-    setSelectedModelKey,
+    selectModelOption,
     setWorkspaceMode,
     selectBranch,
     setStartFromOrigin,
