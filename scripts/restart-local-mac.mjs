@@ -15,6 +15,9 @@ import {
 function parseArgs(argv) {
   let productName = process.env.T3CODE_DESKTOP_PRODUCT_NAME?.trim() || "T3 Code (Custom)";
   let appPath = "";
+  let stagedAppPath = "";
+  let fleetStatePath = "";
+  let buildId = "";
   let sharedHome = process.env.T3CODE_DESKTOP_SHARED_HOME === "1";
   let stateDir = "";
   let force = false;
@@ -34,6 +37,15 @@ function parseArgs(argv) {
       i += 1;
     } else if (arg === "--app-path" && argv[i + 1]) {
       appPath = argv[i + 1];
+      i += 1;
+    } else if (arg === "--staged-app-path" && argv[i + 1]) {
+      stagedAppPath = argv[i + 1];
+      i += 1;
+    } else if (arg === "--fleet-state-path" && argv[i + 1]) {
+      fleetStatePath = argv[i + 1];
+      i += 1;
+    } else if (arg === "--build-id" && argv[i + 1]) {
+      buildId = argv[i + 1];
       i += 1;
     } else if (arg === "--state-dir" && argv[i + 1]) {
       stateDir = argv[i + 1];
@@ -57,6 +69,9 @@ function parseArgs(argv) {
     help: false,
     productName,
     installedAppPath,
+    stagedAppPath: stagedAppPath || null,
+    fleetStatePath: fleetStatePath || null,
+    buildId: buildId || null,
     stateDir: resolvedStateDir,
     force,
     checkOnly,
@@ -72,15 +87,18 @@ Usage:
   node scripts/restart-local-mac.mjs [options]
 
 Options:
-  --check                  Check whether restart is needed (exit 2 if needed, 0 otherwise)
-  --force                  Restart even if running process appears newer than app.asar
-  --sync                   Wait synchronously for quit, relaunch, and readiness
-  --detached               Schedule restart in a detached helper process
-  --delay-ms <ms>          Delay before quitting (default: 3000 when detached, 0 when sync)
-  --app-path <path>        Override installed .app bundle path
-  --product-name <name>    Override product name (default: "T3 Code (Custom)")
-  --state-dir <path>       Override userdata dir (default: ~/.t3-custom/userdata)
-  --shared-home            Target ~/.t3/userdata instead of ~/.t3-custom/userdata
+  --check                     Check whether restart is needed (exit 2 if needed, 0 otherwise)
+  --force                     Restart even if running process appears newer than app.asar
+  --sync                      Wait synchronously for quit, swap, relaunch, and readiness
+  --detached                  Schedule restart in a detached helper process
+  --delay-ms <ms>             Delay before quitting (default: 3000 when detached, 0 when sync)
+  --app-path <path>           Override installed .app bundle path
+  --staged-app-path <path>    Swap this verified staged .app into --app-path after quit and before relaunch
+  --fleet-state-path <path>   Update devices.m5 in fleet state.json once swapped
+  --build-id <id>             Build ID to record in fleet state.json when swapped
+  --product-name <name>       Override product name (default: "T3 Code (Custom)")
+  --state-dir <path>          Override userdata dir (default: ~/.t3-custom/userdata)
+  --shared-home               Target ~/.t3/userdata instead of ~/.t3-custom/userdata
 `);
 }
 
@@ -97,6 +115,7 @@ async function main() {
     runningProcesses: running,
     bundleMtimeMs,
     force: opts.force,
+    hasPendingSwap: Boolean(opts.stagedAppPath),
   });
   const autoResume = readAutoResumeReadiness(opts.stateDir);
 
@@ -105,6 +124,7 @@ async function main() {
       JSON.stringify(
         {
           installedAppPath: opts.installedAppPath,
+          stagedAppPath: opts.stagedAppPath,
           bundleMtimeIso: bundleMtimeMs ? new Date(bundleMtimeMs).toISOString() : null,
           runningProcesses: running.map((p) => ({
             pid: p.pid,
@@ -134,11 +154,15 @@ async function main() {
   }
 
   const useDetached =
-    opts.mode === "detached" || (opts.mode === "auto" && isRunningInsideMacApp(running));
+    decision.reason !== "pending-swap-not-running" &&
+    (opts.mode === "detached" || (opts.mode === "auto" && isRunningInsideMacApp(running)));
 
   if (useDetached) {
     const scheduled = scheduleDetachedMacAppRestart({
       installedAppPath: opts.installedAppPath,
+      stagedAppPath: opts.stagedAppPath,
+      fleetStatePath: opts.fleetStatePath,
+      buildId: opts.buildId,
       productName: opts.productName,
       stateDir: opts.stateDir,
       force: opts.force,
@@ -153,6 +177,9 @@ async function main() {
 
   await restartInstalledMacApp({
     installedAppPath: opts.installedAppPath,
+    stagedAppPath: opts.stagedAppPath,
+    fleetStatePath: opts.fleetStatePath,
+    buildId: opts.buildId,
     productName: opts.productName,
     stateDir: opts.stateDir,
     force: opts.force,

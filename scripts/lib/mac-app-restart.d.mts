@@ -10,6 +10,8 @@ export interface RestartNeedDecision {
   readonly needed: boolean;
   readonly reason:
     | "not-running"
+    | "pending-swap"
+    | "pending-swap-not-running"
     | "updated-bundle"
     | "stale-process"
     | "already-current"
@@ -26,9 +28,11 @@ export interface AutoResumeReadiness {
 }
 
 export interface RestartReceipt {
-  readonly status: "skipped" | "restarted" | "failed";
+  readonly status: "skipped" | "swapped" | "restarted" | "failed";
   readonly reason: string;
   readonly installedAppPath: string;
+  readonly stagedAppPath?: string | null;
+  readonly swapped?: boolean;
   readonly oldPids: ReadonlyArray<number>;
   readonly newPid: number | null;
   readonly autoResume: AutoResumeReadiness;
@@ -37,6 +41,21 @@ export interface RestartReceipt {
   readonly postSummary?: string | null;
   readonly controlSocketReady?: boolean;
   readonly completedAt: string;
+}
+
+export interface RecoverPendingM5SwapResult {
+  readonly status:
+    | "not-pending"
+    | "deferred-helper-alive"
+    | "missing-staged-artifact"
+    | "scheduled-detached"
+    | "skipped"
+    | "swapped"
+    | "restarted"
+    | "failed";
+  readonly helperPid?: number | null;
+  readonly logPath?: string;
+  readonly stagedAppPath?: string | null;
 }
 
 export function sanitizeMacLaunchEnv(
@@ -61,6 +80,7 @@ export function evaluateRestartNeed(input: {
   readonly runningProcesses: ReadonlyArray<MacAppProcess>;
   readonly bundleMtimeMs: number | null;
   readonly force?: boolean;
+  readonly hasPendingSwap?: boolean;
 }): RestartNeedDecision;
 
 export function readAutoResumeReadiness(stateDir: string): AutoResumeReadiness;
@@ -77,8 +97,38 @@ export function isRunningInsideMacApp(
   currentPid?: number,
 ): boolean;
 
+export function swapStagedMacAppIntoApplications(options: {
+  readonly stagedAppPath: string;
+  readonly installedAppPath: string;
+  readonly preserveSource?: boolean;
+  readonly skipCodesignVerify?: boolean;
+  readonly skipLaunchServices?: boolean;
+  readonly log?: (message: string) => void;
+  readonly deps?: {
+    readonly copyBundle?: (src: string, dest: string) => void;
+    readonly verifySignature?: (bundlePath: string) => void;
+  };
+}): {
+  readonly swapped: boolean;
+  readonly stagedAppPath: string;
+  readonly installedAppPath: string;
+  readonly hadExisting: boolean;
+};
+
+export function recordM5InstalledInFleetState(
+  fleetStatePath: string,
+  options?: {
+    readonly buildId?: string | null;
+    readonly detail?: string;
+    readonly now?: () => number;
+  },
+): boolean;
+
 export function restartInstalledMacApp(options: {
   readonly installedAppPath: string;
+  readonly stagedAppPath?: string | null;
+  readonly fleetStatePath?: string | null;
+  readonly buildId?: string | null;
   readonly productName: string;
   readonly stateDir?: string;
   readonly force?: boolean;
@@ -89,6 +139,8 @@ export function restartInstalledMacApp(options: {
   readonly readyTimeoutMs?: number;
   readonly resumeObserveTimeoutMs?: number;
   readonly pollIntervalMs?: number;
+  readonly skipCodesignVerify?: boolean;
+  readonly skipLaunchServices?: boolean;
   readonly statusPath?: string | null;
   readonly log?: (message: string) => void;
   readonly deps?: {
@@ -98,6 +150,14 @@ export function restartInstalledMacApp(options: {
     readonly isPidAlive?: (pid: number) => boolean;
     readonly sendSignal?: (pid: number, signal: string) => void;
     readonly launchApp?: () => void;
+    readonly swapStagedApp?: (input: {
+      readonly stagedAppPath: string;
+      readonly installedAppPath: string;
+    }) => void;
+    readonly recordFleetState?: (input: {
+      readonly buildId: string | null;
+      readonly detail: string;
+    }) => void;
     readonly queryControl?: (
       command: string,
       payload: Record<string, unknown>,
@@ -119,8 +179,32 @@ export function restartInstalledMacApp(options: {
   };
 }): Promise<RestartReceipt>;
 
+export function recoverPendingM5Swap(options: {
+  readonly fleetStatePath: string;
+  readonly installedAppPath: string;
+  readonly productName: string;
+  readonly stateDir?: string;
+  readonly delayMs?: number;
+  readonly skipCodesignVerify?: boolean;
+  readonly skipLaunchServices?: boolean;
+  readonly log?: (message: string) => void;
+  readonly deps?: {
+    readonly listProcesses?: () => ReadonlyArray<MacAppProcess>;
+    readonly isRunningInsideMacApp?: (runningProcesses: ReadonlyArray<MacAppProcess>) => boolean;
+    readonly isPidAlive?: (pid: number) => boolean;
+    readonly sendSignal?: (pid: number, signal: string) => void;
+    readonly launchApp?: () => void;
+    readonly scheduleDetached?: typeof scheduleDetachedMacAppRestart;
+    readonly sleep?: (ms: number) => Promise<void>;
+    readonly now?: () => number;
+  };
+}): Promise<RecoverPendingM5SwapResult>;
+
 export function scheduleDetachedMacAppRestart(options: {
   readonly installedAppPath: string;
+  readonly stagedAppPath?: string | null;
+  readonly fleetStatePath?: string | null;
+  readonly buildId?: string | null;
   readonly productName: string;
   readonly stateDir?: string;
   readonly force?: boolean;

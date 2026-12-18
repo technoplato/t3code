@@ -776,6 +776,10 @@
     "./modelRouting": {
       "types": "./src/modelRouting.ts",
       "import": "./src/modelRouting.ts"
+    },
+    "./antigravityEnv": {
+      "types": "./src/antigravityEnv.d.mts",
+      "import": "./src/antigravityEnv.mjs"
     }
   },
   "scripts": {

@@ -301,6 +301,31 @@ describe("evaluateFleetSyncPlan & buildFleetWatchLaunchAgentPlist", () => {
     );
     expect(pending.needsWork).toBe(true);
     expect(pending.pendingIds).toEqual(["ipad", "vision-pro"]);
+
+    const pendingWithM5Swap = evaluateFleetSyncPlan(
+      {
+        desiredBuildId: "b3",
+        artifacts: {
+          macos: { path: "/Users/blackflag/.t3-custom/fleet/latest/macos/T3 Code (Custom).app" },
+        },
+        devices: {
+          m5: {
+            status: "pending-swap",
+            installedBuildId: "b2",
+            pendingBuildId: "b3",
+            stagedAppPath: "/Users/blackflag/.t3-custom/fleet/latest/macos/T3 Code (Custom).app",
+          },
+          laptop: { status: "installed", installedBuildId: "b3" },
+          iphone: { status: "installed", installedBuildId: "b3" },
+          ipad: { status: "pending-offline", installedBuildId: "b2" },
+          "vision-pro": { status: "installed", installedBuildId: "b3" },
+        },
+      },
+      ids,
+    );
+    expect(pendingWithM5Swap.needsWork).toBe(true);
+    // M5 must always be queued strictly LAST so its restart never interrupts other pending syncs.
+    expect(pendingWithM5Swap.pendingIds).toEqual(["ipad", "m5"]);
   });
 
   it("generates a StartInterval LaunchAgent without KeepAlive and rejects ephemeral fnm paths", () => {

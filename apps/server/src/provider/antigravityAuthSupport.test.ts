@@ -16,6 +16,7 @@ import {
   ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
   type AntigravityAuthConfig,
   type AntigravityProfile,
+  antigravityUsageEnvironment,
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
@@ -313,6 +314,24 @@ describe("Antigravity stderr compatibility", () => {
       expect(urls).toEqual([authorizationUrl]);
     }),
   );
+
+  it.effect(
+    "extracts the OAuth URL even when a Chromium codesign ERROR line precedes the browser marker",
+    () =>
+      Effect.gen(function* () {
+        const urls: string[] = [];
+        const chromiumErrorLine =
+          '[1217/164753.599244:ERROR:electron/shell/common/mac/codesign_util.cc:131] SecCodeCopyGuestWithAttributes: Error Domain=NSOSStatusErrorDomain Code=100002 "ENOENT: No such file or directory" (100002)\n';
+        const markerLine = `${ANTIGRAVITY_AUTH_BROWSER_MARKER}${encodeUnknownJson(authorizationUrl)}\n`;
+        const handleStderr = makeAntigravityStderrHandler({
+          onAuthorizationUrl: (url) => Effect.sync(() => void urls.push(url)),
+        });
+
+        yield* handleStderr(`${chromiumErrorLine}${markerLine}`);
+
+        expect(urls).toEqual([authorizationUrl]);
+      }),
+  );
 });
 
 it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
@@ -408,6 +427,89 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       yield* prepareAntigravityProfile({ profileDirectory: profile.geminiHome });
       expect(yield* fs.readFileString(profile.tokenPath)).toBe("synthetic-token-fixture");
     }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "accepts a preceding Chromium stderr line during preflight when exit 0, stdout empty, and exact marker line is emitted",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const helperPath = path.join(temporaryDirectory, "fake-electron-with-chromium-err.sh");
+        yield* fs.writeFileString(
+          helperPath,
+          [
+            "#!/bin/sh",
+            `printf '%s\\n' '[1217/164753.599244:ERROR:electron/shell/common/mac/codesign_util.cc:131] SecCodeCopyGuestWithAttributes: Error Domain=NSOSStatusErrorDomain Code=100002 "ENOENT: No such file or directory" (100002)' >&2`,
+            `printf '%s\\n' '${ANTIGRAVITY_AUTH_BROWSER_MARKER}"https://example.invalid/t3-antigravity-browser-preflight"' >&2`,
+            "exit 0",
+            "",
+          ].join("\n"),
+        );
+        yield* fs.chmod(helperPath, 0o755);
+
+        const profile = yield* prepareAntigravityProfile({
+          profileDirectory: path.join(temporaryDirectory, "profile"),
+          runtimeExecutablePath: helperPath,
+        });
+        expect(profile.browserCommand).toContain(helperPath);
+      }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "includes exit code, stdout byte count, and sanitized truncated stderr in preflight failure diagnostics without leaking secrets",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const helperPath = path.join(temporaryDirectory, "failing-helper.sh");
+        const secretKey = "AIzaSuperSecretTestKey987654321";
+        const longNoise = "X".repeat(900);
+        yield* fs.writeFileString(
+          helperPath,
+          [
+            "#!/bin/sh",
+            "printf 'bad-stdout'",
+            `printf 'preflight boom key=%s Bearer tok-secret-abc ?code=oauth-secret-123 %s\\n' '${secretKey}' '${longNoise}' >&2`,
+            "exit 23",
+            "",
+          ].join("\n"),
+        );
+        yield* fs.chmod(helperPath, 0o755);
+
+        const result = yield* prepareAntigravityProfile({
+          profileDirectory: path.join(temporaryDirectory, "profile"),
+          runtimeExecutablePath: helperPath,
+          auth: {
+            authMethod: "gemini-api-key",
+            apiKey: secretKey,
+            gcpProject: "",
+            gcpLocation: "",
+          },
+          baseEnv: {
+            PATH: "/usr/bin:/bin",
+            GEMINI_API_KEY: secretKey,
+          },
+        }).pipe(Effect.result);
+
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isSuccess(result)) return;
+        expect(result.failure._tag).toBe("AcpTransportError");
+        const causeText =
+          result.failure.cause instanceof Error
+            ? result.failure.cause.message
+            : String(result.failure.cause ?? "");
+        expect(causeText).toContain("exitCode=23");
+        expect(causeText).toContain("stdoutBytes=10");
+        expect(causeText).toContain("preflight boom");
+        expect(causeText).toContain("[REDACTED]");
+        expect(causeText).not.toContain(secretKey);
+        expect(causeText).not.toContain("tok-secret-abc");
+        expect(causeText).not.toContain("oauth-secret-123");
+        expect(causeText.length).toBeLessThan(700);
+      }),
   );
 
   it.effect.skipIf(!symlinksSupported)(
@@ -690,6 +792,55 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
               0o777,
           ).toBe(0o600);
         }
+      }),
+  );
+
+  it.effect(
+    "ignores inherited server AGY_CLI_FORCE_FILE_TOKEN_STORAGE so Keychain instances stay on Keychain unless explicitly overridden or file-backed",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const profileDirectory = path.join(temporaryDirectory, "keychain-profile");
+        const serverEnvWithLeakedFlag = {
+          HOME: "/home/developer",
+          PATH: path.dirname(process.execPath),
+          AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+        };
+
+        // Inherited server env flag without a file token or instance override must NOT force file storage.
+        const keychainProfile = yield* prepareAntigravityProfile({
+          profileDirectory,
+          baseEnv: serverEnvWithLeakedFlag,
+        });
+        expect(keychainProfile.forceFileTokenStorage).toBeUndefined();
+        const keychainSpawn = buildAntigravityAcpSpawnInput({
+          installation: { executablePath: "/usr/bin/agy" },
+          profile: keychainProfile,
+          cwd: temporaryDirectory,
+          baseEnv: serverEnvWithLeakedFlag,
+        });
+        expect(keychainSpawn.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
+        expect(
+          antigravityUsageEnvironment(serverEnvWithLeakedFlag, undefined, undefined)
+            .AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+        ).toBeUndefined();
+
+        // An instance's own configured environment override still enables file storage.
+        const overrideProfile = yield* prepareAntigravityProfile({
+          profileDirectory,
+          baseEnv: serverEnvWithLeakedFlag,
+          instanceEnv: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" },
+        });
+        expect(overrideProfile.forceFileTokenStorage).toBe(true);
+        const overrideSpawn = buildAntigravityAcpSpawnInput({
+          installation: { executablePath: "/usr/bin/agy" },
+          profile: overrideProfile,
+          cwd: temporaryDirectory,
+          baseEnv: serverEnvWithLeakedFlag,
+        });
+        expect(overrideSpawn.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
       }),
   );
 });

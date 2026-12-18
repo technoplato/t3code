@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Tests standalone Node macOS install/restart utilities.
+/* oxlint-disable effecttsgo/node-builtin-import -- Tests standalone Node macOS install/restart utilities. */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -12,8 +12,10 @@ import {
   parseMacAppProcesses,
   parseParentPidTable,
   readAutoResumeReadiness,
+  recoverPendingM5Swap,
   restartInstalledMacApp,
   sanitizeMacLaunchEnv,
+  swapStagedMacAppIntoApplications,
 } from "./mac-app-restart.mjs";
 
 const APP_PATH = "/Applications/T3 Code (Custom).app";
@@ -76,6 +78,20 @@ describe("evaluateRestartNeed", () => {
     ).toEqual({
       needed: true,
       reason: "updated-bundle",
+      pids: [99001],
+    });
+    expect(
+      evaluateRestartNeed({ runningProcesses: [], bundleMtimeMs, hasPendingSwap: true }),
+    ).toEqual({
+      needed: true,
+      reason: "pending-swap-not-running",
+      pids: [],
+    });
+    expect(
+      evaluateRestartNeed({ runningProcesses: [newerProc], bundleMtimeMs, hasPendingSwap: true }),
+    ).toEqual({
+      needed: true,
+      reason: "pending-swap",
       pids: [99001],
     });
   });
@@ -325,6 +341,376 @@ describe("restartInstalledMacApp", () => {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("keeps installed bundle untouched until the running app exits when swapping a staged build", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-staged-swap-"));
+    try {
+      const appsDir = NodePath.join(dir, "Applications");
+      const installedAppPath = NodePath.join(appsDir, `${PRODUCT_NAME}.app`);
+      const stagedAppPath = NodePath.join(dir, "staged", `${PRODUCT_NAME}.app`);
+      const fleetStatePath = NodePath.join(dir, "fleet", "state.json");
+      const statusPath = NodePath.join(dir, "userdata", "logs", "install-restart-status.json");
+
+      NodeFS.mkdirSync(NodePath.join(installedAppPath, "Contents", "Resources"), {
+        recursive: true,
+      });
+      NodeFS.writeFileSync(
+        NodePath.join(installedAppPath, "Contents", "Resources", "version.txt"),
+        "v1-running",
+      );
+      NodeFS.mkdirSync(NodePath.join(stagedAppPath, "Contents", "Resources"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(stagedAppPath, "Contents", "Resources", "version.txt"),
+        "v2-staged",
+      );
+      NodeFS.mkdirSync(NodePath.dirname(fleetStatePath), { recursive: true });
+      NodeFS.writeFileSync(
+        fleetStatePath,
+        JSON.stringify({
+          desiredBuildId: "build-v2",
+          devices: {
+            m5: {
+              status: "pending-swap",
+              installedBuildId: "build-v1",
+              pendingBuildId: "build-v2",
+              stagedAppPath,
+            },
+          },
+        }),
+      );
+
+      let currentTime = 1_000_000;
+      let oldAlive = true;
+      let relaunched = false;
+      const versionAtSigterm: string[] = [];
+      const versionAtLaunch: string[] = [];
+
+      const receipt = await restartInstalledMacApp({
+        installedAppPath,
+        stagedAppPath,
+        fleetStatePath,
+        buildId: "build-v2",
+        productName: PRODUCT_NAME,
+        stateDir: NodePath.join(dir, "userdata"),
+        statusPath,
+        skipCodesignVerify: true,
+        skipLaunchServices: true,
+        log: () => {},
+        deps: {
+          listProcesses: () => {
+            if (relaunched) {
+              return [
+                {
+                  pid: 99200,
+                  ppid: 1,
+                  startedAtRaw: "Thu Dec 17 17:10:00 2026",
+                  startedAtMs: currentTime,
+                  command: "",
+                },
+              ];
+            }
+            return oldAlive
+              ? [
+                  {
+                    pid: 91200,
+                    ppid: 1,
+                    startedAtRaw: "Thu Dec 17 16:00:00 2026",
+                    startedAtMs: 500_000,
+                    command: "",
+                  },
+                ]
+              : [];
+          },
+          resolveBundleMtime: () => 400_000,
+          readAutoResume: () => ({
+            enabled: true,
+            parseOk: true,
+            settingsPath: NodePath.join(dir, "userdata", "settings.json"),
+            disabledProjectIds: [],
+            reason: "enabled",
+          }),
+          isPidAlive: (pid: number) =>
+            pid === 91200 ? oldAlive : pid === 99200 ? relaunched : false,
+          sendSignal: (pid: number, signal: string) => {
+            versionAtSigterm.push(
+              NodeFS.readFileSync(
+                NodePath.join(installedAppPath, "Contents", "Resources", "version.txt"),
+                "utf8",
+              ),
+            );
+            if (pid === 91200 && signal === "SIGTERM") oldAlive = false;
+          },
+          launchApp: () => {
+            versionAtLaunch.push(
+              NodeFS.readFileSync(
+                NodePath.join(installedAppPath, "Contents", "Resources", "version.txt"),
+                "utf8",
+              ),
+            );
+            relaunched = true;
+          },
+          queryControl: async () => ({
+            ok: true,
+            summary: "ok",
+            data: { counts: { working: 0 }, activeThread: null },
+          }),
+          sleep: async (ms: number) => {
+            currentTime += ms;
+          },
+          now: () => currentTime,
+        },
+      });
+
+      expect(versionAtSigterm).toEqual(["v1-running"]);
+      expect(versionAtLaunch).toEqual(["v2-staged"]);
+      expect(
+        NodeFS.readFileSync(
+          NodePath.join(installedAppPath, "Contents", "Resources", "version.txt"),
+          "utf8",
+        ),
+      ).toBe("v2-staged");
+      // Staged source remains preserved for remote/sync deploys.
+      expect(NodeFS.existsSync(stagedAppPath)).toBe(true);
+      expect(receipt).toMatchObject({
+        status: "restarted",
+        reason: "pending-swap",
+        swapped: true,
+        oldPids: [91200],
+        newPid: 99200,
+      });
+
+      const updatedFleet = JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8"));
+      expect(updatedFleet.devices.m5).toMatchObject({
+        status: "installed",
+        installedBuildId: "build-v2",
+      });
+      expect(updatedFleet.devices.m5.pendingBuildId).toBeUndefined();
+      expect(updatedFleet.devices.m5.stagedAppPath).toBeUndefined();
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone macOS CLI integration test requires darwin codesign/ditto.
+  it.skipIf(process.platform !== "darwin")(
+    "leaves the installed bundle untouched when install-local-mac runs with --no-restart",
+    () => {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-install-no-restart-"));
+      try {
+        const outputDir = NodePath.join(dir, "release");
+        const builtAppPath = NodePath.join(outputDir, "mac-arm64", `${PRODUCT_NAME}.app`);
+        const installedAppPath = NodePath.join(dir, "Applications", `${PRODUCT_NAME}.app`);
+        const stagedAppPath = NodePath.join(dir, "staged", `${PRODUCT_NAME}.app`);
+        const stateDir = NodePath.join(dir, "userdata");
+
+        NodeFS.mkdirSync(NodePath.join(installedAppPath, "Contents", "Resources"), {
+          recursive: true,
+        });
+        const installedMarker = NodePath.join(
+          installedAppPath,
+          "Contents",
+          "Resources",
+          "marker.txt",
+        );
+        NodeFS.writeFileSync(installedMarker, "original-installed-v1");
+        const beforeStat = NodeFS.statSync(installedMarker);
+
+        // Minimal valid macOS app bundle structure so ad-hoc codesign + verify passes.
+        NodeFS.mkdirSync(NodePath.join(builtAppPath, "Contents", "MacOS"), { recursive: true });
+        NodeFS.mkdirSync(NodePath.join(builtAppPath, "Contents", "Resources"), { recursive: true });
+        NodeFS.copyFileSync("/bin/echo", NodePath.join(builtAppPath, "Contents", "MacOS", "dummy"));
+        NodeFS.chmodSync(NodePath.join(builtAppPath, "Contents", "MacOS", "dummy"), 0o755);
+        NodeFS.writeFileSync(
+          NodePath.join(builtAppPath, "Contents", "Info.plist"),
+          `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>dummy</string>
+  <key>CFBundleIdentifier</key><string>com.technoplato.t3code.test</string>
+  <key>CFBundleName</key><string>${PRODUCT_NAME}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+</dict></plist>`,
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(builtAppPath, "Contents", "Resources", "marker.txt"),
+          "newly-built-v2",
+        );
+
+        const scriptPath = NodePath.resolve(import.meta.dirname, "..", "install-local-mac.mjs");
+        const run = NodeChildProcess.spawnSync(
+          process.execPath,
+          [
+            scriptPath,
+            "--mac-only",
+            "--skip-build",
+            "--no-restart",
+            "--shared-home",
+            "--output-dir",
+            outputDir,
+            "--app-path",
+            installedAppPath,
+            "--staged-output",
+            stagedAppPath,
+            "--state-dir",
+            stateDir,
+          ],
+          {
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              T3CODE_DESKTOP_ARCH: "arm64",
+              T3CODE_DESKTOP_SIGN_IDENTITY: "-",
+            },
+          },
+        );
+        expect(run.status, `stderr:\n${run.stderr}\nstdout:\n${run.stdout}`).toBe(0);
+
+        // Installed bundle must be completely untouched (same content and same inode).
+        expect(NodeFS.readFileSync(installedMarker, "utf8")).toBe("original-installed-v1");
+        expect(NodeFS.statSync(installedMarker).ino).toBe(beforeStat.ino);
+
+        // Signed build must exist at the staged output path instead.
+        expect(
+          NodeFS.readFileSync(
+            NodePath.join(stagedAppPath, "Contents", "Resources", "marker.txt"),
+            "utf8",
+          ),
+        ).toBe("newly-built-v2");
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("recovers a pending M5 swap when the app is not running and updates fleet state atomically", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-pending-swap-recover-"));
+    try {
+      const installedAppPath = NodePath.join(dir, "Applications", `${PRODUCT_NAME}.app`);
+      const stagedAppPath = NodePath.join(dir, "fleet", "latest", "macos", `${PRODUCT_NAME}.app`);
+      const fleetStatePath = NodePath.join(dir, "fleet", "state.json");
+
+      NodeFS.mkdirSync(NodePath.join(installedAppPath, "Contents", "Resources"), {
+        recursive: true,
+      });
+      NodeFS.writeFileSync(
+        NodePath.join(installedAppPath, "Contents", "Resources", "version.txt"),
+        "v1-old",
+      );
+      NodeFS.mkdirSync(NodePath.join(stagedAppPath, "Contents", "Resources"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(stagedAppPath, "Contents", "Resources", "version.txt"),
+        "v2-recovered",
+      );
+      NodeFS.writeFileSync(
+        fleetStatePath,
+        JSON.stringify({
+          desiredBuildId: "build-v2",
+          artifacts: { macos: { path: stagedAppPath, buildId: "build-v2" } },
+          devices: {
+            m5: {
+              status: "pending-swap",
+              installedBuildId: "build-v1",
+              pendingBuildId: "build-v2",
+              stagedAppPath,
+              restartHelperPid: 999_999,
+            },
+          },
+        }),
+      );
+
+      // First verify recovery skips if a live restart helper is still running.
+      const skipped = await recoverPendingM5Swap({
+        fleetStatePath,
+        installedAppPath,
+        productName: PRODUCT_NAME,
+        stateDir: NodePath.join(dir, "userdata"),
+        skipCodesignVerify: true,
+        skipLaunchServices: true,
+        log: () => {},
+        deps: {
+          isPidAlive: (pid: number) => pid === 999_999,
+          listProcesses: () => [],
+        },
+      });
+      expect(skipped.status).toBe("deferred-helper-alive");
+      expect(
+        NodeFS.readFileSync(
+          NodePath.join(installedAppPath, "Contents", "Resources", "version.txt"),
+          "utf8",
+        ),
+      ).toBe("v1-old");
+
+      // Once the helper PID is dead (or absent), recovery completes the swap and clears pending-swap.
+      const launchApp = vi.fn();
+      const recovered = await recoverPendingM5Swap({
+        fleetStatePath,
+        installedAppPath,
+        productName: PRODUCT_NAME,
+        stateDir: NodePath.join(dir, "userdata"),
+        skipCodesignVerify: true,
+        skipLaunchServices: true,
+        log: () => {},
+        deps: {
+          isPidAlive: () => false,
+          listProcesses: () => [],
+          launchApp,
+        },
+      });
+      expect(recovered.status).toBe("swapped");
+      expect(launchApp).not.toHaveBeenCalled();
+      expect(
+        NodeFS.readFileSync(
+          NodePath.join(installedAppPath, "Contents", "Resources", "version.txt"),
+          "utf8",
+        ),
+      ).toBe("v2-recovered");
+
+      const updatedState = JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8"));
+      expect(updatedState.devices.m5).toMatchObject({
+        status: "installed",
+        installedBuildId: "build-v2",
+      });
+      expect(updatedState.devices.m5.pendingBuildId).toBeUndefined();
+      expect(updatedState.devices.m5.stagedAppPath).toBeUndefined();
+      expect(updatedState.devices.m5.restartHelperPid).toBeUndefined();
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rolls back installed bundle cleanly if swapStagedMacAppIntoApplications verification fails", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-swap-rollback-"));
+    try {
+      const installedAppPath = NodePath.join(dir, "Applications", `${PRODUCT_NAME}.app`);
+      const stagedAppPath = NodePath.join(dir, "staged", `${PRODUCT_NAME}.app`);
+      NodeFS.mkdirSync(NodePath.join(installedAppPath, "Contents"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(installedAppPath, "Contents", "v.txt"), "keep-v1");
+      NodeFS.mkdirSync(NodePath.join(stagedAppPath, "Contents"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(stagedAppPath, "Contents", "v.txt"), "bad-v2");
+
+      expect(() =>
+        swapStagedMacAppIntoApplications({
+          stagedAppPath,
+          installedAppPath,
+          skipLaunchServices: true,
+          log: () => {},
+          deps: {
+            verifySignature: () => {
+              throw new Error("codesign failed");
+            },
+          },
+        }),
+      ).toThrow(/codesign failed/);
+
+      expect(
+        NodeFS.readFileSync(NodePath.join(installedAppPath, "Contents", "v.txt"), "utf8"),
+      ).toBe("keep-v1");
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("sanitizeMacLaunchEnv", () => {
@@ -360,6 +746,53 @@ describe("sanitizeMacLaunchEnv", () => {
       TMPDIR: "/var/folders/4c/abc/T/",
     });
   });
+
+  it("strips every variable injected by antigravityEnvironment from an agy session while preserving SSH_AUTH_SOCK", () => {
+    const agySessionEnv = {
+      HOME: "/Users/blackflag",
+      PATH: "/usr/bin:/bin",
+      SSH_AUTH_SOCK: "/var/run/com.apple.launchd.abc/Listeners",
+      SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
+      SSH_CLIENT: "127.0.0.1 0 22",
+      SSH_TTY: "/dev/ttys001",
+      AGY_ACP_FORCE_FILE_STORAGE: "1",
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      AGY_CUSTOM_FUTURE_FLAG: "1",
+      PYTHONUNBUFFERED: "1",
+      SSL_CERT_FILE: "/etc/ssl/cert.pem",
+      GEMINI_HOME: "/Users/blackflag/.t3-custom/userdata/providers/antigravity/abc",
+      GEMINI_API_KEY: "gemini-secret",
+      GOOGLE_API_KEY: "google-secret",
+      GOOGLE_APPLICATION_CREDENTIALS: "/creds.json",
+      GOOGLE_CLOUD_PROJECT: "my-proj",
+      GOOGLE_CLOUD_LOCATION: "us-central1",
+      GOOGLE_CLOUD_QUOTA_PROJECT: "my-quota-proj",
+      GOOGLE_GENAI_USE_VERTEXAI: "true",
+      GCLOUD_PROJECT: "my-proj",
+      CLOUDSDK_CORE_PROJECT: "my-proj",
+      BROWSER: "'/Applications/T3 Code (Custom).app/Contents/MacOS/T3 Code (Custom)' -e '...'",
+      ELECTRON_RUN_AS_NODE: "1",
+      CHROME_CRASHPAD_PIPE_NAME: "/tmp/crashpad",
+    };
+
+    expect(sanitizeMacLaunchEnv(agySessionEnv)).toEqual({
+      HOME: "/Users/blackflag",
+      PATH: "/usr/bin:/bin",
+      SSH_AUTH_SOCK: "/var/run/com.apple.launchd.abc/Listeners",
+    });
+
+    // User-configured SSL_CERT_FILE outside an agy session is preserved.
+    expect(
+      sanitizeMacLaunchEnv({
+        HOME: "/Users/blackflag",
+        SSL_CERT_FILE: "/Users/blackflag/certs/custom-corp.pem",
+      }),
+    ).toEqual({
+      HOME: "/Users/blackflag",
+      SSL_CERT_FILE: "/Users/blackflag/certs/custom-corp.pem",
+    });
+  });
 });
 
 describe("buildRemoteMacInstallAndRestartScript", () => {
@@ -373,6 +806,13 @@ describe("buildRemoteMacInstallAndRestartScript", () => {
     expect(withRestart).toContain("/bin/kill -TERM");
     expect(withRestart).toContain("/usr/bin/open -a");
     expect(withRestart).toContain("continueThreadsAfterServerUpdate");
+    expect(withRestart).toContain("AGY_CLI_FORCE_FILE_TOKEN_STORAGE");
+    expect(withRestart).toContain("PYTHONUNBUFFERED");
+    expect(withRestart).toContain("SSH_CONNECTION");
+    // Remote restart path must quit running processes before swapping/deleting the old bundle.
+    expect(withRestart.indexOf("/bin/kill -TERM")).toBeLessThan(
+      withRestart.indexOf('mv "$INSTALLED_APP" "$BACKUP_APP"'),
+    );
 
     const withoutRestart = buildRemoteMacInstallAndRestartScript({
       productName: PRODUCT_NAME,
@@ -381,11 +821,18 @@ describe("buildRemoteMacInstallAndRestartScript", () => {
     });
     expect(withoutRestart).toContain("Skipping remote restart");
     expect(withoutRestart).not.toContain("/bin/kill -TERM");
+    // Without restart, keep the backup on disk whenever a server process is still running.
+    expect(withoutRestart).toContain("Retaining backup");
 
     const syntaxCheck = NodeChildProcess.spawnSync("/bin/sh", ["-n"], {
       input: withRestart,
       encoding: "utf8",
     });
     expect(syntaxCheck.status).toBe(0);
+    const syntaxCheckNoRestart = NodeChildProcess.spawnSync("/bin/sh", ["-n"], {
+      input: withoutRestart,
+      encoding: "utf8",
+    });
+    expect(syntaxCheckNoRestart.status).toBe(0);
   });
 });

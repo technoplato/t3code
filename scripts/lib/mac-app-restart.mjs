@@ -4,6 +4,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import {
+  ANTIGRAVITY_CA_BUNDLE_CANDIDATES,
+  ANTIGRAVITY_REMOVED_ENV_KEYS,
+  ANTIGRAVITY_STRIPPED_ENV_PREFIXES,
+} from "../../packages/shared/src/antigravityEnv.mjs";
 import { sendControlRequest } from "../t3-control.mjs";
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 25_000;
@@ -22,31 +27,62 @@ const CHILD_COMMAND_MARKERS = [
   ".asar/",
 ];
 
-const STRIPPED_LAUNCH_ENV_KEYS = new Set([
-  "ELECTRON_RUN_AS_NODE",
+const STRIPPED_LAUNCH_ENV_EXACT_KEYS = [
+  ...ANTIGRAVITY_REMOVED_ENV_KEYS,
   "ELECTRON_NO_ASAR",
   "ELECTRON_ENABLE_LOGGING",
   "NODE_OPTIONS",
   "NODE_CHANNEL_FD",
   "NODE_CHANNEL_SERIALIZATION_MODE",
-  "BROWSER",
-  "GEMINI_HOME",
   "__CFBundleIdentifier",
-]);
+  "SSH_CONNECTION",
+  "SSH_CLIENT",
+  "SSH_TTY",
+];
 
-const STRIPPED_LAUNCH_ENV_PREFIXES = ["T3CODE_", "T3_ACP_MCP_", "ANTIGRAVITY_"];
+const STRIPPED_LAUNCH_ENV_KEYS_UPPER = new Set(
+  STRIPPED_LAUNCH_ENV_EXACT_KEYS.map((key) => key.toUpperCase()),
+);
+
+const STRIPPED_LAUNCH_ENV_PREFIXES = [
+  "T3CODE_",
+  "T3_ACP_MCP_",
+  ...ANTIGRAVITY_STRIPPED_ENV_PREFIXES,
+];
 
 /**
  * Strip Electron-as-Node, agent-harness, and T3-session variables so `/usr/bin/open -a`
- * launches the GUI desktop app cleanly instead of inheriting `ELECTRON_RUN_AS_NODE=1`.
+ * launches the GUI desktop app cleanly instead of inheriting `ELECTRON_RUN_AS_NODE=1`
+ * or Antigravity harness flags (`AGY_*`, `PYTHONUNBUFFERED`, `SSH_CONNECTION`, etc.).
  */
 export function sanitizeMacLaunchEnv(sourceEnv = process.env) {
+  const hasAgyEnvMarker = Object.keys(sourceEnv).some((key) => {
+    const upper = key.toUpperCase();
+    return (
+      upper === "GEMINI_HOME" ||
+      upper === "AGY_ACP_FORCE_FILE_STORAGE" ||
+      upper === "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+    );
+  });
+  const nixSslCertFile = sourceEnv.NIX_SSL_CERT_FILE;
   const sanitized = {};
   for (const [key, value] of Object.entries(sourceEnv)) {
     if (value === undefined) continue;
-    if (STRIPPED_LAUNCH_ENV_KEYS.has(key)) continue;
-    if (STRIPPED_LAUNCH_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
-    if (key === "TMPDIR" && (value.includes("antigravity-tmp") || value.includes("/providers/"))) {
+    const upper = key.toUpperCase();
+    if (STRIPPED_LAUNCH_ENV_KEYS_UPPER.has(upper)) continue;
+    if (STRIPPED_LAUNCH_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) continue;
+    if (
+      upper === "SSL_CERT_FILE" &&
+      (ANTIGRAVITY_CA_BUNDLE_CANDIDATES.includes(value) ||
+        (nixSslCertFile !== undefined && value === nixSslCertFile) ||
+        hasAgyEnvMarker)
+    ) {
+      continue;
+    }
+    if (
+      upper === "TMPDIR" &&
+      (value.includes("antigravity-tmp") || value.includes("/providers/"))
+    ) {
       continue;
     }
     sanitized[key] = value;
@@ -132,12 +168,23 @@ export function isAncestorOfPid(targetPids, currentPid, ppidTable) {
 }
 
 /**
- * Decide whether the installed Mac app needs a restart.
+ * Decide whether the installed Mac app needs a restart (or an in-place staged swap).
  */
-export function evaluateRestartNeed({ runningProcesses, bundleMtimeMs, force = false }) {
+export function evaluateRestartNeed({
+  runningProcesses,
+  bundleMtimeMs,
+  force = false,
+  hasPendingSwap = false,
+}) {
   const pids = runningProcesses.map((entry) => entry.pid);
   if (runningProcesses.length === 0) {
+    if (hasPendingSwap) {
+      return { needed: true, reason: "pending-swap-not-running", pids };
+    }
     return { needed: false, reason: "not-running", pids };
+  }
+  if (hasPendingSwap) {
+    return { needed: true, reason: "pending-swap", pids };
   }
   if (force) {
     return { needed: true, reason: "updated-bundle", pids };
@@ -325,14 +372,177 @@ function writeStatusReceipt(statusPath, receipt) {
   }
 }
 
+// oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone macOS install/restart helper has no Effect runtime.
+const IS_DARWIN = process.platform === "darwin";
+
+function cleanupBundlePath(targetPath) {
+  if (NodeFS.existsSync(targetPath)) {
+    NodeFS.rmSync(targetPath, { recursive: true, force: true });
+  }
+}
+
+function writeJsonFileAtomic(filePath, value) {
+  NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.tmp.${process.pid}`;
+  NodeFS.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  NodeFS.renameSync(tempPath, filePath);
+}
+
 /**
- * Gracefully quit any running instances of `<installedAppPath>`, wait for clean shutdown
- * (so `ProviderRuntimeRecoveryService.prepareForShutdown` persists restart continuations),
- * relaunch via LaunchServices, and verify the new app comes up and picks work back up.
+ * Atomically replace `installedAppPath` with a verified copy of `stagedAppPath`.
+ * Must only be invoked after any server launched from `installedAppPath` has exited so macOS
+ * `SecCodeCopyGuestWithAttributes` checks on the running server's bundle never hit ENOENT.
+ */
+export function swapStagedMacAppIntoApplications({
+  stagedAppPath,
+  installedAppPath,
+  preserveSource = true,
+  skipCodesignVerify = false,
+  skipLaunchServices = false,
+  deps = {},
+  log = (message) => console.log(message),
+}) {
+  if (!stagedAppPath || !NodeFS.existsSync(stagedAppPath)) {
+    throw new Error(`Staged app bundle not found at ${String(stagedAppPath)}.`);
+  }
+
+  const parentDir = NodePath.dirname(installedAppPath);
+  const appName = NodePath.basename(installedAppPath);
+  const tempStagingPath = NodePath.join(parentDir, `.${appName}.staging.${process.pid}`);
+  const backupAppPath = NodePath.join(parentDir, `.${appName}.backup.${process.pid}`);
+
+  NodeFS.mkdirSync(parentDir, { recursive: true });
+  cleanupBundlePath(tempStagingPath);
+  cleanupBundlePath(backupAppPath);
+
+  const copyBundle =
+    deps.copyBundle ??
+    ((src, dest) => {
+      if (IS_DARWIN && !skipLaunchServices) {
+        const res = NodeChildProcess.spawnSync("ditto", [src, dest], { encoding: "utf8" });
+        if (res.error) throw res.error;
+        if (res.status !== 0) {
+          throw new Error(
+            `ditto "${src}" "${dest}" failed (exit ${res.status}): ${(res.stderr || "").trim()}`,
+          );
+        }
+        return;
+      }
+      NodeFS.cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
+    });
+
+  const verifySignature =
+    deps.verifySignature ??
+    ((bundlePath) => {
+      if (!IS_DARWIN) return;
+      const res = NodeChildProcess.spawnSync(
+        "codesign",
+        ["--verify", "--deep", "--strict", bundlePath],
+        { encoding: "utf8" },
+      );
+      if (res.error) throw res.error;
+      if (res.status !== 0) {
+        throw new Error(
+          `codesign verification failed for ${bundlePath} (exit ${res.status}): ${(res.stderr || "").trim()}`,
+        );
+      }
+    });
+
+  let hadExisting = false;
+  try {
+    copyBundle(stagedAppPath, tempStagingPath);
+    if (!skipLaunchServices && IS_DARWIN) {
+      NodeChildProcess.spawnSync("xattr", ["-dr", "com.apple.quarantine", tempStagingPath], {
+        stdio: "ignore",
+      });
+    }
+    if (!skipCodesignVerify) {
+      verifySignature(tempStagingPath);
+    }
+
+    hadExisting = NodeFS.existsSync(installedAppPath);
+    if (hadExisting) {
+      NodeFS.renameSync(installedAppPath, backupAppPath);
+    }
+    try {
+      NodeFS.renameSync(tempStagingPath, installedAppPath);
+    } catch (error) {
+      if (hadExisting && NodeFS.existsSync(backupAppPath) && !NodeFS.existsSync(installedAppPath)) {
+        NodeFS.renameSync(backupAppPath, installedAppPath);
+      }
+      throw error;
+    }
+    cleanupBundlePath(backupAppPath);
+  } catch (error) {
+    cleanupBundlePath(tempStagingPath);
+    throw error;
+  }
+
+  if (!skipLaunchServices && IS_DARWIN) {
+    NodeChildProcess.spawnSync("touch", [installedAppPath], { stdio: "ignore" });
+    NodeChildProcess.spawnSync(
+      "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+      ["-f", installedAppPath],
+      { stdio: "ignore" },
+    );
+    NodeChildProcess.spawnSync("mdimport", [installedAppPath], { stdio: "ignore" });
+  }
+
+  if (!preserveSource) {
+    cleanupBundlePath(stagedAppPath);
+  }
+
+  log(`[restart:mac] Swapped staged build into ${installedAppPath}.`);
+  return { swapped: true, stagedAppPath, installedAppPath, hadExisting };
+}
+
+/**
+ * Atomically update `devices.m5` in `~/.t3-custom/fleet/state.json` after swapping the staged bundle.
+ */
+export function recordM5InstalledInFleetState(
+  fleetStatePath,
+  { buildId = null, detail = "swapped & restarted", now = () => Date.now() } = {},
+) {
+  if (!fleetStatePath || !NodeFS.existsSync(fleetStatePath)) {
+    return false;
+  }
+  try {
+    const state = JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8"));
+    if (!state || typeof state !== "object") return false;
+    state.devices = state.devices ?? {};
+    const prev = state.devices.m5 ?? {};
+    const resolvedBuildId =
+      buildId ?? prev.pendingBuildId ?? state.desiredBuildId ?? prev.installedBuildId ?? null;
+    const nextM5 = {
+      ...prev,
+      status: "installed",
+      installedBuildId: resolvedBuildId,
+      updatedAt: new Date(now()).toISOString(),
+      detail,
+    };
+    delete nextM5.pendingBuildId;
+    delete nextM5.stagedAppPath;
+    delete nextM5.restartHelperPid;
+    state.devices.m5 = nextM5;
+    state.updatedAt = new Date(now()).toISOString();
+    writeJsonFileAtomic(fleetStatePath, state);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Gracefully quit any running instances of `<installedAppPath>`, optionally swap a verified
+ * staged `.app` into `<installedAppPath>` strictly after the old process exits, relaunch via
+ * LaunchServices, and verify the new app comes up and picks work back up.
  */
 export async function restartInstalledMacApp(options) {
   const {
     installedAppPath,
+    stagedAppPath = null,
+    fleetStatePath = null,
+    buildId = null,
     productName,
     stateDir,
     force = false,
@@ -343,6 +553,8 @@ export async function restartInstalledMacApp(options) {
     readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS,
     resumeObserveTimeoutMs = DEFAULT_RESUME_OBSERVE_TIMEOUT_MS,
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+    skipCodesignVerify = false,
+    skipLaunchServices = false,
     statusPath = stateDir ? NodePath.join(stateDir, "logs", "install-restart-status.json") : null,
     log = (message) => console.log(message),
     deps = {},
@@ -359,6 +571,31 @@ export async function restartInstalledMacApp(options) {
   const queryControl = deps.queryControl ?? sendControlRequest;
   const sleep = deps.sleep ?? defaultSleep;
   const now = deps.now ?? (() => Date.now());
+  const performSwap = () => {
+    if (!stagedAppPath) return false;
+    if (deps.swapStagedApp) {
+      deps.swapStagedApp({ stagedAppPath, installedAppPath });
+      return true;
+    }
+    swapStagedMacAppIntoApplications({
+      stagedAppPath,
+      installedAppPath,
+      preserveSource: true,
+      skipCodesignVerify,
+      skipLaunchServices,
+      log,
+    });
+    return true;
+  };
+  const recordFleetState = (detail) => {
+    if (deps.recordFleetState) {
+      deps.recordFleetState({ buildId, detail });
+      return;
+    }
+    if (fleetStatePath) {
+      recordM5InstalledInFleetState(fleetStatePath, { buildId, detail, now });
+    }
+  };
 
   if (delayMs > 0) {
     log(`[restart:mac] Waiting ${delayMs}ms before graceful restart...`);
@@ -367,10 +604,12 @@ export async function restartInstalledMacApp(options) {
 
   const runningBefore = listProcesses();
   const bundleMtimeMs = resolveBundleMtime();
+  const hasPendingSwap = Boolean(stagedAppPath);
   const decision = evaluateRestartNeed({
     runningProcesses: runningBefore,
     bundleMtimeMs,
     force,
+    hasPendingSwap,
   });
   const autoResume = stateDir
     ? readAutoResume()
@@ -387,6 +626,7 @@ export async function restartInstalledMacApp(options) {
       status: "skipped",
       reason: decision.reason,
       installedAppPath,
+      swapped: false,
       oldPids: decision.pids,
       newPid: decision.pids[0] ?? null,
       autoResume,
@@ -400,6 +640,27 @@ export async function restartInstalledMacApp(options) {
         `[restart:mac] ${productName} (pid ${decision.pids.join(", ")}) is already running the installed build; no restart needed.`,
       );
     }
+    return receipt;
+  }
+
+  if (decision.reason === "pending-swap-not-running") {
+    performSwap();
+    recordFleetState("swapped staged build (app not running)");
+    const receipt = {
+      status: "swapped",
+      reason: decision.reason,
+      installedAppPath,
+      stagedAppPath,
+      swapped: true,
+      oldPids: [],
+      newPid: null,
+      autoResume,
+      completedAt: new Date(now()).toISOString(),
+    };
+    writeStatusReceipt(statusPath, receipt);
+    log(
+      `[restart:mac] ${productName} is not running; swapped staged build into ${installedAppPath}.`,
+    );
     return receipt;
   }
 
@@ -475,6 +736,13 @@ export async function restartInstalledMacApp(options) {
 
   // Brief settle for home-owner lock file release.
   await sleep(Math.min(500, pollIntervalMs * 2));
+
+  // Step 1.5: Swap the staged bundle strictly after the old app has exited, before relaunch.
+  let swapped = false;
+  if (stagedAppPath) {
+    swapped = performSwap();
+    recordFleetState("swapped staged build (relaunching)");
+  }
 
   // Step 2: Relaunch the freshly installed bundle via LaunchServices.
   launchApp();
@@ -604,10 +872,16 @@ export async function restartInstalledMacApp(options) {
     }
   }
 
+  if (swapped) {
+    recordFleetState(`swapped & restarted (pid ${livePid})`);
+  }
+
   const receipt = {
     status: "restarted",
     reason: decision.reason,
     installedAppPath,
+    ...(stagedAppPath ? { stagedAppPath } : {}),
+    swapped,
     oldPids,
     newPid: livePid,
     autoResume,
@@ -626,11 +900,103 @@ export async function restartInstalledMacApp(options) {
 }
 
 /**
+ * Recover an M5 `pending-swap` recorded in `fleetStatePath` (e.g. after an interrupted deploy or
+ * `--no-m5-restart`). Skips cleanly if a live detached restart helper is already active.
+ */
+export async function recoverPendingM5Swap({
+  fleetStatePath,
+  installedAppPath,
+  productName,
+  stateDir,
+  delayMs = DEFAULT_DETACHED_DELAY_MS,
+  skipCodesignVerify = false,
+  skipLaunchServices = false,
+  log = (message) => console.log(message),
+  deps = {},
+}) {
+  if (!fleetStatePath || !NodeFS.existsSync(fleetStatePath)) {
+    return { status: "not-pending" };
+  }
+  const state = JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8"));
+  const m5Record = state?.devices?.m5;
+  if (!m5Record || m5Record.status !== "pending-swap") {
+    return { status: "not-pending" };
+  }
+
+  const isPidAlive = deps.isPidAlive ?? defaultIsPidAlive;
+  if (
+    typeof m5Record.restartHelperPid === "number" &&
+    Number.isInteger(m5Record.restartHelperPid) &&
+    isPidAlive(m5Record.restartHelperPid)
+  ) {
+    return { status: "deferred-helper-alive", helperPid: m5Record.restartHelperPid };
+  }
+
+  const stagedAppPath = m5Record.stagedAppPath ?? state?.artifacts?.macos?.path ?? null;
+  if (!stagedAppPath || !NodeFS.existsSync(stagedAppPath)) {
+    return { status: "missing-staged-artifact", stagedAppPath };
+  }
+
+  const targetBuildId =
+    m5Record.pendingBuildId ?? state?.artifacts?.macos?.buildId ?? state?.desiredBuildId ?? null;
+  const listProcesses =
+    deps.listProcesses ?? (() => listRunningMacAppProcesses(installedAppPath, productName));
+  const isInsideMacApp =
+    deps.isRunningInsideMacApp ?? ((running) => isRunningInsideMacApp(running));
+  const scheduleDetached = deps.scheduleDetached ?? scheduleDetachedMacAppRestart;
+  const now = deps.now ?? (() => Date.now());
+
+  const running = listProcesses();
+  if (running.length > 0 && isInsideMacApp(running)) {
+    const scheduled = scheduleDetached({
+      installedAppPath,
+      stagedAppPath,
+      fleetStatePath,
+      buildId: targetBuildId,
+      productName,
+      stateDir,
+      force: true,
+      delayMs,
+    });
+    state.devices.m5 = {
+      ...m5Record,
+      restartHelperPid: scheduled.pid,
+      updatedAt: new Date(now()).toISOString(),
+      detail: `swap & restart scheduled (helper pid ${scheduled.pid})`,
+    };
+    state.updatedAt = new Date(now()).toISOString();
+    writeJsonFileAtomic(fleetStatePath, state);
+    return {
+      status: "scheduled-detached",
+      helperPid: scheduled.pid,
+      logPath: scheduled.logPath,
+    };
+  }
+
+  return restartInstalledMacApp({
+    installedAppPath,
+    stagedAppPath,
+    fleetStatePath,
+    buildId: targetBuildId,
+    productName,
+    stateDir,
+    force: true,
+    skipCodesignVerify,
+    skipLaunchServices,
+    log,
+    deps,
+  });
+}
+
+/**
  * Spawn `scripts/restart-local-mac.mjs` in a detached session (`setsid`) so it survives
  * quitting the T3 Code process that launched `install:mac`.
  */
 export function scheduleDetachedMacAppRestart({
   installedAppPath,
+  stagedAppPath = null,
+  fleetStatePath = null,
+  buildId = null,
   productName,
   stateDir,
   force = true,
@@ -655,6 +1021,9 @@ export function scheduleDetachedMacAppRestart({
     productName,
     "--delay-ms",
     String(delayMs),
+    ...(stagedAppPath ? ["--staged-app-path", stagedAppPath] : []),
+    ...(fleetStatePath ? ["--fleet-state-path", fleetStatePath] : []),
+    ...(buildId ? ["--build-id", buildId] : []),
     ...(stateDir ? ["--state-dir", stateDir] : []),
     ...(force ? ["--force"] : []),
   ];
@@ -694,6 +1063,9 @@ export function buildRemoteMacInstallAndRestartScript({
   const execPath = `${installedAppPath}/Contents/MacOS/${productName}`;
   const homeDirRel = defaultHomeDirName || ".t3";
 
+  const remoteUnsetKeys = STRIPPED_LAUNCH_ENV_EXACT_KEYS.join(" ");
+  const remotePrefixPattern = `^(${STRIPPED_LAUNCH_ENV_PREFIXES.join("|")})`;
+
   return `set -eu
 APP_NAME=${shellQuote(appName)}
 PRODUCT_NAME=${shellQuote(productName)}
@@ -720,31 +1092,6 @@ fi
 /usr/bin/xattr -dr com.apple.quarantine "$STAGING_APP" 2>/dev/null || true
 /usr/bin/codesign --verify --deep --strict "$STAGING_APP"
 
-HAD_EXISTING=0
-if [ -e "$INSTALLED_APP" ]; then
-  HAD_EXISTING=1
-  mv "$INSTALLED_APP" "$BACKUP_APP"
-fi
-if ! mv "$STAGING_APP" "$INSTALLED_APP"; then
-  if [ "$HAD_EXISTING" -eq 1 ] && [ -e "$BACKUP_APP" ] && [ ! -e "$INSTALLED_APP" ]; then
-    mv "$BACKUP_APP" "$INSTALLED_APP"
-  fi
-  exit 1
-fi
-rm -rf "$BACKUP_APP" "$STAGING_DIR"
-
-/usr/bin/touch "$INSTALLED_APP" || true
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALLED_APP" || true
-/usr/bin/mdimport "$INSTALLED_APP" || true
-echo "[install:mac][remote] Installed $INSTALLED_APP."
-${
-  restart
-    ? `
-SETTINGS_PATH="$HOME/$HOME_DIR_REL/userdata/settings.json"
-if [ -f "$SETTINGS_PATH" ] && /usr/bin/grep -Eq '"continueThreadsAfterServerUpdate"[[:space:]]*:[[:space:]]*false' "$SETTINGS_PATH"; then
-  echo "[install:mac][remote] WARNING: continueThreadsAfterServerUpdate is false in $SETTINGS_PATH; active threads will not auto-resume." >&2
-fi
-
 find_main_pids() {
   /bin/ps -axo pid=,command= | /usr/bin/awk -v exe="$EXEC_PATH" '
     {
@@ -764,15 +1111,13 @@ find_main_pids() {
 }
 
 OLD_PIDS="$(find_main_pids | /usr/bin/tr '\\n' ' ' | /usr/bin/awk '{$1=$1; print}')"
-if [ -z "$OLD_PIDS" ]; then
-  echo "[install:mac][remote] $PRODUCT_NAME is not running; no restart needed."
-  exit 0
+${
+  restart
+    ? `
+SETTINGS_PATH="$HOME/$HOME_DIR_REL/userdata/settings.json"
+if [ -f "$SETTINGS_PATH" ] && /usr/bin/grep -Eq '"continueThreadsAfterServerUpdate"[[:space:]]*:[[:space:]]*false' "$SETTINGS_PATH"; then
+  echo "[install:mac][remote] WARNING: continueThreadsAfterServerUpdate is false in $SETTINGS_PATH; active threads will not auto-resume." >&2
 fi
-
-echo "[install:mac][remote] Gracefully restarting $PRODUCT_NAME (pid $OLD_PIDS)..."
-for p in $OLD_PIDS; do
-  /bin/kill -TERM "$p" 2>/dev/null || true
-done
 
 wait_exited() {
   max_ticks="$1"
@@ -793,22 +1138,57 @@ wait_exited() {
   return 1
 }
 
-if ! wait_exited 100; then
-  echo "[install:mac][remote] Shutdown still waiting on pid $OLD_PIDS; sending second SIGTERM..."
+if [ -n "$OLD_PIDS" ]; then
+  echo "[install:mac][remote] Gracefully stopping $PRODUCT_NAME (pid $OLD_PIDS) before swapping bundle..."
   for p in $OLD_PIDS; do
     /bin/kill -TERM "$p" 2>/dev/null || true
   done
-  if ! wait_exited 20; then
-    echo "[install:mac][remote] WARNING: pid $OLD_PIDS did not exit gracefully; sending SIGKILL." >&2
+  if ! wait_exited 100; then
+    echo "[install:mac][remote] Shutdown still waiting on pid $OLD_PIDS; sending second SIGTERM..."
     for p in $OLD_PIDS; do
-      /bin/kill -KILL "$p" 2>/dev/null || true
+      /bin/kill -TERM "$p" 2>/dev/null || true
     done
-    wait_exited 8 || true
+    if ! wait_exited 20; then
+      echo "[install:mac][remote] WARNING: pid $OLD_PIDS did not exit gracefully; sending SIGKILL." >&2
+      for p in $OLD_PIDS; do
+        /bin/kill -KILL "$p" 2>/dev/null || true
+      done
+      wait_exited 8 || true
+    fi
   fi
+  /bin/sleep 0.5
 fi
 
-/bin/sleep 0.5
-/usr/bin/env -u ELECTRON_RUN_AS_NODE -u ELECTRON_NO_ASAR -u NODE_OPTIONS /usr/bin/open -a "$INSTALLED_APP"
+HAD_EXISTING=0
+if [ -e "$INSTALLED_APP" ]; then
+  HAD_EXISTING=1
+  mv "$INSTALLED_APP" "$BACKUP_APP"
+fi
+if ! mv "$STAGING_APP" "$INSTALLED_APP"; then
+  if [ "$HAD_EXISTING" -eq 1 ] && [ -e "$BACKUP_APP" ] && [ ! -e "$INSTALLED_APP" ]; then
+    mv "$BACKUP_APP" "$INSTALLED_APP"
+  fi
+  exit 1
+fi
+rm -rf "$BACKUP_APP" "$STAGING_DIR"
+
+/usr/bin/touch "$INSTALLED_APP" || true
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALLED_APP" || true
+/usr/bin/mdimport "$INSTALLED_APP" || true
+echo "[install:mac][remote] Installed $INSTALLED_APP."
+
+if [ -z "$OLD_PIDS" ]; then
+  echo "[install:mac][remote] $PRODUCT_NAME is not running; no restart needed."
+  exit 0
+fi
+
+(
+  unset ${remoteUnsetKeys}
+  for _k in $(/usr/bin/env | /usr/bin/awk -F= '/${remotePrefixPattern}/ { print $1 }'); do
+    unset "$_k"
+  done
+  /usr/bin/open -a "$INSTALLED_APP"
+)
 
 NEW_PID=""
 tick=0
@@ -837,7 +1217,30 @@ if ! /bin/kill -0 "$NEW_PID" 2>/dev/null; then
 fi
 echo "[install:mac][remote] Restarted $PRODUCT_NAME: pid $OLD_PIDS -> $NEW_PID."
 `
-    : `echo "[install:mac][remote] Skipping remote restart (--no-restart)."
+    : `
+HAD_EXISTING=0
+if [ -e "$INSTALLED_APP" ]; then
+  HAD_EXISTING=1
+  mv "$INSTALLED_APP" "$BACKUP_APP"
+fi
+if ! mv "$STAGING_APP" "$INSTALLED_APP"; then
+  if [ "$HAD_EXISTING" -eq 1 ] && [ -e "$BACKUP_APP" ] && [ ! -e "$INSTALLED_APP" ]; then
+    mv "$BACKUP_APP" "$INSTALLED_APP"
+  fi
+  exit 1
+fi
+rm -rf "$STAGING_DIR"
+if [ -n "$OLD_PIDS" ] && [ -e "$BACKUP_APP" ]; then
+  echo "[install:mac][remote] Retaining backup $BACKUP_APP while pid $OLD_PIDS is running so codesign checks stay intact until restart."
+else
+  rm -rf "$BACKUP_APP"
+fi
+
+/usr/bin/touch "$INSTALLED_APP" || true
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALLED_APP" || true
+/usr/bin/mdimport "$INSTALLED_APP" || true
+echo "[install:mac][remote] Installed $INSTALLED_APP."
+echo "[install:mac][remote] Skipping remote restart (--no-restart)."
 `
 }`;
 }

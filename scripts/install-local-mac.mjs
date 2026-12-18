@@ -47,9 +47,10 @@ const appId = process.env.T3CODE_DESKTOP_APP_ID?.trim() || "com.technoplato.t3co
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone local install script has no Effect runtime.
 const hostArch = NodeOS.arch();
 const arch = process.env.T3CODE_DESKTOP_ARCH?.trim() || (hostArch === "arm64" ? "arm64" : "x64");
-const outputDir = NodePath.join(repoRoot, "release", "custom");
 const skipBuild = cliArgs.includes("--skip-build");
-const noRestart = cliArgs.includes("--no-restart") || process.env.T3CODE_DESKTOP_NO_RESTART === "1";
+const stageOnly = cliArgs.includes("--stage-only");
+const noRestart =
+  stageOnly || cliArgs.includes("--no-restart") || process.env.T3CODE_DESKTOP_NO_RESTART === "1";
 const sharedHome =
   cliArgs.includes("--shared-home") || process.env.T3CODE_DESKTOP_SHARED_HOME === "1";
 const defaultHomeDirName = sharedHome
@@ -61,7 +62,6 @@ const userDataDirName = sharedHome
 const stagePackageName = sharedHome
   ? ""
   : process.env.T3CODE_DESKTOP_PACKAGE_NAME?.trim() || "t3code-custom";
-const stateDir = NodePath.join(NodeOS.homedir(), defaultHomeDirName || ".t3", "userdata");
 
 function parseOptionalFlagValue(args, flag, defaultWhenBare) {
   const index = args.indexOf(flag);
@@ -70,6 +70,19 @@ function parseOptionalFlagValue(args, flag, defaultWhenBare) {
   if (next && !next.startsWith("-")) return next;
   return defaultWhenBare;
 }
+
+const outputDir =
+  parseOptionalFlagValue(cliArgs, "--output-dir", "") ||
+  NodePath.join(repoRoot, "release", "custom");
+const installedAppPath =
+  parseOptionalFlagValue(cliArgs, "--app-path", "") ||
+  NodePath.join("/Applications", `${productName}.app`);
+const stagedOutputPath =
+  parseOptionalFlagValue(cliArgs, "--staged-output", "") ||
+  NodePath.join(outputDir, "staged", `${productName}.app`);
+const stateDir =
+  parseOptionalFlagValue(cliArgs, "--state-dir", "") ||
+  NodePath.join(NodeOS.homedir(), defaultHomeDirName || ".t3", "userdata");
 
 const laptopHost =
   parseOptionalFlagValue(cliArgs, "--laptop", "laptop-self") ||
@@ -229,9 +242,10 @@ if (!NodeFS.existsSync(builtAppPath)) {
   process.exit(1);
 }
 
-const installedAppPath = NodePath.join("/Applications", `${productName}.app`);
-const stagingAppPath = NodePath.join("/Applications", `.${productName}.app.staging.${process.pid}`);
-const backupAppPath = NodePath.join("/Applications", `.${productName}.app.backup.${process.pid}`);
+const stagedParentDir = NodePath.dirname(stagedOutputPath);
+const stagedBasename = NodePath.basename(stagedOutputPath);
+const stagingWorkPath = NodePath.join(stagedParentDir, `.${stagedBasename}.work.${process.pid}`);
+const stagingBackupPath = NodePath.join(stagedParentDir, `.${stagedBasename}.prev.${process.pid}`);
 
 const cleanupPath = (targetPath) => {
   if (NodeFS.existsSync(targetPath)) {
@@ -239,46 +253,43 @@ const cleanupPath = (targetPath) => {
   }
 };
 
-cleanupPath(stagingAppPath);
-cleanupPath(backupAppPath);
+NodeFS.mkdirSync(stagedParentDir, { recursive: true });
+cleanupPath(stagingWorkPath);
+cleanupPath(stagingBackupPath);
 
 try {
-  // Stage, sign, and verify off to the side before swapping so a running app never observes a
-  // missing or half-signed bundle at /Applications/<productName>.app.
-  run("ditto", [builtAppPath, stagingAppPath]);
-  run("xattr", ["-dr", "com.apple.quarantine", stagingAppPath], { allowFailure: true });
+  // Stage, sign, and verify strictly inside the staging path so a running server's bundle at
+  // /Applications/<productName>.app is never modified or deleted before the server exits.
+  run("ditto", [builtAppPath, stagingWorkPath]);
+  run("xattr", ["-dr", "com.apple.quarantine", stagingWorkPath], { allowFailure: true });
   const signIdentity = resolveLocalSignIdentity();
-  run("codesign", ["--force", "--deep", "--sign", signIdentity, stagingAppPath]);
-  run("codesign", ["--verify", "--deep", "--strict", stagingAppPath]);
+  run("codesign", ["--force", "--deep", "--sign", signIdentity, stagingWorkPath]);
+  run("codesign", ["--verify", "--deep", "--strict", stagingWorkPath]);
 
-  const hadExisting = NodeFS.existsSync(installedAppPath);
-  if (hadExisting) {
-    NodeFS.renameSync(installedAppPath, backupAppPath);
+  const hadExistingStaged = NodeFS.existsSync(stagedOutputPath);
+  if (hadExistingStaged) {
+    NodeFS.renameSync(stagedOutputPath, stagingBackupPath);
   }
   try {
-    NodeFS.renameSync(stagingAppPath, installedAppPath);
+    NodeFS.renameSync(stagingWorkPath, stagedOutputPath);
   } catch (error) {
-    if (hadExisting && NodeFS.existsSync(backupAppPath) && !NodeFS.existsSync(installedAppPath)) {
-      NodeFS.renameSync(backupAppPath, installedAppPath);
+    if (
+      hadExistingStaged &&
+      NodeFS.existsSync(stagingBackupPath) &&
+      !NodeFS.existsSync(stagedOutputPath)
+    ) {
+      NodeFS.renameSync(stagingBackupPath, stagedOutputPath);
     }
     throw error;
   }
-  cleanupPath(backupAppPath);
+  cleanupPath(stagingBackupPath);
 } catch (error) {
-  cleanupPath(stagingAppPath);
+  cleanupPath(stagingWorkPath);
   throw error;
 }
 
-run("touch", [installedAppPath], { allowFailure: true });
-run(
-  "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
-  ["-f", installedAppPath],
-  { allowFailure: true },
-);
-run("mdimport", [installedAppPath], { allowFailure: true });
-
 console.log(
-  `[install:mac] Installed ${installedAppPath} (home: ~/${defaultHomeDirName || ".t3"}, profile: ${userDataDirName || "t3code-v2"}).`,
+  `[install:mac] Staged signed app at ${stagedOutputPath} (installed bundle ${installedAppPath} untouched; home: ~/${defaultHomeDirName || ".t3"}, profile: ${userDataDirName || "t3code-v2"}).`,
 );
 
 async function deployToRemoteMac(host) {
@@ -294,7 +305,7 @@ async function deployToRemoteMac(host) {
   await new Promise((resolve, reject) => {
     const ditto = NodeChildProcess.spawn(
       "ditto",
-      ["-c", "-k", "--keepParent", installedAppPath, "-"],
+      ["-c", "-k", "--keepParent", stagedOutputPath, "-"],
       { stdio: ["ignore", "pipe", "inherit"] },
     );
     const ssh = NodeChildProcess.spawn("ssh", ["-o", "BatchMode=yes", host, sshCommand], {
@@ -351,7 +362,12 @@ if (laptopHost) {
 }
 
 if (noRestart) {
-  console.log("[install:mac] Skipping automatic restart (--no-restart).");
+  console.log(
+    `[install:mac] Skipping swap & automatic restart (${stageOnly ? "--stage-only" : "--no-restart"}); ${installedAppPath} left untouched.`,
+  );
+  console.log(
+    `[install:mac] To swap & restart later: node scripts/restart-local-mac.mjs --staged-app-path "${stagedOutputPath}"`,
+  );
 } else {
   const running = listRunningMacAppProcesses(installedAppPath, productName);
   const bundleMtimeMs = resolveInstalledBundleMtimeMs(installedAppPath);
@@ -359,17 +375,18 @@ if (noRestart) {
     runningProcesses: running,
     bundleMtimeMs,
     force: !skipBuild,
+    hasPendingSwap: true,
   });
 
-  if (!decision.needed) {
-    if (decision.reason === "not-running") {
-      console.log(`[install:mac] ${productName} is not running; no restart needed.`);
-    } else {
-      console.log(
-        `[install:mac] ${productName} (pid ${decision.pids.join(", ")}) is already running the installed build; no restart needed.`,
-      );
-    }
-  } else {
+  if (decision.reason === "pending-swap-not-running") {
+    await restartInstalledMacApp({
+      installedAppPath,
+      stagedAppPath: stagedOutputPath,
+      productName,
+      stateDir,
+      force: true,
+    });
+  } else if (decision.needed) {
     const autoResume = readAutoResumeReadiness(stateDir);
     if (!autoResume.enabled) {
       console.warn(
@@ -388,21 +405,23 @@ if (noRestart) {
     if (isRunningInsideMacApp(running)) {
       const scheduled = scheduleDetachedMacAppRestart({
         installedAppPath,
+        stagedAppPath: stagedOutputPath,
         productName,
         stateDir,
-        force: !skipBuild,
+        force: true,
         delayMs: restartDelayMs,
       });
       console.log(
-        `[install:mac] Running inside ${productName} (pid ${decision.pids.join(", ")}); scheduled detached graceful restart in ${restartDelayMs}ms (helper pid ${scheduled.pid}).`,
+        `[install:mac] Running inside ${productName} (pid ${decision.pids.join(", ")}); scheduled detached graceful swap & restart in ${restartDelayMs}ms (helper pid ${scheduled.pid}).`,
       );
       console.log(`[install:mac] Restart log: ${scheduled.logPath}`);
     } else {
       await restartInstalledMacApp({
         installedAppPath,
+        stagedAppPath: stagedOutputPath,
         productName,
         stateDir,
-        force: !skipBuild,
+        force: true,
       });
     }
   }

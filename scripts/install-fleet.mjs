@@ -27,6 +27,7 @@ import {
   isRunningInsideMacApp,
   listRunningMacAppProcesses,
   readAutoResumeReadiness,
+  recoverPendingM5Swap,
   resolveInstalledBundleMtimeMs,
   restartInstalledMacApp,
   scheduleDetachedMacAppRestart,
@@ -935,20 +936,27 @@ async function runStatusMode(devices, paths, { asJson }) {
         runningProcesses: running,
         bundleMtimeMs: mtimeMs,
       });
+      const isPendingSwap = saved?.status === "pending-swap";
       rows.push({
         id: device.id,
         label: device.label,
         target: appPath,
-        status: exists
-          ? saved?.installedBuildId === state?.desiredBuildId && state?.desiredBuildId
-            ? "installed"
-            : "present"
-          : "missing",
-        build:
-          saved?.installedBuildId ?? (mtimeMs ? new Date(mtimeMs).toISOString().slice(0, 16) : "-"),
-        detail: exists
-          ? `running=${running.length > 0 ? `pid ${running.map((p) => p.pid).join(",")}` : "no"} (${restartDecision.reason})`
-          : "app missing",
+        status: isPendingSwap
+          ? "pending-swap"
+          : exists
+            ? saved?.installedBuildId === state?.desiredBuildId && state?.desiredBuildId
+              ? "installed"
+              : "present"
+            : "missing",
+        build: isPendingSwap
+          ? (saved?.pendingBuildId ?? saved?.installedBuildId ?? "-")
+          : (saved?.installedBuildId ??
+            (mtimeMs ? new Date(mtimeMs).toISOString().slice(0, 16) : "-")),
+        detail: isPendingSwap
+          ? `${saved?.detail || "staged; awaiting swap"} (running=${running.length > 0 ? `pid ${running.map((p) => p.pid).join(",")}` : "no"})`
+          : exists
+            ? `running=${running.length > 0 ? `pid ${running.map((p) => p.pid).join(",")}` : "no"} (${restartDecision.reason})`
+            : "app missing",
       });
     } else if (device.role === "macos-remote") {
       const reachable = resolveReachableSshHost(device.sshHosts);
@@ -1038,6 +1046,12 @@ async function runStatusMode(devices, paths, { asJson }) {
 }
 
 async function runSyncMode(devices, paths) {
+  // Never race with an active install-fleet deploy (whose Step 1 records M5 pending-swap early).
+  const deployLock = readJsonFile(NodePath.join(paths.locksDir, "deploy.lock"), null);
+  if (deployLock?.pid && isPidAlive(deployLock.pid)) {
+    return;
+  }
+
   const state = readJsonFile(paths.statePath, null);
   const plan = evaluateFleetSyncPlan(
     state,
@@ -1065,8 +1079,12 @@ async function runSyncMode(devices, paths) {
       if (!device) continue;
 
       if (device.role === "macos-remote") {
-        const macArtifact = state.artifacts?.macos?.path;
+        const macMeta = state.artifacts?.macos;
+        const macArtifact = macMeta?.path;
         if (!macArtifact || !NodeFS.existsSync(macArtifact)) continue;
+        if (macMeta?.buildId && state.desiredBuildId && macMeta.buildId !== state.desiredBuildId) {
+          continue;
+        }
         const reachable = resolveReachableSshHost(device.sshHosts);
         if (!reachable) continue;
 
@@ -1124,6 +1142,9 @@ async function runSyncMode(devices, paths) {
       if (device.udid) {
         const artifact = state.artifacts?.[device.artifactSlot];
         if (!artifact?.path || !NodeFS.existsSync(artifact.path)) continue;
+        if (artifact.buildId && state.desiredBuildId && artifact.buildId !== state.desiredBuildId) {
+          continue;
+        }
         const live = physicalMap.get(device.udid.toUpperCase());
         if (!live?.reachable) continue;
 
@@ -1180,6 +1201,57 @@ async function runSyncMode(devices, paths) {
             event: "sync-error",
             deviceId: device.id,
             buildId: state.desiredBuildId,
+            detail,
+          });
+        }
+        continue;
+      }
+
+      if (device.role === "macos-local") {
+        // Flush any prior remote/mobile sync state before swapping & restarting M5 strictly last.
+        if (changed) {
+          state.updatedAt = new Date().toISOString();
+          writeJsonAtomic(paths.statePath, state);
+          changed = false;
+        }
+        try {
+          const lockResult = await withDeviceLock(
+            paths.locksDir,
+            device.id,
+            `fleet-watch recovering pending-swap ${state.devices?.m5?.pendingBuildId ?? state.desiredBuildId}`,
+            async () =>
+              recoverPendingM5Swap({
+                fleetStatePath: paths.statePath,
+                installedAppPath: `/Applications/${device.productName}.app`,
+                productName: device.productName,
+                stateDir: paths.stateDir,
+              }),
+          );
+          if (!lockResult.locked) continue;
+
+          const outcome = lockResult.value;
+          const refreshed = readJsonFile(paths.statePath, null);
+          if (refreshed?.devices?.m5) {
+            state.devices.m5 = refreshed.devices.m5;
+          }
+          if (
+            outcome.status === "swapped" ||
+            outcome.status === "restarted" ||
+            outcome.status === "scheduled-detached"
+          ) {
+            appendJournal(paths.watchJournalPath, {
+              event: outcome.status === "scheduled-detached" ? "scheduled-swap" : "synced",
+              deviceId: device.id,
+              buildId: state.devices?.m5?.installedBuildId ?? state.desiredBuildId,
+              status: outcome.status,
+            });
+          }
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          appendJournal(paths.watchJournalPath, {
+            event: "sync-error",
+            deviceId: device.id,
+            buildId: state.devices?.m5?.pendingBuildId ?? state.desiredBuildId,
             detail,
           });
         }
@@ -1248,6 +1320,20 @@ async function runSyncMode(devices, paths) {
 }
 
 async function runDeployMode(allDevices, selectedDevices, paths, opts) {
+  const deployLockResult = await withDeviceLock(
+    paths.locksDir,
+    "deploy",
+    `install-fleet pid ${process.pid}`,
+    async () => runDeployModeLocked(allDevices, selectedDevices, paths, opts),
+  );
+  if (!deployLockResult.locked) {
+    throw new Error(
+      `Another install-fleet deploy is already running (${deployLockResult.holder}).`,
+    );
+  }
+}
+
+async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
   const existingState = readJsonFile(paths.statePath, { devices: {}, artifacts: {} });
   const revision = resolveGitRevision();
   const buildId = `${new Date().toISOString().replace(/[:.]/g, "-")}_${revision}`;
@@ -1268,54 +1354,90 @@ async function runDeployMode(allDevices, selectedDevices, paths, opts) {
     devices: { ...existingState.devices },
   };
 
-  let m5InstalledAppPath = `/Applications/${APPLE_SIGNING_CONFIG.macProductName}.app`;
-  let macNeedsRestartCheck = false;
+  const m5InstalledAppPath = `/Applications/${APPLE_SIGNING_CONFIG.macProductName}.app`;
+  const stagedMacAppPath = NodePath.join(
+    repoRoot,
+    "release",
+    "custom",
+    "staged",
+    `${APPLE_SIGNING_CONFIG.macProductName}.app`,
+  );
+  const pinnedMacApp = NodePath.join(
+    paths.latestDir,
+    "macos",
+    `${APPLE_SIGNING_CONFIG.macProductName}.app`,
+  );
+  let macNeedsSwapAndRestart = false;
 
-  // Step 1: Build & stage local M5 Mac app WITHOUT restarting M5 yet.
+  // Step 1: Build, sign, verify, and pin M5 Mac app into staging ONLY — never touch
+  // /Applications/T3 Code (Custom).app until Step 5 quits the running server.
   if (selectedIds.has("m5") || selectedIds.has("laptop")) {
+    let sourceMacForPin = stagedMacAppPath;
     if (!opts.skipBuild && !opts.skipMacBuild) {
       console.log(
-        "[fleet] Step 1/4: Building & installing T3 Code (Custom) on This M5 (no restart yet)...",
+        "[fleet] Step 1/4: Building & staging T3 Code (Custom) for This M5 (installed bundle untouched until Step 5)...",
       );
-      const macArgs = ["scripts/install-local-mac.mjs", "--mac-only", "--no-restart"];
+      const macArgs = [
+        "scripts/install-local-mac.mjs",
+        "--mac-only",
+        "--no-restart",
+        "--staged-output",
+        stagedMacAppPath,
+      ];
       if (opts.noM5q) macArgs.push("--no-m5q");
       runSync(process.execPath, macArgs, { stdio: "inherit" });
-    } else if (selectedIds.has("m5") && !NodeFS.existsSync(m5InstalledAppPath)) {
-      throw new Error(`--skip-build requested but ${m5InstalledAppPath} does not exist.`);
+      if (!NodeFS.existsSync(stagedMacAppPath)) {
+        throw new Error(`Expected staged signed Mac app not found at ${stagedMacAppPath}.`);
+      }
+    } else if (NodeFS.existsSync(stagedMacAppPath)) {
+      sourceMacForPin = stagedMacAppPath;
+    } else if (NodeFS.existsSync(pinnedMacApp)) {
+      sourceMacForPin = pinnedMacApp;
+    } else if (NodeFS.existsSync(m5InstalledAppPath)) {
+      sourceMacForPin = m5InstalledAppPath;
+    } else {
+      throw new Error(
+        `--skip-build requested but no staged, pinned, or installed Mac app exists (${stagedMacAppPath}).`,
+      );
     }
 
-    if (NodeFS.existsSync(m5InstalledAppPath)) {
-      const pinnedMacApp = NodePath.join(
-        paths.latestDir,
-        "macos",
-        `${APPLE_SIGNING_CONFIG.macProductName}.app`,
-      );
-      pinArtifactAtomically(m5InstalledAppPath, pinnedMacApp);
-      nextState.artifacts.macos = {
-        path: pinnedMacApp,
-        buildId,
-        updatedAt: new Date().toISOString(),
+    if (sourceMacForPin !== pinnedMacApp) {
+      pinArtifactAtomically(sourceMacForPin, pinnedMacApp);
+    }
+    const macBuildFinishedAt = new Date().toISOString();
+    console.log(
+      `[fleet] Step 1/4 finished at ${macBuildFinishedAt} (staged & pinned at ${pinnedMacApp}; ${m5InstalledAppPath} untouched).`,
+    );
+
+    nextState.artifacts.macos = {
+      path: pinnedMacApp,
+      buildId,
+      updatedAt: macBuildFinishedAt,
+    };
+    if (selectedIds.has("m5")) {
+      macNeedsSwapAndRestart = true;
+      nextState.devices.m5 = {
+        status: "pending-swap",
+        installedBuildId: existingState.devices?.m5?.installedBuildId ?? null,
+        pendingBuildId: buildId,
+        stagedAppPath: pinnedMacApp,
+        updatedAt: macBuildFinishedAt,
+        detail:
+          opts.noRestart || opts.noM5Restart
+            ? "staged (M5 swap & restart skipped; queued for --sync)"
+            : "staged (M5 swap & restart scheduled strictly last)",
       };
-      if (selectedIds.has("m5")) {
-        macNeedsRestartCheck = true;
-        nextState.devices.m5 = {
-          status: "installed",
-          installedBuildId: buildId,
-          updatedAt: new Date().toISOString(),
-          detail:
-            opts.noRestart || opts.noM5Restart
-              ? "installed (M5 restart skipped)"
-              : "installed (M5 restart scheduled last)",
-        };
-        summaryRows.push({
-          id: "m5",
-          label: "This M5",
-          target: m5InstalledAppPath,
-          status: "installed",
-          build: revision,
-          detail: nextState.devices.m5.detail,
-        });
-      }
+      // Checkpoint pending-swap immediately so an interrupted deploy leaves M5 running intact
+      // and recoverable via `install:fleet --sync`.
+      writeJsonAtomic(paths.statePath, nextState);
+      summaryRows.push({
+        id: "m5",
+        label: "This M5",
+        target: m5InstalledAppPath,
+        status: "pending-swap",
+        build: revision,
+        detail: nextState.devices.m5.detail,
+      });
     }
   }
 
@@ -1548,22 +1670,36 @@ async function runDeployMode(allDevices, selectedDevices, paths, opts) {
   console.log(formatFleetSummaryTable(summaryRows));
   console.log(`[fleet] Receipt saved: ${paths.statePath}`);
 
-  // Step 5 (STRICTLY LAST): Gracefully restart local M5 only after every remote/mobile device finished.
-  if (macNeedsRestartCheck) {
+  // Step 5 (STRICTLY LAST): Swap staged bundle & gracefully restart local M5 only after every
+  // remote/mobile device finished. Quit + swap + relaunch happen together so the running server's
+  // bundle is never replaced or deleted underneath it.
+  if (macNeedsSwapAndRestart) {
     if (opts.noRestart || opts.noM5Restart) {
-      console.log("[fleet] Skipping local M5 restart (--no-restart / --no-m5-restart).");
+      console.log(
+        `[fleet] Skipping local M5 swap & restart (--no-restart / --no-m5-restart); ${m5InstalledAppPath} untouched and queued as pending-swap for --sync.`,
+      );
     } else {
       const productName = APPLE_SIGNING_CONFIG.macProductName;
+      const stagedForSwap = nextState.artifacts.macos?.path ?? stagedMacAppPath;
       const running = listRunningMacAppProcesses(m5InstalledAppPath, productName);
       const bundleMtimeMs = resolveInstalledBundleMtimeMs(m5InstalledAppPath);
       const decision = evaluateRestartNeed({
         runningProcesses: running,
         bundleMtimeMs,
-        force: !opts.skipBuild && !opts.skipMacBuild,
+        force: true,
+        hasPendingSwap: true,
       });
-      if (!decision.needed) {
-        console.log(`[fleet] Local M5 ${productName} does not need restart (${decision.reason}).`);
-      } else {
+      if (decision.reason === "pending-swap-not-running") {
+        await restartInstalledMacApp({
+          installedAppPath: m5InstalledAppPath,
+          stagedAppPath: stagedForSwap,
+          fleetStatePath: paths.statePath,
+          buildId,
+          productName,
+          stateDir: paths.stateDir,
+          force: true,
+        });
+      } else if (decision.needed) {
         const autoResume = readAutoResumeReadiness(paths.stateDir);
         if (!autoResume.enabled) {
           console.warn(
@@ -1573,21 +1709,34 @@ async function runDeployMode(allDevices, selectedDevices, paths, opts) {
         if (isRunningInsideMacApp(running)) {
           const scheduled = scheduleDetachedMacAppRestart({
             installedAppPath: m5InstalledAppPath,
+            stagedAppPath: stagedForSwap,
+            fleetStatePath: paths.statePath,
+            buildId,
             productName,
             stateDir: paths.stateDir,
-            force: !opts.skipBuild && !opts.skipMacBuild,
+            force: true,
             delayMs: opts.restartDelayMs,
           });
+          nextState.devices.m5 = {
+            ...nextState.devices.m5,
+            restartHelperPid: scheduled.pid,
+            updatedAt: new Date().toISOString(),
+            detail: `staged (swap & restart scheduled in ${opts.restartDelayMs}ms, helper pid ${scheduled.pid})`,
+          };
+          writeJsonAtomic(paths.statePath, nextState);
           console.log(
-            `[fleet] Running inside ${productName}; scheduled detached graceful M5 restart in ${opts.restartDelayMs}ms (helper pid ${scheduled.pid}).`,
+            `[fleet] Running inside ${productName}; scheduled detached graceful M5 swap & restart in ${opts.restartDelayMs}ms (helper pid ${scheduled.pid}).`,
           );
           console.log(`[fleet] Restart log: ${scheduled.logPath}`);
         } else {
           await restartInstalledMacApp({
             installedAppPath: m5InstalledAppPath,
+            stagedAppPath: stagedForSwap,
+            fleetStatePath: paths.statePath,
+            buildId,
             productName,
             stateDir: paths.stateDir,
-            force: !opts.skipBuild && !opts.skipMacBuild,
+            force: true,
           });
         }
       }

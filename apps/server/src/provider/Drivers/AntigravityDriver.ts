@@ -419,6 +419,14 @@ export const AntigravityDriver: ProviderDriver<
       gcpLocation: settings.gcpLocation,
     };
     const authConfigIssue = antigravityAuthConfigIssue(auth);
+    const instanceEnvOverrides: Record<string, string> = {};
+    for (const variable of environment ?? []) {
+      if (typeof variable.value === "string") {
+        instanceEnvOverrides[variable.name] = variable.value;
+      } else {
+        delete instanceEnvOverrides[variable.name];
+      }
+    }
     const processEnvironment = yield* withVendorCliInstallPath(
       yield* mergeProviderInstanceEnvironment(environment),
     );
@@ -638,6 +646,7 @@ export const AntigravityDriver: ProviderDriver<
       const profile = yield* prepareAntigravityProfile({
         profileDirectory,
         baseEnv: processEnvironment,
+        instanceEnv: instanceEnvOverrides,
         auth,
         userHome,
       }).pipe(

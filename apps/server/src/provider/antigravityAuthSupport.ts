@@ -2,6 +2,11 @@
 import * as NodeFSP from "node:fs/promises";
 
 import type { AntigravityAuthMethod, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  ANTIGRAVITY_CA_BUNDLE_CANDIDATES,
+  ANTIGRAVITY_REMOVED_ENV_KEYS,
+  ANTIGRAVITY_SYNTHETIC_SSH_CONNECTION,
+} from "@t3tools/shared/antigravityEnv";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
 import * as Digest from "effect/crypto/Digest";
@@ -39,6 +44,7 @@ const maxStdoutLineBytes = 16 * 1024 * 1024;
 const authPrefixBytes = new TextEncoder().encode(ANTIGRAVITY_AUTH_STDOUT_PREFIX);
 const decodeUrl = Schema.decodeUnknownEffect(Schema.URLFromString);
 const decodeBrowserHelperUrl = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.String));
+const encodeJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 const ProfileSettingsFile = Schema.Struct({
   auth: Schema.Struct({ type: Schema.String }),
   gcp: Schema.optional(
@@ -59,27 +65,7 @@ const browserHelperSource =
   `()=>process.exit(0))`;
 const browserPreflightUrl = "https://example.invalid/t3-antigravity-browser-preflight";
 
-const removedEnvironmentKeys = new Set([
-  "GEMINI_API_KEY",
-  "GOOGLE_API_KEY",
-  "GOOGLE_APPLICATION_CREDENTIALS",
-  "GOOGLE_CLOUD_PROJECT",
-  "GOOGLE_CLOUD_LOCATION",
-  "GOOGLE_CLOUD_QUOTA_PROJECT",
-  "GOOGLE_GENAI_USE_VERTEXAI",
-  "GCLOUD_PROJECT",
-  "CLOUDSDK_CORE_PROJECT",
-  "AGY_ACP_CCPA_PROJECT",
-  "AGY_ACP_ENABLE_OAUTH",
-  "GEMINI_HOME",
-  "AGY_ACP_FORCE_FILE_STORAGE",
-  "AGY_CLI_DISABLE_AUTO_UPDATE",
-  "BROWSER",
-  "PYTHONUNBUFFERED",
-  "ELECTRON_RUN_AS_NODE",
-  // An inherited pipe whose owner exited makes Electron-as-Node print Crashpad errors to stderr.
-  "CHROME_CRASHPAD_PIPE_NAME",
-]);
+const removedEnvironmentKeys = new Set<string>(ANTIGRAVITY_REMOVED_ENV_KEYS);
 
 export interface AntigravityProfile {
   readonly platform: NodeJS.Platform;
@@ -178,8 +164,27 @@ export interface AntigravityAuthorizationUrl {
   readonly state: string;
 }
 
-function authSupportError(detail: string) {
-  return new AcpErrors.AcpTransportError({ detail, cause: undefined });
+function authSupportError(detail: string, cause?: unknown) {
+  return new AcpErrors.AcpTransportError({ detail, cause });
+}
+
+const maxPreflightStderrChars = 512;
+
+function sanitizePreflightStderr(raw: string, secrets: ReadonlyArray<string | undefined>): string {
+  let text = raw;
+  for (const secret of secrets) {
+    if (secret && secret.length > 0) {
+      text = text.replaceAll(secret, "[REDACTED]");
+    }
+  }
+  text = text
+    .replace(/(Bearer\s+)\S+/gi, "$1[REDACTED]")
+    .replace(
+      /([?&](?:code|state|token|access_token|refresh_token|id_token|key|api_key|client_secret)=)[^&\s"'<>]+/gi,
+      "$1[REDACTED]",
+    );
+  if (text.length <= maxPreflightStderrChars) return text;
+  return `${text.slice(0, maxPreflightStderrChars)}...`;
 }
 
 // The 1.5 CLI answers `authenticate` with this internal error when it has no sign-in and no display.
@@ -246,7 +251,7 @@ function antigravityEnvironment(
     // Keychain unless AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 is set, so force it for file-backed profiles.
     ...(auth.authMethod === "oauth-personal"
       ? {
-          SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+          SSH_CONNECTION: baseEnv.SSH_CONNECTION || ANTIGRAVITY_SYNTHETIC_SSH_CONNECTION,
           ...(profile.forceFileTokenStorage ? { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" } : {}),
         }
       : {}),
@@ -269,13 +274,7 @@ export const resolveAntigravityCaBundle = Effect.fn("resolveAntigravityCaBundle"
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   // Relative paths would resolve differently when the agent runs in the project directory.
-  for (const candidate of [
-    baseEnv.NIX_SSL_CERT_FILE,
-    "/etc/ssl/certs/ca-bundle.crt",
-    "/etc/ssl/certs/ca-certificates.crt",
-    "/etc/pki/tls/certs/ca-bundle.crt",
-    "/etc/ssl/cert.pem",
-  ]) {
+  for (const candidate of [baseEnv.NIX_SSL_CERT_FILE, ...ANTIGRAVITY_CA_BUNDLE_CANDIDATES]) {
     if (
       candidate &&
       path.isAbsolute(candidate) &&
@@ -312,7 +311,7 @@ export function antigravityUsageEnvironment(
       ? {}
       : { HOME: home, USERPROFILE: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" }),
     // Keep the older storage hint for runtimes that predate AGY_CLI_FORCE_FILE_TOKEN_STORAGE.
-    SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+    SSH_CONNECTION: baseEnv.SSH_CONNECTION || ANTIGRAVITY_SYNTHETIC_SSH_CONNECTION,
     AGY_ACP_FORCE_FILE_STORAGE: "1",
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   };
@@ -477,6 +476,7 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
 export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(function* (input: {
   readonly profileDirectory: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
+  readonly instanceEnv?: Readonly<Record<string, string>>;
   readonly runtimeExecutablePath?: string;
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
@@ -533,9 +533,13 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       break;
     }
   }
-  const forceFileTokenStorage =
-    hasFileToken ||
-    Boolean((input.baseEnv ?? process.env).AGY_CLI_FORCE_FILE_TOKEN_STORAGE?.trim());
+  // Only this instance's own file token or explicit instance env override enables file storage;
+  // never inherit AGY_CLI_FORCE_FILE_TOKEN_STORAGE from the server's process environment.
+  const instanceForceFileStorage = Object.entries(input.instanceEnv ?? {}).some(
+    ([key, value]) =>
+      key.toUpperCase() === "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" && Boolean(value?.trim()),
+  );
+  const forceFileTokenStorage = hasFileToken || instanceForceFileStorage;
   const profile: AntigravityProfile = {
     platform,
     geminiHome,
@@ -546,6 +550,12 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     ...(forceFileTokenStorage ? { forceFileTokenStorage: true } : {}),
   };
   const environment = antigravityEnvironment(profile, input.baseEnv ?? process.env, auth);
+  const preflightSecrets = [
+    auth.apiKey,
+    input.baseEnv?.GEMINI_API_KEY,
+    input.baseEnv?.GOOGLE_API_KEY,
+  ];
+  const expectedMarkerLine = `${ANTIGRAVITY_AUTH_BROWSER_MARKER}"${browserPreflightUrl}"`;
   yield* Effect.gen(function* () {
     const child = yield* spawner.spawn(
       ChildProcess.make(helperExecutable, ["-e", browserHelperSource, "--", browserPreflightUrl], {
@@ -562,14 +572,61 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       ],
       { concurrency: "unbounded" },
     );
-    if (
-      Number(exitCode) !== 0 ||
-      stdout.bytes !== 0 ||
-      stdout.truncated ||
-      stderr.truncated ||
-      stderr.text !== `${ANTIGRAVITY_AUTH_BROWSER_MARKER}"${browserPreflightUrl}"\n`
-    ) {
-      return yield* authSupportError("Antigravity browser suppression could not be verified.");
+    const numericExitCode = Number(exitCode);
+    const stderrLines = stderr.text
+      .split("\n")
+      .map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+    // Match makeAntigravityStderrHandler's line-based parsing so native Electron/Chromium stderr
+    // lines (e.g. codesign_util) do not break preflight when the exact standalone marker line ran.
+    const markerLineCount = stderr.text.endsWith("\n")
+      ? stderrLines.slice(0, -1).filter((line) => line === expectedMarkerLine).length
+      : 0;
+    const verified =
+      numericExitCode === 0 &&
+      stdout.bytes === 0 &&
+      !stdout.truncated &&
+      !stderr.truncated &&
+      markerLineCount === 1;
+    if (!verified) {
+      const sanitizedStderr = sanitizePreflightStderr(stderr.text, preflightSecrets);
+      yield* Effect.annotateCurrentSpan({
+        "antigravity.preflight.exit_code": numericExitCode,
+        "antigravity.preflight.stdout_bytes": stdout.bytes,
+        "antigravity.preflight.stdout_truncated": stdout.truncated,
+        "antigravity.preflight.stderr_bytes": stderr.bytes,
+        "antigravity.preflight.stderr_truncated": stderr.truncated,
+        "antigravity.preflight.stderr": sanitizedStderr,
+      });
+      yield* Effect.logWarning("Antigravity browser suppression preflight failed.", {
+        exitCode: numericExitCode,
+        stdoutBytes: stdout.bytes,
+        stdoutTruncated: stdout.truncated,
+        stderrBytes: stderr.bytes,
+        stderrTruncated: stderr.truncated,
+        stderr: sanitizedStderr,
+      });
+      return yield* authSupportError(
+        "Antigravity browser suppression could not be verified.",
+        new Error(
+          `Preflight failed (exitCode=${numericExitCode} stdoutBytes=${stdout.bytes} stderrBytes=${stderr.bytes} stderr=${encodeJsonString(sanitizedStderr)})`,
+        ),
+      );
+    }
+    if (stderr.text !== `${expectedMarkerLine}\n`) {
+      const extraStderr = sanitizePreflightStderr(
+        stderrLines
+          .slice(0, -1)
+          .filter((line) => line !== expectedMarkerLine)
+          .join("\n"),
+        preflightSecrets,
+      );
+      yield* Effect.annotateCurrentSpan({
+        "antigravity.preflight.extra_stderr": extraStderr,
+      });
+      yield* Effect.logWarning(
+        "Antigravity browser suppression preflight succeeded with extra stderr output.",
+        { extraStderr },
+      );
     }
   }).pipe(
     Effect.scoped,
@@ -578,10 +635,15 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       orElse: () =>
         Effect.fail(authSupportError("Antigravity browser suppression verification timed out.")),
     }),
+    Effect.tapError((error) =>
+      error._tag === "AcpTransportError"
+        ? Effect.void
+        : Effect.logWarning("Antigravity browser suppression preflight spawn failed.", { error }),
+    ),
     Effect.mapError((error) =>
       error._tag === "AcpTransportError"
         ? error
-        : authSupportError("Antigravity browser suppression could not be verified."),
+        : authSupportError("Antigravity browser suppression could not be verified.", error),
     ),
   );
 

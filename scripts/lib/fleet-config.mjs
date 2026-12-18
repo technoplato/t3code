@@ -363,11 +363,18 @@ export function evaluateFleetSyncPlan(state, targetIds) {
   }
   const pendingIds = [];
   const upToDateIds = [];
+  let m5Pending = false;
   const devicesState = state.devices ?? {};
   for (const id of targetIds) {
-    // M5 is updated locally at deploy time, never by background --sync.
     if (id === "m5") {
-      upToDateIds.push(id);
+      const record = devicesState.m5;
+      const hasStagedArtifact = Boolean(record?.stagedAppPath || state.artifacts?.macos?.path);
+      const isPendingSwap = record?.status === "pending-swap" && hasStagedArtifact;
+      if (isPendingSwap) {
+        m5Pending = true;
+      } else {
+        upToDateIds.push(id);
+      }
       continue;
     }
     const record = devicesState[id];
@@ -378,6 +385,10 @@ export function evaluateFleetSyncPlan(state, targetIds) {
     } else {
       pendingIds.push(id);
     }
+  }
+  // Keep M5 strictly last so its restart never interrupts pending remote/mobile syncs.
+  if (m5Pending) {
+    pendingIds.push("m5");
   }
   return {
     desiredBuildId: state.desiredBuildId,

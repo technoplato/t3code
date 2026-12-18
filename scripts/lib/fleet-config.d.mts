@@ -132,12 +132,24 @@ export function stampPlistBundleVersion(
 export function evaluateFleetSyncPlan(
   state: {
     readonly desiredBuildId?: string | null;
+    readonly artifacts?: Readonly<
+      Record<
+        string,
+        {
+          readonly path?: string;
+          readonly buildId?: string;
+        }
+      >
+    >;
     readonly devices?: Readonly<
       Record<
         string,
         {
           readonly status?: string;
           readonly installedBuildId?: string | null;
+          readonly pendingBuildId?: string | null;
+          readonly stagedAppPath?: string | null;
+          readonly restartHelperPid?: number | null;
         }
       >
     >;
