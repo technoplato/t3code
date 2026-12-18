@@ -1815,4 +1815,123 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         expect((yield* activity())?.holdsDeadline).toBe(false);
       }),
   );
+
+  // #3394: an invoke_subagent child that sent one interim report and then ran `scribe tail` in
+  // the background was read as done, so the 10 s silent-prompt check recycled agy and killed it.
+  it.effect("holds for a reported invoke_subagent child whose background command still runs", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-classic-activity-" });
+      const writeFile = (segments: ReadonlyArray<string>, body: string) => {
+        const file = path.join(profile, "antigravity-acp", "brain", ...segments);
+        return fs
+          .makeDirectory(path.dirname(file), { recursive: true })
+          .pipe(Effect.andThen(fs.writeFileString(file, body)));
+      };
+      const taskId = `${CHILD}/task-7`;
+      const agentStartedAt = Date.parse("2026-12-18T17:00:00Z");
+      const activity = () =>
+        readAntigravityPromptBackgroundActivity({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          agentStartedAt,
+        });
+      const render = (createdAt: string) => [
+        {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          created_at: createdAt,
+          status: "DONE",
+          tool_calls: [{ name: "run_command", args: { CommandLine: '"scribe tail --follow"' } }],
+        },
+        {
+          step_index: 2,
+          type: "RUN_COMMAND",
+          status: "RUNNING",
+          created_at: createdAt,
+          content: `Created At: ${createdAt}\nTool is running as a background task with task id: ${taskId}\nTask Description: scribe tail --follow`,
+        },
+        {
+          step_index: 3,
+          type: "PLANNER_RESPONSE",
+          created_at: createdAt,
+          status: "DONE",
+          content: "Watcher is up; I will report each new line.",
+        },
+      ];
+      const writeTranscript = (steps: ReadonlyArray<Record<string, unknown>>) =>
+        writeFile(
+          [CHILD, ".system_generated", "logs", "transcript.jsonl"],
+          `${steps.map((step) => JSON.stringify(step)).join("\n")}\n`,
+        );
+
+      yield* writeFile(
+        [ROOT, ".system_generated", "subagents", `${CHILD}.json`],
+        JSON.stringify({
+          conversationId: CHILD,
+          subagentDescriptor: { typeName: "self", role: "Scribe watcher" },
+          state: "SUBAGENT_STATE_ALIVE",
+        }),
+      );
+      yield* writeFile(
+        [CHILD, ".system_generated", "messages", "launch.json"],
+        JSON.stringify({
+          id: "launch",
+          sender: ROOT,
+          recipient: CHILD,
+          timestamp: "2026-12-18T17:05:00Z",
+          content: "Tail the live recording and report each new line.",
+          sourceMetadata: {
+            tool: { conversationId: ROOT, toolCall: { id: "call_watch", name: "invoke_subagent" } },
+          },
+        }),
+      );
+      yield* writeFile(
+        [ROOT, ".system_generated", "messages", "interim.json"],
+        JSON.stringify({
+          id: "interim",
+          sender: CHILD,
+          recipient: ROOT,
+          timestamp: "2026-12-18T17:05:30Z",
+          content: "First update: the watcher is running.",
+        }),
+      );
+      yield* writeTranscript(render("2026-12-18T17:05:10Z"));
+
+      // The children reader already counts the reported child as done; only the command holds.
+      expect(
+        yield* readAntigravityChildrenAtWork({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          toolCallIds: ["call_watch"],
+        }),
+      ).toEqual({ atWork: [], parked: [], ended: [] });
+      expect(yield* activity()).toEqual({ holdsDeadline: true, progressTokens: [] });
+
+      // The task's own finish notice releases it.
+      yield* writeTranscript([
+        ...render("2026-12-18T17:05:10Z"),
+        {
+          step_index: 4,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n\n[Message] timestamp=2026-12-18T17:30:00Z sender=${taskId} priority=MESSAGE_PRIORITY_HIGH content=Task id "${taskId}" finished with result:\n\nThe command exited with code 0.`,
+        },
+      ]);
+      expect(yield* activity()).toBeUndefined();
+
+      // A command from before the current agent process died with it.
+      yield* writeTranscript(render("2026-12-18T16:59:00Z"));
+      expect(yield* activity()).toBeUndefined();
+
+      // A killed child holds nothing.
+      yield* writeTranscript(render("2026-12-18T17:05:10Z"));
+      yield* writeFile(
+        [ROOT, ".system_generated", "subagents", `${CHILD}.json`],
+        JSON.stringify({ conversationId: CHILD, state: "SUBAGENT_STATE_KILLED" }),
+      );
+      expect(yield* activity()).toBeUndefined();
+    }),
+  );
 });
