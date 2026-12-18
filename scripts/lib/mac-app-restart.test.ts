@@ -711,6 +711,149 @@ describe("restartInstalledMacApp", () => {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("relaunches the untouched existing bundle, preserves pending-swap, and fails non-zero when swap throws after the old app exits", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-swap-fail-relaunch-"));
+    try {
+      const installedAppPath = NodePath.join(dir, "Applications", `${PRODUCT_NAME}.app`);
+      const stagedAppPath = NodePath.join(dir, "staged", `${PRODUCT_NAME}.app`);
+      const fleetStatePath = NodePath.join(dir, "fleet", "state.json");
+      const statusPath = NodePath.join(dir, "userdata", "logs", "install-restart-status.json");
+
+      NodeFS.mkdirSync(NodePath.join(installedAppPath, "Contents", "Resources"), {
+        recursive: true,
+      });
+      NodeFS.writeFileSync(
+        NodePath.join(installedAppPath, "Contents", "Resources", "version.txt"),
+        "v1-running",
+      );
+      NodeFS.mkdirSync(NodePath.join(stagedAppPath, "Contents", "Resources"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(stagedAppPath, "Contents", "Resources", "version.txt"),
+        "v2-broken",
+      );
+      NodeFS.mkdirSync(NodePath.dirname(fleetStatePath), { recursive: true });
+      NodeFS.writeFileSync(
+        fleetStatePath,
+        JSON.stringify({
+          desiredBuildId: "build-v2",
+          devices: {
+            m5: {
+              status: "pending-swap",
+              installedBuildId: "build-v1",
+              pendingBuildId: "build-v2",
+              stagedAppPath,
+              restartHelperPid: 12345,
+            },
+          },
+        }),
+      );
+
+      let currentTime = 1_000_000;
+      let oldAlive = true;
+      let relaunched = false;
+      const sendSignal = vi.fn((pid: number, signal: string) => {
+        if (pid === 91300 && signal === "SIGTERM") oldAlive = false;
+      });
+      const launchApp = vi.fn(() => {
+        relaunched = true;
+      });
+
+      await expect(
+        restartInstalledMacApp({
+          installedAppPath,
+          stagedAppPath,
+          fleetStatePath,
+          buildId: "build-v2",
+          productName: PRODUCT_NAME,
+          stateDir: NodePath.join(dir, "userdata"),
+          statusPath,
+          log: () => {},
+          deps: {
+            listProcesses: () => {
+              if (relaunched) {
+                return [
+                  {
+                    pid: 99300,
+                    ppid: 1,
+                    startedAtRaw: "Thu Dec 17 19:20:00 2026",
+                    startedAtMs: currentTime,
+                    command: "",
+                  },
+                ];
+              }
+              return oldAlive
+                ? [
+                    {
+                      pid: 91300,
+                      ppid: 1,
+                      startedAtRaw: "Thu Dec 17 17:06:25 2026",
+                      startedAtMs: 500_000,
+                      command: "",
+                    },
+                  ]
+                : [];
+            },
+            resolveBundleMtime: () => 400_000,
+            readAutoResume: () => ({
+              enabled: true,
+              parseOk: true,
+              settingsPath: NodePath.join(dir, "userdata", "settings.json"),
+              disabledProjectIds: [],
+              reason: "enabled",
+            }),
+            isPidAlive: (pid: number) =>
+              pid === 91300 ? oldAlive : pid === 99300 ? relaunched : false,
+            sendSignal,
+            swapStagedApp: () => {
+              throw new Error("codesign verify failed on staged bundle");
+            },
+            launchApp,
+            queryControl: async () => ({
+              ok: true,
+              summary: "ok",
+              data: { counts: { working: 1 }, activeThread: null },
+            }),
+            sleep: async (ms: number) => {
+              currentTime += ms;
+            },
+            now: () => currentTime,
+          },
+        }),
+      ).rejects.toThrow(/codesign verify failed on staged bundle/);
+
+      expect(sendSignal).toHaveBeenCalledWith(91300, "SIGTERM");
+      expect(launchApp).toHaveBeenCalledOnce();
+      expect(
+        NodeFS.readFileSync(
+          NodePath.join(installedAppPath, "Contents", "Resources", "version.txt"),
+          "utf8",
+        ),
+      ).toBe("v1-running");
+
+      const receipt = JSON.parse(NodeFS.readFileSync(statusPath, "utf8"));
+      expect(receipt).toMatchObject({
+        status: "failed",
+        reason: "swap-failed-relaunched-previous",
+        swapped: false,
+        oldPids: [91300],
+        newPid: 99300,
+        controlSocketReady: true,
+      });
+
+      const fleetState = JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8"));
+      expect(fleetState.devices.m5).toMatchObject({
+        status: "pending-swap",
+        installedBuildId: "build-v1",
+        pendingBuildId: "build-v2",
+        stagedAppPath,
+      });
+      expect(fleetState.devices.m5.restartHelperPid).toBeUndefined();
+      expect(fleetState.devices.m5.detail).toContain("codesign verify failed");
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("sanitizeMacLaunchEnv", () => {
@@ -809,10 +952,16 @@ describe("buildRemoteMacInstallAndRestartScript", () => {
     expect(withRestart).toContain("AGY_CLI_FORCE_FILE_TOKEN_STORAGE");
     expect(withRestart).toContain("PYTHONUNBUFFERED");
     expect(withRestart).toContain("SSH_CONNECTION");
-    // Remote restart path must quit running processes before swapping/deleting the old bundle.
+    // Signature verification runs before quitting, and quit runs before swapping/deleting the old bundle.
+    expect(withRestart.indexOf("codesign --verify --deep --strict")).toBeLessThan(
+      withRestart.indexOf("/bin/kill -TERM"),
+    );
     expect(withRestart.indexOf("/bin/kill -TERM")).toBeLessThan(
       withRestart.indexOf('mv "$INSTALLED_APP" "$BACKUP_APP"'),
     );
+    // A failed swap after quit must relaunch the rolled-back bundle before exiting non-zero.
+    expect(withRestart).toContain("relaunch_remote_app");
+    expect(withRestart).toContain("Swap into $INSTALLED_APP failed; relaunching previous bundle");
 
     const withoutRestart = buildRemoteMacInstallAndRestartScript({
       productName: PRODUCT_NAME,

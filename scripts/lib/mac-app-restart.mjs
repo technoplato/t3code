@@ -532,6 +532,38 @@ export function recordM5InstalledInFleetState(
   }
 }
 
+function recordM5SwapFailureInFleetState(
+  fleetStatePath,
+  { buildId = null, stagedAppPath = null, errorMessage, now = () => Date.now() },
+) {
+  if (!fleetStatePath || !NodeFS.existsSync(fleetStatePath)) {
+    return false;
+  }
+  try {
+    const state = JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8"));
+    if (!state || typeof state !== "object") return false;
+    state.devices = state.devices ?? {};
+    const prev = state.devices.m5 ?? {};
+    const nowIso = new Date(now()).toISOString();
+    const nextM5 = {
+      ...prev,
+      status: "pending-swap",
+      pendingBuildId: buildId ?? prev.pendingBuildId ?? state.desiredBuildId ?? null,
+      stagedAppPath: stagedAppPath ?? prev.stagedAppPath ?? state.artifacts?.macos?.path ?? null,
+      lastAttemptAt: nowIso,
+      updatedAt: nowIso,
+      detail: `swap failed (${String(errorMessage).slice(0, 200)}); previous bundle relaunched — queued for --sync`,
+    };
+    delete nextM5.restartHelperPid;
+    state.devices.m5 = nextM5;
+    state.updatedAt = nowIso;
+    writeJsonFileAtomic(fleetStatePath, state);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Gracefully quit any running instances of `<installedAppPath>`, optionally swap a verified
  * staged `.app` into `<installedAppPath>` strictly after the old process exits, relaunch via
@@ -596,6 +628,16 @@ export async function restartInstalledMacApp(options) {
       recordM5InstalledInFleetState(fleetStatePath, { buildId, detail, now });
     }
   };
+  const recordSwapFailure = (errorMessage) => {
+    if (fleetStatePath) {
+      recordM5SwapFailureInFleetState(fleetStatePath, {
+        buildId,
+        stagedAppPath,
+        errorMessage,
+        now,
+      });
+    }
+  };
 
   if (delayMs > 0) {
     log(`[restart:mac] Waiting ${delayMs}ms before graceful restart...`);
@@ -644,7 +686,26 @@ export async function restartInstalledMacApp(options) {
   }
 
   if (decision.reason === "pending-swap-not-running") {
-    performSwap();
+    try {
+      performSwap();
+    } catch (error) {
+      const swapError = error instanceof Error ? error : new Error(String(error));
+      recordSwapFailure(swapError.message);
+      const receipt = {
+        status: "failed",
+        reason: "swap-failed-not-running",
+        installedAppPath,
+        stagedAppPath,
+        swapped: false,
+        swapError: swapError.message,
+        oldPids: [],
+        newPid: null,
+        autoResume,
+        completedAt: new Date(now()).toISOString(),
+      };
+      writeStatusReceipt(statusPath, receipt);
+      throw swapError;
+    }
     recordFleetState("swapped staged build (app not running)");
     const receipt = {
       status: "swapped",
@@ -738,13 +799,24 @@ export async function restartInstalledMacApp(options) {
   await sleep(Math.min(500, pollIntervalMs * 2));
 
   // Step 1.5: Swap the staged bundle strictly after the old app has exited, before relaunch.
+  // If the swap fails, keep the rolled-back previous bundle intact and still relaunch it below
+  // so the M5 server is never left down.
   let swapped = false;
+  let swapError = null;
   if (stagedAppPath) {
-    swapped = performSwap();
-    recordFleetState("swapped staged build (relaunching)");
+    try {
+      swapped = performSwap();
+      recordFleetState("swapped staged build (relaunching)");
+    } catch (error) {
+      swapError = error instanceof Error ? error : new Error(String(error));
+      log(
+        `[restart:mac] ERROR: Swap of staged build failed after app quit (${swapError.message}); relaunching existing bundle ${installedAppPath}.`,
+      );
+      recordSwapFailure(swapError.message);
+    }
   }
 
-  // Step 2: Relaunch the freshly installed bundle via LaunchServices.
+  // Step 2: Relaunch the installed bundle (new if swap succeeded, previous if swap failed).
   launchApp();
 
   // Step 3: Wait for a new main process PID.
@@ -870,6 +942,30 @@ export async function restartInstalledMacApp(options) {
         `Relaunched ${productName} (pid ${livePid}) exited immediately after launch.`,
       );
     }
+  }
+
+  if (swapError !== null) {
+    const receipt = {
+      status: "failed",
+      reason: "swap-failed-relaunched-previous",
+      installedAppPath,
+      ...(stagedAppPath ? { stagedAppPath } : {}),
+      swapped: false,
+      swapError: swapError.message,
+      oldPids,
+      newPid: livePid,
+      autoResume,
+      preWorkingCount: preStatus?.workingCount ?? null,
+      postWorkingCount: postStatus?.workingCount ?? null,
+      postSummary: postStatus?.summary ?? null,
+      controlSocketReady: postStatus?.ok === true,
+      completedAt: new Date(now()).toISOString(),
+    };
+    writeStatusReceipt(statusPath, receipt);
+    log(
+      `[restart:mac] Relaunched previous ${productName} (pid ${livePid}) after swap failure; staged build remains pending-swap for --sync.`,
+    );
+    throw swapError;
   }
 
   if (swapped) {
@@ -1159,14 +1255,36 @@ if [ -n "$OLD_PIDS" ]; then
   /bin/sleep 0.5
 fi
 
+relaunch_remote_app() {
+  (
+    unset ${remoteUnsetKeys}
+    for _k in $(/usr/bin/env | /usr/bin/awk -F= '/${remotePrefixPattern}/ { print $1 }'); do
+      unset "$_k"
+    done
+    /usr/bin/open -a "$INSTALLED_APP"
+  )
+}
+
+SWAP_FAILED=0
 HAD_EXISTING=0
 if [ -e "$INSTALLED_APP" ]; then
   HAD_EXISTING=1
-  mv "$INSTALLED_APP" "$BACKUP_APP"
+  if ! mv "$INSTALLED_APP" "$BACKUP_APP"; then
+    SWAP_FAILED=1
+  fi
 fi
-if ! mv "$STAGING_APP" "$INSTALLED_APP"; then
-  if [ "$HAD_EXISTING" -eq 1 ] && [ -e "$BACKUP_APP" ] && [ ! -e "$INSTALLED_APP" ]; then
-    mv "$BACKUP_APP" "$INSTALLED_APP"
+if [ "$SWAP_FAILED" -eq 0 ]; then
+  if ! mv "$STAGING_APP" "$INSTALLED_APP"; then
+    SWAP_FAILED=1
+    if [ "$HAD_EXISTING" -eq 1 ] && [ -e "$BACKUP_APP" ] && [ ! -e "$INSTALLED_APP" ]; then
+      mv "$BACKUP_APP" "$INSTALLED_APP" || true
+    fi
+  fi
+fi
+if [ "$SWAP_FAILED" -ne 0 ]; then
+  echo "[install:mac][remote] ERROR: Swap into $INSTALLED_APP failed; relaunching previous bundle..." >&2
+  if [ -n "$OLD_PIDS" ] && [ -d "$INSTALLED_APP" ]; then
+    relaunch_remote_app || true
   fi
   exit 1
 fi
@@ -1182,13 +1300,7 @@ if [ -z "$OLD_PIDS" ]; then
   exit 0
 fi
 
-(
-  unset ${remoteUnsetKeys}
-  for _k in $(/usr/bin/env | /usr/bin/awk -F= '/${remotePrefixPattern}/ { print $1 }'); do
-    unset "$_k"
-  done
-  /usr/bin/open -a "$INSTALLED_APP"
-)
+relaunch_remote_app
 
 NEW_PID=""
 tick=0

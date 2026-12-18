@@ -33,6 +33,7 @@ export interface RestartReceipt {
   readonly installedAppPath: string;
   readonly stagedAppPath?: string | null;
   readonly swapped?: boolean;
+  readonly swapError?: string;
   readonly oldPids: ReadonlyArray<number>;
   readonly newPid: number | null;
   readonly autoResume: AutoResumeReadiness;
