@@ -45,6 +45,10 @@ public final class T3AppEvents: NSObject, UNUserNotificationCenterDelegate, @unc
       href = userInfoHref
     } else if shortcutItem.type == "new-task" {
       href = "/new"
+    } else if shortcutItem.type == "usage" {
+      href = "/settings/usage?tab=limits"
+    } else if shortcutItem.type == "recents" {
+      href = "/history"
     } else if shortcutItem.type.hasPrefix("thread:") {
       href = String(shortcutItem.type.dropFirst("thread:".count))
     } else {

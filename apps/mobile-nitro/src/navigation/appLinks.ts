@@ -200,6 +200,9 @@ export function parseAppLink(href: string): AppLink | null {
   switch (segments[0]) {
     case undefined:
       return { kind: "chats" };
+    case "history":
+    case "recents":
+      return segments.length === 1 ? { kind: "chats" } : null;
     case "new": {
       if (segments.length !== 1) return null;
       const promptSearch = promptLinkSearchFromQuery(query);

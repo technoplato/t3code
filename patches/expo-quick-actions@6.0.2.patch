@@ -1,0 +1,109 @@
+diff --git a/ios/AppDelegate.swift b/ios/AppDelegate.swift
+--- a/ios/AppDelegate.swift
++++ b/ios/AppDelegate.swift
+@@ -11,13 +11,15 @@
+ 
+   public func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey : Any]? = nil) -> Bool {
+     if let item = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem {
+-      initialAction = item
++      QuickActionLaunchStore.shared.recordLaunchItem(item)
+     }
+     return true
+   }
+ 
+   public func application(_ application: UIApplication, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+-    NotificationCenter.default.post(name: Notification.Name(onQuickAction), object: shortcutItem)
++    if QuickActionLaunchStore.shared.handlePerformedItem(shortcutItem) {
++      NotificationCenter.default.post(name: Notification.Name(onQuickAction), object: shortcutItem)
++    }
+     completionHandler(true)
+   }
+ }
+diff --git a/ios/ExpoQuickActionsModule.swift b/ios/ExpoQuickActionsModule.swift
+--- a/ios/ExpoQuickActionsModule.swift
++++ b/ios/ExpoQuickActionsModule.swift
+@@ -71,7 +71,59 @@
+     )
+ }
+ 
+-var initialAction: UIApplicationShortcutItem?
++final class QuickActionLaunchStore {
++    static let shared = QuickActionLaunchStore()
++
++    private let lock = NSLock()
++    private var initialItem: UIApplicationShortcutItem?
++    private var pendingItem: UIApplicationShortcutItem?
++    private var observing = false
++
++    func recordLaunchItem(_ item: UIApplicationShortcutItem) {
++        lock.lock()
++        initialItem = item
++        lock.unlock()
++    }
++
++    // Scene-based cold launches deliver `connectionOptions.shortcutItem` through
++    // `performActionFor` before JS subscribes; buffer until `Constants` or `OnStartObserving`.
++    func handlePerformedItem(_ item: UIApplicationShortcutItem) -> Bool {
++        lock.lock()
++        defer { lock.unlock() }
++        if observing {
++            return true
++        }
++        initialItem = item
++        pendingItem = item
++        return false
++    }
++
++    func takeInitialItem() -> UIApplicationShortcutItem? {
++        lock.lock()
++        defer { lock.unlock() }
++        let item = initialItem
++        initialItem = nil
++        if item != nil {
++            pendingItem = nil
++        }
++        return item
++    }
++
++    func startObserving() -> UIApplicationShortcutItem? {
++        lock.lock()
++        defer { lock.unlock() }
++        observing = true
++        let pending = pendingItem
++        pendingItem = nil
++        return pending
++    }
++
++    func stopObserving() {
++        lock.lock()
++        observing = false
++        lock.unlock()
++    }
++}
+ 
+ public class ExpoQuickActionsModule: Module {
+     
+@@ -81,7 +133,7 @@
+         Constants([
+             // https://developer.apple.com/design/human-interface-guidelines/home-screen-quick-actions
+             "maxCount": 4,
+-            "initial": toActionObject(item: initialAction)?.toDictionary()
++            "initial": toActionObject(item: QuickActionLaunchStore.shared.takeInitialItem())?.toDictionary()
+         ])
+                 
+         AsyncFunction("setItems") { (items: [ActionObject]?) in
+@@ -109,9 +161,14 @@
+                 name: Notification.Name(onQuickAction),
+                 object: nil
+             )
++            if let pending = QuickActionLaunchStore.shared.startObserving(),
++               let action = toActionObject(item: pending) {
++                sendEvent(onQuickAction, action.toDictionary())
++            }
+         }
+         
+         OnStopObserving {
++            QuickActionLaunchStore.shared.stopObserving()
+             NotificationCenter.default.removeObserver(
+                 self,
+                 name: Notification.Name(onQuickAction),

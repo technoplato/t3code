@@ -1,157 +1,15 @@
-import { getMessages } from "gt-react-native";
+import { getMessages, mSource } from "gt-react-native";
 import * as QuickActions from "expo-quick-actions";
 import { Platform } from "react-native";
-import type { NavigationState } from "@react-navigation/native";
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
 
 import { whenRootNavigationReady } from "../../lib/rootNavigation";
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
-import { environmentCatalog } from "../../connection/catalog";
-import {
-  loadRecentThreadShortcuts,
-  saveRecentThreadShortcuts,
-  type RecentThreadShortcut,
-} from "../../persistence/imperative";
-import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentThreadShells } from "../../state/threads";
-import { unreadNotificationsAtom } from "../agent-awareness/unreadNotifications";
-import {
-  unreadNotificationsSignature,
-  type UnreadNotificationItem,
-} from "../agent-awareness/unreadNotifications.logic";
-import {
-  activeThreadRef,
-  buildIosUnreadNotificationQuickActions,
-  buildShortcutActions,
-  shortcutHref,
-  withRecentThreadShortcut,
-} from "./appShortcuts";
+import { buildQuickActions, shortcutHref } from "./appShortcuts";
 
-export interface RecentThreadShortcutsDependencies {
-  readonly load: () => Promise<ReadonlyArray<RecentThreadShortcut>>;
-  readonly save: (recents: ReadonlyArray<RecentThreadShortcut>) => Promise<void>;
-  readonly publish: (recents: ReadonlyArray<RecentThreadShortcut>) => Promise<void>;
-}
-
-/**
- * Keeps the launcher's recent-thread list. Recording waits for the persisted
- * list so the first thread opened after a cold start cannot clobber older
- * entries, and a failed load never persists its empty fallback over valid
- * history until a real thread open makes the in-memory list the new truth.
- */
-export function createRecentThreadShortcuts(dependencies: RecentThreadShortcutsDependencies) {
-  let recents: ReadonlyArray<RecentThreadShortcut> | null = null;
-  let persistable = false;
-  let active: RecentThreadShortcut | null = null;
-  let savedEnvironmentIds: ReadonlySet<string> | null = null;
-  // Serialize saves so older lists cannot overwrite newer ones.
-  let saveQueue: Promise<unknown> = Promise.resolve();
-
-  const commit = (next: ReadonlyArray<RecentThreadShortcut>) => {
-    recents = next;
-    if (persistable) {
-      saveQueue = saveQueue.then(
-        () =>
-          dependencies.save(next).catch((error: unknown) => {
-            console.warn("[app-shortcuts] failed to persist recent threads", error);
-          }),
-        () => undefined,
-      );
-    }
-    publish(next);
-  };
-
-  const publish = (list: ReadonlyArray<RecentThreadShortcut>) => {
-    void dependencies.publish(list).catch((error: unknown) => {
-      console.warn("[app-shortcuts] failed to update launcher shortcuts", error);
-    });
-  };
-
-  const isSaved = (thread: RecentThreadShortcut) =>
-    savedEnvironmentIds?.has(thread.environmentId) ?? true;
-
-  const withActive = (list: ReadonlyArray<RecentThreadShortcut>) => {
-    if (active === null || !isSaved(active)) return list;
-    const next = withRecentThreadShortcut(list, active);
-    if (next !== list) persistable = true;
-    return next;
-  };
-
-  const loaded = dependencies.load().then(
-    (threads) => {
-      persistable = true;
-      commit(withActive(threads.filter(isSaved)));
-    },
-    (error: unknown) => {
-      console.warn("[app-shortcuts] failed to load recent threads", error);
-      commit(withActive([]));
-    },
-  );
-
-  return {
-    loaded,
-    /** Resolves once every save issued so far has finished. */
-    saved: () => saveQueue,
-    recordActiveThread(next: RecentThreadShortcut | null): void {
-      active = next;
-      if (recents === null || next === null) return;
-      const updated = withActive(recents);
-      if (updated !== recents) commit(updated);
-    },
-    retainEnvironments(next: ReadonlySet<string>): void {
-      savedEnvironmentIds = next;
-      if (recents === null) return;
-      const kept = recents.filter(isSaved);
-      if (kept.length !== recents.length) commit(kept);
-    },
-    /** Publishes the current list again, for titles that follow the UI language. */
-    republish(): void {
-      if (recents !== null) publish(recents);
-    },
-  };
-}
-
-let installedRecents: ReturnType<typeof createRecentThreadShortcuts> | null = null;
-let installedIosRepublish: (() => void) | null = null;
+let installedRepublish: (() => void) | null = null;
 
 export function republishAppShortcuts(): void {
-  installedRecents?.republish();
-  installedIosRepublish?.();
-}
-
-const activeThreadRefAtom = Atom.make<ScopedThreadRef | null>(null).pipe(
-  Atom.keepAlive,
-  Atom.withLabel("mobile:app-shortcuts-active-thread-ref"),
-);
-
-const activeThreadShortcutAtom = Atom.make((get): RecentThreadShortcut | null => {
-  const ref = get(activeThreadRefAtom);
-  if (ref === null) return null;
-  const title = get(environmentThreadShells.threadShellAtom(ref))?.title ?? "";
-  return { environmentId: ref.environmentId, threadId: ref.threadId, title };
-}).pipe(
-  Atom.withEquality(
-    (left: RecentThreadShortcut | null, right: RecentThreadShortcut | null) =>
-      left === right ||
-      (left !== null &&
-        right !== null &&
-        left.environmentId === right.environmentId &&
-        left.threadId === right.threadId &&
-        left.title === right.title),
-  ),
-);
-
-/** Wired to the root navigation container's state changes. */
-export function recordAppShortcutNavigationState(state: NavigationState): void {
-  // Launcher shortcuts are Android-only; iOS never subscribes to thread shells.
-  if (Platform.OS !== "android") return;
-  const next = activeThreadRef(state);
-  const current = appAtomRegistry.get(activeThreadRefAtom);
-  if (next?.environmentId === current?.environmentId && next?.threadId === current?.threadId) {
-    return;
-  }
-  appAtomRegistry.set(activeThreadRefAtom, next);
+  installedRepublish?.();
 }
 
 /**
@@ -186,61 +44,32 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
       navigate(href);
     }
   });
-  if (Platform.OS === "ios") {
-    let lastSignature: string | null = null;
-    const publishIosQuickActions = (
-      items: ReadonlyArray<UnreadNotificationItem>,
-      force = false,
-    ) => {
-      const signature = unreadNotificationsSignature(items);
-      if (!force && signature === lastSignature) return;
-      lastSignature = signature;
-      void QuickActions.setItems(buildIosUnreadNotificationQuickActions(items)).catch(
-        (error: unknown) => {
-          console.warn("[app-shortcuts] failed to update iOS quick actions", error);
-        },
-      );
-    };
-    const republish = () => {
-      publishIosQuickActions(appAtomRegistry.get(unreadNotificationsAtom), true);
-    };
-    installedIosRepublish = republish;
-    const unsubscribeUnread = appAtomRegistry.subscribe(
-      unreadNotificationsAtom,
-      (items) => publishIosQuickActions(items),
-      { immediate: true },
-    );
+
+  if (Platform.OS !== "ios" && Platform.OS !== "android") {
     return () => {
-      if (installedIosRepublish === republish) installedIosRepublish = null;
+      disposed = true;
       subscription.remove();
-      unsubscribeUnread();
     };
   }
-  if (Platform.OS !== "android") return () => subscription.remove();
 
-  const recents = createRecentThreadShortcuts({
-    load: loadRecentThreadShortcuts,
-    save: saveRecentThreadShortcuts,
-    publish: async (list) => QuickActions.setItems(buildShortcutActions(list, await getMessages())),
-  });
-  installedRecents = recents;
-  const unsubscribe = appAtomRegistry.subscribe(
-    activeThreadShortcutAtom,
-    (active) => recents.recordActiveThread(active),
-    { immediate: true },
-  );
-  const unsubscribeCatalog = appAtomRegistry.subscribe(
-    environmentCatalog.catalogValueAtom,
-    (catalog) => {
-      if (catalog.isReady) recents.retainEnvironments(new Set(catalog.entries.keys()));
-    },
-    { immediate: true },
-  );
+  const platform = Platform.OS;
+  const publish = () => {
+    void getMessages()
+      .catch(() => mSource)
+      .then((messages) => {
+        if (disposed) return;
+        return QuickActions.setItems(buildQuickActions(platform, messages));
+      })
+      .catch((error: unknown) => {
+        console.warn("[app-shortcuts] failed to update quick actions", error);
+      });
+  };
+  installedRepublish = publish;
+  publish();
+
   return () => {
     disposed = true;
-    if (installedRecents === recents) installedRecents = null;
+    if (installedRepublish === publish) installedRepublish = null;
     subscription.remove();
-    unsubscribe();
-    unsubscribeCatalog();
   };
 }

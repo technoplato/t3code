@@ -62,7 +62,10 @@ import {
   isWorkspaceListPath,
   nativeInspectorColumnWidth,
 } from "../../lib/layout";
-import { attachRootWorkspaceDetailSelector } from "../../lib/rootNavigation";
+import {
+  attachRootNewTaskLauncher,
+  attachRootWorkspaceDetailSelector,
+} from "../../lib/rootNavigation";
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjects } from "../../state/entities";
@@ -675,6 +678,18 @@ function AdaptiveWorkspaceLayoutContent(
     });
     // Without a project the draft would only push the picker over itself a frame later; open it directly.
     if (destination.draft.projectId === undefined) {
+      if (state) {
+        const { workspace, overlays } = workspaceRoutesOf(state.routes.slice(0, state.index + 1));
+        if (overlays.length > 0) {
+          const routes = [...workspace, { name: "NewTaskProject" as const }];
+          dispatchRootStackReset(navigation, state, {
+            ...state,
+            index: routes.length - 1,
+            routes,
+          });
+          return;
+        }
+      }
       navigation.dispatch(CommonActions.navigate("NewTaskProject"));
       return;
     }
@@ -983,11 +998,18 @@ function AdaptiveWorkspaceLayoutContent(
     setNativeInspectorWidth: (width: number) =>
       setNativeInspectorWidthFraction(inspectorWidthFor(width / viewportWidth) / viewportWidth),
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- exposes the mounted workspace detail selector so notification taps and Quick Actions switch threads identically to sidebar selection
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- exposes mounted workspace detail and new-task launchers so notification taps and Quick Actions match sidebar and Compose behavior
   useEffect(() => {
-    const selectDetail = actions.selectDetail;
-    if (!selectDetail) return;
-    return attachRootWorkspaceDetailSelector(selectDetail);
+    const detachDetail = actions.selectDetail
+      ? attachRootWorkspaceDetailSelector(actions.selectDetail)
+      : undefined;
+    const detachNewTask = actions.startNewTask
+      ? attachRootNewTaskLauncher(actions.startNewTask)
+      : undefined;
+    return () => {
+      detachDetail?.();
+      detachNewTask?.();
+    };
   }, [actions]);
   const contextValue = useMemo(
     () => ({ ...actions, layout, nativeInspectorWidth, workspacePageWidth }),

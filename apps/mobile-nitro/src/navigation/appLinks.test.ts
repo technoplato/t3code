@@ -146,6 +146,9 @@ describe("parseAppLink", () => {
       kind: "settings",
       screen: { name: "ScheduledTaskNew", environmentId: "env-2" },
     });
+    expect(parseAppLink("/history")).toEqual({ kind: "chats" });
+    expect(parseAppLink("/recents")).toEqual({ kind: "chats" });
+    expect(parseAppLink("/settings/usage?tab=limits")).toEqual({ kind: "usage" });
   });
 
   it("extracts prompt-prefill query params for /new and /threads/:env/:id", () => {

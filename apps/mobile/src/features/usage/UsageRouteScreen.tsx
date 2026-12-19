@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -66,6 +68,7 @@ import { useFormattingLocale } from "../../i18n/formattingLocale";
 import type { MessageResolver } from "../../i18n/messages";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { saveMobilePreferences } from "../../state/preferences";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -133,6 +136,15 @@ const WIDE_WIDTH = 600;
 const MAX_CONTENT_WIDTH = 1080;
 const providerLabel = (provider: UsageProviderKind) => PROVIDER_LABEL[provider];
 
+const usageLimitsRequestAtom = Atom.make(0).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("mobile:usage-limits-request"),
+);
+
+export function requestUsageLimitsTab(): void {
+  appAtomRegistry.update(usageLimitsRequestAtom, (count) => count + 1);
+}
+
 export function UsageRouteScreen(props: {
   readonly workspace?: boolean;
   readonly headerTrailing?: ReactNode;
@@ -164,18 +176,27 @@ function UsageScreen(props: {
   const scrollRef = useAnimatedRef<NativeScrollView>();
   const dragScroll = useDragScroll(scrollRef);
   const headerOnly = use(NativeWorkspaceTabActivityContext)?.headerOnly === true;
+  const limitsRequest = useAtomValue(usageLimitsRequestAtom);
   const [selection, setSelection] = useState(() => ({
     params: props.tabParam,
+    limitsRequest,
     view: (props.tabParam === "usage" ? "cost" : "limits") as UsageView,
   }));
-  if (selection.params !== props.tabParam) {
+  if (selection.params !== props.tabParam || selection.limitsRequest !== limitsRequest) {
     setSelection({
       params: props.tabParam,
-      view: props.tabParam === "usage" ? "cost" : "limits",
+      limitsRequest,
+      view:
+        selection.limitsRequest !== limitsRequest
+          ? "limits"
+          : props.tabParam === "usage"
+            ? "cost"
+            : "limits",
     });
   }
   const { view } = selection;
-  const setView = (view: UsageView) => setSelection({ params: props.tabParam, view });
+  const setView = (view: UsageView) =>
+    setSelection({ params: props.tabParam, limitsRequest, view });
   const [measuredWidth, setWidth] = useState(0);
   // A workspace pane knows its width in the render that resizes it; measuring lags a frame.
   const width = useWorkspaceSettledContentWidth() ?? measuredWidth;

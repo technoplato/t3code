@@ -18,6 +18,7 @@ export const rootNavigationRef = createNavigationContainerRef<ReactNavigation.Ro
 
 type RootWorkspaceDetailSelector = (detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => void;
 let rootWorkspaceDetailSelector: RootWorkspaceDetailSelector | null = null;
+let rootNewTaskLauncher: (() => void) | null = null;
 
 /**
  * Registers the primary AdaptiveWorkspaceLayout's `selectDetail` callback so notification taps
@@ -31,6 +32,27 @@ export function attachRootWorkspaceDetailSelector(
   return () => {
     if (rootWorkspaceDetailSelector === selector) rootWorkspaceDetailSelector = null;
   };
+}
+
+/**
+ * Registers the primary AdaptiveWorkspaceLayout's `startNewTask` callback so the Home Screen
+ * "New chat" Quick Action uses the same project-default and draft-creation flow as Compose.
+ */
+export function attachRootNewTaskLauncher(launcher: () => void): () => void {
+  rootNewTaskLauncher = launcher;
+  return () => {
+    if (rootNewTaskLauncher === launcher) rootNewTaskLauncher = null;
+  };
+}
+
+export function launchRootNewTask(fallback: () => void): void {
+  whenRootNavigationReady(() => {
+    if (rootNewTaskLauncher) {
+      rootNewTaskLauncher();
+      return;
+    }
+    fallback();
+  });
 }
 
 export function selectRootWorkspaceDetail(

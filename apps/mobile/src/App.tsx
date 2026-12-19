@@ -46,8 +46,8 @@ import { installDirectApplePush } from "./features/agent-awareness/directPush";
 import {
   installAppShortcuts,
   republishAppShortcuts,
-  recordAppShortcutNavigationState,
 } from "./features/shortcuts/appShortcutsRuntime";
+import { requestUsageLimitsTab } from "./features/usage/UsageRouteScreen";
 import {
   AppearancePreferencesProvider,
   installAppearanceRuntime,
@@ -125,9 +125,11 @@ import {
 import { startOpeningDetail } from "./features/layout/workspace/useSelectWorkspaceDetail";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 import { clearSceneSplashScreens } from "./native/multiWindow";
+import { workspaceRoutesOf } from "./features/layout/workspace-overlay-routes";
 import {
   attachRootNavigation,
   flushRootNavigationQueue,
+  launchRootNewTask,
   linkToRootPath,
   rootNavigationRef,
   selectRootWorkspaceDetail,
@@ -222,6 +224,46 @@ function linkToAppPath(href: string): void {
     linkToRootPath(href, appLinkAction);
     return;
   }
+  if (href === "/new") {
+    launchRootNewTask(() => {
+      const action = appLinkAction(href);
+      rootNavigationRef.dispatch({
+        target: rootNavigationRef.getRootState()?.key,
+        ...action,
+      });
+    });
+    return;
+  }
+  if (href === "/history" || href === "/recents") {
+    whenRootNavigationReady(() => {
+      const current = rootNavigationRef.getRootState();
+      if (current) {
+        const { workspace, overlays } = workspaceRoutesOf(
+          current.routes.slice(0, current.index + 1),
+        );
+        const existingHistory = overlays.find((route) => route.name === "ThreadHistory");
+        if (existingHistory && overlays.at(-1) === existingHistory) return;
+        if (overlays.length > 0) {
+          const routes = [...workspace, existingHistory ?? { name: "ThreadHistory" }];
+          rootNavigationRef.dispatch({
+            type: "RESET",
+            target: current.key,
+            payload: { ...current, index: routes.length - 1, routes },
+          });
+          return;
+        }
+      }
+      const action = appLinkAction(href);
+      rootNavigationRef.dispatch({
+        target: rootNavigationRef.getRootState()?.key,
+        ...action,
+      });
+    });
+    return;
+  }
+  if (href === "/settings/usage?tab=limits") {
+    requestUsageLimitsTab();
+  }
   whenRootNavigationReady(() => {
     const action = appLinkAction(href);
     if (isSelectWorkspaceDetailAction(action)) {
@@ -253,7 +295,6 @@ function handleNavigationStateChange(state: NavigationState | undefined): void {
   // A launch that opens another route has no Home rows for the splash to wait for.
   if (state.routes[state.index]?.name !== "Home") settleLaunchSplashHomeRows();
   setAgentNotificationPathname(workspaceLocationFromState(state).pathname);
-  recordAppShortcutNavigationState(state);
   pruneNewTaskFlowStates(state);
   pruneNewTaskBranchCheckouts(state);
   pruneIncomingShareImports(state);
