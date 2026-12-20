@@ -286,6 +286,12 @@ function InlineMarkdownThumbnailTile(props: {
       input: { cwd: props.workspaceRoot, relativePath },
     }),
   );
+  const fileAsset = useAssetUrlState(props.environmentId, {
+    _tag: "workspace-file",
+    threadId: props.threadId,
+    path: props.link.path,
+  });
+  const dragUri = fileAsset._tag === "Success" ? fileAsset.url : null;
 
   const failed = AsyncResult.isFailure(fileResult);
   const preview = AsyncResult.isSuccess(fileResult)
@@ -309,6 +315,13 @@ function InlineMarkdownThumbnailTile(props: {
       style={{ width: TILE_WIDTH, height: TILE_HEIGHT }}
       className="overflow-hidden rounded-xl border border-border bg-card active:opacity-80"
     >
+      <NativeDraggableMedia
+        uri={dragUri}
+        fileName={props.label.fullName}
+        mimeType="text/markdown"
+        dragEnabled={dragUri !== null}
+        cornerRadius={12}
+      />
       <View
         style={{ height: THUMB_HEIGHT }}
         className="w-full overflow-hidden bg-subtle/30 px-2.5 py-2"

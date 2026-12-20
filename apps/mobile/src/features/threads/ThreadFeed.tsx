@@ -368,8 +368,7 @@ import {
   type ThreadMessageStepControl,
   type ThreadMessageStepFilter,
 } from "./thread-message-step";
-import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
-import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
+import { ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
@@ -1052,30 +1051,49 @@ function MessageAttachmentFile(props: {
           sizeBytes: String(attachment.sizeBytes),
         });
   const inlineKind = inlineFilePreviewKind(attachment);
+  const dragResource =
+    props.available === false || videoType !== null
+      ? null
+      : ({
+          _tag: "attachment",
+          attachmentId: attachment.id,
+          fileName: attachment.name,
+          mimeType: attachment.mimeType,
+        } as const);
+  const dragUri = useAssetUrl(props.environmentId, dragResource);
   if (inlineKind) {
     return (
       <PresentationSource identifier={sourceIdentifier}>
-        <ThreadInlineFilePreview
-          key={attachment.id}
-          source={{
-            kind: "document",
-            name: attachment.name,
-            mimeType: attachment.mimeType,
-            environmentId: props.environmentId,
-            resource: {
-              _tag: "attachment",
-              attachmentId: attachment.id,
-              fileName: attachment.name,
+        <View>
+          <NativeDraggableMedia
+            uri={dragUri}
+            fileName={attachment.name}
+            mimeType={attachment.mimeType}
+            dragEnabled={dragUri !== null}
+            cornerRadius={12}
+          />
+          <ThreadInlineFilePreview
+            key={attachment.id}
+            source={{
+              kind: "document",
+              name: attachment.name,
               mimeType: attachment.mimeType,
-              disposition: "inline",
-            },
-          }}
-          sizeBytes={attachment.sizeBytes}
-          voiceDuration={voiceMessageDuration(attachment)}
-          onOpen={openAttachment}
-          onPlaybackStart={props.onPlaybackStart}
-          onLongPress={() => shareFile(sourceIdentifier)}
-        />
+              environmentId: props.environmentId,
+              resource: {
+                _tag: "attachment",
+                attachmentId: attachment.id,
+                fileName: attachment.name,
+                mimeType: attachment.mimeType,
+                disposition: "inline",
+              },
+            }}
+            sizeBytes={attachment.sizeBytes}
+            voiceDuration={voiceMessageDuration(attachment)}
+            onOpen={openAttachment}
+            onPlaybackStart={props.onPlaybackStart}
+            onLongPress={() => shareFile(sourceIdentifier)}
+          />
+        </View>
       </PresentationSource>
     );
   }
@@ -1099,6 +1117,13 @@ function MessageAttachmentFile(props: {
       style={{ width: 280, maxWidth: "100%" }}
     >
       <View className="min-w-0 flex-row items-center overflow-hidden rounded-xl border border-border bg-card">
+        <NativeDraggableMedia
+          uri={dragUri}
+          fileName={attachment.name}
+          mimeType={attachment.mimeType}
+          dragEnabled={!disabled && dragUri !== null}
+          cornerRadius={12}
+        />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt`Open ${{ name: attachment.name }}`}
@@ -5488,7 +5513,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         : resolveThreadFeedFixedItemSize("run-fold");
     }
     if (entry.type === "html-render") {
-      return htmlRenderRowHeight(htmlRenderFrameHeight(entry.render, contentWidth));
+      return undefined;
     }
     if (workRowSizing.fixedRowHeight === undefined) {
       return undefined;

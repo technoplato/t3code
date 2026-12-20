@@ -38,6 +38,22 @@ describe("useNativeMediaDrag helpers", () => {
         filename: "report.pdf",
       }),
     ).toBe("application/pdf");
+    expect(
+      inferMediaDragMimeType({
+        filename: "cutout.svg",
+      }),
+    ).toBe("image/svg+xml");
+    expect(
+      inferMediaDragMimeType({
+        path: "/repo/README.md",
+      }),
+    ).toBe("text/markdown");
+    expect(
+      inferMediaDragFilename({
+        filename: "Santa Cutouts",
+        mimeType: "image/svg+xml",
+      }),
+    ).toBe("Santa Cutouts.svg");
   });
 
   it("decodes base64 and utf-8 data URLs cleanly", () => {

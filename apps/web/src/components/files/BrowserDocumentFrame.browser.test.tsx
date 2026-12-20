@@ -15,7 +15,11 @@ import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { render } from "../../../test/render";
 
 import { HtmlRenderDialog } from "../chat/HtmlRenderDialog";
-import { BrowserDocumentFrame, HtmlRenderDocument } from "./BrowserDocumentFrame";
+import {
+  BrowserDocumentFrame,
+  HtmlRenderDocument,
+  type HtmlRenderDocumentHandle,
+} from "./BrowserDocumentFrame";
 import { PreviewPositionKey } from "./previewPosition";
 
 const links = vi.hoisted(() => ({
@@ -518,5 +522,57 @@ describe("BrowserDocumentFrame", () => {
       reports.filter((report) => report.source === shown).map((report) => report.y),
       "the next revision was uncovered before it took the reader's position",
     ).toContain(1200);
+  });
+
+  it("discovers inline SVGs by card heading and exports standalone SVG and PNG", async () => {
+    const html = injectHtmlRenderBootstrap(`<!doctype html><html><head><style>
+      .piece { fill: var(--accent); stroke: var(--foreground); }
+    </style></head><body>
+      <section class="card">
+        <h2>1. Santa Cutout</h2>
+        <svg viewBox="0 0 120 80" width="100%" height="80">
+          <rect class="piece" x="10" y="10" width="100" height="60" rx="8" />
+        </svg>
+      </section>
+      <section class="card">
+        <h2>2. Final Assembly</h2>
+        <svg viewBox="0 0 100 100" width="100" height="100">
+          <circle class="piece" cx="50" cy="50" r="35" />
+        </svg>
+      </section>
+    </body></html>`);
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const onCapabilities = vi.fn();
+    const exportHandleRef = { current: null as HtmlRenderDocumentHandle | null };
+    await using _screen = await render(
+      <HtmlRenderDocument
+        src={src}
+        title="Craft Sheet"
+        exportHandleRef={exportHandleRef}
+        onCapabilities={onCapabilities}
+      />,
+    );
+
+    await vi.waitFor(() =>
+      expect(onCapabilities).toHaveBeenCalledWith({
+        svgCount: 2,
+        svgs: [
+          { index: 0, label: "1. Santa Cutout", fileName: "1. Santa Cutout.svg" },
+          { index: 1, label: "2. Final Assembly", fileName: "2. Final Assembly.svg" },
+        ],
+      }),
+    );
+
+    const svgExport = await exportHandleRef.current!.requestSvgExport(0, "svg");
+    expect(svgExport?.svg?.fileName).toBe("1. Santa Cutout.svg");
+    expect(svgExport?.svg?.markup).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(svgExport?.svg?.markup).toContain('width="120"');
+    expect(svgExport?.svg?.markup).toContain("--foreground:");
+    expect(svgExport?.svg?.markup).toContain(".piece");
+
+    const pngExport = await exportHandleRef.current!.requestSvgExport(1, "png");
+    expect(pngExport?.svg?.fileName).toBe("2. Final Assembly.svg");
+    expect(pngExport?.pngDataUrl).toMatch(/^data:image\/png;base64,/);
   });
 });

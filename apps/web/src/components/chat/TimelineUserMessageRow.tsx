@@ -166,6 +166,24 @@ function UserFileCard({
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   const m = useMessages();
+  const fileAsset = useAssetUrlState(
+    file.downloadable === false ? null : ctx.activeThreadEnvironmentId,
+    file.downloadable === false
+      ? null
+      : {
+          _tag: "attachment",
+          attachmentId: file.id,
+          fileName: file.name,
+          mimeType: file.mimeType,
+        },
+  );
+  const dragUrl = fileAsset._tag === "Success" ? fileAsset.url : null;
+  const dragProps = useNativeMediaDrag({
+    url: dragUrl,
+    filename: file.name,
+    mimeType: file.mimeType,
+    enabled: file.downloadable !== false && dragUrl !== null,
+  });
   const pastedText = file.source?._tag === "pasted-text";
   const label = userMessageFileLabel(file, m);
   const extension =
@@ -216,6 +234,9 @@ function UserFileCard({
           <button
             type="button"
             aria-label={gt`Preview ${{ label }}`}
+            draggable={dragProps.draggable}
+            onPointerDown={dragProps.onPointerDown}
+            onDragStart={dragProps.onDragStart}
             onClick={() => ctx.onFileOpen(file)}
             className="group/file focus-visible:ring-ring/70 flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none"
           >

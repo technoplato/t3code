@@ -170,7 +170,7 @@ actor T3MediaDragStore {
     }
     if let handle = try? FileHandle(forReadingFrom: fileURL) {
       defer { try? handle.close() }
-      if let header = try? handle.read(upToCount: 16), !header.isEmpty,
+      if let header = try? handle.read(upToCount: 512), !header.isEmpty,
          let sniffed = sniffUTType(header: header)
       {
         return sniffed
@@ -213,16 +213,46 @@ actor T3MediaDragStore {
     if bytes.count >= 5, String(decoding: bytes[0..<5], as: UTF8.self) == "%PDF-" {
       return .pdf
     }
+    if let text = String(data: header, encoding: .utf8) {
+      let trimmed = text
+        .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
+        .lowercased()
+      if trimmed.hasPrefix("<svg") || (trimmed.hasPrefix("<?xml") && trimmed.contains("<svg")) {
+        return .svg
+      }
+      if trimmed.hasPrefix("<!doctype html") || trimmed.hasPrefix("<html") {
+        return .html
+      }
+    }
     return nil
   }
 }
 
 /// Shared Apple UIKit drag-item builder used by inline media views and the fullscreen image viewer.
 enum T3MediaDragItemProvider {
+  private static func utTypeForMime(_ raw: String) -> UTType? {
+    switch raw.lowercased() {
+    case "image/svg+xml":
+      return .svg
+    case "text/html":
+      return .html
+    case "text/markdown", "text/x-markdown":
+      return UTType(filenameExtension: "md") ?? .plainText
+    case "text/plain":
+      return .plainText
+    case "application/json":
+      return .json
+    case "application/pdf":
+      return .pdf
+    default:
+      return UTType(mimeType: raw.lowercased())
+    }
+  }
+
   static func resolvePrimaryType(url: URL, fileName: String?, mimeType: String?) -> UTType {
     if let rawMime = mimeType?.split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines),
        !rawMime.isEmpty,
-       let type = UTType(mimeType: rawMime.lowercased())
+       let type = utTypeForMime(rawMime)
     {
       return type
     }
@@ -241,12 +271,12 @@ enum T3MediaDragItemProvider {
       let header = raw[raw.index(raw.startIndex, offsetBy: 5)..<comma]
       if let dataMime = header.split(separator: ";", maxSplits: 1).first.map(String.init),
          !dataMime.isEmpty,
-         let type = UTType(mimeType: dataMime.lowercased())
+         let type = utTypeForMime(dataMime)
       {
         return type
       }
     }
-    return .image
+    return .data
   }
 
   static func resolvedFileName(fileName: String?, url: URL, utType: UTType) -> String {
@@ -300,9 +330,11 @@ enum T3MediaDragItemProvider {
       _ = try? await T3MediaDragStore.shared.stageFile(url: url, fileName: fileName, mimeType: mimeType)
     }
 
+    let isImage = primaryType.conforms(to: .image)
     let isVideo = primaryType.conforms(to: .movie)
       || primaryType.conforms(to: .video)
       || primaryType.conforms(to: .audiovisualContent)
+    let isAudio = primaryType.conforms(to: .audio)
     let isPdf = primaryType.conforms(to: .pdf)
     let isGif = primaryType == .gif || primaryType.conforms(to: .gif)
     let isSvg = primaryType == .svg
@@ -331,9 +363,9 @@ enum T3MediaDragItemProvider {
       return progress
     }
 
-    // 2. Raw data representation for images/GIFs (required by Messages, Slack, Discord, and UIImage readers).
-    // Never load videos into memory here; receivers consume them through the file representation above.
-    if !isVideo && !isPdf {
+    // 2. Raw data representation for images, SVGs, and text/markup artifacts.
+    // Never load videos, audio, or PDFs into memory here; receivers consume them via the file representation.
+    if !isVideo && !isAudio && !isPdf {
       provider.registerDataRepresentation(
         forTypeIdentifier: primaryType.identifier,
         visibility: .all
@@ -358,8 +390,8 @@ enum T3MediaDragItemProvider {
       }
 
       // 3. Secondary PNG fallback ONLY for non-animated raster images (e.g. WebP/AVIF/HEIC)
-      // so legacy drop targets still accept them. Animated GIFs MUST NEVER fall back to static PNG.
-      if !isGif && !isSvg && primaryType != .png && primaryType != .jpeg {
+      // so legacy drop targets still accept them. Animated GIFs, SVGs, and non-image files never convert to PNG.
+      if isImage && !isGif && !isSvg && primaryType != .png && primaryType != .jpeg {
         provider.registerDataRepresentation(
           forTypeIdentifier: UTType.png.identifier,
           visibility: .all

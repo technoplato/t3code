@@ -35,7 +35,7 @@ describe("resolveMobileMediaDragMeta", () => {
     });
   });
 
-  it("handles PDF and direct URL fallbacks cleanly", () => {
+  it("handles PDF, SVG, HTML, Markdown, and direct URL fallbacks cleanly", () => {
     expect(
       resolveMobileMediaDragMeta({
         fileName: "spec.pdf",
@@ -44,6 +44,24 @@ describe("resolveMobileMediaDragMeta", () => {
     ).toEqual({
       fileName: "spec.pdf",
       mimeType: "application/pdf",
+    });
+    expect(
+      resolveMobileMediaDragMeta({
+        fileName: "diagram.svg",
+        uri: "file:///cache/diagram.svg",
+      }),
+    ).toEqual({
+      fileName: "diagram.svg",
+      mimeType: "image/svg+xml",
+    });
+    expect(
+      resolveMobileMediaDragMeta({
+        path: "/repo/docs/notes.md",
+        uri: "https://host/api/assets/md-tok",
+      }),
+    ).toEqual({
+      fileName: "notes.md",
+      mimeType: "text/markdown",
     });
   });
 });

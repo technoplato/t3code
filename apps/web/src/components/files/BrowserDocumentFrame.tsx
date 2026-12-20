@@ -9,15 +9,23 @@ import {
 import {
   type FilePreviewScroll,
   filePreviewRestoreScrollMessage,
-  isFilePreviewScrollRestored,
-  readFilePreviewScroll,
+  HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
+  HTML_RENDER_EXPORT_PARAM,
+  type HtmlRenderArtifactCapabilities,
+  type HtmlRenderExportRequest,
+  type HtmlRenderExportSvg,
+  htmlRenderExportSvgMessage,
+  htmlRenderFileName,
+  htmlRenderResult,
   type HtmlRenderShortcut,
   htmlRenderShortcutsMessage,
-  HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
-  htmlRenderResult,
+  isFilePreviewScrollRestored,
+  readFilePreviewScroll,
+  readHtmlRenderArtifactCapabilities,
   readHtmlRenderContentHeight,
+  readHtmlRenderExportRequest,
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
@@ -30,14 +38,17 @@ import {
 import {
   lazy,
   type ReactNode,
+  type Ref,
   Suspense,
   useContext,
   useEffect,
   useEffectEvent,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { useGT } from "gt-react";
 import { isElectron } from "~/env";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
@@ -47,6 +58,7 @@ import { useOpenLink } from "~/browser/useOpenLink";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { shortcutConflictKey } from "~/keybindings";
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
@@ -54,6 +66,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readLocalApi } from "~/localApi";
 import { cn } from "~/lib/utils";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
+import { toastManager } from "../ui/toast";
 
 /**
  * The page reports the keys, and a page script can report any key it likes,
@@ -65,6 +78,7 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "filePicker.toggle",
   "projectSearch.toggle",
   "chat.find",
+  "preview.find",
   "chat.previousMessage",
   "chat.nextMessage",
   "sidebar.toggle",
@@ -346,29 +360,235 @@ function FileDocument(props: {
   );
 }
 
+const EXPORT_REQUEST_TIMEOUT_MS = 6_000;
+
+function withExportBridgeParam(rawUrl: string): string {
+  const base = rawUrl.split("#", 1)[0] ?? rawUrl;
+  if (/^(?:blob|data):/i.test(base)) return base;
+  try {
+    const parsed = new URL(base, window.location.href);
+    if (!parsed.searchParams.has(HTML_RENDER_EXPORT_PARAM)) {
+      parsed.searchParams.set(HTML_RENDER_EXPORT_PARAM, "");
+    }
+    return parsed.href;
+  } catch {
+    return base;
+  }
+}
+
+function triggerBlobDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.rel = "noopener";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+function triggerDataUrlDownload(dataUrl: string, fileName: string) {
+  const link = document.createElement("a");
+  link.href = dataUrl;
+  link.download = fileName;
+  link.rel = "noopener";
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+function pngNameFromSvg(svgFileName: string): string {
+  const stem = svgFileName.replace(/\.svg$/i, "").trim() || "Graphic";
+  return `${stem}.png`;
+}
+
+export interface HtmlRenderDocumentHandle {
+  readonly requestSvgExport: (
+    index: number,
+    format: "svg" | "png",
+  ) => Promise<HtmlRenderExportRequest | null>;
+  readonly downloadSvg: (index: number) => Promise<void>;
+  readonly copySvg: (index: number) => Promise<void>;
+  readonly downloadPng: (index: number) => Promise<void>;
+  readonly downloadHtml: () => Promise<void>;
+}
+
 /** Keep the initial URL while mounted; re-signing must not reload the page. */
 export function HtmlRenderDocument(props: {
   readonly src: string;
   readonly title: string;
   readonly frameRef?: React.RefObject<HTMLIFrameElement | null>;
+  readonly exportHandleRef?: Ref<HtmlRenderDocumentHandle>;
   readonly className?: string;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onContentHeight?: (height: number) => void;
+  readonly onCapabilities?: (capabilities: HtmlRenderArtifactCapabilities) => void;
   readonly onUnhandledEscape?: () => void;
   /** Keeps the page's scrollIntoView calls from scrolling the host, for frames inline in the chat. */
   readonly containScroll?: boolean | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
 }) {
+  const gt = useGT();
   const theme = useHtmlRenderTheme();
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
   const frameRef = props.frameRef ?? internalFrameRef;
+  const exportSeq = useRef(0);
+  const pendingExports = useRef(
+    new Map<string, (response: HtmlRenderExportRequest | null) => void>(),
+  );
   const [src] = useState(
     () =>
-      `${props.src.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}`,
+      `${withExportBridgeParam(props.src)}${htmlRenderThemeFragment(theme)}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}`,
   );
+  const cleanHtmlUrl = props.src.split("#", 1)[0] ?? props.src;
   const [loaded, setLoaded] = useState(false);
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves any pending export requests if the frame unmounts
+  useEffect(
+    () => () => {
+      for (const resolve of pendingExports.current.values()) {
+        resolve(null);
+      }
+      pendingExports.current.clear();
+    },
+    [],
+  );
+
+  const requestSvgExport = (
+    index: number,
+    format: "svg" | "png",
+  ): Promise<HtmlRenderExportRequest | null> => {
+    const frame = frameRef.current;
+    const page = frame?.contentWindow;
+    if (!frame || !page) return Promise.resolve(null);
+    const requestId = `exp-${++exportSeq.current}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (pendingExports.current.delete(requestId)) resolve(null);
+      }, EXPORT_REQUEST_TIMEOUT_MS);
+      pendingExports.current.set(requestId, (response) => {
+        clearTimeout(timer);
+        resolve(response);
+      });
+      postMessageFrom(
+        frame.ownerDocument.defaultView ?? window,
+        page,
+        htmlRenderExportSvgMessage({
+          index: Math.max(0, Math.floor(index)),
+          format,
+          requestId,
+        }),
+      );
+    });
+  };
+
+  const downloadHtml = async () => {
+    try {
+      const response = await fetch(cleanHtmlUrl);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const blob = await response.blob();
+      triggerBlobDownload(blob, htmlRenderFileName(props.title));
+    } catch {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not download HTML`,
+        description: gt`Try again.`,
+      });
+    }
+  };
+
+  const downloadSvgObject = (svg: HtmlRenderExportSvg) => {
+    triggerBlobDownload(
+      new Blob([svg.markup], { type: "image/svg+xml;charset=utf-8" }),
+      svg.fileName,
+    );
+  };
+
+  const downloadSvg = async (index: number) => {
+    const response = await requestSvgExport(index, "svg");
+    if (!response?.svg) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not export SVG`,
+        description: gt`Try again.`,
+      });
+      return;
+    }
+    downloadSvgObject(response.svg);
+  };
+
+  const copySvg = async (index: number) => {
+    const response = await requestSvgExport(index, "svg");
+    if (!response?.svg) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not copy SVG`,
+        description: gt`Try again.`,
+      });
+      return;
+    }
+    await writeTextToClipboard(response.svg.markup);
+    toastManager.add({ type: "success", title: gt`Copied SVG` });
+  };
+
+  const downloadPng = async (index: number) => {
+    const response = await requestSvgExport(index, "png");
+    if (!response?.pngDataUrl) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not export PNG`,
+        description: gt`Try again.`,
+      });
+      return;
+    }
+    triggerDataUrlDownload(
+      response.pngDataUrl,
+      pngNameFromSvg(response.svg?.fileName ?? props.title),
+    );
+  };
+
+  useImperativeHandle(props.exportHandleRef, () => ({
+    requestSvgExport,
+    downloadSvg,
+    copySvg,
+    downloadPng,
+    downloadHtml,
+  }));
+
+  const showSvgContextMenu = useEffectEvent(
+    async (frame: HTMLIFrameElement, request: HtmlRenderExportRequest) => {
+      const api = readLocalApi();
+      const targetSvg = request.svg;
+      if (!api || !targetSvg) return;
+      const bounds = frame.getBoundingClientRect();
+      const position = {
+        x: Math.round(bounds.left + (request.clientX ?? bounds.width / 2)),
+        y: Math.round(bounds.top + (request.clientY ?? bounds.height / 2)),
+      };
+      const clicked = await api.contextMenu.show(
+        [
+          { id: "download-svg", label: gt`Download SVG` },
+          { id: "copy-svg", label: gt`Copy SVG` },
+          { id: "download-png", label: gt`Download PNG` },
+          { id: "download-html", label: gt`Download HTML` },
+        ],
+        position,
+        "mouse",
+      );
+      if (clicked === "download-svg") {
+        downloadSvgObject(targetSvg);
+      } else if (clicked === "copy-svg") {
+        await writeTextToClipboard(targetSvg.markup);
+        toastManager.add({ type: "success", title: gt`Copied SVG` });
+      } else if (clicked === "download-png") {
+        await downloadPng(targetSvg.index);
+      } else if (clicked === "download-html") {
+        await downloadHtml();
+      }
+    },
+  );
   const postTheme = () => {
     frameRef.current?.contentWindow?.postMessage(htmlRenderThemeMessage(theme), "*");
   };
@@ -468,6 +688,29 @@ export function HtmlRenderDocument(props: {
     if (height !== undefined) {
       props.onContentHeight?.(height);
       return;
+    }
+    const capabilities = readHtmlRenderArtifactCapabilities(event.data);
+    if (capabilities !== undefined) {
+      props.onCapabilities?.(capabilities);
+      return;
+    }
+    const exportRequest = readHtmlRenderExportRequest(event.data);
+    if (exportRequest !== undefined) {
+      if (exportRequest.trigger === "request" && exportRequest.requestId) {
+        const resolver = pendingExports.current.get(exportRequest.requestId);
+        if (resolver) {
+          pendingExports.current.delete(exportRequest.requestId);
+          resolver(exportRequest);
+        }
+        return;
+      }
+      if (exportRequest.trigger === "contextmenu" && exportRequest.svg) {
+        const view = frame.ownerDocument.defaultView ?? window;
+        if (view.navigator.userActivation?.isActive !== false) {
+          void showSvgContextMenu(frame, exportRequest);
+        }
+        return;
+      }
     }
     if (frame.ownerDocument.activeElement !== frame) return;
     const key = readHtmlRenderKeyDown(event.data);

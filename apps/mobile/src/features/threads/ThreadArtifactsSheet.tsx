@@ -254,8 +254,57 @@ function artifactBadgeMeta(
   };
 }
 
+const MAX_INLINE_DRAG_CHARS = 256_000;
+
+function inlineArtifactDragPayload(artifact: NonImageArtifact): {
+  readonly uri: string;
+  readonly fileName: string;
+  readonly mimeType: string;
+} | null {
+  const text =
+    artifact.kind === "code"
+      ? artifact.code
+      : artifact.kind === "diagram"
+        ? artifact.content
+        : artifact.content;
+  if (!text || text.length > MAX_INLINE_DRAG_CHARS) return null;
+  const stem =
+    artifact.title
+      .replace(/[\\/:*?"<>|]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80) || "artifact";
+  if (artifact.kind === "diagram" && artifact.format === "svg") {
+    return {
+      uri: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`,
+      fileName: /\.svg$/i.test(stem) ? stem : `${stem}.svg`,
+      mimeType: "image/svg+xml",
+    };
+  }
+  if (artifact.kind === "markdown") {
+    return {
+      uri: `data:text/markdown;charset=utf-8,${encodeURIComponent(text)}`,
+      fileName: /\.(?:md|markdown)$/i.test(stem) ? stem : `${stem}.md`,
+      mimeType: "text/markdown",
+    };
+  }
+  const ext =
+    artifact.kind === "diagram" && artifact.format === "mermaid"
+      ? ".mmd"
+      : artifact.kind === "code" && artifact.language && /^[a-z0-9]{1,8}$/i.test(artifact.language)
+        ? `.${artifact.language.toLowerCase()}`
+        : ".txt";
+  return {
+    uri: `data:text/plain;charset=utf-8,${encodeURIComponent(text)}`,
+    fileName: /\.[a-z0-9]{1,8}$/i.test(stem) ? stem : `${stem}${ext}`,
+    mimeType: "text/plain",
+  };
+}
+
 function NonImageArtifactCard(props: {
   readonly artifact: NonImageArtifact;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
   readonly canOpenFile: boolean;
   readonly onInspect: () => void;
   readonly onOpenFile?: (() => void) | undefined;
@@ -263,6 +312,25 @@ function NonImageArtifactCard(props: {
 }) {
   const gt = useGT();
   const { artifact } = props;
+  const fileAsset = useAssetUrlState(
+    artifact.path ? props.environmentId : null,
+    artifact.path
+      ? {
+          _tag: "workspace-file",
+          threadId: props.threadId,
+          path: artifact.path,
+        }
+      : null,
+  );
+  const inlineDrag = artifact.path ? null : inlineArtifactDragPayload(artifact);
+  const fileUri = fileAsset._tag === "Success" ? fileAsset.url : null;
+  const dragMeta = resolveMobileMediaDragMeta({
+    fileName: inlineDrag?.fileName ?? artifact.title,
+    path: artifact.path ?? null,
+    mimeType: inlineDrag?.mimeType,
+    uri: fileUri ?? inlineDrag?.uri ?? null,
+  });
+  const dragUri = fileUri ?? inlineDrag?.uri ?? null;
   const badge = artifactBadgeMeta(artifact, gt);
   const preview =
     artifact.kind === "code"
@@ -283,6 +351,13 @@ function NonImageArtifactCard(props: {
       }}
       className="gap-2 rounded-2xl border border-border bg-card px-3.5 py-3 active:opacity-80"
     >
+      <NativeDraggableMedia
+        uri={dragUri}
+        fileName={dragMeta.fileName}
+        mimeType={dragMeta.mimeType}
+        dragEnabled={dragUri !== null}
+        cornerRadius={16}
+      />
       <View className="flex-row items-center gap-2">
         <View
           className={cn(
@@ -968,6 +1043,8 @@ export function ThreadArtifactsSheet({ route }: StaticScreenProps<ThreadArtifact
                   <NonImageArtifactCard
                     key={artifact.id}
                     artifact={artifact}
+                    environmentId={environmentId}
+                    threadId={threadId}
                     canOpenFile={Boolean(artifact.path && workspaceRoot)}
                     onInspect={() => setInspectedNonImageId(artifact.id)}
                     onOpenFile={

@@ -39,7 +39,16 @@ const VISUAL_THUMBNAIL_EXTENSIONS = new Set([
 const RASTER_NATIVE_IMAGE_EXTENSIONS = new Set([".bmp", ".gif", ".jpeg", ".jpg", ".png"]);
 
 const MIME_TO_EXTENSION: Record<string, string> = {
+  "application/json": ".json",
   "application/pdf": ".pdf",
+  "application/xml": ".xml",
+  "application/zip": ".zip",
+  "audio/aac": ".aac",
+  "audio/mp4": ".m4a",
+  "audio/mpeg": ".mp3",
+  "audio/ogg": ".ogg",
+  "audio/wav": ".wav",
+  "audio/x-m4a": ".m4a",
   "image/avif": ".avif",
   "image/bmp": ".bmp",
   "image/gif": ".gif",
@@ -51,6 +60,13 @@ const MIME_TO_EXTENSION: Record<string, string> = {
   "image/svg+xml": ".svg",
   "image/tiff": ".tiff",
   "image/webp": ".webp",
+  "text/csv": ".csv",
+  "text/html": ".html",
+  "text/markdown": ".md",
+  "text/plain": ".txt",
+  "text/x-markdown": ".md",
+  "text/xml": ".xml",
+  "text/yaml": ".yaml",
   "video/mp4": ".mp4",
   "video/quicktime": ".mov",
   "video/webm": ".webm",
@@ -141,6 +157,20 @@ function sniffExtensionFromHeader(header: Uint8Array): string | undefined {
   }
   if (header.byteLength >= 5 && Buffer.from(header.subarray(0, 5)).toString("ascii") === "%PDF-") {
     return ".pdf";
+  }
+  const textPrefix = Buffer.from(header.subarray(0, Math.min(header.byteLength, 512)))
+    .toString("utf8")
+    .replace(/^\uFEFF/, "")
+    .trimStart()
+    .toLowerCase();
+  if (
+    textPrefix.startsWith("<svg") ||
+    (textPrefix.startsWith("<?xml") && textPrefix.includes("<svg"))
+  ) {
+    return ".svg";
+  }
+  if (textPrefix.startsWith("<!doctype html") || textPrefix.startsWith("<html")) {
+    return ".html";
   }
   return undefined;
 }
@@ -269,8 +299,8 @@ async function stageRemoteMedia(options: {
             await response.body.cancel().catch(() => undefined);
             throw new Error("Media file exceeds drag size limit.");
           }
-          if (headerBytes.length < 16) {
-            const needed = Math.min(16 - headerBytes.length, buffer.byteLength);
+          if (headerBytes.length < 512) {
+            const needed = Math.min(512 - headerBytes.length, buffer.byteLength);
             for (let i = 0; i < needed; i += 1) {
               headerBytes.push(buffer[i]!);
             }
@@ -362,7 +392,7 @@ async function stageBytesMedia(options: {
   const promise = (async (): Promise<string | null> => {
     try {
       await Effect.runPromise(options.fs.makeDirectory(dir, { recursive: true }));
-      const sniffedExt = sniffExtensionFromHeader(options.bytes.subarray(0, 16));
+      const sniffedExt = sniffExtensionFromHeader(options.bytes.subarray(0, 512));
       const finalName = sanitizeMediaFilename({
         filename: options.filename,
         mimeType: options.mimeType,

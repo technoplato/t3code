@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  HTML_RENDER_EXPORT_SCRIPT,
+  HTML_RENDER_NATIVE_EXPORT_SCRIPT,
+  HTML_RENDER_NATIVE_MEASURE_SCRIPT,
   htmlRenderFrameHeight,
+  htmlRenderSvgFileName,
   injectHtmlRenderBootstrap,
+  readHtmlRenderArtifactCapabilities,
+  readHtmlRenderExportRequest,
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
 } from "./htmlRender.ts";
@@ -142,6 +148,88 @@ describe("readHtmlRenderImageRequest", () => {
         }),
       ).toEqual({ images: [{ src: generic, name: "Image" }], index: 0 });
     }
+  });
+});
+
+describe("htmlRenderSvgFileName", () => {
+  it("sanitizes headings and avoids duplicate .svg extensions", () => {
+    expect(htmlRenderSvgFileName("1. Exact SVG Cutouts / Page 5")).toBe(
+      "1. Exact SVG Cutouts Page 5.svg",
+    );
+    expect(htmlRenderSvgFileName("santa.svg")).toBe("santa.svg");
+    expect(htmlRenderSvgFileName("", "Fallback", 1)).toBe("Fallback.svg");
+    expect(htmlRenderSvgFileName("", "", 2)).toBe("Graphic 3.svg");
+  });
+});
+
+describe("readHtmlRenderArtifactCapabilities", () => {
+  it("reads SVG summaries and derives clean filenames", () => {
+    expect(
+      readHtmlRenderArtifactCapabilities({
+        jsonrpc: "2.0",
+        method: "t3/notifications/artifact-capabilities",
+        params: {
+          svgCount: 2,
+          svgs: [
+            { index: 0, label: "1. Exact SVG Cutouts" },
+            { index: 1, label: "2. Final Assembly" },
+          ],
+        },
+      }),
+    ).toEqual({
+      svgCount: 2,
+      svgs: [
+        { index: 0, label: "1. Exact SVG Cutouts", fileName: "1. Exact SVG Cutouts.svg" },
+        { index: 1, label: "2. Final Assembly", fileName: "2. Final Assembly.svg" },
+      ],
+    });
+    expect(readHtmlRenderArtifactCapabilities({ jsonrpc: "2.0", method: "other" })).toBeUndefined();
+  });
+});
+
+describe("readHtmlRenderExportRequest", () => {
+  it("accepts valid SVG/PNG export payloads and rejects unsafe markup or URLs", () => {
+    const svgMarkup =
+      '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"></svg>';
+    expect(
+      readHtmlRenderExportRequest({
+        jsonrpc: "2.0",
+        method: "t3/notifications/export-artifact",
+        params: {
+          trigger: "long-press",
+          svg: { index: 0, label: "Santa Cutout", markup: svgMarkup, width: 100, height: 80 },
+          pngDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+          svgs: [{ index: 0, label: "Santa Cutout" }],
+        },
+      }),
+    ).toEqual({
+      trigger: "long-press",
+      svg: {
+        index: 0,
+        label: "Santa Cutout",
+        fileName: "Santa Cutout.svg",
+        markup: svgMarkup,
+        width: 100,
+        height: 80,
+      },
+      pngDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      svgs: [{ index: 0, label: "Santa Cutout", fileName: "Santa Cutout.svg" }],
+    });
+
+    const rejected = readHtmlRenderExportRequest({
+      jsonrpc: "2.0",
+      method: "t3/notifications/export-artifact",
+      params: {
+        trigger: "contextmenu",
+        svg: { index: 0, label: "Bad", markup: "<script>alert(1)</script>", width: 10, height: 10 },
+        pngDataUrl: "data:text/html;base64,AAAA",
+        svgs: [],
+      },
+    });
+    expect(rejected).toEqual({ trigger: "contextmenu", svgs: [] });
+    expect(HTML_RENDER_EXPORT_SCRIPT).toContain("t3/notifications/export-artifact");
+    expect(HTML_RENDER_NATIVE_EXPORT_SCRIPT).toContain("-webkit-touch-callout:none");
+    expect(HTML_RENDER_NATIVE_MEASURE_SCRIPT).toContain("ui/notifications/size-changed");
   });
 });
 

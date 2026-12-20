@@ -10,13 +10,33 @@ export interface MobileMediaDragMeta {
 
 const HAS_EXTENSION = /\.[a-z0-9]{2,5}$/i;
 
+const EXTRA_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+  ".csv": "text/csv",
+  ".htm": "text/html",
+  ".html": "text/html",
+  ".json": "application/json",
+  ".m4a": "audio/mp4",
+  ".markdown": "text/markdown",
+  ".md": "text/markdown",
+  ".mp3": "audio/mpeg",
+  ".ogg": "audio/ogg",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".wav": "audio/wav",
+  ".xml": "application/xml",
+  ".yaml": "text/yaml",
+  ".yml": "text/yaml",
+  ".zip": "application/zip",
+};
+
 function guessMimeType(value: string | null | undefined): string | undefined {
   if (!value) return undefined;
   const clean = value.split("#")[0]?.split("?")[0] ?? value;
   const dot = clean.lastIndexOf(".");
   if (dot >= 0) {
-    const ext = clean.slice(dot);
-    if (ext.toLowerCase() === ".pdf") return "application/pdf";
+    const ext = clean.slice(dot).toLowerCase();
+    const extra = EXTRA_MIME_BY_EXTENSION[ext];
+    if (extra) return extra;
     const fromExt = mediaMimeTypeFromExtension(ext);
     if (fromExt) return fromExt;
   }

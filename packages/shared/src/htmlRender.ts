@@ -131,6 +131,19 @@ export function htmlRenderFileName(title: string) {
   return `${name || "Page"}.html`;
 }
 
+export function htmlRenderSvgFileName(label: string, fallbackTitle?: string, index?: number) {
+  const raw = (label || fallbackTitle || "")
+    .replace(/\.svg$/i, "")
+    .replace(/[\\/:*?"<>|\p{Cc}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 110)
+    .replace(/\p{Surrogate}$/u, "")
+    .trim();
+  const base = raw || (index !== undefined ? `Graphic ${index + 1}` : "Graphic");
+  return `${base}.svg`;
+}
+
 export function clampHtmlRenderHeight(height: number): number {
   return Math.min(HTML_RENDER_MAX_HEIGHT, Math.max(HTML_RENDER_MIN_HEIGHT, Math.round(height)));
 }
@@ -283,8 +296,12 @@ const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";
 const SHORTCUTS_METHOD = "t3/notifications/shortcuts";
 const KEY_DOWN_METHOD = "t3/notifications/keydown";
 const OPEN_IMAGE_METHOD = "t3/notifications/open-image";
+const ARTIFACT_CAPABILITIES_METHOD = "t3/notifications/artifact-capabilities";
+const EXPORT_ARTIFACT_METHOD = "t3/notifications/export-artifact";
+const EXPORT_SVG_REQUEST_METHOD = "t3/export-svg";
 
 export const HTML_RENDER_FULLSCREEN_PARAM = "t3-fullscreen";
+export const HTML_RENDER_EXPORT_PARAM = "t3-export";
 
 // Served with the fullscreen document so previously published pages get the bridge too.
 export const HTML_RENDER_ESCAPE_SCRIPT = `<script>
@@ -449,6 +466,175 @@ export function htmlRenderResult(id: string | number) {
   return { jsonrpc: "2.0", id, result: {} } as const;
 }
 
+export interface HtmlRenderSvgSummary {
+  readonly index: number;
+  readonly label: string;
+  readonly fileName: string;
+}
+
+export interface HtmlRenderArtifactCapabilities {
+  readonly svgCount: number;
+  readonly svgs: ReadonlyArray<HtmlRenderSvgSummary>;
+}
+
+export interface HtmlRenderExportSvg {
+  readonly index: number;
+  readonly label: string;
+  readonly fileName: string;
+  readonly markup: string;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface HtmlRenderExportRequest {
+  readonly trigger: "long-press" | "contextmenu" | "request";
+  readonly requestId?: string | undefined;
+  readonly clientX?: number | undefined;
+  readonly clientY?: number | undefined;
+  readonly svg?: HtmlRenderExportSvg | undefined;
+  readonly pngDataUrl?: string | undefined;
+  readonly image?: HtmlRenderImage | undefined;
+  readonly svgs: ReadonlyArray<HtmlRenderSvgSummary>;
+}
+
+const MAX_SVG_EXPORT_CHARS = 10_000_000;
+const MAX_PNG_DATA_URL_CHARS = 25_000_000;
+const MAX_SVG_SUMMARIES = 32;
+
+function clampLabel(raw: unknown, fallback: string): string {
+  const trimmed = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : "";
+  if (!trimmed) return fallback;
+  const characters = Array.from(trimmed);
+  let end = 0;
+  for (let units = 0; end < characters.length; end++) {
+    units += characters[end]!.length;
+    if (units > HTML_RENDER_MAX_TITLE_LENGTH) break;
+  }
+  return characters.slice(0, graphemeCutIndex(characters, end)).join("") || fallback;
+}
+
+function readSvgSummaries(value: unknown): ReadonlyArray<HtmlRenderSvgSummary> {
+  if (!Array.isArray(value)) return [];
+  const list: HtmlRenderSvgSummary[] = [];
+  for (const entry of value) {
+    if (list.length >= MAX_SVG_SUMMARIES) break;
+    if (typeof entry !== "object" || entry === null) continue;
+    const { index, label } = entry as Record<string, unknown>;
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index > 1000) {
+      continue;
+    }
+    const cleanLabel = clampLabel(label, `Graphic ${index + 1}`);
+    list.push({
+      index,
+      label: cleanLabel,
+      fileName: htmlRenderSvgFileName(cleanLabel, undefined, index),
+    });
+  }
+  return list;
+}
+
+function readExportSvg(value: unknown): HtmlRenderExportSvg | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { index, label, markup, width, height } = value as Record<string, unknown>;
+  if (typeof markup !== "string" || markup.length === 0 || markup.length > MAX_SVG_EXPORT_CHARS) {
+    return undefined;
+  }
+  const trimmed = markup.trimStart();
+  if (!/^<(?:svg|\?xml)\b/i.test(trimmed)) return undefined;
+  const safeIndex =
+    typeof index === "number" && Number.isInteger(index) && index >= 0 && index <= 1000 ? index : 0;
+  const cleanLabel = clampLabel(label, `Graphic ${safeIndex + 1}`);
+  const safeWidth =
+    typeof width === "number" && Number.isFinite(width) && width > 0 ? Math.round(width) : 0;
+  const safeHeight =
+    typeof height === "number" && Number.isFinite(height) && height > 0 ? Math.round(height) : 0;
+  return {
+    index: safeIndex,
+    label: cleanLabel,
+    fileName: htmlRenderSvgFileName(cleanLabel, undefined, safeIndex),
+    markup,
+    width: safeWidth,
+    height: safeHeight,
+  };
+}
+
+export function readHtmlRenderArtifactCapabilities(
+  data: unknown,
+): HtmlRenderArtifactCapabilities | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== ARTIFACT_CAPABILITIES_METHOD) return undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const svgs = readSvgSummaries((params as Record<string, unknown>).svgs);
+  const rawCount = (params as Record<string, unknown>).svgCount;
+  const svgCount =
+    typeof rawCount === "number" && Number.isInteger(rawCount) && rawCount >= svgs.length
+      ? rawCount
+      : svgs.length;
+  return { svgCount, svgs };
+}
+
+export function readHtmlRenderExportRequest(data: unknown): HtmlRenderExportRequest | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== EXPORT_ARTIFACT_METHOD) return undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const record = params as Record<string, unknown>;
+  const trigger = record.trigger;
+  if (trigger !== "long-press" && trigger !== "contextmenu" && trigger !== "request") {
+    return undefined;
+  }
+  const requestId =
+    typeof record.requestId === "string" &&
+    record.requestId.length > 0 &&
+    record.requestId.length <= 128
+      ? record.requestId
+      : undefined;
+  const clientX =
+    typeof record.clientX === "number" && Number.isFinite(record.clientX)
+      ? record.clientX
+      : undefined;
+  const clientY =
+    typeof record.clientY === "number" && Number.isFinite(record.clientY)
+      ? record.clientY
+      : undefined;
+  const svg = readExportSvg(record.svg);
+  const pngDataUrl =
+    typeof record.pngDataUrl === "string" &&
+    record.pngDataUrl.length <= MAX_PNG_DATA_URL_CHARS &&
+    /^data:image\/png;base64,[A-Za-z0-9+/=\s]+$/.test(record.pngDataUrl)
+      ? record.pngDataUrl
+      : undefined;
+  const rawImage =
+    typeof record.image === "object" && record.image !== null
+      ? (record.image as Record<string, unknown>)
+      : undefined;
+  const image = rawImage ? readHtmlRenderImage(rawImage.src, rawImage.name) : undefined;
+  const svgs = readSvgSummaries(record.svgs);
+  return {
+    trigger,
+    ...(requestId !== undefined ? { requestId } : {}),
+    ...(clientX !== undefined ? { clientX } : {}),
+    ...(clientY !== undefined ? { clientY } : {}),
+    ...(svg !== undefined ? { svg } : {}),
+    ...(pngDataUrl !== undefined ? { pngDataUrl } : {}),
+    ...(image !== undefined ? { image } : {}),
+    svgs,
+  };
+}
+
+export function htmlRenderExportSvgMessage(params: {
+  readonly index: number;
+  readonly format: "svg" | "png";
+  readonly requestId: string;
+}) {
+  return {
+    jsonrpc: "2.0",
+    method: EXPORT_SVG_REQUEST_METHOD,
+    params,
+  } as const;
+}
+
 const THEME_FRAGMENT_KEY = "t3-theme";
 
 export function htmlRenderThemeFragment(theme: HtmlRenderTheme): string {
@@ -492,15 +678,222 @@ const CONTAINED_SCROLL_INTO_VIEW = `Element.prototype.scrollIntoView=function(v)
 const openImageListener = (post: (message: string) => string) =>
   `window.addEventListener("click",function(e){var t=e.composedPath()[0],u,a,b,h=function(n){for(;n&&n.nodeType===1;n=n.parentElement||(n.getRootNode&&n.getRootNode().host))if(parseFloat(getComputedStyle(n).opacity)===0)return true;return false;};if(!e.isTrusted||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!t||t.nodeType!==1||t.closest("a[href],button"))return;if(h(t)){if(t.closest("input,select,textarea,label")||(!e.detail&&!e.clientX&&!e.clientY))return;var r=t.getRootNode&&t.getRootNode().elementsFromPoint?t.getRootNode():document,f=function(d){return d.elementsFromPoint?d.elementsFromPoint(e.clientX,e.clientY).find(function(n){return !h(n);}):null;};t=f(r)||(r!==document?f(document):null);}if(!t||t.tagName!=="IMG"||t.closest("a[href],button"))return;u=t.currentSrc||t.src;if(!u)return;a=t.alt||t.title||"";b=function(v){if(v!==e)return;window.removeEventListener("click",b);if(e.defaultPrevented)return;var g=[],i=-1;Array.prototype.forEach.call(document.images,function(m){var s=m.currentSrc||m.src;if(!s||m.closest("a[href],button"))return;if(m===t)i=g.length;g.push({src:s,name:m.alt||m.title||""});});${post(`{jsonrpc:"2.0",method:${JSON.stringify(OPEN_IMAGE_METHOD)},params:{src:u,name:a,images:g,index:i}}`)};};window.addEventListener("click",b);setTimeout(function(){window.removeEventListener("click",b);});},true);`;
 
+/**
+ * Shared in-page SVG discovery, standalone serialization (preserving resolved theme CSS variables
+ * and document styles), PNG rasterization, and trigger bridge for both iframe and native WebView.
+ */
+const artifactExportBridge = (post: (message: string) => string, mode: "iframe" | "native") =>
+  `(function(){` +
+  `if(window.__t3ExportBridgeInstalled)return;window.__t3ExportBridgeInstalled=1;` +
+  `var post=function(m){${post("m")};};` +
+  `function clean(t){return String(t||"").replace(/\\s+/g," ").trim().slice(0,120);}` +
+  `function isTopSvg(el){return !!(el&&el.tagName&&el.tagName.toLowerCase()==="svg"&&!(el.parentElement&&el.parentElement.closest&&el.parentElement.closest("svg")));}` +
+  `function collectSvgs(){` +
+  `var all=Array.prototype.slice.call(document.querySelectorAll("svg")).filter(isTopSvg);` +
+  `var big=all.filter(function(el){var r=el.getBoundingClientRect();return Math.max(r.width,r.height)>=48;});` +
+  `if(big.length>0)return big;` +
+  `return all.filter(function(el){var r=el.getBoundingClientRect();return Math.max(r.width,r.height)>=20;});` +
+  `}` +
+  `function labelForSvg(svg,idx,total){` +
+  `var tt=svg.querySelector(":scope > title");if(tt&&clean(tt.textContent))return clean(tt.textContent);` +
+  `var al=clean(svg.getAttribute("aria-label")||svg.getAttribute("data-title")||svg.getAttribute("data-filename"));if(al)return al;` +
+  `var cur=svg.parentElement;` +
+  `for(var d=0;d<5&&cur&&cur!==document.body&&cur!==document.documentElement;d++,cur=cur.parentElement){` +
+  `if(cur.querySelectorAll&&cur.querySelectorAll("svg").length>2)break;` +
+  `var h=cur.querySelector("figcaption,h1,h2,h3,h4,.card-title,.title,.caption,header");` +
+  `if(h&&!svg.contains(h)&&clean(h.textContent))return clean(h.textContent);` +
+  `}` +
+  `var dt=clean(document.title);if(dt)return total>1?dt+" "+(idx+1):dt;` +
+  `return total>1?"Graphic "+(idx+1):"Graphic";` +
+  `}` +
+  `function summarize(list){return list.slice(0,${MAX_SVG_SUMMARIES}).map(function(svg,i){return {index:i,label:labelForSvg(svg,i,list.length)};});}` +
+  `function resolvedRootVars(){` +
+  `var names=Object.create(null);` +
+  `var sheets=document.querySelectorAll("style");` +
+  `for(var i=0;i<sheets.length;i++){` +
+  `var txt=sheets[i].textContent||"";var m=txt.match(/--[a-zA-Z0-9_-]+/g);` +
+  `if(m)for(var j=0;j<m.length;j++)names[m[j]]=1;` +
+  `}` +
+  `var cs=getComputedStyle(document.documentElement),out="";` +
+  `for(var k in names){var v=cs.getPropertyValue(k).trim();if(v)out+=k+":"+v+";";}` +
+  `return out;` +
+  `}` +
+  `function pageExtraCss(){` +
+  `var parts=[],sheets=document.querySelectorAll("style");` +
+  `for(var i=0;i<sheets.length;i++){` +
+  `var el=sheets[i];if(el.id==="t3-theme"||el.id==="t3-native-style"||el.id==="t3-native-nested-style")continue;` +
+  `var txt=(el.textContent||"").trim();if(txt)parts.push(txt);` +
+  `}` +
+  `return parts.join("\\n");` +
+  `}` +
+  `function serializeSvg(svg,idx,total){` +
+  `var r=svg.getBoundingClientRect();` +
+  `var c=svg.cloneNode(true);` +
+  `c.setAttribute("xmlns","http://www.w3.org/2000/svg");` +
+  `var rawHtml=c.outerHTML||"";` +
+  `if(rawHtml.indexOf("xlink:href")!==-1)c.setAttribute("xmlns:xlink","http://www.w3.org/1999/xlink");` +
+  `var vb=c.getAttribute("viewBox"),vbW=0,vbH=0;` +
+  `if(vb){var vp=vb.trim().split(/[\\s,]+/).map(Number);if(vp.length===4&&vp[2]>0&&vp[3]>0){vbW=vp[2];vbH=vp[3];}}` +
+  `var rw=Math.round(r.width)||Math.round(vbW)||800,rh=Math.round(r.height)||Math.round(vbH)||600;` +
+  `if(!vb&&rw>0&&rh>0)c.setAttribute("viewBox","0 0 "+rw+" "+rh);` +
+  `var wa=c.getAttribute("width"),ha=c.getAttribute("height");` +
+  `if(!wa||/%$/.test(wa.trim()))c.setAttribute("width",String(Math.round(vbW||rw)));` +
+  `if(!ha||/%$/.test(ha.trim()))c.setAttribute("height",String(Math.round(vbH||rh)));` +
+  `var scs=getComputedStyle(svg),css="";` +
+  `var rv=resolvedRootVars();if(rv)css+=":root{"+rv+"}";` +
+  `css+="svg{color:"+scs.color+";font-family:"+scs.fontFamily+";}";` +
+  `var extra=pageExtraCss();if(extra)css+="\\n"+extra;` +
+  `if(css){var st=document.createElementNS("http://www.w3.org/2000/svg","style");st.textContent=css;c.insertBefore(st,c.firstChild);}` +
+  `var xml='<?xml version="1.0" encoding="UTF-8"?>\\n'+new XMLSerializer().serializeToString(c);` +
+  `return {index:idx,label:labelForSvg(svg,idx,total),markup:xml,width:Math.round(vbW||rw),height:Math.round(vbH||rh)};` +
+  `}` +
+  `function resolveOpaqueBg(el){` +
+  `for(var n=el;n&&n.nodeType===1;n=n.parentElement){` +
+  `var bg=getComputedStyle(n).backgroundColor;` +
+  `if(bg&&bg!=="transparent"&&!/^rgba\\(\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*0(?:\\.0+)?\\s*\\)$/.test(bg))return bg;` +
+  `}` +
+  `return getComputedStyle(document.documentElement).backgroundColor||"#ffffff";` +
+  `}` +
+  `function rasterizeSvgToPng(svg,exp,cb){` +
+  `try{` +
+  `var w=Math.max(1,exp.width||800),h=Math.max(1,exp.height||600);` +
+  `var scale=Math.min(3,Math.max(1,Math.floor(2400/Math.max(w,h,1))));` +
+  `var cw=Math.min(2400,Math.max(1,Math.round(w*scale))),ch=Math.min(2400,Math.max(1,Math.round(h*scale)));` +
+  `var bytes=new TextEncoder().encode(exp.markup),bin="";` +
+  `for(var i=0;i<bytes.length;i++)bin+=String.fromCharCode(bytes[i]);` +
+  `var src="data:image/svg+xml;base64,"+btoa(bin);` +
+  `var img=new Image();` +
+  `img.onload=function(){` +
+  `try{` +
+  `var cv=document.createElement("canvas");cv.width=cw;cv.height=ch;` +
+  `var ctx=cv.getContext("2d");if(!ctx){cb(null);return;}` +
+  `ctx.fillStyle=resolveOpaqueBg(svg);ctx.fillRect(0,0,cw,ch);` +
+  `ctx.drawImage(img,0,0,cw,ch);cb(cv.toDataURL("image/png"));` +
+  `}catch(err){cb(null);}` +
+  `};` +
+  `img.onerror=function(){cb(null);};` +
+  `img.src=src;` +
+  `}catch(err){cb(null);}` +
+  `}` +
+  `var lastCap="";` +
+  `function reportCaps(){` +
+  `var list=collectSvgs(),s=summarize(list),sig=JSON.stringify(s);` +
+  `if(sig===lastCap)return;lastCap=sig;` +
+  `post({jsonrpc:"2.0",method:${JSON.stringify(ARTIFACT_CAPABILITIES_METHOD)},params:{svgCount:list.length,svgs:s}});` +
+  `}` +
+  `function handleExportRequest(idx,fmt,reqId){` +
+  `var list=collectSvgs(),s=summarize(list);` +
+  `var target=list[idx]||list[0];` +
+  `if(!target){post({jsonrpc:"2.0",method:${JSON.stringify(EXPORT_ARTIFACT_METHOD)},params:{trigger:"request",requestId:reqId,svgs:s}});return;}` +
+  `var actualIdx=list.indexOf(target);if(actualIdx<0)actualIdx=0;` +
+  `var exp=serializeSvg(target,actualIdx,list.length);` +
+  `if(fmt==="png"){` +
+  `rasterizeSvgToPng(target,exp,function(png){` +
+  `post({jsonrpc:"2.0",method:${JSON.stringify(EXPORT_ARTIFACT_METHOD)},params:{trigger:"request",requestId:reqId,svg:exp,pngDataUrl:png||undefined,svgs:s}});` +
+  `});` +
+  `}else{` +
+  `post({jsonrpc:"2.0",method:${JSON.stringify(EXPORT_ARTIFACT_METHOD)},params:{trigger:"request",requestId:reqId,svg:exp,svgs:s}});` +
+  `}` +
+  `}` +
+  `window.__t3ExportSvg=handleExportRequest;` +
+  `window.addEventListener("message",function(e){` +
+  `var d=e.data,p=d&&d.params;` +
+  `if(!d||d.jsonrpc!=="2.0"||d.method!==${JSON.stringify(EXPORT_SVG_REQUEST_METHOD)}||!p)return;` +
+  `handleExportRequest(typeof p.index==="number"?p.index:0,p.format==="png"?"png":"svg",typeof p.requestId==="string"?p.requestId:"");` +
+  `});` +
+  `if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",function(){reportCaps();setTimeout(reportCaps,400);});else{reportCaps();setTimeout(reportCaps,400);}` +
+  `window.addEventListener("load",function(){reportCaps();setTimeout(reportCaps,400);});` +
+  (mode === "iframe"
+    ? `window.addEventListener("contextmenu",function(e){` +
+      `var t=e.composedPath()[0];if(!t||t.nodeType!==1)return;` +
+      `var svg=t.closest&&t.closest("svg");` +
+      `while(svg&&svg.parentElement&&svg.parentElement.closest&&svg.parentElement.closest("svg"))svg=svg.parentElement.closest("svg");` +
+      `if(!svg)return;` +
+      `var sr=svg.getBoundingClientRect();if(Math.max(sr.width,sr.height)<16)return;` +
+      `e.preventDefault();` +
+      `var list=collectSvgs(),idx=list.indexOf(svg);if(idx<0){list=[svg].concat(list);idx=0;}` +
+      `var exp=serializeSvg(svg,idx,list.length);` +
+      `post({jsonrpc:"2.0",method:${JSON.stringify(EXPORT_ARTIFACT_METHOD)},params:{trigger:"contextmenu",clientX:e.clientX,clientY:e.clientY,svg:exp,svgs:summarize(list)}});` +
+      `});`
+    : `var lpTimer=null,lpX=0,lpY=0,suppressClickUntil=0;` +
+      `function clearLp(){if(lpTimer!==null){clearTimeout(lpTimer);lpTimer=null;}}` +
+      `function findTargetSvg(t){` +
+      `if(!t||t.nodeType!==1)return null;` +
+      `var svg=t.closest&&t.closest("svg");` +
+      `while(svg&&svg.parentElement&&svg.parentElement.closest&&svg.parentElement.closest("svg"))svg=svg.parentElement.closest("svg");` +
+      `if(svg){var r=svg.getBoundingClientRect();if(Math.max(r.width,r.height)>=16)return svg;}` +
+      `if(t.closest&&t.closest("input,textarea,select,a[href],button,pre,code"))return null;` +
+      `var cur=t;` +
+      `for(var d=0;d<4&&cur&&cur!==document.body&&cur!==document.documentElement;d++,cur=cur.parentElement){` +
+      `var found=Array.prototype.slice.call(cur.querySelectorAll("svg")).filter(function(el){if(!isTopSvg(el))return false;var b=el.getBoundingClientRect();return Math.max(b.width,b.height)>=48;});` +
+      `if(found.length===1)return found[0];` +
+      `if(found.length>1)return null;` +
+      `}` +
+      `return null;` +
+      `}` +
+      `document.addEventListener("touchstart",function(e){` +
+      `clearLp();if(e.touches.length!==1)return;` +
+      `var touch=e.touches[0],t=e.composedPath()[0];` +
+      `if(!t||t.nodeType!==1||t.closest("input,textarea,select"))return;` +
+      `var svg=findTargetSvg(t),img=(!svg&&t.tagName==="IMG")?t:null;` +
+      `if(!svg&&!img&&t.closest("p,li,pre,code,blockquote,td,th"))return;` +
+      `lpX=touch.clientX;lpY=touch.clientY;` +
+      `lpTimer=setTimeout(function(){` +
+      `lpTimer=null;suppressClickUntil=Date.now()+600;` +
+      `var list=collectSvgs(),s=summarize(list);` +
+      `if(svg){` +
+      `var idx=list.indexOf(svg);if(idx<0){list=[svg].concat(list);idx=0;s=summarize(list);}` +
+      `post({jsonrpc:"2.0",method:${JSON.stringify(EXPORT_ARTIFACT_METHOD)},params:{trigger:"long-press",svg:serializeSvg(svg,idx,list.length),svgs:s}});` +
+      `}else if(img){` +
+      `var u=img.currentSrc||img.src;` +
+      `if(u)post({jsonrpc:"2.0",method:${JSON.stringify(EXPORT_ARTIFACT_METHOD)},params:{trigger:"long-press",image:{src:u,name:img.alt||img.title||""},svgs:s}});` +
+      `}else if(list.length>0){` +
+      `post({jsonrpc:"2.0",method:${JSON.stringify(EXPORT_ARTIFACT_METHOD)},params:{trigger:"long-press",svg:list.length===1?serializeSvg(list[0],0,1):undefined,svgs:s}});` +
+      `}else{` +
+      `post({jsonrpc:"2.0",method:${JSON.stringify(EXPORT_ARTIFACT_METHOD)},params:{trigger:"long-press",svgs:s}});` +
+      `}` +
+      `},450);` +
+      `},{passive:true});` +
+      `document.addEventListener("touchmove",function(e){` +
+      `if(lpTimer===null)return;` +
+      `var touch=e.touches[0];` +
+      `if(!touch||Math.hypot(touch.clientX-lpX,touch.clientY-lpY)>10)clearLp();` +
+      `},{passive:true});` +
+      `document.addEventListener("touchend",clearLp,{passive:true});` +
+      `document.addEventListener("touchcancel",clearLp,{passive:true});` +
+      `window.addEventListener("scroll",clearLp,{passive:true});` +
+      `window.addEventListener("click",function(e){if(Date.now()<suppressClickUntil){e.preventDefault();e.stopPropagation();}},true);`) +
+  `})();`;
+
+/** Appended by the server when serving inline HTML renders so previously published pages get SVG export too. */
+export const HTML_RENDER_EXPORT_SCRIPT = `<script>if(window.parent!==window){${artifactExportBridge(
+  (message) => `window.parent.postMessage(${message},"*")`,
+  "iframe",
+)}}</script>`;
+
 // Apply overridable theme CSS before paint and strip the fragment before routing; framed navigation uses the client.
 // Forward shortcuts after page handlers; text fields retain their keys.
-const BOOTSTRAP_SCRIPT = `(function(){var s=document.getElementById("t3-theme"),n=0,P=/[#&]${CONTAIN_SCROLL_FRAGMENT_KEY}(?:&|$)/.test(location.hash);if(!s)return;var b=${JSON.stringify(BASE_CSS)};function a(t){if(!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}"+b;}try{var m=/[#&]${THEME_FRAGMENT_KEY}=([^&]*)/.exec(location.hash);if(m){a(JSON.parse(decodeURIComponent(m[1])));history.replaceState(history.state,"",location.pathname+location.search);}}catch(e){}window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(HOST_CONTEXT_CHANGED_METHOD)}&&p&&p.styles)a({appearance:p.theme,variables:p.styles.variables});});document.addEventListener("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u;if(!l)return;try{u=new URL(l.getAttribute("href"),document.baseURI);}catch(x){return;}if(!/^https?:$/.test(u.protocol)||u.href.split("#")[0]===location.href.split("#")[0])return;if(window.parent!==window){e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",id:"t3-link-"+(++n),method:${JSON.stringify(OPEN_LINK_METHOD)},params:{url:u.href,metaKey:e.metaKey,ctrlKey:e.ctrlKey}},"*");}else{l.setAttribute("target","_blank");l.setAttribute("rel","noopener");}},true);document.addEventListener("click",function(e){var t=e.composedPath()[0],l=t&&t.closest?t.closest("label,a[href],button,input,select,textarea"):null,c=l&&l.tagName==="LABEL"?l.control:null;if(e.isTrusted&&c&&document.activeElement!==c)c.focus({preventScroll:true});},true);if(window.parent!==window){if(P){${CONTAINED_SCROLL_INTO_VIEW}}var h,o,z=function(){var r=document.documentElement,v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(SIZE_CHANGED_METHOD)},params:{height:v}},"*");};if(window.ResizeObserver){o=new ResizeObserver(z);o.observe(document.documentElement);}document.addEventListener("DOMContentLoaded",function(){if(o&&document.body)o.observe(document.body);z();});window.addEventListener("load",z);${openImageListener((message) => `window.parent.postMessage(${message},"*")`)}var K=[],B=[],C=${JSON.stringify(EVENT_CODE_SHORTCUT_KEYS)};window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(e.source===window.parent&&d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(SHORTCUTS_METHOD)}&&p&&Array.isArray(p.shortcuts)&&Array.isArray(p.blocked)){K=p.shortcuts;B=p.blocked;}});window.addEventListener("keydown",function(e){var t=e.composedPath()[0],c=e.code||"",l=e.key.toLowerCase(),x=/^[a-z]$/.test(l)?[l]:[l,!e.shiftKey||e.altKey?"":e.key==="{"?"[":e.key==="}"?"]":"",(e.key.length===1||e.key==="Dead")&&/^Key[A-Z]$/.test(c)?c.slice(3).toLowerCase():"",l==="+"&&!e.shiftKey&&!e.altKey&&!/^Digit/.test(c)?"":C.hasOwnProperty(c)?C[c]:""],f,m=function(s){return s&&s.metaKey===e.metaKey&&s.ctrlKey===e.ctrlKey&&s.shiftKey===e.shiftKey&&s.altKey===e.altKey&&x.indexOf(s.key)>-1;};if(!e.isTrusted||e.isComposing||e.getModifierState("AltGraph")&&!/^[a-z0-9]$/i.test(e.key)||t&&(t.isContentEditable||/^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName))||!K.some(m)||B.some(m))return;f=function(v){window.removeEventListener("keydown",f);if(v!==e||e.defaultPrevented)return;e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(KEY_DOWN_METHOD)},params:{key:e.key,code:e.code,metaKey:e.metaKey,ctrlKey:e.ctrlKey,shiftKey:e.shiftKey,altKey:e.altKey,repeat:e.repeat}},"*");};window.addEventListener("keydown",f);setTimeout(function(){window.removeEventListener("keydown",f);});},true);}})();`;
+const BOOTSTRAP_SCRIPT = `(function(){var s=document.getElementById("t3-theme"),n=0,P=/[#&]${CONTAIN_SCROLL_FRAGMENT_KEY}(?:&|$)/.test(location.hash);if(!s)return;var b=${JSON.stringify(BASE_CSS)};function a(t){if(!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}"+b;}try{var m=/[#&]${THEME_FRAGMENT_KEY}=([^&]*)/.exec(location.hash);if(m){a(JSON.parse(decodeURIComponent(m[1])));history.replaceState(history.state,"",location.pathname+location.search);}}catch(e){}window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(HOST_CONTEXT_CHANGED_METHOD)}&&p&&p.styles)a({appearance:p.theme,variables:p.styles.variables});});document.addEventListener("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u;if(!l)return;try{u=new URL(l.getAttribute("href"),document.baseURI);}catch(x){return;}if(!/^https?:$/.test(u.protocol)||u.href.split("#")[0]===location.href.split("#")[0])return;if(window.parent!==window){e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",id:"t3-link-"+(++n),method:${JSON.stringify(OPEN_LINK_METHOD)},params:{url:u.href,metaKey:e.metaKey,ctrlKey:e.ctrlKey}},"*");}else{l.setAttribute("target","_blank");l.setAttribute("rel","noopener");}},true);document.addEventListener("click",function(e){var t=e.composedPath()[0],l=t&&t.closest?t.closest("label,a[href],button,input,select,textarea"):null,c=l&&l.tagName==="LABEL"?l.control:null;if(e.isTrusted&&c&&document.activeElement!==c)c.focus({preventScroll:true});},true);if(window.parent!==window){if(P){${CONTAINED_SCROLL_INTO_VIEW}}var h,o,z=function(){var r=document.documentElement,v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(SIZE_CHANGED_METHOD)},params:{height:v}},"*");};if(window.ResizeObserver){o=new ResizeObserver(z);o.observe(document.documentElement);}document.addEventListener("DOMContentLoaded",function(){if(o&&document.body)o.observe(document.body);z();});window.addEventListener("load",z);${openImageListener((message) => `window.parent.postMessage(${message},"*")`)}${artifactExportBridge((message) => `window.parent.postMessage(${message},"*")`, "iframe")}var K=[],B=[],C=${JSON.stringify(EVENT_CODE_SHORTCUT_KEYS)};window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(e.source===window.parent&&d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(SHORTCUTS_METHOD)}&&p&&Array.isArray(p.shortcuts)&&Array.isArray(p.blocked)){K=p.shortcuts;B=p.blocked;}});window.addEventListener("keydown",function(e){var t=e.composedPath()[0],c=e.code||"",l=e.key.toLowerCase(),x=/^[a-z]$/.test(l)?[l]:[l,!e.shiftKey||e.altKey?"":e.key==="{"?"[":e.key==="}"?"]":"",(e.key.length===1||e.key==="Dead")&&/^Key[A-Z]$/.test(c)?c.slice(3).toLowerCase():"",l==="+"&&!e.shiftKey&&!e.altKey&&!/^Digit/.test(c)?"":C.hasOwnProperty(c)?C[c]:""],f,m=function(s){return s&&s.metaKey===e.metaKey&&s.ctrlKey===e.ctrlKey&&s.shiftKey===e.shiftKey&&s.altKey===e.altKey&&x.indexOf(s.key)>-1;};if(!e.isTrusted||e.isComposing||e.getModifierState("AltGraph")&&!/^[a-z0-9]$/i.test(e.key)||t&&(t.isContentEditable||/^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName))||!K.some(m)||B.some(m))return;f=function(v){window.removeEventListener("keydown",f);if(v!==e||e.defaultPrevented)return;e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(KEY_DOWN_METHOD)},params:{key:e.key,code:e.code,metaKey:e.metaKey,ctrlKey:e.ctrlKey,shiftKey:e.shiftKey,altKey:e.altKey,repeat:e.repeat}},"*");};window.addEventListener("keydown",f);setTimeout(function(){window.removeEventListener("keydown",f);});},true);}})();`;
 
 /**
  * A native WebView loads the render as its top page, where the bootstrap's frame bridge stays off.
  * Inject this there and read its messages with `readHtmlRenderImageRequest`.
  */
 export const HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT = `(function(){${openImageListener((message) => `window.ReactNativeWebView.postMessage(JSON.stringify(${message}))`)}})();true;`;
+
+/**
+ * Native WebView bridge for SVG long-press download, artifact capability discovery, and on-demand
+ * SVG/PNG export. Safe to inject in both inline (nested) and fullscreen native WebViews.
+ */
+export const HTML_RENDER_NATIVE_EXPORT_SCRIPT = `(function(){var st=document.getElementById("t3-native-style");if(!st){st=document.createElement("style");st.id="t3-native-style";st.textContent="svg{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;}";(document.head||document.documentElement).appendChild(st);}${artifactExportBridge((message) => `window.ReactNativeWebView.postMessage(JSON.stringify(${message}))`, "native")}})();true;`;
+
+/**
+ * Measures intrinsic content height (without viewport-height feedback loops so rotation can shrink
+ * cleanly) and horizontal overflow for inline native WebViews. Keeps root vertical overflow disabled
+ * while fitted under `HTML_RENDER_MAX_FIT_HEIGHT` so the outer feed scroll view keeps all vertical
+ * gestures.
+ */
+export const HTML_RENDER_NATIVE_MEASURE_SCRIPT = `(function(){if(window.__t3NativeMeasureInstalled)return;window.__t3NativeMeasureInstalled=1;var lastH=0,lastO="";var st=document.getElementById("t3-native-nested-style");if(!st){st=document.createElement("style");st.id="t3-native-nested-style";st.textContent="html,body{overscroll-behavior:none;}";(document.head||document.documentElement).appendChild(st);}function measureHeight(){var d=document.documentElement,b=document.body,cs=getComputedStyle(d);var padTop=parseFloat(cs.paddingTop)||0,padBot=parseFloat(cs.paddingBottom)||0;var bodyRectH=b?b.getBoundingClientRect().height:0;var bodyScrollH=b?b.scrollHeight:0;var bodyH=Math.max(bodyRectH,bodyScrollH)+padTop+padBot;var docRectH=d.getBoundingClientRect().height;var raw=d.scrollHeight>d.clientHeight+1?Math.max(d.scrollHeight,bodyH):Math.max(bodyH,docRectH);return Math.ceil(raw);}function report(){var d=document.documentElement,b=document.body;var h=measureHeight();if(h>0&&h!==lastH){lastH=h;window.ReactNativeWebView.postMessage(JSON.stringify({jsonrpc:"2.0",method:${JSON.stringify(SIZE_CHANGED_METHOD)},params:{height:h}}));}var overY=h>${HTML_RENDER_MAX_FIT_HEIGHT};d.style.overflowY=overY?"":"hidden";var overX=Math.max(d.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1;var sig=overX+","+overY;if(sig!==lastO){lastO=sig;window.ReactNativeWebView.postMessage(JSON.stringify({type:"t3-html-render-overflow",x:overX,y:overY}));}}report();if(window.ResizeObserver){var r=new ResizeObserver(report);r.observe(document.documentElement);if(document.body)r.observe(document.body);}window.addEventListener("resize",report);window.addEventListener("load",report);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(report);})();true;`;
 
 // The tag patterns below stop at the next `<` outside a quoted value, so matching stays linear in
 // the length of the document.

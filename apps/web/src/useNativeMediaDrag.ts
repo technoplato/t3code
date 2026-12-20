@@ -22,7 +22,15 @@ export interface NativeMediaDragInput {
 }
 
 const MIME_TO_EXT: Record<string, string> = {
+  "application/json": ".json",
   "application/pdf": ".pdf",
+  "application/xml": ".xml",
+  "application/zip": ".zip",
+  "audio/aac": ".aac",
+  "audio/mp4": ".m4a",
+  "audio/mpeg": ".mp3",
+  "audio/ogg": ".ogg",
+  "audio/wav": ".wav",
   "image/avif": ".avif",
   "image/bmp": ".bmp",
   "image/gif": ".gif",
@@ -33,9 +41,35 @@ const MIME_TO_EXT: Record<string, string> = {
   "image/svg+xml": ".svg",
   "image/tiff": ".tiff",
   "image/webp": ".webp",
+  "text/csv": ".csv",
+  "text/html": ".html",
+  "text/markdown": ".md",
+  "text/plain": ".txt",
+  "text/x-markdown": ".md",
+  "text/xml": ".xml",
+  "text/yaml": ".yaml",
   "video/mp4": ".mp4",
   "video/quicktime": ".mov",
   "video/webm": ".webm",
+};
+
+const EXTRA_EXT_TO_MIME: Readonly<Record<string, string>> = {
+  ".csv": "text/csv",
+  ".htm": "text/html",
+  ".html": "text/html",
+  ".json": "application/json",
+  ".m4a": "audio/mp4",
+  ".markdown": "text/markdown",
+  ".md": "text/markdown",
+  ".mp3": "audio/mpeg",
+  ".ogg": "audio/ogg",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".wav": "audio/wav",
+  ".xml": "application/xml",
+  ".yaml": "text/yaml",
+  ".yml": "text/yaml",
+  ".zip": "application/zip",
 };
 
 const VIDEO_CONTROLS_GUARD_PX = 56;
@@ -152,9 +186,9 @@ export function inferMediaDragMimeType(options: {
     const clean = stripUrlFragment(candidate).split("?")[0] ?? candidate;
     const dot = clean.lastIndexOf(".");
     if (dot >= 0) {
-      const fromExt = mediaMimeTypeFromExtension(clean.slice(dot));
+      const ext = clean.slice(dot).toLowerCase();
+      const fromExt = mediaMimeTypeFromExtension(ext) ?? EXTRA_EXT_TO_MIME[ext];
       if (fromExt) return fromExt;
-      if (clean.slice(dot).toLowerCase() === ".pdf") return "application/pdf";
     }
     const guessed = mediaMimeType(clean);
     if (guessed) return guessed;
@@ -331,7 +365,7 @@ export function useNativeMediaDrag(input: NativeMediaDragInput) {
     }
 
     // Standard browser drag-out fallback (Chromium DownloadURL + URI list).
-    if (event.dataTransfer && resolvedUrl && isHttpMediaUrl(resolvedUrl)) {
+    if (event.dataTransfer && resolvedUrl && /^(?:https?|blob):/i.test(resolvedUrl)) {
       event.dataTransfer.effectAllowed = "copy";
       const downloadMime = resolvedMimeType ?? "application/octet-stream";
       event.dataTransfer.setData(

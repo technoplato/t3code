@@ -24,7 +24,14 @@ const EXTENSION_BY_MIME_TYPE: Readonly<Record<string, string>> = {
   "image/webp": ".webp",
   "image/heic": ".heic",
   "image/heif": ".heif",
+  "image/svg+xml": ".svg",
   "application/pdf": ".pdf",
+  "text/html": ".html",
+  "text/markdown": ".md",
+  "text/x-markdown": ".md",
+  "text/plain": ".txt",
+  "application/json": ".json",
+  "text/csv": ".csv",
 };
 
 function downloadFileName(name: string, mimeType?: string): string {

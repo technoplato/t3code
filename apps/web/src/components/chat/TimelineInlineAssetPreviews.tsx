@@ -501,6 +501,20 @@ function InlineMarkdownThumbnailTile({
   const result = useAtomValue(
     getProjectFileQueryAtom(threadRef.environmentId, workspaceRoot, relativePath),
   );
+  const assetState = useAssetUrlState(threadRef.environmentId, {
+    _tag: "workspace-file",
+    threadId: threadRef.threadId,
+    path: link.path,
+  });
+  const fileUrl = assetState._tag === "Success" ? assetState.url : null;
+  const dragProps = useNativeMediaDrag({
+    environmentId: threadRef.environmentId,
+    path: link.path,
+    url: fileUrl,
+    filename: label.fullName,
+    mimeType: "text/markdown",
+    enabled: Boolean(link.path || fileUrl),
+  });
 
   const failed = AsyncResult.isFailure(result);
   const preview = AsyncResult.isSuccess(result)
@@ -514,6 +528,9 @@ function InlineMarkdownThumbnailTile({
           <button
             type="button"
             aria-label={label.fullPath}
+            draggable={dragProps.draggable}
+            onPointerDown={dragProps.onPointerDown}
+            onDragStart={dragProps.onDragStart}
             onClick={() => useRightPanelStore.getState().openFile(threadRef, relativePath)}
             className={TILE_CLASS}
           />

@@ -1,9 +1,11 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
+  HTML_RENDER_NATIVE_MEASURE_SCRIPT,
   htmlRenderFileName,
   htmlRenderFrameHeight,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
+  readHtmlRenderContentHeight,
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
@@ -26,24 +28,39 @@ import { useHtmlRenderTheme } from "./htmlRenderTheme.ts";
 const ROW_BOTTOM_MARGIN = 8;
 const ACTION_ROW_HEIGHT = 32;
 const FULL_SCREEN_GUTTER = 16;
+const MAX_MEASURED_CONTENT_HEIGHTS = 200;
+
+const measuredContentHeights = new Map<string, number>();
+
+function contentHeightKey(attachmentId: string, width: number): string {
+  return `${attachmentId}:${Math.round(width)}`;
+}
+
+function rememberContentHeight(attachmentId: string, width: number, height: number) {
+  const key = contentHeightKey(attachmentId, width);
+  measuredContentHeights.delete(key);
+  measuredContentHeights.set(key, height);
+  if (measuredContentHeights.size > MAX_MEASURED_CONTENT_HEIGHTS) {
+    const oldest = measuredContentHeights.keys().next().value;
+    if (oldest !== undefined) measuredContentHeights.delete(oldest);
+  }
+}
 
 const OVERFLOW_MESSAGE_TYPE = "t3-html-render-overflow";
-
-// apps/mobile's HtmlRenderWebView: an inline frame reports whether its page overflows, and only
-// then takes scroll gestures from the timeline.
-const OVERFLOW_SCRIPT = `(function(){var last;function report(){var d=document.documentElement,b=document.body;var x=Math.max(d.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1,y=Math.max(d.scrollHeight,b?b.scrollHeight:0)>window.innerHeight+1,o=x+","+y;if(o===last)return;last=o;window.ReactNativeWebView.postMessage(JSON.stringify({type:${JSON.stringify(OVERFLOW_MESSAGE_TYPE)},x:x,y:y}));}report();if(window.ResizeObserver){var r=new ResizeObserver(report);r.observe(document.documentElement);if(document.body)r.observe(document.body);}window.addEventListener("resize",report);})();true;`;
 
 type Overflow = { readonly x: boolean; readonly y: boolean };
 
 const NO_OVERFLOW: Overflow = { x: false, y: false };
 
-function readOverflowMessage(data: string): Overflow | null {
-  let message: unknown;
+function parseMessage(data: string): unknown {
   try {
-    message = JSON.parse(data);
+    return JSON.parse(data);
   } catch {
     return null;
   }
+}
+
+function readOverflowMessage(message: unknown): Overflow | null {
   return typeof message === "object" &&
     message !== null &&
     "type" in message &&
@@ -73,6 +90,7 @@ function htmlRenderResource(attachmentId: string, title: string) {
 function HtmlRenderFrame(props: {
   readonly uri: string;
   readonly nested: boolean;
+  readonly onContentHeight?: (height: number) => void;
   readonly onLoadError?: () => void;
 }) {
   const theme = useHtmlRenderTheme();
@@ -115,7 +133,7 @@ function HtmlRenderFrame(props: {
         opensLinksExternally
         nested={props.nested}
         scrollEnabled={!props.nested || overflow.x || overflow.y}
-        {...(props.nested ? { injectedScript: OVERFLOW_SCRIPT } : {})}
+        {...(props.nested ? { injectedScript: HTML_RENDER_NATIVE_MEASURE_SCRIPT } : {})}
         onAttach={(send) => {
           post.current = send;
           return () => {
@@ -130,8 +148,16 @@ function HtmlRenderFrame(props: {
         onLoadError={() => props.onLoadError?.()}
         onTerminate={restart}
         onMessage={(data) => {
-          const next = props.nested ? readOverflowMessage(data) : null;
-          if (next !== null) setOverflow(next);
+          const message = parseMessage(data);
+          if (props.nested) {
+            const measured = readHtmlRenderContentHeight(message);
+            if (measured !== undefined) {
+              props.onContentHeight?.(measured);
+              return;
+            }
+            const next = readOverflowMessage(message);
+            if (next !== null) setOverflow(next);
+          }
         }}
       />
       {loaded ? null : (
@@ -164,7 +190,14 @@ export function TimelineHtmlRender(props: {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const width = useTimelineEmbedWidth();
   const { attachmentId, title } = props.render;
-  const height = htmlRenderFrameHeight(props.render, width);
+  const heightCacheKey = contentHeightKey(attachmentId, width);
+  const [measured, setMeasured] = useState<{ key: string; height: number } | null>(() => {
+    const cached = measuredContentHeights.get(heightCacheKey);
+    return cached !== undefined ? { key: heightCacheKey, height: cached } : null;
+  });
+  const contentHeight =
+    measured?.key === heightCacheKey ? measured.height : measuredContentHeights.get(heightCacheKey);
+  const height = htmlRenderFrameHeight(props.render, width, contentHeight);
   const resource = htmlRenderResource(attachmentId, title);
   const asset = useAssetUrlState(props.environmentId, resource);
   // Signed URLs are re-minted periodically; following them would reload the page.
@@ -229,6 +262,10 @@ export function TimelineHtmlRender(props: {
             key={`${uri}:${attempt}`}
             uri={uri}
             nested
+            onContentHeight={(nextHeight) => {
+              rememberContentHeight(attachmentId, width, nextHeight);
+              setMeasured({ key: heightCacheKey, height: nextHeight });
+            }}
             onLoadError={handleLoadError}
           />
         ) : failed || asset._tag === "Failure" ? (

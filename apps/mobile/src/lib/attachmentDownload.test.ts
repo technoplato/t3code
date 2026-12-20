@@ -135,6 +135,8 @@ describe("downloadAndShareAttachment", () => {
   it.each([
     ["../../résumé.pdf", "application/pdf", "résumé.pdf"],
     ["Generated clip", "video/mp4", "Generated clip.mp4"],
+    ["Santa Cutout", "image/svg+xml", "Santa Cutout.svg"],
+    ["Craft Guide", "text/html", "Craft Guide.html"],
   ])("uses a safe basename for %j (%s)", async (name, mimeType, expected) => {
     await downloadAndShareAttachment({
       ...input,

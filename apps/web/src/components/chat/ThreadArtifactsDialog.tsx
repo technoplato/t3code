@@ -123,6 +123,122 @@ export function ThreadArtifactsDialogHost() {
   );
 }
 
+const MAX_INLINE_DRAG_CHARS = 256_000;
+
+function inlineArtifactDragPayload(artifact: NonImageArtifact): {
+  readonly url: string;
+  readonly filename: string;
+  readonly mimeType: string;
+} | null {
+  const text =
+    artifact.kind === "code"
+      ? artifact.code
+      : artifact.kind === "diagram"
+        ? artifact.content
+        : artifact.content;
+  if (!text || text.length > MAX_INLINE_DRAG_CHARS) return null;
+  const stem =
+    artifact.title
+      .replace(/[\\/:*?"<>|]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80) || "artifact";
+  if (artifact.kind === "diagram" && artifact.format === "svg") {
+    return {
+      url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`,
+      filename: /\.svg$/i.test(stem) ? stem : `${stem}.svg`,
+      mimeType: "image/svg+xml",
+    };
+  }
+  if (artifact.kind === "markdown") {
+    return {
+      url: `data:text/markdown;charset=utf-8,${encodeURIComponent(text)}`,
+      filename: /\.(?:md|markdown)$/i.test(stem) ? stem : `${stem}.md`,
+      mimeType: "text/markdown",
+    };
+  }
+  const ext =
+    artifact.kind === "diagram" && artifact.format === "mermaid"
+      ? ".mmd"
+      : artifact.kind === "code" && artifact.language && /^[a-z0-9]{1,8}$/i.test(artifact.language)
+        ? `.${artifact.language.toLowerCase()}`
+        : ".txt";
+  return {
+    url: `data:text/plain;charset=utf-8,${encodeURIComponent(text)}`,
+    filename: /\.[a-z0-9]{1,8}$/i.test(stem) ? stem : `${stem}${ext}`,
+    mimeType: "text/plain",
+  };
+}
+
+function NonImageArtifactRow({
+  artifact,
+  threadRef,
+  selected,
+  onSelect,
+}: {
+  readonly artifact: NonImageArtifact;
+  readonly threadRef: ScopedThreadRef;
+  readonly selected: boolean;
+  readonly onSelect: () => void;
+}) {
+  const gt = useGT();
+  const assetState = useAssetUrlState(
+    artifact.path ? threadRef.environmentId : null,
+    artifact.path
+      ? {
+          _tag: "workspace-file",
+          threadId: threadRef.threadId,
+          path: artifact.path,
+        }
+      : null,
+  );
+  const inlineDrag = artifact.path ? null : inlineArtifactDragPayload(artifact);
+  const fileUrl = assetState._tag === "Success" ? assetState.url : null;
+  const dragProps = useNativeMediaDrag({
+    environmentId: artifact.path ? threadRef.environmentId : null,
+    path: artifact.path ?? null,
+    url: fileUrl ?? inlineDrag?.url ?? null,
+    filename: inlineDrag?.filename ?? artifact.title,
+    mimeType: inlineDrag?.mimeType,
+    enabled: Boolean(artifact.path || fileUrl || inlineDrag),
+  });
+  const Icon =
+    artifact.kind === "code" ? Code2Icon : artifact.kind === "diagram" ? GitForkIcon : FileTextIcon;
+  return (
+    <button
+      type="button"
+      draggable={dragProps.draggable}
+      onPointerDown={dragProps.onPointerDown}
+      onDragStart={dragProps.onDragStart}
+      onClick={onSelect}
+      className={cn(
+        "w-full cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-colors",
+        selected ? "border-primary/60 bg-primary/8" : "border-border/70 bg-card hover:bg-muted/50",
+      )}
+    >
+      <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+        <Icon className="size-3.5 shrink-0" />
+        <span className="font-medium uppercase">
+          {artifact.kind === "code"
+            ? artifact.language || "code"
+            : artifact.kind === "diagram"
+              ? artifact.format
+              : artifact.sourceType === "plan"
+                ? gt({ context: "artifact kind badge" })`Plan`
+                : "markdown"}
+        </span>
+        {(artifact.kind === "code" || artifact.kind === "markdown") && artifact.lineCount ? (
+          <span className="ml-auto tabular-nums">{gt`${{ count: artifact.lineCount }} lines`}</span>
+        ) : null}
+      </div>
+      <p className="mt-1 truncate text-xs font-medium text-foreground">{artifact.title}</p>
+      {artifact.subtitle && artifact.subtitle !== artifact.title ? (
+        <p className="truncate text-2xs text-muted-foreground">{artifact.subtitle}</p>
+      ) : null}
+    </button>
+  );
+}
+
 function ImageArtifactCard({
   artifact,
   onOpen,
@@ -670,55 +786,15 @@ function ThreadArtifactsDialog({
                       {gt`Code, Diagrams & Markdown (${{ count: filteredNonImages.length }})`}
                     </p>
                   ) : null}
-                  {filteredNonImages.map((artifact, index) => {
-                    const selected = index === effectiveSelectedIndex;
-                    const Icon =
-                      artifact.kind === "code"
-                        ? Code2Icon
-                        : artifact.kind === "diagram"
-                          ? GitForkIcon
-                          : FileTextIcon;
-                    return (
-                      <button
-                        key={artifact.id}
-                        type="button"
-                        onClick={() => setSelectedNonImageId(artifact.id)}
-                        className={cn(
-                          "w-full cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-colors",
-                          selected
-                            ? "border-primary/60 bg-primary/8"
-                            : "border-border/70 bg-card hover:bg-muted/50",
-                        )}
-                      >
-                        <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-                          <Icon className="size-3.5 shrink-0" />
-                          <span className="font-medium uppercase">
-                            {artifact.kind === "code"
-                              ? artifact.language || "code"
-                              : artifact.kind === "diagram"
-                                ? artifact.format
-                                : artifact.sourceType === "plan"
-                                  ? gt({ context: "artifact kind badge" })`Plan`
-                                  : "markdown"}
-                          </span>
-                          {(artifact.kind === "code" || artifact.kind === "markdown") &&
-                          artifact.lineCount ? (
-                            <span className="ml-auto tabular-nums">
-                              {gt`${{ count: artifact.lineCount }} lines`}
-                            </span>
-                          ) : null}
-                        </div>
-                        <p className="mt-1 truncate text-xs font-medium text-foreground">
-                          {artifact.title}
-                        </p>
-                        {artifact.subtitle && artifact.subtitle !== artifact.title ? (
-                          <p className="truncate text-2xs text-muted-foreground">
-                            {artifact.subtitle}
-                          </p>
-                        ) : null}
-                      </button>
-                    );
-                  })}
+                  {filteredNonImages.map((artifact, index) => (
+                    <NonImageArtifactRow
+                      key={artifact.id}
+                      artifact={artifact}
+                      threadRef={threadRef}
+                      selected={index === effectiveSelectedIndex}
+                      onSelect={() => setSelectedNonImageId(artifact.id)}
+                    />
+                  ))}
                 </div>
               ) : null}
             </div>
