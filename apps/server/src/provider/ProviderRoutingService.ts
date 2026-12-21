@@ -1,5 +1,6 @@
 import * as NodeOS from "node:os";
 import {
+  ClaudeSettings,
   type ModelRoutingActionInput,
   type ModelRoutingActionResult,
   type ModelRoutingCooldownEntry,
@@ -13,6 +14,7 @@ import {
   type ProviderInstanceConfig,
   ProviderInstanceId,
   type ProviderOptionSelection,
+  type ResolvedProviderInstanceEnvironment,
   resolveProjectProviderInstanceEnabled,
   SecretProviderId,
   SecretProviderKind,
@@ -20,6 +22,11 @@ import {
   type ServerProviderModel,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   activeCooldownFor,
   cooldownLookupKey,
@@ -37,6 +44,7 @@ import {
 } from "@t3tools/shared/modelRouting";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -47,20 +55,154 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import { ChildProcess } from "effect/process";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { forkParked } from "../serverActivation.ts";
+import * as ServerConfig from "../config.ts";
+import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import { hasMacOsKeychainItem } from "../secrets/macosKeychainDriver.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { makeClaudeEnvironment, mergeClaudeProcessEnvironment } from "./Drivers/ClaudeHome.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 
 const DEFAULT_MODEL_UNSUPPORTED_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_USAGE_LIMIT_FALLBACK_COOLDOWN_MS = 30 * 60 * 1000;
+const CREDIT_PROBE_OK_TTL_MS = 30 * 60 * 1000;
+const CREDIT_PROBE_UNAVAILABLE_COOLDOWN_MS = 5 * 60 * 1000;
+const CREDIT_PROBE_EXEC_TIMEOUT = Duration.seconds(15);
+const CREDIT_PROBE_DISPATCH_WAIT_TIMEOUT = Duration.seconds(10);
+const CREDIT_PROBE_CONCURRENCY = 5;
+const ROUTING_STATE_FILENAME = "model-routing-state.json";
 const KEYCHAIN_PROVIDER_ID = SecretProviderId.make("macos-keychain");
 const KEYCHAIN_PROVIDER_KIND = SecretProviderKind.make("macos_keychain");
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
 const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
+
+const CREDIT_EXHAUSTED_PROBE_PATTERN =
+  /credit balance|add funds|clau\.de\/add-funds|insufficient.*credit|billing_error|out of credit|spend limit|usage limit|rate.?limit/i;
+
+const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
+
+const PersistedCooldownSchema = Schema.Struct({
+  untilMs: Schema.Number,
+  reason: Schema.Literals(["usage_limit", "credit_exhausted", "model_unsupported"]),
+});
+
+const PersistedCreditProbeSchema = Schema.Struct({
+  status: Schema.Literals(["ok", "exhausted", "unavailable"]),
+  checkedAtMs: Schema.Number,
+  expiresAtMs: Schema.Number,
+  detail: Schema.optional(Schema.String),
+});
+
+const PersistedRoutingStateSchema = Schema.Struct({
+  version: Schema.Literal(1),
+  cooldowns: Schema.Record(Schema.String, PersistedCooldownSchema),
+  creditProbes: Schema.Record(Schema.String, PersistedCreditProbeSchema),
+});
+
+const PersistedRoutingStateJson = Schema.fromJsonString(PersistedRoutingStateSchema);
+const decodePersistedRoutingState = Schema.decodeUnknownOption(PersistedRoutingStateJson);
+const encodePersistedRoutingState = Schema.encodeEffect(PersistedRoutingStateJson);
+
+export type CreditLaneProbeOutcome =
+  | { readonly status: "ok" }
+  | {
+      readonly status: "exhausted";
+      readonly resetAt?: string | null | undefined;
+      readonly detail?: string | undefined;
+    }
+  | { readonly status: "unavailable"; readonly detail?: string | undefined };
+
+export interface CreditLaneProbeInput {
+  readonly instanceId: ProviderInstanceId;
+  readonly provider: ServerProvider;
+  readonly instanceConfig: ProviderInstanceConfig;
+}
+
+interface CreditProbeRecord {
+  readonly status: "ok" | "exhausted" | "unavailable";
+  readonly checkedAtMs: number;
+  readonly expiresAtMs: number;
+  readonly detail?: string | undefined;
+}
+
+function selectClaudeCreditProbeModel(provider: ServerProvider): string {
+  const haiku = provider.models.find((model) => /^claude-haiku/i.test(model.slug));
+  return haiku?.slug ?? "haiku";
+}
+
+/**
+ * Classifies `claude -p --output-format json` stdout/stderr for a credit-lane preflight check.
+ * Handles both single-object and array JSON outputs from Claude Code CLI.
+ */
+export function parseClaudeCreditProbeOutput(input: {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}): CreditLaneProbeOutcome {
+  let resultItem:
+    | {
+        readonly is_error?: unknown;
+        readonly api_error_status?: unknown;
+        readonly result?: unknown;
+        readonly errors?: unknown;
+      }
+    | undefined;
+
+  const trimmedStdout = input.stdout.trim();
+  if (trimmedStdout.length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(trimmedStdout);
+      if (Array.isArray(parsed)) {
+        resultItem = parsed.find(
+          (entry): entry is Record<string, unknown> =>
+            typeof entry === "object" &&
+            entry !== null &&
+            (entry as { readonly type?: unknown }).type === "result",
+        );
+      } else if (typeof parsed === "object" && parsed !== null) {
+        resultItem = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Fall through to raw text classification below.
+    }
+  }
+
+  const resultText = typeof resultItem?.result === "string" ? resultItem.result : "";
+  const errorEntries = Array.isArray(resultItem?.errors)
+    ? resultItem.errors.filter((entry): entry is string => typeof entry === "string")
+    : [];
+  const combinedText = [resultText, ...errorEntries, input.stderr, trimmedStdout]
+    .filter((part) => part.trim().length > 0)
+    .join("\n");
+  const detail = (resultText || errorEntries[0] || input.stderr.trim() || trimmedStdout)
+    .trim()
+    .slice(0, 240);
+
+  if (input.code === 0 && resultItem?.is_error !== true) {
+    return { status: "ok" };
+  }
+
+  const apiErrorStatus =
+    typeof resultItem?.api_error_status === "number" ? resultItem.api_error_status : null;
+  if (
+    apiErrorStatus === 402 ||
+    apiErrorStatus === 429 ||
+    CREDIT_EXHAUSTED_PROBE_PATTERN.test(combinedText)
+  ) {
+    return {
+      status: "exhausted",
+      ...(detail ? { detail } : {}),
+    };
+  }
+
+  return {
+    status: "unavailable",
+    ...(detail ? { detail } : {}),
+  };
+}
 
 const LocalCreditLaneSchema = Schema.Struct({
   account: Schema.String,
@@ -210,7 +352,15 @@ export class ProviderRoutingService extends Context.Service<
 
 export interface ProviderRoutingServiceOptions {
   readonly localAccountsConfigPath?: string | undefined;
+  readonly stateFilePath?: string | undefined;
   readonly disableBackgroundReconcile?: boolean | undefined;
+  readonly disableCreditProbing?: boolean | undefined;
+  readonly probeCreditLane?:
+    | ((input: CreditLaneProbeInput) => Effect.Effect<CreditLaneProbeOutcome>)
+    | undefined;
+  readonly onCreditProbeSettled?:
+    | ((instanceId: ProviderInstanceId, outcome: CreditLaneProbeOutcome) => Effect.Effect<void>)
+    | undefined;
 }
 
 const make = Effect.fn("ProviderRoutingService.make")(function* (
@@ -221,16 +371,92 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   const instanceRegistryOption = yield* Effect.serviceOption(
     ProviderInstanceRegistry.ProviderInstanceRegistry,
   );
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const secretResolverOption = yield* Effect.serviceOption(SecretResolver.SecretResolver);
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const serviceScope = yield* Effect.scope;
 
-  const cooldownsRef = yield* Ref.make<ReadonlyMap<string, RuntimeCooldown>>(new Map());
+  const stateFilePath =
+    options?.stateFilePath ??
+    Option.match(serverConfigOption, {
+      onNone: () => undefined,
+      onSome: (config) => path.join(config.stateDir, ROUTING_STATE_FILENAME),
+    });
+
+  const initialNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  const initialCooldowns = new Map<string, RuntimeCooldown>();
+  const initialCreditProbes = new Map<ProviderInstanceId, CreditProbeRecord>();
+
+  if (stateFilePath !== undefined) {
+    const rawState = yield* fs.readFileString(stateFilePath).pipe(Effect.orElseSucceed(() => ""));
+    const decodedState =
+      rawState.trim().length > 0 ? decodePersistedRoutingState(rawState) : Option.none();
+    if (Option.isSome(decodedState)) {
+      for (const [key, entry] of Object.entries(decodedState.value.cooldowns)) {
+        if (entry.untilMs > initialNowMs) {
+          initialCooldowns.set(key, entry);
+        }
+      }
+      for (const [instanceId, entry] of Object.entries(decodedState.value.creditProbes)) {
+        initialCreditProbes.set(ProviderInstanceId.make(instanceId), entry);
+      }
+    }
+  }
+
+  const cooldownsRef = yield* Ref.make<ReadonlyMap<string, RuntimeCooldown>>(initialCooldowns);
+  const creditProbesRef =
+    yield* Ref.make<ReadonlyMap<ProviderInstanceId, CreditProbeRecord>>(initialCreditProbes);
+  const inFlightCreditProbesRef = yield* Ref.make<
+    ReadonlyMap<ProviderInstanceId, Deferred.Deferred<CreditLaneProbeOutcome>>
+  >(new Map());
+  const persistLock = yield* Semaphore.make(1);
   const warmedAntigravityIds = new Set<ProviderInstanceId>();
   const reconcileLock = yield* Semaphore.make(1);
   const localAccountsPath =
     options?.localAccountsConfigPath ??
     path.join(realLoginHome(), "Scribe", "tools", "llm-accounts.json");
+
+  const persistState = persistLock.withPermits(1)(
+    Effect.gen(function* () {
+      if (stateFilePath === undefined) return;
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const cooldowns = yield* Ref.get(cooldownsRef);
+      const creditProbes = yield* Ref.get(creditProbesRef);
+
+      const serializedCooldowns: Record<string, RuntimeCooldown> = {};
+      for (const [key, entry] of cooldowns.entries()) {
+        if (entry.untilMs > nowMs) {
+          serializedCooldowns[key] = entry;
+        }
+      }
+      const serializedProbes: Record<string, CreditProbeRecord> = {};
+      for (const [instanceId, entry] of creditProbes.entries()) {
+        serializedProbes[String(instanceId)] = entry;
+      }
+
+      const payload = yield* encodePersistedRoutingState({
+        version: 1,
+        cooldowns: serializedCooldowns,
+        creditProbes: serializedProbes,
+      }).pipe(
+        Effect.map((encoded) => `${encoded}\n`),
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (payload === undefined) return;
+      yield* writeFileStringAtomically({ filePath: stateFilePath, contents: payload }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("ProviderRoutingService failed to persist routing state", {
+            stateFilePath,
+            cause,
+          }),
+        ),
+      );
+    }),
+  );
 
   const pruneCooldowns = Effect.fn("ProviderRoutingService.pruneCooldowns")(function* (
     nowMs: number,
@@ -255,25 +481,48 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   )(function* (input) {
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    const tier =
+      settings !== undefined
+        ? resolveInstanceRoutingTier(
+            input.instanceId,
+            settings.providerInstances[input.instanceId],
+            undefined,
+            settings.modelRouting,
+          )
+        : "subscription";
+    const effectiveReason =
+      tier === "credits" && input.reason === "usage_limit" ? "credit_exhausted" : input.reason;
     const creditCooldownMs = (settings?.modelRouting.apiCreditsCooldownMinutes ?? 60) * 60 * 1000;
     const parsedReset = parseIsoMs(input.resetAt);
     const defaultDurationMs =
-      input.reason === "model_unsupported"
+      effectiveReason === "model_unsupported"
         ? DEFAULT_MODEL_UNSUPPORTED_COOLDOWN_MS
-        : input.reason === "credit_exhausted"
+        : effectiveReason === "credit_exhausted"
           ? creditCooldownMs
           : DEFAULT_USAGE_LIMIT_FALLBACK_COOLDOWN_MS;
     const untilMs =
       parsedReset !== null && parsedReset > nowMs ? parsedReset : nowMs + defaultDurationMs;
     const key =
-      input.reason === "model_unsupported" && input.model
+      effectiveReason === "model_unsupported" && input.model
         ? cooldownLookupKey(input.instanceId, input.model)
         : cooldownLookupKey(input.instanceId);
     yield* Ref.update(cooldownsRef, (current) => {
       const next = new Map(current);
-      next.set(key, { untilMs, reason: input.reason });
+      next.set(key, { untilMs, reason: effectiveReason });
       return next;
     });
+    if (tier === "credits" && effectiveReason === "credit_exhausted") {
+      yield* Ref.update(creditProbesRef, (current) => {
+        const next = new Map(current);
+        next.set(input.instanceId, {
+          status: "exhausted",
+          checkedAtMs: nowMs,
+          expiresAtMs: untilMs,
+        });
+        return next;
+      });
+    }
+    yield* persistState;
   });
 
   const clearCooldown: ProviderRoutingServiceShape["clearCooldown"] = Effect.fn(
@@ -290,6 +539,298 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       }
       return next;
     });
+    yield* Ref.update(creditProbesRef, (current) => {
+      if (!instanceId) return new Map();
+      if (!current.has(instanceId)) return current;
+      const next = new Map(current);
+      next.delete(instanceId);
+      return next;
+    });
+    yield* persistState;
+  });
+
+  const defaultProbeCreditLane = Effect.fn("ProviderRoutingService.defaultProbeCreditLane")(
+    function* (input: CreditLaneProbeInput): Effect.fn.Return<CreditLaneProbeOutcome> {
+      if (input.provider.driver !== CLAUDE_DRIVER) {
+        return { status: "ok" };
+      }
+
+      const variables = input.instanceConfig.environment ?? [];
+      const secretReferences = variables.flatMap((variable) =>
+        typeof variable.value === "string" ? [] : [variable.value],
+      );
+      let secretValues: ReadonlyArray<string | undefined> = [];
+      if (secretReferences.length > 0) {
+        if (Option.isNone(secretResolverOption)) {
+          return { status: "unavailable", detail: "Secret resolver unavailable." };
+        }
+        secretValues = yield* secretResolverOption.value
+          .read(secretReferences)
+          .pipe(Effect.orElseSucceed(() => secretReferences.map(() => undefined)));
+      }
+
+      let secretIndex = 0;
+      const resolvedEnvironment: Array<ResolvedProviderInstanceEnvironment[number]> = [];
+      for (const variable of variables) {
+        if (typeof variable.value === "string") {
+          resolvedEnvironment.push({ ...variable, value: variable.value });
+          continue;
+        }
+        const secret = secretValues[secretIndex++];
+        if (secret === undefined || secret.trim().length === 0) {
+          return {
+            status: "unavailable",
+            detail: `Unreadable secret for ${variable.name}.`,
+          };
+        }
+        resolvedEnvironment.push({ ...variable, value: secret, sensitive: true });
+      }
+
+      const decodedConfig = decodeClaudeSettings(input.instanceConfig.config ?? {});
+      const claudeConfig = Option.isSome(decodedConfig)
+        ? decodedConfig.value
+        : { binaryPath: "claude", homePath: "" };
+      const homeDirectory = yield* HostProcess.HomeDirectory;
+      const hostEnvironment = yield* HostProcess.Environment;
+      const binaryPath = expandHomePath(claudeConfig.binaryPath, homeDirectory);
+      const baseEnv = yield* mergeClaudeProcessEnvironment(
+        { homePath: claudeConfig.homePath, enabled: true },
+        resolvedEnvironment,
+        hostEnvironment,
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+      );
+      const claudeEnv = yield* makeClaudeEnvironment(
+        { homePath: claudeConfig.homePath },
+        baseEnv,
+      ).pipe(Effect.provideService(Path.Path, path));
+      const probeEnv: NodeJS.ProcessEnv = {
+        ...claudeEnv,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        DISABLE_AUTOUPDATER: "1",
+        DISABLE_TELEMETRY: "1",
+      };
+      const probeCwd = Option.match(serverConfigOption, {
+        onNone: () => NodeOS.tmpdir(),
+        onSome: (config) => config.stateDir,
+      });
+      const probeModel = selectClaudeCreditProbeModel(input.provider);
+
+      const result = yield* spawnAndCollect(
+        binaryPath,
+        ChildProcess.make(
+          binaryPath,
+          [
+            "-p",
+            "OK",
+            "--model",
+            probeModel,
+            "--no-session-persistence",
+            "--tools",
+            "",
+            "--disable-slash-commands",
+            "--strict-mcp-config",
+            "--mcp-config",
+            '{"mcpServers":{}}',
+            "--setting-sources",
+            "",
+            "--output-format",
+            "json",
+          ],
+          { cwd: probeCwd, env: probeEnv },
+        ),
+      ).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.timeoutOption(CREDIT_PROBE_EXEC_TIMEOUT),
+        Effect.map((outcome) =>
+          Option.isSome(outcome)
+            ? parseClaudeCreditProbeOutput(outcome.value)
+            : ({
+                status: "unavailable",
+                detail: "Credit-lane preflight probe timed out.",
+              } satisfies CreditLaneProbeOutcome),
+        ),
+        Effect.orElseSucceed((): CreditLaneProbeOutcome => ({
+          status: "unavailable",
+          detail: "Credit-lane preflight probe failed to start.",
+        })),
+      );
+
+      return result;
+    },
+  );
+
+  const probeCreditLaneImpl = options?.probeCreditLane ?? defaultProbeCreditLane;
+
+  const probeCreditLane = Effect.fn("ProviderRoutingService.probeCreditLane")(function* (
+    input: CreditLaneProbeInput,
+  ): Effect.fn.Return<CreditLaneProbeOutcome> {
+    if (options?.disableCreditProbing === true) {
+      return { status: "ok" };
+    }
+
+    const newDeferred = yield* Deferred.make<CreditLaneProbeOutcome>();
+    const [existingDeferred, shouldRun] = yield* Ref.modify(
+      inFlightCreditProbesRef,
+      (
+        current,
+      ): readonly [
+        readonly [Deferred.Deferred<CreditLaneProbeOutcome>, boolean],
+        ReadonlyMap<ProviderInstanceId, Deferred.Deferred<CreditLaneProbeOutcome>>,
+      ] => {
+        const existing = current.get(input.instanceId);
+        if (existing !== undefined) {
+          return [[existing, false], current];
+        }
+        const next = new Map(current);
+        next.set(input.instanceId, newDeferred);
+        return [[newDeferred, true], next];
+      },
+    );
+
+    if (!shouldRun) {
+      return yield* Deferred.await(existingDeferred);
+    }
+
+    const runProbe = Effect.gen(function* () {
+      const outcome = yield* probeCreditLaneImpl(input).pipe(
+        Effect.orElseSucceed((): CreditLaneProbeOutcome => ({
+          status: "unavailable",
+          detail: "Credit-lane preflight probe failed.",
+        })),
+      );
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const creditCooldownMs = (settings?.modelRouting.apiCreditsCooldownMinutes ?? 60) * 60 * 1000;
+
+      if (outcome.status === "ok") {
+        yield* Ref.update(creditProbesRef, (current) => {
+          const next = new Map(current);
+          next.set(input.instanceId, {
+            status: "ok",
+            checkedAtMs: nowMs,
+            expiresAtMs: nowMs + CREDIT_PROBE_OK_TTL_MS,
+          });
+          return next;
+        });
+        yield* Ref.update(cooldownsRef, (current) => {
+          const key = cooldownLookupKey(input.instanceId);
+          if (!current.has(key)) return current;
+          const next = new Map(current);
+          next.delete(key);
+          return next;
+        });
+      } else {
+        const parsedReset = outcome.status === "exhausted" ? parseIsoMs(outcome.resetAt) : null;
+        const durationMs =
+          outcome.status === "exhausted"
+            ? creditCooldownMs
+            : Math.min(creditCooldownMs, CREDIT_PROBE_UNAVAILABLE_COOLDOWN_MS);
+        const untilMs =
+          parsedReset !== null && parsedReset > nowMs ? parsedReset : nowMs + durationMs;
+        yield* Ref.update(creditProbesRef, (current) => {
+          const next = new Map(current);
+          next.set(input.instanceId, {
+            status: outcome.status,
+            checkedAtMs: nowMs,
+            expiresAtMs: untilMs,
+            ...(outcome.detail ? { detail: outcome.detail } : {}),
+          });
+          return next;
+        });
+        yield* Ref.update(cooldownsRef, (current) => {
+          const next = new Map(current);
+          next.set(cooldownLookupKey(input.instanceId), {
+            untilMs,
+            reason: "credit_exhausted",
+          });
+          return next;
+        });
+      }
+
+      yield* persistState;
+      if (options?.onCreditProbeSettled !== undefined) {
+        yield* options.onCreditProbeSettled(input.instanceId, outcome).pipe(Effect.ignore);
+      }
+      return outcome;
+    }).pipe(
+      Effect.tap((outcome) => Deferred.succeed(newDeferred, outcome)),
+      Effect.onInterrupt(() =>
+        Deferred.succeed(newDeferred, {
+          status: "unavailable",
+          detail: "Credit-lane preflight probe interrupted.",
+        }).pipe(Effect.ignore),
+      ),
+      Effect.ensuring(
+        Ref.update(inFlightCreditProbesRef, (current) => {
+          if (current.get(input.instanceId) !== newDeferred) return current;
+          const next = new Map(current);
+          next.delete(input.instanceId);
+          return next;
+        }),
+      ),
+    );
+
+    return yield* runProbe;
+  });
+
+  const probeUnverifiedCreditLanes = Effect.fn("ProviderRoutingService.probeUnverifiedCreditLanes")(
+    function* (targets: ReadonlyArray<CreditLaneProbeInput>) {
+      if (targets.length === 0 || options?.disableCreditProbing === true) return;
+      yield* Effect.forEach(targets, (target) => probeCreditLane(target).pipe(Effect.asVoid), {
+        concurrency: CREDIT_PROBE_CONCURRENCY,
+        discard: true,
+      });
+    },
+  );
+
+  const forkBackgroundCreditProbes = Effect.fn("ProviderRoutingService.forkBackgroundCreditProbes")(
+    function* (targets: ReadonlyArray<CreditLaneProbeInput>) {
+      if (targets.length === 0 || options?.disableCreditProbing === true) return;
+      yield* Effect.forkIn(
+        withoutParentSpan(
+          probeUnverifiedCreditLanes(targets).pipe(Effect.ignoreCause({ log: true })),
+        ),
+        serviceScope,
+      );
+    },
+  );
+
+  const warmCreditLanes = Effect.fn("ProviderRoutingService.warmCreditLanes")(function* () {
+    if (options?.disableCreditProbing === true) return;
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    if (!settings?.modelRouting.enabled || !settings.modelRouting.preferApiCreditsFirst) {
+      return;
+    }
+    const providers = yield* providerRegistry.getProviders;
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const cooldowns = yield* pruneCooldowns(nowMs);
+    const probes = yield* Ref.get(creditProbesRef);
+
+    const targets: Array<CreditLaneProbeInput> = [];
+    for (const provider of providers) {
+      const instanceConfig = settings.providerInstances[provider.instanceId];
+      if (!instanceConfig || !provider.enabled || !provider.installed) continue;
+      if (provider.auth.status === "unauthenticated" || provider.availability === "unavailable") {
+        continue;
+      }
+      const tier = resolveInstanceRoutingTier(
+        provider.instanceId,
+        instanceConfig,
+        provider,
+        settings.modelRouting,
+      );
+      if (tier !== "credits") continue;
+      if (activeCooldownFor(cooldowns, provider.instanceId, "", nowMs) !== null) continue;
+      const existingProbe = probes.get(provider.instanceId);
+      if (existingProbe?.status === "ok" && existingProbe.expiresAtMs > nowMs) continue;
+      targets.push({ instanceId: provider.instanceId, provider, instanceConfig });
+    }
+
+    yield* probeUnverifiedCreditLanes(targets);
   });
 
   const resolveModelSelection: ProviderRoutingServiceShape["resolveModelSelection"] = Effect.fn(
@@ -347,8 +888,8 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
           );
 
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const cooldowns = yield* pruneCooldowns(nowMs);
-    const choice = selectRoutedInstance({
+    let cooldowns = yield* pruneCooldowns(nowMs);
+    let choice = selectRoutedInstance({
       model: input.modelSelection.model,
       driverKind: resolvedDriver,
       providers: eligibleProviders,
@@ -359,6 +900,108 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       preferStickyInstanceId: input.preferStickyInstanceId,
       excludeInstanceIds: input.excludeInstanceIds,
     });
+
+    if (
+      choice !== null &&
+      choice.tier === "credits" &&
+      choice.reason !== "fallback" &&
+      options?.disableCreditProbing !== true
+    ) {
+      const probes = yield* Ref.get(creditProbesRef);
+      const chosenProbe = probes.get(choice.instanceId);
+      const chosenFreshOk = chosenProbe?.status === "ok" && chosenProbe.expiresAtMs > nowMs;
+
+      if (!chosenFreshOk) {
+        const readyCreditCandidates = choice.candidates.filter(
+          (candidate) => candidate.tier === "credits" && candidate.cooldown === null,
+        );
+        const hasReadySubscriptionFallback = choice.candidates.some(
+          (candidate) =>
+            candidate.tier === "subscription" &&
+            candidate.cooldown === null &&
+            candidate.quota.status !== "exhausted",
+        );
+
+        const verifiedOkIds = new Set<ProviderInstanceId>();
+        const previouslyBadTargets: Array<CreditLaneProbeInput> = [];
+        const unverifiedTargets: Array<CreditLaneProbeInput> = [];
+
+        for (const candidate of readyCreditCandidates) {
+          const instanceConfig = settings.providerInstances[candidate.provider.instanceId];
+          if (!instanceConfig) continue;
+          const record = probes.get(candidate.provider.instanceId);
+          if (record?.status === "ok" && record.expiresAtMs > nowMs) {
+            verifiedOkIds.add(candidate.provider.instanceId);
+          } else if (record !== undefined && record.status !== "ok") {
+            previouslyBadTargets.push({
+              instanceId: candidate.provider.instanceId,
+              provider: candidate.provider,
+              instanceConfig,
+            });
+          } else {
+            unverifiedTargets.push({
+              instanceId: candidate.provider.instanceId,
+              provider: candidate.provider,
+              instanceConfig,
+            });
+          }
+        }
+
+        if (verifiedOkIds.size > 0) {
+          // Another credit lane is already verified funded; re-check stale/previously-bad ones in the background.
+          yield* forkBackgroundCreditProbes([...previouslyBadTargets, ...unverifiedTargets]);
+        } else if (unverifiedTargets.length === 0 && hasReadySubscriptionFallback) {
+          // Every ready credit lane was previously exhausted and just exited cooldown; re-probe silently
+          // in the background so this chat routes straight to a ready subscription without failing or stalling.
+          yield* forkBackgroundCreditProbes(previouslyBadTargets);
+        } else {
+          // Never-probed credit lanes (or no ready subscription fallback): probe before routing so the user's
+          // turn never fails across exhausted credit lanes.
+          const syncTargets =
+            hasReadySubscriptionFallback && unverifiedTargets.length > 0
+              ? unverifiedTargets
+              : [...unverifiedTargets, ...previouslyBadTargets];
+          if (hasReadySubscriptionFallback && previouslyBadTargets.length > 0) {
+            yield* forkBackgroundCreditProbes(previouslyBadTargets);
+          }
+          const probeEffect = probeUnverifiedCreditLanes(syncTargets);
+          if (hasReadySubscriptionFallback) {
+            yield* probeEffect.pipe(Effect.timeoutOption(CREDIT_PROBE_DISPATCH_WAIT_TIMEOUT));
+          } else {
+            yield* probeEffect;
+          }
+        }
+
+        const refreshedNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        cooldowns = yield* pruneCooldowns(refreshedNowMs);
+        const refreshedProbes = yield* Ref.get(creditProbesRef);
+        const hasAnyVerifiedCredit = readyCreditCandidates.some((candidate) => {
+          const record = refreshedProbes.get(candidate.provider.instanceId);
+          return record?.status === "ok" && record.expiresAtMs > refreshedNowMs;
+        });
+        const canExcludeUnverifiedCredits = hasAnyVerifiedCredit || hasReadySubscriptionFallback;
+        const mergedExclusions = new Set<ProviderInstanceId>(input.excludeInstanceIds ?? []);
+        for (const candidate of readyCreditCandidates) {
+          const record = refreshedProbes.get(candidate.provider.instanceId);
+          const isVerifiedOk = record?.status === "ok" && record.expiresAtMs > refreshedNowMs;
+          if (!isVerifiedOk && canExcludeUnverifiedCredits) {
+            mergedExclusions.add(candidate.provider.instanceId);
+          }
+        }
+
+        choice = selectRoutedInstance({
+          model: input.modelSelection.model,
+          driverKind: resolvedDriver,
+          providers: eligibleProviders,
+          providerInstances: settings.providerInstances,
+          routingSettings: settings.modelRouting,
+          nowMs: refreshedNowMs,
+          cooldowns,
+          preferStickyInstanceId: input.preferStickyInstanceId,
+          excludeInstanceIds: mergedExclusions,
+        });
+      }
+    }
 
     if (!choice) {
       return { modelSelection: input.modelSelection, routed: false, choice: null };
@@ -716,6 +1359,12 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     const cooldowns = yield* pruneCooldowns(nowMs);
+    const creditProbes = yield* Ref.get(creditProbesRef);
+
+    const isCreditLaneBlocked = (instanceId: ProviderInstanceId) => {
+      const probe = creditProbes.get(instanceId);
+      return probe !== undefined && probe.status !== "ok";
+    };
 
     const resolvedFamilies = resolveSotaModelFamilies({
       providers,
@@ -739,7 +1388,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
               if (activeCooldownFor(cooldowns, provider.instanceId, modelSlug, nowMs) !== null) {
                 return false;
               }
-              if (tier === "credits") return true;
+              if (tier === "credits") return !isCreditLaneBlocked(provider.instanceId);
               return evaluateRoutingQuota(provider, modelSlug, nowMs).status !== "exhausted";
             }).length;
 
@@ -769,10 +1418,11 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
         const excluded = tier === "excluded";
         const cooldown = cooldowns.get(cooldownLookupKey(provider.instanceId)) ?? null;
         const activeCooldown = cooldown && cooldown.untilMs > nowMs ? cooldown : null;
+        const creditBlocked = tier === "credits" && isCreditLaneBlocked(provider.instanceId);
         const quota =
           tier === "credits"
             ? {
-                status: "remaining" as const,
+                status: creditBlocked ? ("exhausted" as const) : ("remaining" as const),
                 remainingPercent: null,
                 allotmentResetAtMs: null,
                 weeklyResetAtMs: null,
@@ -798,7 +1448,8 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
           weeklyResetsAt:
             quota.allotmentResetAtMs !== null ? formatEpochIso(quota.allotmentResetAtMs) : null,
           cooldownUntil: activeCooldown ? formatEpochIso(activeCooldown.untilMs) : null,
-          cooldownReason: activeCooldown?.reason ?? null,
+          cooldownReason:
+            activeCooldown?.reason ?? (creditBlocked ? ("credit_exhausted" as const) : null),
         };
       })
       .toSorted((left, right) => {
@@ -838,11 +1489,19 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     switch (input.action) {
       case "clearCooldown":
         yield* clearCooldown(input.instanceId);
+        yield* Effect.forkIn(
+          withoutParentSpan(warmCreditLanes().pipe(Effect.ignoreCause({ log: true }))),
+          serviceScope,
+        );
         break;
       case "scanLocalCreditLanes":
         addedCreditLaneIds = yield* scanLocalCreditLanes;
         if (addedCreditLaneIds.length > 0) {
           yield* providerRegistry.refresh(CLAUDE_DRIVER).pipe(Effect.ignore);
+          yield* Effect.forkIn(
+            withoutParentSpan(warmCreditLanes().pipe(Effect.ignoreCause({ log: true }))),
+            serviceScope,
+          );
         }
         break;
       case "reconcileSota":
@@ -887,15 +1546,26 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
             Effect.logWarning("ProviderRoutingService boot SOTA reconcile failed", { cause }),
           ),
         );
+
+        yield* warmCreditLanes().pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("ProviderRoutingService boot credit-lane probe failed", { cause }),
+          ),
+        );
       }),
     );
 
     yield* forkParked(bootReconcile);
-    // Re-run SOTA auto-increment once provider snapshots update after boot / catalog refresh.
+    // Re-run SOTA auto-increment and probe any newly appeared credit lanes once provider snapshots settle.
     yield* forkParked(
       providerRegistry.streamChanges.pipe(
         Stream.debounce(Duration.seconds(3)),
-        Stream.runForEach(() => reconcileSotaSelections.pipe(Effect.ignoreCause({ log: true }))),
+        Stream.runForEach(() =>
+          reconcileSotaSelections.pipe(
+            Effect.andThen(warmCreditLanes()),
+            Effect.ignoreCause({ log: true }),
+          ),
+        ),
       ),
     );
   }
@@ -911,4 +1581,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   } satisfies ProviderRoutingServiceShape;
 });
 
-export const layer = Layer.effect(ProviderRoutingService, make());
+export const makeLayer = (options?: ProviderRoutingServiceOptions) =>
+  Layer.effect(ProviderRoutingService, make(options));
+
+export const layer = makeLayer();

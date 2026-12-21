@@ -86,6 +86,10 @@ export const hydrateCachedProvider = (input: {
     checkedAt: input.cachedProvider.checkedAt,
     slashCommands: input.cachedProvider.slashCommands,
     skills: input.cachedProvider.skills,
+    ...(input.fallbackProvider.usageLimits === undefined &&
+    input.cachedProvider.usageLimits !== undefined
+      ? { usageLimits: input.cachedProvider.usageLimits }
+      : {}),
   };
 
   return input.cachedProvider.message

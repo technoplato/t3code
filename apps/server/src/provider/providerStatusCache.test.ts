@@ -91,4 +91,46 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
       },
     );
   });
+
+  it("preserves cached usageLimits on boot unless fallback already carries usageLimits", () => {
+    const cachedUsageLimits: NonNullable<ServerProvider["usageLimits"]> = {
+      checkedAt: "2026-12-21T21:47:43.000Z",
+      windows: [
+        {
+          id: "seven_day",
+          kind: "weekly",
+          label: "Weekly",
+          usedPercent: 53,
+          resetsAt: "2026-12-25T07:00:00.000Z",
+        },
+        {
+          id: "seven_day_fable",
+          kind: "weekly",
+          label: "Fable weekly",
+          usedPercent: 100,
+          resetsAt: "2026-12-25T07:00:00.000Z",
+        },
+      ],
+    };
+    const cached = makeProvider(CODEX_DRIVER, { usageLimits: cachedUsageLimits });
+    const fallback = makeProvider(CODEX_DRIVER);
+
+    assert.deepStrictEqual(
+      hydrateCachedProvider({ cachedProvider: cached, fallbackProvider: fallback }).usageLimits,
+      cachedUsageLimits,
+    );
+
+    const needsAccessFallback = makeProvider(CODEX_DRIVER, {
+      usageLimits: {
+        checkedAt: "2026-12-21T21:50:00.000Z",
+        windows: [],
+        needsUsageAccess: true,
+      },
+    });
+    assert.deepStrictEqual(
+      hydrateCachedProvider({ cachedProvider: cached, fallbackProvider: needsAccessFallback })
+        .usageLimits,
+      needsAccessFallback.usageLimits,
+    );
+  });
 });

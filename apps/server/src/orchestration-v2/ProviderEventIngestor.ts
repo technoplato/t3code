@@ -991,14 +991,14 @@ export const layer: Layer.Layer<
                     ProviderRouting.ProviderRoutingService,
                   );
                   if (Option.isSome(routingOption)) {
+                    // `model_unsupported` needs the run's model slug (recorded by ProviderFailoverWorker)
+                    // so one unsupported model does not cool down the entire provider instance.
                     const reason =
                       failure.code === "credit_balance_exhausted"
                         ? ("credit_exhausted" as const)
                         : failure.class === "usage_limit"
                           ? ("usage_limit" as const)
-                          : failure.code === "model_unsupported"
-                            ? ("model_unsupported" as const)
-                            : null;
+                          : null;
                     if (reason !== null) {
                       yield* routingOption.value
                         .recordLimitHit({
