@@ -26,6 +26,7 @@ function parseArgs(argv) {
   let installedAppPath = "";
   let stagedAppPath = "";
   let stateDir = "";
+  let expectedCommit = "";
   let laptopHost = "laptop-self";
   let skipLaptop = false;
   let asJson = false;
@@ -38,6 +39,8 @@ function parseArgs(argv) {
       stagedAppPath = argv[++i];
     } else if (arg === "--state-dir" && argv[i + 1]) {
       stateDir = argv[++i];
+    } else if (arg === "--expected-commit" && argv[i + 1]) {
+      expectedCommit = argv[++i].trim();
     } else if (arg === "--product-name" && argv[i + 1]) {
       productName = argv[++i];
     } else if (arg === "--laptop" && argv[i + 1]) {
@@ -58,6 +61,7 @@ function parseArgs(argv) {
     stagedAppPath:
       stagedAppPath || NodePath.join(repoRoot, "release", "custom", "staged", `${productName}.app`),
     stateDir: stateDir || NodePath.join(NodeOS.homedir(), ".t3-custom", "userdata"),
+    expectedCommit,
     laptopHost: skipLaptop ? "" : laptopHost,
     asJson,
   };
@@ -115,7 +119,7 @@ function main() {
     console.log(`verify-mac-reinstall — read-only dry-run audit before swapping T3 Code (Custom)
 
 Usage:
-  node scripts/verify-mac-reinstall.mjs [--staged <path>] [--installed <path>] [--state-dir <path>] [--laptop <host> | --skip-laptop] [--json]`);
+  node scripts/verify-mac-reinstall.mjs [--staged <path>] [--installed <path>] [--expected-commit <sha>] [--state-dir <path>] [--laptop <host> | --skip-laptop] [--json]`);
     return;
   }
 
@@ -164,6 +168,21 @@ Usage:
         "bundle-identity-continuity",
         false,
         error instanceof Error ? error.message : String(error),
+      );
+    }
+
+    if (opts.expectedCommit) {
+      const actual = stagedIdentity.asarCommitHash ?? "";
+      const expected = opts.expectedCommit.toLowerCase();
+      const matched =
+        actual.length >= 7 &&
+        (actual.toLowerCase().startsWith(expected) || expected.startsWith(actual.toLowerCase()));
+      record(
+        "staged-commit-match",
+        matched,
+        matched
+          ? `Staged app.asar commit ${actual} matches expected ${opts.expectedCommit}`
+          : `Stale staged bundle: app.asar commit is "${actual || "missing"}", expected "${opts.expectedCommit}"`,
       );
     }
 
