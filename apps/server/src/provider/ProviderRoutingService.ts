@@ -70,7 +70,7 @@ const DEFAULT_MODEL_UNSUPPORTED_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_USAGE_LIMIT_FALLBACK_COOLDOWN_MS = 30 * 60 * 1000;
 const CREDIT_PROBE_OK_TTL_MS = 30 * 60 * 1000;
 const CREDIT_PROBE_UNAVAILABLE_COOLDOWN_MS = 5 * 60 * 1000;
-const CREDIT_PROBE_EXEC_TIMEOUT = Duration.seconds(15);
+const CREDIT_PROBE_EXEC_TIMEOUT = Duration.seconds(25);
 const CREDIT_PROBE_DISPATCH_WAIT_TIMEOUT = Duration.seconds(10);
 const CREDIT_PROBE_CONCURRENCY = 5;
 const ROUTING_STATE_FILENAME = "model-routing-state.json";
@@ -638,7 +638,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
             "--output-format",
             "json",
           ],
-          { cwd: probeCwd, env: probeEnv },
+          { cwd: probeCwd, env: probeEnv, stdin: "ignore" },
         ),
       ).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

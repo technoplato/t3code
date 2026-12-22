@@ -298,6 +298,8 @@ patchedDependencies:
   # Android: a Compose host that requests layout in a mount (a new screen's app bar) is laid out
   # before that frame is drawn, instead of a frame later.
   expo-modules-core@58.1.0: patches/expo-modules-core@58.1.0.patch
+  # iOS: 5s scan-modules timeout trips under parallel Release Xcode builds when the host is busy.
+  expo-modules-autolinking@58.1.0: patches/expo-modules-autolinking@58.1.0.patch
   # Observe the owned host exit independently of descendants retaining its stdio.
   "@muse-code/sdk@1.4.6": patches/@muse-code__sdk@1.4.6.patch
   app-builder-lib@26.16.1: patches/app-builder-lib@26.16.1.patch
