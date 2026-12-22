@@ -6,12 +6,14 @@ import type {
   ProviderInstanceId,
   ServerProvider,
   ServerProviderModel,
+  ServerSettings,
 } from "@t3tools/contracts";
 import {
   DEFAULT_VARIANT_CHOICE_ID,
   getModelSelectionStringOptionValue,
   getProviderOptionCurrentValue,
 } from "@t3tools/shared/model";
+import { arePooledRoutingInstances } from "@t3tools/shared/modelRouting";
 
 import { isReasoningSelect } from "./modelTraits.ts";
 import type { ThreadStructure } from "./state/models.ts";
@@ -30,6 +32,7 @@ export function resolvePendingHandoff(
   providers: ReadonlyArray<ServerProvider>,
   // `/clear` armed a fresh session for the next message.
   freshSession = false,
+  settings?: Pick<ServerSettings, "providerInstances" | "modelRouting"> | null,
 ): HandoffEndpoints | null {
   // A thread with an empty timeline has nothing to hand off. Any loaded row
   // counts: paging can leave a window of only tool rows.
@@ -59,6 +62,20 @@ export function resolvePendingHandoff(
       (run.startedAt !== null || (run.status === "starting" && run.contextHandoffId !== null)),
   )?.modelSelection;
   if (from === undefined || selection == null) return null;
+  // With unified routing enabled, the server keeps the thread sticky on its current pooled
+  // account (or routes across the same pool), so same-pool accounts never trigger a pending handoff.
+  if (
+    settings != null &&
+    arePooledRoutingInstances({
+      leftInstanceId: from.instanceId,
+      rightInstanceId: selection.instanceId,
+      providers,
+      providerInstances: settings.providerInstances,
+      routingSettings: settings.modelRouting,
+    })
+  ) {
+    return null;
+  }
   const source = providers.find((provider) => provider.instanceId === from.instanceId);
   const target = providers.find((provider) => provider.instanceId === selection.instanceId);
   const needsHandoff =

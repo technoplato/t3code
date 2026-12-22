@@ -321,7 +321,7 @@ export function compactBeforeSendTokens(input: {
   readonly settings: Pick<
     ServerSettings,
     "providerInstances" | "compactIdleThreads" | "idleCompaction"
-  >;
+  > & { readonly modelRouting?: ServerSettings["modelRouting"] | undefined };
   readonly text: string;
   readonly threadIdle: boolean;
   readonly now: string;
@@ -334,7 +334,18 @@ export function compactBeforeSendTokens(input: {
     COMPACT_COMMAND_PATTERN.test(input.text) ||
     resolveIdleCompaction(input.settings, provider.instanceId) === "off" ||
     !provider.slashCommands.some((command) => command.name === "compact") ||
-    resolvePendingHandoff(projection, input.selection, input.providers) !== null ||
+    resolvePendingHandoff(
+      projection,
+      input.selection,
+      input.providers,
+      false,
+      input.settings.modelRouting
+        ? {
+            providerInstances: input.settings.providerInstances,
+            modelRouting: input.settings.modelRouting,
+          }
+        : null,
+    ) !== null ||
     projection.runtimeRequests.some((request) => request.status === "pending") ||
     projection.runs.some((run) => run.status === "queued" && run.queueHeld === true) ||
     (!input.visibleTurnItems.some(

@@ -386,4 +386,72 @@ describe("buildUnifiedModelCatalog", () => {
     expect(getCustomHostedProviderIcon({ displayName: "Colab" })).toBe(colabIcon);
     expect(getCustomHostedProviderIcon({ displayName: "Modal" })).toBe(modalIcon);
   });
+
+  it("keeps an active thread sticky on its current pooled account when preferStickyInstanceId is set", () => {
+    const nowMs = Date.parse("2026-12-22T12:00:00.000Z");
+    const claudeCredits = provider({
+      id: "claude_credits_pp",
+      driver: CLAUDE,
+      models: [{ slug: "claude-opus-5-6", name: "Opus 5.6" }],
+    });
+    const claudeSub: ServerProvider = {
+      ...provider({
+        id: "claude_pp",
+        driver: CLAUDE,
+        models: [{ slug: "claude-opus-5-6", name: "Opus 5.6" }],
+      }),
+      usageLimits: {
+        checkedAt: "2026-12-22T12:00:00.000Z",
+        windows: [
+          {
+            id: "seven_day",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 10,
+            resetsAt: "2026-12-25T00:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const settings: Pick<
+      ServerSettings,
+      "modelRouting" | "providerInstances" | "projectSettingsOverrides" | "providerModelPreferences"
+    > = {
+      modelRouting: {
+        ...DEFAULT_SERVER_SETTINGS.modelRouting,
+        enabled: true,
+        preferApiCreditsFirst: true,
+      },
+      providerInstances: {
+        [claudeCredits.instanceId]: {
+          driver: CLAUDE,
+          routingTier: "credits",
+          enabled: true,
+        },
+        [claudeSub.instanceId]: {
+          driver: CLAUDE,
+          enabled: true,
+        },
+      },
+      projectSettingsOverrides: {},
+      providerModelPreferences: {},
+    };
+
+    const unsticky = buildUnifiedModelCatalog({
+      providers: [claudeCredits, claudeSub],
+      settings,
+      projectId: null,
+      nowMs,
+    });
+    expect(unsticky.models[0]?.instanceId).toBe(claudeCredits.instanceId);
+
+    const sticky = buildUnifiedModelCatalog({
+      providers: [claudeCredits, claudeSub],
+      settings,
+      projectId: null,
+      nowMs,
+      preferStickyInstanceId: claudeSub.instanceId,
+    });
+    expect(sticky.models[0]?.instanceId).toBe(claudeSub.instanceId);
+  });
 });

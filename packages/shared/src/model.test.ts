@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId, type ModelCapabilities } from "@t3tools/contracts";
+import {
+  DEFAULT_MODEL_ROUTING_SETTINGS,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ModelCapabilities,
+} from "@t3tools/contracts";
 
 import {
   applyClaudePromptEffortPrefix,
   buildExplicitProviderOptionSelectionsFromDescriptors,
   createModelCapabilities,
   createModelSelection,
+  draftModelPickMatchesThread,
   getProviderOptionDescriptors,
   readCustomModelEntries,
   modelSelectionsEqual,
@@ -206,5 +212,70 @@ describe("withImplicitFastModeDefault", () => {
     expect(withImplicitFastModeDefault(caps, [{ id: "fastMode", value: true }])).toEqual([
       { id: "fastMode", value: true },
     ]);
+  });
+});
+
+describe("draftModelPickMatchesThread", () => {
+  it("matches pooled routing picks routed to another account in the same pool", () => {
+    const claudeCredits = ProviderInstanceId.make("claude_credits_pp");
+    const claudeSub = ProviderInstanceId.make("claude_pp");
+    const claudeIe = ProviderInstanceId.make("claude_ie");
+    const antigravity = ProviderInstanceId.make("antigravity_2");
+    const settings = {
+      modelRouting: { ...DEFAULT_MODEL_ROUTING_SETTINGS, enabled: true },
+      providerInstances: {
+        [claudeCredits]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          routingTier: "credits" as const,
+          enabled: true,
+        },
+        [claudeSub]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+        },
+        [claudeIe]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+        },
+        [antigravity]: {
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+        },
+      },
+    };
+    const pick = createModelSelection(claudeCredits, "claude-opus-5-6", [
+      { id: "effort", value: "low" },
+    ]);
+    const routed = createModelSelection(claudeSub, "claude-opus-5-6", [
+      { id: "effort", value: "low" },
+    ]);
+
+    expect(draftModelPickMatchesThread(pick, routed, { settings })).toBe(true);
+    expect(
+      draftModelPickMatchesThread(
+        pick,
+        createModelSelection(claudeSub, "claude-opus-5-6", [{ id: "effort", value: "high" }]),
+        { settings },
+      ),
+    ).toBe(false);
+    expect(
+      draftModelPickMatchesThread(
+        createModelSelection(claudeIe, "claude-opus-5-6"),
+        createModelSelection(claudeSub, "claude-opus-5-6"),
+        { settings },
+      ),
+    ).toBe(false);
+    expect(
+      draftModelPickMatchesThread(
+        pick,
+        createModelSelection(antigravity, "claude-opus-5-6", [{ id: "effort", value: "low" }]),
+        { settings },
+      ),
+    ).toBe(false);
+    expect(
+      draftModelPickMatchesThread(pick, routed, {
+        settings: { ...settings, modelRouting: { ...settings.modelRouting, enabled: false } },
+      }),
+    ).toBe(false);
   });
 });

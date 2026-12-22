@@ -116,6 +116,7 @@ function computeModelOptions(
       managedPolicy: config.managedPolicy,
       projectId,
       nowMs: Date.now(),
+      preferStickyInstanceId: current?.instanceId,
     });
     if (unified.enabled && unified.models.length > 0) {
       const groupByKey = new Map(unified.groups.map((group) => [group.groupKey, group] as const));

@@ -377,6 +377,7 @@ export function useThreadComposerState(input: {
       : modelSelection,
     serverConfig?.providers ?? [],
     selectedDraft.freshContext === true,
+    serverConfig?.settings,
   );
   const runtimeMode = threadDraftSettings.runtimeMode ?? selectedThread?.runtimeMode ?? null;
   // Plan mode is not offered to users; every send runs in build mode.

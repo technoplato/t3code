@@ -7,10 +7,13 @@ import {
   ProviderInstanceId,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  type ServerProvider,
+  type ServerSettings,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { copySorted } from "./Array.ts";
+import { arePooledRoutingInstances } from "./modelRouting.ts";
 
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
 
@@ -111,11 +114,23 @@ export function modelSelectionsEqual(left: ModelSelection, right: ModelSelection
   );
 }
 
+export interface DraftModelPickMatchContext {
+  readonly providers?: ReadonlyArray<
+    Pick<ServerProvider, "instanceId" | "driver" | "displayName" | "auth">
+  >;
+  readonly settings?: Pick<ServerSettings, "providerInstances" | "modelRouting"> | undefined;
+}
+
 /**
  * Whether a composer's draft model pick is what the thread already runs. Web sends
  * `fastMode: false` for models with a fast toggle while mobile omits it, so off counts as unset.
+ * When unified routing is enabled, a pick routed to another account in the same pool still matches.
  */
-export function draftModelPickMatchesThread(pick: ModelSelection, thread: ModelSelection): boolean {
+export function draftModelPickMatchesThread(
+  pick: ModelSelection,
+  thread: ModelSelection,
+  context?: DraftModelPickMatchContext,
+): boolean {
   const withoutFastModeOff = (selection: ModelSelection) => {
     const fastMode = selection.options?.find((option) => option.id === "fastMode");
     return createModelSelection(selection.instanceId, selection.model, [
@@ -123,7 +138,28 @@ export function draftModelPickMatchesThread(pick: ModelSelection, thread: ModelS
       ...(fastMode !== undefined && fastMode.value !== false ? [fastMode] : []),
     ]);
   };
-  return modelSelectionsEqual(withoutFastModeOff(pick), withoutFastModeOff(thread));
+  const normalizedPick = withoutFastModeOff(pick);
+  const normalizedThread = withoutFastModeOff(thread);
+  if (modelSelectionsEqual(normalizedPick, normalizedThread)) {
+    return true;
+  }
+  const settings = context?.settings;
+  if (
+    settings === undefined ||
+    !arePooledRoutingInstances({
+      leftInstanceId: normalizedPick.instanceId,
+      rightInstanceId: normalizedThread.instanceId,
+      ...(context?.providers === undefined ? {} : { providers: context.providers }),
+      providerInstances: settings.providerInstances,
+      routingSettings: settings.modelRouting,
+    })
+  ) {
+    return false;
+  }
+  return modelSelectionsEqual(
+    { ...normalizedPick, instanceId: normalizedThread.instanceId },
+    normalizedThread,
+  );
 }
 
 /** Cursor ACP can default Fast to true; T3 requires a user selection. */

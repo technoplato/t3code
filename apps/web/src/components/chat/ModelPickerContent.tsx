@@ -727,6 +727,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         nowMs: quotaNow,
         includeAllModels: isSearching,
         lockedProvider,
+        preferStickyInstanceId: props.activeInstanceId,
       })
     : {
         enabled: false,

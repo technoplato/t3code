@@ -76,6 +76,19 @@ const MISSING_SIGNATURE_ERROR = errorPayload(
 const INVALID_SIGNATURE_ERROR = errorPayload(
   'Error 400, Message: {"type":"error","error":{"type":"invalid_request_error","message":"messages.3.content.0: Invalid `signature` in `thinking` block"}}, Status: INVALID_ARGUMENT, Details: []',
 );
+// Gemini rejects encrypted or malformed media (e.g., encrypted PDFs read into native history).
+const INVALID_MEDIA_JSON_ERROR = Buffer.concat([
+  Buffer.from([0x12, 0x6f]),
+  Buffer.from(
+    'INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.\u001a\u0080\u0001HTTP 400 Bad Request\n\n{"error":{"code":400,"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"cloudcode-pa.googleapis.com","metadata":{"error_number":"2011"},"reason":"INVALID_MEDIA"}],"message":"Unable to process input: the file or media data is empty, corrupted, or malformed.","status":"INVALID_ARGUMENT"}}',
+  ),
+]);
+const INVALID_MEDIA_STATUS_ERROR = Buffer.concat([
+  Buffer.from([0x12, 0x6f]),
+  Buffer.from(
+    "INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.",
+  ),
+]);
 const NOT_FOUND_ERROR = errorPayload(
   "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []",
 );
@@ -501,6 +514,16 @@ describe("watchAntigravityPromptOutcome", () => {
           [ERROR_MESSAGE, error],
         ]);
         assert.equal(outcome?.failure.code, "INVALID_THINKING_SIGNATURE");
+        assert.equal(outcome?.threadDisposition, "broken");
+      }
+      // Encrypted or corrupted media persisted in native history fails every later prompt.
+      for (const error of [INVALID_MEDIA_JSON_ERROR, INVALID_MEDIA_STATUS_ERROR]) {
+        const outcome = yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, error],
+        ]);
+        assert.equal(outcome?.failure.code, "INVALID_MEDIA");
+        assert.equal(outcome?.failure.retryable, true);
         assert.equal(outcome?.threadDisposition, "broken");
       }
       // A completed tool keeps its usage, and the turn still fails.

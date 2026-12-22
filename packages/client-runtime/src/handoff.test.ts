@@ -1,4 +1,6 @@
 import {
+  DEFAULT_MODEL_ROUTING_SETTINGS,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   type OrchestrationV2ThreadProjection,
@@ -93,6 +95,89 @@ describe("pending context handoff", () => {
     expect(resolvePendingHandoff(started, { instanceId: from, model: "source" }, [])?.from).toEqual(
       [{ instanceId: to, model: "first" }],
     );
+  });
+
+  it("suppresses phantom pending handoffs between accounts in the same unified routing pool", () => {
+    const claudeSub = ProviderInstanceId.make("claude_pp");
+    const claudeCredits = ProviderInstanceId.make("claude_credits_pp");
+    const claudeIe = ProviderInstanceId.make("claude_ie");
+    const antigravity = ProviderInstanceId.make("antigravity_2");
+    const claudeProjection = {
+      runs: [
+        {
+          ...run("routed", 1, claudeSub, "claude-opus-5-6"),
+          status: "starting",
+          contextHandoffId: "handoff-1",
+          startedAt: null,
+        },
+      ],
+      visibleTurnItems: [{ item: { type: "user_message" } }],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const settings = {
+      modelRouting: { ...DEFAULT_MODEL_ROUTING_SETTINGS, enabled: true },
+      providerInstances: {
+        [claudeSub]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+        [claudeCredits]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          routingTier: "credits" as const,
+          enabled: true,
+        },
+        [claudeIe]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+        [antigravity]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+      },
+    };
+    const providers = [
+      {
+        instanceId: claudeSub,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        auth: { status: "authenticated" },
+      },
+      {
+        instanceId: claudeCredits,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        auth: { status: "authenticated" },
+      },
+      {
+        instanceId: claudeIe,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        auth: { status: "authenticated" },
+      },
+      {
+        instanceId: antigravity,
+        driver: ProviderDriverKind.make("antigravity"),
+        auth: { status: "authenticated" },
+      },
+    ] as unknown as ReadonlyArray<ServerProvider>;
+
+    // Same unified Anthropic pool (subscription vs credits) -> no pending handoff.
+    expect(
+      resolvePendingHandoff(
+        claudeProjection,
+        { instanceId: claudeCredits, model: "claude-opus-5-6" },
+        providers,
+        false,
+        settings,
+      ),
+    ).toBeNull();
+    // Cross-driver (Anthropic -> Google) and excluded instances (claude_ie) still show a handoff.
+    expect(
+      resolvePendingHandoff(
+        claudeProjection,
+        { instanceId: antigravity, model: "gemini-4-neon" },
+        providers,
+        false,
+        settings,
+      )?.to.instanceId,
+    ).toBe(antigravity);
+    expect(
+      resolvePendingHandoff(
+        claudeProjection,
+        { instanceId: claudeIe, model: "claude-opus-5-6" },
+        providers,
+        false,
+        settings,
+      )?.to.instanceId,
+    ).toBe(claudeIe);
   });
 });
 

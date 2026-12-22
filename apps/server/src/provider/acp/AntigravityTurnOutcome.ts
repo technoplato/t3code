@@ -60,6 +60,10 @@ const QUOTA_EXHAUSTED = /\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/;
 // history, so every later prompt to that session fails the same way.
 const INVALID_THINKING_SIGNATURE =
   /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
+// Gemini rejects empty, corrupted, or encrypted media (such as encrypted PDFs read by a tool).
+// Antigravity keeps the media step in its native history, so every later prompt fails the same way.
+const INVALID_MEDIA =
+  /\breason"?\s*:\s*"?INVALID_MEDIA\b|Unable to process input: the file or media data is empty, corrupted, or malformed\./;
 const RESET_TIMESTAMP = /\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)/;
 const RESET_DELAY =
   /\bquotaResetDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]",}])/;
@@ -282,6 +286,18 @@ function turnFailure(
         message:
           "Antigravity's saved conversation can no longer be sent to the model. The next message starts a fresh Antigravity session with this thread's context.",
         code: "INVALID_THINKING_SIGNATURE",
+        retryable: true,
+      }),
+      threadDisposition: "broken",
+    };
+  }
+  if (INVALID_MEDIA.test(text)) {
+    return {
+      failure: makeProviderFailure({
+        class: "provider_error",
+        message:
+          "Antigravity's saved conversation contains unreadable or encrypted media that the model rejected. The next message starts a fresh Antigravity session with this thread's context.",
+        code: "INVALID_MEDIA",
         retryable: true,
       }),
       threadDisposition: "broken",

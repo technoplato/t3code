@@ -3205,6 +3205,7 @@ export default function ChatView(props: ChatViewProps) {
     pendingHandoffSelectionUsable ? pendingHandoffSelection : null,
     providerStatuses,
     freshSessionPending,
+    settings,
   );
   const compactThreadUnavailable =
     !canOperateThread ||

@@ -667,6 +667,7 @@ export function buildUnifiedMobileProviderGroups(input: {
     nowMs: input.nowMs,
     includeAllModels: input.includeAllModels === true,
     lockedProvider: lockedDriver,
+    preferStickyInstanceId: input.fallbackModelSelection?.instanceId,
   });
   if (!catalog.enabled || catalog.models.length === 0) {
     return null;

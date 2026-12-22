@@ -5984,6 +5984,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                       iconColor={iconSubtleColor}
                       surfaceColor={screenColor}
                       label={gt`Context handoff pending`}
+                      pending
                     />
                   ) : null}
                   {props.statusLines?.map((line) => (

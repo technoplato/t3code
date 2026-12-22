@@ -33,6 +33,7 @@ import {
   ThreadGroup,
   sameThreadGroup,
   EnvironmentContextRecord,
+  type ServerConfig,
   type ServerProvider,
   type ScopedProjectRef,
   type ScopedThreadRef,
@@ -4819,6 +4820,7 @@ export function subscribeComposerDraftModelReconciliation(input: {
     environmentId: EnvironmentId,
   ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentShellState, unknown>>;
   readonly pendingThreadIdsAtom: (environmentId: EnvironmentId) => Atom.Atom<ReadonlySet<ThreadId>>;
+  readonly configValueAtom?: (environmentId: EnvironmentId) => Atom.Atom<ServerConfig | null>;
 }): () => void {
   const draftsAtom = Atom.make(composerDraftStore.getState());
   const unsubscribeDrafts = composerDraftStore.subscribe((state) =>
@@ -4838,8 +4840,12 @@ export function subscribeComposerDraftModelReconciliation(input: {
       const ref = parseScopedThreadKey(key);
       const pick = draft.modelSelectionByProvider[draft.activeProvider];
       if (!ref || !pick || !threadKeys.has(key)) continue;
+      const config = input.configValueAtom ? get(input.configValueAtom(ref.environmentId)) : null;
+      const matchContext =
+        config === null ? undefined : { providers: config.providers, settings: config.settings };
       const thread = get(input.threadShellAtom(ref));
-      if (!thread || !draftModelPickMatchesThread(pick, thread.modelSelection)) continue;
+      if (!thread || !draftModelPickMatchesThread(pick, thread.modelSelection, matchContext))
+        continue;
       // The pick can match an old model while an earlier pick in flight still replaces it.
       if (get(input.pendingThreadIdsAtom(ref.environmentId)).has(ref.threadId)) continue;
       // Status and selection must come from the same emission; derived atoms can update apart.
@@ -4850,7 +4856,7 @@ export function subscribeComposerDraftModelReconciliation(input: {
       );
       if (
         authoritativeThread &&
-        draftModelPickMatchesThread(pick, authoritativeThread.modelSelection)
+        draftModelPickMatchesThread(pick, authoritativeThread.modelSelection, matchContext)
       ) {
         matches.push([key, draft]);
       }

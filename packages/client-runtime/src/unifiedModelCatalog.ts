@@ -194,6 +194,8 @@ export function buildUnifiedModelCatalog(input: {
   /** When searching, include non-curated models as well so users can still reach any model by query. */
   readonly includeAllModels?: boolean;
   readonly lockedProvider?: ProviderDriverKind | null;
+  /** Keep an existing thread sticky on its current pooled account when selecting within the same pool. */
+  readonly preferStickyInstanceId?: ProviderInstanceId | null | undefined;
 }): UnifiedModelCatalog {
   const routing: ModelRoutingSettings =
     input.settings.modelRouting ?? DEFAULT_MODEL_ROUTING_SETTINGS;
@@ -292,6 +294,7 @@ export function buildUnifiedModelCatalog(input: {
       providerInstances: input.settings.providerInstances,
       routingSettings: routing,
       nowMs: input.nowMs,
+      preferStickyInstanceId: input.preferStickyInstanceId,
     });
     const pooledQuota = summarizePooledQuotaForModel({
       providers: matching,

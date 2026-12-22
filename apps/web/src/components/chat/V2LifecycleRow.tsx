@@ -28,6 +28,8 @@ import {
   type HandoffTimelineRun,
   resolveModelSwitchChange,
 } from "@t3tools/client-runtime/handoff";
+import { isPooledRoutingInstance } from "@t3tools/client-runtime/unified-model-catalog";
+import { unifiedGroupLabelForDriver } from "@t3tools/shared/modelRouting";
 import {
   formatSubagentDisplayTitle,
   subagentCardDetail,
@@ -816,6 +818,16 @@ export function HandoffRow(props: {
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const derived = deriveProviderInstanceEntries(props.providers);
   const entries = settings ? applyProviderInstanceSettings(derived, settings, null) : derived;
+  const pendingToProvider = props.providers.find(
+    (provider) => provider.instanceId === to.instanceId,
+  );
+  const hidePendingToBadge =
+    props.pending === true &&
+    isPooledRoutingInstance({
+      instanceId: to.instanceId,
+      provider: pendingToProvider,
+      settings: settings ?? undefined,
+    });
   return (
     <TimelineSystemDivider
       label={props.pending ? gt`Context handoff pending` : gt`Context handoff`}
@@ -845,7 +857,12 @@ export function HandoffRow(props: {
             {fromEndpoints.length > 0 ? (
               <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
             ) : null}
-            <HandoffEndpoint entries={entries} instanceId={to.instanceId} model={to.model} />
+            <HandoffEndpoint
+              entries={entries}
+              instanceId={to.instanceId}
+              model={to.model}
+              hideBadge={hidePendingToBadge}
+            />
           </span>
         </span>
       }
@@ -857,9 +874,17 @@ function HandoffEndpoint(props: {
   readonly entries: ReadonlyArray<ProviderInstanceEntry>;
   readonly instanceId: ProviderInstanceId;
   readonly model?: string | undefined;
+  readonly hideBadge?: boolean;
 }) {
   const entry = props.entries.find((candidate) => candidate.instanceId === props.instanceId);
-  const showBadge = entry !== undefined && shouldShowInstanceBadge(entry, props.entries);
+  const showBadge =
+    props.hideBadge !== true &&
+    entry !== undefined &&
+    shouldShowInstanceBadge(entry, props.entries);
+  const accountLabel =
+    props.hideBadge === true && entry !== undefined
+      ? unifiedGroupLabelForDriver(entry.driverKind)
+      : (entry?.displayName ?? props.instanceId);
   const model = props.model?.trim();
   const providerModel =
     model === undefined || model.length === 0
@@ -902,7 +927,7 @@ function HandoffEndpoint(props: {
       }
       label={
         <>
-          {entry?.displayName ?? props.instanceId} · {label}
+          {accountLabel} · {label}
         </>
       }
     />

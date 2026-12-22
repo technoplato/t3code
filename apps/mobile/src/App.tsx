@@ -62,6 +62,7 @@ import { startMobileThreadScrollPositionSync } from "./state/thread-scroll-posit
 import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-drafts";
 import { environmentThreadShells, foregroundReturnsAtom, threadEnvironment } from "./state/threads";
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
+import { serverEnvironment } from "./state/server";
 import { OverlayPortalHost, OverlayPortalProvider } from "./components/ui/OverlayPortal";
 import { useControlTheme } from "./components/ui/useControlTheme";
 import { preloadWelcomeArt } from "./components/ui/WelcomeIntro";
@@ -328,6 +329,7 @@ const appServiceDisposers = [
     threadRefsAtom: environmentThreadShells.threadRefsAtom,
     shellStateAtom: environmentShell.stateAtom,
     pendingThreadIdsAtom: threadEnvironment.pendingThreadIdsAtom,
+    configValueAtom: serverEnvironment.configValueAtom,
   }),
   installAppearanceRuntime(),
   installAgentThreadRowLayout(),

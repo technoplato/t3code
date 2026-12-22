@@ -268,7 +268,7 @@ export function isCustomHostedProviderInstance(
   instanceConfig: ProviderInstanceConfig | undefined,
   provider: Pick<ServerProvider, "auth"> | undefined,
 ): boolean {
-  if (provider?.auth.endpoint !== undefined) return true;
+  if (provider?.auth?.endpoint !== undefined) return true;
   return hasCustomNonFirstPartyBaseUrl(instanceConfig);
 }
 
@@ -334,6 +334,34 @@ export function isInstanceExcludedFromRouting(
   if (instanceConfig?.routingTier === "excluded") return true;
   if (isCustomHostedProviderInstance(instanceConfig, provider)) return true;
   return matchesExcludedInstancePatterns(instanceId, instanceConfig, provider, routingSettings);
+}
+
+/**
+ * Returns true when unified model routing is enabled and both instances belong to the same
+ * non-excluded routing pool (same pooled driver such as `claudeAgent` or `antigravity`).
+ */
+export function arePooledRoutingInstances(input: {
+  readonly leftInstanceId: ProviderInstanceId;
+  readonly rightInstanceId: ProviderInstanceId;
+  readonly providers?: ReadonlyArray<
+    Pick<ServerProvider, "instanceId" | "driver" | "displayName" | "auth">
+  >;
+  readonly providerInstances: Readonly<Record<string, ProviderInstanceConfig>>;
+  readonly routingSettings: ModelRoutingSettings | undefined;
+}): boolean {
+  const routing = input.routingSettings;
+  if (!routing?.enabled) return false;
+  const resolvePoolDriver = (instanceId: ProviderInstanceId): string | null => {
+    const provider = input.providers?.find((candidate) => candidate.instanceId === instanceId);
+    const config = input.providerInstances[instanceId];
+    const driver = provider?.driver ?? config?.driver;
+    if (!driver || !POOLED_ROUTING_DRIVERS.has(driver)) return null;
+    if (isInstanceExcludedFromRouting(instanceId, config, provider, routing)) return null;
+    return driver;
+  };
+  const leftDriver = resolvePoolDriver(input.leftInstanceId);
+  if (leftDriver === null) return false;
+  return leftDriver === resolvePoolDriver(input.rightInstanceId);
 }
 
 const CLAUDE_SCOPED_WINDOW_PREFIX = "seven_day_";

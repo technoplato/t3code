@@ -12,6 +12,8 @@ import {
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
+import { isPooledRoutingInstance } from "@t3tools/client-runtime/unified-model-catalog";
+import { unifiedGroupLabelForDriver } from "@t3tools/shared/modelRouting";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import type {
   EnvironmentId,
@@ -169,6 +171,7 @@ export function ThreadHandoffDivider(props: {
   iconColor: ColorValue;
   surfaceColor: string;
   label: string;
+  pending?: boolean;
   failed?: boolean;
 }) {
   const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
@@ -190,6 +193,16 @@ export function ThreadHandoffDivider(props: {
     }),
     surfaceColor: props.surfaceColor,
   };
+  const pendingToProvider = config?.providers.find(
+    (provider) => provider.instanceId === endpoints.to.instanceId,
+  );
+  const hidePendingToBadge =
+    props.pending === true &&
+    isPooledRoutingInstance({
+      instanceId: endpoints.to.instanceId,
+      provider: pendingToProvider,
+      settings: config?.settings,
+    });
   return (
     <ThreadContextDivider
       label={props.label}
@@ -214,7 +227,7 @@ export function ThreadHandoffDivider(props: {
         {endpoints.from.length > 0 ? (
           <SymbolView name="arrow.right" size={12} tintColor={props.iconColor} />
         ) : null}
-        <HandoffEndpoint {...endpoints.to} {...endpointProps} />
+        <HandoffEndpoint {...endpoints.to} {...endpointProps} hideBadge={hidePendingToBadge} />
       </View>
     </ThreadContextDivider>
   );
@@ -225,6 +238,7 @@ function HandoffEndpoint(props: {
   model?: string | undefined;
   providers: ReadonlyArray<HandoffProvider>;
   surfaceColor: string;
+  hideBadge?: boolean;
 }) {
   const gt = useGT();
   const provider = props.providers.find((candidate) => candidate.instanceId === props.instanceId);
@@ -234,7 +248,16 @@ function HandoffEndpoint(props: {
     model?.name ??
     props.model ??
     (provider ? resolveProviderInstanceDisplayName(provider) : props.instanceId);
-  const showBadge = provider !== undefined && shouldShowInstanceBadge(provider, props.providers);
+  const showBadge =
+    props.hideBadge !== true &&
+    provider !== undefined &&
+    shouldShowInstanceBadge(provider, props.providers);
+  const accountLabel =
+    props.hideBadge === true && provider !== undefined
+      ? unifiedGroupLabelForDriver(provider.driver)
+      : provider
+        ? resolveProviderInstanceDisplayName(provider)
+        : props.instanceId;
   return (
     <Pressable
       accessibilityRole="button"
@@ -242,12 +265,7 @@ function HandoffEndpoint(props: {
       accessibilityHint={gt`Show provider account`}
       className="min-h-6 max-w-full flex-row items-center justify-center gap-1.5"
       hitSlop={{ top: 8, bottom: 8 }}
-      onPress={() =>
-        Dialog.alert(
-          label,
-          provider ? resolveProviderInstanceDisplayName(provider) : props.instanceId,
-        )
-      }
+      onPress={() => Dialog.alert(label, accountLabel)}
     >
       {showBadge && provider !== undefined ? (
         <ProviderInstanceIcon

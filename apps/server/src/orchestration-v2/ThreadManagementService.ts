@@ -934,7 +934,10 @@ const make = Effect.gen(function* () {
         );
     }
     if (command.type === "message.dispatch") {
-      if (String(command.commandId).startsWith("routing-failover:")) {
+      if (
+        String(command.commandId).startsWith("routing-failover:") ||
+        String(command.commandId).startsWith("session-recovery:")
+      ) {
         return Effect.succeed(command);
       }
       return orchestrator.getThreadRecords(command.threadId, ["runs"]).pipe(

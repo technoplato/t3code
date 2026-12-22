@@ -17,6 +17,14 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 const MAX_CONSECUTIVE_FAILOVERS = 8;
+const BROKEN_SESSION_RECOVERY_CODES = new Set(["INVALID_MEDIA", "INVALID_THINKING_SIGNATURE"]);
+
+function brokenSessionRecoveryPrompt(code: string): string {
+  if (code === "INVALID_MEDIA") {
+    return "Continue where you left off. Note: a binary file or media item in the previous provider session was unreadable or encrypted and rejected by the model, so inspect binary documents with text or CLI extraction tools instead of loading them directly.";
+  }
+  return "Continue where you left off.";
+}
 
 function classifyFailoverReason(
   failure: OrchestrationV2ProviderFailure,
@@ -50,16 +58,16 @@ export const layer = Layer.effectDiscard(
       const settings = yield* settingsService.getSettings.pipe(
         Effect.orElseSucceed(() => undefined),
       );
-      if (!settings?.modelRouting.enabled || !settings.modelRouting.autoFailoverOnLimit) {
+      if (!settings?.modelRouting.autoFailoverOnLimit) {
         return;
       }
 
       const projection = yield* orchestrator
-        .getThreadRecords(threadId, ["runs", "turnItems", "runtimeRequests"])
+        .getThreadRecords(threadId, ["runs", "turnItems", "runtimeRequests", "providerThreads"])
         .pipe(Effect.orElseSucceed(() => undefined));
       if (!projection) return;
 
-      const { thread, runs, turnItems, runtimeRequests } = projection;
+      const { thread, runs, turnItems, runtimeRequests, providerThreads } = projection;
       if (
         thread.archivedAt !== null ||
         thread.deletedAt !== null ||
@@ -82,6 +90,67 @@ export const layer = Layer.effectDiscard(
       );
       const latestError = errorItems.at(-1);
       if (!latestError || latestError.type !== "error") return;
+
+      const failureCode = latestError.failure.code;
+      if (failureCode !== null && BROKEN_SESSION_RECOVERY_CODES.has(failureCode)) {
+        const providerThread =
+          latestRun.providerThreadId === null
+            ? undefined
+            : providerThreads.find((candidate) => candidate.id === latestRun.providerThreadId);
+        const alreadyRecovery = String(latestRun.userMessageId).startsWith("session-recovery:");
+        const previousRun = sortedRuns.at(-2);
+        const previousRunAlsoBroken =
+          previousRun !== undefined &&
+          previousRun.status === "failed" &&
+          turnItems.some(
+            (item) =>
+              item.runId === previousRun.id &&
+              item.type === "error" &&
+              item.failure.code !== null &&
+              BROKEN_SESSION_RECOVERY_CODES.has(item.failure.code),
+          );
+        const latestUserMessage = turnItems.find(
+          (item) => item.runId === latestRun.id && item.type === "user_message",
+        );
+        const userSentAttachments =
+          latestUserMessage?.type === "user_message" && latestUserMessage.attachments.length > 0;
+        if (
+          providerThread?.status === "error" &&
+          !alreadyRecovery &&
+          !previousRunAlsoBroken &&
+          !userSentAttachments
+        ) {
+          const identity = `${thread.id}:${latestRun.id}`;
+          yield* threads
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`session-recovery:${identity}`),
+              messageId: MessageId.make(`session-recovery:${identity}`),
+              threadId: thread.id,
+              modelSelection: latestRun.modelSelection,
+              text: brokenSessionRecoveryPrompt(failureCode),
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "agent",
+              creationSource: "server",
+            })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("orchestration-v2.broken-session-recovery.dispatch-failed", {
+                  threadId: thread.id,
+                  runId: latestRun.id,
+                  code: failureCode,
+                  cause,
+                }),
+              ),
+            );
+        }
+        return;
+      }
+
+      if (!settings.modelRouting.enabled) {
+        return;
+      }
 
       const failedInstanceId = latestRun.providerInstanceId;
       const tier = resolveInstanceRoutingTier(
