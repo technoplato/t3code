@@ -281,6 +281,12 @@ export type DirectLiveActivityThreadInput = ProjectThreadAwarenessV2Input["threa
     | "latestRunCompletedAt"
     | "snoozedAt"
     | "snoozedUntil"
+  > &
+  Partial<
+    Pick<
+      OrchestrationV2ThreadShell,
+      "activityRunStartedAt" | "createdAt" | "latestRunRequestedAt" | "latestRunStartedAt"
+    >
   >;
 
 const DEFAULT_LIVE_ACTIVITY_RECENT_OUTCOME_MS = 10 * 60_000;
@@ -327,6 +333,22 @@ function liveActivityPhasePriority(phase: AgentAwarenessPhase): number {
   return 3;
 }
 
+/**
+ * Running and starting rows must sort by a timestamp that stays fixed while the agent steps,
+ * or every tool call shuffles row order and fires a priority-10 Live Activity redraw push.
+ */
+function liveActivityStableRunOrderMs(thread: DirectLiveActivityThreadInput): number {
+  const stableAt =
+    thread.activityRunStartedAt ??
+    thread.latestRunStartedAt ??
+    thread.latestRunRequestedAt ??
+    thread.createdAt ??
+    null;
+  if (stableAt === null) return 0;
+  const ms = DateTime.toEpochMillis(stableAt);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function isThreadSnoozedAt(
   thread: Pick<DirectLiveActivityThreadInput, "snoozedUntil">,
   atMs: number,
@@ -353,7 +375,12 @@ export function buildDirectLiveActivityAggregate(input: {
   const recentOutcomeWindowMs =
     input.recentOutcomeWindowMs ?? DEFAULT_LIVE_ACTIVITY_RECENT_OUTCOME_MS;
   const maxRows = input.maxRows ?? DEFAULT_LIVE_ACTIVITY_MAX_ROWS;
-  const rows: Array<DirectLiveActivityRow & { readonly sortUpdatedMs: number }> = [];
+  const rows: Array<
+    DirectLiveActivityRow & {
+      readonly sortUpdatedMs: number;
+      readonly sortOrderMs: number;
+    }
+  > = [];
   let activeCount = 0;
   let attentionCount = 0;
 
@@ -419,6 +446,11 @@ export function buildDirectLiveActivityAggregate(input: {
     }
 
     const updatedMs = Date.parse(projected.updatedAt);
+    const sortUpdatedMs = Number.isFinite(updatedMs) ? updatedMs : input.nowMs;
+    const sortOrderMs =
+      projected.phase === "running" || projected.phase === "starting"
+        ? liveActivityStableRunOrderMs(thread)
+        : sortUpdatedMs;
     rows.push({
       environmentId: projected.environmentId,
       threadId: projected.threadId,
@@ -429,14 +461,15 @@ export function buildDirectLiveActivityAggregate(input: {
       status: agentAwarenessPhaseStatus(projected.phase),
       updatedAt: projected.updatedAt,
       deepLink: projected.deepLink,
-      sortUpdatedMs: Number.isFinite(updatedMs) ? updatedMs : input.nowMs,
+      sortUpdatedMs,
+      sortOrderMs,
     });
   }
 
   rows.sort((a, b) => {
     const priorityDiff = liveActivityPhasePriority(a.phase) - liveActivityPhasePriority(b.phase);
     if (priorityDiff !== 0) return priorityDiff;
-    const timeDiff = b.sortUpdatedMs - a.sortUpdatedMs;
+    const timeDiff = b.sortOrderMs - a.sortOrderMs;
     if (timeDiff !== 0) return timeDiff;
     return a.threadId.localeCompare(b.threadId);
   });

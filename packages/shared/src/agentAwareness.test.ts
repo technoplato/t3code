@@ -400,4 +400,225 @@ describe("buildDirectLiveActivityAggregate", () => {
       ["done-unread", "completed", "Done"],
     ]);
   });
+
+  const aggregateSignature = (aggregate: ReturnType<typeof buildDirectLiveActivityAggregate>) =>
+    JSON.stringify({
+      activeCount: aggregate.activeCount,
+      subtitle: aggregate.subtitle,
+      activities: aggregate.activities.map((row) => [
+        row.threadId,
+        row.phase,
+        row.status,
+        row.threadTitle,
+        row.projectTitle,
+      ]),
+    });
+
+  it("keeps running row order and signature stable when running threads advance updatedAt", () => {
+    const envId = "env-1" as EnvironmentId;
+    const startedEarlier = DateTime.makeUnsafe("2026-05-22T12:00:00.000Z");
+    const startedLater = DateTime.makeUnsafe("2026-05-22T12:01:00.000Z");
+    const step1 = DateTime.makeUnsafe("2026-05-22T12:02:00.000Z");
+    const step2 = DateTime.makeUnsafe("2026-05-22T12:04:30.000Z");
+
+    const before = buildDirectLiveActivityAggregate({
+      nowMs,
+      items: [
+        {
+          environmentId: envId,
+          projectTitle: "t3code",
+          thread: makeThread("run-a", {
+            activityRunStartedAt: startedEarlier,
+            latestRunStartedAt: startedEarlier,
+            updatedAt: step1,
+          }),
+        },
+        {
+          environmentId: envId,
+          projectTitle: "t3code",
+          thread: makeThread("run-b", {
+            activityRunStartedAt: startedLater,
+            latestRunStartedAt: startedLater,
+            updatedAt: step1,
+          }),
+        },
+      ],
+    });
+
+    // Older-started run-a emits a newer step; order and signature must not change.
+    const after = buildDirectLiveActivityAggregate({
+      nowMs,
+      items: [
+        {
+          environmentId: envId,
+          projectTitle: "t3code",
+          thread: makeThread("run-a", {
+            activityRunStartedAt: startedEarlier,
+            latestRunStartedAt: startedEarlier,
+            updatedAt: step2,
+          }),
+        },
+        {
+          environmentId: envId,
+          projectTitle: "t3code",
+          thread: makeThread("run-b", {
+            activityRunStartedAt: startedLater,
+            latestRunStartedAt: startedLater,
+            updatedAt: step1,
+          }),
+        },
+      ],
+    });
+
+    expect(before.activities.map((r) => r.threadId)).toEqual(["run-b", "run-a"]);
+    expect(after.activities.map((r) => r.threadId)).toEqual(["run-b", "run-a"]);
+    expect(aggregateSignature(after)).toBe(aggregateSignature(before));
+  });
+
+  it("still changes signature when a thread starts, waits, fails, or finishes", () => {
+    const envId = "env-1" as EnvironmentId;
+    const t0 = DateTime.makeUnsafe("2026-05-22T12:00:00.000Z");
+    const t1 = DateTime.makeUnsafe("2026-05-22T12:01:00.000Z");
+    const t2 = DateTime.makeUnsafe("2026-05-22T12:02:00.000Z");
+    const t3 = DateTime.makeUnsafe("2026-05-22T12:03:00.000Z");
+
+    const baseItems = [
+      {
+        environmentId: envId,
+        projectTitle: "t3code",
+        thread: makeThread("run-a", { activityRunStartedAt: t0, updatedAt: t1 }),
+      },
+      {
+        environmentId: envId,
+        projectTitle: "t3code",
+        thread: makeThread("run-b", { activityRunStartedAt: t1, updatedAt: t1 }),
+      },
+    ];
+    const baseSig = aggregateSignature(
+      buildDirectLiveActivityAggregate({ nowMs, items: baseItems }),
+    );
+
+    // 1. A third thread starts.
+    const startedSig = aggregateSignature(
+      buildDirectLiveActivityAggregate({
+        nowMs,
+        items: [
+          ...baseItems,
+          {
+            environmentId: envId,
+            projectTitle: "t3code",
+            thread: makeThread("run-c", {
+              status: "starting",
+              activityRunStartedAt: t2,
+              updatedAt: t2,
+            }),
+          },
+        ],
+      }),
+    );
+    expect(startedSig).not.toBe(baseSig);
+
+    // 2. A running thread waits for approval.
+    const waitingAgg = buildDirectLiveActivityAggregate({
+      nowMs,
+      items: [
+        {
+          environmentId: envId,
+          projectTitle: "t3code",
+          thread: makeThread("run-a", {
+            activityRunStartedAt: t0,
+            updatedAt: t2,
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("req-wait"),
+              kind: "command",
+              createdAt: t2,
+            },
+          }),
+        },
+        baseItems[1]!,
+      ],
+    });
+    expect(waitingAgg.activities[0]?.threadId).toBe("run-a");
+    expect(aggregateSignature(waitingAgg)).not.toBe(baseSig);
+
+    // 3. A running thread fails.
+    const failedAgg = buildDirectLiveActivityAggregate({
+      nowMs,
+      items: [
+        {
+          environmentId: envId,
+          projectTitle: "t3code",
+          thread: makeThread("run-a", {
+            status: "failed",
+            latestRunCompletedAt: t2,
+            updatedAt: t2,
+          }),
+        },
+        baseItems[1]!,
+      ],
+    });
+    expect(failedAgg.activities[0]?.threadId).toBe("run-a");
+    expect(aggregateSignature(failedAgg)).not.toBe(baseSig);
+
+    // 4. A running thread finishes.
+    const finishedAgg = buildDirectLiveActivityAggregate({
+      nowMs,
+      items: [
+        {
+          environmentId: envId,
+          projectTitle: "t3code",
+          thread: makeThread("run-a", {
+            status: "completed",
+            latestRunCompletedAt: t3,
+            updatedAt: t3,
+          }),
+        },
+        baseItems[1]!,
+      ],
+    });
+    expect(finishedAgg.activeCount).toBe(1);
+    expect(aggregateSignature(finishedAgg)).not.toBe(baseSig);
+  });
+
+  it("keeps the same five visible rows when more than five running threads only advance updatedAt", () => {
+    const envId = "env-1" as EnvironmentId;
+    const mk = (index: number, updatedSec: number) => ({
+      environmentId: envId,
+      projectTitle: "t3code",
+      thread: makeThread(`run-${index}`, {
+        activityRunStartedAt: DateTime.makeUnsafe(`2026-05-22T12:00:0${index}.000Z`),
+        updatedAt: DateTime.makeUnsafe(
+          `2026-05-22T12:03:${String(updatedSec).padStart(2, "0")}.000Z`,
+        ),
+      }),
+    });
+
+    const initial = buildDirectLiveActivityAggregate({
+      nowMs,
+      items: [mk(1, 10), mk(2, 10), mk(3, 10), mk(4, 10), mk(5, 10), mk(6, 10), mk(7, 10)],
+    });
+
+    // Hidden threads run-1 and run-2 plus older visible run-3 step most recently.
+    const afterSteps = buildDirectLiveActivityAggregate({
+      nowMs,
+      items: [mk(1, 59), mk(2, 58), mk(3, 57), mk(4, 10), mk(5, 10), mk(6, 10), mk(7, 10)],
+    });
+
+    expect(initial.activeCount).toBe(7);
+    expect(initial.activities.map((r) => r.threadId)).toEqual([
+      "run-7",
+      "run-6",
+      "run-5",
+      "run-4",
+      "run-3",
+    ]);
+    expect(afterSteps.activities.map((r) => r.threadId)).toEqual([
+      "run-7",
+      "run-6",
+      "run-5",
+      "run-4",
+      "run-3",
+    ]);
+    expect(aggregateSignature(afterSteps)).toBe(aggregateSignature(initial));
+  });
 });

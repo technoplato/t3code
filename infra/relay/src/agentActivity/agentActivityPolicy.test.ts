@@ -53,6 +53,19 @@ describe("shared agent activity policy", () => {
     },
   );
 
+  it("keeps running rows in a stable order when updatedAt order changes", () => {
+    const rows = Array.from({ length: 6 }, (_, i) => ({
+      ...state,
+      threadId: ThreadId.make(`running-${i}`),
+      updatedAt: `1970-01-01T00:00:0${i}.000Z`,
+    }));
+    const first = aggregate(rows);
+    const shuffled = aggregate([rows[5]!, rows[2]!, rows[0]!, rows[4]!, rows[1]!, rows[3]!]);
+    expect(shuffled.activities.map((row) => row.threadId)).toEqual(
+      first.activities.map((row) => row.threadId),
+    );
+  });
+
   it("allows fresh unobserved completions for events, but not reconciliation or repeats", () => {
     const previousAggregate = aggregate([
       { ...state, threadId: ThreadId.make("old"), phase: "completed" },

@@ -117,7 +117,17 @@ export function makeAggregateState(input: {
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const displayedStates = [
     ...activeStates
-      .toSorted((a, b) => activityPhasePriority(a.phase) - activityPhasePriority(b.phase))
+      .toSorted((a, b) => {
+        const priorityDiff = activityPhasePriority(a.phase) - activityPhasePriority(b.phase);
+        if (priorityDiff !== 0) return priorityDiff;
+        // Keep running/starting rows in a stable order so heartbeats do not shuffle the card.
+        if (activityPhasePriority(a.phase) === 2) {
+          const envDiff = a.environmentId.localeCompare(b.environmentId);
+          if (envDiff !== 0) return envDiff;
+          return a.threadId.localeCompare(b.threadId);
+        }
+        return 0;
+      })
       .slice(0, MAX_ACTIVITY_ROWS),
     ...recentTerminalStates,
   ].slice(0, MAX_ACTIVITY_ROWS);
