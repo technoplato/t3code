@@ -378,4 +378,80 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
       }),
     );
   });
+
+  it.effect(
+    "keeps silent background watchers (completionWake=never) quiet across acks and follow-ups while preserving actionable child sends",
+    () => {
+      const silentStory = Story.make({ name: "silent-watcher" });
+      const parent = Thread.ref("silent-watcher-parent");
+      const child = Thread.ref("silent-watcher-child");
+      return silentStory(
+        Story.runningTurn(parent, "start silent scribe tail"),
+        Story.when(
+          Thread.delegate(parent, "watch speech silently", {
+            as: child,
+            completionWake: "never",
+          }),
+        ),
+        Story.turnStarts(child, /watch speech silently/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        // Initial startup ack never creates a parent subagent timeline card or wake.
+        Story.emit(Provider.assistantMessage(child, "ack")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.runs(parent, ["completed"]),
+        Story.projection(parent, (p) => {
+          assert.lengthOf(p.subagents, 1);
+          assert.equal(p.subagents[0]?.completionWake, "never");
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "disposed");
+          assert.isEmpty(p.turnItems.filter((item) => item.type === "subagent"));
+          assert.isFalse(p.messages.some((message) => message.delegatedCompletion !== undefined));
+        }),
+
+        // Silent speech batch follow-ups never spawn new parent subagent tasks or wake parent.
+        Story.when(
+          Thread.send(child, "[scribe-tail batch] filler 1", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: parent,
+            silent: true,
+          }),
+        ),
+        Story.turnStarts(child, /filler 1/),
+        Story.emit(Provider.assistantMessage(child, "ack")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        // Even a non-silent follow-up to a completionWake=never child stays silent on the parent.
+        Story.when(
+          Thread.send(child, "[scribe-tail batch] filler 2", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: parent,
+          }),
+        ),
+        Story.turnStarts(child, /filler 2/),
+        Story.emit(Provider.assistantMessage(child, "ack")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.runs(parent, ["completed"]),
+        Story.projection(parent, (p) => {
+          assert.lengthOf(p.subagents, 1);
+          assert.isEmpty(p.turnItems.filter((item) => item.type === "subagent"));
+          assert.isFalse(p.messages.some((message) => message.delegatedCompletion !== undefined));
+        }),
+
+        // An explicit actionable send from the child still wakes the parent once.
+        Story.when(
+          Thread.send(parent, "[Scribe Live Tail · Ask] Fix the backdrop", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: child,
+          }),
+        ),
+        Story.turnStarts(parent, /Fix the backdrop/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.runs(parent, ["completed", "completed"]),
+      );
+    },
+  );
 });

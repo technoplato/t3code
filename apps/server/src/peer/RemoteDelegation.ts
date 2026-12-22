@@ -109,7 +109,7 @@ export class RemoteDelegation extends Context.Service<
     readonly followUp: (
       scope: McpInvocationContext.McpInvocationScope,
       environmentId: EnvironmentId,
-      request: Pick<OrchestratorMcpThreadSendInput, "message" | "clientRequestId">,
+      request: Pick<OrchestratorMcpThreadSendInput, "message" | "clientRequestId" | "silent">,
       sent: OrchestratorMcpThreadSendResult,
     ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
     /**
@@ -420,7 +420,8 @@ const make = Effect.gen(function* () {
           driver: ProviderDriverKind.make("remote"),
           modelSelection: launched.modelSelection,
           remoteChild,
-          completionWake: input.mode === "wait" ? "settled_only" : "always",
+          completionWake:
+            input.silent === true ? "never" : input.mode === "wait" ? "settled_only" : "always",
         })
         .pipe(
           // The cause goes to the log; the caller learns only that recording failed.
@@ -474,7 +475,11 @@ const make = Effect.gen(function* () {
   const followUp: RemoteDelegation["Service"]["followUp"] = Effect.fn("RemoteDelegation.followUp")(
     function* (scope, environmentId, request, sent) {
       // A steer joins a run that is already some task's, or no one's.
-      if (scope.thread === undefined || (sent.delivery !== "started" && sent.delivery !== "queued"))
+      if (
+        scope.thread === undefined ||
+        request.silent === true ||
+        (sent.delivery !== "started" && sent.delivery !== "queued")
+      )
         return sent;
       const parentThreadId = scope.thread.threadId;
       const parent = yield* threads
@@ -488,6 +493,7 @@ const make = Effect.gen(function* () {
       const parentRun = parent === undefined ? null : followUpOwnerRun(parent.runs);
       if (
         finished?.remoteChild === undefined ||
+        finished.completionWake === "never" ||
         finished.model === null ||
         parentRun === null ||
         parentRun.rootNodeId === null

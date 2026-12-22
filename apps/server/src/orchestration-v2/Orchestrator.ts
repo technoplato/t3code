@@ -990,7 +990,11 @@ function threadCreateInitialMessage(
 function mayStartSubagentFollowup(
   command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
 ): boolean {
-  if (command.scheduledTaskId !== undefined || command.restartContinuationOfRunId !== undefined)
+  if (
+    command.silent === true ||
+    command.scheduledTaskId !== undefined ||
+    command.restartContinuationOfRunId !== undefined
+  )
     return false;
   if (isCompactionCommandMessage({ role: "user", ...command })) return false;
   if (command.notification !== undefined)
@@ -2546,6 +2550,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (task) =>
                 task.origin === "app_owned" &&
                 task.runId === parentRun.id &&
+                task.completionWake !== "never" &&
                 task.completionDelivery?.state === "pending" &&
                 isTerminalDelegatedTaskStatus(task.status) &&
                 (!parentIsLive || task.completionWake === "always"),
@@ -11270,16 +11275,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: task,
       });
-      yield* emitEvent({
-        type: "turn-item.updated",
-        threadId: command.parentThreadId,
-        runId: parentRun.id,
-        nodeId: taskNodeId,
-        driver: targetAdapter.driver,
-        providerInstanceId: command.modelSelection.instanceId,
-        occurredAt: now,
-        payload: taskTurnItem,
-      });
+      if (command.completionWake !== "never") {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.parentThreadId,
+          runId: parentRun.id,
+          nodeId: taskNodeId,
+          driver: targetAdapter.driver,
+          providerInstanceId: command.modelSelection.instanceId,
+          occurredAt: now,
+          payload: taskTurnItem,
+        });
+      }
 
       const childMessageCommand = {
         type: "message.dispatch",
@@ -11322,7 +11329,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         targetThreadId: childThreadId,
         sourcePoint: {
           ...contextSourcePointForRun(parentProjection, parentRun),
-          turnItemId: taskTurnItemId,
+          ...(command.completionWake === "never" ? {} : { turnItemId: taskTurnItemId }),
         },
         basePoint: null,
         sourceProviderInstanceId: parentRun.providerInstanceId,
@@ -11431,7 +11438,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         task.childThreadId === child.id &&
         task.id === (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined),
     );
-    if (original === undefined || original.result === null) return;
+    if (original === undefined || original.result === null || original.completionWake === "never")
+      return;
     const openFollowup = parent.subagents.find(
       (task) =>
         task.id === latestFollowupId &&
@@ -11880,35 +11888,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updatedAt: now,
       },
     });
-    yield* emitEvent({
-      ...common,
-      type: "turn-item.updated",
-      payload: {
-        id: taskTurnItemId,
-        threadId: command.parentThreadId,
-        runId: parentRun.id,
-        nodeId: taskNodeId,
-        providerThreadId: parentRun.providerThreadId,
-        providerTurnId: providerTurnForRun(parentProjection, parentRun)?.id ?? null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: yield* nextTurnItemOrdinal(parentProjection),
-        status,
-        title: command.title ?? taskTitle,
-        startedAt: now,
-        completedAt: null,
-        updatedAt: now,
-        type: "subagent",
-        subagentId: taskNodeId,
-        origin: "app_owned",
-        driver: command.driver,
-        providerInstanceId: command.modelSelection.instanceId,
-        childThreadId: null,
-        remoteChild: command.remoteChild,
-        prompt: command.task,
-        result: null,
-      },
-    });
+    if (command.completionWake !== "never") {
+      yield* emitEvent({
+        ...common,
+        type: "turn-item.updated",
+        payload: {
+          id: taskTurnItemId,
+          threadId: command.parentThreadId,
+          runId: parentRun.id,
+          nodeId: taskNodeId,
+          providerThreadId: parentRun.providerThreadId,
+          providerTurnId: providerTurnForRun(parentProjection, parentRun)?.id ?? null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: yield* nextTurnItemOrdinal(parentProjection),
+          status,
+          title: command.title ?? taskTitle,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          type: "subagent",
+          subagentId: taskNodeId,
+          origin: "app_owned",
+          driver: command.driver,
+          providerInstanceId: command.modelSelection.instanceId,
+          childThreadId: null,
+          remoteChild: command.remoteChild,
+          prompt: command.task,
+          result: null,
+        },
+      });
+    }
   });
 
   /**
@@ -16943,6 +16953,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         offer: false,
       };
     }
+    if (input.task.completionWake === "never" || input.updatedTask.completionWake === "never") {
+      return {
+        task: {
+          ...input.updatedTask,
+          completionDelivery: {
+            state: "disposed" as const,
+            observedByRunId: null,
+          },
+        },
+        parentRun: undefined,
+        message: undefined,
+        offer: false,
+      };
+    }
     const cohort = input.parentRun?.delegatedCompletion;
     if (
       input.parentRun === undefined ||
@@ -17545,7 +17569,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       ];
       yield* writeSystemEvents(completionEvents, [], { updateDelegatedCompletionOnly: true });
-      yield* releaseFinishedDelegateSessions(childThreadId, childRun.id, task.id);
+      if (task.completionWake !== "never") {
+        yield* releaseFinishedDelegateSessions(childThreadId, childRun.id, task.id);
+      }
 
       if (completionPlan.offer && completionPlan.parentRun !== undefined) {
         yield* offerDelegatedCompletionDelivery(parentThreadId, completionPlan.parentRun.id);

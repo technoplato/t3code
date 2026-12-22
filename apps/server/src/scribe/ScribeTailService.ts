@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Spawns the local `scribe tail` process and coalesces speech batches on wall-clock timers.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- Spawns the local scribe tail process and coalesces speech batches on wall-clock timers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -18,23 +18,26 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 
 export const DEFAULT_SCRIBE_TAIL_MODEL = "gemini-4-hydrogen";
-const DEFAULT_SCRIBE_HEARTBEAT_SECONDS = 75;
-const DEFAULT_BATCH_QUIET_MS = 2_500;
-const DEFAULT_BATCH_MAX_WAIT_MS = 12_000;
+const DEFAULT_SCRIBE_HEARTBEAT_SECONDS = 0;
+const DEFAULT_BATCH_QUIET_MS = 4_000;
+const DEFAULT_BATCH_MAX_WAIT_MS = 20_000;
+const CHILD_WAIT_SLICE_MS = 45_000;
+const MAX_CHILD_WAIT_SLICES = 4;
 
 export const SCRIBE_TAIL_HELP_GUIDE = `# t3_scribe_tail: Progressive Disclosure Guide
 
 Zero-spam live Scribe recording watcher for ALL T3 providers (Anthropic, Antigravity, Codex, Pi).
 
-## How it works (0 tokens while quiet)
+## How it works (0 tokens while quiet, zero ack spam in Thread A)
 1. \`com.scribe.mirror\` deterministically writes finalized segments to \`~/Scribe/current/events.jsonl\` (0 tokens).
 2. T3's local server spawns one OS child process (\`scribe tail --lines 0 --json\`), burning 0 LLM calls while nobody is speaking.
-3. Only when new speech lands (coalesced over a 2.5 s pause), T3 wakes a dedicated child subagent thread running **Gemini 4 Hydrogen** (\`${DEFAULT_SCRIBE_TAIL_MODEL}\` minimum, never Flash).
-4. All tailing & filtering stays inside that child thread (zero polling spam in Thread A). The child wakes Thread A only when something matters.
+3. Only when new speech lands (coalesced over a 4 s pause and single-flight drained while the watcher is busy), T3 sends a **silent** batch to a dedicated non-waking child subagent thread running **Gemini 4 Hydrogen** (\`${DEFAULT_SCRIBE_TAIL_MODEL}\` minimum, never Flash).
+4. All tailing, filtering, and \`ack\` replies stay silently inside that child thread (zero \`Scribe Tail ack\` timeline cards, zero \`delegated tasks finished\` wakes, zero empty \`…\` turns in Thread A). The child wakes Thread A via \`t3_thread_send\` only when something genuinely matters.
 
 ## Actions
 - \`start\`: Start watching (optional \`context\`, \`flags\`, \`logTo\`, \`recording\`, \`heartbeatSeconds\`, \`model\`).
   Omit \`context\` to let the subagent follow along, infer what Michael wants, and adapt dynamically.
+  \`heartbeatSeconds\` defaults to \`0\` (off) so active speech never sends unsolicited heartbeat pings.
 - \`update\`: Dynamically adapt \`context\`, \`flags\` (topics/keywords to flag), \`logTo\` (e.g. \`issues:#3238\`, \`handoff\`, \`decisions\`), or \`heartbeatSeconds\` mid-recording without restarting.
 - \`status\`: Inspect active watcher, child thread link, model, flags, log destinations, and batch count.
 - \`stop\`: Kill the local \`scribe tail\` process and cancel the child subagent.
@@ -45,7 +48,7 @@ Zero-spam live Scribe recording watcher for ALL T3 providers (Anthropic, Antigra
 - Flagging specific topics or decisions as they come up in conversation
 - Running quick background research/lookups without interrupting the main conversation
 - Passive riffing on software architecture, DEA/Foldkit, or UI ideas
-- Brief 60–90 s heartbeat during active speech so the thread never looks frozen
+- Optional heartbeat during active speech only when \`heartbeatSeconds > 0\` is explicitly requested
 `;
 
 const DISALLOWED_LOW_TIER_PATTERNS = [/flash/i, /haiku/i, /mini$/i, /nano$/i];
@@ -255,22 +258,30 @@ export function buildScribeTailSubagentPrompt(input: {
   readonly recording: string;
   readonly state: ScribeTailAdaptiveState;
 }): string {
+  const heartbeatLine =
+    input.state.heartbeatSeconds > 0
+      ? `- Active-speech heartbeat: every ~${input.state.heartbeatSeconds}s during active conversation if you haven't woken the parent thread.`
+      : "- Active-speech heartbeat: disabled (do NOT send periodic 'still listening' pings to the parent thread).";
+  const wakeTrigger =
+    input.state.heartbeatSeconds > 0
+      ? "ONLY for asks, flagged topics, decisions, bugs, tasks, developing conceptual/architectural threads, or the explicitly requested active heartbeat."
+      : "ONLY for genuine asks, flagged topics, decisions, bugs, tasks, or actionable feedback relevant to the parent thread. Never send periodic heartbeats or 'still listening' pings.";
   const lines = [
-    `You are the dedicated Scribe Live Tail adaptive filter subagent for parent thread \`${input.parentThreadId}\` (recording: \`${input.recording}\`).`,
+    `You are the dedicated Scribe Live Tail silent filter subagent for parent thread \`${input.parentThreadId}\` (recording: \`${input.recording}\`).`,
     "",
-    "How speech reaches you (0 tokens while quiet):",
+    "How speech reaches you (0 tokens while quiet, silent in Thread A):",
     "- T3's local backend is already running a 0-token `scribe tail` process watching `~/Scribe/current/events.jsonl`.",
-    "- Do NOT run polling loops or `scribe capture next`. New speech batches will be delivered directly to you as user messages whenever someone speaks.",
-    "- Reply briefly (`ack`) in this child thread after processing each batch so you stay ready for the next batch.",
+    "- Do NOT run polling loops or `scribe capture next`. New speech batches will be delivered silently to this child thread whenever someone speaks.",
+    "- Reply briefly (`ack`) in this child thread after processing each batch. Your `ack` stays strictly private in this child thread and never wakes or notifies the parent thread.",
     "",
     "Current adaptive context:",
     `- Focus/context: ${input.state.context ?? "(adaptive default: follow along, infer what Michael wants done, and adapt dynamically as he describes what he wants)"}`,
     `- Dynamic flags to highlight: ${input.state.flags.length > 0 ? input.state.flags.join(", ") : "(none yet; add dynamically if Michael says to watch/flag something)"}`,
     `- Logging destinations: ${input.state.logTo.length > 0 ? input.state.logTo.join(", ") : "(none set; use standard Scribe issues/decisions when asked)"}`,
-    `- Active-speech heartbeat: every ~${input.state.heartbeatSeconds}s during active conversation if you haven't woken the parent thread.`,
+    heartbeatLine,
     "",
     "Rules:",
-    `1. Stay quiet on trivial filler; wake the parent thread via \`t3_thread_send({ threadId: "${input.parentThreadId}", mode: "auto", message: "..." })\` ONLY for asks, flagged topics, decisions, bugs, tasks, developing conceptual/architectural threads, or the periodic active heartbeat.`,
+    `1. Stay completely quiet on trivial filler and unrelated conversation; wake the parent thread via \`t3_thread_send({ threadId: "${input.parentThreadId}", mode: "auto", message: "..." })\` ${wakeTrigger} Wait for a complete thought rather than firing rapid-fire single-line fragments.`,
     "2. Every update sent to the parent thread MUST include: verbatim quote, speaker, segment `#A–#B`, and timestamp/age.",
     "3. Dynamic adaptation & standing rules: if Michael speaks a new standing rule, behavioral transform, watch/flag topic, verbosity change, or logging destination aloud (e.g., 'translate all my asks into Pig Latin before doing them', 'flag dark mode', 'log decisions to #3238'), immediately persist it via `t3_scribe_tail({ action: \"update\", threadId: \"" +
       input.parentThreadId +
@@ -563,6 +574,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
         title: `Scribe Tail (${recording})`,
         task: buildScribeTailSubagentPrompt({ parentThreadId: threadId, recording, state }),
         mode: "async",
+        silent: true,
         target: {
           providerInstanceId: chosen.providerInstanceId,
           model: chosen.model,
@@ -584,27 +596,102 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
       const runFork = Effect.runForkWith(context);
 
       let watcherRef: ActiveWatcher | undefined;
+      let inFlight = false;
+      let disposed = false;
+      const buffered: Array<ScribeTailRecord> = [];
       const coalescer = createBatchCoalescer<ScribeTailRecord>({
         quietMs: batchQuietMs,
         maxWaitMs: batchMaxWaitMs,
         onFlush: (batch) => {
-          const current = watcherRef;
-          if (!current || watchers.get(threadId) !== current) return;
-          current.batchesDelivered += 1;
-          const last = batch[batch.length - 1];
-          current.lastSpeechAt = last?.at ?? new Date().toISOString();
-          const message = formatSpeechBatchMessage(batch, current.state);
-          runFork(
-            orchestrator
+          buffered.push(...batch);
+          drain();
+        },
+      });
+
+      const drain = () => {
+        if (disposed || inFlight || buffered.length === 0) return;
+        const current = watcherRef;
+        if (!current || watchers.get(threadId) !== current) return;
+        const batch = buffered.splice(0);
+        inFlight = true;
+        current.batchesDelivered += 1;
+        const last = batch[batch.length - 1];
+        current.lastSpeechAt = last?.at ?? new Date().toISOString();
+        const message = formatSpeechBatchMessage(batch, current.state);
+        runFork(
+          Effect.gen(function* () {
+            const sent = yield* orchestrator
               .sendToThread(current.scope, {
                 threadId: current.childThreadId,
                 mode: "auto",
                 message,
+                silent: true,
               })
-              .pipe(Effect.ignore),
-          );
+              .pipe(
+                Effect.catch((error) => {
+                  if (
+                    error._tag === "OrchestratorMcpFailure" &&
+                    (error.code === "thread_not_found" || error.code === "thread_not_sendable")
+                  ) {
+                    teardownWatcher(current);
+                  }
+                  return Effect.undefined;
+                }),
+              );
+            if (
+              sent?.runId === undefined ||
+              disposed ||
+              watchers.get(threadId) !== current ||
+              typeof orchestrator.waitForThread !== "function"
+            ) {
+              return;
+            }
+            for (let slice = 0; slice < MAX_CHILD_WAIT_SLICES; slice += 1) {
+              if (disposed || watchers.get(threadId) !== current) return;
+              const waited = yield* orchestrator
+                .waitForThread(current.scope, {
+                  threadId: current.childThreadId,
+                  runId: sent.runId,
+                  timeoutMs: CHILD_WAIT_SLICE_MS,
+                })
+                .pipe(Effect.orElseSucceed(() => undefined));
+              if (waited === undefined || !waited.timedOut) return;
+            }
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                inFlight = false;
+                if (!disposed && watchers.get(threadId) === current && buffered.length > 0) {
+                  for (const pending of buffered.splice(0)) {
+                    coalescer.push(pending);
+                  }
+                }
+              }),
+            ),
+            Effect.ignore,
+          ),
+        );
+      };
+
+      const watcherCoalescer: ReturnType<typeof createBatchCoalescer<ScribeTailRecord>> = {
+        push: (item) => {
+          if (disposed) return;
+          if (inFlight) {
+            buffered.push(item);
+            return;
+          }
+          coalescer.push(item);
         },
-      });
+        flush: () => {
+          coalescer.flush();
+          drain();
+        },
+        dispose: () => {
+          disposed = true;
+          buffered.length = 0;
+          coalescer.dispose();
+        },
+      };
 
       const watcher: ActiveWatcher = {
         threadId,
@@ -616,7 +703,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
         providerInstanceId: chosen.providerInstanceId,
         scope,
         process: proc,
-        coalescer,
+        coalescer: watcherCoalescer,
         state,
         batchesDelivered: 0,
         lastSpeechAt: null,
@@ -626,11 +713,11 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
 
       proc.onLine((line) => {
         const record = parseTailStreamLine(line);
-        if (record !== null) coalescer.push(record);
+        if (record !== null) watcherCoalescer.push(record);
       });
       proc.onExit(() => {
         if (watchers.get(threadId) === watcher) {
-          coalescer.dispose();
+          watcherCoalescer.dispose();
           watchers.delete(threadId);
         }
       });
@@ -667,12 +754,13 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
         .sendToThread(scope, {
           threadId: watcher.childThreadId,
           mode: "auto",
+          silent: true,
           message: [
             "[scribe-tail adaptive context updated]",
             `- Focus/context: ${nextState.context ?? "(adaptive default)"}`,
             `- Flags: ${nextState.flags.length > 0 ? nextState.flags.join(", ") : "(none)"}`,
             `- Log targets: ${nextState.logTo.length > 0 ? nextState.logTo.join(", ") : "(none)"}`,
-            `- Heartbeat: ${nextState.heartbeatSeconds}s`,
+            `- Heartbeat: ${nextState.heartbeatSeconds > 0 ? `${nextState.heartbeatSeconds}s` : "off"}`,
           ].join("\n"),
         })
         .pipe(Effect.ignore);

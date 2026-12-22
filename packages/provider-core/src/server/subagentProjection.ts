@@ -412,8 +412,14 @@ function resultOfRun(
 }
 
 export function subagentHoldsCompletion(
-  task: Pick<OrchestrationV2ThreadProjection["subagents"][number], "status" | "completionDelivery">,
+  task: Pick<
+    OrchestrationV2ThreadProjection["subagents"][number],
+    "status" | "completionDelivery"
+  > & {
+    readonly completionWake?: OrchestrationV2ThreadProjection["subagents"][number]["completionWake"];
+  },
 ): boolean {
+  if (task.completionWake === "never") return false;
   return (
     isOrchestrationV2WorkActive(task.status) ||
     // Publishing a child's result precedes scheduling its parent's wake.

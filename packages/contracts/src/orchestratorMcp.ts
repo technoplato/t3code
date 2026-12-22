@@ -212,6 +212,12 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
         "Default 'async'. 'wait' only if this turn needs the result. A question or approval ends the wait.",
     }),
   ),
+  silent: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Quiet background watcher: never wakes or notifies the parent on completion or follow-ups.",
+    }),
+  ),
   timeoutMs: Schema.optional(Schema.Finite).annotate({
     description: "Mode 'wait' only. At most 45 s. A timeout does not cancel the child.",
   }),
@@ -633,6 +639,12 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
     Schema.Boolean.annotate({
       description:
         "Start a new provider session without the thread's earlier context, like /clear. Never steers.",
+    }),
+  ),
+  silent: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Send to a child thread without creating a parent follow-up task or waking the parent.",
     }),
   ),
   outputSchema: Schema.optional(

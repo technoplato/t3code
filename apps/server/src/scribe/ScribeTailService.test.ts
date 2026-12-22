@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { NodeId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { NodeId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -106,15 +106,16 @@ describe("ScribeTailService", () => {
     const prompt = buildScribeTailSubagentPrompt({
       parentThreadId: ThreadId.make("thread-a"),
       recording: "current",
-      state: { context: null, flags: [], logTo: [], heartbeatSeconds: 75 },
+      state: { context: null, flags: [], logTo: [], heartbeatSeconds: 0 },
     });
     expect(prompt).toContain("Do NOT run polling loops");
     expect(prompt).toContain("standing rule, behavioral transform");
     expect(prompt).toContain('threadId: "thread-a"');
+    expect(prompt).toContain("Active-speech heartbeat: disabled");
   });
 
   it.effect(
-    "runs full lifecycle: start -> 0-token local watcher -> child batch -> adaptive update -> status -> stop",
+    "runs full silent lifecycle with single-flight coalescing: start -> 0-token local watcher -> silent batches -> adaptive update -> status -> stop",
     () =>
       Effect.gen(function* () {
         const parentThreadId = ThreadId.make("thread-parent-a");
@@ -122,15 +123,23 @@ describe("ScribeTailService", () => {
         const taskId = NodeId.make("node-child-task-1");
 
         const firstBatchDelivered = yield* Deferred.make<void>();
-        const sentMessages: Array<{ threadId: ThreadId; message: string }> = [];
+        const releaseFirstRun = yield* Deferred.make<void>();
+        const secondBatchDelivered = yield* Deferred.make<void>();
+        const sentMessages: Array<{
+          threadId: ThreadId;
+          message: string;
+          silent?: boolean | undefined;
+        }> = [];
         const cancelledTasks: Array<NodeId> = [];
         const delegatedTargets: Array<{
           providerInstanceId?: string | undefined;
           model?: string | undefined;
+          silent?: boolean | undefined;
         }> = [];
         const syncedContexts: Array<{ name: string; flags: ReadonlyArray<string> }> = [];
         let killed = false;
         let lineCallback: ((line: string) => void) | undefined;
+        let runCounter = 0;
 
         const fakeHandle: ScribeTailProcessHandle = {
           pid: 42424,
@@ -143,7 +152,10 @@ describe("ScribeTailService", () => {
           },
         };
 
-        const mockOrchestrator = Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({
+        const orchestratorStub: Pick<
+          OrchestratorMcpService.OrchestratorMcpServiceShape,
+          "capabilities" | "delegateTask" | "sendToThread" | "waitForThread" | "cancelTask"
+        > = {
           capabilities: () =>
             Effect.succeed({
               providers: [
@@ -163,6 +175,7 @@ describe("ScribeTailService", () => {
             delegatedTargets.push({
               providerInstanceId: input.target?.providerInstanceId,
               model: input.target?.model,
+              silent: input.silent,
             });
             return Effect.succeed({
               taskId,
@@ -172,16 +185,38 @@ describe("ScribeTailService", () => {
             } as never);
           },
           sendToThread: (_scope, input) => {
-            sentMessages.push({ threadId: input.threadId, message: input.message });
-            return Deferred.succeed(firstBatchDelivered, undefined).pipe(
-              Effect.as({ delivery: "steered" } as never),
-            );
+            runCounter += 1;
+            const runId = RunId.make(`run-child-${runCounter}`);
+            sentMessages.push({
+              threadId: input.threadId,
+              message: input.message,
+              silent: input.silent,
+            });
+            const notify =
+              sentMessages.length === 1
+                ? Deferred.succeed(firstBatchDelivered, undefined)
+                : input.message.includes("#2081")
+                  ? Deferred.succeed(secondBatchDelivered, undefined)
+                  : Effect.void;
+            return notify.pipe(Effect.as({ delivery: "started", runId } as never));
           },
+          waitForThread: (_scope, input) =>
+            input.runId === RunId.make("run-child-1")
+              ? Deferred.await(releaseFirstRun).pipe(
+                  Effect.as({ timedOut: false, status: "completed" } as never),
+                )
+              : Effect.succeed({ timedOut: false, status: "completed" } as never),
           cancelTask: (_scope, input) => {
             cancelledTasks.push(input.taskId);
             return Effect.succeed({ cancelled: true } as never);
           },
-        });
+        };
+        const mockOrchestrator = Layer.succeed(
+          OrchestratorMcpService.OrchestratorMcpService,
+          OrchestratorMcpService.OrchestratorMcpService.of(
+            orchestratorStub as unknown as OrchestratorMcpService.OrchestratorMcpServiceShape,
+          ),
+        );
 
         const scope = {
           thread: { threadId: parentThreadId },
@@ -217,9 +252,14 @@ describe("ScribeTailService", () => {
           expect(started.active).toBe(true);
           expect(started.model).toBe("gemini-4-hydrogen");
           expect(started.childThreadId).toBe(childThreadId);
+          expect(started.heartbeatSeconds).toBe(0);
           expect(started.watcherPid).toBe(42424);
           expect(delegatedTargets).toEqual([
-            { providerInstanceId: "antigravity_2", model: "gemini-4-hydrogen" },
+            {
+              providerInstanceId: "antigravity_2",
+              model: "gemini-4-hydrogen",
+              silent: true,
+            },
           ]);
           expect(sentMessages).toHaveLength(0);
 
@@ -240,22 +280,58 @@ describe("ScribeTailService", () => {
           yield* Deferred.await(firstBatchDelivered);
           expect(sentMessages).toHaveLength(1);
           expect(sentMessages[0]?.threadId).toBe(childThreadId);
+          expect(sentMessages[0]?.silent).toBe(true);
           expect(sentMessages[0]?.message).toContain("#2080");
           expect(sentMessages[0]?.message).toContain("Flag dark mode and Foldkit");
+
+          // While batch #1 is in flight, multiple speech lines must coalesce into ONE follow-up batch.
+          lineCallback?.(
+            JSON.stringify({
+              type: "record",
+              record: {
+                kind: "segment.final",
+                index: 2081,
+                speaker: "🎩",
+                text: "First buffered line while busy",
+                at: "2026-12-10T09:30:05.000-05:00",
+              },
+            }),
+          );
+          lineCallback?.(
+            JSON.stringify({
+              type: "record",
+              record: {
+                kind: "segment.final",
+                index: 2082,
+                speaker: "🎩",
+                text: "Second buffered line while busy",
+                at: "2026-12-10T09:30:08.000-05:00",
+              },
+            }),
+          );
+          expect(sentMessages).toHaveLength(1);
+
+          yield* Deferred.succeed(releaseFirstRun, undefined);
+          yield* Deferred.await(secondBatchDelivered);
+          expect(sentMessages).toHaveLength(2);
+          expect(sentMessages[1]?.silent).toBe(true);
+          expect(sentMessages[1]?.message).toContain("#2081");
+          expect(sentMessages[1]?.message).toContain("#2082");
 
           const updated = yield* svc.update(scope, {
             flags: ["dark mode", "Foldkit"],
             logTo: ["issues:#3238", "handoff"],
           });
           expect(updated.flags).toEqual(["dark mode", "Foldkit"]);
-          expect(updated.batchesDelivered).toBe(1);
-          expect(sentMessages).toHaveLength(2);
-          expect(sentMessages[1]?.message).toContain("adaptive context updated");
+          expect(updated.batchesDelivered).toBe(2);
+          expect(sentMessages).toHaveLength(3);
+          expect(sentMessages[2]?.silent).toBe(true);
+          expect(sentMessages[2]?.message).toContain("adaptive context updated");
           expect(syncedContexts.length).toBe(2);
 
           const status = yield* svc.status(scope);
           expect(status.active).toBe(true);
-          expect(status.batchesDelivered).toBe(1);
+          expect(status.batchesDelivered).toBe(2);
 
           const stopped = yield* svc.stop(scope);
           expect(stopped.stopped).toBe(true);

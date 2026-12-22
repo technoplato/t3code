@@ -182,6 +182,8 @@ export interface ThreadManagementSendInput {
   readonly mode: ThreadManagementSendMode;
   /** Start a new provider session; the orchestrator queues it instead of steering. */
   readonly freshContext?: boolean;
+  /** Send to a subagent child without creating a parent follow-up task or waking the parent. */
+  readonly silent?: boolean;
   /** Ask the run for a result as data matching this JSON Schema; it is queued, never steered. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>>;
   readonly createdBy: OrchestrationV2Actor;
@@ -1120,6 +1122,7 @@ const make = Effect.gen(function* () {
       attachments: input.attachments,
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.freshContext ? { freshContext: true } : {}),
+      ...(input.silent ? { silent: true } : {}),
       ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
       dispatchMode,
       ...(mode === "auto" ? { deliveryIntent: "auto" } : {}),
@@ -2165,6 +2168,7 @@ const make = Effect.gen(function* () {
           task.runId !== null &&
           isOrchestrationV2WorkActive(task.status)) ||
         (task.origin === "app_owned" &&
+          task.completionWake !== "never" &&
           (isOrchestrationV2WorkActive(task.status) ||
             (task.runId !== null &&
               task.completionDelivery?.state !== "acknowledged" &&

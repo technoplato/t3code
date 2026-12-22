@@ -3361,6 +3361,12 @@ const make = Effect.gen(function* () {
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
       const title = firstLineTitle(input.title);
+      if (input.silent === true && input.mode === "wait") {
+        return yield* failure(
+          "invalid_request",
+          "Silent delegated tasks cannot use mode 'wait'; use mode 'async'.",
+        );
+      }
       const environmentId =
         input.target === undefined
           ? undefined
@@ -3522,7 +3528,9 @@ const make = Effect.gen(function* () {
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.
-              completionWake: input.mode === "wait" ? "settled_only" : "always",
+              // Silent watchers never wake or notify the parent.
+              completionWake:
+                input.silent === true ? "never" : input.mode === "wait" ? "settled_only" : "always",
             })
             .pipe(
               Effect.mapError((error) =>
@@ -4279,6 +4287,7 @@ const make = Effect.gen(function* () {
           attachments: [],
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
+          ...(input.silent ? { silent: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           createdBy: "agent",
           creationSource: "mcp",

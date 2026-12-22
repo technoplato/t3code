@@ -110,6 +110,7 @@ interface SendOptions {
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly deliveryIntent?: "auto" | "steer" | "restart";
   readonly freshContext?: boolean;
+  readonly silent?: boolean;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly notification?: OrchestrationV2Notification;
 }
@@ -136,6 +137,7 @@ const dispatchMessage = (
   ...(options.linkedSender === undefined ? {} : { linkedSender: options.linkedSender }),
   ...(options.deliveryIntent === undefined ? {} : { deliveryIntent: options.deliveryIntent }),
   ...(options.freshContext === undefined ? {} : { freshContext: options.freshContext }),
+  ...(options.silent === undefined ? {} : { silent: options.silent }),
   ...(options.scheduledTaskId === undefined ? {} : { scheduledTaskId: options.scheduledTaskId }),
   ...(options.notification === undefined ? {} : { notification: options.notification }),
   dispatchMode,
@@ -486,7 +488,7 @@ export const Thread = {
     task: string,
     options: {
       readonly as?: ThreadId;
-      readonly completionWake?: "always" | "settled_only";
+      readonly completionWake?: "always" | "settled_only" | "never";
     } = {},
   ): CommandBuilder => {
     const alias = options.as;
