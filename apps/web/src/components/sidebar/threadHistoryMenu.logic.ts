@@ -83,8 +83,6 @@ export function matchesThreadHistorySearch(
   return tokens.every((token) => haystack.includes(token));
 }
 
-const VISITED_TIME_DIFF_THRESHOLD_MS = 60_000;
-
 function compactFallbackText(text: string | null | undefined, maxChars = 220): string | null {
   if (!text) return null;
   const cleaned = text.replace(/\s+/g, " ").trim();
@@ -267,11 +265,7 @@ export function resolveThreadHistoryItemPresentation(
     visitedTimestamp ??
     null;
 
-  const activityMs = activityTimestamp !== null ? Date.parse(activityTimestamp) : Number.NaN;
-  const showVisitedTime =
-    visitedTimestamp !== null &&
-    (Number.isNaN(activityMs) ||
-      Math.abs(activityMs - visitedAt) >= VISITED_TIME_DIFF_THRESHOLD_MS);
+  const showVisitedTime = visitedTimestamp !== null;
 
   return {
     status,

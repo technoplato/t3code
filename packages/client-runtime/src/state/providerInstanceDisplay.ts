@@ -1,7 +1,7 @@
 import {
   defaultInstanceIdForDriver,
   PROVIDER_DISPLAY_NAMES,
-  type ProviderDriverKind,
+  ProviderDriverKind,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { graphemeCutIndex } from "@t3tools/shared/String";
@@ -12,6 +12,23 @@ function humanizeSlug(slug: string): string {
     .replace(/[_-]+/g, " ")
     .trim()
     .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+const KNOWN_PROVIDER_DRIVER_KINDS: ReadonlyMap<string, ProviderDriverKind> = new Map(
+  Object.keys(PROVIDER_DISPLAY_NAMES).map((driver) => [driver, ProviderDriverKind.make(driver)]),
+);
+
+export function resolveFallbackProviderDriverKind(instanceId: string): ProviderDriverKind | null {
+  return KNOWN_PROVIDER_DRIVER_KINDS.get(instanceId) ?? null;
+}
+
+export function resolveFallbackProviderDisplayName(instanceId: string): string {
+  const knownDriver = KNOWN_PROVIDER_DRIVER_KINDS.get(instanceId);
+  if (knownDriver !== undefined) {
+    const label = PROVIDER_DISPLAY_NAMES[knownDriver];
+    if (label !== undefined) return label;
+  }
+  return humanizeSlug(instanceId) || instanceId;
 }
 
 export function resolveProviderInstanceDisplayName(

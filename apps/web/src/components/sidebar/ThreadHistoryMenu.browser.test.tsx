@@ -39,6 +39,11 @@ const threadB = ThreadId.make("thread-b");
 const state = vi.hoisted(() => ({
   navigate: vi.fn(),
   routeParams: {} as Record<string, string | undefined>,
+  projects: [] as Array<{
+    environmentId: EnvironmentId;
+    id: ProjectId;
+    title: string;
+  }>,
   shells: [] as EnvironmentThreadShell[],
   previews: {} as Record<string, OrchestrationV2ThreadHistoryPreview>,
 }));
@@ -62,7 +67,7 @@ vi.mock(import("../../state/server"), async (original) => {
 
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
-  useProjects: (() => [{ environmentId: envId, id: projectId, title: "t3code" }]) as never,
+  useProjects: (() => state.projects) as never,
   useQuietThreadShells: () => state.shells,
   useServerConfigs: () => new Map(),
   useHiddenThreadKeys: () => new Set<string>(),
@@ -158,6 +163,7 @@ function makeShell(
 function setup() {
   vi.clearAllMocks();
   state.routeParams = {};
+  state.projects = [{ environmentId: envId, id: projectId, title: "t3code" }];
   resetThreadHistoryMenuStateForTests();
   const history: ThreadVisit[] = [
     {
@@ -242,9 +248,11 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
 
     const items = document.querySelectorAll<HTMLElement>('[role="menuitem"]');
     expect(items).toHaveLength(2);
-    expect(items[0]?.textContent).toContain("Working");
-    expect(items[1]?.textContent).toContain("Done");
-    expect(items[1]?.textContent).toContain("Unread");
+    // Strict deduplicated visit order: threadA (visited 13:50) stays ahead of threadB (visited 13:40, working 13:59).
+    expect(items[0]?.textContent).toContain("Done");
+    expect(items[0]?.textContent).toContain("Unread");
+    expect(items[0]?.querySelector('[data-history-agent-tag="antigravity"]')).not.toBeNull();
+    expect(items[1]?.textContent).toContain("Working");
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(items[0]);
     });
@@ -258,7 +266,7 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
     await vi.waitFor(() => {
       expect(state.navigate).toHaveBeenCalledWith({
         to: "/$environmentId/$threadId",
-        params: { environmentId: envId, threadId: threadA },
+        params: { environmentId: envId, threadId: threadB },
       });
     });
   });
@@ -556,7 +564,7 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
       expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
     });
 
-    await userEvent.type(searchInput, "Antigravity");
+    await userEvent.type(searchInput, "session open");
     await vi.waitFor(() => {
       expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
     });
@@ -724,5 +732,81 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
     await expect.element(markUnreadButton).toBeVisible();
     await userEvent.click(markUnreadButton);
     expect(state.navigate).not.toHaveBeenCalled();
+  });
+
+  it("highlights All projects when active and renders lower-left agent tags for all worked agents", async () => {
+    setup();
+    const projectB = ProjectId.make("proj-2");
+    state.projects = [
+      { environmentId: envId, id: projectId, title: "t3code" },
+      { environmentId: envId, id: projectB, title: "Scribe" },
+    ];
+    const history: ThreadVisit[] = [
+      {
+        environmentId: envId,
+        threadId: threadA,
+        projectId,
+        title: "Multi-agent thread",
+        visitedAt: Date.parse("2026-12-02T13:50:00.000Z"),
+      },
+      {
+        environmentId: envId,
+        threadId: threadB,
+        projectId: projectB,
+        title: "Scribe follow-up",
+        visitedAt: Date.parse("2026-12-02T13:40:00.000Z"),
+      },
+    ];
+    window.localStorage.setItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY, JSON.stringify(history));
+    state.shells = [
+      makeShell(threadA, "Multi-agent thread", {
+        providerInstanceHistory: [
+          ProviderInstanceId.make("claudeAgent"),
+          ProviderInstanceId.make("antigravity"),
+        ],
+      }),
+      makeShell(threadB, "Scribe follow-up", {
+        projectId: projectB,
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4",
+        },
+      }),
+    ];
+
+    await using screen = await render(<ThreadHistoryMenuButton onBackdrop={false} />, {
+      router: "/",
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "History" }));
+
+    const allProjectsBtn = page.getByRole("button", { name: "All projects" });
+    await expect.element(allProjectsBtn).toBeVisible();
+    await expect.element(allProjectsBtn).toHaveAttribute("aria-pressed", "true");
+    expect(allProjectsBtn.element().className).toContain("bg-primary");
+    expect(allProjectsBtn.element().className).toContain("text-primary-foreground");
+
+    const items = document.querySelectorAll<HTMLElement>('[role="menuitem"]');
+    expect(items).toHaveLength(2);
+    expect(
+      Array.from(items[0]!.querySelectorAll<HTMLElement>("[data-history-agent-tag]")).map((el) =>
+        el.getAttribute("data-history-agent-tag"),
+      ),
+    ).toEqual(["claudeAgent", "antigravity"]);
+    expect(
+      Array.from(items[1]!.querySelectorAll<HTMLElement>("[data-history-agent-tag]")).map((el) =>
+        el.getAttribute("data-history-agent-tag"),
+      ),
+    ).toEqual(["codex"]);
+
+    // Agent names are searchable in History too.
+    const searchInput = page.getByRole("textbox", { name: "Filter recent threads by text" });
+    await userEvent.type(searchInput, "Codex");
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
+      expect(document.querySelector('[role="menuitem"]')?.textContent).toContain(
+        "Scribe follow-up",
+      );
+    });
   });
 });

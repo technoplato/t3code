@@ -1,4 +1,11 @@
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { resolveThreadWorkedProviderIds } from "@t3tools/client-runtime/state/models";
+import {
+  normalizeProviderAccentColor,
+  resolveFallbackProviderDisplayName,
+  resolveFallbackProviderDriverKind,
+  resolveProviderInstanceDisplayName,
+} from "@t3tools/client-runtime/state/provider-instance-display";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -15,7 +22,10 @@ import {
 import type {
   EnvironmentId,
   OrchestrationV2ThreadHistoryPreview,
+  ProviderDriverKind,
+  ProviderInstanceId,
   ScopedThreadRef,
+  ServerProvider,
 } from "@t3tools/contracts";
 import { mSource as m, msg } from "gt-react-native";
 
@@ -35,10 +45,25 @@ export type MobileThreadHistoryStatusKind =
   | "stopped"
   | "done";
 
+export interface MobileThreadHistoryAgentTag {
+  readonly instanceId: ProviderInstanceId;
+  readonly driverKind: ProviderDriverKind | null;
+  readonly displayName: string;
+  readonly accentColor?: string | undefined;
+  readonly iconUrl?: string | null | undefined;
+  readonly isCurrent: boolean;
+}
+
+export type MobileThreadHistoryProviderSnapshot = Pick<
+  ServerProvider,
+  "instanceId" | "driver" | "displayName" | "accentColor" | "iconUrl"
+>;
+
 export interface MobileThreadHistoryRow {
   readonly key: string;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadHistoryRowShell["id"];
+  readonly projectId: ThreadHistoryRowShell["projectId"];
   readonly isCurrent: boolean;
   readonly title: string;
   readonly project:
@@ -59,6 +84,7 @@ export interface MobileThreadHistoryRow {
   readonly isSettled: boolean;
   readonly activeSubtaskCount: number;
   readonly branch: string | null;
+  readonly agents: ReadonlyArray<MobileThreadHistoryAgentTag>;
   readonly summary: {
     readonly role: "user" | "assistant";
     readonly text: string;
@@ -81,6 +107,8 @@ export type MobileThreadHistoryShell = ThreadHistoryRowShell &
       | "pendingSubagentRequest"
       | "pendingGuestMessageCount"
       | "runtime"
+      | "modelSelection"
+      | "providerInstanceHistory"
       | "blockedOnThreadWait"
       | "latestRun"
       | "latestUserMessageAt"
@@ -101,7 +129,33 @@ const MAX_MOBILE_PREVIEW_CHARS = 180;
 const MAX_SHEET_USER_PREVIEW_CHARS = 480;
 const MAX_SHEET_ASSISTANT_PREVIEW_CHARS = 960;
 const MAX_SHEET_ACTIVITY_CHARS = 160;
-const VISITED_TIME_DIFF_MS = 60_000;
+
+function resolveMobileThreadHistoryAgents(
+  shell: MobileThreadHistoryShell | undefined,
+  providers: ReadonlyArray<MobileThreadHistoryProviderSnapshot> | undefined,
+): ReadonlyArray<MobileThreadHistoryAgentTag> {
+  if (shell === undefined || shell.modelSelection === undefined) return [];
+  const workedIds = resolveThreadWorkedProviderIds({
+    providerInstanceHistory: shell.providerInstanceHistory ?? [],
+    modelSelection: shell.modelSelection,
+    runtime: shell.runtime ?? null,
+  });
+  const currentId = workedIds[workedIds.length - 1];
+  return workedIds.map((instanceId) => {
+    const snapshot = providers?.find((candidate) => candidate.instanceId === instanceId);
+    const fallbackDriver = resolveFallbackProviderDriverKind(instanceId);
+    return {
+      instanceId,
+      driverKind: snapshot?.driver ?? fallbackDriver,
+      displayName: snapshot
+        ? resolveProviderInstanceDisplayName(snapshot)
+        : resolveFallbackProviderDisplayName(instanceId),
+      accentColor: normalizeProviderAccentColor(snapshot?.accentColor),
+      iconUrl: snapshot?.iconUrl ?? null,
+      isCurrent: instanceId === currentId,
+    };
+  });
+}
 
 function trimPreviewSnippet(text: string, maxChars = MAX_MOBILE_PREVIEW_CHARS): string {
   const cleaned = text.replace(/\s+/g, " ").trim();
@@ -249,12 +303,7 @@ function resolveMobileHistoryItemDetails(
     shell?.latestRun?.completedAt ?? preview?.updatedAt ?? shell?.updatedAt ?? visitedIso;
   const timeLabel =
     activityTimestamp !== null ? relativeTime(activityTimestamp, nowMs, resolve) : null;
-  const activityMs = activityTimestamp !== null ? Date.parse(activityTimestamp) : Number.NaN;
-  const showVisitedTime =
-    visitedIso !== null &&
-    (!Number.isFinite(activityMs) || Math.abs(visitedAt - activityMs) >= VISITED_TIME_DIFF_MS);
-  const visitedTimeLabel =
-    showVisitedTime && visitedIso !== null ? relativeTime(visitedIso, nowMs, resolve) : null;
+  const visitedTimeLabel = visitedIso !== null ? relativeTime(visitedIso, nowMs, resolve) : null;
 
   let summaryData: MobileThreadHistoryRow["summary"] = null;
   let summary: string | null = null;
@@ -330,6 +379,10 @@ export function buildMobileThreadHistoryRows(
     >;
     readonly projectDisplayTitlesByKey?: ReadonlyMap<string, string>;
     readonly environmentLabelsById: ReadonlyMap<EnvironmentId, string>;
+    readonly providersByEnvironmentId?: ReadonlyMap<
+      EnvironmentId,
+      ReadonlyArray<MobileThreadHistoryProviderSnapshot>
+    >;
     readonly previewsByThreadKey?: ReadonlyMap<string, OrchestrationV2ThreadHistoryPreview>;
     readonly nowMs?: number;
   },
@@ -374,10 +427,15 @@ export function buildMobileThreadHistoryRows(
     const pendingSubagents =
       row.shell?.pendingBackgroundTasks?.filter((task) => task.kind === "subagent").length ?? 0;
     const activeSubtaskCount = Math.max(row.shell?.runningSubagentCount ?? 0, pendingSubagents);
+    const agents = resolveMobileThreadHistoryAgents(
+      row.shell,
+      input.providersByEnvironmentId?.get(row.environmentId),
+    );
     return {
       key,
       environmentId: row.environmentId,
       threadId: row.threadId,
+      projectId: row.projectId,
       isCurrent: row.isCurrent,
       title: row.title,
       project,
@@ -390,6 +448,7 @@ export function buildMobileThreadHistoryRows(
       isSettled: row.shell?.settledOverride === "settled",
       activeSubtaskCount,
       branch: row.shell?.branch?.trim() || null,
+      agents,
       summary: details.summaryData,
       latestUserText: details.latestUserText,
       latestAssistantText: details.latestAssistantText,

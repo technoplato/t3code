@@ -131,6 +131,11 @@ function useThreadHistoryData(currentThread: ScopedThreadRef | null) {
     }
   }
 
+  const providersByEnvironmentId = new Map<EnvironmentId, ServerConfig["providers"]>();
+  for (const [environmentId, config] of serverConfigs) {
+    providersByEnvironmentId.set(environmentId, config.providers);
+  }
+
   return {
     history,
     shells,
@@ -140,6 +145,7 @@ function useThreadHistoryData(currentThread: ScopedThreadRef | null) {
     projects,
     projectDisplayTitlesByKey,
     environmentLabelsById,
+    providersByEnvironmentId,
     previewsByThreadKey,
   };
 }
@@ -232,6 +238,22 @@ export function useThreadHistoryMenu(currentThread: ScopedThreadRef | null = nul
             },
             { refreshTimestamp: true },
           );
+        } else if (!selectedShell) {
+          const fallbackEntry = data.history.find(
+            (candidate) =>
+              candidate.environmentId === ref.environmentId && candidate.threadId === ref.threadId,
+          );
+          if (fallbackEntry) {
+            recordMobileThreadVisit(
+              {
+                environmentId: fallbackEntry.environmentId,
+                threadId: fallbackEntry.threadId,
+                projectId: fallbackEntry.projectId,
+                title: fallbackEntry.title,
+              },
+              { refreshTimestamp: true },
+            );
+          }
         }
         const targetParams = {
           environmentId: String(ref.environmentId),

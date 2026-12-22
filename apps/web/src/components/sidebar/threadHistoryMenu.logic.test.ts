@@ -97,7 +97,7 @@ describe("resolveThreadHistoryItemPresentation", () => {
     expect(presentation.showVisitedTime).toBe(true);
   });
 
-  it("reports Done + Read when visited after completion and hides redundant visited time", () => {
+  it("reports Done + Read when visited after completion and keeps visited time visible", () => {
     const presentation = resolveThreadHistoryItemPresentation({
       shell: makeShell({ lastVisitedAt: "2026-12-02T13:58:20.000Z" }),
       preview: {
@@ -112,7 +112,7 @@ describe("resolveThreadHistoryItemPresentation", () => {
 
     expect(presentation.status).toEqual({ kind: "done", label: "Done", startedAt: null });
     expect(presentation.readState).toBe("read");
-    expect(presentation.showVisitedTime).toBe(false);
+    expect(presentation.showVisitedTime).toBe(true);
   });
 
   it("reports Working with elapsed start time and user prompt summary while running", () => {

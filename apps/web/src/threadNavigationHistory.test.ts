@@ -213,7 +213,7 @@ describe("thread history rows", () => {
     ).toEqual(["opened-live"]);
   });
 
-  it("orders history chronologically by latest activity or visit and surfaces unvisited recently finished threads", () => {
+  it("orders history strictly by deduplicated temporal visit order and ignores background activity or unvisited shells", () => {
     const now = Date.parse("2026-12-16T15:55:00.000Z");
     const min = 60 * 1000;
     const hr = 60 * min;
@@ -221,6 +221,7 @@ describe("thread history rows", () => {
       history: [
         { ...details("visited-recently"), visitedAt: now - 10 * min },
         { ...details("finished-after-old-visit"), visitedAt: now - 19 * hr },
+        { ...details("finished-after-old-visit"), visitedAt: now - 20 * hr },
         { ...details("quiet-old"), visitedAt: now - 21 * hr },
       ],
       shells: [
@@ -248,6 +249,7 @@ describe("thread history rows", () => {
         },
         {
           ...shell("quiet-old", { title: "Old thread" }),
+          opens: { openedAt: now - 1 * min, score: 2, picks: [] },
           latestRun: {
             runId: "run-3" as never,
             status: "completed",
@@ -274,12 +276,13 @@ describe("thread history rows", () => {
       currentThread: null,
     });
 
+    // Server-tracked `opens.openedAt` (1m ago on `quiet-old`) promotes it to #1; background
+    // run completions never reorder history and unvisited threads stay out of history.
     expect(rows.map((row) => row.threadId)).toEqual([
-      "unvisited-just-finished",
-      "finished-after-old-visit",
-      "visited-recently",
       "quiet-old",
+      "visited-recently",
+      "finished-after-old-visit",
     ]);
-    expect(rows[0]?.visitedAt).toBe(0);
+    expect(rows[0]?.visitedAt).toBe(now - 1 * min);
   });
 });

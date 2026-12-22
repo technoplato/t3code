@@ -2,6 +2,7 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   EnvironmentId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -424,6 +425,15 @@ describe("buildThreadHistoryMenuItems", () => {
           deletedAt: null,
           runtime: null,
           latestRun: null,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+          },
+          providerInstanceHistory: [
+            ProviderInstanceId.make("claude_ld"),
+            ProviderInstanceId.make("antigravity"),
+            ProviderInstanceId.make("claude_ld"),
+          ],
         },
       ],
       hiddenThreadKeys: new Set(),
@@ -431,11 +441,45 @@ describe("buildThreadHistoryMenuItems", () => {
       currentThread: null,
       projects: [],
       environmentLabelsById: new Map([[envA, "Mac Mini"]]),
+      providersByEnvironmentId: new Map([
+        [
+          envA,
+          [
+            {
+              instanceId: ProviderInstanceId.make("claude_ld"),
+              driver: ProviderDriverKind.make("claudeAgent"),
+              displayName: "LD Claude",
+              accentColor: "#d97757",
+            },
+            {
+              instanceId: ProviderInstanceId.make("antigravity"),
+              driver: ProviderDriverKind.make("antigravity"),
+              displayName: "Antigravity",
+              accentColor: undefined,
+            },
+          ],
+        ],
+      ]),
       previewsByThreadKey: richPreviews,
       nowMs,
     });
     expect(richRows[0]).toMatchObject({
       branch: "custom",
+      agents: [
+        {
+          instanceId: ProviderInstanceId.make("claude_ld"),
+          driverKind: "claudeAgent",
+          displayName: "LD Claude",
+          accentColor: "#d97757",
+          isCurrent: false,
+        },
+        {
+          instanceId: ProviderInstanceId.make("antigravity"),
+          driverKind: "antigravity",
+          displayName: "Antigravity",
+          isCurrent: true,
+        },
+      ],
       latestUserText: "Make the History popover use the whole iPad screen.",
       latestAssistantText: "Finished the iPad full-screen history modal layout.",
       activeActivity: "Read: apps/mobile/src/features/threads/ThreadHistorySheet.tsx",

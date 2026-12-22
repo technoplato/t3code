@@ -4,8 +4,13 @@ import { toServerClock } from "@t3tools/client-runtime/clock";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   formatWorkingDurationLabel,
+  resolveThreadWorkedProviderIds,
   threadRuntimeCanArchive,
 } from "@t3tools/client-runtime/state/models";
+import {
+  resolveFallbackProviderDisplayName,
+  resolveFallbackProviderDriverKind,
+} from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
@@ -20,6 +25,8 @@ import {
   EnvironmentId,
   ThreadId,
   type OrchestrationV2ThreadHistoryPreview,
+  type ProviderDriverKind,
+  type ProviderInstanceId,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { useNavigate } from "@tanstack/react-router";
@@ -30,6 +37,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import {
   AlarmClockIcon,
   AlarmClockOffIcon,
+  BotIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
@@ -61,6 +69,7 @@ import {
 import {
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -88,7 +97,7 @@ import {
   useQuietThreadShells,
   useServerConfigs,
 } from "../../state/entities";
-import { useEnvironments } from "../../state/environments";
+import { useEnvironmentProviders, useEnvironments } from "../../state/environments";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
@@ -96,6 +105,7 @@ import {
   threadTriagePermitted,
   useOrchestrationCommand,
 } from "../../state/use-orchestration-command";
+import { deriveProviderEntriesByEnvironment } from "../../providerInstances";
 import { useClientSettings } from "../../hooks/useSettings";
 import {
   EMPTY_THREAD_NAVIGATION_HISTORY,
@@ -112,6 +122,7 @@ import { useUiStateStore } from "../../uiStateStore";
 import { useEnvironmentLookups } from "../CommandPaletteLookups";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
 import { canMarkLatestRunUnread } from "../threadActionMenu.logic";
 import { Button } from "../ui/button";
@@ -483,7 +494,17 @@ function HistoryStatusBadge({
   );
 }
 
-const CURRENT_THREAD_FRESH_VISIT_WINDOW_MS = 2_000;
+interface WebThreadHistoryAgentTag {
+  readonly instanceId: ProviderInstanceId;
+  readonly driverKind: ProviderDriverKind | null;
+  readonly displayName: string;
+  readonly accentColor?: string | undefined;
+  readonly acpRegistryAgentId?: string | undefined;
+  readonly acpRegistryIconUrl?: string | undefined;
+  readonly isCurrent: boolean;
+}
+
+const MAX_VISIBLE_WEB_AGENT_TAGS = 3;
 
 function syncCurrentThreadVisitOnOpen(
   shell: {
@@ -505,12 +526,9 @@ function syncCurrentThreadVisitOnOpen(
     return;
   }
   const head = history[0];
-  const isFreshHead =
-    head !== undefined &&
-    head.environmentId === shell.environmentId &&
-    head.threadId === shell.id &&
-    Date.now() - head.visitedAt < CURRENT_THREAD_FRESH_VISIT_WINDOW_MS;
-  if (!isFreshHead) {
+  const isAlreadyHead =
+    head !== undefined && head.environmentId === shell.environmentId && head.threadId === shell.id;
+  if (!isAlreadyHead) {
     recordThreadVisit(
       {
         environmentId: shell.environmentId,
@@ -554,6 +572,7 @@ function ThreadHistoryDialogContent({
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
   const shells = useQuietThreadShells();
   const serverConfigs = useServerConfigs();
+  const providersByEnvironment = useEnvironmentProviders();
   const localLastVisitedById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const markThreadUnreadLocal = useUiStateStore((state) => state.markThreadUnread);
   const menuState = useThreadHistoryMenuState();
@@ -567,6 +586,9 @@ function ThreadHistoryDialogContent({
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
+  const cardNodeRefs = useRef(new Map<string, HTMLDivElement>());
+  const previousCardTopsRef = useRef(new Map<string, number>());
+  const previousRowOrderKeyRef = useRef("");
   const updateSearchQuery = onSearchQueryChange;
   const clientSettings = useClientSettings();
   const projectGroupingSettings = selectProjectGroupingSettings(
@@ -640,6 +662,20 @@ function ThreadHistoryDialogContent({
   );
   const previewsByThreadKey = useAtomValue(threadHistoryPreviewsByTargetsAtom(previewTargetsKey));
 
+  const providerEnvironmentIds = new Set<EnvironmentId>([
+    ...serverConfigs.keys(),
+    ...providersByEnvironment.keys(),
+  ]);
+  const providerEntriesByEnvId = deriveProviderEntriesByEnvironment(
+    Array.from(providerEnvironmentIds, (environmentId) => {
+      const providers = providersByEnvironment.get(environmentId) ?? [];
+      const settings = serverConfigs.get(environmentId)?.settings;
+      return settings !== undefined
+        ? ([environmentId, providers, settings] as const)
+        : ([environmentId, providers] as const);
+    }),
+  );
+
   const preparedRows = rows.map((row) => {
     const key = threadKey(row);
     const project =
@@ -654,6 +690,26 @@ function ThreadHistoryDialogContent({
     ]
       .filter(Boolean)
       .join(" · ");
+
+    const envProviderEntries = providerEntriesByEnvId.get(row.environmentId);
+    const agents: ReadonlyArray<WebThreadHistoryAgentTag> = (() => {
+      if (row.shell === undefined) return [];
+      const workedIds = resolveThreadWorkedProviderIds(row.shell);
+      const currentId = workedIds[workedIds.length - 1];
+      return workedIds.map((instanceId) => {
+        const entry = envProviderEntries?.get(instanceId);
+        const fallbackDriver = resolveFallbackProviderDriverKind(instanceId);
+        return {
+          instanceId,
+          driverKind: entry?.driverKind ?? fallbackDriver,
+          displayName: entry?.displayName ?? resolveFallbackProviderDisplayName(instanceId),
+          accentColor: entry?.accentColor,
+          acpRegistryAgentId: entry?.acpRegistryAgentId,
+          acpRegistryIconUrl: entry?.acpRegistryIconUrl,
+          isCurrent: instanceId === currentId,
+        };
+      });
+    })();
 
     const presentation = resolveThreadHistoryItemPresentation(
       {
@@ -687,6 +743,7 @@ function ThreadHistoryDialogContent({
       project,
       logicalProjectKey,
       context,
+      agents,
       presentation,
       activityTimeLabel,
       visitedTimeLabel,
@@ -708,6 +765,7 @@ function ThreadHistoryDialogContent({
               entry.project?.title,
               entry.context,
               entry.presentation.branch,
+              ...entry.agents.map((agent) => agent.displayName),
               entry.presentation.status?.label,
               entry.presentation.latestUserText,
               entry.presentation.latestAssistantText,
@@ -810,6 +868,37 @@ function ThreadHistoryDialogContent({
   useEffect(() => {
     logDialogOpen();
   }, []);
+
+  const rowOrderKey = filteredRows.map((entry) => entry.key).join("\0");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures DOM card positions across order changes for a one-shot FLIP transition
+  useLayoutEffect(() => {
+    const nextTops = new Map<string, number>();
+    for (const [key, node] of cardNodeRefs.current) {
+      nextTops.set(key, node.getBoundingClientRect().top);
+    }
+    const previousOrderKey = previousRowOrderKeyRef.current;
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (previousOrderKey !== "" && previousOrderKey !== rowOrderKey && !reduceMotion) {
+      for (const [key, node] of cardNodeRefs.current) {
+        const previousTop = previousCardTopsRef.current.get(key);
+        const nextTop = nextTops.get(key);
+        if (previousTop === undefined || nextTop === undefined) continue;
+        const deltaY = previousTop - nextTop;
+        if (Math.abs(deltaY) < 2 || Math.abs(deltaY) > 1200) continue;
+        if (typeof node.animate === "function") {
+          node.animate([{ transform: `translateY(${deltaY}px)` }, { transform: "translateY(0)" }], {
+            duration: 180,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          });
+        }
+      }
+    }
+    previousCardTopsRef.current = nextTops;
+    previousRowOrderKeyRef.current = rowOrderKey;
+  }, [rowOrderKey]);
 
   // When a filter removes the currently focused card, the browser drops focus to `document.body`,
   // which would orphan subsequent single-key shortcuts (`a`, `d`, `ArrowDown`, `/`). Restore focus
@@ -1441,8 +1530,8 @@ function ThreadHistoryDialogContent({
                   className={cn(
                     "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     activeProjectKey === null
-                      ? "border-foreground/25 bg-foreground/10 text-foreground"
-                      : "border-border/70 bg-background/60 text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border/70 bg-background/60 text-foreground hover:bg-muted/70",
                   )}
                   onClick={clearThreadHistoryMenuProject}
                   type="button"
@@ -1509,6 +1598,7 @@ function ThreadHistoryDialogContent({
                   row,
                   project,
                   context,
+                  agents,
                   presentation,
                   activityTimeLabel,
                   visitedTimeLabel,
@@ -1568,9 +1658,22 @@ function ThreadHistoryDialogContent({
                     });
                   };
 
+                  const visibleAgents =
+                    agents.length > MAX_VISIBLE_WEB_AGENT_TAGS
+                      ? agents.slice(-MAX_VISIBLE_WEB_AGENT_TAGS)
+                      : agents;
+                  const hiddenAgentCount = Math.max(0, agents.length - visibleAgents.length);
+
                   return (
                     <div
                       key={key}
+                      ref={(node) => {
+                        if (node) {
+                          cardNodeRefs.current.set(key, node);
+                        } else {
+                          cardNodeRefs.current.delete(key);
+                        }
+                      }}
                       className={cn(
                         "group/history-item relative rounded-xl border transition-colors",
                         isCurrent
@@ -1796,10 +1899,52 @@ function ThreadHistoryDialogContent({
                           </div>
                         ) : null}
 
-                        {/* Row 3: Project, Environment, Branch & Visited time */}
-                        {context || presentation.branch || displayVisitedTimeLabel ? (
-                          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pl-6 text-2xs text-muted-foreground/85 group-data-highlighted/history-item:text-foreground/80">
-                            <div className="flex min-w-0 items-center gap-2">
+                        {/* Row 3: Aligned lower-left Agent tags, Project/Env, Branch & lower-right Visited time */}
+                        {visibleAgents.length > 0 ||
+                        context ||
+                        presentation.branch ||
+                        displayVisitedTimeLabel ? (
+                          <div className="flex min-w-0 flex-wrap items-end justify-between gap-2 pl-6 text-2xs text-muted-foreground/85 group-data-highlighted/history-item:text-foreground/80">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              {visibleAgents.map((agent) => (
+                                <span
+                                  key={agent.instanceId}
+                                  className={cn(
+                                    "inline-flex min-w-0 max-w-40 items-center gap-1 rounded bg-muted/65 px-1.5 py-0.5 text-3xs leading-tight",
+                                    agent.isCurrent
+                                      ? "font-medium text-foreground/85"
+                                      : "text-muted-foreground",
+                                  )}
+                                  data-history-agent-tag={agent.instanceId}
+                                >
+                                  {agent.driverKind !== null ? (
+                                    <ProviderInstanceIcon
+                                      driverKind={agent.driverKind}
+                                      displayName={agent.displayName}
+                                      accentColor={agent.accentColor}
+                                      acpRegistryAgentId={agent.acpRegistryAgentId}
+                                      acpRegistryIconUrl={agent.acpRegistryIconUrl}
+                                      showBadge={false}
+                                      iconClassName="size-3"
+                                    />
+                                  ) : (
+                                    <BotIcon aria-hidden="true" className="size-3 shrink-0" />
+                                  )}
+                                  {agent.accentColor ? (
+                                    <span
+                                      aria-hidden="true"
+                                      className="size-1.5 shrink-0 rounded-full"
+                                      style={{ backgroundColor: agent.accentColor }}
+                                    />
+                                  ) : null}
+                                  <span className="truncate">{agent.displayName}</span>
+                                </span>
+                              ))}
+                              {hiddenAgentCount > 0 ? (
+                                <span className="inline-flex shrink-0 items-center rounded bg-muted/65 px-1.5 py-0.5 text-3xs tabular-nums text-muted-foreground">
+                                  +{hiddenAgentCount}
+                                </span>
+                              ) : null}
                               {context ? <span className="min-w-0 truncate">{context}</span> : null}
                               {presentation.branch ? (
                                 <span className="inline-flex min-w-0 max-w-52 items-center gap-1 rounded bg-muted/65 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">

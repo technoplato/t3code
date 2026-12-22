@@ -30,9 +30,11 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
+import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
+import { ProviderIcon } from "../../components/ProviderIcon";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
@@ -60,6 +62,7 @@ import {
 } from "./threadHistoryFilterStore";
 import type { MobileThreadHistoryRow, MobileThreadHistoryStatusKind } from "./threadHistoryMenu";
 import { resolveThreadListSnoozeMenuSelection, resolveThreadListSnoozePresets } from "./threadList";
+import { THREAD_LIST_ROW_LAYOUT } from "./threadListAnimations";
 import { useThreadHistorySheetData } from "./useThreadHistoryMenu";
 
 const HISTORY_FILTER_OPTIONS = [
@@ -114,6 +117,7 @@ function matchesMobileHistorySearch(row: MobileThreadHistoryRow, query: string):
     row.project?.title,
     row.context,
     row.branch,
+    ...row.agents.map((agent) => agent.displayName),
     row.status?.label,
     row.activeActivity,
     row.latestUserText,
@@ -567,13 +571,64 @@ function ThreadHistoryCard(props: {
 
   const showVisitedFooter = !isCurrent && Boolean(row.visitedTimeLabel);
 
+  const MAX_VISIBLE_AGENT_TAGS = 3;
+  const visibleAgents =
+    row.agents.length > MAX_VISIBLE_AGENT_TAGS
+      ? row.agents.slice(-MAX_VISIBLE_AGENT_TAGS)
+      : row.agents;
+  const hiddenAgentCount = Math.max(0, row.agents.length - visibleAgents.length);
+  const agentTags =
+    visibleAgents.length > 0 ? (
+      <>
+        {visibleAgents.map((agent) => (
+          <View
+            key={agent.instanceId}
+            className="max-w-[140px] flex-row items-center gap-1 rounded bg-subtle px-1.5 py-0.5"
+          >
+            <ProviderIcon
+              provider={agent.driverKind ?? agent.instanceId}
+              displayName={agent.displayName}
+              instanceId={agent.instanceId}
+              iconUrl={agent.iconUrl}
+              size={11}
+            />
+            {agent.accentColor ? (
+              <View
+                style={{ backgroundColor: agent.accentColor }}
+                className="size-1.5 shrink-0 rounded-full"
+              />
+            ) : null}
+            <Text
+              numberOfLines={1}
+              className={cn(
+                "shrink text-[11px]",
+                agent.isCurrent
+                  ? "font-t3-medium text-foreground-secondary"
+                  : "text-foreground-muted",
+              )}
+            >
+              {agent.displayName}
+            </Text>
+          </View>
+        ))}
+        {hiddenAgentCount > 0 ? (
+          <View className="flex-row items-center rounded bg-subtle px-1.5 py-0.5">
+            <Text className="text-[11px] tabular-nums text-foreground-muted">
+              +{hiddenAgentCount}
+            </Text>
+          </View>
+        ) : null}
+      </>
+    ) : null;
+
   const showWideFooter =
+    row.agents.length > 0 ||
     Boolean(row.projectDisplayTitle) ||
     Boolean(row.branch) ||
     Boolean(row.environmentLabel) ||
     showVisitedFooter;
 
-  const showCompactFooter = Boolean(row.branch) || showVisitedFooter;
+  const showCompactFooter = row.agents.length > 0 || Boolean(row.branch) || showVisitedFooter;
 
   const card = isWide ? (
     <Pressable
@@ -720,10 +775,11 @@ function ThreadHistoryCard(props: {
         </View>
       ) : null}
 
-      {/* Compact metadata footer: project + branch + environment on left, Visited time on right */}
+      {/* Compact metadata footer: agents + project + branch + environment on left, Visited time on right */}
       {showWideFooter ? (
-        <View className="mt-0.5 flex-row items-center justify-between gap-3 pl-[26px]">
-          <View className="min-w-0 flex-1 flex-row items-center gap-2">
+        <View className="mt-0.5 flex-row items-end justify-between gap-3 pl-[26px]">
+          <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
+            {agentTags}
             <Text
               numberOfLines={1}
               className="shrink text-[11.5px] font-t3-medium text-foreground-muted"
@@ -887,10 +943,11 @@ function ThreadHistoryCard(props: {
         </Text>
       ) : null}
 
-      {/* Compact metadata footer when branch or distinct visited time exists */}
+      {/* Compact metadata footer: aligned lower-left agent tags & branch, lower-right Visited time */}
       {showCompactFooter ? (
-        <View className="flex-row items-center justify-between gap-2 pt-0.5">
-          <View className="min-w-0 flex-1 flex-row items-center">
+        <View className="flex-row items-end justify-between gap-2 pt-0.5">
+          <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
+            {agentTags}
             {row.branch ? (
               <View className="max-w-[180px] flex-row items-center gap-1 rounded bg-subtle px-1.5 py-0.5">
                 <SymbolView
@@ -1120,7 +1177,8 @@ export function ThreadHistorySheet({
     ) {
       return;
     }
-    const selectedShell = shellsByKey.get(threadKey(ref));
+    const key = threadKey(ref);
+    const selectedShell = shellsByKey.get(key);
     if (selectedShell && selectedShell.lineage.relationshipToParent !== "subagent") {
       recordMobileThreadVisit(
         {
@@ -1131,6 +1189,19 @@ export function ThreadHistorySheet({
         },
         { refreshTimestamp: true },
       );
+    } else if (!selectedShell) {
+      const selectedRow = rows.find((candidate) => candidate.key === key);
+      if (selectedRow) {
+        recordMobileThreadVisit(
+          {
+            environmentId: selectedRow.environmentId,
+            threadId: selectedRow.threadId,
+            projectId: selectedRow.projectId,
+            title: selectedRow.title,
+          },
+          { refreshTimestamp: true },
+        );
+      }
     }
     const targetParams = {
       environmentId: String(ref.environmentId),
@@ -1313,7 +1384,7 @@ export function ThreadHistorySheet({
           "flex-row items-center gap-1.5 rounded-full border px-2.5",
           isWide ? "h-7" : "min-h-[28px] py-0.5",
           activeProjectKey === null
-            ? "border-foreground/30 bg-subtle"
+            ? "border-primary bg-primary"
             : "border-border bg-card active:opacity-80",
         )}
       >
@@ -1321,8 +1392,8 @@ export function ThreadHistorySheet({
           className={cn(
             "text-xs",
             activeProjectKey === null
-              ? "font-t3-semibold text-foreground"
-              : "font-t3-medium text-foreground-secondary",
+              ? "font-t3-semibold text-primary-foreground"
+              : "font-t3-medium text-foreground",
           )}
         >
           {gt({ context: "project filter option showing all projects" })`All projects`}
@@ -1523,26 +1594,27 @@ export function ThreadHistorySheet({
                   ? !toggledExpandKeys.has(row.key)
                   : toggledExpandKeys.has(row.key);
                 return (
-                  <ThreadHistoryCard
-                    key={row.key}
-                    row={row}
-                    shell={shellsByKey.get(row.key) ?? null}
-                    serverConfig={serverConfigs.get(row.environmentId) ?? null}
-                    nowIso={openedNowIso}
-                    isWide={isWide}
-                    expanded={cardExpanded}
-                    onToggleExpand={handleToggleCardExpand}
-                    onSelect={handleSelectThread}
-                    onRename={renameThread}
-                    onMarkUnread={(shell) => void markThreadsUnread([shell])}
-                    onSettle={(shell) => void settleThread(shell)}
-                    onUnsettle={(shell) => void unsettleThread(shell)}
-                    onSnooze={(shell, until) => void snoozeThread(shell, until)}
-                    onOpenCustomSnooze={setCustomSnoozeThread}
-                    onUnsnooze={(shell) => void unsnoozeThread(shell)}
-                    onCancelSubtasks={confirmCancelSubtasks}
-                    onEditProject={handleEditProject}
-                  />
+                  <Animated.View key={row.key} layout={THREAD_LIST_ROW_LAYOUT}>
+                    <ThreadHistoryCard
+                      row={row}
+                      shell={shellsByKey.get(row.key) ?? null}
+                      serverConfig={serverConfigs.get(row.environmentId) ?? null}
+                      nowIso={openedNowIso}
+                      isWide={isWide}
+                      expanded={cardExpanded}
+                      onToggleExpand={handleToggleCardExpand}
+                      onSelect={handleSelectThread}
+                      onRename={renameThread}
+                      onMarkUnread={(shell) => void markThreadsUnread([shell])}
+                      onSettle={(shell) => void settleThread(shell)}
+                      onUnsettle={(shell) => void unsettleThread(shell)}
+                      onSnooze={(shell, until) => void snoozeThread(shell, until)}
+                      onOpenCustomSnooze={setCustomSnoozeThread}
+                      onUnsnooze={(shell) => void unsnoozeThread(shell)}
+                      onCancelSubtasks={confirmCancelSubtasks}
+                      onEditProject={handleEditProject}
+                    />
+                  </Animated.View>
                 );
               })}
             </View>

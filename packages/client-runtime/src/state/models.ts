@@ -465,12 +465,34 @@ export function scopeThreadShell(
 
 const THREAD_PROVIDER_STACK_LIMIT = 3;
 
-export function resolveThreadProviderStack(
+/**
+ * Returns every unique provider instance that has worked on a thread, ordered from earliest
+ * historical instance to the active/current instance last.
+ */
+export function resolveThreadWorkedProviderIds(
   thread: Pick<EnvironmentThreadShell, "providerInstanceHistory" | "modelSelection" | "runtime">,
 ): ReadonlyArray<ProviderInstanceId> {
   const current = thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
-  const previous = thread.providerInstanceHistory.filter((instanceId) => instanceId !== current);
-  return [...previous.slice(-(THREAD_PROVIDER_STACK_LIMIT - 1)), current];
+  const uniquePrevious: ProviderInstanceId[] = [];
+  const seen = new Set<ProviderInstanceId>();
+  for (const instanceId of thread.providerInstanceHistory) {
+    if (instanceId === current || seen.has(instanceId)) continue;
+    seen.add(instanceId);
+    uniquePrevious.push(instanceId);
+  }
+  return [...uniquePrevious, current];
+}
+
+export function resolveThreadProviderStack(
+  thread: Pick<EnvironmentThreadShell, "providerInstanceHistory" | "modelSelection" | "runtime">,
+): ReadonlyArray<ProviderInstanceId> {
+  const worked = resolveThreadWorkedProviderIds(thread);
+  return worked.length <= THREAD_PROVIDER_STACK_LIMIT
+    ? worked
+    : [
+        ...worked.slice(0, -1).slice(-(THREAD_PROVIDER_STACK_LIMIT - 1)),
+        worked[worked.length - 1]!,
+      ];
 }
 
 /**
