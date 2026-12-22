@@ -60,6 +60,7 @@
     "pair:vision-pro": "node scripts/pair-apple-device.mjs --device vision-pro",
     "pair:device": "node scripts/pair-apple-device.mjs",
     "restart:mac": "node scripts/restart-local-mac.mjs",
+    "verify:mac:reinstall": "node scripts/verify-mac-reinstall.mjs",
     "fork:userdata": "node scripts/fork-userdata.mjs",
     "backup:userdata": "node scripts/fork-userdata.mjs --backup",
     "sync:beta-threads": "node scripts/sync-beta-threads-to-custom.mjs",

@@ -283,6 +283,282 @@ export class MacProcessScanError extends Error {
   }
 }
 
+export class MacBundleContinuityError extends Error {
+  constructor(message, options) {
+    super(message, options);
+    this.name = "MacBundleContinuityError";
+  }
+}
+
+/**
+ * Extract `package.json` metadata (`name`, `version`, `t3codeCommitHash`) from an Electron
+ * `app.asar` archive without external dependencies.
+ */
+export function readAsarPackageJson(asarPath) {
+  if (!asarPath || !NodeFS.existsSync(asarPath)) {
+    return null;
+  }
+  const fd = NodeFS.openSync(asarPath, "r");
+  try {
+    const preamble = Buffer.alloc(16);
+    if (NodeFS.readSync(fd, preamble, 0, 16, 0) < 16) {
+      return null;
+    }
+    const sizePickle = preamble.readUInt32LE(4);
+    const headerStringLen = preamble.readUInt32LE(12);
+    if (headerStringLen <= 0 || headerStringLen > 64 * 1024 * 1024) {
+      return null;
+    }
+    const headerBuf = Buffer.alloc(headerStringLen);
+    if (NodeFS.readSync(fd, headerBuf, 0, headerStringLen, 16) < headerStringLen) {
+      return null;
+    }
+    const header = JSON.parse(headerBuf.toString("utf8"));
+    const pkgEntry = header?.files?.["package.json"];
+    if (!pkgEntry || typeof pkgEntry.size !== "number" || pkgEntry.offset === undefined) {
+      return null;
+    }
+    const dataOffset = 8 + sizePickle + Number(pkgEntry.offset);
+    const dataBuf = Buffer.alloc(pkgEntry.size);
+    if (NodeFS.readSync(fd, dataBuf, 0, pkgEntry.size, dataOffset) < pkgEntry.size) {
+      return null;
+    }
+    const parsed = JSON.parse(dataBuf.toString("utf8"));
+    if (!parsed || typeof parsed !== "object") {
+      return null;
+    }
+    return {
+      name: typeof parsed.name === "string" ? parsed.name : null,
+      version: typeof parsed.version === "string" ? parsed.version : null,
+      t3codeCommitHash:
+        typeof parsed.t3codeCommitHash === "string" ? parsed.t3codeCommitHash : null,
+    };
+  } catch {
+    return null;
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+}
+
+/**
+ * Parse `codesign -dvvv` stderr output into structured signing metadata.
+ */
+export function parseCodesignInfo(output) {
+  let identifier = null;
+  let teamId = null;
+  let isAdhoc = false;
+  const authorities = [];
+
+  for (const rawLine of String(output || "").split("\n")) {
+    const line = rawLine.trim();
+    if (line.startsWith("Identifier=")) {
+      identifier = line.slice("Identifier=".length).trim() || null;
+    } else if (line.startsWith("TeamIdentifier=")) {
+      const value = line.slice("TeamIdentifier=".length).trim();
+      teamId = value && value !== "not set" ? value : null;
+    } else if (line.startsWith("Authority=")) {
+      const value = line.slice("Authority=".length).trim();
+      if (value) authorities.push(value);
+    } else if (
+      line.startsWith("Signature=adhoc") ||
+      /\bflags=0x[0-9a-f]+\([^)]*adhoc/i.test(line)
+    ) {
+      isAdhoc = true;
+    }
+  }
+
+  if (authorities.length === 0 && !teamId) {
+    isAdhoc = true;
+  }
+
+  return { identifier, teamId, authorities, isAdhoc };
+}
+
+/**
+ * Parse `codesign -d -r -` output and return the non-commented `designated => ...` requirement.
+ */
+export function parseDesignatedRequirement(output) {
+  for (const rawLine of String(output || "").split("\n")) {
+    const line = rawLine.trim();
+    if (line.startsWith("#")) continue;
+    const match = line.match(/^designated\s*=>\s*(.+)$/);
+    if (match?.[1]) {
+      return match[1].trim();
+    }
+  }
+  return null;
+}
+
+function readInfoPlistJson(bundlePath, spawnSync) {
+  const plistPath = NodePath.join(bundlePath, "Contents", "Info.plist");
+  if (!NodeFS.existsSync(plistPath)) {
+    return null;
+  }
+  const result = spawnSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", plistPath], {
+    encoding: "utf8",
+  });
+  if (result.error || result.status !== 0 || !result.stdout) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(result.stdout);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Inspect a macOS `.app` bundle's signing identity, Info.plist TCC keys, nested helper signing,
+ * and `app.asar` `package.json` name (which governs Electron `safeStorage` Keychain isolation).
+ */
+export function readMacBundleIdentity(bundlePath, options = {}) {
+  const spawnSync = options.spawnSync ?? NodeChildProcess.spawnSync;
+  const plist = readInfoPlistJson(bundlePath, spawnSync);
+  const usageDescriptionKeys = plist
+    ? Object.keys(plist)
+        .filter((key) => key.startsWith("NS") && key.endsWith("UsageDescription"))
+        .sort()
+    : [];
+
+  const asarPkg = readAsarPackageJson(
+    NodePath.join(bundlePath, "Contents", "Resources", "app.asar"),
+  );
+
+  const infoResult = spawnSync("/usr/bin/codesign", ["-dvvv", bundlePath], {
+    encoding: "utf8",
+  });
+  const codesignInfo = parseCodesignInfo(`${infoResult.stdout ?? ""}\n${infoResult.stderr ?? ""}`);
+
+  const reqResult = spawnSync("/usr/bin/codesign", ["-d", "-r", "-", bundlePath], {
+    encoding: "utf8",
+  });
+  const designatedRequirement = parseDesignatedRequirement(
+    `${reqResult.stdout ?? ""}\n${reqResult.stderr ?? ""}`,
+  );
+
+  const helpers = [];
+  const frameworksDir = NodePath.join(bundlePath, "Contents", "Frameworks");
+  if (NodeFS.existsSync(frameworksDir)) {
+    for (const entry of NodeFS.readdirSync(frameworksDir).sort()) {
+      if (!entry.endsWith(".app") && entry !== "Electron Framework.framework") {
+        continue;
+      }
+      const helperPath = NodePath.join(frameworksDir, entry);
+      const helperRes = spawnSync("/usr/bin/codesign", ["-dvvv", helperPath], {
+        encoding: "utf8",
+      });
+      const helperInfo = parseCodesignInfo(`${helperRes.stdout ?? ""}\n${helperRes.stderr ?? ""}`);
+      helpers.push({
+        name: entry,
+        ...helperInfo,
+      });
+    }
+  }
+
+  return {
+    bundlePath,
+    bundleId: typeof plist?.CFBundleIdentifier === "string" ? plist.CFBundleIdentifier : null,
+    bundleName: typeof plist?.CFBundleName === "string" ? plist.CFBundleName : null,
+    displayName: typeof plist?.CFBundleDisplayName === "string" ? plist.CFBundleDisplayName : null,
+    executableName: typeof plist?.CFBundleExecutable === "string" ? plist.CFBundleExecutable : null,
+    usageDescriptionKeys,
+    asarPackageName: asarPkg?.name ?? null,
+    asarCommitHash: asarPkg?.t3codeCommitHash ?? null,
+    ...codesignInfo,
+    designatedRequirement,
+    helpers,
+  };
+}
+
+/**
+ * Verify that `stagedAppPath` preserves the signing identity, designated requirement,
+ * bundle identifier, `app.asar` package name (`safeStorage` namespace), helper TeamID, and
+ * TCC usage descriptions of `installedAppPath` so reinstalling never pops macOS Keychain or
+ * TCC dialogs and never breaks Electron safeStorage / provider auth.
+ */
+export function assertMacBundleContinuity({ installedAppPath, stagedAppPath, deps = {} }) {
+  const exists = deps.existsSync ?? NodeFS.existsSync;
+  if (!installedAppPath || !exists(installedAppPath)) {
+    return { checked: false, reason: "no-installed-bundle", installed: null, staged: null };
+  }
+
+  const readIdentity = deps.readBundleIdentity ?? readMacBundleIdentity;
+  const spawnSync = deps.spawnSync ?? NodeChildProcess.spawnSync;
+  const verifyRequirement =
+    deps.verifyRequirement ??
+    ((bundlePath, requirement) => {
+      const res = spawnSync(
+        "/usr/bin/codesign",
+        ["--verify", "--deep", "--strict", "-R", `=${requirement}`, bundlePath],
+        { encoding: "utf8" },
+      );
+      if (res.error) throw res.error;
+      if (res.status !== 0) {
+        const detail = `${res.stderr ?? ""} ${res.stdout ?? ""}`.trim();
+        throw new MacBundleContinuityError(
+          `Staged bundle ${bundlePath} does not satisfy installed designated requirement (${requirement}): ${detail}`,
+        );
+      }
+    });
+
+  const installed = readIdentity(installedAppPath);
+  const staged = readIdentity(stagedAppPath);
+  const errors = [];
+
+  if (installed.bundleId && staged.bundleId !== installed.bundleId) {
+    errors.push(
+      `CFBundleIdentifier mismatch: installed=${installed.bundleId}, staged=${String(staged.bundleId)}`,
+    );
+  }
+  if (installed.asarPackageName && staged.asarPackageName !== installed.asarPackageName) {
+    errors.push(
+      `app.asar package.json name mismatch (would reset Electron safeStorage Keychain item): installed=${installed.asarPackageName}, staged=${String(staged.asarPackageName)}`,
+    );
+  }
+  if (installed.teamId && !installed.isAdhoc) {
+    if (staged.isAdhoc || staged.teamId !== installed.teamId) {
+      errors.push(
+        `TeamIdentifier/signing regression: installed=${installed.teamId}, staged=${staged.isAdhoc ? "ad-hoc" : String(staged.teamId)}`,
+      );
+    }
+    const installedLeaf = installed.authorities[0] ?? null;
+    const stagedLeaf = staged.authorities[0] ?? null;
+    if (installedLeaf && stagedLeaf !== installedLeaf) {
+      errors.push(
+        `Signing Authority mismatch (would trigger Keychain/TCC re-prompts): installed="${installedLeaf}", staged="${String(stagedLeaf)}"`,
+      );
+    }
+    for (const helper of staged.helpers) {
+      if (helper.isAdhoc || helper.teamId !== installed.teamId) {
+        errors.push(
+          `Nested helper "${helper.name}" signing mismatch: expected team ${installed.teamId}, got ${helper.isAdhoc ? "ad-hoc" : String(helper.teamId)}`,
+        );
+      }
+    }
+  }
+
+  const stagedUsageKeys = new Set(staged.usageDescriptionKeys);
+  const missingUsageKeys = installed.usageDescriptionKeys.filter(
+    (key) => !stagedUsageKeys.has(key),
+  );
+  if (missingUsageKeys.length > 0) {
+    errors.push(`Missing Info.plist TCC usage description key(s): ${missingUsageKeys.join(", ")}`);
+  }
+
+  if (errors.length > 0) {
+    throw new MacBundleContinuityError(
+      `Refusing to swap ${stagedAppPath} over ${installedAppPath} due to identity continuity regression:\n- ${errors.join("\n- ")}`,
+    );
+  }
+
+  if (installed.designatedRequirement && !/\bcdhash\b/i.test(installed.designatedRequirement)) {
+    verifyRequirement(stagedAppPath, installed.designatedRequirement);
+  }
+
+  return { checked: true, reason: "matched", installed, staged };
+}
+
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone macOS install/restart helper has no Effect runtime.
 const IS_DARWIN = process.platform === "darwin";
 
@@ -541,6 +817,11 @@ export function swapStagedMacAppIntoApplications({
     }
     if (!skipCodesignVerify) {
       verifySignature(tempStagingPath);
+      if (deps.verifyContinuity) {
+        deps.verifyContinuity({ installedAppPath, stagedAppPath: tempStagingPath });
+      } else if (!deps.verifySignature && IS_DARWIN && NodeFS.existsSync(installedAppPath)) {
+        assertMacBundleContinuity({ installedAppPath, stagedAppPath: tempStagingPath });
+      }
     }
 
     const checkBundleIdle = () => assertNoBundlePids(installedAppPath, deps);

@@ -6,7 +6,9 @@ import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  MacBundleContinuityError,
   MacProcessScanError,
+  assertMacBundleContinuity,
   assertNoBundlePids,
   buildRemoteMacInstallAndRestartScript,
   evaluateRestartNeed,
@@ -15,6 +17,8 @@ import {
   listBundlePids,
   listRunningMacAppProcesses,
   parseBundlePids,
+  parseCodesignInfo,
+  parseDesignatedRequirement,
   parseMacAppProcesses,
   parseParentPidTable,
   readAutoResumeReadiness,
@@ -1285,6 +1289,151 @@ describe("fail-closed process scanning and bundle swap guards", () => {
       expect(decision.reason).toBe("stale-process");
     } finally {
       NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("macOS bundle identity & TCC/Keychain continuity guard", () => {
+  const baseIdentity = {
+    bundlePath: APP_PATH,
+    bundleId: "com.technoplato.t3code",
+    bundleName: "T3 Code (Custom)",
+    displayName: "T3 Code (Custom)",
+    executableName: "T3 Code (Custom)",
+    usageDescriptionKeys: [
+      "NSAppleEventsUsageDescription",
+      "NSLocalNetworkUsageDescription",
+      "NSScreenCaptureUsageDescription",
+    ],
+    asarPackageName: "t3code-custom",
+    asarCommitHash: "b2730c5c02aa",
+    identifier: "com.technoplato.t3code",
+    teamId: "4EC72DECN9",
+    authorities: ["Apple Development: Created via API (Z4FM7DNN4X)"],
+    isAdhoc: false,
+    designatedRequirement:
+      'identifier "com.technoplato.t3code" and anchor apple generic and certificate leaf[subject.CN] = "Apple Development: Created via API (Z4FM7DNN4X)"',
+    helpers: [
+      {
+        name: "T3 Code (Custom) Helper.app",
+        identifier: "com.technoplato.t3code.helper",
+        teamId: "4EC72DECN9",
+        authorities: ["Apple Development: Created via API (Z4FM7DNN4X)"],
+        isAdhoc: false,
+      },
+    ],
+  };
+
+  it("parses codesign -dvvv and -d -r - output accurately", () => {
+    const signed = parseCodesignInfo(`
+Identifier=com.technoplato.t3code
+CodeDirectory v=20400 size=314 flags=0x0(none) hashes=3+3 location=embedded
+Authority=Apple Development: Created via API (Z4FM7DNN4X)
+Authority=Apple Worldwide Developer Relations Certification Authority
+TeamIdentifier=4EC72DECN9
+`);
+    expect(signed).toEqual({
+      identifier: "com.technoplato.t3code",
+      teamId: "4EC72DECN9",
+      authorities: [
+        "Apple Development: Created via API (Z4FM7DNN4X)",
+        "Apple Worldwide Developer Relations Certification Authority",
+      ],
+      isAdhoc: false,
+    });
+
+    const adhoc = parseCodesignInfo(`
+Identifier=com.technoplato.t3code
+CodeDirectory v=20400 size=314 flags=0x2(adhoc) hashes=3+3 location=embedded
+Signature=adhoc
+TeamIdentifier=not set
+`);
+    expect(adhoc.isAdhoc).toBe(true);
+    expect(adhoc.teamId).toBeNull();
+
+    expect(
+      parseDesignatedRequirement(
+        'Executable=/Applications/T3 Code (Custom).app\ndesignated => identifier "com.technoplato.t3code" and anchor apple generic\n',
+      ),
+    ).toBe('identifier "com.technoplato.t3code" and anchor apple generic');
+    expect(parseDesignatedRequirement('# designated => cdhash H"deadbeef"\n')).toBeNull();
+  });
+
+  it("passes when staged identity matches installed bundle and satisfies designated requirement", () => {
+    const verifyRequirement = vi.fn();
+    const result = assertMacBundleContinuity({
+      installedAppPath: APP_PATH,
+      stagedAppPath: "/tmp/staged/T3 Code (Custom).app",
+      deps: {
+        existsSync: () => true,
+        readBundleIdentity: (bundlePath) => ({ ...baseIdentity, bundlePath }),
+        verifyRequirement,
+      },
+    });
+    expect(result.checked).toBe(true);
+    expect(result.reason).toBe("matched");
+    expect(verifyRequirement).toHaveBeenCalledWith(
+      "/tmp/staged/T3 Code (Custom).app",
+      baseIdentity.designatedRequirement,
+    );
+  });
+
+  it("refuses swap on ad-hoc signing, safeStorage package name drift, bundleId mismatch, helper mismatch, or missing TCC keys", () => {
+    const cases = [
+      {
+        label: "ad-hoc regression",
+        patch: { isAdhoc: true, teamId: null, authorities: [] },
+        pattern: /TeamIdentifier\/signing regression/,
+      },
+      {
+        label: "app.asar package name drift",
+        patch: { asarPackageName: "t3code" },
+        pattern: /safeStorage Keychain item/,
+      },
+      {
+        label: "bundleId drift",
+        patch: { bundleId: "com.t3tools.t3code" },
+        pattern: /CFBundleIdentifier mismatch/,
+      },
+      {
+        label: "helper ad-hoc drift",
+        patch: {
+          helpers: [
+            {
+              name: "T3 Code (Custom) Helper.app",
+              identifier: "com.technoplato.t3code.helper",
+              teamId: null,
+              authorities: [],
+              isAdhoc: true,
+            },
+          ],
+        },
+        pattern: /Nested helper .* signing mismatch/,
+      },
+      {
+        label: "missing TCC key",
+        patch: { usageDescriptionKeys: ["NSLocalNetworkUsageDescription"] },
+        pattern: /NSAppleEventsUsageDescription/,
+      },
+    ];
+
+    for (const testCase of cases) {
+      expect(
+        () =>
+          assertMacBundleContinuity({
+            installedAppPath: APP_PATH,
+            stagedAppPath: "/tmp/staged/T3 Code (Custom).app",
+            deps: {
+              existsSync: () => true,
+              readBundleIdentity: (bundlePath) =>
+                bundlePath === APP_PATH
+                  ? baseIdentity
+                  : { ...baseIdentity, ...testCase.patch, bundlePath },
+              verifyRequirement: () => {},
+            },
+          }),
+        testCase.label,
+      ).toThrow(MacBundleContinuityError);
     }
   });
 });

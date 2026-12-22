@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import {
+  assertMacBundleContinuity,
   buildRemoteMacInstallAndRestartScript,
   evaluateRestartNeed,
   isRunningInsideMacApp,
@@ -277,6 +278,17 @@ try {
   const signIdentity = resolveLocalSignIdentity();
   run("codesign", ["--force", "--deep", "--sign", signIdentity, stagingWorkPath]);
   run("codesign", ["--verify", "--deep", "--strict", stagingWorkPath]);
+  if (process.env.T3CODE_DESKTOP_ALLOW_ADHOC !== "1" && NodeFS.existsSync(installedAppPath)) {
+    const continuity = assertMacBundleContinuity({
+      installedAppPath,
+      stagedAppPath: stagingWorkPath,
+    });
+    if (continuity.checked && continuity.staged) {
+      console.log(
+        `[install:mac] Identity continuity verified (bundleId=${continuity.staged.bundleId}, team=${continuity.staged.teamId}, asar=${continuity.staged.asarPackageName}, helpers=${continuity.staged.helpers.length}).`,
+      );
+    }
+  }
 
   const hadExistingStaged = NodeFS.existsSync(stagedOutputPath);
   if (hadExistingStaged) {

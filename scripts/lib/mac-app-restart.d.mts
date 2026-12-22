@@ -90,6 +90,69 @@ export class MacProcessScanError extends Error {
   constructor(message: string, options?: ErrorOptions);
 }
 
+export class MacBundleContinuityError extends Error {
+  constructor(message: string, options?: ErrorOptions);
+}
+
+export interface AsarPackageMetadata {
+  readonly name: string | null;
+  readonly version: string | null;
+  readonly t3codeCommitHash: string | null;
+}
+
+export interface CodesignInfo {
+  readonly identifier: string | null;
+  readonly teamId: string | null;
+  readonly authorities: ReadonlyArray<string>;
+  readonly isAdhoc: boolean;
+}
+
+export interface MacBundleHelperIdentity extends CodesignInfo {
+  readonly name: string;
+}
+
+export interface MacBundleIdentity extends CodesignInfo {
+  readonly bundlePath: string;
+  readonly bundleId: string | null;
+  readonly bundleName: string | null;
+  readonly displayName: string | null;
+  readonly executableName: string | null;
+  readonly usageDescriptionKeys: ReadonlyArray<string>;
+  readonly asarPackageName: string | null;
+  readonly asarCommitHash: string | null;
+  readonly designatedRequirement: string | null;
+  readonly helpers: ReadonlyArray<MacBundleHelperIdentity>;
+}
+
+export interface MacBundleContinuityResult {
+  readonly checked: boolean;
+  readonly reason: "no-installed-bundle" | "matched";
+  readonly installed: MacBundleIdentity | null;
+  readonly staged: MacBundleIdentity | null;
+}
+
+export function readAsarPackageJson(asarPath: string): AsarPackageMetadata | null;
+
+export function parseCodesignInfo(output: string): CodesignInfo;
+
+export function parseDesignatedRequirement(output: string): string | null;
+
+export function readMacBundleIdentity(
+  bundlePath: string,
+  options?: Pick<ProcessScanOptions, "spawnSync">,
+): MacBundleIdentity;
+
+export function assertMacBundleContinuity(input: {
+  readonly installedAppPath: string;
+  readonly stagedAppPath: string;
+  readonly deps?: {
+    readonly existsSync?: (targetPath: string) => boolean;
+    readonly readBundleIdentity?: (bundlePath: string) => MacBundleIdentity;
+    readonly verifyRequirement?: (bundlePath: string, requirement: string) => void;
+    readonly spawnSync?: ProcessScanOptions["spawnSync"];
+  };
+}): MacBundleContinuityResult;
+
 export interface ProcessScanOptions {
   readonly spawnSync?: (
     command: string,
@@ -143,6 +206,10 @@ export function swapStagedMacAppIntoApplications(options: {
   readonly deps?: {
     readonly copyBundle?: (src: string, dest: string) => void;
     readonly verifySignature?: (bundlePath: string) => void;
+    readonly verifyContinuity?: (input: {
+      readonly installedAppPath: string;
+      readonly stagedAppPath: string;
+    }) => void;
     readonly listBundlePids?: (appPath: string) => ReadonlyArray<number>;
   };
 }): {
