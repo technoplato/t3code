@@ -273,36 +273,120 @@ export function readAutoResumeReadiness(stateDir) {
   };
 }
 
+const PS_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+const DEFAULT_BUNDLE_DRAIN_TIMEOUT_MS = 15_000;
+
+export class MacProcessScanError extends Error {
+  constructor(message, options) {
+    super(message, options);
+    this.name = "MacProcessScanError";
+  }
+}
+
+// oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone macOS install/restart helper has no Effect runtime.
+const IS_DARWIN = process.platform === "darwin";
+
+function getPsBinary() {
+  return IS_DARWIN ? "/bin/ps" : "ps";
+}
+
+function runPs(args, options = {}) {
+  const spawnSync = options.spawnSync ?? NodeChildProcess.spawnSync;
+  const selfPid = options.selfPid ?? process.pid;
+  const psBin = options.psBin ?? getPsBinary();
+  const result = spawnSync(psBin, args, {
+    encoding: "utf8",
+    maxBuffer: PS_MAX_BUFFER_BYTES,
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  if (result.error) {
+    throw new MacProcessScanError(
+      `Process scan (${psBin} ${args.join(" ")}) failed: ${result.error.message}`,
+      { cause: result.error },
+    );
+  }
+  if (result.status !== 0) {
+    const stderr = (result.stderr || "").trim();
+    throw new MacProcessScanError(
+      `Process scan (${psBin} ${args.join(" ")}) exited with status ${result.status}${stderr ? `: ${stderr}` : ""}.`,
+    );
+  }
+  if (typeof result.stdout !== "string" || result.stdout.trim().length === 0) {
+    throw new MacProcessScanError(
+      `Process scan (${psBin} ${args.join(" ")}) returned empty output.`,
+    );
+  }
+  if (selfPid !== null) {
+    const selfPattern = new RegExp(`^\\s*${selfPid}\\b`, "m");
+    if (!selfPattern.test(result.stdout)) {
+      throw new MacProcessScanError(
+        `Process scan (${psBin} ${args.join(" ")}) output is incomplete (missing current pid ${selfPid}).`,
+      );
+    }
+  }
+  return result.stdout;
+}
+
 export function resolveInstalledBundleMtimeMs(installedAppPath) {
   const candidates = [
     NodePath.join(installedAppPath, "Contents", "Resources", "app.asar"),
     installedAppPath,
   ];
+  let newest = null;
   for (const candidate of candidates) {
     try {
-      return NodeFS.statSync(candidate).mtimeMs;
+      const mtimeMs = NodeFS.statSync(candidate).mtimeMs;
+      if (newest === null || mtimeMs > newest) {
+        newest = mtimeMs;
+      }
     } catch {
       // try next candidate
     }
   }
-  return null;
+  return newest;
 }
 
-export function listRunningMacAppProcesses(installedAppPath, productName) {
-  const result = NodeChildProcess.spawnSync("ps", ["-axo", "pid=,ppid=,lstart=,command="], {
-    encoding: "utf8",
-  });
-  if (result.status !== 0 || !result.stdout) return [];
-  return parseMacAppProcesses(result.stdout, installedAppPath, productName);
+export function parseBundlePids(psOutput, installedAppPath) {
+  const normalizedApp = installedAppPath.replace(/\/+$/, "");
+  const bundlePrefix = `${normalizedApp}/Contents/`;
+  const pids = [];
+  for (const rawLine of psOutput.split("\n")) {
+    const match = rawLine.match(/^\s*(\d+)\s+(.+?)\s*$/);
+    if (!match) continue;
+    const pid = Number.parseInt(match[1], 10);
+    const comm = match[2];
+    if (!Number.isFinite(pid) || pid <= 0) continue;
+    if (comm.startsWith(bundlePrefix)) {
+      pids.push(pid);
+    }
+  }
+  return pids;
 }
 
-export function isRunningInsideMacApp(runningProcesses, currentPid = process.pid) {
+export function listBundlePids(installedAppPath, options = {}) {
+  const stdout = runPs(["-axo", "pid=,comm="], options);
+  return parseBundlePids(stdout, installedAppPath);
+}
+
+export function assertNoBundlePids(installedAppPath, options = {}) {
+  const listPids = options.listBundlePids ?? ((appPath) => listBundlePids(appPath, options));
+  const pids = listPids(installedAppPath);
+  if (pids.length > 0) {
+    throw new Error(
+      `Refusing to swap ${installedAppPath} while process(es) are still running from it (pid ${pids.join(", ")}).`,
+    );
+  }
+}
+
+export function listRunningMacAppProcesses(installedAppPath, productName, options = {}) {
+  const stdout = runPs(["-axo", "pid=,ppid=,lstart=,command="], options);
+  return parseMacAppProcesses(stdout, installedAppPath, productName);
+}
+
+export function isRunningInsideMacApp(runningProcesses, currentPid = process.pid, options = {}) {
   if (runningProcesses.length === 0) return false;
-  const result = NodeChildProcess.spawnSync("ps", ["-axo", "pid=,ppid="], {
-    encoding: "utf8",
-  });
-  if (result.status !== 0 || !result.stdout) return false;
-  const table = parseParentPidTable(result.stdout);
+  const stdout = runPs(["-axo", "pid=,ppid="], options);
+  const table = parseParentPidTable(stdout);
   return isAncestorOfPid(
     runningProcesses.map((entry) => entry.pid),
     currentPid,
@@ -372,8 +456,7 @@ function writeStatusReceipt(statusPath, receipt) {
   }
 }
 
-// oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone macOS install/restart helper has no Effect runtime.
-const IS_DARWIN = process.platform === "darwin";
+// Standalone macOS install/restart helper helper functions below.
 
 function cleanupBundlePath(targetPath) {
   if (NodeFS.existsSync(targetPath)) {
@@ -460,11 +543,15 @@ export function swapStagedMacAppIntoApplications({
       verifySignature(tempStagingPath);
     }
 
+    const checkBundleIdle = () => assertNoBundlePids(installedAppPath, deps);
+    checkBundleIdle();
+
     hadExisting = NodeFS.existsSync(installedAppPath);
     if (hadExisting) {
       NodeFS.renameSync(installedAppPath, backupAppPath);
     }
     try {
+      checkBundleIdle();
       NodeFS.renameSync(tempStagingPath, installedAppPath);
     } catch (error) {
       if (hadExisting && NodeFS.existsSync(backupAppPath) && !NodeFS.existsSync(installedAppPath)) {
@@ -594,6 +681,9 @@ export async function restartInstalledMacApp(options) {
 
   const listProcesses =
     deps.listProcesses ?? (() => listRunningMacAppProcesses(installedAppPath, productName));
+  const listBundleProcesses =
+    deps.listBundlePids ?? (deps.listProcesses ? () => [] : () => listBundlePids(installedAppPath));
+  const bundleDrainTimeoutMs = options.bundleDrainTimeoutMs ?? DEFAULT_BUNDLE_DRAIN_TIMEOUT_MS;
   const resolveBundleMtime =
     deps.resolveBundleMtime ?? (() => resolveInstalledBundleMtimeMs(installedAppPath));
   const readAutoResume = deps.readAutoResume ?? (() => readAutoResumeReadiness(stateDir));
@@ -792,27 +882,76 @@ export async function restartInstalledMacApp(options) {
         // already exited
       }
     }
-    await waitForExit(remaining, 2_000);
+    remaining = await waitForExit(remaining, 2_000);
+  }
+
+  // Drain any remaining bundle processes (helpers, backend server, etc.) before swapping so
+  // we never unlink a bundle while any process is still executing from it.
+  let survivingBundlePids = [...remaining];
+  if (stagedAppPath && survivingBundlePids.length === 0) {
+    const drainDeadline = now() + bundleDrainTimeoutMs;
+    let bundlePids = listBundleProcesses();
+    while (bundlePids.length > 0 && now() < drainDeadline) {
+      await sleep(pollIntervalMs);
+      bundlePids = listBundleProcesses();
+    }
+    if (bundlePids.length > 0) {
+      log(
+        `[restart:mac] Stopping remaining bundle process(es) (pid ${bundlePids.join(", ")}) before swap...`,
+      );
+      for (const pid of bundlePids) {
+        try {
+          sendSignal(pid, "SIGTERM");
+        } catch {
+          // already exited
+        }
+      }
+      bundlePids = await waitForExit(bundlePids, Math.min(3_000, bundleDrainTimeoutMs));
+      if (bundlePids.length > 0) {
+        log(
+          `[restart:mac] WARNING: bundle process(es) pid ${bundlePids.join(", ")} did not exit; sending SIGKILL.`,
+        );
+        for (const pid of bundlePids) {
+          try {
+            sendSignal(pid, "SIGKILL");
+          } catch {
+            // already exited
+          }
+        }
+        bundlePids = await waitForExit(bundlePids, 2_000);
+      }
+    }
+    survivingBundlePids = bundlePids;
   }
 
   // Brief settle for home-owner lock file release.
   await sleep(Math.min(500, pollIntervalMs * 2));
 
   // Step 1.5: Swap the staged bundle strictly after the old app has exited, before relaunch.
-  // If the swap fails, keep the rolled-back previous bundle intact and still relaunch it below
-  // so the M5 server is never left down.
+  // If any bundle process survived or the swap fails, keep the previous bundle intact and still
+  // relaunch it below so the M5 server is never left down.
   let swapped = false;
   let swapError = null;
   if (stagedAppPath) {
-    try {
-      swapped = performSwap();
-      recordFleetState("swapped staged build (relaunching)");
-    } catch (error) {
-      swapError = error instanceof Error ? error : new Error(String(error));
+    if (survivingBundlePids.length > 0) {
+      swapError = new Error(
+        `Skipped swap because process(es) survived shutdown (pid ${survivingBundlePids.join(", ")}).`,
+      );
       log(
-        `[restart:mac] ERROR: Swap of staged build failed after app quit (${swapError.message}); relaunching existing bundle ${installedAppPath}.`,
+        `[restart:mac] ERROR: ${swapError.message} Leaving ${installedAppPath} untouched and relaunching existing bundle.`,
       );
       recordSwapFailure(swapError.message);
+    } else {
+      try {
+        swapped = performSwap();
+        recordFleetState("swapped staged build (relaunching)");
+      } catch (error) {
+        swapError = error instanceof Error ? error : new Error(String(error));
+        log(
+          `[restart:mac] ERROR: Swap of staged build failed after app quit (${swapError.message}); relaunching existing bundle ${installedAppPath}.`,
+        );
+        recordSwapFailure(swapError.message);
+      }
     }
   }
 
@@ -823,9 +962,13 @@ export async function restartInstalledMacApp(options) {
   let newProcess = null;
   const launchDeadline = now() + launchTimeoutMs;
   while (now() < launchDeadline) {
-    const runningNow = listProcesses();
-    newProcess = runningNow.find((entry) => !oldPidSet.has(entry.pid)) ?? null;
-    if (newProcess) break;
+    try {
+      const runningNow = listProcesses();
+      newProcess = runningNow.find((entry) => !oldPidSet.has(entry.pid)) ?? null;
+      if (newProcess) break;
+    } catch {
+      // Transient ps scan failure while relaunching; retry until deadline.
+    }
     await sleep(pollIntervalMs);
   }
 
@@ -850,10 +993,14 @@ export async function restartInstalledMacApp(options) {
   let livePid = newProcess.pid;
   const resolveAlivePid = () => {
     if (isPidAlive(livePid)) return livePid;
-    const replacement = listProcesses().find((entry) => !oldPidSet.has(entry.pid));
-    if (replacement && isPidAlive(replacement.pid)) {
-      livePid = replacement.pid;
-      return livePid;
+    try {
+      const replacement = listProcesses().find((entry) => !oldPidSet.has(entry.pid));
+      if (replacement && isPidAlive(replacement.pid)) {
+        livePid = replacement.pid;
+        return livePid;
+      }
+    } catch {
+      // Transient ps scan failure; keep polling.
     }
     return null;
   };
@@ -1125,10 +1272,26 @@ export function scheduleDetachedMacAppRestart({
   ];
   try {
     const childEnv = sanitizeMacLaunchEnv(process.env);
-    if (process.execPath.includes(".app/Contents/MacOS/")) {
-      childEnv.ELECTRON_RUN_AS_NODE = "1";
+    let helperExecPath = process.execPath;
+    if (helperExecPath.includes(".app/Contents/MacOS/")) {
+      const externalCandidates = ["/opt/homebrew/bin/node", "/usr/local/bin/node"];
+      const whichNode = NodeChildProcess.spawnSync("/usr/bin/which", ["node"], {
+        encoding: "utf8",
+      });
+      if (whichNode.status === 0 && whichNode.stdout?.trim()) {
+        externalCandidates.unshift(whichNode.stdout.trim());
+      }
+      const externalNode = externalCandidates.find(
+        (candidate) =>
+          candidate && !candidate.includes(".app/Contents/") && NodeFS.existsSync(candidate),
+      );
+      if (externalNode) {
+        helperExecPath = externalNode;
+      } else {
+        childEnv.ELECTRON_RUN_AS_NODE = "1";
+      }
     }
-    const child = NodeChildProcess.spawn(process.execPath, args, {
+    const child = NodeChildProcess.spawn(helperExecPath, args, {
       detached: true,
       stdio: ["ignore", logFd, logFd],
       env: childEnv,
@@ -1189,7 +1352,15 @@ fi
 /usr/bin/codesign --verify --deep --strict "$STAGING_APP"
 
 find_main_pids() {
-  /bin/ps -axo pid=,command= | /usr/bin/awk -v exe="$EXEC_PATH" '
+  _ps_out="$(LC_ALL=C /bin/ps -axo pid=,command=)" || {
+    echo "[install:mac][remote] ERROR: ps failed; refusing to guess running state." >&2
+    exit 1
+  }
+  printf '%s\n' "$_ps_out" | /usr/bin/awk -v self="$$" 'BEGIN { found = 0 } $1 == self { found = 1 } END { exit(found ? 0 : 1) }' || {
+    echo "[install:mac][remote] ERROR: ps output incomplete (missing pid $$)." >&2
+    exit 1
+  }
+  printf '%s\n' "$_ps_out" | /usr/bin/awk -v exe="$EXEC_PATH" '
     {
       pid = $1
       sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", $0)
@@ -1202,6 +1373,24 @@ find_main_pids() {
       if (index(rest, "compileCache.cjs") > 0) next
       if (index(rest, ".asar/") > 0) next
       print pid
+    }
+  '
+}
+
+find_bundle_pids() {
+  _ps_comm="$(LC_ALL=C /bin/ps -axo pid=,comm=)" || {
+    echo "[install:mac][remote] ERROR: ps failed; refusing to swap." >&2
+    exit 1
+  }
+  printf '%s\n' "$_ps_comm" | /usr/bin/awk -v self="$$" 'BEGIN { found = 0 } $1 == self { found = 1 } END { exit(found ? 0 : 1) }' || {
+    echo "[install:mac][remote] ERROR: ps output incomplete (missing pid $$)." >&2
+    exit 1
+  }
+  printf '%s\n' "$_ps_comm" | /usr/bin/awk -v prefix="$INSTALLED_APP/Contents/" '
+    {
+      pid = $1
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", $0)
+      if (index($0, prefix) == 1) print pid
     }
   '
 }
@@ -1249,10 +1438,19 @@ if [ -n "$OLD_PIDS" ]; then
       for p in $OLD_PIDS; do
         /bin/kill -KILL "$p" 2>/dev/null || true
       done
-      wait_exited 8 || true
+      if ! wait_exited 8; then
+        echo "[install:mac][remote] ERROR: pid $OLD_PIDS survived SIGKILL; refusing to swap bundle." >&2
+        exit 1
+      fi
     fi
   fi
   /bin/sleep 0.5
+fi
+
+STILL_RUNNING="$(find_bundle_pids | /usr/bin/tr '\n' ' ' | /usr/bin/awk '{$1=$1; print}')"
+if [ -n "$STILL_RUNNING" ]; then
+  echo "[install:mac][remote] ERROR: bundle process(es) still running (pid $STILL_RUNNING); refusing to swap." >&2
+  exit 1
 fi
 
 relaunch_remote_app() {
@@ -1330,6 +1528,12 @@ fi
 echo "[install:mac][remote] Restarted $PRODUCT_NAME: pid $OLD_PIDS -> $NEW_PID."
 `
     : `
+BUNDLE_PIDS="$(find_bundle_pids | /usr/bin/tr '\\n' ' ' | /usr/bin/awk '{$1=$1; print}')"
+if [ -n "$OLD_PIDS" ] || [ -n "$BUNDLE_PIDS" ]; then
+  echo "[install:mac][remote] Refusing to swap $INSTALLED_APP while running (pid \${OLD_PIDS:-$BUNDLE_PIDS}) with --no-restart (pending-swap)." >&2
+  exit 1
+fi
+
 HAD_EXISTING=0
 if [ -e "$INSTALLED_APP" ]; then
   HAD_EXISTING=1
@@ -1341,12 +1545,7 @@ if ! mv "$STAGING_APP" "$INSTALLED_APP"; then
   fi
   exit 1
 fi
-rm -rf "$STAGING_DIR"
-if [ -n "$OLD_PIDS" ] && [ -e "$BACKUP_APP" ]; then
-  echo "[install:mac][remote] Retaining backup $BACKUP_APP while pid $OLD_PIDS is running so codesign checks stay intact until restart."
-else
-  rm -rf "$BACKUP_APP"
-fi
+rm -rf "$BACKUP_APP" "$STAGING_DIR"
 
 /usr/bin/touch "$INSTALLED_APP" || true
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALLED_APP" || true

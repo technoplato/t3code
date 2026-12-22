@@ -931,11 +931,24 @@ async function runStatusMode(devices, paths, { asJson }) {
       const appPath = `/Applications/${device.productName}.app`;
       const exists = NodeFS.existsSync(appPath);
       const mtimeMs = exists ? resolveInstalledBundleMtimeMs(appPath) : null;
-      const running = listRunningMacAppProcesses(appPath, device.productName);
-      const restartDecision = evaluateRestartNeed({
-        runningProcesses: running,
-        bundleMtimeMs: mtimeMs,
-      });
+      let running = null;
+      let scanError = null;
+      try {
+        running = listRunningMacAppProcesses(appPath, device.productName);
+      } catch (error) {
+        scanError = error instanceof Error ? error.message : String(error);
+      }
+      const restartDecision = running
+        ? evaluateRestartNeed({
+            runningProcesses: running,
+            bundleMtimeMs: mtimeMs,
+          })
+        : null;
+      const runningLabel = running
+        ? running.length > 0
+          ? `pid ${running.map((p) => p.pid).join(",")}`
+          : "no"
+        : `unknown (${scanError})`;
       const isPendingSwap = saved?.status === "pending-swap";
       rows.push({
         id: device.id,
@@ -953,9 +966,9 @@ async function runStatusMode(devices, paths, { asJson }) {
           : (saved?.installedBuildId ??
             (mtimeMs ? new Date(mtimeMs).toISOString().slice(0, 16) : "-")),
         detail: isPendingSwap
-          ? `${saved?.detail || "staged; awaiting swap"} (running=${running.length > 0 ? `pid ${running.map((p) => p.pid).join(",")}` : "no"})`
+          ? `${saved?.detail || "staged; awaiting swap"} (running=${runningLabel})`
           : exists
-            ? `running=${running.length > 0 ? `pid ${running.map((p) => p.pid).join(",")}` : "no"} (${restartDecision.reason})`
+            ? `running=${runningLabel}${restartDecision ? ` (${restartDecision.reason})` : ""}`
             : "app missing",
       });
     } else if (device.role === "macos-remote") {

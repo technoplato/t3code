@@ -86,16 +86,51 @@ export function evaluateRestartNeed(input: {
 
 export function readAutoResumeReadiness(stateDir: string): AutoResumeReadiness;
 
+export class MacProcessScanError extends Error {
+  constructor(message: string, options?: ErrorOptions);
+}
+
+export interface ProcessScanOptions {
+  readonly spawnSync?: (
+    command: string,
+    args: ReadonlyArray<string>,
+    options?: Record<string, unknown>,
+  ) => {
+    readonly error?: Error;
+    readonly status: number | null;
+    readonly stdout?: string | null;
+    readonly stderr?: string | null;
+  };
+  readonly selfPid?: number | null;
+  readonly psBin?: string;
+}
+
 export function resolveInstalledBundleMtimeMs(installedAppPath: string): number | null;
+
+export function parseBundlePids(psOutput: string, installedAppPath: string): Array<number>;
+
+export function listBundlePids(
+  installedAppPath: string,
+  options?: ProcessScanOptions,
+): Array<number>;
+
+export function assertNoBundlePids(
+  installedAppPath: string,
+  options?: ProcessScanOptions & {
+    readonly listBundlePids?: (appPath: string) => ReadonlyArray<number>;
+  },
+): void;
 
 export function listRunningMacAppProcesses(
   installedAppPath: string,
   productName: string,
+  options?: ProcessScanOptions,
 ): Array<MacAppProcess>;
 
 export function isRunningInsideMacApp(
   runningProcesses: ReadonlyArray<MacAppProcess>,
   currentPid?: number,
+  options?: ProcessScanOptions,
 ): boolean;
 
 export function swapStagedMacAppIntoApplications(options: {
@@ -108,6 +143,7 @@ export function swapStagedMacAppIntoApplications(options: {
   readonly deps?: {
     readonly copyBundle?: (src: string, dest: string) => void;
     readonly verifySignature?: (bundlePath: string) => void;
+    readonly listBundlePids?: (appPath: string) => ReadonlyArray<number>;
   };
 }): {
   readonly swapped: boolean;
@@ -136,6 +172,7 @@ export function restartInstalledMacApp(options: {
   readonly delayMs?: number;
   readonly shutdownTimeoutMs?: number;
   readonly stallQuitWaitMs?: number;
+  readonly bundleDrainTimeoutMs?: number;
   readonly launchTimeoutMs?: number;
   readonly readyTimeoutMs?: number;
   readonly resumeObserveTimeoutMs?: number;
@@ -146,6 +183,7 @@ export function restartInstalledMacApp(options: {
   readonly log?: (message: string) => void;
   readonly deps?: {
     readonly listProcesses?: () => ReadonlyArray<MacAppProcess>;
+    readonly listBundlePids?: () => ReadonlyArray<number>;
     readonly resolveBundleMtime?: () => number | null;
     readonly readAutoResume?: () => AutoResumeReadiness;
     readonly isPidAlive?: (pid: number) => boolean;

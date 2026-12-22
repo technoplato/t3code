@@ -104,6 +104,19 @@ function resolveLocalSignIdentity() {
   if (explicit) {
     return explicit;
   }
+  const allowAdhoc = process.env.T3CODE_DESKTOP_ALLOW_ADHOC === "1";
+
+  const failOrFallback = (reason) => {
+    if (allowAdhoc) {
+      console.warn(
+        `[install:mac] ${reason}; falling back to ad-hoc signing because T3CODE_DESKTOP_ALLOW_ADHOC=1 (TCC permissions will reset on rebuild).`,
+      );
+      return "-";
+    }
+    throw new Error(
+      `[install:mac] ${reason}. Refusing to silently fall back to ad-hoc signing (which resets macOS TCC/Safari Automation permissions). Set T3CODE_DESKTOP_SIGN_IDENTITY or T3CODE_DESKTOP_ALLOW_ADHOC=1 to override.`,
+    );
+  };
 
   const found = NodeChildProcess.spawnSync(
     "security",
@@ -113,7 +126,7 @@ function resolveLocalSignIdentity() {
     },
   );
   if (found.status !== 0 || !found.stdout) {
-    return "-";
+    return failOrFallback("Failed to query codesigning identities from Keychain");
   }
 
   const candidates = [];
@@ -128,7 +141,7 @@ function resolveLocalSignIdentity() {
     encoding: "utf8",
   });
   if (certDump.status !== 0 || !certDump.stdout) {
-    return "-";
+    return failOrFallback("Failed to inspect Keychain certificates");
   }
   const blocks = certDump.stdout.split(/(?=SHA-1 hash:)/);
 
@@ -153,10 +166,9 @@ function resolveLocalSignIdentity() {
     }
   }
 
-  console.warn(
-    `[install:mac] No Apple Development signing identity found for team ${preferredSignTeamId}; falling back to ad-hoc signing (TCC permissions will reset on rebuild).`,
+  return failOrFallback(
+    `No Apple Development signing identity found for team ${preferredSignTeamId}`,
   );
-  return "-";
 }
 
 function run(command, args, options = {}) {

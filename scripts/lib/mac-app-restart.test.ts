@@ -6,13 +6,20 @@ import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  MacProcessScanError,
+  assertNoBundlePids,
   buildRemoteMacInstallAndRestartScript,
   evaluateRestartNeed,
   isAncestorOfPid,
+  isRunningInsideMacApp,
+  listBundlePids,
+  listRunningMacAppProcesses,
+  parseBundlePids,
   parseMacAppProcesses,
   parseParentPidTable,
   readAutoResumeReadiness,
   recoverPendingM5Swap,
+  resolveInstalledBundleMtimeMs,
   restartInstalledMacApp,
   sanitizeMacLaunchEnv,
   swapStagedMacAppIntoApplications,
@@ -970,8 +977,11 @@ describe("buildRemoteMacInstallAndRestartScript", () => {
     });
     expect(withoutRestart).toContain("Skipping remote restart");
     expect(withoutRestart).not.toContain("/bin/kill -TERM");
-    // Without restart, keep the backup on disk whenever a server process is still running.
-    expect(withoutRestart).toContain("Retaining backup");
+    // Without restart, refuse to swap while any process is still running from the bundle.
+    expect(withoutRestart).toContain("Refusing to swap");
+    expect(withoutRestart).toContain("pending-swap");
+    expect(withRestart).toContain("survived SIGKILL; refusing to swap bundle");
+    expect(withRestart).toContain("find_bundle_pids");
 
     const syntaxCheck = NodeChildProcess.spawnSync("/bin/sh", ["-n"], {
       input: withRestart,
@@ -983,5 +993,298 @@ describe("buildRemoteMacInstallAndRestartScript", () => {
       encoding: "utf8",
     });
     expect(syntaxCheckNoRestart.status).toBe(0);
+  });
+});
+
+describe("fail-closed process scanning and bundle swap guards", () => {
+  it("throws MacProcessScanError on ENOBUFS, non-zero exit, missing ps, or missing selfPid", () => {
+    const enobufs = () => ({
+      error: Object.assign(new Error("spawnSync ps ENOBUFS"), { code: "ENOBUFS" }),
+      status: null,
+      stdout: "",
+      stderr: "",
+    });
+    const nonZero = () => ({ error: undefined, status: 1, stdout: "", stderr: "ps failed" });
+    const missingPs = () => ({
+      error: Object.assign(new Error("spawnSync /bin/ps ENOENT"), { code: "ENOENT" }),
+      status: null,
+      stdout: "",
+      stderr: "",
+    });
+    const missingSelf = () => ({
+      error: undefined,
+      status: 0,
+      stdout: `99999 1 Tue Dec 22 10:00:00 2026 /usr/bin/other\n`,
+      stderr: "",
+    });
+
+    for (const spawnSync of [enobufs, nonZero, missingPs, missingSelf]) {
+      expect(() =>
+        listRunningMacAppProcesses(APP_PATH, PRODUCT_NAME, {
+          spawnSync: spawnSync as never,
+          selfPid: 42,
+        }),
+      ).toThrow(MacProcessScanError);
+      expect(() =>
+        listBundlePids(APP_PATH, { spawnSync: spawnSync as never, selfPid: 42 }),
+      ).toThrow(MacProcessScanError);
+      expect(() =>
+        isRunningInsideMacApp(
+          [{ pid: 100, ppid: 1, startedAtRaw: "", startedAtMs: null, command: "" }],
+          42,
+          { spawnSync: spawnSync as never, selfPid: 42 },
+        ),
+      ).toThrow(MacProcessScanError);
+    }
+  });
+
+  it("sets LC_ALL=C and 64 MiB maxBuffer and parses >1 MiB ps output cleanly", () => {
+    const padding = "x".repeat(1200);
+    const filler = Array.from(
+      { length: 1000 },
+      (_, i) => `${1000 + i} 1 Tue Dec 22 10:00:00 2026 /usr/bin/filler ${padding}`,
+    ).join("\n");
+    const bigStdout = [
+      `42 1 Tue Dec 22 10:00:00 2026 /opt/homebrew/bin/node`,
+      `21090 1 Mon Dec 21 20:58:24 2026 ${APP_PATH}/Contents/MacOS/${PRODUCT_NAME}`,
+      filler,
+    ].join("\n");
+    expect(bigStdout.length).toBeGreaterThan(1024 * 1024);
+
+    let capturedOptions: Record<string, unknown> | undefined;
+    const spawnSync = (
+      _bin: string,
+      _args: ReadonlyArray<string>,
+      opts: Record<string, unknown>,
+    ) => {
+      capturedOptions = opts;
+      return { error: undefined, status: 0, stdout: bigStdout, stderr: "" };
+    };
+
+    const procs = listRunningMacAppProcesses(APP_PATH, PRODUCT_NAME, {
+      spawnSync: spawnSync as never,
+      selfPid: 42,
+    });
+    expect(procs.map((p) => p.pid)).toEqual([21090]);
+    expect(capturedOptions?.maxBuffer).toBeGreaterThanOrEqual(64 * 1024 * 1024);
+    expect((capturedOptions?.env as Record<string, string> | undefined)?.LC_ALL).toBe("C");
+  });
+
+  it("parseBundlePids matches main, server, and helper processes under <app>/Contents/", () => {
+    const psComm = [
+      `42 /opt/homebrew/bin/node`,
+      `21090 ${APP_PATH}/Contents/MacOS/${PRODUCT_NAME}`,
+      `21918 ${APP_PATH}/Contents/Frameworks/${PRODUCT_NAME} Helper.app/Contents/MacOS/${PRODUCT_NAME} Helper`,
+      `22001 ${APP_PATH}/Contents/MacOS/${PRODUCT_NAME}`,
+      `30000 /Applications/T3 Code (Beta).app/Contents/MacOS/T3 Code (Beta)`,
+    ].join("\n");
+    expect(parseBundlePids(psComm, APP_PATH)).toEqual([21090, 21918, 22001]);
+    expect(() => assertNoBundlePids(APP_PATH, { listBundlePids: () => [21090, 22001] })).toThrow(
+      /Refusing to swap/,
+    );
+  });
+
+  it("swapStagedMacAppIntoApplications refuses to swap when a bundle PID is alive or ps fails, and rolls back if a PID appears mid-swap", () => {
+    const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-swap-guard-"));
+    try {
+      const stagedApp = NodePath.join(tmpDir, "staged", `${PRODUCT_NAME}.app`);
+      const installedApp = NodePath.join(tmpDir, "Applications", `${PRODUCT_NAME}.app`);
+      NodeFS.mkdirSync(NodePath.join(stagedApp, "Contents"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(installedApp, "Contents"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(stagedApp, "Contents", "version.txt"), "new-build");
+      NodeFS.writeFileSync(NodePath.join(installedApp, "Contents", "version.txt"), "old-build");
+
+      // 1. Live bundle PID blocks swap before rename
+      expect(() =>
+        swapStagedMacAppIntoApplications({
+          stagedAppPath: stagedApp,
+          installedAppPath: installedApp,
+          skipCodesignVerify: true,
+          skipLaunchServices: true,
+          log: () => {},
+          deps: { listBundlePids: () => [21090] },
+        }),
+      ).toThrow(/Refusing to swap/);
+      expect(
+        NodeFS.readFileSync(NodePath.join(installedApp, "Contents", "version.txt"), "utf8"),
+      ).toBe("old-build");
+
+      // 2. Process scan failure blocks swap before rename
+      expect(() =>
+        swapStagedMacAppIntoApplications({
+          stagedAppPath: stagedApp,
+          installedAppPath: installedApp,
+          skipCodesignVerify: true,
+          skipLaunchServices: true,
+          log: () => {},
+          deps: {
+            listBundlePids: () => {
+              throw new MacProcessScanError("ENOBUFS");
+            },
+          },
+        }),
+      ).toThrow(MacProcessScanError);
+      expect(
+        NodeFS.readFileSync(NodePath.join(installedApp, "Contents", "version.txt"), "utf8"),
+      ).toBe("old-build");
+
+      // 3. PID appearing between pre-rename check and post-rename check rolls back cleanly
+      let checkCount = 0;
+      expect(() =>
+        swapStagedMacAppIntoApplications({
+          stagedAppPath: stagedApp,
+          installedAppPath: installedApp,
+          skipCodesignVerify: true,
+          skipLaunchServices: true,
+          log: () => {},
+          deps: {
+            listBundlePids: () => {
+              checkCount += 1;
+              return checkCount === 1 ? [] : [21090];
+            },
+          },
+        }),
+      ).toThrow(/Refusing to swap/);
+      expect(
+        NodeFS.readFileSync(NodePath.join(installedApp, "Contents", "version.txt"), "utf8"),
+      ).toBe("old-build");
+    } finally {
+      NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("restartInstalledMacApp skips swap and relaunches old bundle when a bundle process survives SIGKILL", async () => {
+    const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-survivor-"));
+    try {
+      const installedApp = NodePath.join(tmpDir, `${PRODUCT_NAME}.app`);
+      const stagedApp = NodePath.join(tmpDir, "staged", `${PRODUCT_NAME}.app`);
+      NodeFS.mkdirSync(installedApp, { recursive: true });
+      NodeFS.mkdirSync(stagedApp, { recursive: true });
+
+      const swapMock = vi.fn();
+      const launchMock = vi.fn();
+      let tick = 1_000_000;
+      await expect(
+        restartInstalledMacApp({
+          installedAppPath: installedApp,
+          stagedAppPath: stagedApp,
+          productName: PRODUCT_NAME,
+          stateDir: "",
+          force: true,
+          shutdownTimeoutMs: 20,
+          stallQuitWaitMs: 20,
+          bundleDrainTimeoutMs: 20,
+          launchTimeoutMs: 100,
+          pollIntervalMs: 5,
+          log: () => {},
+          deps: {
+            now: () => {
+              tick += 10;
+              return tick;
+            },
+            sleep: async () => {},
+            listProcesses: (() => {
+              let calls = 0;
+              return () => {
+                calls += 1;
+                if (calls === 1) {
+                  return [{ pid: 100, ppid: 1, startedAtRaw: "", startedAtMs: 500, command: "" }];
+                }
+                return [
+                  { pid: 200, ppid: 1, startedAtRaw: "", startedAtMs: 1_000_100, command: "" },
+                ];
+              };
+            })(),
+            // Main PID 100 exits, but helper PID 101 survives even after SIGKILL
+            isPidAlive: (pid: number) => pid === 101 || pid === 200,
+            listBundlePids: () => [101],
+            sendSignal: () => {},
+            swapStagedApp: swapMock,
+            launchApp: launchMock,
+          },
+        }),
+      ).rejects.toThrow(/survived shutdown/);
+
+      expect(swapMock).not.toHaveBeenCalled();
+      expect(launchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("recoverPendingM5Swap leaves fleet-state at pending-swap when process scan fails", async () => {
+    const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-recover-scan-"));
+    try {
+      const stagedApp = NodePath.join(tmpDir, "staged", `${PRODUCT_NAME}.app`);
+      const installedApp = NodePath.join(tmpDir, "Applications", `${PRODUCT_NAME}.app`);
+      const fleetStatePath = NodePath.join(tmpDir, "fleet-state.json");
+      NodeFS.mkdirSync(stagedApp, { recursive: true });
+      NodeFS.mkdirSync(installedApp, { recursive: true });
+      NodeFS.writeFileSync(
+        fleetStatePath,
+        JSON.stringify({
+          desiredBuildId: "build-new",
+          devices: {
+            m5: {
+              status: "pending-swap",
+              stagedAppPath: stagedApp,
+              pendingBuildId: "build-new",
+            },
+          },
+        }),
+      );
+
+      await expect(
+        recoverPendingM5Swap({
+          fleetStatePath,
+          installedAppPath: installedApp,
+          productName: PRODUCT_NAME,
+          stateDir: tmpDir,
+          deps: {
+            listProcesses: () => {
+              throw new MacProcessScanError("ps ENOBUFS");
+            },
+          },
+        }),
+      ).rejects.toThrow(MacProcessScanError);
+
+      const after = JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8"));
+      expect(after.devices.m5.status).toBe("pending-swap");
+    } finally {
+      NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolveInstalledBundleMtimeMs uses the newer of app.asar and .app directory mtime", () => {
+    const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-mtime-"));
+    try {
+      const appPath = NodePath.join(tmpDir, `${PRODUCT_NAME}.app`);
+      const asarPath = NodePath.join(appPath, "Contents", "Resources", "app.asar");
+      NodeFS.mkdirSync(NodePath.dirname(asarPath), { recursive: true });
+      NodeFS.writeFileSync(asarPath, "asar");
+      const oldTimeMs = Date.parse("2026-12-21T20:32:00Z");
+      const newTimeMs = Date.parse("2026-12-21T21:35:00Z");
+      NodeFS.utimesSync(asarPath, oldTimeMs / 1000, oldTimeMs / 1000);
+      NodeFS.utimesSync(appPath, newTimeMs / 1000, newTimeMs / 1000);
+
+      const resolved = resolveInstalledBundleMtimeMs(appPath);
+      expect(resolved).toBeGreaterThanOrEqual(newTimeMs - 1000);
+      const decision = evaluateRestartNeed({
+        runningProcesses: [
+          {
+            pid: 21090,
+            ppid: 1,
+            startedAtRaw: "",
+            startedAtMs: Date.parse("2026-12-21T20:58:00Z"),
+            command: "",
+          },
+        ],
+        bundleMtimeMs: resolved,
+      });
+      expect(decision.needed).toBe(true);
+      expect(decision.reason).toBe("stale-process");
+    } finally {
+      NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
