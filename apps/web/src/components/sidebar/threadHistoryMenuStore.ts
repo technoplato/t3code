@@ -17,7 +17,7 @@ interface ThreadHistoryMenuState {
   readonly openToken: number;
   readonly filters: ThreadHistoryFilterSelection;
   readonly projectKey: string | null;
-  readonly wide: boolean;
+  readonly fullScreen: boolean;
   readonly expandAll: boolean;
 }
 
@@ -29,7 +29,7 @@ let state: ThreadHistoryMenuState = {
   openToken: 0,
   filters: EMPTY_THREAD_HISTORY_FILTERS,
   projectKey: null,
-  wide: false,
+  fullScreen: true,
   expandAll: false,
 };
 
@@ -146,10 +146,10 @@ export function clearThreadHistoryMenuProject(): void {
   notify();
 }
 
-export function toggleThreadHistoryMenuWide(): void {
+export function toggleThreadHistoryMenuFullScreen(): void {
   state = {
     ...state,
-    wide: !state.wide,
+    fullScreen: !state.fullScreen,
   };
   notify();
 }
@@ -170,7 +170,7 @@ export function resetThreadHistoryMenuStateForTests(): void {
     openToken: 0,
     filters: EMPTY_THREAD_HISTORY_FILTERS,
     projectKey: null,
-    wide: false,
+    fullScreen: true,
     expandAll: false,
   };
   notify();

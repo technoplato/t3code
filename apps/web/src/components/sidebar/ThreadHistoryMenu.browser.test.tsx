@@ -516,7 +516,15 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
     const popup = () => document.querySelector<HTMLElement>("[data-thread-history-menu]");
     const cards = () => Array.from(document.querySelectorAll<HTMLElement>("[data-expanded]"));
 
-    // Expand first card via `e`, expand all via Shift+E, toggle wider mode via Shift+W
+    // Opens full screen by default, filling the viewport; Shift+W toggles windowed/full screen.
+    expect(popup()?.hasAttribute("data-fullscreen")).toBe(true);
+    await vi.waitFor(() => {
+      const fullRect = popup()!.getBoundingClientRect();
+      expect(Math.round(fullRect.width)).toBe(window.innerWidth);
+      expect(Math.round(fullRect.height)).toBe(window.innerHeight);
+    });
+
+    // Expand first card via `e`, expand all via Shift+E, toggle windowed mode via Shift+W
     expect(cards()).toHaveLength(0);
     await userEvent.keyboard("e");
     await vi.waitFor(() => {
@@ -528,10 +536,17 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
       expect(cards()).toHaveLength(2);
     });
 
-    expect(popup()?.hasAttribute("data-wide")).toBe(false);
     await userEvent.keyboard("{Shift>}W{/Shift}");
     await vi.waitFor(() => {
-      expect(popup()?.hasAttribute("data-wide")).toBe(true);
+      expect(popup()?.hasAttribute("data-fullscreen")).toBe(false);
+      const windowedRect = popup()!.getBoundingClientRect();
+      expect(windowedRect.width).toBeLessThan(window.innerWidth);
+      expect(windowedRect.height).toBeLessThan(window.innerHeight);
+    });
+
+    await userEvent.keyboard("{Shift>}W{/Shift}");
+    await vi.waitFor(() => {
+      expect(popup()?.hasAttribute("data-fullscreen")).toBe(true);
     });
 
     // Keyboard filter: `w` filters to Working (1 thread), `a` resets to All (2 threads)

@@ -72,17 +72,19 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type RefObject,
 } from "react";
 
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
 import { shortcutLabelForCommand } from "../../keybindings";
-import { cn } from "../../lib/utils";
+import { cn, isMacPlatform } from "../../lib/utils";
 import { useNativeTitlebarHeight } from "../../lib/windowControlsOverlay";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import {
@@ -139,6 +141,7 @@ import {
   MenuSubTrigger,
   MenuTrigger,
 } from "../ui/menu";
+import { usePortalContainer } from "../ui/portal-container";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   matchesThreadHistorySearch,
@@ -154,8 +157,8 @@ import {
   setThreadHistoryMenuOpen,
   toggleThreadHistoryMenuExpandAll,
   toggleThreadHistoryMenuFilter,
+  toggleThreadHistoryMenuFullScreen,
   toggleThreadHistoryMenuProject,
-  toggleThreadHistoryMenuWide,
   type ThreadHistoryMenuTriggerOwner,
   useThreadHistoryMenuState,
 } from "./threadHistoryMenuStore";
@@ -316,6 +319,41 @@ export function ThreadHistoryMenuFallback({
   return <ThreadHistoryDialog open={isOwnerOpen} owner="fallback" shortcutLabel={shortcutLabel} />;
 }
 
+let historyWindowFullscreenSnapshot: boolean | null = null;
+
+function macosDesktopBridge() {
+  if (!isElectron || !isMacPlatform(navigator.platform)) return null;
+  return window.desktopBridge ?? null;
+}
+
+function subscribeToWindowFullscreen(onChange: () => void): () => void {
+  const bridge = macosDesktopBridge();
+  if (
+    typeof bridge?.getWindowFullscreenState !== "function" ||
+    typeof bridge.onWindowFullscreenStateChange !== "function"
+  ) {
+    return () => {};
+  }
+  const unsubscribe = bridge.onWindowFullscreenStateChange((fullscreen) => {
+    historyWindowFullscreenSnapshot = fullscreen;
+    onChange();
+  });
+  historyWindowFullscreenSnapshot = bridge.getWindowFullscreenState();
+  return () => {
+    unsubscribe();
+    historyWindowFullscreenSnapshot = null;
+  };
+}
+
+function readWindowFullscreen(): boolean {
+  if (historyWindowFullscreenSnapshot === null) {
+    const getWindowFullscreenState = macosDesktopBridge()?.getWindowFullscreenState;
+    historyWindowFullscreenSnapshot =
+      typeof getWindowFullscreenState === "function" ? getWindowFullscreenState() : false;
+  }
+  return historyWindowFullscreenSnapshot;
+}
+
 function ThreadHistoryDialog({
   open,
   owner,
@@ -326,16 +364,19 @@ function ThreadHistoryDialog({
   shortcutLabel: string | null;
 }) {
   const menuState = useThreadHistoryMenuState();
+  const portalContainer = usePortalContainer();
   const nativeTitlebarHeight = useNativeTitlebarHeight();
   const popupRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
 
-  const viewportStyle = {
-    "--history-titlebar-height": `${nativeTitlebarHeight}px`,
-    paddingTop: "max(1rem, 5vh, calc(var(--history-titlebar-height) + 0.5rem))",
-    paddingBottom: "max(1rem, 5vh)",
-  } as CSSProperties;
+  const viewportStyle = menuState.fullScreen
+    ? undefined
+    : ({
+        "--history-titlebar-height": `${nativeTitlebarHeight}px`,
+        paddingTop: "max(1rem, 5vh, calc(var(--history-titlebar-height) + 0.5rem))",
+        paddingBottom: "max(1rem, 5vh)",
+      } as CSSProperties);
 
   return (
     <DialogPrimitive.Root
@@ -364,28 +405,37 @@ function ThreadHistoryDialog({
         }
       }}
     >
-      <DialogPrimitive.Portal>
+      <DialogPrimitive.Portal container={portalContainer}>
         <DialogPrimitive.Backdrop
-          className={cn(DIALOG_BACKDROP_CLASS, "data-ending-style:pointer-events-none")}
+          className={cn(
+            DIALOG_BACKDROP_CLASS,
+            "data-ending-style:pointer-events-none",
+            menuState.fullScreen && "backdrop-blur-none",
+          )}
           data-slot="thread-history-backdrop"
         />
         <DialogPrimitive.Viewport
-          className="pointer-events-none fixed inset-0 z-50 flex flex-col items-center px-3 [-webkit-app-region:no-drag] sm:px-6"
+          className={cn(
+            "pointer-events-none fixed inset-0 z-50 flex flex-col items-center [-webkit-app-region:no-drag]",
+            menuState.fullScreen ? "p-0" : "px-3 sm:px-6",
+          )}
           data-slot="thread-history-viewport"
           style={viewportStyle}
         >
           <DialogPrimitive.Popup
             ref={popupRef}
             className={cn(
-              DIALOG_POPUP_CLASS,
-              "pointer-events-auto overflow-hidden text-foreground transition-[width,max-height] duration-200 ease-out data-ending-style:pointer-events-none",
-              menuState.wide
-                ? "w-[min(78rem,calc(100vw-2rem))] max-h-[calc(100vh-4rem)]"
-                : "w-[min(58rem,calc(100vw-2rem))] max-h-[min(48rem,calc(100vh-5rem))]",
+              "pointer-events-auto overflow-hidden text-foreground data-ending-style:pointer-events-none",
+              menuState.fullScreen
+                ? "relative flex size-full min-h-0 min-w-0 flex-col rounded-none border-0 bg-background outline-none [-webkit-app-region:no-drag] transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-[0.985] data-ending-style:opacity-0 data-starting-style:scale-[0.985] data-starting-style:opacity-0"
+                : cn(
+                    DIALOG_POPUP_CLASS,
+                    "w-[min(58rem,calc(100vw-2rem))] max-h-[min(48rem,calc(100vh-5rem))] transition-[width,max-height] duration-200 ease-out",
+                  ),
             )}
+            data-fullscreen={menuState.fullScreen ? "" : undefined}
             data-slot="dialog-popup"
             data-thread-history-menu=""
-            data-wide={menuState.wide ? "" : undefined}
             finalFocus={() => !isCommandPaletteOpen() && !isModelPickerOpen()}
             initialFocus={() =>
               popupRef.current?.querySelector<HTMLElement>(
@@ -858,7 +908,7 @@ function ThreadHistoryDialogContent({
       totalRows: preparedRows.length,
       filteredRows: filteredRows.length,
       activeFilters: selectedFilters.join(","),
-      wide: menuState.wide,
+      fullScreen: menuState.fullScreen,
       expandAll: menuState.expandAll,
       activeElement: describeElementForTelemetry(document.activeElement),
     });
@@ -1208,7 +1258,7 @@ function ThreadHistoryDialogContent({
 
     if (event.shiftKey && keyLower === "w") {
       event.preventDefault();
-      toggleThreadHistoryMenuWide();
+      toggleThreadHistoryMenuFullScreen();
       return;
     }
 
@@ -1298,14 +1348,44 @@ function ThreadHistoryDialogContent({
     };
   }, [popupRef]);
 
+  const isWindowFullscreen = useSyncExternalStore(
+    subscribeToWindowFullscreen,
+    readWindowFullscreen,
+    () => false,
+  );
+  const showMacosTrafficLightsInset =
+    menuState.fullScreen && isElectron && isMacPlatform(navigator.platform) && !isWindowFullscreen;
   const hasActiveFilterOrSearch =
     !isAllActive || activeProjectKey !== null || searchQuery.trim().length > 0;
-  const proseWidthClass = menuState.wide ? "max-w-[122ch]" : "max-w-[98ch]";
+  const proseWidthClass = menuState.fullScreen ? "max-w-[122ch]" : "max-w-[98ch]";
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div
+      className={cn(
+        "flex min-h-0 flex-1 flex-col",
+        menuState.fullScreen && !isElectron && "pt-safe",
+        menuState.fullScreen && "pb-safe",
+      )}
+    >
       {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-5 py-3">
+      <div
+        className={cn(
+          "flex shrink-0 items-center justify-between gap-3 border-b border-border/60",
+          menuState.fullScreen && isElectron
+            ? cn(
+                "drag-region min-h-[var(--workspace-topbar-height)] py-2 pr-5 wco:pr-(--workspace-native-controls-inset)",
+                showMacosTrafficLightsInset ? "pl-(--history-header-inset-left)" : "pl-5",
+              )
+            : "px-5 py-3",
+        )}
+        style={
+          showMacosTrafficLightsInset
+            ? ({
+                "--history-header-inset-left": "var(--desktop-window-controls-inset, 90px)",
+              } as CSSProperties)
+            : undefined
+        }
+      >
         <div className="flex min-w-0 items-center gap-2.5">
           <span
             aria-hidden="true"
@@ -1325,7 +1405,7 @@ function ThreadHistoryDialogContent({
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
           {preparedRows.length > 0 ? (
             <Button
               aria-pressed={menuState.expandAll}
@@ -1348,25 +1428,28 @@ function ThreadHistoryDialogContent({
           ) : null}
           <Button
             aria-label={
-              menuState.wide
-                ? gt({ context: "button to narrow the history dialog" })`Standard width`
-                : gt({ context: "button to widen the history dialog" })`Wider view`
+              menuState.fullScreen
+                ? gt({
+                    context: "button to switch history dialog from full screen to windowed",
+                  })`Windowed view`
+                : gt({
+                    context: "button to expand history dialog to full screen",
+                  })`Full screen view`
             }
-            aria-pressed={menuState.wide}
-            onClick={toggleThreadHistoryMenuWide}
+            onClick={toggleThreadHistoryMenuFullScreen}
             size="xs"
             type="button"
-            variant={menuState.wide ? "secondary" : "ghost-muted"}
+            variant={menuState.fullScreen ? "ghost-muted" : "secondary"}
           >
-            {menuState.wide ? (
+            {menuState.fullScreen ? (
               <Minimize2Icon aria-hidden="true" className="size-3.5" />
             ) : (
               <Maximize2Icon aria-hidden="true" className="size-3.5" />
             )}
             <span className="hidden sm:inline">
-              {menuState.wide
-                ? gt({ context: "standard reading width toggle" })`Standard`
-                : gt({ context: "expanded width toggle" })`Wider`}
+              {menuState.fullScreen
+                ? gt({ context: "windowed dialog size toggle" })`Windowed`
+                : gt({ context: "full screen dialog size toggle" })`Full screen`}
             </span>
           </Button>
           {shortcutLabel ? <Kbd className="hidden sm:inline-flex">{shortcutLabel}</Kbd> : null}
@@ -1392,184 +1475,195 @@ function ThreadHistoryDialogContent({
       ) : (
         <>
           {/* Search + keyboard-triggerable filter strip */}
-          <div className="flex shrink-0 flex-col gap-2.5 border-b border-border/60 bg-muted/20 px-5 py-3">
-            <div className="relative flex items-center">
-              <SearchIcon
-                aria-hidden="true"
-                className="pointer-events-none absolute left-3 size-3.5 text-muted-foreground"
-              />
-              <input
-                ref={searchInputRef}
-                aria-label={gt({
-                  context: "search input inside history dialog",
-                })`Filter recent threads by text`}
-                className="h-8.5 w-full rounded-lg border border-border/75 bg-background/85 pr-9 pl-8.5 text-xs text-foreground placeholder:text-muted-foreground/75 transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
-                onChange={(event) => updateSearchQuery(event.target.value)}
-                placeholder={gt`Search titles, prompts, replies, projects, or branches…`}
-                type="text"
-                value={searchQuery}
-              />
-              {searchQuery.length > 0 ? (
-                <button
-                  aria-label={gt({ context: "clear search input" })`Clear search`}
-                  className="absolute right-2 inline-flex size-5 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                  onClick={() => {
-                    updateSearchQuery("");
-                    searchInputRef.current?.focus();
-                  }}
-                  type="button"
-                >
-                  <XIcon aria-hidden="true" className="size-3" />
-                </button>
-              ) : (
-                <Kbd className="pointer-events-none absolute right-2.5">/</Kbd>
+          <div className="shrink-0 border-b border-border/60 bg-muted/20 px-5 py-3">
+            <div
+              className={cn(
+                "flex flex-col gap-2.5",
+                menuState.fullScreen && "mx-auto w-full max-w-[90rem]",
               )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div
-                aria-label={gt`Filter recent threads`}
-                className="flex flex-wrap items-center gap-1.5"
-                role="group"
-              >
-                <button
-                  aria-pressed={isAllActive}
-                  className={cn(
-                    "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                    isAllActive
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border/80 bg-background/70 text-foreground hover:bg-muted/70",
-                  )}
-                  onClick={() => applyFilterClear("click")}
-                  type="button"
-                >
-                  <span>{gt({ context: "thread history filter" })`All`}</span>
-                  <span
-                    className={cn(
-                      "tabular-nums",
-                      isAllActive ? "text-primary-foreground/80" : "text-muted-foreground",
-                    )}
+            >
+              <div className="relative flex items-center">
+                <SearchIcon
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 size-3.5 text-muted-foreground"
+                />
+                <input
+                  ref={searchInputRef}
+                  aria-label={gt({
+                    context: "search input inside history dialog",
+                  })`Filter recent threads by text`}
+                  className="h-8.5 w-full rounded-lg border border-border/75 bg-background/85 pr-9 pl-8.5 text-xs text-foreground placeholder:text-muted-foreground/75 transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
+                  onChange={(event) => updateSearchQuery(event.target.value)}
+                  placeholder={gt`Search titles, prompts, replies, projects, or branches…`}
+                  type="text"
+                  value={searchQuery}
+                />
+                {searchQuery.length > 0 ? (
+                  <button
+                    aria-label={gt({ context: "clear search input" })`Clear search`}
+                    className="absolute right-2 inline-flex size-5 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    onClick={() => {
+                      updateSearchQuery("");
+                      searchInputRef.current?.focus();
+                    }}
+                    type="button"
                   >
-                    {counts.total}
-                  </span>
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "hidden rounded px-1 text-3xs font-normal sm:inline",
-                      isAllActive
-                        ? "bg-primary-foreground/15 text-primary-foreground/85"
-                        : "bg-muted text-muted-foreground/80",
-                    )}
-                  >
-                    1
-                  </span>
-                </button>
-
-                {WEB_HISTORY_FILTER_OPTIONS.map((option) => {
-                  const active = selectedFilters.includes(option.key);
-                  const count = counts[option.key];
-                  return (
-                    <button
-                      key={option.key}
-                      aria-checked={active}
-                      className={cn(
-                        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                        active
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-border/80 bg-background/70 text-foreground hover:bg-muted/70",
-                      )}
-                      onClick={() => applyFilterToggle(option.key, "click")}
-                      role="checkbox"
-                      type="button"
-                    >
-                      <HistoryFilterChipIcon filterKey={option.key} active={active} count={count} />
-                      <span>{messages(option.label)}</span>
-                      <span
-                        className={cn(
-                          "tabular-nums",
-                          active ? "text-primary-foreground/80" : "text-muted-foreground",
-                        )}
-                      >
-                        {count}
-                      </span>
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "hidden rounded px-1 text-3xs font-normal sm:inline",
-                          active
-                            ? "bg-primary-foreground/15 text-primary-foreground/85"
-                            : "bg-muted text-muted-foreground/80",
-                        )}
-                      >
-                        {option.hotkey}
-                      </span>
-                    </button>
-                  );
-                })}
+                    <XIcon aria-hidden="true" className="size-3" />
+                  </button>
+                ) : (
+                  <Kbd className="pointer-events-none absolute right-2.5">/</Kbd>
+                )}
               </div>
 
-              {hasActiveFilterOrSearch ? (
-                <button
-                  className="cursor-pointer rounded-md px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                  onClick={resetAllFilters}
-                  type="button"
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  aria-label={gt`Filter recent threads`}
+                  className="flex flex-wrap items-center gap-1.5"
+                  role="group"
                 >
-                  {gt({ context: "reset history filters and search" })`Reset`}
-                </button>
+                  <button
+                    aria-pressed={isAllActive}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                      isAllActive
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border/80 bg-background/70 text-foreground hover:bg-muted/70",
+                    )}
+                    onClick={() => applyFilterClear("click")}
+                    type="button"
+                  >
+                    <span>{gt({ context: "thread history filter" })`All`}</span>
+                    <span
+                      className={cn(
+                        "tabular-nums",
+                        isAllActive ? "text-primary-foreground/80" : "text-muted-foreground",
+                      )}
+                    >
+                      {counts.total}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "hidden rounded px-1 text-3xs font-normal sm:inline",
+                        isAllActive
+                          ? "bg-primary-foreground/15 text-primary-foreground/85"
+                          : "bg-muted text-muted-foreground/80",
+                      )}
+                    >
+                      1
+                    </span>
+                  </button>
+
+                  {WEB_HISTORY_FILTER_OPTIONS.map((option) => {
+                    const active = selectedFilters.includes(option.key);
+                    const count = counts[option.key];
+                    return (
+                      <button
+                        key={option.key}
+                        aria-checked={active}
+                        className={cn(
+                          "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                          active
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border/80 bg-background/70 text-foreground hover:bg-muted/70",
+                        )}
+                        onClick={() => applyFilterToggle(option.key, "click")}
+                        role="checkbox"
+                        type="button"
+                      >
+                        <HistoryFilterChipIcon
+                          filterKey={option.key}
+                          active={active}
+                          count={count}
+                        />
+                        <span>{messages(option.label)}</span>
+                        <span
+                          className={cn(
+                            "tabular-nums",
+                            active ? "text-primary-foreground/80" : "text-muted-foreground",
+                          )}
+                        >
+                          {count}
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "hidden rounded px-1 text-3xs font-normal sm:inline",
+                            active
+                              ? "bg-primary-foreground/15 text-primary-foreground/85"
+                              : "bg-muted text-muted-foreground/80",
+                          )}
+                        >
+                          {option.hotkey}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {hasActiveFilterOrSearch ? (
+                  <button
+                    className="cursor-pointer rounded-md px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    onClick={resetAllFilters}
+                    type="button"
+                  >
+                    {gt({ context: "reset history filters and search" })`Reset`}
+                  </button>
+                ) : null}
+              </div>
+
+              {projectFilterOptions.length > 1 || activeProjectKey !== null ? (
+                <div
+                  aria-label={gt`Filter recent threads by project`}
+                  className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+                  role="group"
+                >
+                  <button
+                    aria-pressed={activeProjectKey === null}
+                    className={cn(
+                      "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                      activeProjectKey === null
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border/70 bg-background/60 text-foreground hover:bg-muted/70",
+                    )}
+                    onClick={clearThreadHistoryMenuProject}
+                    type="button"
+                  >
+                    <span>{gt({
+                      context: "project filter option showing all projects",
+                    })`All projects`}</span>
+                  </button>
+                  {projectFilterOptions.map(({ key: projectKey, project, count }) => {
+                    const active = activeProjectKey === projectKey;
+                    return (
+                      <button
+                        key={projectKey}
+                        aria-pressed={active}
+                        className={cn(
+                          "inline-flex max-w-44 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                          active
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border/70 bg-background/60 text-foreground hover:bg-muted/70",
+                        )}
+                        onClick={() => toggleThreadHistoryMenuProject(projectKey)}
+                        type="button"
+                      >
+                        <ProjectFavicon project={project} className="size-3.5 shrink-0" />
+                        <span className="truncate">{project.title}</span>
+                        <span
+                          className={cn(
+                            "tabular-nums",
+                            active ? "text-primary-foreground/80" : "text-muted-foreground",
+                          )}
+                        >
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               ) : null}
             </div>
-
-            {projectFilterOptions.length > 1 || activeProjectKey !== null ? (
-              <div
-                aria-label={gt`Filter recent threads by project`}
-                className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
-                role="group"
-              >
-                <button
-                  aria-pressed={activeProjectKey === null}
-                  className={cn(
-                    "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                    activeProjectKey === null
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border/70 bg-background/60 text-foreground hover:bg-muted/70",
-                  )}
-                  onClick={clearThreadHistoryMenuProject}
-                  type="button"
-                >
-                  <span>{gt({
-                    context: "project filter option showing all projects",
-                  })`All projects`}</span>
-                </button>
-                {projectFilterOptions.map(({ key: projectKey, project, count }) => {
-                  const active = activeProjectKey === projectKey;
-                  return (
-                    <button
-                      key={projectKey}
-                      aria-pressed={active}
-                      className={cn(
-                        "inline-flex max-w-44 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                        active
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-border/70 bg-background/60 text-foreground hover:bg-muted/70",
-                      )}
-                      onClick={() => toggleThreadHistoryMenuProject(projectKey)}
-                      type="button"
-                    >
-                      <ProjectFavicon project={project} className="size-3.5 shrink-0" />
-                      <span className="truncate">{project.title}</span>
-                      <span
-                        className={cn(
-                          "tabular-nums",
-                          active ? "text-primary-foreground/80" : "text-muted-foreground",
-                        )}
-                      >
-                        {count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
           </div>
 
           {/* Scrollable thread list */}
@@ -1587,633 +1681,652 @@ function ThreadHistoryDialogContent({
               </button>
             </div>
           ) : (
-            <div
-              aria-label={gt`Recent threads`}
-              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 py-3"
-              role="menu"
-            >
-              {filteredRows.map(
-                ({
-                  key,
-                  row,
-                  project,
-                  context,
-                  agents,
-                  presentation,
-                  activityTimeLabel,
-                  visitedTimeLabel,
-                }) => {
-                  const isCurrent = row.isCurrent;
-                  const isUnread = presentation.readState === "unread";
-                  const isHighlighted = !isCurrent && key === resolvedActiveKey;
-                  const isExpanded = expandedByKey[key] ?? menuState.expandAll;
-                  const isRenaming = renamingKey === key;
-                  const isActionMenuOpen = openActionMenuKey === key;
-                  const shell = row.shell;
-                  const isSettled = shell?.settledOverride === "settled";
-                  const canMarkUnread = canMarkShellUnread(shell, presentation.readState);
-                  const activeSubtaskCount = Math.max(
-                    shell?.runningSubagentCount ?? 0,
-                    shell?.pendingBackgroundTasks?.filter((task) => task.kind === "subagent")
-                      .length ?? 0,
-                  );
-                  const hasRunningWork =
-                    activeSubtaskCount > 0 ||
-                    presentation.status?.kind === "working" ||
-                    presentation.status?.kind === "waiting" ||
-                    presentation.status?.kind === "preparing";
-                  const canSnoozeRow =
-                    shell !== undefined &&
-                    !presentation.isSnoozed &&
-                    !isSettled &&
-                    canSnooze(shell, { now: nowIso });
-                  const snoozePresets = canSnoozeRow
-                    ? resolveSnoozePresets(
-                        new Date(nowMs),
-                        timestampFormat,
-                        row.environmentId,
-                        messages,
-                      )
-                    : [];
-                  const canEditProject = project !== null && !project.isScratch;
-                  const assistantOrStatusText =
-                    presentation.latestAssistantText ?? presentation.fallbackStatusText;
-                  const hasExpandableBody =
-                    presentation.latestUserText !== null ||
-                    assistantOrStatusText !== null ||
-                    presentation.activeActivity !== null ||
-                    row.title.length > 60;
-                  const displayVisitedTimeLabel = isCurrent ? null : visitedTimeLabel;
-                  const topRightActionCount =
-                    (canMarkUnread ? 1 : 0) +
-                    (shell !== undefined || canEditProject ? 1 : 0) +
-                    (hasExpandableBody ? 1 : 0);
-                  const commitRename = () => {
-                    const trimmed = renameDraft.trim();
-                    setRenamingKey(null);
-                    if (!trimmed || trimmed === row.title) return;
-                    void renameThreadMutation({
-                      environmentId: row.environmentId,
-                      input: { threadId: row.threadId, title: trimmed },
-                    });
-                  };
+            <div className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3 sm:px-5">
+              <div
+                aria-label={gt`Recent threads`}
+                className={cn(
+                  "flex w-full flex-col gap-2",
+                  menuState.fullScreen && "mx-auto max-w-[90rem]",
+                )}
+                role="menu"
+              >
+                {filteredRows.map(
+                  ({
+                    key,
+                    row,
+                    project,
+                    context,
+                    agents,
+                    presentation,
+                    activityTimeLabel,
+                    visitedTimeLabel,
+                  }) => {
+                    const isCurrent = row.isCurrent;
+                    const isUnread = presentation.readState === "unread";
+                    const isHighlighted = !isCurrent && key === resolvedActiveKey;
+                    const isExpanded = expandedByKey[key] ?? menuState.expandAll;
+                    const isRenaming = renamingKey === key;
+                    const isActionMenuOpen = openActionMenuKey === key;
+                    const shell = row.shell;
+                    const isSettled = shell?.settledOverride === "settled";
+                    const canMarkUnread = canMarkShellUnread(shell, presentation.readState);
+                    const activeSubtaskCount = Math.max(
+                      shell?.runningSubagentCount ?? 0,
+                      shell?.pendingBackgroundTasks?.filter((task) => task.kind === "subagent")
+                        .length ?? 0,
+                    );
+                    const hasRunningWork =
+                      activeSubtaskCount > 0 ||
+                      presentation.status?.kind === "working" ||
+                      presentation.status?.kind === "waiting" ||
+                      presentation.status?.kind === "preparing";
+                    const canSnoozeRow =
+                      shell !== undefined &&
+                      !presentation.isSnoozed &&
+                      !isSettled &&
+                      canSnooze(shell, { now: nowIso });
+                    const snoozePresets = canSnoozeRow
+                      ? resolveSnoozePresets(
+                          new Date(nowMs),
+                          timestampFormat,
+                          row.environmentId,
+                          messages,
+                        )
+                      : [];
+                    const canEditProject = project !== null && !project.isScratch;
+                    const assistantOrStatusText =
+                      presentation.latestAssistantText ?? presentation.fallbackStatusText;
+                    const hasExpandableBody =
+                      presentation.latestUserText !== null ||
+                      assistantOrStatusText !== null ||
+                      presentation.activeActivity !== null ||
+                      row.title.length > 60;
+                    const displayVisitedTimeLabel = isCurrent ? null : visitedTimeLabel;
+                    const topRightActionCount =
+                      (canMarkUnread ? 1 : 0) +
+                      (shell !== undefined || canEditProject ? 1 : 0) +
+                      (hasExpandableBody ? 1 : 0);
+                    const commitRename = () => {
+                      const trimmed = renameDraft.trim();
+                      setRenamingKey(null);
+                      if (!trimmed || trimmed === row.title) return;
+                      void renameThreadMutation({
+                        environmentId: row.environmentId,
+                        input: { threadId: row.threadId, title: trimmed },
+                      });
+                    };
 
-                  const visibleAgents =
-                    agents.length > MAX_VISIBLE_WEB_AGENT_TAGS
-                      ? agents.slice(-MAX_VISIBLE_WEB_AGENT_TAGS)
-                      : agents;
-                  const hiddenAgentCount = Math.max(0, agents.length - visibleAgents.length);
+                    const visibleAgents =
+                      agents.length > MAX_VISIBLE_WEB_AGENT_TAGS
+                        ? agents.slice(-MAX_VISIBLE_WEB_AGENT_TAGS)
+                        : agents;
+                    const hiddenAgentCount = Math.max(0, agents.length - visibleAgents.length);
 
-                  return (
-                    <div
-                      key={key}
-                      ref={(node) => {
-                        if (node) {
-                          cardNodeRefs.current.set(key, node);
-                        } else {
-                          cardNodeRefs.current.delete(key);
-                        }
-                      }}
-                      className={cn(
-                        "group/history-item relative rounded-xl border transition-colors",
-                        isCurrent
-                          ? "border-foreground/15 bg-muted/65 dark:border-foreground/15 dark:bg-muted/35"
-                          : isHighlighted
-                            ? "border-primary/55 bg-primary/12 shadow-xs dark:border-primary/65 dark:bg-primary/24"
-                            : "border-border/70 bg-background/60 hover:border-border hover:bg-foreground/5 dark:border-foreground/12 dark:bg-foreground/4 dark:hover:border-foreground/20 dark:hover:bg-foreground/8",
-                      )}
-                      data-current={isCurrent ? "" : undefined}
-                      data-expanded={isExpanded ? "" : undefined}
-                      data-highlighted={isHighlighted ? "" : undefined}
-                      onContextMenu={(event) => {
-                        if (!shell && !canEditProject) return;
-                        event.preventDefault();
-                        setOpenActionMenuKey(key);
-                      }}
-                    >
-                      {isCurrent ? (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute top-2.5 bottom-2.5 left-0 w-0.5 rounded-r-full bg-muted-foreground/45"
-                        />
-                      ) : isHighlighted ? (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute top-2.5 bottom-2.5 left-0 w-0.5 rounded-r-full bg-primary"
-                        />
-                      ) : null}
-
-                      <button
+                    return (
+                      <div
+                        key={key}
                         ref={(node) => {
                           if (node) {
-                            itemRefs.current.set(key, node);
+                            cardNodeRefs.current.set(key, node);
                           } else {
-                            itemRefs.current.delete(key);
+                            cardNodeRefs.current.delete(key);
                           }
                         }}
-                        aria-disabled={isCurrent || undefined}
                         className={cn(
-                          "flex w-full flex-col gap-2 rounded-xl px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                          isCurrent ? "cursor-default" : "cursor-pointer",
-                          topRightActionCount >= 3
-                            ? "pr-24"
-                            : topRightActionCount === 2
-                              ? "pr-18"
-                              : topRightActionCount === 1
-                                ? "pr-11"
-                                : "pr-4",
+                          "group/history-item relative rounded-xl border transition-colors",
+                          isCurrent
+                            ? "border-foreground/15 bg-muted/65 dark:border-foreground/15 dark:bg-muted/35"
+                            : isHighlighted
+                              ? "border-primary/55 bg-primary/12 shadow-xs dark:border-primary/65 dark:bg-primary/24"
+                              : "border-border/70 bg-background/60 hover:border-border hover:bg-foreground/5 dark:border-foreground/12 dark:bg-foreground/4 dark:hover:border-foreground/20 dark:hover:bg-foreground/8",
                         )}
-                        disabled={isCurrent}
-                        onClick={() => {
-                          if (isRenaming || isCurrent) return;
-                          openThread(row);
+                        data-current={isCurrent ? "" : undefined}
+                        data-expanded={isExpanded ? "" : undefined}
+                        data-highlighted={isHighlighted ? "" : undefined}
+                        onContextMenu={(event) => {
+                          if (!shell && !canEditProject) return;
+                          event.preventDefault();
+                          setOpenActionMenuKey(key);
                         }}
-                        onFocus={() => {
-                          if (!isCurrent) setActiveKey(key);
-                        }}
-                        role="menuitem"
-                        tabIndex={isHighlighted ? 0 : -1}
-                        type="button"
                       >
-                        {/* Row 1: Identity, Status & Activity Timestamp */}
-                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                          <div className="flex min-w-0 flex-1 items-center gap-2">
-                            {project ? (
-                              <ProjectFavicon project={project} className="size-4 shrink-0" />
-                            ) : (
-                              <MessageSquareIcon
-                                aria-hidden="true"
-                                className="size-4 shrink-0 text-muted-foreground"
-                              />
-                            )}
-                            {project ? (
-                              <span className="max-w-36 shrink-0 truncate text-xs font-medium text-muted-foreground group-data-highlighted/history-item:text-foreground/80">
-                                {project.title}
-                              </span>
-                            ) : null}
-                            {isUnread ? (
-                              <span
-                                aria-hidden="true"
-                                className="size-2 shrink-0 rounded-full bg-primary"
-                              />
-                            ) : null}
-                            {isRenaming ? (
-                              <input
-                                autoFocus
-                                aria-label={gt`Rename thread`}
-                                className="min-w-0 flex-1 rounded border border-ring bg-background px-2 py-0.5 text-sm font-medium text-foreground outline-none"
-                                onBlur={commitRename}
-                                onChange={(event) => setRenameDraft(event.target.value)}
-                                onClick={(event) => event.stopPropagation()}
-                                onKeyDown={(event) => {
-                                  event.stopPropagation();
-                                  if (event.key === "Enter") {
-                                    event.preventDefault();
-                                    commitRename();
-                                  } else if (event.key === "Escape") {
-                                    event.preventDefault();
-                                    setRenamingKey(null);
-                                  }
-                                }}
-                                value={renameDraft}
-                              />
-                            ) : (
-                              <span
-                                className={cn(
-                                  "min-w-0 text-sm leading-snug",
-                                  isCurrent ? "text-foreground/75" : "text-foreground",
-                                  isUnread ? "font-semibold" : "font-medium",
-                                  isExpanded ? "break-words" : "truncate",
-                                )}
-                              >
-                                {row.title}
-                              </span>
-                            )}
-                          </div>
+                        {isCurrent ? (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-2.5 bottom-2.5 left-0 w-0.5 rounded-r-full bg-muted-foreground/45"
+                          />
+                        ) : isHighlighted ? (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-2.5 bottom-2.5 left-0 w-0.5 rounded-r-full bg-primary"
+                          />
+                        ) : null}
 
-                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                            {isCurrent ? (
-                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-foreground/12 px-2 py-0.5 text-2xs font-semibold leading-none text-foreground/85">
-                                <span
+                        <button
+                          ref={(node) => {
+                            if (node) {
+                              itemRefs.current.set(key, node);
+                            } else {
+                              itemRefs.current.delete(key);
+                            }
+                          }}
+                          aria-disabled={isCurrent || undefined}
+                          className={cn(
+                            "flex w-full flex-col gap-2 rounded-xl px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                            isCurrent ? "cursor-default" : "cursor-pointer",
+                            topRightActionCount >= 3
+                              ? "pr-24"
+                              : topRightActionCount === 2
+                                ? "pr-18"
+                                : topRightActionCount === 1
+                                  ? "pr-11"
+                                  : "pr-4",
+                          )}
+                          disabled={isCurrent}
+                          onClick={() => {
+                            if (isRenaming || isCurrent) return;
+                            openThread(row);
+                          }}
+                          onFocus={() => {
+                            if (!isCurrent) setActiveKey(key);
+                          }}
+                          role="menuitem"
+                          tabIndex={isHighlighted ? 0 : -1}
+                          type="button"
+                        >
+                          {/* Row 1: Identity, Status & Activity Timestamp */}
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              {project ? (
+                                <ProjectFavicon project={project} className="size-4 shrink-0" />
+                              ) : (
+                                <MessageSquareIcon
                                   aria-hidden="true"
-                                  className="size-1.5 shrink-0 rounded-full bg-foreground/65"
+                                  className="size-4 shrink-0 text-muted-foreground"
                                 />
-                                <span>{gt({ context: "the thread you are on now" })`Current`}</span>
-                              </span>
-                            ) : null}
-                            {presentation.status ? (
-                              <HistoryStatusBadge
-                                environmentId={row.environmentId}
-                                status={presentation.status}
-                                isUnread={isUnread}
-                              />
-                            ) : null}
-                            {presentation.readState === "unread" ? (
-                              <span className="inline-flex shrink-0 items-center rounded-full bg-primary/16 px-2 py-0.5 text-2xs font-semibold leading-none text-primary dark:bg-primary/28">
-                                {gt({ context: "thread history read status" })`Unread`}
-                              </span>
-                            ) : !isCurrent && presentation.readState === "read" ? (
-                              <span className="inline-flex shrink-0 items-center rounded-full bg-muted/70 px-2 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85">
-                                {gt({ context: "thread history read status" })`Read`}
-                              </span>
-                            ) : null}
-                            {presentation.isSnoozed ? (
-                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted/70 px-2 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85">
-                                <AlarmClockIcon aria-hidden="true" className="size-3 shrink-0" />
-                                <span>{gt({ context: "thread state" })`Snoozed`}</span>
-                              </span>
-                            ) : null}
-                            {activityTimeLabel ? (
-                              <span className="shrink-0 pl-1 text-2xs tabular-nums text-muted-foreground group-data-highlighted/history-item:text-foreground/85">
-                                {activityTimeLabel}
-                              </span>
-                            ) : null}
-                          </div>
-                        </div>
-
-                        {/* Row 2: Rich desktop preview — what you sent, what's running, latest reply */}
-                        {presentation.latestUserText !== null ||
-                        presentation.activeActivity !== null ||
-                        assistantOrStatusText !== null ? (
-                          <div className={cn("flex flex-col gap-1.5 pl-6", proseWidthClass)}>
-                            {presentation.latestUserText !== null ? (
-                              <p
-                                className={cn(
-                                  "text-xs leading-relaxed text-muted-foreground group-data-highlighted/history-item:text-foreground/85",
-                                  isCurrent && "text-muted-foreground/80",
-                                  isExpanded ? "break-words whitespace-pre-wrap" : "line-clamp-2",
-                                )}
-                              >
-                                <span
-                                  className={cn(
-                                    "font-medium",
-                                    isCurrent ? "text-foreground/70" : "text-foreground/85",
-                                  )}
-                                >
-                                  {gt({
-                                    context: "prefix before user's latest prompt in history",
-                                  })`You:`}
-                                </span>{" "}
-                                {presentation.latestUserText}
-                              </p>
-                            ) : null}
-
-                            {presentation.activeActivity !== null ? (
-                              <div className="inline-flex max-w-full items-center gap-1.5 self-start rounded-md border border-info-foreground/20 bg-info-foreground/8 px-2 py-1 text-2xs text-info-foreground dark:bg-info-foreground/14">
-                                <CircleDashedIcon
-                                  aria-hidden="true"
-                                  className="size-3 shrink-0 animate-spin"
-                                />
-                                <span className="shrink-0 font-medium">
-                                  {gt({
-                                    context:
-                                      "prefix before the currently running step in thread history",
-                                  })`Now:`}
+                              )}
+                              {project ? (
+                                <span className="max-w-36 shrink-0 truncate text-xs font-medium text-muted-foreground group-data-highlighted/history-item:text-foreground/80">
+                                  {project.title}
                                 </span>
+                              ) : null}
+                              {isUnread ? (
+                                <span
+                                  aria-hidden="true"
+                                  className="size-2 shrink-0 rounded-full bg-primary"
+                                />
+                              ) : null}
+                              {isRenaming ? (
+                                <input
+                                  autoFocus
+                                  aria-label={gt`Rename thread`}
+                                  className="min-w-0 flex-1 rounded border border-ring bg-background px-2 py-0.5 text-sm font-medium text-foreground outline-none"
+                                  onBlur={commitRename}
+                                  onChange={(event) => setRenameDraft(event.target.value)}
+                                  onClick={(event) => event.stopPropagation()}
+                                  onKeyDown={(event) => {
+                                    event.stopPropagation();
+                                    if (event.key === "Enter") {
+                                      event.preventDefault();
+                                      commitRename();
+                                    } else if (event.key === "Escape") {
+                                      event.preventDefault();
+                                      setRenamingKey(null);
+                                    }
+                                  }}
+                                  value={renameDraft}
+                                />
+                              ) : (
                                 <span
                                   className={cn(
-                                    "min-w-0 font-mono",
+                                    "min-w-0 text-sm leading-snug",
+                                    isCurrent ? "text-foreground/75" : "text-foreground",
+                                    isUnread ? "font-semibold" : "font-medium",
                                     isExpanded ? "break-words" : "truncate",
                                   )}
                                 >
-                                  {presentation.activeActivity}
+                                  {row.title}
                                 </span>
-                              </div>
-                            ) : null}
+                              )}
+                            </div>
 
-                            {assistantOrStatusText !== null ? (
-                              <p
-                                className={cn(
-                                  "text-xs leading-relaxed",
-                                  isCurrent
-                                    ? "text-muted-foreground/80"
-                                    : isUnread
-                                      ? "text-foreground/90"
-                                      : "text-muted-foreground group-data-highlighted/history-item:text-foreground/90",
-                                  isExpanded ? "break-words whitespace-pre-wrap" : "line-clamp-3",
-                                )}
-                              >
-                                {assistantOrStatusText}
-                              </p>
-                            ) : null}
-                          </div>
-                        ) : null}
-
-                        {/* Row 3: Aligned lower-left Agent tags, Project/Env, Branch & lower-right Visited time */}
-                        {visibleAgents.length > 0 ||
-                        context ||
-                        presentation.branch ||
-                        displayVisitedTimeLabel ? (
-                          <div className="flex min-w-0 flex-wrap items-end justify-between gap-2 pl-6 text-2xs text-muted-foreground/85 group-data-highlighted/history-item:text-foreground/80">
-                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                              {visibleAgents.map((agent) => (
-                                <span
-                                  key={agent.instanceId}
-                                  className={cn(
-                                    "inline-flex min-w-0 max-w-40 items-center gap-1 rounded bg-muted/65 px-1.5 py-0.5 text-3xs leading-tight",
-                                    agent.isCurrent
-                                      ? "font-medium text-foreground/85"
-                                      : "text-muted-foreground",
-                                  )}
-                                  data-history-agent-tag={agent.instanceId}
-                                >
-                                  {agent.driverKind !== null ? (
-                                    <ProviderInstanceIcon
-                                      driverKind={agent.driverKind}
-                                      displayName={agent.displayName}
-                                      accentColor={agent.accentColor}
-                                      acpRegistryAgentId={agent.acpRegistryAgentId}
-                                      acpRegistryIconUrl={agent.acpRegistryIconUrl}
-                                      showBadge={false}
-                                      iconClassName="size-3"
-                                    />
-                                  ) : (
-                                    <BotIcon aria-hidden="true" className="size-3 shrink-0" />
-                                  )}
-                                  {agent.accentColor ? (
-                                    <span
-                                      aria-hidden="true"
-                                      className="size-1.5 shrink-0 rounded-full"
-                                      style={{ backgroundColor: agent.accentColor }}
-                                    />
-                                  ) : null}
-                                  <span className="truncate">{agent.displayName}</span>
-                                </span>
-                              ))}
-                              {hiddenAgentCount > 0 ? (
-                                <span className="inline-flex shrink-0 items-center rounded bg-muted/65 px-1.5 py-0.5 text-3xs tabular-nums text-muted-foreground">
-                                  +{hiddenAgentCount}
+                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                              {isCurrent ? (
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-foreground/12 px-2 py-0.5 text-2xs font-semibold leading-none text-foreground/85">
+                                  <span
+                                    aria-hidden="true"
+                                    className="size-1.5 shrink-0 rounded-full bg-foreground/65"
+                                  />
+                                  <span>{gt({
+                                    context: "the thread you are on now",
+                                  })`Current`}</span>
                                 </span>
                               ) : null}
-                              {context ? <span className="min-w-0 truncate">{context}</span> : null}
-                              {presentation.branch ? (
-                                <span className="inline-flex min-w-0 max-w-52 items-center gap-1 rounded bg-muted/65 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
-                                  <GitBranchIcon aria-hidden="true" className="size-2.5 shrink-0" />
-                                  <span className="truncate">{presentation.branch}</span>
+                              {presentation.status ? (
+                                <HistoryStatusBadge
+                                  environmentId={row.environmentId}
+                                  status={presentation.status}
+                                  isUnread={isUnread}
+                                />
+                              ) : null}
+                              {presentation.readState === "unread" ? (
+                                <span className="inline-flex shrink-0 items-center rounded-full bg-primary/16 px-2 py-0.5 text-2xs font-semibold leading-none text-primary dark:bg-primary/28">
+                                  {gt({ context: "thread history read status" })`Unread`}
+                                </span>
+                              ) : !isCurrent && presentation.readState === "read" ? (
+                                <span className="inline-flex shrink-0 items-center rounded-full bg-muted/70 px-2 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85">
+                                  {gt({ context: "thread history read status" })`Read`}
+                                </span>
+                              ) : null}
+                              {presentation.isSnoozed ? (
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted/70 px-2 py-0.5 text-2xs leading-none text-muted-foreground group-data-highlighted/history-item:bg-foreground/10 group-data-highlighted/history-item:text-foreground/85">
+                                  <AlarmClockIcon aria-hidden="true" className="size-3 shrink-0" />
+                                  <span>{gt({ context: "thread state" })`Snoozed`}</span>
+                                </span>
+                              ) : null}
+                              {activityTimeLabel ? (
+                                <span className="shrink-0 pl-1 text-2xs tabular-nums text-muted-foreground group-data-highlighted/history-item:text-foreground/85">
+                                  {activityTimeLabel}
                                 </span>
                               ) : null}
                             </div>
-                            {displayVisitedTimeLabel ? (
-                              <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
-                                <ClockIcon
-                                  aria-hidden="true"
-                                  className="size-2.5 shrink-0 opacity-75"
-                                />
-                                <span>
-                                  {gt({
-                                    context: "relative time when the user last viewed a thread",
-                                  })`Visited ${{ time: displayVisitedTimeLabel }}`}
-                                </span>
-                              </span>
-                            ) : null}
                           </div>
-                        ) : null}
-                      </button>
 
-                      <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
-                        {canMarkUnread ? (
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <button
-                                  aria-label={gt({
-                                    context: "verb, thread action",
-                                  })`Mark unread`}
-                                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    markShellUnread(key, row, presentation.readState);
-                                  }}
-                                  type="button"
-                                />
-                              }
-                            >
-                              <MailIcon aria-hidden="true" className="size-3.5" />
-                            </TooltipTrigger>
-                            <TooltipPopup side="bottom">
-                              {gt({ context: "verb, thread action" })`Mark unread`}
-                            </TooltipPopup>
-                          </Tooltip>
-                        ) : null}
-                        {shell !== undefined || canEditProject ? (
-                          <Menu
-                            open={isActionMenuOpen}
-                            onOpenChange={(nextOpen) => setOpenActionMenuKey(nextOpen ? key : null)}
-                          >
-                            <MenuTrigger
-                              render={
-                                <button
-                                  aria-label={gt`Thread actions`}
-                                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                                  onClick={(event) => event.stopPropagation()}
-                                  type="button"
-                                />
-                              }
-                            >
-                              <EllipsisIcon aria-hidden="true" className="size-3.5" />
-                            </MenuTrigger>
-                            <MenuPopup align="end" side="bottom">
-                              {shell !== undefined ? (
-                                <>
-                                  <MenuItem
-                                    onClick={() => {
-                                      setRenameDraft(row.title);
-                                      setRenamingKey(key);
-                                    }}
+                          {/* Row 2: Rich desktop preview — what you sent, what's running, latest reply */}
+                          {presentation.latestUserText !== null ||
+                          presentation.activeActivity !== null ||
+                          assistantOrStatusText !== null ? (
+                            <div className={cn("flex flex-col gap-1.5 pl-6", proseWidthClass)}>
+                              {presentation.latestUserText !== null ? (
+                                <p
+                                  className={cn(
+                                    "text-xs leading-relaxed text-muted-foreground group-data-highlighted/history-item:text-foreground/85",
+                                    isCurrent && "text-muted-foreground/80",
+                                    isExpanded ? "break-words whitespace-pre-wrap" : "line-clamp-2",
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      "font-medium",
+                                      isCurrent ? "text-foreground/70" : "text-foreground/85",
+                                    )}
                                   >
-                                    <SquarePenIcon aria-hidden="true" className="size-3.5" />
-                                    <span>{gt({ context: "verb, thread action" })`Rename`}</span>
-                                  </MenuItem>
-                                  {canMarkShellUnread(shell, presentation.readState) ? (
+                                    {gt({
+                                      context: "prefix before user's latest prompt in history",
+                                    })`You:`}
+                                  </span>{" "}
+                                  {presentation.latestUserText}
+                                </p>
+                              ) : null}
+
+                              {presentation.activeActivity !== null ? (
+                                <div className="inline-flex max-w-full items-center gap-1.5 self-start rounded-md border border-info-foreground/20 bg-info-foreground/8 px-2 py-1 text-2xs text-info-foreground dark:bg-info-foreground/14">
+                                  <CircleDashedIcon
+                                    aria-hidden="true"
+                                    className="size-3 shrink-0 animate-spin"
+                                  />
+                                  <span className="shrink-0 font-medium">
+                                    {gt({
+                                      context:
+                                        "prefix before the currently running step in thread history",
+                                    })`Now:`}
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      "min-w-0 font-mono",
+                                      isExpanded ? "break-words" : "truncate",
+                                    )}
+                                  >
+                                    {presentation.activeActivity}
+                                  </span>
+                                </div>
+                              ) : null}
+
+                              {assistantOrStatusText !== null ? (
+                                <p
+                                  className={cn(
+                                    "text-xs leading-relaxed",
+                                    isCurrent
+                                      ? "text-muted-foreground/80"
+                                      : isUnread
+                                        ? "text-foreground/90"
+                                        : "text-muted-foreground group-data-highlighted/history-item:text-foreground/90",
+                                    isExpanded ? "break-words whitespace-pre-wrap" : "line-clamp-3",
+                                  )}
+                                >
+                                  {assistantOrStatusText}
+                                </p>
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          {/* Row 3: Aligned lower-left Agent tags, Project/Env, Branch & lower-right Visited time */}
+                          {visibleAgents.length > 0 ||
+                          context ||
+                          presentation.branch ||
+                          displayVisitedTimeLabel ? (
+                            <div className="flex min-w-0 flex-wrap items-end justify-between gap-2 pl-6 text-2xs text-muted-foreground/85 group-data-highlighted/history-item:text-foreground/80">
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                {visibleAgents.map((agent) => (
+                                  <span
+                                    key={agent.instanceId}
+                                    className={cn(
+                                      "inline-flex min-w-0 max-w-40 items-center gap-1 rounded bg-muted/65 px-1.5 py-0.5 text-3xs leading-tight",
+                                      agent.isCurrent
+                                        ? "font-medium text-foreground/85"
+                                        : "text-muted-foreground",
+                                    )}
+                                    data-history-agent-tag={agent.instanceId}
+                                  >
+                                    {agent.driverKind !== null ? (
+                                      <ProviderInstanceIcon
+                                        driverKind={agent.driverKind}
+                                        displayName={agent.displayName}
+                                        accentColor={agent.accentColor}
+                                        acpRegistryAgentId={agent.acpRegistryAgentId}
+                                        acpRegistryIconUrl={agent.acpRegistryIconUrl}
+                                        showBadge={false}
+                                        iconClassName="size-3"
+                                      />
+                                    ) : (
+                                      <BotIcon aria-hidden="true" className="size-3 shrink-0" />
+                                    )}
+                                    {agent.accentColor ? (
+                                      <span
+                                        aria-hidden="true"
+                                        className="size-1.5 shrink-0 rounded-full"
+                                        style={{ backgroundColor: agent.accentColor }}
+                                      />
+                                    ) : null}
+                                    <span className="truncate">{agent.displayName}</span>
+                                  </span>
+                                ))}
+                                {hiddenAgentCount > 0 ? (
+                                  <span className="inline-flex shrink-0 items-center rounded bg-muted/65 px-1.5 py-0.5 text-3xs tabular-nums text-muted-foreground">
+                                    +{hiddenAgentCount}
+                                  </span>
+                                ) : null}
+                                {context ? (
+                                  <span className="min-w-0 truncate">{context}</span>
+                                ) : null}
+                                {presentation.branch ? (
+                                  <span className="inline-flex min-w-0 max-w-52 items-center gap-1 rounded bg-muted/65 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
+                                    <GitBranchIcon
+                                      aria-hidden="true"
+                                      className="size-2.5 shrink-0"
+                                    />
+                                    <span className="truncate">{presentation.branch}</span>
+                                  </span>
+                                ) : null}
+                              </div>
+                              {displayVisitedTimeLabel ? (
+                                <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+                                  <ClockIcon
+                                    aria-hidden="true"
+                                    className="size-2.5 shrink-0 opacity-75"
+                                  />
+                                  <span>
+                                    {gt({
+                                      context: "relative time when the user last viewed a thread",
+                                    })`Visited ${{ time: displayVisitedTimeLabel }}`}
+                                  </span>
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </button>
+
+                        <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
+                          {canMarkUnread ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    aria-label={gt({
+                                      context: "verb, thread action",
+                                    })`Mark unread`}
+                                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      markShellUnread(key, row, presentation.readState);
+                                    }}
+                                    type="button"
+                                  />
+                                }
+                              >
+                                <MailIcon aria-hidden="true" className="size-3.5" />
+                              </TooltipTrigger>
+                              <TooltipPopup side="bottom">
+                                {gt({ context: "verb, thread action" })`Mark unread`}
+                              </TooltipPopup>
+                            </Tooltip>
+                          ) : null}
+                          {shell !== undefined || canEditProject ? (
+                            <Menu
+                              open={isActionMenuOpen}
+                              onOpenChange={(nextOpen) =>
+                                setOpenActionMenuKey(nextOpen ? key : null)
+                              }
+                            >
+                              <MenuTrigger
+                                render={
+                                  <button
+                                    aria-label={gt`Thread actions`}
+                                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                                    onClick={(event) => event.stopPropagation()}
+                                    type="button"
+                                  />
+                                }
+                              >
+                                <EllipsisIcon aria-hidden="true" className="size-3.5" />
+                              </MenuTrigger>
+                              <MenuPopup align="end" side="bottom">
+                                {shell !== undefined ? (
+                                  <>
                                     <MenuItem
                                       onClick={() => {
-                                        markShellUnread(key, row, presentation.readState);
+                                        setRenameDraft(row.title);
+                                        setRenamingKey(key);
                                       }}
                                     >
-                                      <MailIcon aria-hidden="true" className="size-3.5" />
-                                      <span>
-                                        {gt({ context: "verb, thread action" })`Mark unread`}
-                                      </span>
+                                      <SquarePenIcon aria-hidden="true" className="size-3.5" />
+                                      <span>{gt({ context: "verb, thread action" })`Rename`}</span>
                                     </MenuItem>
-                                  ) : null}
-                                  {presentation.isSnoozed ? (
-                                    <MenuItem
-                                      onClick={() => {
-                                        void unsnoozeThreadMutation({
-                                          environmentId: row.environmentId,
-                                          input: { threadId: row.threadId, reason: "user" },
-                                        });
-                                      }}
-                                    >
-                                      <AlarmClockOffIcon aria-hidden="true" className="size-3.5" />
-                                      <span>
-                                        {gt({ context: "verb, wake a snoozed thread" })`Wake`}
-                                      </span>
-                                    </MenuItem>
-                                  ) : (
-                                    <>
-                                      {isSettled ? (
-                                        <MenuItem
-                                          onClick={() => {
-                                            void unsettleThreadMutation({
-                                              environmentId: row.environmentId,
-                                              input: { threadId: row.threadId, reason: "user" },
-                                            });
-                                          }}
-                                        >
-                                          <Undo2Icon aria-hidden="true" className="size-3.5" />
-                                          <span>
-                                            {gt({
-                                              context: "verb, return a settled thread to active",
-                                            })`Un-settle`}
-                                          </span>
-                                        </MenuItem>
-                                      ) : (
-                                        <MenuItem
-                                          onClick={() => {
-                                            void settleThreadMutation({
-                                              environmentId: row.environmentId,
-                                              input: { threadId: row.threadId },
-                                            });
-                                          }}
-                                        >
-                                          <CircleCheckIcon
-                                            aria-hidden="true"
-                                            className="size-3.5"
-                                          />
-                                          <span>
-                                            {gt({ context: "verb, thread action" })`Settle`}
-                                          </span>
-                                        </MenuItem>
-                                      )}
-                                      {canSnoozeRow ? (
-                                        <MenuSub>
-                                          <MenuSubTrigger>
-                                            <ClockIcon aria-hidden="true" className="size-3.5" />
+                                    {canMarkShellUnread(shell, presentation.readState) ? (
+                                      <MenuItem
+                                        onClick={() => {
+                                          markShellUnread(key, row, presentation.readState);
+                                        }}
+                                      >
+                                        <MailIcon aria-hidden="true" className="size-3.5" />
+                                        <span>
+                                          {gt({ context: "verb, thread action" })`Mark unread`}
+                                        </span>
+                                      </MenuItem>
+                                    ) : null}
+                                    {presentation.isSnoozed ? (
+                                      <MenuItem
+                                        onClick={() => {
+                                          void unsnoozeThreadMutation({
+                                            environmentId: row.environmentId,
+                                            input: { threadId: row.threadId, reason: "user" },
+                                          });
+                                        }}
+                                      >
+                                        <AlarmClockOffIcon
+                                          aria-hidden="true"
+                                          className="size-3.5"
+                                        />
+                                        <span>
+                                          {gt({ context: "verb, wake a snoozed thread" })`Wake`}
+                                        </span>
+                                      </MenuItem>
+                                    ) : (
+                                      <>
+                                        {isSettled ? (
+                                          <MenuItem
+                                            onClick={() => {
+                                              void unsettleThreadMutation({
+                                                environmentId: row.environmentId,
+                                                input: { threadId: row.threadId, reason: "user" },
+                                              });
+                                            }}
+                                          >
+                                            <Undo2Icon aria-hidden="true" className="size-3.5" />
                                             <span>
-                                              {gt({ context: "verb, thread action" })`Snooze`}
+                                              {gt({
+                                                context: "verb, return a settled thread to active",
+                                              })`Un-settle`}
                                             </span>
-                                          </MenuSubTrigger>
-                                          <MenuSubPopup>
-                                            {snoozePresets.map((preset) => (
+                                          </MenuItem>
+                                        ) : (
+                                          <MenuItem
+                                            onClick={() => {
+                                              void settleThreadMutation({
+                                                environmentId: row.environmentId,
+                                                input: { threadId: row.threadId },
+                                              });
+                                            }}
+                                          >
+                                            <CircleCheckIcon
+                                              aria-hidden="true"
+                                              className="size-3.5"
+                                            />
+                                            <span>
+                                              {gt({ context: "verb, thread action" })`Settle`}
+                                            </span>
+                                          </MenuItem>
+                                        )}
+                                        {canSnoozeRow ? (
+                                          <MenuSub>
+                                            <MenuSubTrigger>
+                                              <ClockIcon aria-hidden="true" className="size-3.5" />
+                                              <span>
+                                                {gt({ context: "verb, thread action" })`Snooze`}
+                                              </span>
+                                            </MenuSubTrigger>
+                                            <MenuSubPopup>
+                                              {snoozePresets.map((preset) => (
+                                                <MenuItem
+                                                  key={preset.id}
+                                                  onClick={() => {
+                                                    const picked = pickSnoozePreset(
+                                                      snoozePresets,
+                                                      preset.id,
+                                                      timestampFormat,
+                                                      row.environmentId,
+                                                      messages,
+                                                    );
+                                                    if (!picked) return;
+                                                    void snoozeThreadMutation({
+                                                      environmentId: row.environmentId,
+                                                      input: {
+                                                        threadId: row.threadId,
+                                                        snoozedUntil: picked.snoozedUntil,
+                                                      },
+                                                    });
+                                                  }}
+                                                >
+                                                  <span>{preset.label}</span>
+                                                  <MenuItemDetail>
+                                                    {preset.whenLabel}
+                                                  </MenuItemDetail>
+                                                </MenuItem>
+                                              ))}
+                                              {snoozePresets.length > 0 ? <MenuSeparator /> : null}
                                               <MenuItem
-                                                key={preset.id}
-                                                onClick={() => {
-                                                  const picked = pickSnoozePreset(
-                                                    snoozePresets,
-                                                    preset.id,
-                                                    timestampFormat,
-                                                    row.environmentId,
-                                                    messages,
-                                                  );
-                                                  if (!picked) return;
+                                                onClick={async () => {
+                                                  const choice = await requestCustomSnooze();
+                                                  if (!choice) return;
                                                   void snoozeThreadMutation({
                                                     environmentId: row.environmentId,
                                                     input: {
                                                       threadId: row.threadId,
-                                                      snoozedUntil: picked.snoozedUntil,
+                                                      snoozedUntil: choice.snoozedUntil,
                                                     },
                                                   });
                                                 }}
                                               >
-                                                <span>{preset.label}</span>
-                                                <MenuItemDetail>{preset.whenLabel}</MenuItemDetail>
+                                                <span>
+                                                  {gt({ context: "custom snooze time" })`Custom…`}
+                                                </span>
                                               </MenuItem>
-                                            ))}
-                                            {snoozePresets.length > 0 ? <MenuSeparator /> : null}
-                                            <MenuItem
-                                              onClick={async () => {
-                                                const choice = await requestCustomSnooze();
-                                                if (!choice) return;
-                                                void snoozeThreadMutation({
-                                                  environmentId: row.environmentId,
-                                                  input: {
-                                                    threadId: row.threadId,
-                                                    snoozedUntil: choice.snoozedUntil,
-                                                  },
-                                                });
-                                              }}
-                                            >
-                                              <span>
-                                                {gt({ context: "custom snooze time" })`Custom…`}
-                                              </span>
-                                            </MenuItem>
-                                          </MenuSubPopup>
-                                        </MenuSub>
-                                      ) : null}
-                                    </>
-                                  )}
-                                  <MenuSeparator />
-                                  <MenuItem
-                                    disabled={!hasRunningWork}
-                                    variant="destructive"
-                                    onClick={() => {
-                                      void stopSubtasksMutation({
-                                        environmentId: row.environmentId,
-                                        input: { threadId: row.threadId },
-                                      });
-                                    }}
-                                  >
-                                    <OctagonXIcon aria-hidden="true" className="size-3.5" />
-                                    <span>
-                                      {activeSubtaskCount > 0
-                                        ? gt`Cancel all subtasks (${{ count: activeSubtaskCount }})`
-                                        : gt`Cancel all subtasks`}
-                                    </span>
-                                  </MenuItem>
-                                </>
-                              ) : null}
-                              {canEditProject && project !== null ? (
-                                <>
-                                  {shell !== undefined ? <MenuSeparator /> : null}
-                                  <MenuItem
-                                    onClick={() => {
-                                      const projectKey = deriveLogicalProjectKeyFromSettings(
-                                        project,
-                                        projectGroupingSettings,
-                                      );
-                                      closeThreadHistoryMenu();
-                                      void navigate({
-                                        to: "/projects/$projectKey",
-                                        params: { projectKey },
-                                      });
-                                    }}
-                                  >
-                                    <FolderCogIcon aria-hidden="true" className="size-3.5" />
-                                    <span>{gt`Edit project…`}</span>
-                                  </MenuItem>
-                                </>
-                              ) : null}
-                            </MenuPopup>
-                          </Menu>
-                        ) : null}
+                                            </MenuSubPopup>
+                                          </MenuSub>
+                                        ) : null}
+                                      </>
+                                    )}
+                                    <MenuSeparator />
+                                    <MenuItem
+                                      disabled={!hasRunningWork}
+                                      variant="destructive"
+                                      onClick={() => {
+                                        void stopSubtasksMutation({
+                                          environmentId: row.environmentId,
+                                          input: { threadId: row.threadId },
+                                        });
+                                      }}
+                                    >
+                                      <OctagonXIcon aria-hidden="true" className="size-3.5" />
+                                      <span>
+                                        {activeSubtaskCount > 0
+                                          ? gt`Cancel all subtasks (${{ count: activeSubtaskCount }})`
+                                          : gt`Cancel all subtasks`}
+                                      </span>
+                                    </MenuItem>
+                                  </>
+                                ) : null}
+                                {canEditProject && project !== null ? (
+                                  <>
+                                    {shell !== undefined ? <MenuSeparator /> : null}
+                                    <MenuItem
+                                      onClick={() => {
+                                        const projectKey = deriveLogicalProjectKeyFromSettings(
+                                          project,
+                                          projectGroupingSettings,
+                                        );
+                                        closeThreadHistoryMenu();
+                                        void navigate({
+                                          to: "/projects/$projectKey",
+                                          params: { projectKey },
+                                        });
+                                      }}
+                                    >
+                                      <FolderCogIcon aria-hidden="true" className="size-3.5" />
+                                      <span>{gt`Edit project…`}</span>
+                                    </MenuItem>
+                                  </>
+                                ) : null}
+                              </MenuPopup>
+                            </Menu>
+                          ) : null}
 
-                        {hasExpandableBody ? (
-                          <button
-                            aria-expanded={isExpanded}
-                            aria-label={
-                              isExpanded
-                                ? gt({
-                                    context: "collapse expanded thread history preview",
-                                  })`Collapse preview`
-                                : gt({ context: "expand thread history preview" })`Expand preview`
-                            }
-                            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                            onClick={() => toggleCardExpanded(key)}
-                            type="button"
-                          >
-                            {isExpanded ? (
-                              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-                            ) : (
-                              <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-                            )}
-                          </button>
-                        ) : null}
+                          {hasExpandableBody ? (
+                            <button
+                              aria-expanded={isExpanded}
+                              aria-label={
+                                isExpanded
+                                  ? gt({
+                                      context: "collapse expanded thread history preview",
+                                    })`Collapse preview`
+                                  : gt({ context: "expand thread history preview" })`Expand preview`
+                              }
+                              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground/80 transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                              onClick={() => toggleCardExpanded(key)}
+                              type="button"
+                            >
+                              {isExpanded ? (
+                                <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+                              ) : (
+                                <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+                              )}
+                            </button>
+                          ) : null}
+                        </div>
                       </div>
-                    </div>
-                  );
-                },
-              )}
+                    );
+                  },
+                )}
+              </div>
             </div>
           )}
 
@@ -2254,7 +2367,7 @@ function ThreadHistoryDialogContent({
               </span>
               <span className="inline-flex items-center gap-1">
                 <Kbd>⇧W</Kbd>
-                <span>{gt({ context: "keyboard hint to toggle dialog width" })`Width`}</span>
+                <span>{gt({ context: "keyboard hint to toggle full screen dialog" })`Size`}</span>
               </span>
             </div>
           </div>
