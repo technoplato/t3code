@@ -19,6 +19,7 @@ import {
   type SecretReference,
 } from "@t3tools/contracts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
@@ -49,6 +50,7 @@ import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderOrchestrationAdapterInfrastructure from "./ProviderOrchestrationAdapterInfrastructure.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
+import { resolveProviderStatusCachePath, writeProviderStatusCache } from "./providerStatusCache.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import type { AnyProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -654,9 +656,11 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       expect(sameAccountFailureProbeCount).toBeGreaterThan(recoveredProbeCount);
 
       const repeatedFailure = yield* claude!.snapshot.refresh;
+      // Same-organization repeated inconclusive probe failures drop stale slashCommands and warn,
+      // while retaining previously confirmed auth metadata so loaded hosts do not blank out the account.
       expect(repeatedFailure).toMatchObject({
         status: "warning",
-        auth: { status: "unknown" },
+        auth: { status: "authenticated", email: "account-b@example.com", workspaceId: "org-b" },
         message: "Claude Agent CLI failed while checking account status.",
       });
       expect(repeatedFailure.slashCommands).not.toEqual(
@@ -833,6 +837,177 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         }).pipe(Effect.provide(layerTest)),
     );
   }
+
+  it.effect.skipIf(windowsHost)(
+    "hydrates cached Claude auth and quota on boot so an initial probe failure does not wipe them",
+    () =>
+      Effect.gen(function* () {
+        const fixtures = yield* makeTildeProviderFixtures();
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const host = yield* ProviderHost.ProviderHost;
+        const claudeId = ProviderInstanceId.make("claude_cached_boot");
+        const failingClaudePath = path.join(fixtures.claudeHomePath, "claude-fail-init.mjs");
+        yield* fs.writeFileString(
+          failingClaudePath,
+          [
+            "#!/usr/bin/env node",
+            'import * as readline from "node:readline";',
+            'if (process.argv.includes("--version")) { process.stdout.write("claude 2.1.219\\n"); process.exit(0); }',
+            "const lines = readline.createInterface({ input: process.stdin });",
+            'lines.on("line", (line) => {',
+            "  const message = JSON.parse(line);",
+            '  if (message.type === "control_request" && message.request?.subtype === "initialize") {',
+            '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: "host overloaded" } }) + "\\n");',
+            "  }",
+            "});",
+          ].join("\n"),
+        );
+        yield* fs.chmod(failingClaudePath, 0o755);
+
+        const cachePath = yield* resolveProviderStatusCachePath({
+          cacheDir: host.paths.providerStatusCacheDir,
+          instanceId: claudeId,
+        });
+        yield* writeProviderStatusCache({
+          filePath: cachePath,
+          provider: {
+            instanceId: claudeId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            displayName: "claude-cached",
+            enabled: true,
+            installed: true,
+            version: "2.1.219",
+            status: "ready",
+            auth: {
+              status: "authenticated",
+              email: "cached@example.com",
+              type: "max",
+              label: "Claude Max Subscription",
+            },
+            checkedAt: "2026-12-23T18:00:00.000Z",
+            models: [],
+            slashCommands: [],
+            skills: [],
+            usageLimits: {
+              checkedAt: "2026-12-23T18:00:00.000Z",
+              windows: [
+                {
+                  id: "seven_day",
+                  kind: "weekly",
+                  label: "Weekly",
+                  usedPercent: 12,
+                  resetsAt: "2026-12-30T15:00:00.000Z",
+                },
+              ],
+            },
+          },
+        });
+
+        const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+          drivers: [ClaudeDriver],
+          configMap: {
+            [claudeId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              displayName: "claude-cached",
+              enabled: true,
+              config: makeClaudeConfig({
+                enabled: true,
+                binaryPath: failingClaudePath,
+                homePath: fixtures.claudeHomePath,
+              }),
+            },
+          },
+        });
+        const claude = yield* registry.getInstance(claudeId);
+        expect(claude).toBeDefined();
+
+        const afterFailedBootProbe = yield* claude!.snapshot.refresh;
+        expect(afterFailedBootProbe.auth).toMatchObject({
+          status: "authenticated",
+          email: "cached@example.com",
+        });
+        expect(afterFailedBootProbe.usageLimits?.unavailable).toBeUndefined();
+        expect(afterFailedBootProbe.usageLimits?.windows).toEqual([
+          expect.objectContaining({ id: "seven_day", usedPercent: 12 }),
+        ]);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "short-circuits Claude refreshUsage for API-key and custom-endpoint instances without spawning the CLI",
+    () =>
+      Effect.gen(function* () {
+        const fixtures = yield* makeTildeProviderFixtures();
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const claudeId = ProviderInstanceId.make("claude_custom_endpoint");
+        const probeLogPath = path.join(fixtures.claudeHomePath, "custom-probes.log");
+        const fakeClaudePath = path.join(fixtures.claudeHomePath, "claude-log.mjs");
+        yield* fs.writeFileString(
+          fakeClaudePath,
+          [
+            "#!/usr/bin/env node",
+            'import * as fs from "node:fs";',
+            'import * as readline from "node:readline";',
+            'if (process.argv.includes("--version")) { process.stdout.write("claude 2.1.219\\n"); process.exit(0); }',
+            `const logPath = ${JSON.stringify(probeLogPath)};`,
+            "const lines = readline.createInterface({ input: process.stdin });",
+            'lines.on("line", (line) => {',
+            "  const message = JSON.parse(line);",
+            '  if (message.type !== "control_request") return;',
+            '  if (message.request?.subtype === "initialize") {',
+            '    fs.appendFileSync(logPath, "init\\n");',
+            '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { commands: [], agents: [], models: [], output_style: "default", available_output_styles: ["default"], account: { email: "api@example.com", apiKeySource: "env" } } } }) + "\\n");',
+            "    return;",
+            "  }",
+            '  if (message.request?.subtype === "get_usage") {',
+            '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { session: {}, rate_limits_available: false, rate_limits: null } } }) + "\\n");',
+            "    return;",
+            "  }",
+            '  if (message.request?.subtype === "get_settings") {',
+            '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { effective: {}, sources: [] } } }) + "\\n");',
+            "  }",
+            "});",
+          ].join("\n"),
+        );
+        yield* fs.chmod(fakeClaudePath, 0o755);
+
+        const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+          drivers: [ClaudeDriver],
+          configMap: {
+            [claudeId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              environment: [
+                { name: "ANTHROPIC_BASE_URL", value: "http://127.0.0.1:18105", sensitive: false },
+              ],
+              config: makeClaudeConfig({
+                enabled: true,
+                binaryPath: fakeClaudePath,
+                homePath: fixtures.claudeHomePath,
+              }),
+            },
+          },
+        });
+        const claude = yield* registry.getInstance(claudeId);
+        expect(claude).toBeDefined();
+
+        yield* claude!.snapshot.refresh;
+        const countBefore = (yield* fs.readFileString(probeLogPath))
+          .trim()
+          .split("\n")
+          .filter(Boolean).length;
+        yield* claude!.snapshot.refreshUsage!();
+        const countAfter = (yield* fs.readFileString(probeLogPath))
+          .trim()
+          .split("\n")
+          .filter(Boolean).length;
+        expect(countAfter).toBe(countBefore);
+        const snap = yield* claude!.snapshot.getSnapshot;
+        expect(snap.usageLimits?.unavailable?.reason).toBe("unsupported");
+      }).pipe(Effect.provide(layerTest)),
+  );
 
   it.effect(
     "shadows instances whose driver is not registered in this build without failing boot",

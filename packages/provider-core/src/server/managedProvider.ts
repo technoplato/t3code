@@ -375,8 +375,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             usageLimits?.checkedAt === state.snapshot.usageLimits?.checkedAt
               ? state.usageAuthLabel
               : undefined;
-          // An inconclusive probe timeout (`auth: unknown`) must not wipe previously confirmed auth.
+          // An inconclusive probe timeout (`auth: unknown`) must not wipe previously confirmed auth
+          // for the same account/workspace, while a detected account/org switch clears stale auth.
           const retainedAuth =
+            !switchedAccount &&
             probedSnapshot.status !== "ready" &&
             probedSnapshot.auth.status === "unknown" &&
             previous.status === "authenticated"

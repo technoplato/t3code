@@ -68,7 +68,13 @@ import {
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
+import { customClaudeApiEndpointHost } from "./ClaudeSkills.ts";
 import { makeClaudeAuth } from "../ClaudeAuth.ts";
+import {
+  hydrateCachedProvider,
+  readProviderStatusCache,
+  resolveProviderStatusCachePath,
+} from "../providerStatusCache.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
@@ -160,6 +166,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ? configDir
         : undefined,
     );
+    const cachedStatus = yield* resolveProviderStatusCachePath({
+      cacheDir: host.paths.providerStatusCacheDir,
+      instanceId,
+    }).pipe(
+      Effect.flatMap(readProviderStatusCache),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+
     const stampInstanceIdentity = withInstanceIdentity({
       instanceId,
       driverKind: DRIVER_KIND,
@@ -323,11 +338,21 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                 ),
             ),
           ),
-          Effect.tap((provider) =>
-            provider.auth.status === "unauthenticated"
-              ? Cache.invalidateAll(capabilitiesProbeCache)
-              : Effect.void,
-          ),
+          Effect.flatMap((provider) => {
+            if (provider.auth.status === "unauthenticated") {
+              return Cache.invalidateAll(capabilitiesProbeCache).pipe(Effect.as(provider));
+            }
+            if (provider.auth.status === "unknown" && provider.auth.workspaceId === undefined) {
+              return readOrganizationId.pipe(
+                Effect.map((workspaceId) =>
+                  workspaceId === undefined
+                    ? provider
+                    : { ...provider, auth: { ...provider.auth, workspaceId } },
+                ),
+              );
+            }
+            return Effect.succeed(provider);
+          }),
           Effect.map(stampIdentity),
         ),
       ),
@@ -344,6 +369,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       const current = yield* readCurrentSnapshot;
       const version = current?.version ?? undefined;
       const checkedAt = DateTime.formatIso(yield* DateTime.now);
+      const hasStaticApiKey = Boolean(processEnv.ANTHROPIC_API_KEY?.trim());
+      const hasCustomEndpoint =
+        customClaudeApiEndpointHost(processEnv.ANTHROPIC_BASE_URL) !== undefined;
+      const hasUnsupportedTokenLane =
+        Boolean(processEnv.CLAUDE_CODE_OAUTH_TOKEN?.trim()) &&
+        current?.usageLimits?.unavailable?.reason === "unsupported";
+      if (hasStaticApiKey || hasCustomEndpoint || hasUnsupportedTokenLane) {
+        return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+      }
       const probed = yield* probeClaudeCapabilities(
         effectiveConfig,
         processEnv,
@@ -413,9 +447,21 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         modelCatalog.pipe(
           Effect.flatMap((catalog) => makePendingClaudeProvider(settings.provider, catalog)),
           Effect.map(stampIdentity),
+          Effect.map((pending) =>
+            pending.enabled &&
+            cachedStatus !== undefined &&
+            cachedStatus.auth.status === "authenticated"
+              ? hydrateCachedProvider({ cachedProvider: cachedStatus, fallbackProvider: pending })
+              : pending,
+          ),
         ),
       checkProvider,
       checkUsageLimits,
+      recoverUsageOnInterval: true,
+      retryCheckSoon: (provider) =>
+        provider.enabled &&
+        ((provider.status === "warning" && provider.auth.status === "unknown") ||
+          provider.usageLimits?.unavailable?.reason === "probeFailed"),
       invalidateUsageCache: Cache.invalidateAll(capabilitiesProbeCache),
       awaitEnrichmentOnRefresh: true,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>

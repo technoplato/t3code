@@ -39,7 +39,6 @@ import {
 import {
   buildServerProvider,
   COMPACT_SLASH_COMMAND,
-  DEFAULT_TIMEOUT_MS,
   isCommandMissingCause,
   parseCliVersionResult,
   providerModelsFromSettings,
@@ -229,8 +228,10 @@ function claudeAuthStatus(
     : "unauthenticated";
 }
 
-// Bedrock initialization includes backend startup and awsAuthRefresh, taking longer than first-party auth.
-const CAPABILITIES_PROBE_TIMEOUT_MS = 25_000;
+// Bedrock initialization and heavily loaded multi-account hosts can take >25s to boot the CLI.
+export const CAPABILITIES_PROBE_TIMEOUT_MS = 45_000;
+// get_usage and get_settings make live RPC/HTTP calls inside the CLI; 4s DEFAULT_TIMEOUT_MS is too tight under load.
+export const CLAUDE_USAGE_PROBE_TIMEOUT_MS = 15_000;
 // Native CLI startup on Windows can exceed the shared probe deadline.
 const CLAUDE_VERSION_CHECK_TIMEOUT_MS = 20_000;
 
@@ -638,6 +639,11 @@ const probeClaudeCapabilities = (
             // `behaviors`: with a few GB of transcripts it outlasts the deadline.
             // The effort caps are read in parallel under the same deadline; workspace probes skip both.
             const usageCheckedAt = DateTime.formatIso(yield* DateTime.now);
+            const usageTimeoutMs = resolveProviderProbeTimeoutMs(
+              "claude",
+              CLAUDE_USAGE_PROBE_TIMEOUT_MS,
+              environment,
+            );
             const { getSettings } = q as ClaudeSettingsQuery;
             const [usageResult, settingsResult] = yield* Effect.all(
               [
@@ -649,14 +655,14 @@ const probeClaudeCapabilities = (
                         }),
                       catch: (cause) =>
                         new ClaudeCapabilitiesProbeSdkError({ operation: "usage", cause }),
-                    }).pipe(Effect.timeout(DEFAULT_TIMEOUT_MS), Effect.result)
+                    }).pipe(Effect.timeout(usageTimeoutMs), Effect.result)
                   : Effect.undefined,
                 includeSettings && getSettings
                   ? Effect.tryPromise({
                       try: () => getSettings.call(q),
                       catch: (cause) =>
                         new ClaudeCapabilitiesProbeSdkError({ operation: "settings", cause }),
-                    }).pipe(Effect.timeout(DEFAULT_TIMEOUT_MS), Effect.result)
+                    }).pipe(Effect.timeout(usageTimeoutMs), Effect.result)
                   : Effect.undefined,
               ],
               { concurrency: "unbounded" },

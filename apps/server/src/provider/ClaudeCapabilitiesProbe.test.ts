@@ -14,6 +14,8 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
   buildClaudeCapabilitiesProbeQueryOptions,
+  CAPABILITIES_PROBE_TIMEOUT_MS,
+  CLAUDE_USAGE_PROBE_TIMEOUT_MS,
   probeClaudeCapabilities,
   probeClaudeWorkspaceSnapshot,
 } from "./ClaudeProvider.ts";
@@ -54,6 +56,8 @@ const writeFakeClaudeCli = Effect.fn("ClaudeCapabilitiesProbe.test.writeFakeClau
 function makeFakeClaudeCliSource(options: {
   readonly initialize?: unknown;
   readonly initializeError?: string;
+  readonly getUsage?: unknown;
+  readonly getUsageDelayMs?: number;
   readonly getSettings?: unknown;
   readonly getSettingsError?: string;
   readonly capturePath?: string;
@@ -83,7 +87,14 @@ function makeFakeClaudeCliSource(options: {
     "    return;",
     "  }",
     '  if (subtype === "get_usage") {',
-    '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: "synthetic" } }) + "\\n");',
+    "    const respondUsage = () => {",
+    "      if (config.getUsage) {",
+    '        process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: config.getUsage } }) + "\\n");',
+    "        return;",
+    "      }",
+    '      process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: "synthetic" } }) + "\\n");',
+    "    };",
+    "    if (config.getUsageDelayMs) { setTimeout(respondUsage, config.getUsageDelayMs); } else { respondUsage(); }",
     "    return;",
     "  }",
     '  if (subtype === "get_settings") {',
@@ -250,5 +261,36 @@ it.effect("keeps the launch --settings endpoint when Claude Code cannot report i
       getSettingsError: "Unsupported control request subtype: get_settings",
     });
     assert.equal(rejected.settingsBaseUrl, "http://127.0.0.1:1");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it("gives Claude capability and usage probes enough headroom under host load", () => {
+  assert.isAtLeast(CAPABILITIES_PROBE_TIMEOUT_MS, 45_000);
+  assert.isAtLeast(CLAUDE_USAGE_PROBE_TIMEOUT_MS, 15_000);
+});
+
+it.effect("applies T3CODE_CLAUDE_PROBE_TIMEOUT_MS to get_usage RPC responses", () =>
+  Effect.gen(function* () {
+    const workspace = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const binaryPath = yield* writeFakeClaudeCli(
+      workspace,
+      "claude-slow-usage",
+      makeFakeClaudeCliSource({
+        getUsageDelayMs: 200,
+        getUsage: {
+          rate_limits_available: true,
+          rate_limits: { five_hour: { utilization: 7, resets_at: "2026-12-24T00:00:00Z" } },
+        },
+      }),
+    );
+    const settings = yield* decodeClaudeSettings({ binaryPath });
+    const result = yield* probeClaudeCapabilities(
+      settings,
+      { PATH: hostPath, HOME: workspace, T3CODE_CLAUDE_PROBE_TIMEOUT_MS: "5000" },
+      workspace,
+      "usageOnly",
+    ).pipe(Effect.provideService(HostProcess.HomeDirectory, workspace));
+    assert.equal(result.usage?.rate_limits_available, true);
+    assert.equal(result.usage?.rate_limits?.five_hour?.utilization, 7);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
