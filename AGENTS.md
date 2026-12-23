@@ -62,6 +62,7 @@ Every install of any change in this fork (`custom` branch) MUST install to **all
 5. **Michael's Apple Vision Pro** — `00008142-0009684021F1401C` (`xyz.pisspoursoftware.harness.t3`).
 
 - **Always run `vp run install:fleet`** (alias `vp run install:all`; `vp run install:mac` also delegates to `install:fleet` unless `--mac-only` is passed).
+- **Only an explicit command restarts the M5.** After `--no-m5-restart` the M5 build stays staged; `com.t3code.fleet-watch` (plain `--sync`) never applies it. Apply it with `node scripts/install-fleet.mjs --sync --swap-m5`, which interrupts every agent running on the M5.
 - **Never silently skip sleeping/offline devices.** Check the 5-row receipt summary and `~/.t3-custom/fleet/state.json` (`vp run install:fleet:status`). Any offline device is recorded `pending-offline` and reconciled automatically by `vp run install:fleet:sync` / `com.t3code.fleet-watch` as soon as it wakes.
 - **Signing coverage:** Mobile builds MUST embed manual profiles (`T3 Code Custom Dev {app,sharing,widgets}`) covering ALL 3 Apple UDIDs (iPhone, iPad, Vision Pro) under Team `4EC72DECN9`. `install-fleet.mjs` verifies and auto-refreshes via `asc` before building.
 

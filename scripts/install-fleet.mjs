@@ -71,6 +71,7 @@ function parseCliArgs(argv) {
     cleanPrebuild: argv.includes("--clean-prebuild"),
     noRestart: argv.includes("--no-restart") || process.env.T3CODE_DESKTOP_NO_RESTART === "1",
     noM5Restart: argv.includes("--no-m5-restart"),
+    swapM5: argv.includes("--swap-m5"),
     allowPending: argv.includes("--allow-pending"),
     noM5q: argv.includes("--no-m5q"),
     only,
@@ -107,6 +108,7 @@ Options:
   --clean-prebuild      Run expo prebuild --clean + pod install before Xcode build
   --no-restart          Skip restarting both Mac laptop and M5
   --no-m5-restart       Restart Mac laptop normally, skip restarting M5
+  --swap-m5             With --sync: also swap in the staged M5 build and restart T3 Code
   --restart-delay <ms>  Detached M5 restart delay (default: 3000)
   --allow-pending       Exit 0 when sleeping wireless devices are recorded pending-offline
   --no-m5q              Do not wrap heavy builds with m5q
@@ -1058,7 +1060,10 @@ async function runStatusMode(devices, paths, { asJson }) {
   console.log(formatFleetSummaryTable(rows));
 }
 
-async function runSyncMode(devices, paths) {
+async function runSyncMode(allDevices, paths, { swapM5 }) {
+  // Restarting M5 interrupts every agent running on it, so the unattended fleet-watch job
+  // (plain --sync) must never do it; a staged M5 build waits for an explicit --swap-m5.
+  const devices = swapM5 ? allDevices : allDevices.filter((d) => d.role !== "macos-local");
   // Never race with an active install-fleet deploy (whose Step 1 records M5 pending-swap early).
   const deployLock = readJsonFile(NodePath.join(paths.locksDir, "deploy.lock"), null);
   if (deployLock?.pid && isPidAlive(deployLock.pid)) {
@@ -1437,11 +1442,11 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
         updatedAt: macBuildFinishedAt,
         detail:
           opts.noRestart || opts.noM5Restart
-            ? "staged (M5 swap & restart skipped; queued for --sync)"
+            ? "staged (M5 swap & restart skipped; waiting for --sync --swap-m5)"
             : "staged (M5 swap & restart scheduled strictly last)",
       };
       // Checkpoint pending-swap immediately so an interrupted deploy leaves M5 running intact
-      // and recoverable via `install:fleet --sync`.
+      // and recoverable via `install:fleet --sync --swap-m5`.
       writeJsonAtomic(paths.statePath, nextState);
       summaryRows.push({
         id: "m5",
@@ -1689,7 +1694,7 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
   if (macNeedsSwapAndRestart) {
     if (opts.noRestart || opts.noM5Restart) {
       console.log(
-        `[fleet] Skipping local M5 swap & restart (--no-restart / --no-m5-restart); ${m5InstalledAppPath} untouched and queued as pending-swap for --sync.`,
+        `[fleet] Skipping local M5 swap & restart (--no-restart / --no-m5-restart); ${m5InstalledAppPath} untouched; run --sync --swap-m5 to apply it.`,
       );
     } else {
       const productName = APPLE_SIGNING_CONFIG.macProductName;
@@ -1795,7 +1800,7 @@ async function main() {
   }
 
   if (opts.sync) {
-    await runSyncMode(allDevices, paths);
+    await runSyncMode(allDevices, paths, { swapM5: opts.swapM5 });
     return;
   }
 
