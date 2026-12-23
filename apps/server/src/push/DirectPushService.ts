@@ -16,6 +16,7 @@ import {
   type DirectPushTestResponse,
   type EnvironmentId,
   isListedThreadLineage,
+  isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
   type ThreadId,
@@ -42,6 +43,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   buildDirectApnsAlertPayload,
   buildDirectApnsClearPayload,
@@ -156,10 +158,31 @@ function isThreadSnoozedForCompletion(
 }
 
 /**
+ * What a delegated agent waits on. `subagentUserWait` leaves plain questions to the coordinator,
+ * which can be busy or never answer, so here a live question counts too.
+ */
+function delegatedUserWait(shell: OrchestrationV2ThreadShell) {
+  if (
+    shell.lineage.relationshipToParent !== "subagent" ||
+    // Its provider asks on the parent thread, which already alerts.
+    isProviderNativeSubagentThread(shell)
+  ) {
+    return null;
+  }
+  const request = shell.pendingRuntimeRequest;
+  if (request?.kind === "user_input" && shell.activityRunStatus != null) {
+    return { id: request.id, waitsForInput: true };
+  }
+  return subagentUserWait(shell);
+}
+
+/**
  * Pure decision function for direct APNs notifications and cross-device read cleanup.
  */
 function evaluateDirectPushThread(input: {
   readonly shell: OrchestrationV2ThreadShell | null;
+  /** The listed thread a waiting delegated agent works under; null for any other thread. */
+  readonly topLevelShell: OrchestrationV2ThreadShell | null;
   readonly projectTitle: string | null;
   readonly existingAlert: StoredThreadAlert | null;
   readonly lastNotifiedAlertKey: string | null;
@@ -171,7 +194,25 @@ function evaluateDirectPushThread(input: {
     return existingAlert ? { action: "clear" } : { action: "none" };
   }
   if (!isListedThreadLineage(shell.lineage)) {
-    return existingAlert ? { action: "clear" } : { action: "none" };
+    const wait = input.topLevelShell === null ? null : delegatedUserWait(shell);
+    if (wait === null || input.topLevelShell === null) {
+      return existingAlert ? { action: "clear" } : { action: "none" };
+    }
+    const kind: DirectPushAlertKind = wait.waitsForInput ? "input" : "approval";
+    const alertKey = `${kind}:${wait.id}`;
+    if (input.lastNotifiedAlertKey === alertKey) return { action: "none" };
+    const parentTitle = input.topLevelShell.title.trim() || "Untitled thread";
+    return {
+      action: "alert",
+      alert: {
+        kind,
+        alertKey,
+        title: wait.waitsForInput ? "Input needed" : "Approval needed",
+        subtitle: input.projectTitle?.trim() || null,
+        body: truncateText(`${parentTitle}: ${shell.title}`, MAX_PREVIEW_CHARS),
+        completedAtMs: null,
+      },
+    };
   }
   if (shell.settledOverride === "settled") {
     return existingAlert ? { action: "clear" } : { action: "none" };
@@ -483,6 +524,45 @@ function writePersistedState(statePath: string, state: PersistedDirectPushState)
   }
 }
 
+/** One line per alert sent or cleared. State keeps only live alerts, so this is the only history. */
+interface DirectPushLogEntry {
+  readonly event: "push" | "clear";
+  readonly threadId: ThreadId;
+  /** The top-level thread, when a delegated agent asked. */
+  readonly topLevelThreadId?: ThreadId;
+  readonly threadTitle: string | null;
+  readonly kind: DirectPushAlertKind;
+  /** The same on a push and its clear. */
+  readonly alertKey: string;
+  readonly title?: string;
+  readonly sentAt: string;
+  readonly clearedAt?: string;
+  /** Null when something other than reading the thread cleared the alert. */
+  readonly readAt?: string | null;
+  readonly devices: ReadonlyArray<{
+    readonly deviceId: string;
+    readonly label: string;
+    readonly ok: boolean;
+    readonly reason: string | null;
+  }>;
+}
+
+const formatEpochMs = (epochMs: number) => DateTime.formatIso(DateTime.makeUnsafe(epochMs));
+
+const logDevices = (outcomes: ReadonlyArray<DirectPushDeliveryOutcome>) =>
+  outcomes.map(({ deviceId, label, ok, reason }) => ({ deviceId, label, ok, reason }));
+
+function appendPushLog(logPath: string, entry: DirectPushLogEntry): void {
+  try {
+    NodeFS.appendFileSync(logPath, `${JSON.stringify(entry)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+  } catch {
+    // Non-fatal: a full disk must not stop alerts.
+  }
+}
+
 export class DirectPushService extends Context.Service<
   DirectPushService,
   {
@@ -514,11 +594,13 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
 
   const transport = options.transport ?? createNodeDirectApnsTransport();
   const resolveApnsConfig = () =>
     (options.loadConfig ?? loadDirectApnsConfig)(serverConfig.stateDir);
   const statePath = NodePath.join(serverConfig.stateDir, "direct-push-state.json");
+  const logPath = NodePath.join(serverConfig.stateDir, "direct-push-log.jsonl");
   const startedAtMs = options.startedAtMs ?? (yield* DateTime.now).epochMilliseconds;
 
   let state: PersistedDirectPushState = readPersistedState(statePath);
@@ -885,6 +967,33 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
     },
   );
 
+  const topLevelShellOf = Effect.fn("DirectPushService.topLevelShellOf")(function* (
+    child: OrchestrationV2ThreadShell,
+  ) {
+    const seen = new Set<ThreadId>([child.id]);
+    let current: OrchestrationV2ThreadShell | null = child;
+    while (current !== null && !isListedThreadLineage(current.lineage)) {
+      const parentId: ThreadId | null = current.lineage.parentThreadId;
+      if (parentId === null || seen.has(parentId)) return null;
+      seen.add(parentId);
+      current = yield* threads.getThreadShell(parentId).pipe(Effect.orElseSucceed(() => null));
+    }
+    return current === null || current.archivedAt !== null || current.deletedAt !== null
+      ? null
+      : current;
+  });
+
+  // Unreadable settings ring, so a broken file never hides finished work.
+  const completionRings = Effect.fn("DirectPushService.completionRings")(function* (
+    shell: OrchestrationV2ThreadShell,
+  ) {
+    const only = yield* serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.completionPushOnlyFrom),
+      Effect.orElseSucceed((): ReadonlyArray<string> => []),
+    );
+    return only.length === 0 || only.includes(shell.projectId) || only.includes(shell.id);
+  });
+
   const processThreadUnsafe = Effect.fn("DirectPushService.processThread")(function* (
     threadId: ThreadId,
   ) {
@@ -900,14 +1009,34 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
     const nowMs = (yield* DateTime.now).epochMilliseconds;
     const existingAlert = state.activeAlerts[threadId] ?? null;
     const lastNotifiedAlertKey = state.lastNotifiedKeyByThread[threadId] ?? null;
-    const decision = evaluateDirectPushThread({
+    const topLevelShell =
+      shell === null || delegatedUserWait(shell) === null ? null : yield* topLevelShellOf(shell);
+    let decision = evaluateDirectPushThread({
       shell,
+      topLevelShell,
       projectTitle,
       existingAlert,
       lastNotifiedAlertKey,
       startedAtMs,
       nowMs,
     });
+
+    if (
+      shell !== null &&
+      decision.alert?.kind === "completion" &&
+      !(yield* completionRings(shell))
+    ) {
+      // Remembered as notified, so turning the setting off does not ring for old completions.
+      state = {
+        ...state,
+        lastNotifiedKeyByThread: {
+          ...state.lastNotifiedKeyByThread,
+          [threadId]: decision.alert.alertKey,
+        },
+      };
+      saveState();
+      decision = { action: existingAlert ? "clear" : "none" };
+    }
 
     if (decision.action !== "none") {
       const environmentId = yield* serverEnvironment.getEnvironmentId;
@@ -924,6 +1053,21 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
             threadId,
             collapseId: existingAlert.collapseId,
             badge,
+          });
+          const readAtMs = toEpochMs(shell?.lastVisitedAt);
+          appendPushLog(logPath, {
+            event: "clear",
+            threadId,
+            threadTitle: shell?.title ?? null,
+            kind: existingAlert.kind,
+            alertKey: existingAlert.alertKey,
+            sentAt: formatEpochMs(existingAlert.notifiedAtMs),
+            clearedAt: formatEpochMs(nowMs),
+            readAt:
+              readAtMs !== null && readAtMs >= existingAlert.notifiedAtMs
+                ? formatEpochMs(readAtMs)
+                : null,
+            devices: logDevices(outcomes),
           });
           yield* Effect.logDebug("direct APNs read cleanup delivered", {
             threadId,
@@ -963,6 +1107,17 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
           body: decision.alert.body,
           collapseId,
           badge,
+        });
+        appendPushLog(logPath, {
+          event: "push",
+          threadId,
+          ...(topLevelShell === null ? {} : { topLevelThreadId: topLevelShell.id }),
+          threadTitle: shell?.title ?? null,
+          kind: decision.alert.kind,
+          alertKey: decision.alert.alertKey,
+          title: decision.alert.title,
+          sentAt: formatEpochMs(nowMs),
+          devices: logDevices(outcomes),
         });
         yield* Effect.logInfo("direct APNs alert delivered", {
           threadId,

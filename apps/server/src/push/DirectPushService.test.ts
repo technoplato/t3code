@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Tests direct APNs JWT signing, payload shapes, and token persistence.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests direct APNs JWT signing, payload shapes, and token persistence.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -21,6 +21,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   buildDirectApnsAlertPayload,
   buildDirectApnsClearPayload,
@@ -87,6 +88,66 @@ function makeShell(
     ...overrides,
   };
 }
+
+function makeTestLayer(input: {
+  readonly tmpDir: string;
+  readonly shells: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+  readonly transport: DirectApnsTransport;
+  readonly completionPushOnlyFrom?: ReadonlyArray<string>;
+}) {
+  const config: DirectApnsConfig = {
+    teamId: "4EC72DECN9",
+    keyId: "Z3FFD294T4",
+    privateKeyPem: "fake",
+    source: "test",
+  };
+  return Layer.effect(
+    DirectPushService.DirectPushService,
+    DirectPushService.makeWithOptions({
+      transport: input.transport,
+      loadConfig: () => config,
+      startedAtMs: DateTime.toEpochMillis(T0),
+    }),
+  ).pipe(
+    Layer.provideMerge(ServerConfig.layerTest(input.tmpDir, { prefix: "t3-direct-push-" })),
+    Layer.provideMerge(
+      ServerSettings.layerTest({ completionPushOnlyFrom: input.completionPushOnlyFrom ?? [] }),
+    ),
+    Layer.provide(NodeServices.layer),
+    Layer.provide(
+      Layer.succeed(ServerEnvironment.ServerEnvironment, {
+        getEnvironmentId: Effect.succeed(ENV_ID),
+      } as never),
+    ),
+    Layer.provide(
+      Layer.succeed(ThreadManagement.ThreadManagementService, {
+        getThreadShell: (id: ThreadId) => Effect.succeed(input.shells.get(id) ?? null),
+        getShellSnapshot: () =>
+          Effect.succeed({
+            snapshotSequence: 1,
+            threads: [...input.shells.values()],
+            archivedThreads: [],
+          }),
+        streamDomainEvents: Stream.empty,
+      } as never),
+    ),
+    Layer.provide(
+      Layer.succeed(ProjectService.ProjectService, {
+        snapshot: Effect.succeed({ projects: [{ id: PROJECT_ID, title: "t3code" }] }),
+      } as never),
+    ),
+  );
+}
+
+const PHONE = {
+  deviceId: "iphone-1",
+  label: "Michael's iPhone",
+  platform: "ios",
+  bundleId: "xyz.pisspoursoftware.harness.t3",
+  apsEnvironment: "sandbox",
+  pushToken: "token-iphone",
+  notificationsEnabled: true,
+} as const;
 
 describe("DirectApnsClient", () => {
   it("produces deterministic <=64-byte collapse IDs and valid ES256 APNs JWTs", () => {
@@ -182,48 +243,7 @@ describe("DirectPushService", () => {
             },
           };
 
-          const fakeConfig: DirectApnsConfig = {
-            teamId: "4EC72DECN9",
-            keyId: "Z3FFD294T4",
-            privateKeyPem: "fake",
-            source: "test",
-          };
-
-          const layer = Layer.effect(
-            DirectPushService.DirectPushService,
-            DirectPushService.makeWithOptions({
-              transport: fakeTransport,
-              loadConfig: () => fakeConfig,
-              startedAtMs: DateTime.toEpochMillis(T0),
-            }),
-          ).pipe(
-            Layer.provide(ServerConfig.layerTest(tmpDir, { prefix: "t3-direct-push-" })),
-            Layer.provide(NodeServices.layer),
-            Layer.provide(
-              Layer.mock(ServerEnvironment.ServerEnvironment)({
-                getEnvironmentId: Effect.succeed(ENV_ID),
-              }),
-            ),
-            Layer.provide(
-              Layer.mock(ThreadManagement.ThreadManagementService)({
-                getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
-                getShellSnapshot: () =>
-                  Effect.succeed({
-                    snapshotSequence: 1,
-                    threads: [...shells.values()],
-                    archivedThreads: [],
-                  } as never),
-                streamDomainEvents: Stream.empty,
-              }),
-            ),
-            Layer.provide(
-              Layer.mock(ProjectService.ProjectService)({
-                snapshot: Effect.succeed({
-                  projects: [{ id: PROJECT_ID, title: "t3code" } as never],
-                } as never),
-              }),
-            ),
-          );
+          const layer = makeTestLayer({ tmpDir, shells, transport: fakeTransport });
 
           yield* Effect.gen(function* () {
             const service = yield* DirectPushService.DirectPushService;
@@ -415,48 +435,7 @@ describe("DirectPushService", () => {
             },
           };
 
-          const fakeConfig: DirectApnsConfig = {
-            teamId: "4EC72DECN9",
-            keyId: "Z3FFD294T4",
-            privateKeyPem: "fake",
-            source: "test",
-          };
-
-          const layer = Layer.effect(
-            DirectPushService.DirectPushService,
-            DirectPushService.makeWithOptions({
-              transport: fakeTransport,
-              loadConfig: () => fakeConfig,
-              startedAtMs: DateTime.toEpochMillis(T0),
-            }),
-          ).pipe(
-            Layer.provide(ServerConfig.layerTest(tmpDir, { prefix: "t3-direct-push-" })),
-            Layer.provide(NodeServices.layer),
-            Layer.provide(
-              Layer.mock(ServerEnvironment.ServerEnvironment)({
-                getEnvironmentId: Effect.succeed(ENV_ID),
-              }),
-            ),
-            Layer.provide(
-              Layer.mock(ThreadManagement.ThreadManagementService)({
-                getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
-                getShellSnapshot: () =>
-                  Effect.succeed({
-                    snapshotSequence: 1,
-                    threads: [...shells.values()],
-                    archivedThreads: [],
-                  } as never),
-                streamDomainEvents: Stream.empty,
-              }),
-            ),
-            Layer.provide(
-              Layer.mock(ProjectService.ProjectService)({
-                snapshot: Effect.succeed({
-                  projects: [{ id: PROJECT_ID, title: "t3code" } as never],
-                } as never),
-              }),
-            ),
-          );
+          const layer = makeTestLayer({ tmpDir, shells, transport: fakeTransport });
 
           yield* Effect.gen(function* () {
             const service = yield* DirectPushService.DirectPushService;
@@ -544,5 +523,155 @@ describe("DirectPushService", () => {
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });
         }
       }),
+  );
+
+  it.effect(
+    "rings for a delegated agent's question under its top-level thread, clears it once answered, and logs both",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-direct-push-child-"));
+        try {
+          const ask = (
+            id: ThreadId,
+            parentThreadId: ThreadId,
+            creationSource: "mcp" | "provider",
+          ) =>
+            makeShell({
+              id,
+              title: "Question desk",
+              status: "running",
+              activityRunStatus: "running",
+              creationSource,
+              lineage: {
+                rootThreadId: THREAD_A,
+                parentThreadId,
+                relationshipToParent: "subagent",
+              },
+              pendingRuntimeRequest: {
+                id: `request-${id}` as never,
+                kind: "user_input",
+                createdAt: T1,
+              },
+            });
+          // The question sits two levels down, under a delegated lead that is still working.
+          const lead = ThreadId.make("thread-lead");
+          const native = ThreadId.make("thread-native");
+          const running = { status: "running", activityRunStatus: "running" } as const;
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_A, makeShell({ id: THREAD_A, title: "Front door", ...running })],
+            [lead, { ...ask(lead, THREAD_A, "mcp"), title: "Lead", pendingRuntimeRequest: null }],
+            [THREAD_B, ask(THREAD_B, lead, "mcp")],
+            [native, ask(native, THREAD_A, "provider")],
+          ]);
+          const sent: Array<Parameters<DirectApnsTransport["send"]>[0]> = [];
+          const transport: DirectApnsTransport = {
+            send: async (request) => {
+              sent.push(request);
+              return { ok: true, status: 200, reason: null, apnsId: "apns-ok" };
+            },
+          };
+
+          yield* Effect.gen(function* () {
+            const service = yield* DirectPushService.DirectPushService;
+            const { stateDir } = yield* ServerConfig.ServerConfig;
+            yield* service.registerDevice(PHONE);
+
+            yield* service.processThread(native);
+            assert.strictEqual(sent.length, 0);
+
+            yield* service.processThread(THREAD_B);
+            yield* service.processThread(THREAD_B);
+            assert.strictEqual(sent.length, 1);
+            assert.deepInclude(sent[0]?.payload.aps as Record<string, unknown>, {
+              alert: {
+                title: "Input needed",
+                subtitle: "t3code",
+                body: "Front door: Question desk",
+              },
+            });
+            assert.deepInclude(sent[0]?.payload.body as Record<string, unknown>, {
+              deepLink: `/threads/${ENV_ID}/${THREAD_B}`,
+            });
+
+            shells.set(THREAD_B, {
+              ...ask(THREAD_B, lead, "mcp"),
+              pendingRuntimeRequest: null,
+            });
+            yield* service.processThread(THREAD_B);
+            assert.deepStrictEqual(
+              sent.map((request) => request.pushType),
+              ["alert", "background"],
+            );
+
+            const log = NodeFS.readFileSync(
+              NodePath.join(stateDir, "direct-push-log.jsonl"),
+              "utf8",
+            )
+              .trim()
+              .split("\n")
+              .map((line) => JSON.parse(line) as Record<string, unknown>);
+            assert.strictEqual(log.length, 2);
+            const alert = { threadId: THREAD_B, kind: "input", threadTitle: "Question desk" };
+            assert.deepInclude(log[0], { ...alert, event: "push", topLevelThreadId: THREAD_A });
+            assert.deepInclude(log[1], {
+              ...alert,
+              event: "clear",
+              alertKey: log[0]?.alertKey,
+              sentAt: log[0]?.sentAt,
+              readAt: null,
+            });
+          }).pipe(Effect.provide(makeTestLayer({ tmpDir, shells, transport })));
+        } finally {
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect("completionPushOnlyFrom silences completions elsewhere, and only completions", () =>
+    Effect.gen(function* () {
+      const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-direct-push-desk-"));
+      try {
+        const elsewhere = ProjectId.make("proj-elsewhere");
+        const named = ThreadId.make("thread-named");
+        const failed = ThreadId.make("thread-failed");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [THREAD_A, makeShell({ id: THREAD_A })],
+          [THREAD_B, makeShell({ id: THREAD_B, projectId: elsewhere })],
+          [named, makeShell({ id: named, projectId: elsewhere })],
+          [failed, makeShell({ id: failed, projectId: elsewhere, status: "failed" })],
+        ]);
+        const rang: Array<unknown> = [];
+        const transport: DirectApnsTransport = {
+          send: async (request) => {
+            rang.push((request.payload.body as { readonly threadId?: string }).threadId);
+            return { ok: true, status: 200, reason: null, apnsId: "apns-ok" };
+          },
+        };
+        yield* Effect.gen(function* () {
+          const service = yield* DirectPushService.DirectPushService;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* service.registerDevice(PHONE);
+          for (const id of [THREAD_A, THREAD_B, named, failed]) yield* service.processThread(id);
+          assert.deepStrictEqual(rang, [THREAD_A, named, failed]);
+          assert.strictEqual((yield* service.getStatus).activeAlertCount, 3);
+
+          // Turning it off does not ring for what finished while it was on.
+          yield* settings.updateSettings({ completionPushOnlyFrom: [] });
+          yield* service.processThread(THREAD_B);
+          assert.strictEqual(rang.length, 3);
+        }).pipe(
+          Effect.provide(
+            makeTestLayer({
+              tmpDir,
+              shells,
+              transport,
+              completionPushOnlyFrom: [PROJECT_ID, named],
+            }),
+          ),
+        );
+      } finally {
+        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }),
   );
 });

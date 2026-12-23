@@ -1898,6 +1898,13 @@ export const ServerSettings = Schema.Struct({
 
   /** Opt-in local client-view snapshot export (`client-view.json` in the state dir); off by default. */
   exportClientView: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * Project or thread ids whose completions ring the phone; others stay unread without a push.
+   * Empty rings for all. Questions, approvals and failures always ring.
+   */
+  completionPushOnlyFrom: Schema.Array(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   /** Unified multi-account model picker, curated SOTA families, API-credit-first and expiration-first routing. */
   modelRouting: ModelRoutingSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_MODEL_ROUTING_SETTINGS)),
@@ -2597,6 +2604,7 @@ export const ServerSettingsPatch = Schema.Struct({
   disabledSkills: Schema.optionalKey(DisabledSkills),
 
   exportClientView: Schema.optionalKey(Schema.Boolean),
+  completionPushOnlyFrom: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   modelRouting: Schema.optionalKey(ModelRoutingSettingsPatch),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
