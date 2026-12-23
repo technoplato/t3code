@@ -8436,6 +8436,283 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  const SECOND_WAKE_TEXT = "The second background command finished too.";
+  const secondWakeResult = F.result({
+    result: SECOND_WAKE_TEXT,
+    origin: { kind: "task-notification" },
+  });
+  const repliesByRun = (h: ClaudeHarness) =>
+    h.harness
+      .eventsOf("message.updated")
+      .flatMap((e) =>
+        e.message.role === "assistant" && !e.message.streaming
+          ? [[e.message.runId, e.message.text] as const]
+          : [],
+      );
+  /** A first wake turn finished while T3 had not yet started the run it asked for. */
+  const bufferFinishedWake = Effect.fnUntraced(function* (h: ClaudeHarness) {
+    yield* h.startTurn("Run both builds in the background.");
+    yield* h.claude.emitAll([wakeTaskStarted, turnOneResult]);
+    yield* h.awaitTerminal(1);
+    for (const frame of [wakeNotification, wakeTurnInit, wakeAssistant, wakeResult])
+      yield* h.claude.emitAndWait(frame);
+    yield* h.awaitContinuation(1);
+  });
+
+  it.effect("gives two wake turns that arrive before the first run starts a run each", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* bufferFinishedWake(h);
+      for (const frame of [F.init(), F.assistantText(SECOND_WAKE_TEXT), secondWakeResult])
+        yield* h.claude.emitAndWait(frame);
+      assert.lengthOf(h.continuationRequests, 1);
+
+      const first = yield* h.startWakeTurn("First.", { providerTurnOrdinal: 2 });
+      assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+      assert.deepEqual(repliesByRun(h).slice(-1), [[first.runId, WAKE_ASSISTANT_TEXT]]);
+
+      yield* h.awaitContinuation(2);
+      const second = yield* h.startWakeTurn("Second.", { providerTurnOrdinal: 3 });
+      assert.equal((yield* h.awaitTerminal(3)).status, "completed");
+      assert.deepEqual(repliesByRun(h).slice(-2), [
+        [first.runId, WAKE_ASSISTANT_TEXT],
+        [second.runId, SECOND_WAKE_TEXT],
+      ]);
+      assert.lengthOf(h.continuationRequests, 2);
+      assert.isFalse(yield* h.hasPendingBackgroundWork);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["its start", "a running command"] as const)(
+    "keeps an unfinished wake turn out of the finished one's run (buffered so far: %s)",
+    (buffered) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const command = F.assistantToolUse({
+          id: "toolu_second_wake_bash",
+          name: "Bash",
+          input: { command: "vp test run" },
+        });
+        const commands = () =>
+          h.harness
+            .eventsOf("turn_item.updated")
+            .flatMap((e) =>
+              e.turnItem.type === "command_execution"
+                ? [[e.turnItem.runId, e.turnItem.status]]
+                : [],
+            );
+        yield* bufferFinishedWake(h);
+        yield* h.claude.emitAndWait(F.init());
+        if (buffered === "a running command") yield* h.claude.emitAndWait(command);
+
+        yield* h.startWakeTurn("First.", { providerTurnOrdinal: 2 });
+        assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+        assert.deepEqual(commands(), []);
+
+        // More of the second turn lands while no run is open.
+        yield* h.awaitContinuation(2);
+        if (buffered === "its start") yield* h.claude.emitAndWait(command);
+        const second = yield* h.startWakeTurn("Second.", { providerTurnOrdinal: 3 });
+        yield* h.claude.emitAndWait(
+          F.toolResult({ toolUseId: "toolu_second_wake_bash", content: "ok" }),
+        );
+        yield* h.claude.emitAndWait(F.assistantText(SECOND_WAKE_TEXT));
+        yield* h.claude.emitAndWait(secondWakeResult);
+        assert.equal((yield* h.awaitTerminal(3)).status, "completed");
+        assert.isTrue(commands().every(([runId]) => runId === second.runId));
+        assert.equal(commands().at(-1)?.[1], "completed");
+        assert.deepEqual(repliesByRun(h).at(-1), [second.runId, SECOND_WAKE_TEXT]);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["the wake", "the user's run"] as const)(
+    "shows subagent output in order across the split (started in %s)",
+    (startedIn) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const toolUseId = "toolu_wake_subagent";
+        const nestedToolUseId = "toolu_wake_nested_subagent";
+        const step = (text: string) => F.assistantText(text, { parentToolUseId: toolUseId });
+        const started = F.taskStarted({
+          taskId: "wake-subagent",
+          toolUseId,
+          description: "Audit the build",
+          subagentType: "general-purpose",
+          isBackgrounded: true,
+          taskType: "local_agent",
+          prompt: "Audit the build.",
+        });
+        yield* h.startTurn("Run both builds in the background.");
+        yield* h.claude.emitAll([
+          wakeTaskStarted,
+          ...(startedIn === "the user's run" ? [started] : []),
+          turnOneResult,
+        ]);
+        yield* h.awaitTerminal(1);
+        for (const frame of [
+          wakeNotification,
+          wakeTurnInit,
+          ...(startedIn === "the wake" ? [started] : []),
+          wakeAssistant,
+          wakeResult,
+          step("Step one."),
+          F.assistantToolUse(
+            { id: nestedToolUseId, name: "Agent", input: { description: "Nested", prompt: "Go." } },
+            { parentToolUseId: toolUseId },
+          ),
+          F.taskStarted({
+            taskId: "wake-nested-subagent",
+            toolUseId: nestedToolUseId,
+            description: "Nested",
+            subagentType: "general-purpose",
+            isBackgrounded: true,
+            taskType: "local_agent",
+            prompt: "Go.",
+            spawnDepth: 2,
+          }),
+          F.toolResult(
+            { toolUseId: nestedToolUseId, content: "Launched." },
+            { parentToolUseId: toolUseId },
+          ),
+          F.init(),
+        ])
+          yield* h.claude.emitAndWait(frame);
+        yield* h.awaitContinuation(1);
+
+        yield* h.startWakeTurn("First.", { providerTurnOrdinal: 2 });
+        yield* h.awaitTerminal(2);
+        yield* h.claude.emitAndWait(step("Step two."));
+        yield* h.awaitContinuation(2);
+        yield* h.startWakeTurn("Second.", { providerTurnOrdinal: 3 });
+        yield* h.claude.emitAndWait(F.assistantText(SECOND_WAKE_TEXT));
+        yield* h.claude.emitAndWait(secondWakeResult);
+        yield* h.awaitTerminal(3);
+
+        const childThreadId = h.harness.eventsOf("subagent.updated")[0]?.subagent.childThreadId;
+        const steps = new Map(
+          h.harness
+            .eventsOf("message.updated")
+            .flatMap((e) =>
+              e.message.role === "assistant" && e.message.threadId === childThreadId
+                ? [[e.message.id, e.message.text] as const]
+                : [],
+            ),
+        );
+        assert.deepEqual([...steps.values()], ["Step one.", "Step two."]);
+        assert.isTrue(
+          h.harness
+            .eventsOf("subagent.updated")
+            .some((e) => e.subagent.nativeTaskRef?.nativeId === "wake-nested-subagent"),
+        );
+        // A result replayed before its subagent's start would show as a stray tool row.
+        assert.isFalse(
+          h.harness
+            .eventsOf("turn_item.updated")
+            .some((e) => e.turnItem.nativeItemRef?.nativeId === nestedToolUseId),
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("waits for a subagent's wake behind held output that a user turn absorbed", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const subagent = { taskId: "slow-subagent", toolUseId: "toolu_slow_subagent" };
+      yield* h.startTurn("Audit in the background.");
+      yield* h.claude.emitAll([
+        F.taskStarted({
+          ...subagent,
+          description: "Audit",
+          subagentType: "general-purpose",
+          isBackgrounded: true,
+          taskType: "local_agent",
+          prompt: "Audit.",
+        }),
+        turnOneResult,
+      ]);
+      yield* h.awaitTerminal(1);
+      yield* h.claude.emitAndWait(F.assistantText("Written while no run was open."));
+      yield* h.startTurn("Anything new?", { providerTurnOrdinal: 2 });
+      yield* h.finishTurn("Not yet.");
+      yield* h.awaitContinuation(1);
+      yield* h.claude.emitAndWait(F.taskNotification({ ...subagent, summary: "Audited." }));
+      yield* h.startWakeTurn("Held output.", { providerTurnOrdinal: 3 });
+      yield* h.awaitTerminal(3);
+      yield* h.awaitContinuation(2);
+
+      const wake = yield* h.startWakeTurn("Audit.", { providerTurnOrdinal: 4 });
+      for (const frame of [F.init(), F.assistantText(SECOND_WAKE_TEXT), secondWakeResult])
+        yield* h.claude.emitAndWait(frame);
+      yield* h.awaitTerminal(4);
+      assert.deepEqual(repliesByRun(h).at(-1), [wake.runId, SECOND_WAKE_TEXT]);
+      assert.lengthOf(h.continuationRequests, 2);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps the next wake when an absorbed one behind the split is cancelled", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* bufferFinishedWake(h);
+      yield* h.claude.emitAndWait(F.init());
+      yield* h.claude.emitAndWait(F.assistantText("Absorbed by the user's turn."));
+      yield* h.startTurn("Anything new?", { providerTurnOrdinal: 2 });
+      yield* h.finishTurn("Not yet.");
+      yield* h.startWakeTurn("First.", { providerTurnOrdinal: 3 });
+      yield* h.awaitTerminal(3);
+      const absorbed = yield* h.awaitContinuation(2);
+      yield* absorbed.clearIfCurrent!();
+
+      for (const frame of [F.init(), F.assistantText(SECOND_WAKE_TEXT), secondWakeResult])
+        yield* h.claude.emitAndWait(frame);
+      yield* h.awaitContinuation(3);
+      const next = yield* h.startWakeTurn("Next.", { providerTurnOrdinal: 4 });
+      assert.equal((yield* h.awaitTerminal(4)).status, "completed");
+      assert.deepEqual(repliesByRun(h).at(-1), [next.runId, SECOND_WAKE_TEXT]);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("gives an empty wake turn no run of its own", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Run the build in the background.");
+      yield* h.finishTurn("Started.");
+      for (const frame of [
+        F.init(),
+        F.result({ result: "", numTurns: 0 }),
+        F.init(),
+        F.assistantText(SECOND_WAKE_TEXT),
+        secondWakeResult,
+      ])
+        yield* h.claude.emitAndWait(frame);
+      yield* h.awaitContinuation(1);
+      const wake = yield* h.startWakeTurn("Wake.", { providerTurnOrdinal: 2 });
+      yield* h.awaitTerminal(2);
+      assert.deepEqual(repliesByRun(h).at(-1), [wake.runId, SECOND_WAKE_TEXT]);
+      assert.lengthOf(h.continuationRequests, 1);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("shows output that arrived with no open run after the user run that follows it", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Run the build in the background.");
+      yield* h.finishTurn("Started.");
+      yield* h.claude.emitAndWait(F.assistantText("Written while no run was open."));
+      assert.lengthOf(h.continuationRequests, 0);
+
+      const user = yield* h.startTurn("Anything new?", { providerTurnOrdinal: 2 });
+      yield* h.finishTurn("The build passed.");
+      yield* h.awaitContinuation(1);
+      const shown = yield* h.startWakeTurn("Held output.", { providerTurnOrdinal: 3 });
+      assert.equal((yield* h.awaitTerminal(3)).status, "completed");
+      assert.deepEqual(repliesByRun(h).slice(-2), [
+        [user.runId, "The build passed."],
+        [shown.runId, "Written while no run was open."],
+      ]);
+      assert.lengthOf(h.continuationRequests, 1);
+      assert.isFalse(yield* h.hasPendingBackgroundWork);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("settles a continuation whose wake turn a user turn absorbed", () =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness();

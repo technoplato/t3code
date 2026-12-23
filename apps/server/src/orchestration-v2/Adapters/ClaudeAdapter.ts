@@ -5836,6 +5836,20 @@ function isClaudeEmptyTaskNotificationSuccess(message: SDKMessage): boolean {
   );
 }
 
+// The result that ends a wake's turn.
+function isClaudeWakeResult(message: SDKMessage): boolean {
+  return message.type === "result" && !isClaudeEmptyTaskNotificationSuccess(message);
+}
+
+function isClaudeEmptyTurnResult(message: SDKMessage): boolean {
+  return (
+    message.type === "result" &&
+    message.num_turns === 0 &&
+    !message.is_error &&
+    terminalStatusFromResult(message) === "completed"
+  );
+}
+
 // The CLI throttles unchanged rate_limit_event frames, but repeats this
 // undeclared payload on each blocked assistant response.
 const isClaudeBlockedAssistantRateLimit = Schema.is(
@@ -8725,7 +8739,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const lastResult = messages.findLastIndex((entry) => entry.type === "result");
           if (!messages.slice(lastResult + 1).some(isClaudeRootTurnFrame)) return;
           yield* Ref.update(absorbedWakes, (current) => new Set(current).add(nativeThreadId));
-          if (latch !== undefined && latch.end === undefined) {
+          // Frames buffered without their turn's start asked for no continuation, and no other run
+          // would show them.
+          if (latch === undefined) yield* offerWakeContinuation(nativeThreadId);
+          else if (latch.end === undefined) {
             yield* Ref.update(requestedContinuations, (current) =>
               new Map(current).set(nativeThreadId, {
                 ...latch,
@@ -12354,6 +12371,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
           const buffered = (yield* Ref.get(wakeBuffers)).get(nativeThreadId);
           const token = Symbol(nativeThreadId);
+          // An absorbed wake gets no result of its own; its last root frame ends it.
+          const absorbed = (yield* Ref.get(absorbedWakes)).has(nativeThreadId);
           // A recorded report names finished work, which outranks Monitor progress.
           const monitorEvent =
             ((yield* Ref.get(wakeReportsByNativeThread)).reports.get(nativeThreadId)?.size ?? 0) ===
@@ -12365,9 +12384,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const updated = new Map(current);
             updated.set(nativeThreadId, {
               token,
-              end: buffered?.messages.find(
-                (entry) => entry.type === "result" && !isClaudeEmptyTaskNotificationSuccess(entry),
-              ),
+              end:
+                buffered?.messages.find(isClaudeWakeResult) ??
+                (absorbed ? buffered?.messages.findLast(isClaudeRootTurnFrame) : undefined),
               retired: null,
               monitorEvent,
             });
@@ -12468,7 +12487,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             return;
           }
           yield* releaseContinuationLatch(nativeThreadId);
-          yield* forgetAbsorbedWake(nativeThreadId);
+          // With root frames behind the retired wake, the marker is theirs.
+          if (!later.some(isClaudeRootTurnFrame)) yield* forgetAbsorbedWake(nativeThreadId);
           yield* offerBufferedWake(nativeThreadId);
         });
 
@@ -12819,6 +12839,44 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
           const subagent = (yield* Ref.get(sessionSubagentsByTaskId)).get(taskId);
           return subagent?.task.status === "running" ? settled : null;
+        });
+
+        // Frames behind `splitIndex` of subagents started before it. Their next frame goes straight to
+        // the settled run, so these must not wait for a later one. As in settledTurnForSubagentFrame,
+        // what belongs to a start still buffered waits with it.
+        const earlierSubagentFrames = Effect.fnUntraced(function* (
+          buffered: ReadonlyArray<SDKMessage>,
+          splitIndex: number,
+        ) {
+          const taskIdsByToolUseId = new Map(yield* Ref.get(sessionSubagentTaskIdsByToolUseId));
+          const laterStarts: Array<{ readonly taskId: string; readonly toolUseId?: string }> = [];
+          for (const [index, entry] of buffered.entries()) {
+            // Only subagent starts are ever buffered.
+            if (entry.type !== "system" || entry.subtype !== "task_started") continue;
+            const toolUseId = entry.tool_use_id;
+            if (toolUseId !== undefined) taskIdsByToolUseId.set(toolUseId, entry.task_id);
+            if (index >= splitIndex)
+              laterStarts.push({
+                taskId: entry.task_id,
+                ...(toolUseId === undefined ? {} : { toolUseId }),
+              });
+          }
+          return buffered.slice(splitIndex).filter((entry) => {
+            const parentToolUseId = parentToolUseIdFromSdkMessage(entry);
+            const taskId =
+              parentToolUseId === null ? undefined : taskIdsByToolUseId.get(parentToolUseId);
+            if (taskId === undefined) return false;
+            const returnedToolUseIds = [
+              ...claudeToolResultBlocksFromAssistantMessage(entry),
+              ...claudeToolResultBlocksFromUserMessage(entry),
+            ].map((toolResult) => toolResult.tool_use_id);
+            return !laterStarts.some(
+              (start) =>
+                start.taskId === taskId ||
+                (returnedToolUseIds.length > 0 &&
+                  (start.toolUseId === undefined || returnedToolUseIds.includes(start.toolUseId))),
+            );
+          });
         });
 
         const handleSdkMessageFrame = Effect.fnUntraced(function* (input: {
@@ -16523,27 +16581,41 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 const nativeThreadId = context.nativeThreadId;
                 const buffered = (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [];
                 const latch = (yield* Ref.get(requestedContinuations)).get(nativeThreadId);
-                // This run carries the Monitor tag, which starts no delegated follow-up, so a wake
-                // buffered behind the Monitor event is left for a continuation of its own.
-                const ownEndIndex =
-                  latch?.monitorEvent === true && latch.end !== undefined
-                    ? buffered.indexOf(latch.end)
-                    : -1;
+                // Claude can open its next turn before T3 starts this run. This run settles on its own
+                // wake's end, so frames behind that end are left for a continuation of their own.
+                // An empty turn's result settles nothing, so the turn after it shares this run.
+                const ownEnd =
+                  latch?.end !== undefined &&
+                  (latch.monitorEvent || !isClaudeEmptyTurnResult(latch.end))
+                    ? latch.end
+                    : buffered.find(
+                        (entry) => isClaudeWakeResult(entry) && !isClaudeEmptyTurnResult(entry),
+                      );
+                const ownEndIndex = ownEnd === undefined ? -1 : buffered.indexOf(ownEnd);
                 const leavesLaterWake =
                   ownEndIndex !== -1 &&
                   (yield* holdsBufferedWake(nativeThreadId, buffered.slice(ownEndIndex + 1)));
-                const drained = leavesLaterWake ? buffered.slice(0, ownEndIndex + 1) : buffered;
+                const drained = leavesLaterWake
+                  ? [
+                      ...buffered.slice(0, ownEndIndex + 1),
+                      ...(yield* earlierSubagentFrames(buffered, ownEndIndex + 1)),
+                    ]
+                  : buffered;
                 yield* Ref.update(requestedContinuations, (current) => {
                   const updated = new Map(current);
                   updated.delete(nativeThreadId);
                   return updated;
                 });
-                // A root frame clears the absorbed marker, so behind a split it is the later wake's
-                // and stays; the split wake was absorbed when its end is not a result.
+                // A root frame clears the absorbed marker, so with one behind a split it is the later
+                // wake's and stays; the split wake was absorbed when its end is not a result.
                 const wakeAbsorbed = leavesLaterWake
-                  ? latch?.end?.type !== "result"
+                  ? ownEnd?.type !== "result"
                   : (yield* Ref.get(absorbedWakes)).has(nativeThreadId);
-                if (!leavesLaterWake) yield* forgetAbsorbedWake(nativeThreadId);
+                if (
+                  !leavesLaterWake ||
+                  !buffered.slice(ownEndIndex + 1).some(isClaudeRootTurnFrame)
+                )
+                  yield* forgetAbsorbedWake(nativeThreadId);
                 if (drained.length === 0) {
                   if (turnInput.resume) return;
                   const completedAt = yield* DateTime.now;
@@ -16554,10 +16626,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 const lastResultIndex = drained.findLastIndex((entry) => entry.type === "result");
                 const tailResult = drained[lastResultIndex];
                 const emptyTurnBeforeNextTurn =
-                  tailResult?.type === "result" &&
-                  tailResult.num_turns === 0 &&
-                  !tailResult.is_error &&
-                  terminalStatusFromResult(tailResult) === "completed" &&
+                  tailResult !== undefined &&
+                  isClaudeEmptyTurnResult(tailResult) &&
                   drained
                     .slice(lastResultIndex + 1)
                     .some((entry) => isClaudeTurnStartMessage(entry));
@@ -16599,7 +16669,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     ];
                     const next = new Map(current);
                     if (messages.length === 0) next.delete(nativeThreadId);
-                    else next.set(nativeThreadId, { ...buffered, messages });
+                    else
+                      next.set(nativeThreadId, {
+                        messages,
+                        detail: claudeWakeBufferDetail(messages),
+                      });
                     return next;
                   });
                 }
