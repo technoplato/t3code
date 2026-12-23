@@ -39,6 +39,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import type { ActiveShellIndexEntry } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -61,6 +62,7 @@ export type DirectPushAlertKind = "completion" | "approval" | "input" | "failure
 
 const LIVE_ACTIVITY_STALE_AFTER_SECONDS = 10 * 60;
 const LIVE_ACTIVITY_DONE_DISMISSAL_SECONDS = 5 * 60;
+const LIVE_ACTIVITY_MAX_DEFERRAL_MS = 10_000;
 
 interface StoredDirectPushDevice {
   readonly deviceId: string;
@@ -375,6 +377,28 @@ function shouldObserveEvent(event: Pick<OrchestrationV2DomainEvent, "type">): bo
   }
 }
 
+/**
+ * Runs a key once however often it was queued while it waited: `process` reads the state as it is
+ * then, so one pass covers every event before it.
+ */
+const makeMergingWorker = Effect.fnUntraced(function* <K, R>(
+  process: (key: K, othersWait: () => boolean) => Effect.Effect<void, never, R>,
+) {
+  const queued = new Set<K>();
+  const worker = yield* makeDrainableWorker((key: K) => {
+    queued.delete(key);
+    return process(key, () => queued.size > 0);
+  });
+  // Uninterruptible: a key marked queued but never offered would never run again.
+  const enqueue = (key: K): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (queued.has(key)) return Effect.void;
+      queued.add(key);
+      return Effect.asVoid(worker.enqueue(key));
+    }).pipe(Effect.uninterruptible);
+  return { enqueue, drain: worker.drain };
+});
+
 function liveActivityAggregateSignature(aggregate: DirectLiveActivityAggregate): string {
   return JSON.stringify({
     activeCount: aggregate.activeCount,
@@ -429,6 +453,30 @@ function collectPendingSubagentRequestsByTopLevelThread(
   }
 
   return result;
+}
+
+/**
+ * The threads the Live Activity can draw: unsettled ones, settled ones that still work or wait,
+ * and the parents a waiting child is shown under. Everything else is history it never shows.
+ */
+function liveActivityThreadIds(
+  index: ReadonlyArray<ActiveShellIndexEntry>,
+): ReadonlyArray<ThreadId> {
+  const byId = new Map(index.map((entry) => [entry.id, entry]));
+  const ids = new Set<ThreadId>();
+  for (const entry of index) {
+    const listed = isListedThreadLineage(entry.lineage);
+    if (!entry.mayBeLive && !(listed && entry.settledOverride !== "settled")) continue;
+    let current: ActiveShellIndexEntry | undefined = entry;
+    while (current !== undefined && !ids.has(current.id)) {
+      ids.add(current.id);
+      const parentId: ThreadId | null = isListedThreadLineage(current.lineage)
+        ? null
+        : current.lineage.parentThreadId;
+      current = parentId === null ? undefined : byId.get(parentId);
+    }
+  }
+  return [...ids];
 }
 
 function deviceWantsAlertKind(device: StoredDirectPushDevice, kind: DirectPushAlertKind): boolean {
@@ -857,6 +905,13 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
     },
   );
 
+  const liveActivityThreads = threads.listActiveShellIndex().pipe(
+    Effect.flatMap((index) =>
+      threads.getShellSnapshot({ location: "active", threadIds: liveActivityThreadIds(index) }),
+    ),
+    Effect.map((snapshot) => snapshot.threads),
+  );
+
   const syncLiveActivities = Effect.fn("DirectPushService.syncLiveActivities")(
     function* (options?: {
       readonly onlyDeviceId?: string;
@@ -878,25 +933,33 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       const nowMs = (yield* DateTime.now).epochMilliseconds;
       const nowSec = Math.floor(nowMs / 1_000);
 
-      const shellSnapshot = yield* threads.getShellSnapshot({ location: "active" }).pipe(
-        Effect.orElseSucceed(() => ({
-          threads: [] as ReadonlyArray<OrchestrationV2ThreadShell>,
-        })),
-      );
       const projectSnapshot = yield* projects.snapshot.pipe(
         Effect.orElseSucceed(() => ({ projects: [] })),
       );
       const projectTitleById = new Map(projectSnapshot.projects.map((p) => [p.id, p.title]));
-      const subagentWaitsByParent = collectPendingSubagentRequestsByTopLevelThread(
-        shellSnapshot.threads,
+      const readItems = liveActivityThreads.pipe(
+        Effect.map((shells) => {
+          const subagentWaitsByParent = collectPendingSubagentRequestsByTopLevelThread(shells);
+          return shells.map((thread) => ({
+            environmentId,
+            projectTitle: projectTitleById.get(thread.projectId) ?? "T3 Code",
+            thread,
+            pendingSubagentRequest: subagentWaitsByParent.get(thread.id) ?? null,
+          }));
+        }),
+        // A failed read says nothing about the work under way, so the panel stays as it is.
+        Effect.orElseSucceed(() => null),
       );
-
-      const items = shellSnapshot.threads.map((thread) => ({
-        environmentId,
-        projectTitle: projectTitleById.get(thread.projectId) ?? "T3 Code",
-        thread,
-        pendingSubagentRequest: subagentWaitsByParent.get(thread.id) ?? null,
-      }));
+      let items = yield* readItems;
+      // Work that passed from one thread to another between the index and the rows is in neither.
+      // Ending the panel drops its token, so read again before believing nothing runs.
+      if (
+        items !== null &&
+        buildDirectLiveActivityAggregate({ items, nowMs, urlScheme: "" }).activeCount === 0
+      ) {
+        items = yield* readItems;
+      }
+      if (items === null) return [] as ReadonlyArray<DirectPushDeliveryOutcome>;
 
       const outcomes: Array<DirectPushDeliveryOutcome> = [];
       for (const device of targets) {
@@ -997,7 +1060,11 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   const processThreadUnsafe = Effect.fn("DirectPushService.processThread")(function* (
     threadId: ThreadId,
   ) {
-    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+    // One read now stands for every event merged into it, so a passing failure must not lose the alert.
+    const shell = yield* threads.getThreadShell(threadId).pipe(
+      Effect.retry({ times: 2 }),
+      Effect.orElseSucceed(() => null),
+    );
     const projectSnapshot = yield* projects.snapshot.pipe(
       Effect.orElseSucceed(() => ({ projects: [] })),
     );
@@ -1128,24 +1195,45 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
         });
       }
     }
-
-    // Live Activities track active/starting/waiting/completed/failed transitions even when no
-    // notification alert fired (e.g. a thread entering `running` or renaming).
-    yield* syncLiveActivities();
   });
 
-  const worker = yield* makeDrainableWorker((threadId: ThreadId) =>
-    processThreadUnsafe(threadId).pipe(
+  // Its own worker, so no alert waits on a panel that reads many threads.
+  let liveActivitySyncedAtMs = 0;
+  const liveActivityWorker = yield* makeMergingWorker((_key: "live-activity") =>
+    Effect.gen(function* () {
+      liveActivitySyncedAtMs = (yield* DateTime.now).epochMilliseconds;
+      yield* syncLiveActivities();
+    }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.void
-          : Effect.logWarning("direct push thread processing failed", {
-              threadId,
+          : Effect.logWarning("direct push Live Activity sync failed", {
               cause: Cause.pretty(cause),
             }),
       ),
     ),
   );
+  const alertWorker = yield* makeMergingWorker((threadId: ThreadId, othersWait: () => boolean) =>
+    Effect.gen(function* () {
+      yield* processThreadUnsafe(threadId).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : Effect.logWarning("direct push thread processing failed", {
+                threadId,
+                cause: Cause.pretty(cause),
+              }),
+        ),
+      );
+      // Live Activities track active/starting/waiting/completed/failed transitions even when no
+      // notification alert fired (e.g. a thread entering `running` or renaming). Waiting alerts go
+      // first, but events that never pause must not freeze the panel.
+      const nowMs = (yield* DateTime.now).epochMilliseconds;
+      if (othersWait() && nowMs - liveActivitySyncedAtMs < LIVE_ACTIVITY_MAX_DEFERRAL_MS) return;
+      yield* liveActivityWorker.enqueue("live-activity");
+    }),
+  );
+  const drain = Effect.andThen(alertWorker.drain, liveActivityWorker.drain);
 
   const registerDevice = Effect.fn("DirectPushService.registerDevice")(function* (
     input: DirectPushRegisterDeviceRequest,
@@ -1395,7 +1483,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       yield* forkParked(
         Stream.runForEach(threads.streamDomainEvents, (event) => {
           if (!shouldObserveEvent(event)) return Effect.void;
-          return worker.enqueue(event.threadId);
+          return alertWorker.enqueue(event.threadId);
         }),
       );
     },
@@ -1404,8 +1492,8 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   const processThread = Effect.fn("DirectPushService.processThread")(function* (
     threadId: ThreadId,
   ) {
-    yield* worker.enqueue(threadId);
-    yield* worker.drain;
+    yield* alertWorker.enqueue(threadId);
+    yield* drain;
   });
 
   return DirectPushService.of({
@@ -1415,7 +1503,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
     getStatus,
     sendTest,
     processThread,
-    drain: worker.drain,
+    drain,
     start,
   });
 });
