@@ -281,6 +281,32 @@ export const McpStartupFailure = Schema.Struct({
 });
 export type McpStartupFailure = typeof McpStartupFailure.Type;
 
+export const ServerProviderRoutingCooldownReason = Schema.Literals([
+  "usage_limit",
+  "credit_exhausted",
+  "model_unsupported",
+]);
+export type ServerProviderRoutingCooldownReason = typeof ServerProviderRoutingCooldownReason.Type;
+
+export const ServerProviderRoutingModelCooldown = Schema.Struct({
+  until: IsoDateTime,
+  reason: ServerProviderRoutingCooldownReason,
+});
+export type ServerProviderRoutingModelCooldown = typeof ServerProviderRoutingModelCooldown.Type;
+
+export const ServerProviderRoutingState = Schema.Struct({
+  /** Preflight balance check state for `routingTier: "credits"` instances. */
+  creditStatus: Schema.optionalKey(Schema.Literals(["ok", "exhausted", "unavailable"])),
+  /** Active whole-instance routing cooldown (e.g. credit exhaustion or usage limit). */
+  cooldownUntil: Schema.optionalKey(IsoDateTime),
+  cooldownReason: Schema.optionalKey(ServerProviderRoutingCooldownReason),
+  /** Model-scoped active cooldowns keyed by model slug. */
+  modelCooldowns: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, ServerProviderRoutingModelCooldown),
+  ),
+});
+export type ServerProviderRoutingState = typeof ServerProviderRoutingState.Type;
+
 export const ServerProvider = Schema.Struct({
   mcpStartupFailures: Schema.optionalKey(Schema.Array(McpStartupFailure)),
   // Only instanceId is stable enough for provider routing.
@@ -353,6 +379,7 @@ export const ServerProvider = Schema.Struct({
    */
   workspaceRescannedAt: Schema.optionalKey(IsoDateTime),
   usageLimits: Schema.optional(ServerProviderUsageLimits),
+  routingState: Schema.optionalKey(ServerProviderRoutingState),
   versionAdvisory: Schema.optionalKey(ServerProviderVersionAdvisory),
   compatibilityAdvisory: Schema.optionalKey(ServerProviderCompatibilityAdvisory),
   updateState: Schema.optionalKey(ServerProviderUpdateState),

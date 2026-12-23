@@ -2332,13 +2332,16 @@ export const layerServerConfigWsRpc = (options: {
         const commandProviders = loadOptions.usageLimitsCommand
           ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
           : currentProviders;
+        const routedProviders = Option.isSome(providerRoutingOption)
+          ? yield* providerRoutingOption.value.decorateProviders(commandProviders)
+          : commandProviders;
         const providers = loadOptions.workspaceSnapshotsOnDemand
           ? withoutWorkspaceSnapshots(
-              commandProviders,
+              routedProviders,
               loadOptions.catalogsPerCwd,
               loadOptions.catalogDigests,
             )
-          : commandProviders;
+          : routedProviders;
         const settings = ServerSettings.redactServerSettingsForClient(
           currentSettings,
           settingsClient,
@@ -2591,11 +2594,16 @@ export const layerServerConfigWsRpc = (options: {
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
-            if (input.workspaceSnapshotsOnDemand !== true) return { providers };
+            const decoratedProviders = Option.isSome(providerRoutingOption)
+              ? yield* providerRoutingOption.value.decorateProviders(providers)
+              : providers;
+            if (input.workspaceSnapshotsOnDemand !== true) {
+              return { providers: decoratedProviders };
+            }
             const commandProviders =
               input.usageLimitsCommand === true
-                ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
-                : providers;
+                ? withUsageLimitsCommands(decoratedProviders, yield* usageLimitSources.current)
+                : decoratedProviders;
             if (instanceId === undefined || cwd === undefined) {
               return { providers: withoutWorkspaceSnapshots(commandProviders) };
             }
@@ -2688,6 +2696,12 @@ export const layerServerConfigWsRpc = (options: {
                   },
                 })),
               );
+              const routingChanges = Option.isSome(providerRoutingOption)
+                ? Stream.concat(
+                    Stream.succeed(undefined),
+                    providerRoutingOption.value.streamChanges,
+                  )
+                : Stream.succeed(undefined);
               const providerStatuses = Stream.zipLatestWith(
                 // Seed the changes-only stream so early source refreshes pair with current providers.
                 Stream.concat(
@@ -2702,6 +2716,14 @@ export const layerServerConfigWsRpc = (options: {
                 (providers, sources) =>
                   usageLimitsCommand ? withUsageLimitsCommands(providers, sources) : providers,
               ).pipe(
+                (updates) =>
+                  Option.isSome(providerRoutingOption)
+                    ? Stream.zipLatestWith(updates, routingChanges, (providers) => providers).pipe(
+                        Stream.mapEffect((providers) =>
+                          providerRoutingOption.value.decorateProviders(providers),
+                        ),
+                      )
+                    : updates,
                 (updates) =>
                   canManageProviders
                     ? Stream.zipLatestWith(

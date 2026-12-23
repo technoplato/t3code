@@ -454,4 +454,127 @@ describe("buildUnifiedModelCatalog", () => {
     });
     expect(sticky.models[0]?.instanceId).toBe(claudeSub.instanceId);
   });
+
+  it("hides exhausted API credit lanes from credit badges and counts live streamed windows", () => {
+    const nowMs = Date.parse("2026-12-23T12:25:00.000Z");
+    const claudeCreditsExhausted: ServerProvider = {
+      ...provider({
+        id: "claude_credits_apple-login",
+        driver: CLAUDE,
+        models: [
+          { slug: "claude-opus-5-6", name: "Claude Opus 5.6" },
+          { slug: "claude-fable-5-2", name: "Claude Fable 5.2" },
+        ],
+      }),
+      routingState: {
+        creditStatus: "exhausted",
+        cooldownUntil: "2026-12-23T13:02:06.000Z",
+        cooldownReason: "credit_exhausted",
+      },
+    };
+    const claudeSubExhausted: ServerProvider = {
+      ...provider({
+        id: "claude_halfjew22",
+        driver: CLAUDE,
+        models: [
+          { slug: "claude-opus-5-6", name: "Claude Opus 5.6" },
+          { slug: "claude-fable-5-2", name: "Claude Fable 5.2" },
+        ],
+      }),
+      auth: { status: "authenticated", type: "Claude Ultra", label: "Claude Ultra Subscription" },
+      usageLimits: {
+        checkedAt: "2026-12-23T12:17:45.000Z",
+        windows: [
+          {
+            id: "seven_day",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 100,
+            resetsAt: "2026-12-23T15:00:00.000Z",
+          },
+          {
+            id: "seven_day_fable",
+            kind: "weekly",
+            label: "Fable",
+            usedPercent: 100,
+            resetsAt: "2026-12-23T15:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const claudeSubStreamed: ServerProvider = {
+      ...provider({
+        id: "claude_ld",
+        driver: CLAUDE,
+        models: [
+          { slug: "claude-opus-5-6", name: "Claude Opus 5.6" },
+          { slug: "claude-fable-5-2", name: "Claude Fable 5.2" },
+        ],
+      }),
+      auth: { status: "authenticated", type: "Claude Ultra", label: "Claude Ultra Subscription" },
+      usageLimits: {
+        checkedAt: "2026-12-23T12:23:39.000Z",
+        windows: [
+          {
+            id: "seven_day",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 79,
+            resetsAt: "2026-12-26T08:00:00.000Z",
+          },
+        ],
+        unavailable: { reason: "probeFailed" },
+      },
+    };
+    const settings: Pick<
+      ServerSettings,
+      "modelRouting" | "providerInstances" | "projectSettingsOverrides" | "providerModelPreferences"
+    > = {
+      modelRouting: {
+        ...DEFAULT_SERVER_SETTINGS.modelRouting,
+        enabled: true,
+        preferApiCreditsFirst: true,
+      },
+      providerInstances: {
+        [claudeCreditsExhausted.instanceId]: {
+          driver: CLAUDE,
+          routingTier: "credits",
+          enabled: true,
+        },
+        [claudeSubExhausted.instanceId]: { driver: CLAUDE, enabled: true },
+        [claudeSubStreamed.instanceId]: { driver: CLAUDE, enabled: true },
+      },
+      projectSettingsOverrides: {},
+      providerModelPreferences: {},
+    };
+
+    const catalog = buildUnifiedModelCatalog({
+      providers: [claudeCreditsExhausted, claudeSubExhausted, claudeSubStreamed],
+      settings,
+      projectId: null,
+      nowMs,
+    });
+    const anthropic = catalog.groups.find((group) => group.driverKind === CLAUDE)!;
+    expect(anthropic.creditLaneCount).toBe(0);
+    expect(anthropic.planSummary).toBe("2 Ultra");
+    expect(anthropic.remainingPercentSum).toBe(21);
+
+    const opus = anthropic.models.find((model) => model.slug === "claude-opus-5-6")!;
+    expect(opus.creditLaneCount).toBe(0);
+    expect(opus.instanceId).toBe(claudeSubStreamed.instanceId);
+    expect(opus.remainingPercentSum).toBe(21);
+    expect(opus.allExhausted).toBe(false);
+
+    // When all subscription accounts are also exhausted, the exhausted credit lane must not mask allExhausted.
+    const allSpentCatalog = buildUnifiedModelCatalog({
+      providers: [claudeCreditsExhausted, claudeSubExhausted],
+      settings,
+      projectId: null,
+      nowMs,
+    });
+    const spentOpus = allSpentCatalog.models.find((model) => model.slug === "claude-opus-5-6")!;
+    expect(spentOpus.creditLaneCount).toBe(0);
+    expect(spentOpus.availableAccountCount).toBe(0);
+    expect(spentOpus.allExhausted).toBe(true);
+  });
 });

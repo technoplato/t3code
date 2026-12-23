@@ -122,10 +122,16 @@ function computeModelOptions(
       const groupByKey = new Map(unified.groups.map((group) => [group.groupKey, group] as const));
       return unified.models.map((entry) => {
         const group = groupByKey.get(entry.groupKey);
+        const groupAllExhausted =
+          group !== undefined &&
+          group.models.length > 0 &&
+          group.models.every((candidate) => candidate.allExhausted);
         const headerParts = [
           entry.groupLabel,
           group?.planSummary,
-          group?.remainingPercentSum !== null && group?.remainingPercentSum !== undefined
+          group?.remainingPercentSum !== null &&
+          group?.remainingPercentSum !== undefined &&
+          (group.remainingPercentSum > 0 || groupAllExhausted)
             ? `${group.remainingPercentSum}%`
             : null,
         ].filter(Boolean);

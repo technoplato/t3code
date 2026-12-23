@@ -828,6 +828,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     }
     if (entry.remainingPercentSum !== null) {
       const remaining = entry.remainingPercentSum;
+      if (remaining <= 0 && !entry.allExhausted && entry.availableAccountCount > 0) {
+        return {
+          quotaShort: undefined,
+          quotaFull: undefined,
+          quotaTone: undefined,
+          quotaStale: false,
+        };
+      }
       const accountCount = entry.reportingAccountCount || entry.totalAccountCount;
       const baseSummary =
         accountCount > 1
@@ -1475,14 +1483,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                       ? formatCompactResetDelta(unifiedGroup.nextResetAtMs - quotaNow)
                       : null;
                   const tooltipAccounts = unifiedGroup.accounts
+                    .filter((account) => account.tier !== "credits" || !account.creditExhausted)
                     .map((account) =>
                       account.planTier
                         ? `${account.displayName} (${account.planTier})`
                         : account.displayName,
                     )
                     .join(", ");
+                  const groupAllExhausted =
+                    unifiedGroup.models.length > 0 &&
+                    unifiedGroup.models.every((entry) => entry.allExhausted);
                   const tooltipQuota =
-                    unifiedGroup.remainingPercentSum !== null
+                    unifiedGroup.remainingPercentSum !== null &&
+                    (unifiedGroup.remainingPercentSum > 0 || groupAllExhausted)
                       ? resetShort &&
                         unifiedGroup.nextResetRestoresPercent !== null &&
                         unifiedGroup.nextResetRestoresPercent > 0
@@ -1550,7 +1563,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                           </span>
                         ) : null}
                       </div>
-                      {unifiedGroup.remainingPercentSum !== null ? (
+                      {unifiedGroup.remainingPercentSum !== null &&
+                      (unifiedGroup.remainingPercentSum > 0 || groupAllExhausted) ? (
                         <span
                           className={cn(
                             "shrink-0 text-2xs font-medium tabular-nums",

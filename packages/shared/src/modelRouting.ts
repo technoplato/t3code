@@ -414,23 +414,83 @@ export interface RoutingQuotaReading {
   readonly weeklyResetAtMs: number | null;
 }
 
+function hasReadableUsageLimits(
+  provider: Pick<ServerProvider, "auth" | "usageLimits">,
+): provider is Pick<ServerProvider, "auth"> & {
+  readonly usageLimits: NonNullable<ServerProvider["usageLimits"]>;
+} {
+  const limits = provider.usageLimits;
+  if (!limits || limits.needsUsageAccess === true || provider.auth.endpoint !== undefined) {
+    return false;
+  }
+  if (limits.unavailable === undefined) return true;
+  // Live streamed rate-limit windows remain usable even if a separate probe failed.
+  return limits.unavailable.reason === "probeFailed" && limits.windows.length > 0;
+}
+
+export function providerRoutingCooldown(
+  provider: Pick<ServerProvider, "routingState">,
+  model: string | null,
+  nowMs: number,
+): RuntimeCooldown | null {
+  const state = provider.routingState;
+  if (!state) return null;
+  const instanceUntil = parseResetMs(state.cooldownUntil);
+  const activeInstance: RuntimeCooldown | null =
+    instanceUntil !== null && instanceUntil > nowMs && state.cooldownReason !== undefined
+      ? { untilMs: instanceUntil, reason: state.cooldownReason }
+      : null;
+  const modelEntry = model ? state.modelCooldowns?.[model] : undefined;
+  const modelUntil = parseResetMs(modelEntry?.until);
+  const activeModel: RuntimeCooldown | null =
+    modelEntry !== undefined && modelUntil !== null && modelUntil > nowMs
+      ? { untilMs: modelUntil, reason: modelEntry.reason }
+      : null;
+  if (activeInstance && activeModel) {
+    return activeInstance.untilMs >= activeModel.untilMs ? activeInstance : activeModel;
+  }
+  return activeInstance ?? activeModel;
+}
+
+export function isCreditLaneReady(
+  provider: Pick<ServerProvider, "instanceId" | "routingState">,
+  nowMs: number,
+  cooldowns?: ReadonlyMap<string, RuntimeCooldown> | undefined,
+): boolean {
+  const creditStatus = provider.routingState?.creditStatus;
+  if (creditStatus === "exhausted" || creditStatus === "unavailable") {
+    return false;
+  }
+  if (providerRoutingCooldown(provider, null, nowMs) !== null) {
+    return false;
+  }
+  if (activeCooldownFor(cooldowns, provider.instanceId, "", nowMs) !== null) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Evaluates a provider instance's remaining quota and soonest expiring allotment window
  * for a specific model (respecting model-scoped windows such as `seven_day_fable` and
  * Antigravity's separate Gemini vs 3P buckets).
  */
 export function evaluateRoutingQuota(
-  provider: Pick<ServerProvider, "driver" | "auth" | "usageLimits">,
+  provider: Pick<ServerProvider, "driver" | "auth" | "usageLimits" | "routingState">,
   model: string | null,
   nowMs: number,
 ): RoutingQuotaReading {
-  const limits = provider.usageLimits;
-  if (
-    !limits ||
-    limits.unavailable !== undefined ||
-    limits.needsUsageAccess === true ||
-    provider.auth.endpoint !== undefined
-  ) {
+  const activeCooldown = providerRoutingCooldown(provider, model, nowMs);
+  const cooldownBlocked = activeCooldown?.reason === "usage_limit";
+  if (!hasReadableUsageLimits(provider)) {
+    if (cooldownBlocked) {
+      return {
+        status: "exhausted",
+        remainingPercent: 0,
+        allotmentResetAtMs: activeCooldown.untilMs,
+        weeklyResetAtMs: null,
+      };
+    }
     return {
       status: "unknown",
       remainingPercent: null,
@@ -438,6 +498,7 @@ export function evaluateRoutingQuota(
       weeklyResetAtMs: null,
     };
   }
+  const limits = provider.usageLimits;
 
   const activeWindows = limits.windows
     .filter((window) => !isOverageWindow(provider.driver, window.id))
@@ -457,6 +518,14 @@ export function evaluateRoutingQuota(
     });
 
   if (activeWindows.length === 0) {
+    if (cooldownBlocked) {
+      return {
+        status: "exhausted",
+        remainingPercent: 0,
+        allotmentResetAtMs: activeCooldown.untilMs,
+        weeklyResetAtMs: null,
+      };
+    }
     return {
       status: "unknown",
       remainingPercent: null,
@@ -465,10 +534,10 @@ export function evaluateRoutingQuota(
     };
   }
 
-  let exhausted = false;
-  let minRemaining = Number.POSITIVE_INFINITY;
+  let exhausted = cooldownBlocked;
+  let minRemaining = cooldownBlocked ? 0 : Number.POSITIVE_INFINITY;
   let soonestWeeklyResetMs: number | null = null;
-  let soonestAnyResetMs: number | null = null;
+  let soonestAnyResetMs: number | null = cooldownBlocked ? activeCooldown.untilMs : null;
 
   for (const entry of activeWindows) {
     if (entry.remainingPercent <= 0) {
@@ -528,7 +597,7 @@ function windowAppliesToGroupHeader(
  */
 export function summarizePooledQuotaForModel(input: {
   readonly providers: ReadonlyArray<
-    Pick<ServerProvider, "instanceId" | "driver" | "auth" | "usageLimits">
+    Pick<ServerProvider, "instanceId" | "driver" | "auth" | "usageLimits" | "routingState">
   >;
   readonly providerInstances?: Readonly<Record<string, ProviderInstanceConfig>> | undefined;
   readonly model: string | null;
@@ -548,21 +617,18 @@ export function summarizePooledQuotaForModel(input: {
   for (const provider of input.providers) {
     const tier = input.providerInstances?.[provider.instanceId]?.routingTier;
     if (tier === "credits" || tier === "excluded") continue;
-    const limits = provider.usageLimits;
-    if (
-      !limits ||
-      limits.unavailable !== undefined ||
-      limits.needsUsageAccess === true ||
-      provider.auth.endpoint !== undefined
-    ) {
+    const activeCooldown = providerRoutingCooldown(provider, input.model, input.nowMs);
+    const cooldownLimited = activeCooldown?.reason === "usage_limit";
+    const readableLimits = hasReadableUsageLimits(provider) ? provider.usageLimits : null;
+    if (!readableLimits) {
       continue;
     }
 
-    const windows = limits.windows.filter((window) =>
+    const windows = readableLimits.windows.filter((window) =>
       input.model === null
-        ? windowAppliesToGroupHeader(provider.driver, window, limits.windows)
+        ? windowAppliesToGroupHeader(provider.driver, window, readableLimits.windows)
         : !isOverageWindow(provider.driver, window.id) &&
-          windowMetersModel(provider.driver, window, input.model, limits.windows),
+          windowMetersModel(provider.driver, window, input.model, readableLimits.windows),
     );
     if (windows.length === 0) continue;
     reportingInstanceIds.add(provider.instanceId);
@@ -570,7 +636,11 @@ export function summarizePooledQuotaForModel(input: {
     for (const window of windows) {
       const resetMs = parseResetMs(window.resetsAt);
       const resetPassed = resetMs !== null && resetMs <= input.nowMs;
-      const usedPercent = resetPassed ? 0 : Math.max(0, Math.min(100, window.usedPercent));
+      const usedPercent = cooldownLimited
+        ? 100
+        : resetPassed
+          ? 0
+          : Math.max(0, Math.min(100, window.usedPercent));
       const remainingPercent = 100 - usedPercent;
       const key = provider.driver === "codex" ? window.kind : `${window.kind}:${window.id}`;
       const list = byWindowKey.get(key);
@@ -578,7 +648,7 @@ export function summarizePooledQuotaForModel(input: {
         kind: window.kind,
         usedPercent,
         remainingPercent,
-        futureResetMs: resetPassed ? null : resetMs,
+        futureResetMs: cooldownLimited ? activeCooldown.untilMs : resetPassed ? null : resetMs,
       };
       if (list) list.push(entry);
       else byWindowKey.set(key, [entry]);
@@ -966,16 +1036,27 @@ export function selectRoutedInstance(input: {
     );
     if (tier === "excluded") continue;
 
-    const cooldown = activeCooldownFor(
+    const externalCooldown = activeCooldownFor(
       input.cooldowns,
       provider.instanceId,
       model.slug,
       input.nowMs,
     );
+    const embeddedCooldown = providerRoutingCooldown(provider, model.slug, input.nowMs);
+    const cooldown =
+      externalCooldown && embeddedCooldown
+        ? externalCooldown.untilMs >= embeddedCooldown.untilMs
+          ? externalCooldown
+          : embeddedCooldown
+        : (externalCooldown ?? embeddedCooldown);
+    const creditBlocked =
+      tier === "credits" &&
+      (provider.routingState?.creditStatus === "exhausted" ||
+        provider.routingState?.creditStatus === "unavailable");
     const quota =
       tier === "credits"
         ? {
-            status: "remaining" as const,
+            status: creditBlocked ? ("exhausted" as const) : ("remaining" as const),
             remainingPercent: null,
             allotmentResetAtMs: null,
             weeklyResetAtMs: null,
@@ -988,8 +1069,13 @@ export function selectRoutedInstance(input: {
 
   const ready = matching.filter((candidate) => candidate.cooldown === null);
   const creditLanes = input.routingSettings.preferApiCreditsFirst
-    ? ready.filter((candidate) => candidate.tier === "credits")
+    ? ready.filter(
+        (candidate) => candidate.tier === "credits" && candidate.quota.status !== "exhausted",
+      )
     : [];
+  const exhaustedCreditLanes = ready.filter(
+    (candidate) => candidate.tier === "credits" && candidate.quota.status === "exhausted",
+  );
   const subscriptionLanes = ready
     .filter((candidate) => candidate.tier === "subscription")
     .sort((left, right) =>
@@ -999,7 +1085,7 @@ export function selectRoutedInstance(input: {
     .filter((candidate) => candidate.cooldown !== null)
     .sort((left, right) => (left.cooldown?.untilMs ?? 0) - (right.cooldown?.untilMs ?? 0));
 
-  const ranked = [...creditLanes, ...subscriptionLanes, ...coolingDown];
+  const ranked = [...creditLanes, ...subscriptionLanes, ...coolingDown, ...exhaustedCreditLanes];
 
   // Preserve ongoing thread continuity when the thread's current instance still has usable quota.
   if (input.preferStickyInstanceId) {

@@ -72,6 +72,28 @@ describe("applyUsageLimitsUpdate", () => {
       windows: [{ ...session, usedPercent: 55 }, weekly],
     });
   });
+
+  it("clears probeFailed and does not invent probeFailed when live windows arrive", () => {
+    const fromUndefined = applyUsageLimitsUpdate({
+      previous: undefined,
+      checkedAt: "2026-09-03T12:00:05.000Z",
+      update: { windows: [weekly] },
+    });
+    expect(fromUndefined).toEqual({
+      checkedAt: "2026-09-03T12:00:05.000Z",
+      windows: [weekly],
+    });
+
+    const fromFailed = applyUsageLimitsUpdate({
+      previous: { checkedAt, windows: [], unavailable: { reason: "probeFailed" } },
+      checkedAt: "2026-09-03T12:00:05.000Z",
+      update: { windows: [weekly] },
+    });
+    expect(fromFailed).toEqual({
+      checkedAt: "2026-09-03T12:00:05.000Z",
+      windows: [weekly],
+    });
+  });
 });
 
 describe("resolveUsageLimitsAfterProbe", () => {
@@ -108,6 +130,7 @@ describe("resolveUsageLimitsAfterProbe", () => {
     const failed = { checkedAt, windows: [], unavailable: { reason: "probeFailed" as const } };
     const unsupported = { checkedAt, windows: [], unavailable: { reason: "unsupported" as const } };
     expect(resolveUsageLimitsAfterProbe({ published, probed: failed })).toBe(published);
+    expect(resolveUsageLimitsAfterProbe({ published, probed: undefined })).toBe(published);
     expect(resolveUsageLimitsAfterProbe({ published, probed: unsupported })).toBe(unsupported);
     expect(resolveUsageLimitsAfterProbe({ published: undefined, probed: failed })).toBe(failed);
   });

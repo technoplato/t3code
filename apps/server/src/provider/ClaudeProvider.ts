@@ -16,6 +16,7 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -545,6 +546,9 @@ const encodeClaudeProbeSettingsFile = Schema.encodeEffect(
   ),
 );
 
+// Bound concurrent Claude CLI capability probes so multi-account hosts do not stampede CPU and time out.
+const CLAUDE_CAPABILITIES_PROBE_SEMAPHORE = Semaphore.makeUnsafe(2);
+
 /** A never-yielding prompt allows local initialization IPC without sending an Anthropic request. */
 const probeClaudeCapabilities = (
   claudeSettings: ClaudeSettings,
@@ -554,153 +558,159 @@ const probeClaudeCapabilities = (
 ) => {
   const includeUsage = includeStatus !== false;
   const includeSettings = includeStatus === true;
-  const abort = new AbortController();
-  const abortProbe = Effect.sync(() => {
-    if (!abort.signal.aborted) abort.abort();
-  });
-  return Effect.gen(function* () {
-    const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
-    const launchAuthEnv = yield* readClaudeLaunchArgAuthEnv(claudeSettings);
-    const executablePath = yield* resolveClaudeSdkExecutablePath(
-      claudeSettings.binaryPath,
-      claudeEnvironment,
-    );
-    const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
-    // Workspace and usage-only probes discard models; the machine probe refreshes the shared cache.
-    const graceMs = includeSettings
-      ? claudeGatewayDiscoveryGraceMs({
-          ...claudeEnvironment,
-          ...(yield* readClaudeSettingsEnv(claudeSettings, cwd, claudeEnvironment)),
-          ...launchAuthEnv,
-        })
-      : 0;
-    // A private file keeps launch credentials off argv and at --settings precedence, as in chat.
-    let settingsFile: string | undefined;
-    if (Object.keys(launchAuthEnv).length > 0) {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      settingsFile = path.join(
-        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-probe-" }),
-        "settings.json",
-      );
-      yield* fileSystem.writeFileString(
-        settingsFile,
-        yield* encodeClaudeProbeSettingsFile({
-          ...CLAUDE_CAPABILITIES_PROBE_SETTINGS,
-          env: launchAuthEnv,
-        }),
-        { mode: 0o600 },
-      );
-    }
-    const platform = yield* HostProcess.Platform;
-    const spawnVia =
-      platform === "win32"
-        ? "launcher-thread"
-        : platform === "linux"
-          ? LaunchedChild.makeLaunch(yield* ChildProcessSpawner.ChildProcessSpawner)
-          : undefined;
-    return yield* Effect.tryPromise({
-      try: async () => {
-        const q = claudeQuery({
-          // oxlint-disable-next-line require-yield -- never yields, so no prompt reaches the API
-          prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
-            await waitForAbortSignal(abort.signal);
-          })(),
-          options: buildClaudeCapabilitiesProbeQueryOptions({
-            executablePath,
-            abortController: abort,
-            environment: claudeEnvironment,
-            cwd,
-            managedMcpConfig,
-            spawnVia,
-            settingsFile,
-          }),
-        });
-        const init = await q.initializationResult();
-        return { q, init, graceMs, launchBaseUrl: launchAuthEnv.ANTHROPIC_BASE_URL };
-      },
-      catch: (cause) => new ClaudeCapabilitiesProbeSdkError({ operation: "initialize", cause }),
-    });
-  }).pipe(
-    Effect.timeout(
-      resolveProviderProbeTimeoutMs("claude", CAPABILITIES_PROBE_TIMEOUT_MS, environment),
-    ),
-    Effect.flatMap(({ q, init, graceMs, launchBaseUrl }) =>
-      Effect.gen(function* () {
-        // Usage has its own deadline so a slow optional request cannot discard initialization.
-        // Only the rate limits are read, so skip the local transcript scan that fills
-        // `behaviors`: with a few GB of transcripts it outlasts the deadline.
-        // The effort caps are read in parallel under the same deadline; workspace probes skip both.
-        const usageCheckedAt = DateTime.formatIso(yield* DateTime.now);
-        const { getSettings } = q as ClaudeSettingsQuery;
-        const [usageResult, settingsResult] = yield* Effect.all(
-          [
-            includeUsage
-              ? Effect.tryPromise({
-                  try: () =>
-                    q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
-                      skipBehaviors: true,
-                    }),
-                  catch: (cause) =>
-                    new ClaudeCapabilitiesProbeSdkError({ operation: "usage", cause }),
-                }).pipe(Effect.timeout(DEFAULT_TIMEOUT_MS), Effect.result)
-              : Effect.undefined,
-            includeSettings && getSettings
-              ? Effect.tryPromise({
-                  try: () => getSettings.call(q),
-                  catch: (cause) =>
-                    new ClaudeCapabilitiesProbeSdkError({ operation: "settings", cause }),
-                }).pipe(Effect.timeout(DEFAULT_TIMEOUT_MS), Effect.result)
-              : Effect.undefined,
-          ],
-          { concurrency: "unbounded" },
+  return CLAUDE_CAPABILITIES_PROBE_SEMAPHORE.withPermits(1)(
+    Effect.suspend(() => {
+      const abort = new AbortController();
+      const abortProbe = Effect.sync(() => {
+        if (!abort.signal.aborted) abort.abort();
+      });
+      return Effect.gen(function* () {
+        const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
+        const launchAuthEnv = yield* readClaudeLaunchArgAuthEnv(claudeSettings);
+        const executablePath = yield* resolveClaudeSdkExecutablePath(
+          claudeSettings.binaryPath,
+          claudeEnvironment,
         );
-        const usage =
-          usageResult && Result.isSuccess(usageResult)
-            ? {
-                rate_limits_available: usageResult.success.rate_limits_available,
-                rate_limits: usageResult.success.rate_limits,
-              }
-            : undefined;
-        const settings =
-          settingsResult && Result.isSuccess(settingsResult) ? settingsResult.success : undefined;
-        const effortCapSources = parseClaudeEffortCapSources(settings);
-        // Without the CLI's merged settings, the launch endpoint still outranks user files and env.
-        const settingsBaseUrl = settings ? claudeEffectiveBaseUrl(settings) : launchBaseUrl;
-        const account = init.account as
-          | {
-              readonly email?: string;
-              readonly subscriptionType?: string;
-              readonly tokenSource?: string;
-              readonly apiKeySource?: string;
-              readonly apiProvider?: string;
-            }
-          | undefined;
-        return {
-          email: account?.email,
-          subscriptionType: account?.subscriptionType,
-          tokenSource: account?.tokenSource,
-          apiKeySource: account?.apiKeySource,
-          apiProvider: account?.apiProvider,
-          slashCommands: parseClaudeInitializationCommands(init.commands),
-          ...(init.models?.length ? { models: init.models } : {}),
-          ...(usage ? { usage, usageCheckedAt } : {}),
-          ...(effortCapSources ? { effortCapSources } : {}),
-          ...(settingsBaseUrl === undefined ? {} : { settingsBaseUrl }),
-        } satisfies ClaudeCapabilitiesProbe;
+        const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+        // Workspace and usage-only probes discard models; the machine probe refreshes the shared cache.
+        const graceMs = includeSettings
+          ? claudeGatewayDiscoveryGraceMs({
+              ...claudeEnvironment,
+              ...(yield* readClaudeSettingsEnv(claudeSettings, cwd, claudeEnvironment)),
+              ...launchAuthEnv,
+            })
+          : 0;
+        // A private file keeps launch credentials off argv and at --settings precedence, as in chat.
+        let settingsFile: string | undefined;
+        if (Object.keys(launchAuthEnv).length > 0) {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          settingsFile = path.join(
+            yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-probe-" }),
+            "settings.json",
+          );
+          yield* fileSystem.writeFileString(
+            settingsFile,
+            yield* encodeClaudeProbeSettingsFile({
+              ...CLAUDE_CAPABILITIES_PROBE_SETTINGS,
+              env: launchAuthEnv,
+            }),
+            { mode: 0o600 },
+          );
+        }
+        const platform = yield* HostProcess.Platform;
+        const spawnVia =
+          platform === "win32"
+            ? "launcher-thread"
+            : platform === "linux"
+              ? LaunchedChild.makeLaunch(yield* ChildProcessSpawner.ChildProcessSpawner)
+              : undefined;
+        return yield* Effect.tryPromise({
+          try: async () => {
+            const q = claudeQuery({
+              // oxlint-disable-next-line require-yield -- never yields, so no prompt reaches the API
+              prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
+                await waitForAbortSignal(abort.signal);
+              })(),
+              options: buildClaudeCapabilitiesProbeQueryOptions({
+                executablePath,
+                abortController: abort,
+                environment: claudeEnvironment,
+                cwd,
+                managedMcpConfig,
+                spawnVia,
+                settingsFile,
+              }),
+            });
+            const init = await q.initializationResult();
+            return { q, init, graceMs, launchBaseUrl: launchAuthEnv.ANTHROPIC_BASE_URL };
+          },
+          catch: (cause) => new ClaudeCapabilitiesProbeSdkError({ operation: "initialize", cause }),
+        });
       }).pipe(
-        Effect.tap(() =>
-          graceMs > 0
-            ? Effect.sleep(graceMs).pipe(Effect.andThen(abortProbe), Effect.forkDetach)
-            : abortProbe,
+        Effect.timeout(
+          resolveProviderProbeTimeoutMs("claude", CAPABILITIES_PROBE_TIMEOUT_MS, environment),
         ),
-      ),
-    ),
-    Effect.onError(() => abortProbe),
-    Effect.tapError((error) =>
-      Effect.logWarning("Claude capability probe failed.", { errorTag: error._tag }),
-    ),
-    Effect.scoped,
+        Effect.flatMap(({ q, init, graceMs, launchBaseUrl }) =>
+          Effect.gen(function* () {
+            // Usage has its own deadline so a slow optional request cannot discard initialization.
+            // Only the rate limits are read, so skip the local transcript scan that fills
+            // `behaviors`: with a few GB of transcripts it outlasts the deadline.
+            // The effort caps are read in parallel under the same deadline; workspace probes skip both.
+            const usageCheckedAt = DateTime.formatIso(yield* DateTime.now);
+            const { getSettings } = q as ClaudeSettingsQuery;
+            const [usageResult, settingsResult] = yield* Effect.all(
+              [
+                includeUsage
+                  ? Effect.tryPromise({
+                      try: () =>
+                        q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+                          skipBehaviors: true,
+                        }),
+                      catch: (cause) =>
+                        new ClaudeCapabilitiesProbeSdkError({ operation: "usage", cause }),
+                    }).pipe(Effect.timeout(DEFAULT_TIMEOUT_MS), Effect.result)
+                  : Effect.undefined,
+                includeSettings && getSettings
+                  ? Effect.tryPromise({
+                      try: () => getSettings.call(q),
+                      catch: (cause) =>
+                        new ClaudeCapabilitiesProbeSdkError({ operation: "settings", cause }),
+                    }).pipe(Effect.timeout(DEFAULT_TIMEOUT_MS), Effect.result)
+                  : Effect.undefined,
+              ],
+              { concurrency: "unbounded" },
+            );
+            const usage =
+              usageResult && Result.isSuccess(usageResult)
+                ? {
+                    rate_limits_available: usageResult.success.rate_limits_available,
+                    rate_limits: usageResult.success.rate_limits,
+                  }
+                : undefined;
+            const settings =
+              settingsResult && Result.isSuccess(settingsResult)
+                ? settingsResult.success
+                : undefined;
+            const effortCapSources = parseClaudeEffortCapSources(settings);
+            // Without the CLI's merged settings, the launch endpoint still outranks user files and env.
+            const settingsBaseUrl = settings ? claudeEffectiveBaseUrl(settings) : launchBaseUrl;
+            const account = init.account as
+              | {
+                  readonly email?: string;
+                  readonly subscriptionType?: string;
+                  readonly tokenSource?: string;
+                  readonly apiKeySource?: string;
+                  readonly apiProvider?: string;
+                }
+              | undefined;
+            return {
+              email: account?.email,
+              subscriptionType: account?.subscriptionType,
+              tokenSource: account?.tokenSource,
+              apiKeySource: account?.apiKeySource,
+              apiProvider: account?.apiProvider,
+              slashCommands: parseClaudeInitializationCommands(init.commands),
+              ...(init.models?.length ? { models: init.models } : {}),
+              ...(usage ? { usage, usageCheckedAt } : {}),
+              ...(effortCapSources ? { effortCapSources } : {}),
+              ...(settingsBaseUrl === undefined ? {} : { settingsBaseUrl }),
+            } satisfies ClaudeCapabilitiesProbe;
+          }).pipe(
+            Effect.tap(() =>
+              graceMs > 0
+                ? Effect.sleep(graceMs).pipe(Effect.andThen(abortProbe), Effect.forkDetach)
+                : abortProbe,
+            ),
+          ),
+        ),
+        Effect.onError(() => abortProbe),
+        Effect.tapError((error) =>
+          Effect.logWarning("Claude capability probe failed.", { errorTag: error._tag }),
+        ),
+        Effect.scoped,
+      );
+    }),
   );
 };
 

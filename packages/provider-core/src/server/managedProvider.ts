@@ -323,10 +323,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     const probedSnapshot = yield* input.checkProvider.pipe(
       Effect.provideService(DeferringFailedCheck, options?.deferFailure === true),
     );
-    // One failed periodic check over a ready provider is often transient; recheck before showing it.
+    // One failed periodic check (error or timeout warning) over a ready provider is often transient;
+    // recheck before overwriting its ready status and cached auth/quota.
     if (
       options?.deferFailure === true &&
-      probedSnapshot.status === "error" &&
+      (probedSnapshot.status === "error" || probedSnapshot.status === "warning") &&
       probedSnapshot.auth.status !== "unauthenticated"
     ) {
       const { snapshot } = yield* Ref.get(snapshotStateRef);
@@ -349,36 +350,48 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           const previous = state.snapshot.auth;
           const differs = (a: string | undefined, b: string | undefined) =>
             a !== undefined && b !== undefined && a !== b;
+          const signedOut = probedSnapshot.auth.status === "unauthenticated";
           const switchedAccount =
             differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
             (probedSnapshot.auth.workspaceId !== undefined &&
               probedSnapshot.auth.workspaceId !== previous.workspaceId);
-          const usageLimits = switchedAccount
-            ? probedSnapshot.usageLimits
-            : probedSnapshot.usageLimits === undefined &&
-                state.snapshot.usageLimits !== usageBeforeProbe
-              ? state.snapshot.usageLimits
-              : resolveUsageLimitsAfterProbe({
-                  published: state.snapshot.usageLimits,
-                  probed: probedSnapshot.usageLimits,
-                });
+          const usageLimits =
+            switchedAccount || signedOut
+              ? probedSnapshot.usageLimits
+              : probedSnapshot.usageLimits === undefined &&
+                  state.snapshot.usageLimits !== usageBeforeProbe
+                ? state.snapshot.usageLimits
+                : resolveUsageLimitsAfterProbe({
+                    published: state.snapshot.usageLimits,
+                    probed: probedSnapshot.usageLimits,
+                  });
           const workspaceId =
             usageLimits === probedSnapshot.usageLimits
               ? undefined
               : state.snapshot.auth.workspaceId;
           const usageAuthLabel =
-            !switchedAccount && usageLimits?.checkedAt === state.snapshot.usageLimits?.checkedAt
+            !switchedAccount &&
+            !signedOut &&
+            usageLimits?.checkedAt === state.snapshot.usageLimits?.checkedAt
               ? state.usageAuthLabel
               : undefined;
-          const labeledProbe =
+          // An inconclusive probe timeout (`auth: unknown`) must not wipe previously confirmed auth.
+          const retainedAuth =
+            probedSnapshot.status !== "ready" &&
+            probedSnapshot.auth.status === "unknown" &&
+            previous.status === "authenticated"
+              ? previous
+              : probedSnapshot.auth;
+          const authWithLabel =
             usageAuthLabel === undefined
+              ? retainedAuth
+              : { ...retainedAuth, label: usageAuthLabel ?? undefined };
+          const labeledProbe =
+            authWithLabel === probedSnapshot.auth
               ? probedSnapshot
-              : {
-                  ...probedSnapshot,
-                  auth: { ...probedSnapshot.auth, label: usageAuthLabel ?? undefined },
-                };
+              : { ...probedSnapshot, auth: authWithLabel };
           const usageSnapshot = withUsageLimits(
-            workspaceId && !probedSnapshot.auth.workspaceId
+            workspaceId && !labeledProbe.auth.workspaceId
               ? { ...labeledProbe, auth: { ...labeledProbe.auth, workspaceId } }
               : labeledProbe,
             usageLimits,

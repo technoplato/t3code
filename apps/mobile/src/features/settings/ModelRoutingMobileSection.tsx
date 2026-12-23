@@ -242,7 +242,9 @@ export function ModelRoutingMobileSection(props: {
                   const detail = cooldownIn
                     ? gt`Cooldown ${{ time: cooldownIn }}`
                     : member.tier === "credits"
-                      ? gt`API credits`
+                      ? member.ready
+                        ? gt`API credits`
+                        : gt`Spent`
                       : member.tier === "excluded"
                         ? gt`Excluded`
                         : [

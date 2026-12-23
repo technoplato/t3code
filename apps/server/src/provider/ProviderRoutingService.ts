@@ -20,6 +20,8 @@ import {
   SecretProviderKind,
   type ServerProvider,
   type ServerProviderModel,
+  type ServerProviderRoutingModelCooldown,
+  type ServerProviderRoutingState,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -51,6 +53,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -333,6 +336,12 @@ export interface ProviderRoutingServiceShape {
 
   readonly getStatus: Effect.Effect<ModelRoutingStatus, ModelRoutingError>;
 
+  readonly decorateProviders: (
+    providers: ReadonlyArray<ServerProvider>,
+  ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+
+  readonly streamChanges: Stream.Stream<void>;
+
   readonly scanLocalCreditLanes: Effect.Effect<
     ReadonlyArray<ProviderInstanceId>,
     ModelRoutingError
@@ -411,6 +420,11 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   const inFlightCreditProbesRef = yield* Ref.make<
     ReadonlyMap<ProviderInstanceId, Deferred.Deferred<CreditLaneProbeOutcome>>
   >(new Map());
+  const routingChangesPubSub = yield* Effect.acquireRelease(
+    PubSub.unbounded<void>(),
+    PubSub.shutdown,
+  );
+  const notifyRoutingChanged = PubSub.publish(routingChangesPubSub, undefined).pipe(Effect.asVoid);
   const persistLock = yield* Semaphore.make(1);
   const warmedAntigravityIds = new Set<ProviderInstanceId>();
   const reconcileLock = yield* Semaphore.make(1);
@@ -523,6 +537,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       });
     }
     yield* persistState;
+    yield* notifyRoutingChanged;
   });
 
   const clearCooldown: ProviderRoutingServiceShape["clearCooldown"] = Effect.fn(
@@ -547,6 +562,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       return next;
     });
     yield* persistState;
+    yield* notifyRoutingChanged;
   });
 
   const defaultProbeCreditLane = Effect.fn("ProviderRoutingService.defaultProbeCreditLane")(
@@ -752,6 +768,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       }
 
       yield* persistState;
+      yield* notifyRoutingChanged;
       if (options?.onCreditProbeSettled !== undefined) {
         yield* options.onCreditProbeSettled(input.instanceId, outcome).pipe(Effect.ignore);
       }
@@ -1480,6 +1497,77 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   });
   const getStatus: ProviderRoutingServiceShape["getStatus"] = getStatusInner();
 
+  const decorateProviders: ProviderRoutingServiceShape["decorateProviders"] = Effect.fn(
+    "ProviderRoutingService.decorateProviders",
+  )(function* (providers) {
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const cooldowns = yield* pruneCooldowns(nowMs);
+    const creditProbes = yield* Ref.get(creditProbesRef);
+
+    return providers.map((provider) => {
+      const instanceConfig = settings?.providerInstances[provider.instanceId];
+      const tier =
+        settings !== undefined
+          ? resolveInstanceRoutingTier(
+              provider.instanceId,
+              instanceConfig,
+              provider,
+              settings.modelRouting,
+            )
+          : (instanceConfig?.routingTier ?? "subscription");
+
+      const wholeCooldown = cooldowns.get(cooldownLookupKey(provider.instanceId));
+      const activeWholeCooldown =
+        wholeCooldown !== undefined && wholeCooldown.untilMs > nowMs ? wholeCooldown : undefined;
+
+      const modelPrefix = `${provider.instanceId}\0`;
+      let modelCooldowns: Record<string, ServerProviderRoutingModelCooldown> | undefined;
+      for (const [key, entry] of cooldowns.entries()) {
+        if (entry.untilMs <= nowMs || !key.startsWith(modelPrefix)) continue;
+        const model = key.slice(modelPrefix.length);
+        if (!model) continue;
+        modelCooldowns ??= {};
+        modelCooldowns[model] = {
+          until: formatEpochIso(entry.untilMs),
+          reason: entry.reason,
+        };
+      }
+
+      const probe = tier === "credits" ? creditProbes.get(provider.instanceId) : undefined;
+      const creditStatus =
+        tier !== "credits"
+          ? undefined
+          : probe !== undefined
+            ? probe.status
+            : activeWholeCooldown?.reason === "credit_exhausted"
+              ? ("exhausted" as const)
+              : undefined;
+
+      if (
+        creditStatus === undefined &&
+        activeWholeCooldown === undefined &&
+        modelCooldowns === undefined
+      ) {
+        if (provider.routingState === undefined) return provider;
+        const { routingState: _removed, ...rest } = provider;
+        return rest;
+      }
+
+      const routingState: ServerProviderRoutingState = {
+        ...(creditStatus !== undefined ? { creditStatus } : {}),
+        ...(activeWholeCooldown !== undefined
+          ? {
+              cooldownUntil: formatEpochIso(activeWholeCooldown.untilMs),
+              cooldownReason: activeWholeCooldown.reason,
+            }
+          : {}),
+        ...(modelCooldowns !== undefined ? { modelCooldowns } : {}),
+      };
+      return { ...provider, routingState };
+    });
+  });
+
   const runAction: ProviderRoutingServiceShape["runAction"] = Effect.fn(
     "ProviderRoutingService.runAction",
   )(function* (input) {
@@ -1575,6 +1663,10 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     recordLimitHit,
     clearCooldown,
     getStatus,
+    decorateProviders,
+    get streamChanges() {
+      return Stream.fromPubSub(routingChangesPubSub);
+    },
     scanLocalCreditLanes,
     reconcileSotaSelections,
     runAction,

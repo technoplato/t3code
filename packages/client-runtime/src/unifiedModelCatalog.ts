@@ -16,12 +16,14 @@ import {
 } from "@t3tools/contracts";
 import {
   evaluateRoutingQuota,
+  isCreditLaneReady,
   isCustomHostedProviderInstance,
   isInstanceExcludedFromRouting,
   isProviderInstanceUsableForRouting,
   matchesExcludedInstancePatterns,
   mergePooledModelCapabilities,
   POOLED_ROUTING_DRIVERS,
+  providerRoutingCooldown,
   resolveSotaModelFamilies,
   selectRoutedInstance,
   summarizePooledQuotaForModel,
@@ -41,6 +43,7 @@ export interface UnifiedGroupAccount {
   readonly accentColor?: string;
   readonly tier: "credits" | "subscription";
   readonly planTier: string | null;
+  readonly creditExhausted?: boolean;
 }
 
 export interface UnifiedModelEntry {
@@ -134,7 +137,9 @@ function formatGroupPlanSummary(accounts: ReadonlyArray<UnifiedGroupAccount>): s
   let creditCount = 0;
   for (const account of accounts) {
     if (account.tier === "credits") {
-      creditCount += 1;
+      if (!account.creditExhausted) {
+        creditCount += 1;
+      }
       continue;
     }
     if (account.planTier) {
@@ -259,34 +264,44 @@ export function buildUnifiedModelCatalog(input: {
     matching: ReadonlyArray<ServerProvider>,
   ) => {
     let availableAccountCount = 0;
+    let subscriptionAccountCount = 0;
     let creditLaneCount = 0;
     let nextUsableResetMs: number | null = null;
     let nextAnyResetMs: number | null = null;
     for (const provider of matching) {
       const tier = input.settings.providerInstances[provider.instanceId]?.routingTier;
       if (tier === "credits") {
-        creditLaneCount += 1;
-        if (routing.preferApiCreditsFirst) {
-          availableAccountCount += 1;
+        if (isCreditLaneReady(provider, input.nowMs)) {
+          creditLaneCount += 1;
+          if (routing.preferApiCreditsFirst) {
+            availableAccountCount += 1;
+          }
         }
         continue;
       }
+      subscriptionAccountCount += 1;
       const quota = evaluateRoutingQuota(provider, slug, input.nowMs);
-      if (quota.allotmentResetAtMs !== null) {
-        if (nextAnyResetMs === null || quota.allotmentResetAtMs < nextAnyResetMs) {
-          nextAnyResetMs = quota.allotmentResetAtMs;
+      const cooldown = providerRoutingCooldown(provider, slug, input.nowMs);
+      const effectiveResetMs = quota.allotmentResetAtMs ?? cooldown?.untilMs ?? null;
+      if (effectiveResetMs !== null) {
+        if (nextAnyResetMs === null || effectiveResetMs < nextAnyResetMs) {
+          nextAnyResetMs = effectiveResetMs;
         }
       }
-      if (quota.status !== "exhausted") {
+      if (quota.status !== "exhausted" && cooldown === null) {
         availableAccountCount += 1;
         if (
-          quota.allotmentResetAtMs !== null &&
-          (nextUsableResetMs === null || quota.allotmentResetAtMs < nextUsableResetMs)
+          effectiveResetMs !== null &&
+          (nextUsableResetMs === null || effectiveResetMs < nextUsableResetMs)
         ) {
-          nextUsableResetMs = quota.allotmentResetAtMs;
+          nextUsableResetMs = effectiveResetMs;
         }
       }
     }
+    const totalAccountCount =
+      subscriptionAccountCount + creditLaneCount > 0
+        ? subscriptionAccountCount + creditLaneCount
+        : matching.length;
     const routed = selectRoutedInstance({
       model: slug,
       driverKind: driver,
@@ -305,7 +320,7 @@ export function buildUnifiedModelCatalog(input: {
     return {
       instanceId: routed?.instanceId ?? matching[0]!.instanceId,
       availableAccountCount,
-      totalAccountCount: matching.length,
+      totalAccountCount,
       creditLaneCount,
       remainingPercentSum: pooledQuota.remainingPercentSum,
       capacityPercent: pooledQuota.capacityPercent,
@@ -463,6 +478,7 @@ export function buildUnifiedModelCatalog(input: {
             driver: provider.driver,
             displayName: provider.displayName ?? instanceConfig?.displayName,
           });
+          const creditExhausted = tier === "credits" && !isCreditLaneReady(provider, input.nowMs);
           return {
             instanceId: provider.instanceId,
             driverKind: provider.driver,
@@ -471,6 +487,7 @@ export function buildUnifiedModelCatalog(input: {
             ...(accentColor ? { accentColor } : {}),
             tier,
             planTier: resolveAccountPlanTier(provider, tier, poolHasAntigravityUltraModels),
+            ...(creditExhausted ? { creditExhausted: true } : {}),
           };
         })
         .sort((left, right) => {
@@ -482,7 +499,9 @@ export function buildUnifiedModelCatalog(input: {
       const subscriptionAccountCount = groupAccounts.filter(
         (account) => account.tier === "subscription",
       ).length;
-      const creditLaneCount = groupAccounts.length - subscriptionAccountCount;
+      const creditLaneCount = groupAccounts.filter(
+        (account) => account.tier === "credits" && !account.creditExhausted,
+      ).length;
       const groupQuota = summarizePooledQuotaForModel({
         providers: driverProviders,
         providerInstances: input.settings.providerInstances,

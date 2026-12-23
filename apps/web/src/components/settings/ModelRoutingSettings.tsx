@@ -396,7 +396,9 @@ export function ModelRoutingSettings(props: {
                               {gt`Cooldown ${{ time: cooldownIn }}`}
                             </span>
                           ) : member.tier === "credits" ? (
-                            <span>{gt`Ready`}</span>
+                            <span className={member.ready ? undefined : "text-warning"}>
+                              {member.ready ? gt`Ready` : gt`Spent`}
+                            </span>
                           ) : (
                             <>
                               {member.remainingPercent !== null ? (

@@ -876,6 +876,9 @@ function ThreadSettingsModelListRow(props: {
     }
     if (poolStatus.remainingPercentSum !== null) {
       const remaining = poolStatus.remainingPercentSum;
+      if (remaining <= 0 && !poolStatus.allExhausted && poolStatus.availableAccountCount > 0) {
+        return undefined;
+      }
       const accountCount = poolStatus.reportingAccountCount || poolStatus.totalAccountCount;
       const baseSummary =
         accountCount > 1
@@ -1367,8 +1370,14 @@ function ThreadSettingsMainContent(props: {
           ? subscriptionAccounts.length
           : (unifiedGroup?.accounts.length ?? 0)) - avatarAccounts.length,
       );
+      const groupAllExhausted =
+        item.group !== undefined &&
+        item.group.models.length > 0 &&
+        item.group.models.every((entry) => entry.unifiedPoolStatus?.allExhausted === true);
       const unifiedHeaderQuota: QuotaBadge | undefined =
-        unifiedGroup?.pooled && unifiedGroup.remainingPercentSum !== null
+        unifiedGroup?.pooled &&
+        unifiedGroup.remainingPercentSum !== null &&
+        (unifiedGroup.remainingPercentSum > 0 || groupAllExhausted)
           ? {
               short: `${unifiedGroup.remainingPercentSum}%`,
               full: gt`${{ percent: unifiedGroup.remainingPercentSum }}% left`,

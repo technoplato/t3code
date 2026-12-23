@@ -78,11 +78,11 @@ export function applyUsageLimitsUpdate(input: {
       changed = true;
     }
   }
-  if (!changed && previous !== undefined) {
+  if (!changed && previous !== undefined && previous.unavailable?.reason !== "probeFailed") {
     return previous;
   }
   const unavailable =
-    previous === undefined ? { reason: "probeFailed" as const } : previous.unavailable;
+    previous?.unavailable?.reason === "probeFailed" ? undefined : previous?.unavailable;
   return {
     ...makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() }),
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
@@ -117,7 +117,18 @@ export function resolveUsageLimitsAfterProbe(input: {
   readonly probed: ServerProviderUsageLimits | undefined;
 }): ServerProviderUsageLimits | undefined {
   const { published, probed } = input;
-  if (probed?.unavailable?.reason === "probeFailed" && published && !published.unavailable) {
+  const publishedHasUsableWindows =
+    published !== undefined &&
+    published.windows.length > 0 &&
+    published.unavailable?.reason !== "unsupported";
+  if (
+    (probed === undefined || probed.unavailable?.reason === "probeFailed") &&
+    publishedHasUsableWindows
+  ) {
+    if (published.unavailable?.reason === "probeFailed") {
+      const { unavailable: _cleared, ...usable } = published;
+      return usable;
+    }
     return published;
   }
   if (

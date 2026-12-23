@@ -442,4 +442,60 @@ it.layer(NodeServices.layer)("ProviderRoutingService", (it) => {
         assert.strictEqual(outcome.probeCount, 1);
       }),
   );
+
+  it.effect(
+    "decorates ServerProvider snapshots with credit exhaustion and cooldown routingState",
+    () =>
+      Effect.gen(function* () {
+        const stateFilePath = yield* makeTempStateFile;
+        const providers = [
+          makeClaudeProvider("claude_credits_a"),
+          makeClaudeProvider("claude_sub"),
+        ];
+        const providerInstances: Record<string, ProviderInstanceConfig> = {
+          claude_credits_a: { driver: CLAUDE, routingTier: "credits" },
+          claude_sub: { driver: CLAUDE },
+        };
+
+        const layer = makeRoutingLayer({
+          providers,
+          providerInstances,
+          stateFilePath,
+          probeCreditLane: () =>
+            Effect.succeed({ status: "exhausted" as const, detail: "Credit balance is too low" }),
+        });
+
+        const outcome = yield* Effect.gen(function* () {
+          const routing = yield* ProviderRouting.ProviderRoutingService;
+          yield* routing.recordLimitHit({
+            instanceId: ProviderInstanceId.make("claude_credits_a"),
+            reason: "credit_exhausted",
+          });
+          yield* routing.recordLimitHit({
+            instanceId: ProviderInstanceId.make("claude_sub"),
+            model: "claude-fable-5-2",
+            reason: "model_unsupported",
+          });
+          const decorated = yield* routing.decorateProviders(providers);
+          yield* routing.clearCooldown();
+          const cleared = yield* routing.decorateProviders(providers);
+          return { decorated, cleared };
+        }).pipe(Effect.provide(layer));
+
+        const decoratedCredit = outcome.decorated.find((p) => p.instanceId === "claude_credits_a");
+        const decoratedSub = outcome.decorated.find((p) => p.instanceId === "claude_sub");
+        assert.strictEqual(decoratedCredit?.routingState?.creditStatus, "exhausted");
+        assert.strictEqual(decoratedCredit?.routingState?.cooldownReason, "credit_exhausted");
+        assert.ok(decoratedCredit?.routingState?.cooldownUntil);
+        assert.strictEqual(
+          decoratedSub?.routingState?.modelCooldowns?.["claude-fable-5-2"]?.reason,
+          "model_unsupported",
+        );
+
+        const clearedCredit = outcome.cleared.find((p) => p.instanceId === "claude_credits_a");
+        const clearedSub = outcome.cleared.find((p) => p.instanceId === "claude_sub");
+        assert.strictEqual(clearedCredit?.routingState, undefined);
+        assert.strictEqual(clearedSub?.routingState, undefined);
+      }),
+  );
 });
