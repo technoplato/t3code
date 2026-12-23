@@ -1040,6 +1040,16 @@ function threadSnooze(
   };
 }
 
+function threadReadTimes(
+  shell: Pick<OrchestrationV2ThreadShell, "lastVisitedAt" | "latestRunCompletedAt">,
+): Required<Pick<OrchestratorMcpThreadListItem, "lastVisitedAt" | "latestRunCompletedAt">> {
+  const iso = (at: DateTime.Utc | null | undefined) => (at == null ? null : DateTime.formatIso(at));
+  return {
+    lastVisitedAt: iso(shell.lastVisitedAt),
+    latestRunCompletedAt: iso(shell.latestRunCompletedAt),
+  };
+}
+
 // Provider-internal links (parentTaskId, providerInstanceId) stay out of agent results.
 function threadBackgroundWork(
   thread: Pick<OrchestrationV2ThreadShell, "blockedOnThreadWait" | "pendingBackgroundTasks">,
@@ -1140,6 +1150,7 @@ function listItemFromShell(
     relationshipToParent: shell.lineage.relationshipToParent,
     ...orchestratorMcpThreadReadOnly(shell),
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
+    ...threadReadTimes(shell),
     itemCount: shell.visibleItemCount,
     createdAt: DateTime.formatIso(shell.createdAt),
     updatedAt: DateTime.formatIso(shell.updatedAt),
@@ -1240,6 +1251,7 @@ function threadDetail(
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...(backgroundWork.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
     ...(pendingBackgroundTasks.length === 0 ? {} : { pendingBackgroundTasks }),
+    ...threadReadTimes(shell),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
     updatedAt: DateTime.formatIso(projection.thread.updatedAt),
   };

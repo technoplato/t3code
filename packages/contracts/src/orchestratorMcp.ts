@@ -499,6 +499,9 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   readOnly: OrchestratorMcpThreadReadOnly,
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  /** When the user last opened the thread; read once it is at or after `latestRunCompletedAt`. Absent from linked environments that predate it. */
+  lastVisitedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  latestRunCompletedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   itemCount: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -578,6 +581,9 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Absent from linked environments that predate it. */
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
+  /** When the user last opened the thread; read once it is at or after `latestRunCompletedAt`. Absent from linked environments that predate it. */
+  lastVisitedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  latestRunCompletedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
