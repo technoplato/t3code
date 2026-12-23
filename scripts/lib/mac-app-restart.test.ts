@@ -883,6 +883,9 @@ describe("sanitizeMacLaunchEnv", () => {
       T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:3773/mcp",
       ANTIGRAVITY_APP_DATA_DIR: "/tmp/agy",
       GEMINI_HOME: "/tmp/gemini",
+      CLAUDECODE: "1",
+      CLAUDE_CONFIG_DIR: "/Users/blackflag/.claude-other",
+      CLAUDE_CODE_SESSION_ID: "session-1",
     });
 
     expect(clean).toEqual({

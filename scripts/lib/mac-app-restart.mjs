@@ -38,6 +38,7 @@ const STRIPPED_LAUNCH_ENV_EXACT_KEYS = [
   "SSH_CONNECTION",
   "SSH_CLIENT",
   "SSH_TTY",
+  "CLAUDECODE",
 ];
 
 const STRIPPED_LAUNCH_ENV_KEYS_UPPER = new Set(
@@ -47,13 +48,15 @@ const STRIPPED_LAUNCH_ENV_KEYS_UPPER = new Set(
 const STRIPPED_LAUNCH_ENV_PREFIXES = [
   "T3CODE_",
   "T3_ACP_MCP_",
+  // A Claude agent's shell carries its own login folder (CLAUDE_CONFIG_DIR) and session identity.
+  "CLAUDE_",
   ...ANTIGRAVITY_STRIPPED_ENV_PREFIXES,
 ];
 
 /**
  * Strip Electron-as-Node, agent-harness, and T3-session variables so `/usr/bin/open -a`
  * launches the GUI desktop app cleanly instead of inheriting `ELECTRON_RUN_AS_NODE=1`
- * or Antigravity harness flags (`AGY_*`, `PYTHONUNBUFFERED`, `SSH_CONNECTION`, etc.).
+ * or harness state from Antigravity (`AGY_*`, `SSH_CONNECTION`, etc.) and Claude (`CLAUDE_*`).
  */
 export function sanitizeMacLaunchEnv(sourceEnv = process.env) {
   const hasAgyEnvMarker = Object.keys(sourceEnv).some((key) => {
