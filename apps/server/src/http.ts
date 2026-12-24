@@ -68,6 +68,14 @@ import {
   validateAttachmentUploadToken,
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
+import {
+  ingestForwardedAnalyticsBatch,
+  LOCAL_ANALYTICS_INGEST_PATH,
+  LOCAL_ANALYTICS_MAX_BODY_BYTES,
+  LOCAL_ANALYTICS_TOKEN_HEADER,
+  LocalAnalyticsIngestBatch,
+  verifyLocalAnalyticsToken,
+} from "./telemetry/localAnalytics.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { isDirectRouteRequest } from "./auth/utils.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
@@ -810,7 +818,44 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
   ),
 );
 
-const UNTRACED_REQUEST_PATHS: ReadonlySet<string> = new Set([OTLP_TRACES_PROXY_PATH]);
+const decodeLocalAnalyticsIngestBatch = Schema.decodeUnknownEffect(LocalAnalyticsIngestBatch);
+
+// Receives forwarded local analytics batches from the operator's other Macs (e.g. laptop, oldmini,
+// work-macbook) into M5's local NDJSON store. Authenticated via either the shared local collector
+// token (0600 on disk) or an authenticated operate-scoped session; never exposed unauthenticated.
+export const layerLocalAnalyticsIngestRoute = HttpRouter.add(
+  "POST",
+  LOCAL_ANALYTICS_INGEST_PATH,
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const config = yield* ServerConfig.ServerConfig;
+    const presentedToken = request.headers[LOCAL_ANALYTICS_TOKEN_HEADER];
+    const tokenOk = yield* verifyLocalAnalyticsToken(config.stateDir, presentedToken);
+    if (!tokenOk) {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+    }
+    const rawJson = yield* request.json.pipe(Effect.orElseSucceed(() => undefined));
+    const decoded = yield* decodeLocalAnalyticsIngestBatch(rawJson).pipe(Effect.result);
+    if (decoded._tag === "Failure") {
+      return HttpServerResponse.text("Invalid local analytics payload.", { status: 400 });
+    }
+    const result = yield* ingestForwardedAnalyticsBatch(config.stateDir, decoded.success.events);
+    return yield* HttpServerResponse.json(result, { status: 200 });
+  }).pipe(
+    Effect.catchTags({
+      EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+      EnvironmentInternalError: HttpServerRespondable.toResponse,
+      EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+    }),
+    HttpMiddleware.decompression({ maxDecompressedSize: LOCAL_ANALYTICS_MAX_BODY_BYTES }),
+    Effect.withTracerEnabled(false),
+  ),
+);
+
+const UNTRACED_REQUEST_PATHS: ReadonlySet<string> = new Set([
+  OTLP_TRACES_PROXY_PATH,
+  LOCAL_ANALYTICS_INGEST_PATH,
+]);
 
 // HttpRouter.serve builds routes privately; provide the server-wide TracerDisabledWhen to the served layer.
 const layerUntracedRequests = Layer.succeed(HttpMiddleware.TracerDisabledWhen)((request) => {

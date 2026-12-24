@@ -42,6 +42,12 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { projectEvent } from "./eventProjection.ts";
 import { getServerOwners, getTelemetryIdentity, type TelemetryOwner } from "./Identify.ts";
+import {
+  isLocalAnalyticsEnabled,
+  isUpstreamTelemetryAllowed,
+  localAnalyticsSourceHost,
+  makeLocalAnalyticsSink,
+} from "./localAnalytics.ts";
 
 type SendingTier = Exclude<TelemetryTier, "off">;
 
@@ -244,6 +250,14 @@ export const make = Effect.gen(function* () {
   const statusRef = yield* SubscriptionRef.make(resolveStatus(yield* readSavedTier));
   const httpClient = yield* HttpClient.HttpClient;
   const serverConfig = yield* ServerConfig.ServerConfig;
+  const upstreamAllowed = isUpstreamTelemetryAllowed(hostEnvironment, telemetryConfig.ingestHost);
+  const localEnabled = () => isLocalAnalyticsEnabled(hostEnvironment, deniedByPolicy);
+  const localSink = yield* makeLocalAnalyticsSink({
+    stateDir: serverConfig.stateDir,
+    env: hostEnvironment,
+    httpClient,
+  });
+  const sourceHost = localAnalyticsSourceHost();
   // A disabled or paused host has no reason to read or create an install ID.
   const identityServices = yield* Effect.context<Effect.Services<typeof getTelemetryIdentity>>();
   const identity = yield* Effect.cached(
@@ -395,6 +409,12 @@ export const make = Effect.gen(function* () {
 
   // Back off even after dropping rejected batches so a bad payload cannot drain the queue in a tight loop.
   const flush: AnalyticsService["Service"]["flush"] = Effect.gen(function* () {
+    yield* localSink.flush;
+    if (!upstreamAllowed) {
+      yield* Ref.set(bufferRef, []);
+      yield* Ref.set(deliveryRef, IDLE_DELIVERY);
+      return;
+    }
     while (true) {
       if ((yield* sendingTier) === "off") return;
       const delivery = yield* Ref.get(deliveryRef);
@@ -460,18 +480,34 @@ export const make = Effect.gen(function* () {
   const record: AnalyticsService["Service"]["record"] = Effect.fn("AnalyticsService.record")(
     function* (event, properties) {
       const tier = yield* sendingTier;
-      if (tier === "off") return false;
-      const projected = projectEvent(tier, event, properties);
-      if (projected === undefined) return false;
+      const projected = tier === "off" ? undefined : projectEvent(tier, event, properties);
+      const localProjected = localEnabled() ? projectEvent("full", event, properties) : undefined;
+      if (projected === undefined && localProjected === undefined) return false;
       const before = { ...revoked };
       const { installId } = yield* identity;
-      if (installId === null) return false;
 
       // Catch Node UUID defects too; best-effort telemetry drops events without UUIDs.
       const uuid = yield* Effect.exit(crypto.uuidV7());
       if (Exit.isFailure(uuid)) return false;
 
       const capturedAt = DateTime.formatIso(yield* DateTime.now);
+      if (localProjected !== undefined) {
+        yield* localSink.record({
+          schemaVersion: 2,
+          uuid: uuid.value,
+          event,
+          capturedAt,
+          installId: localProjected.omitInstallId ? null : installId,
+          sourceHost,
+          source: "local",
+          context: localProjected.omitInstallId ? releaseContext : hostContext,
+          properties: localProjected.properties,
+        });
+      }
+      if (tier === "off" || projected === undefined || installId === null || !upstreamAllowed) {
+        return false;
+      }
+
       const dropped = yield* Ref.modify(bufferRef, (current) => {
         // The tier dropped while this event was being prepared, so it is not queued.
         if (revokedSince(before, tier)) return [undefined, current] as const;
@@ -500,7 +536,8 @@ export const make = Effect.gen(function* () {
   const recordError: AnalyticsService["Service"]["recordError"] = Effect.fn(
     "AnalyticsService.recordError",
   )(function* (report) {
-    if ((yield* sendingTier) !== "full") return false;
+    const upstreamFull = (yield* sendingTier) === "full" && upstreamAllowed;
+    if (!upstreamFull && !localEnabled()) return false;
     const appFrames = report.appFrames ?? [];
     const errorTag = scrubErrorTag(report.errorTag);
     const fingerprint = hashTelemetryId(
@@ -521,7 +558,7 @@ export const make = Effect.gen(function* () {
       return [last?.suppressed ?? 0, next] as const;
     });
     if (suppressedCount === undefined) return false;
-    return yield* record("error.reported", {
+    const recorded = yield* record("error.reported", {
       runtime: report.runtime,
       source: report.source,
       errorTag,
@@ -531,6 +568,7 @@ export const make = Effect.gen(function* () {
       rawModel: report.rawModel === undefined ? undefined : scrubModelId(report.rawModel),
       ...(suppressedCount > 0 ? { suppressedCount } : {}),
     });
+    return upstreamFull ? recorded : false;
   });
 
   const setTier: AnalyticsService["Service"]["setTier"] = Effect.fn("AnalyticsService.setTier")(

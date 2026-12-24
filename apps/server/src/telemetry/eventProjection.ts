@@ -194,9 +194,14 @@ const EVENTS: Readonly<Record<string, EventSpec>> = {
       dbMigrated: bool,
     },
   },
+  "client.connected": { fields: CLIENT, full: CLIENT_FULL },
+  "client.disconnected": { fields: { ...CLIENT, durationSeconds: amount }, full: CLIENT_FULL },
   "client.turn.requested": { fields: CLIENT, full: CLIENT_FULL },
   "client.thread.started": { fields: { ...CLIENT, workspaceStrategy: token }, full: CLIENT_FULL },
-  "feature.used": { fields: { feature: token, variant: token, surface: CLIENT.surface! } },
+  "feature.used": {
+    fields: { feature: token, variant: token, surface: CLIENT.surface! },
+    full: CLIENT,
+  },
   "install.owner_observed": {
     fields: {
       ownerSource: token,

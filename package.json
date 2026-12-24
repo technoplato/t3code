@@ -59,6 +59,7 @@
     "install:all": "node scripts/install-fleet.mjs",
     "install:fleet:status": "node scripts/install-fleet.mjs --status",
     "install:fleet:sync": "node scripts/install-fleet.mjs --sync",
+    "analytics:summary": "node scripts/local-analytics.mjs",
     "pair:vision-pro": "node scripts/pair-apple-device.mjs --device vision-pro",
     "pair:device": "node scripts/pair-apple-device.mjs",
     "restart:mac": "node scripts/restart-local-mac.mjs",

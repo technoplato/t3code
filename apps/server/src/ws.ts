@@ -149,6 +149,7 @@ import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
@@ -3395,8 +3396,8 @@ export const layerOrchestrationDispatchWsRpc = (options: {
             usage === undefined
               ? Effect.void
               : analytics.record("feature.used", {
+                  ...originProps,
                   ...usage,
-                  ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
                 }),
           ],
           { discard: true },
@@ -5367,10 +5368,8 @@ export const makeWsRoute = <E, R>(
             ? Effect.void
             : analytics
                 .record("feature.used", {
+                  ...clientAnalyticsProps,
                   ...usage,
-                  ...(clientAnalyticsProps.surface === undefined
-                    ? {}
-                    : { surface: clientAnalyticsProps.surface }),
                 })
                 .pipe(Effect.ignore);
         }),
@@ -5423,7 +5422,12 @@ export const makeWsRoute = <E, R>(
         ),
       );
       return yield* Effect.acquireUseRelease(
-        sessions.markConnected(session.sessionId),
+        sessions.markConnected(session.sessionId).pipe(
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.tap(() =>
+            analytics.record("client.connected", clientAnalyticsProps).pipe(Effect.ignore),
+          ),
+        ),
         () =>
           Effect.raceFirst(
             framedRpcWebSocketHttpEffect,
@@ -5435,7 +5439,15 @@ export const makeWsRoute = <E, R>(
               }),
             ),
           ),
-        () => sessions.markDisconnected(session.sessionId),
+        (connectedAtMs) =>
+          Effect.gen(function* () {
+            const endedAtMs = yield* Clock.currentTimeMillis;
+            const durationSeconds = Math.max(0, Math.round((endedAtMs - connectedAtMs) / 1_000));
+            yield* analytics
+              .record("client.disconnected", { ...clientAnalyticsProps, durationSeconds })
+              .pipe(Effect.ignore);
+            yield* sessions.markDisconnected(session.sessionId);
+          }),
       );
     }).pipe(
       Effect.catchTags({
