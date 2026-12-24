@@ -136,9 +136,11 @@ describe("Spec: Delegated Completion Delivery", () => {
         // The parent has the result, so the sweep settles the child; that must not end the job either.
         Story.when(Thread.autoSettle(child)),
         Story.events(child, (events) => {
-          assert.lengthOf(
-            events.filter((event) => event.type === "provider-session.detached"),
-            jobRunning ? 0 : 1,
+          assert.deepEqual(
+            events.flatMap((event) =>
+              event.type === "provider-session.detached" ? [event.payload.reason] : [],
+            ),
+            jobRunning ? [] : ["Delegated task finished."],
           );
         }),
       );
