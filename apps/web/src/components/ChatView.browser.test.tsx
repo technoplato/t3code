@@ -57,7 +57,7 @@ import {
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
-import { resolvePopoutWindowThemeSync } from "~/windowTheme";
+import { threadPopoutTheming } from "~/windowTheme";
 import {
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
@@ -698,7 +698,7 @@ it("/side in a thread pop-out starts nothing and keeps the draft", async () => {
     await openThreadPopout(
       threadRef,
       () => import("./threadPopoutChat"),
-      resolvePopoutWindowThemeSync(threadRef),
+      threadPopoutTheming(threadRef),
     ),
   ).toBe(true);
   const popout = threadPopoutWindow(threadRef)!.document;
@@ -730,7 +730,7 @@ it("returns focus to the pop-out composer when one of its menus closes", async (
     await openThreadPopout(
       threadRef,
       () => import("./threadPopoutChat"),
-      resolvePopoutWindowThemeSync(threadRef),
+      threadPopoutTheming(threadRef),
     ),
   ).toBe(true);
   const popoutWindow = threadPopoutWindow(threadRef)!;
@@ -803,7 +803,7 @@ it("copies selected Markdown and user context chips in a thread pop-out", async 
     await openThreadPopout(
       threadRef,
       () => import("./threadPopoutChat"),
-      resolvePopoutWindowThemeSync(threadRef),
+      threadPopoutTheming(threadRef),
     ),
   ).toBe(true);
   const popout = threadPopoutWindow(threadRef)!.document;
