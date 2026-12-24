@@ -3873,15 +3873,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         label={
                           inboxSortOrder === "longest_waiting"
                             ? gt`Sort inbox: Longest waiting`
-                            : workingShelfEnabled
-                              ? gt`Sort inbox: Recently done`
-                              : gt`Sort inbox: Manual order`
+                            : inboxSortOrder === "last_user_message"
+                              ? gt`Sort inbox: My last message`
+                              : inboxSortOrder === "created_at"
+                                ? gt`Sort inbox: Created`
+                                : workingShelfEnabled
+                                  ? gt`Sort inbox: Recently done`
+                                  : gt`Sort inbox: Manual order`
                         }
                       />
                     }
                   >
                     {inboxSortOrder === "longest_waiting" ? (
                       <ArrowUpNarrowWideIcon className="size-4 text-sidebar-foreground" />
+                    ) : inboxSortOrder !== "recent" ? (
+                      <ArrowDownWideNarrowIcon className="size-4 text-sidebar-foreground" />
                     ) : (
                       <ArrowDownWideNarrowIcon className="size-4" />
                     )}
@@ -3913,6 +3919,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           <span className="flex flex-col">
                             <span>{gt`Longest waiting`}</span>
                             <MenuItemDetail>{gt`Longest waiting for you first`}</MenuItemDetail>
+                          </span>
+                        </MenuRadioItem>
+                        <MenuRadioItem value="last_user_message">
+                          <span className="flex flex-col">
+                            <span>{gt`My last message`}</span>
+                            <MenuItemDetail>{gt`Most recent message you sent first`}</MenuItemDetail>
+                          </span>
+                        </MenuRadioItem>
+                        <MenuRadioItem value="created_at">
+                          <span className="flex flex-col">
+                            <span>{gt`Created`}</span>
+                            <MenuItemDetail>{gt`Newest threads first`}</MenuItemDetail>
                           </span>
                         </MenuRadioItem>
                       </MenuRadioGroup>

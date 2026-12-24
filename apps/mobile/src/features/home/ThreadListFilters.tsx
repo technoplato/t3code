@@ -7,11 +7,14 @@ import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { SidebarInboxSortOrder } from "@t3tools/contracts/settings";
+import { SidebarInboxSortOrder } from "@t3tools/contracts/settings";
+import * as Schema from "effect/Schema";
 import type {
   HomeListFilterMenuEnvironment,
   HomeListFilterMenuProject,
 } from "./home-list-filter-menu";
+
+const isSidebarInboxSortOrder = Schema.is(SidebarInboxSortOrder);
 
 export function ThreadListFilters(props: {
   readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
@@ -40,7 +43,13 @@ export function ThreadListFilters(props: {
   );
   const defaultSortLabel = props.workingShelfEnabled ? gt`Recently done` : gt`Manual order`;
   const sortLabel =
-    props.inboxSortOrder === "longest_waiting" ? gt`Longest waiting` : defaultSortLabel;
+    props.inboxSortOrder === "longest_waiting"
+      ? gt`Longest waiting`
+      : props.inboxSortOrder === "last_user_message"
+        ? gt`My last message`
+        : props.inboxSortOrder === "created_at"
+          ? gt`Created`
+          : defaultSortLabel;
   const selectionActive = props.selectionActive ?? props.selectionMode === true;
   const onToggleSelection = props.onToggleSelectionMode ?? props.onStartMultiSelect;
   return (
@@ -65,9 +74,19 @@ export function ThreadListFilters(props: {
             title: gt`Longest waiting`,
             state: props.inboxSortOrder === "longest_waiting" ? "on" : "off",
           },
+          {
+            id: "last_user_message",
+            title: gt`My last message`,
+            state: props.inboxSortOrder === "last_user_message" ? "on" : "off",
+          },
+          {
+            id: "created_at",
+            title: gt`Created`,
+            state: props.inboxSortOrder === "created_at" ? "on" : "off",
+          },
         ]}
         onSelect={(id) => {
-          if (id === "recent" || id === "longest_waiting") {
+          if (isSidebarInboxSortOrder(id)) {
             props.onInboxSortOrderChange(id);
           }
         }}

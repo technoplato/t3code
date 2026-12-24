@@ -285,4 +285,69 @@ describe("thread history rows", () => {
     ]);
     expect(rows[0]?.visitedAt).toBe(now - 1 * min);
   });
+
+  it("supports sorting history by last user message and by thread creation time while keeping current first", () => {
+    const t = (iso: string) => Date.parse(iso);
+    const history: ReadonlyArray<ThreadVisit> = [
+      { ...details("current-thread"), visitedAt: t("2026-12-23T14:00:00.000Z") },
+      { ...details("visited-first-old-msg"), visitedAt: t("2026-12-23T13:55:00.000Z") },
+      { ...details("older-visit-newest-msg"), visitedAt: t("2026-12-23T13:10:00.000Z") },
+      { ...details("newest-created-no-msg"), visitedAt: t("2026-12-23T13:20:00.000Z") },
+    ];
+    const shells = [
+      {
+        ...shell("current-thread"),
+        createdAt: "2026-12-20T10:00:00.000Z",
+        latestUserAuthoredMessageAt: "2026-12-20T10:05:00.000Z",
+      },
+      {
+        ...shell("visited-first-old-msg"),
+        createdAt: "2026-12-21T10:00:00.000Z",
+        latestUserAuthoredMessageAt: "2026-12-22T09:00:00.000Z",
+      },
+      {
+        ...shell("older-visit-newest-msg"),
+        createdAt: "2026-12-22T08:00:00.000Z",
+        latestUserAuthoredMessageAt: "2026-12-23T13:00:00.000Z",
+      },
+      {
+        ...shell("newest-created-no-msg"),
+        createdAt: "2026-12-23T12:00:00.000Z",
+        latestUserAuthoredMessageAt: null,
+      },
+    ];
+    const currentThread = { environmentId: LOCAL, threadId: ThreadId.make("current-thread") };
+
+    expect(
+      resolveThreadHistoryRows({
+        history,
+        shells,
+        hiddenThreadKeys: new Set(),
+        hidingAnywhere: false,
+        currentThread,
+        sortOrder: "last_user_message",
+      }).map((row) => row.threadId),
+    ).toEqual([
+      "current-thread",
+      "older-visit-newest-msg",
+      "visited-first-old-msg",
+      "newest-created-no-msg",
+    ]);
+
+    expect(
+      resolveThreadHistoryRows({
+        history,
+        shells,
+        hiddenThreadKeys: new Set(),
+        hidingAnywhere: false,
+        currentThread,
+        sortOrder: "created_at",
+      }).map((row) => row.threadId),
+    ).toEqual([
+      "current-thread",
+      "newest-created-no-msg",
+      "older-visit-newest-msg",
+      "visited-first-old-msg",
+    ]);
+  });
 });

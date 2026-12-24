@@ -625,6 +625,8 @@ describe("thread drops", () => {
       ["the Working shelf", { workingShelfEnabled: true }],
       ["the shelf's default", {}],
       ["longest waiting", { workingShelfEnabled: false, inboxSortOrder: "longest_waiting" }],
+      ["my last message", { workingShelfEnabled: false, inboxSortOrder: "last_user_message" }],
+      ["created", { workingShelfEnabled: false, inboxSortOrder: "created_at" }],
     ] as const)("changes only the thread's state under %s", async (_name, preferences) => {
       state.preferences = preferences;
       const cases = [

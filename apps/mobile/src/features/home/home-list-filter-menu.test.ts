@@ -70,6 +70,8 @@ it("includes a sort section for recently done vs longest waiting", () => {
   expect(sortSection && "items" in sortSection ? sortSection.items : []).toMatchObject([
     { id: "sort:recent", title: "Recently done", selected: false },
     { id: "sort:longest_waiting", title: "Longest waiting", selected: true },
+    { id: "sort:last_user_message", title: "My last message", selected: false },
+    { id: "sort:created_at", title: "Created", selected: false },
   ]);
 
   if (sortSection && "items" in sortSection) {

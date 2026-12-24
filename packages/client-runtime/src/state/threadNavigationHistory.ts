@@ -7,6 +7,8 @@ import {
 
 import { threadKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./shell.ts";
+import { resolveLastUserMessageTimestampMs } from "./threadInbox.ts";
+import { toSortableTimestamp } from "./threadSort.ts";
 
 // Long enough that a route passing over a thread on its way elsewhere is not a visit.
 export const THREAD_VISIT_DWELL_MS = 400;
@@ -123,11 +125,19 @@ export function shellOpensToThreadVisits(
     .slice(0, THREAD_NAVIGATION_HISTORY_LIMIT);
 }
 
+export type ThreadHistorySortOrder = "visited" | "last_user_message" | "created_at";
+export const DEFAULT_THREAD_HISTORY_SORT_ORDER: ThreadHistorySortOrder = "visited";
+
 export type ThreadHistoryRowShell = Pick<
   EnvironmentThreadShell,
   "environmentId" | "id" | "projectId" | "title" | "archivedAt" | "deletedAt"
 > &
-  Partial<Pick<EnvironmentThreadShell, "opens">> & {
+  Partial<
+    Pick<
+      EnvironmentThreadShell,
+      "opens" | "createdAt" | "latestUserAuthoredMessageAt" | "latestUserMessageAt"
+    >
+  > & {
     readonly lineage?: Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> | undefined;
   };
 
@@ -156,6 +166,7 @@ export function resolveThreadHistoryRows<
   hiddenThreadKeys: ReadonlySet<string>;
   hidingAnywhere: boolean;
   currentThread: ScopedThreadRef | null;
+  sortOrder?: ThreadHistorySortOrder | undefined;
 }): ReadonlyArray<ThreadHistoryRow<TShell>> {
   const shellByKey = new Map(
     input.shells.map((shell) => [
@@ -221,9 +232,36 @@ export function resolveThreadHistoryRows<
     }
   }
 
+  const sortOrder = input.sortOrder ?? DEFAULT_THREAD_HISTORY_SORT_ORDER;
+
   return rows
     .sort((left, right) => {
       if (left.isCurrent !== right.isCurrent) return left.isCurrent ? -1 : 1;
+      if (sortOrder === "last_user_message") {
+        const leftUserMs = resolveLastUserMessageTimestampMs(left.shell);
+        const rightUserMs = resolveLastUserMessageTimestampMs(right.shell);
+        const leftHasUser = leftUserMs !== null ? 1 : 0;
+        const rightHasUser = rightUserMs !== null ? 1 : 0;
+        if (leftHasUser !== rightHasUser) return rightHasUser - leftHasUser;
+        if (leftUserMs !== null && rightUserMs !== null && leftUserMs !== rightUserMs) {
+          return rightUserMs - leftUserMs;
+        }
+        const leftCreatedMs = toSortableTimestamp(left.shell?.createdAt) ?? 0;
+        const rightCreatedMs = toSortableTimestamp(right.shell?.createdAt) ?? 0;
+        if (leftCreatedMs !== rightCreatedMs) return rightCreatedMs - leftCreatedMs;
+        return right.visitedAt - left.visitedAt;
+      }
+      if (sortOrder === "created_at") {
+        const leftCreatedMs = toSortableTimestamp(left.shell?.createdAt);
+        const rightCreatedMs = toSortableTimestamp(right.shell?.createdAt);
+        const leftHasCreated = leftCreatedMs !== null ? 1 : 0;
+        const rightHasCreated = rightCreatedMs !== null ? 1 : 0;
+        if (leftHasCreated !== rightHasCreated) return rightHasCreated - leftHasCreated;
+        if (leftCreatedMs !== null && rightCreatedMs !== null && leftCreatedMs !== rightCreatedMs) {
+          return rightCreatedMs - leftCreatedMs;
+        }
+        return right.visitedAt - left.visitedAt;
+      }
       return right.visitedAt - left.visitedAt;
     })
     .slice(0, THREAD_NAVIGATION_HISTORY_LIMIT);

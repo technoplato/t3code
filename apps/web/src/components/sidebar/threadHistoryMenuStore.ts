@@ -1,8 +1,10 @@
 import {
+  DEFAULT_THREAD_HISTORY_SORT_ORDER,
   EMPTY_THREAD_HISTORY_FILTERS,
   toggleThreadHistoryFilter,
   type ThreadHistoryFilterKey,
   type ThreadHistoryFilterSelection,
+  type ThreadHistorySortOrder,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
 import { useSyncExternalStore } from "react";
 
@@ -17,6 +19,7 @@ interface ThreadHistoryMenuState {
   readonly openToken: number;
   readonly filters: ThreadHistoryFilterSelection;
   readonly projectKey: string | null;
+  readonly sortOrder: ThreadHistorySortOrder;
   readonly fullScreen: boolean;
   readonly expandAll: boolean;
 }
@@ -29,6 +32,7 @@ let state: ThreadHistoryMenuState = {
   openToken: 0,
   filters: EMPTY_THREAD_HISTORY_FILTERS,
   projectKey: null,
+  sortOrder: DEFAULT_THREAD_HISTORY_SORT_ORDER,
   fullScreen: true,
   expandAll: false,
 };
@@ -146,6 +150,24 @@ export function clearThreadHistoryMenuProject(): void {
   notify();
 }
 
+export function setThreadHistoryMenuSortOrder(sortOrder: ThreadHistorySortOrder): void {
+  if (state.sortOrder === sortOrder) return;
+  state = {
+    ...state,
+    sortOrder,
+  };
+  notify();
+}
+
+export function resetThreadHistoryMenuSortOrder(): void {
+  if (state.sortOrder === DEFAULT_THREAD_HISTORY_SORT_ORDER) return;
+  state = {
+    ...state,
+    sortOrder: DEFAULT_THREAD_HISTORY_SORT_ORDER,
+  };
+  notify();
+}
+
 export function toggleThreadHistoryMenuFullScreen(): void {
   state = {
     ...state,
@@ -170,6 +192,7 @@ export function resetThreadHistoryMenuStateForTests(): void {
     openToken: 0,
     filters: EMPTY_THREAD_HISTORY_FILTERS,
     projectKey: null,
+    sortOrder: DEFAULT_THREAD_HISTORY_SORT_ORDER,
     fullScreen: true,
     expandAll: false,
   };

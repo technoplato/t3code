@@ -17,8 +17,10 @@ import {
 import {
   resolveThreadHistoryRows,
   type ThreadHistoryRowShell,
+  type ThreadHistorySortOrder,
   type ThreadVisit,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
+import { resolveLastUserMessageTimestampMs } from "@t3tools/client-runtime/state/thread-inbox";
 import type {
   EnvironmentId,
   OrchestrationV2ThreadHistoryPreview,
@@ -95,6 +97,8 @@ export interface MobileThreadHistoryRow {
   readonly activityTimestamp: string | null;
   readonly activityTimeLabel: string | null;
   readonly visitedTimeLabel: string | null;
+  readonly lastUserMessageTimeLabel: string | null;
+  readonly createdTimeLabel: string | null;
 }
 
 export type MobileThreadHistoryShell = ThreadHistoryRowShell &
@@ -384,6 +388,7 @@ export function buildMobileThreadHistoryRows(
       ReadonlyArray<MobileThreadHistoryProviderSnapshot>
     >;
     readonly previewsByThreadKey?: ReadonlyMap<string, OrchestrationV2ThreadHistoryPreview>;
+    readonly sortOrder?: ThreadHistorySortOrder;
     readonly nowMs?: number;
   },
   resolve: MessageResolver = m,
@@ -394,6 +399,7 @@ export function buildMobileThreadHistoryRows(
     hiddenThreadKeys: input.hiddenThreadKeys,
     hidingAnywhere: input.hidingAnywhere,
     currentThread: input.currentThread,
+    sortOrder: input.sortOrder,
   });
 
   const nowMs = input.nowMs ?? Date.now();
@@ -431,6 +437,15 @@ export function buildMobileThreadHistoryRows(
       row.shell,
       input.providersByEnvironmentId?.get(row.environmentId),
     );
+    const lastUserMessageMs = resolveLastUserMessageTimestampMs(row.shell);
+    const lastUserMessageTimeLabel =
+      lastUserMessageMs !== null
+        ? relativeTime(new Date(lastUserMessageMs).toISOString(), nowMs, resolve)
+        : null;
+    const createdTimeLabel =
+      row.shell?.createdAt != null && Number.isFinite(Date.parse(row.shell.createdAt))
+        ? relativeTime(row.shell.createdAt, nowMs, resolve)
+        : null;
     return {
       key,
       environmentId: row.environmentId,
@@ -456,6 +471,8 @@ export function buildMobileThreadHistoryRows(
       activityTimestamp: details.activityTimestamp,
       activityTimeLabel: details.timeLabel,
       visitedTimeLabel: details.visitedTimeLabel,
+      lastUserMessageTimeLabel,
+      createdTimeLabel,
     };
   });
 }

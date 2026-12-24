@@ -201,7 +201,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const { moveThread } = useThreadListActions();
   const { workingShelfEnabled, boringSidebarEnabled, inboxSortOrder } =
     useThreadListShelfPreferences();
-  const activeTimeOrdered = workingShelfEnabled || inboxSortOrder === "longest_waiting";
+  const activeTimeOrdered = workingShelfEnabled || inboxSortOrder !== "recent";
   const now = useThreadListNow(threads);
   const [expanded, setExpanded] = useState({ snoozed: false, settled: false });
   const [settledVisibleCount, setSettledVisibleCount] = useState(THREAD_LIST_SETTLED_INITIAL_COUNT);

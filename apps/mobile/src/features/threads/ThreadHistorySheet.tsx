@@ -12,6 +12,7 @@ import {
   countThreadHistoryFilterMatches,
   filterThreadHistoryItems,
   type ThreadHistoryFilterKey,
+  type ThreadHistorySortOrder,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
 import {
   EnvironmentId,
@@ -46,6 +47,7 @@ import { cn } from "../../lib/cn";
 import { threadCanArchive } from "../home/threadArchive";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { workspaceRoutesOf } from "../layout/workspace-overlay-routes";
+import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import {
   startOpeningDetail,
   useSelectWorkspaceDetail,
@@ -55,10 +57,13 @@ import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import {
   clearMobileThreadHistoryFilters,
   clearMobileThreadHistoryProject,
+  resetMobileThreadHistorySortOrder,
+  setMobileThreadHistorySortOrder,
   toggleMobileThreadHistoryFilter,
   toggleMobileThreadHistoryProject,
   useMobileThreadHistoryFilters,
   useMobileThreadHistoryProject,
+  useMobileThreadHistorySortOrder,
 } from "./threadHistoryFilterStore";
 import type { MobileThreadHistoryRow, MobileThreadHistoryStatusKind } from "./threadHistoryMenu";
 import { resolveThreadListSnoozeMenuSelection, resolveThreadListSnoozePresets } from "./threadList";
@@ -223,6 +228,7 @@ function ThreadHistoryCard(props: {
   readonly shell: EnvironmentThreadShell | null;
   readonly serverConfig: ServerConfig | null;
   readonly nowIso: string;
+  readonly sortOrder: ThreadHistorySortOrder;
   readonly isWide: boolean;
   readonly expanded: boolean;
   readonly onToggleExpand: (key: string) => void;
@@ -569,7 +575,27 @@ function ThreadHistoryCard(props: {
     </View>
   );
 
-  const showVisitedFooter = !isCurrent && Boolean(row.visitedTimeLabel);
+  const footerTimestampText = (() => {
+    if (isCurrent) return null;
+    if (props.sortOrder === "last_user_message" && row.lastUserMessageTimeLabel) {
+      return gt({
+        context: "when the user last sent a message to a thread in history",
+      })`Sent ${{ time: row.lastUserMessageTimeLabel }}`;
+    }
+    if (props.sortOrder === "created_at" && row.createdTimeLabel) {
+      return gt({
+        context: "when a thread was created in history",
+      })`Created ${{ time: row.createdTimeLabel }}`;
+    }
+    if (row.visitedTimeLabel) {
+      return gt({
+        context: "when a thread was last visited in history",
+      })`Visited ${{ time: row.visitedTimeLabel }}`;
+    }
+    return null;
+  })();
+
+  const showVisitedFooter = footerTimestampText !== null;
 
   const MAX_VISIBLE_AGENT_TAGS = 3;
   const visibleAgents =
@@ -804,13 +830,11 @@ function ThreadHistoryCard(props: {
               </Text>
             ) : null}
           </View>
-          {showVisitedFooter && row.visitedTimeLabel ? (
+          {footerTimestampText ? (
             <View className="shrink-0 flex-row items-center gap-1">
               <SymbolView name="clock" size={11} tintColorClassName="accent-foreground-muted" />
               <Text className="text-[11.5px] tabular-nums text-foreground-muted">
-                {gt({
-                  context: "when a thread was last visited in history",
-                })`Visited ${{ time: row.visitedTimeLabel }}`}
+                {footerTimestampText}
               </Text>
             </View>
           ) : null}
@@ -961,13 +985,11 @@ function ThreadHistoryCard(props: {
               </View>
             ) : null}
           </View>
-          {showVisitedFooter && row.visitedTimeLabel ? (
+          {footerTimestampText ? (
             <View className="shrink-0 flex-row items-center gap-1">
               <SymbolView name="clock" size={11} tintColorClassName="accent-foreground-muted" />
               <Text className="text-[11.5px] tabular-nums text-foreground-muted">
-                {gt({
-                  context: "when a thread was last visited in history",
-                })`Visited ${{ time: row.visitedTimeLabel }}`}
+                {footerTimestampText}
               </Text>
             </View>
           ) : null}
@@ -1050,7 +1072,8 @@ export function ThreadHistorySheet({
     };
   })();
 
-  const { rows, shellsByKey, serverConfigs } = useThreadHistorySheetData(currentThread);
+  const sortOrder = useMobileThreadHistorySortOrder();
+  const { rows, shellsByKey, serverConfigs } = useThreadHistorySheetData(currentThread, sortOrder);
   const selectedFilters = useMobileThreadHistoryFilters();
   const selectedProjectKey = useMobileThreadHistoryProject();
   const searchFilteredRows =
@@ -1106,7 +1129,10 @@ export function ThreadHistorySheet({
   );
   const isAllActive = selectedFilters.length === 0;
   const hasActiveFilter =
-    selectedFilters.length > 0 || activeProjectKey !== null || searchQuery.trim().length > 0;
+    selectedFilters.length > 0 ||
+    activeProjectKey !== null ||
+    sortOrder !== "visited" ||
+    searchQuery.trim().length > 0;
 
   const horizontalInsetLeft = Math.max(insets.left, isWide ? 24 : 16);
   const horizontalInsetRight = Math.max(insets.right, isWide ? 24 : 16);
@@ -1148,7 +1174,15 @@ export function ThreadHistorySheet({
     void Haptics.selectionAsync();
     clearMobileThreadHistoryFilters();
     clearMobileThreadHistoryProject();
+    resetMobileThreadHistorySortOrder();
     setSearchQuery("");
+  };
+
+  const handleSelectSortOrder = (id: string) => {
+    if (id === "visited" || id === "last_user_message" || id === "created_at") {
+      void Haptics.selectionAsync();
+      setMobileThreadHistorySortOrder(id);
+    }
   };
 
   const handleToggleExpandAll = () => {
@@ -1277,8 +1311,39 @@ export function ThreadHistorySheet({
     </View>
   );
 
+  const historySortLabel =
+    sortOrder === "last_user_message"
+      ? gt`My last message`
+      : sortOrder === "created_at"
+        ? gt`Created`
+        : gt`Visited`;
+
   const statusFilterPills = (
     <>
+      <ListFilterMenu
+        label={historySortLabel}
+        accessibilityLabel={gt`Sort thread history`}
+        active={sortOrder !== "visited"}
+        actions={[
+          {
+            id: "visited",
+            title: gt`Recently visited`,
+            state: sortOrder === "visited" ? "on" : "off",
+          },
+          {
+            id: "last_user_message",
+            title: gt`My last message`,
+            state: sortOrder === "last_user_message" ? "on" : "off",
+          },
+          {
+            id: "created_at",
+            title: gt`Created`,
+            state: sortOrder === "created_at" ? "on" : "off",
+          },
+        ]}
+        onSelect={handleSelectSortOrder}
+      />
+
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ selected: isAllActive }}
@@ -1600,6 +1665,7 @@ export function ThreadHistorySheet({
                       shell={shellsByKey.get(row.key) ?? null}
                       serverConfig={serverConfigs.get(row.environmentId) ?? null}
                       nowIso={openedNowIso}
+                      sortOrder={sortOrder}
                       isWide={isWide}
                       expanded={cardExpanded}
                       onToggleExpand={handleToggleCardExpand}

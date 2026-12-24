@@ -9,6 +9,7 @@ import {
   mergeThreadNavigationHistories,
   resolveThreadHistoryRows,
   shellOpensToThreadVisits,
+  type ThreadHistorySortOrder,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
 import {
   EnvironmentId,
@@ -71,7 +72,10 @@ const mobileThreadHistoryPreviewsByTargetsAtom = Atom.family((targetsKey: string
   }),
 );
 
-function useThreadHistoryData(currentThread: ScopedThreadRef | null) {
+function useThreadHistoryData(
+  currentThread: ScopedThreadRef | null,
+  sortOrder?: ThreadHistorySortOrder,
+) {
   const localHistory = useMobileThreadNavigationHistory();
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const serverConfigs = useServerConfigs();
@@ -104,6 +108,7 @@ function useThreadHistoryData(currentThread: ScopedThreadRef | null) {
     hiddenThreadKeys,
     hidingAnywhere,
     currentThread,
+    sortOrder,
   });
 
   const byEnv = new Map<EnvironmentId, ThreadId[]>();
@@ -158,14 +163,17 @@ export function useThreadHistoryRows(
   return buildMobileThreadHistoryRows({ ...data, currentThread }, messages);
 }
 
-export function useThreadHistorySheetData(currentThread: ScopedThreadRef | null = null): {
+export function useThreadHistorySheetData(
+  currentThread: ScopedThreadRef | null = null,
+  sortOrder?: ThreadHistorySortOrder,
+): {
   readonly rows: ReadonlyArray<MobileThreadHistoryRow>;
   readonly shellsByKey: ReadonlyMap<string, EnvironmentThreadShell>;
   readonly serverConfigs: ReadonlyMap<EnvironmentId, ServerConfig>;
 } {
   const messages = useMessages();
-  const data = useThreadHistoryData(currentThread);
-  const rows = buildMobileThreadHistoryRows({ ...data, currentThread }, messages);
+  const data = useThreadHistoryData(currentThread, sortOrder);
+  const rows = buildMobileThreadHistoryRows({ ...data, currentThread, sortOrder }, messages);
   const shellsByKey = new Map<string, EnvironmentThreadShell>();
   for (const shell of data.shells) {
     shellsByKey.set(threadKey({ environmentId: shell.environmentId, threadId: shell.id }), shell);

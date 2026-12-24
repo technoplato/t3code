@@ -68,6 +68,8 @@ type InboxThreadInput = Pick<
       | "activeOrderAt"
       | "archivedAt"
       | "group"
+      | "latestUserAuthoredMessageAt"
+      | "latestUserMessageAt"
       | "pendingUserInputAt"
       | "hasActionableProposedPlan"
       | "hasPendingApprovals"
@@ -78,6 +80,23 @@ type InboxThreadInput = Pick<
       | "remoteWorking"
     >
   >;
+
+/**
+ * Timestamp of the user's most recent message in the thread (excluding wakes and agent-authored
+ * messages when the server provides `latestUserAuthoredMessageAt`), or null if none exists.
+ */
+export function resolveLastUserMessageTimestampMs(
+  thread:
+    | Partial<Pick<EnvironmentThreadShell, "latestUserAuthoredMessageAt" | "latestUserMessageAt">>
+    | undefined,
+): number | null {
+  if (thread === undefined) return null;
+  const iso =
+    thread.latestUserAuthoredMessageAt !== undefined
+      ? thread.latestUserAuthoredMessageAt
+      : thread.latestUserMessageAt;
+  return toSortableTimestamp(iso ?? undefined);
+}
 
 const ORDER_CLOCK_SKEW_MS = 60_000;
 
@@ -194,6 +213,43 @@ export function sortInboxThreadsByReturn<T extends InboxThreadInput>(
         left.environmentId.localeCompare(right.environmentId)
       );
     });
+  }
+  if (sortOrder === "last_user_message") {
+    const timestamps = new Map(
+      threads.map((thread) => [
+        thread,
+        {
+          userMs: resolveLastUserMessageTimestampMs(thread),
+          createdMs: toSortableTimestamp(thread.createdAt) ?? 0,
+        },
+      ]),
+    );
+    return [...threads].sort((left, right) => {
+      const leftStamp = timestamps.get(left)!;
+      const rightStamp = timestamps.get(right)!;
+      const leftHasUser = leftStamp.userMs !== null ? 1 : 0;
+      const rightHasUser = rightStamp.userMs !== null ? 1 : 0;
+      if (leftHasUser !== rightHasUser) return rightHasUser - leftHasUser;
+      if (leftStamp.userMs !== null && rightStamp.userMs !== null) {
+        return (
+          rightStamp.userMs - leftStamp.userMs ||
+          rightStamp.createdMs - leftStamp.createdMs ||
+          left.id.localeCompare(right.id) ||
+          left.environmentId.localeCompare(right.environmentId)
+        );
+      }
+      return (
+        rightStamp.createdMs - leftStamp.createdMs ||
+        left.id.localeCompare(right.id) ||
+        left.environmentId.localeCompare(right.environmentId)
+      );
+    });
+  }
+  if (sortOrder === "created_at") {
+    const timestamps = new Map(
+      threads.map((thread) => [thread, toSortableTimestamp(thread.createdAt) ?? 0]),
+    );
+    return sortNewestFirst(threads, timestamps);
   }
   return sortActiveThreadsByOrderKey(threads, inboxActiveOrder(observedReturnAt), context);
 }

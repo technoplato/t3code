@@ -313,4 +313,48 @@ describe("sortInboxThreadsByReturn", () => {
       ),
     ).toEqual(["oldest", "middle", "newest"]);
   });
+
+  it("supports ordering by user's last authored message and by thread creation time", () => {
+    const olderCreatedRecentMsg = {
+      ...finishedThread("older-created-recent-msg", {
+        createdAt: "2026-06-01T07:00:00.000Z",
+        completedAt: "2026-06-01T09:00:00.000Z",
+      }),
+      latestUserAuthoredMessageAt: "2026-06-01T12:00:00.000Z",
+      latestUserMessageAt: "2026-06-01T12:00:00.000Z",
+    };
+    const newerCreatedOlderMsg = {
+      ...finishedThread("newer-created-older-msg", {
+        createdAt: "2026-06-01T10:00:00.000Z",
+        completedAt: "2026-06-01T12:30:00.000Z",
+      }),
+      latestUserAuthoredMessageAt: "2026-06-01T10:30:00.000Z",
+      // An agent steer advanced latestUserMessageAt, which must NOT override user-authored time.
+      latestUserMessageAt: "2026-06-01T12:45:00.000Z",
+    };
+    const scheduledNoHumanMsg = {
+      ...finishedThread("scheduled-no-human-msg", {
+        createdAt: "2026-06-01T11:30:00.000Z",
+        completedAt: "2026-06-01T11:35:00.000Z",
+      }),
+      latestUserAuthoredMessageAt: null,
+      latestUserMessageAt: "2026-06-01T11:30:00.000Z",
+    };
+
+    expect(
+      sortInboxThreadsByReturn(
+        [scheduledNoHumanMsg, newerCreatedOlderMsg, olderCreatedRecentMsg],
+        undefined,
+        "last_user_message",
+      ).map((t) => t.id),
+    ).toEqual(["older-created-recent-msg", "newer-created-older-msg", "scheduled-no-human-msg"]);
+
+    expect(
+      sortInboxThreadsByReturn(
+        [olderCreatedRecentMsg, newerCreatedOlderMsg, scheduledNoHumanMsg],
+        undefined,
+        "created_at",
+      ).map((t) => t.id),
+    ).toEqual(["scheduled-no-human-msg", "newer-created-older-msg", "older-created-recent-msg"]);
+  });
 });

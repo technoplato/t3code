@@ -175,6 +175,8 @@ const isSidebarProjectSortOrder = Schema.is(SidebarProjectSortOrder);
 const SIDEBAR_INBOX_SORT_ORDER_LABELS: Record<SidebarInboxSortOrder, string> = {
   recent: msg("Recently done"),
   longest_waiting: msg("Longest waiting"),
+  last_user_message: msg("My last message"),
+  created_at: msg("Created"),
 };
 const isSidebarInboxSortOrder = Schema.is(SidebarInboxSortOrder);
 
@@ -1044,8 +1046,8 @@ export function GeneralSettingsPanel() {
           {...setting("inbox-sort-order")}
           description={
             <T>
-              Order active threads waiting for your attention from most recently finished or longest
-              waiting first.
+              Order active threads by most recently finished, longest waiting, your last message, or
+              when the thread was created.
             </T>
           }
           resetAction={

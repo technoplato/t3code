@@ -170,14 +170,14 @@ function liveThread(thread: EnvironmentThreadShell): EnvironmentThreadShell {
 
 /**
  * Whether Active lists by time, as the thread lists derive it: the Working shelf is on, or the
- * inbox sorts by longest waiting. Active then takes no order keys.
+ * inbox uses a non-manual sort order. Active then takes no order keys.
  */
 function activeListTimeOrdered(): boolean {
   const preferences = appAtomRegistry.get(mobilePreferencesAtom);
   if (!AsyncResult.isSuccess(preferences)) return false;
   return (
     preferences.value.workingShelfEnabled !== false ||
-    (preferences.value.inboxSortOrder ?? DEFAULT_SIDEBAR_INBOX_SORT_ORDER) === "longest_waiting"
+    (preferences.value.inboxSortOrder ?? DEFAULT_SIDEBAR_INBOX_SORT_ORDER) !== "recent"
   );
 }
 

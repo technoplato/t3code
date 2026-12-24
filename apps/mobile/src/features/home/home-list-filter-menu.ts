@@ -6,7 +6,7 @@ import * as Order from "effect/Order";
 
 import { mSource, msg } from "gt-react-native";
 
-import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../components/EnvironmentMachineSymbol";
+import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../components/environmentMachineSymbols";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import type { MessageResolver } from "../../i18n/messages";
 import type { WorkspaceEnvironment } from "../../state/workspaceModel";
@@ -138,6 +138,20 @@ export function buildHomeListFilterMenuItems(
           subtitle: resolve(msg("Longest waiting for you first")),
           selected: sortOrder === "longest_waiting",
           onPress: () => onSortChange("longest_waiting"),
+        },
+        {
+          id: "sort:last_user_message",
+          title: resolve(msg("My last message")),
+          subtitle: resolve(msg("Most recent message you sent first")),
+          selected: sortOrder === "last_user_message",
+          onPress: () => onSortChange("last_user_message"),
+        },
+        {
+          id: "sort:created_at",
+          title: resolve(msg("Created")),
+          subtitle: resolve(msg("Newest threads first")),
+          selected: sortOrder === "created_at",
+          onPress: () => onSortChange("created_at"),
         },
       ],
     });

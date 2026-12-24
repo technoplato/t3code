@@ -313,6 +313,8 @@ const INBOX_SORT_ORDER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "recent", label: msg("Recently done") },
   { value: "longest_waiting", label: msg("Longest waiting") },
+  { value: "last_user_message", label: msg("My last message") },
+  { value: "created_at", label: msg("Created") },
 ];
 
 export function WorkingSectionSettings() {
@@ -365,8 +367,8 @@ export function WorkingSectionSettings() {
         </SettingsSection>
         <Text className="px-2 text-sm text-foreground-muted">
           <T>
-            Order active threads waiting for your attention from most recently finished or longest
-            waiting first.
+            Order active threads by most recently finished, longest waiting, your last message, or
+            when the thread was created.
           </T>
         </Text>
       </View>

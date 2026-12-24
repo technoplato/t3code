@@ -499,7 +499,7 @@ export function HomeScreen(props: HomeScreenProps) {
     setInboxSortOrder,
     toggleProjectFolder,
   } = useThreadListShelfPreferences();
-  const activeTimeOrdered = workingShelfEnabled || inboxSortOrder === "longest_waiting";
+  const activeTimeOrdered = workingShelfEnabled || inboxSortOrder !== "recent";
   const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
   const listedThreadGroups = readListedThreadGroups(props.threads);
   const {

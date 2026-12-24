@@ -344,7 +344,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     setInboxSortOrder,
     toggleProjectFolder,
   } = useThreadListShelfPreferences();
-  const activeTimeOrdered = workingShelfEnabled || inboxSortOrder === "longest_waiting";
+  const activeTimeOrdered = workingShelfEnabled || inboxSortOrder !== "recent";
   const historyAction = useThreadHistoryAction();
   const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
   const listedThreadGroups = readListedThreadGroups(launchingThreads);

@@ -16,10 +16,12 @@ import {
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
+import { resolveLastUserMessageTimestampMs } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   countThreadHistoryFilterMatches,
   filterThreadHistoryItems,
   type ThreadHistoryFilterKey,
+  type ThreadHistorySortOrder,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
 import {
   EnvironmentId,
@@ -37,6 +39,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import {
   AlarmClockIcon,
   AlarmClockOffIcon,
+  ArrowDownWideNarrowIcon,
   BotIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -132,9 +135,13 @@ import { DIALOG_BACKDROP_CLASS, DIALOG_POPUP_CLASS } from "../ui/dialog-styles";
 import { Kbd } from "../ui/kbd";
 import {
   Menu,
+  MenuGroup,
+  MenuGroupLabel,
   MenuItem,
   MenuItemDetail,
   MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
   MenuSeparator,
   MenuSub,
   MenuSubPopup,
@@ -154,7 +161,9 @@ import {
   closeThreadHistoryMenu,
   isThreadHistoryMenuOpen,
   registerThreadHistoryTrigger,
+  resetThreadHistoryMenuSortOrder,
   setThreadHistoryMenuOpen,
+  setThreadHistoryMenuSortOrder,
   toggleThreadHistoryMenuExpandAll,
   toggleThreadHistoryMenuFilter,
   toggleThreadHistoryMenuFullScreen,
@@ -633,6 +642,7 @@ function ThreadHistoryDialogContent({
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [expandedByKey, setExpandedByKey] = useState<Record<string, boolean>>({});
   const [openActionMenuKey, setOpenActionMenuKey] = useState<string | null>(null);
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -694,6 +704,7 @@ function ThreadHistoryDialogContent({
     hiddenThreadKeys: useHiddenThreadKeys(),
     hidingAnywhere: useAnyEnvironmentHiding(),
     currentThread,
+    sortOrder: menuState.sortOrder,
   });
 
   const byEnv = new Map<EnvironmentId, ThreadId[]>();
@@ -779,6 +790,15 @@ function ThreadHistoryDialogContent({
       presentation.showVisitedTime && presentation.visitedTimestamp !== null
         ? formatRelativeTimeLabel(presentation.visitedTimestamp, nowMs, messages)
         : null;
+    const lastUserMessageMs = resolveLastUserMessageTimestampMs(row.shell);
+    const lastUserMessageTimeLabel =
+      lastUserMessageMs !== null
+        ? formatRelativeTimeLabel(new Date(lastUserMessageMs).toISOString(), nowMs, messages)
+        : null;
+    const createdTimeLabel =
+      row.shell?.createdAt != null && Number.isFinite(Date.parse(row.shell.createdAt))
+        ? formatRelativeTimeLabel(row.shell.createdAt, nowMs, messages)
+        : null;
 
     const logicalProjectKey =
       project === null
@@ -797,6 +817,8 @@ function ThreadHistoryDialogContent({
       presentation,
       activityTimeLabel,
       visitedTimeLabel,
+      lastUserMessageTimeLabel,
+      createdTimeLabel,
     };
   });
 
@@ -1072,6 +1094,7 @@ function ThreadHistoryDialogContent({
   const resetAllFilters = () => {
     clearThreadHistoryMenuFilters();
     clearThreadHistoryMenuProject();
+    resetThreadHistoryMenuSortOrder();
     updateSearchQuery("");
     recordInteractionTelemetry("web.historyDialog.filter", {
       action: "reset",
@@ -1139,7 +1162,7 @@ function ThreadHistoryDialogContent({
     // Never interfere with Cmd+K, Cmd+Y, or other modifier commands, or another top-level modal.
     if (event.isComposing || event.metaKey || event.ctrlKey) return;
     if (isCommandPaletteOpen() || isModelPickerOpen()) return;
-    if (renamingKey !== null || openActionMenuKey !== null) return;
+    if (renamingKey !== null || openActionMenuKey !== null || sortMenuOpen) return;
 
     const popup = popupRef.current;
     const activeElement = document.activeElement;
@@ -1316,8 +1339,14 @@ function ThreadHistoryDialogContent({
   const handleDocumentFocusIn = useEffectEvent((event: FocusEvent) => {
     const popup = popupRef.current;
     if (!popup || isCommandPaletteOpen() || isModelPickerOpen()) return;
-    if (openActionMenuKey !== null || renamingKey !== null) return;
+    if (openActionMenuKey !== null || sortMenuOpen || renamingKey !== null) return;
     if (event.target instanceof Node && popup.contains(event.target)) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[data-slot="menu-popup"]') !== null
+    ) {
+      return;
+    }
     const escapedTo = describeElementForTelemetry(event.target);
     const target = popup.querySelector<HTMLElement>('[role="menuitem"][tabindex="0"]') ?? popup;
     target.focus({ preventScroll: true });
@@ -1356,7 +1385,16 @@ function ThreadHistoryDialogContent({
   const showMacosTrafficLightsInset =
     menuState.fullScreen && isElectron && isMacPlatform(navigator.platform) && !isWindowFullscreen;
   const hasActiveFilterOrSearch =
-    !isAllActive || activeProjectKey !== null || searchQuery.trim().length > 0;
+    !isAllActive ||
+    activeProjectKey !== null ||
+    menuState.sortOrder !== "visited" ||
+    searchQuery.trim().length > 0;
+  const sortOrderLabel =
+    menuState.sortOrder === "last_user_message"
+      ? gt`My last message`
+      : menuState.sortOrder === "created_at"
+        ? gt`Created`
+        : gt`Visited`;
   const proseWidthClass = menuState.fullScreen ? "max-w-[122ch]" : "max-w-[98ch]";
 
   return (
@@ -1601,15 +1639,75 @@ function ThreadHistoryDialogContent({
                   })}
                 </div>
 
-                {hasActiveFilterOrSearch ? (
-                  <button
-                    className="cursor-pointer rounded-md px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                    onClick={resetAllFilters}
-                    type="button"
-                  >
-                    {gt({ context: "reset history filters and search" })`Reset`}
-                  </button>
-                ) : null}
+                <div className="flex items-center gap-1.5">
+                  <Menu open={sortMenuOpen} onOpenChange={setSortMenuOpen}>
+                    <MenuTrigger
+                      render={
+                        <button
+                          aria-label={gt`Sort recent threads`}
+                          className={cn(
+                            "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-2xs font-medium leading-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                            menuState.sortOrder !== "visited"
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border/80 bg-background/70 text-foreground hover:bg-muted/70",
+                          )}
+                          type="button"
+                        />
+                      }
+                    >
+                      <ArrowDownWideNarrowIcon aria-hidden="true" className="size-3 shrink-0" />
+                      <span>{sortOrderLabel}</span>
+                      <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
+                    </MenuTrigger>
+                    <MenuPopup align="end" width="content">
+                      <MenuGroup>
+                        <MenuGroupLabel>{gt`Sort recent threads`}</MenuGroupLabel>
+                        <MenuRadioGroup
+                          value={menuState.sortOrder}
+                          onValueChange={(value) => {
+                            if (
+                              value === "visited" ||
+                              value === "last_user_message" ||
+                              value === "created_at"
+                            ) {
+                              setThreadHistoryMenuSortOrder(value as ThreadHistorySortOrder);
+                            }
+                          }}
+                        >
+                          <MenuRadioItem closeOnClick value="visited">
+                            <span className="flex flex-col">
+                              <span>{gt`Recently visited`}</span>
+                              <MenuItemDetail>{gt`Most recently opened first`}</MenuItemDetail>
+                            </span>
+                          </MenuRadioItem>
+                          <MenuRadioItem closeOnClick value="last_user_message">
+                            <span className="flex flex-col">
+                              <span>{gt`My last message`}</span>
+                              <MenuItemDetail>
+                                {gt`Most recent message you sent first`}
+                              </MenuItemDetail>
+                            </span>
+                          </MenuRadioItem>
+                          <MenuRadioItem closeOnClick value="created_at">
+                            <span className="flex flex-col">
+                              <span>{gt`Created`}</span>
+                              <MenuItemDetail>{gt`Newest threads first`}</MenuItemDetail>
+                            </span>
+                          </MenuRadioItem>
+                        </MenuRadioGroup>
+                      </MenuGroup>
+                    </MenuPopup>
+                  </Menu>
+                  {hasActiveFilterOrSearch ? (
+                    <button
+                      className="cursor-pointer rounded-md px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                      onClick={resetAllFilters}
+                      type="button"
+                    >
+                      {gt({ context: "reset history filters and search" })`Reset`}
+                    </button>
+                  ) : null}
+                </div>
               </div>
 
               {projectFilterOptions.length > 1 || activeProjectKey !== null ? (
@@ -1700,6 +1798,8 @@ function ThreadHistoryDialogContent({
                     presentation,
                     activityTimeLabel,
                     visitedTimeLabel,
+                    lastUserMessageTimeLabel,
+                    createdTimeLabel,
                   }) => {
                     const isCurrent = row.isCurrent;
                     const isUnread = presentation.readState === "unread";
@@ -1741,7 +1841,28 @@ function ThreadHistoryDialogContent({
                       assistantOrStatusText !== null ||
                       presentation.activeActivity !== null ||
                       row.title.length > 60;
-                    const displayVisitedTimeLabel = isCurrent ? null : visitedTimeLabel;
+                    const footerTimestampText = (() => {
+                      if (isCurrent) return null;
+                      if (
+                        menuState.sortOrder === "last_user_message" &&
+                        lastUserMessageTimeLabel !== null
+                      ) {
+                        return gt({
+                          context: "relative time when the user last sent a message to a thread",
+                        })`Sent ${{ time: lastUserMessageTimeLabel }}`;
+                      }
+                      if (menuState.sortOrder === "created_at" && createdTimeLabel !== null) {
+                        return gt({
+                          context: "relative time when a thread was created",
+                        })`Created ${{ time: createdTimeLabel }}`;
+                      }
+                      if (visitedTimeLabel !== null) {
+                        return gt({
+                          context: "relative time when the user last viewed a thread",
+                        })`Visited ${{ time: visitedTimeLabel }}`;
+                      }
+                      return null;
+                    })();
                     const topRightActionCount =
                       (canMarkUnread ? 1 : 0) +
                       (shell !== undefined || canEditProject ? 1 : 0) +
@@ -1999,11 +2120,11 @@ function ThreadHistoryDialogContent({
                             </div>
                           ) : null}
 
-                          {/* Row 3: Aligned lower-left Agent tags, Project/Env, Branch & lower-right Visited time */}
+                          {/* Row 3: Aligned lower-left Agent tags, Project/Env, Branch & lower-right Sort/Visited time */}
                           {visibleAgents.length > 0 ||
                           context ||
                           presentation.branch ||
-                          displayVisitedTimeLabel ? (
+                          footerTimestampText !== null ? (
                             <div className="flex min-w-0 flex-wrap items-end justify-between gap-2 pl-6 text-2xs text-muted-foreground/85 group-data-highlighted/history-item:text-foreground/80">
                               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                 {visibleAgents.map((agent) => (
@@ -2058,17 +2179,13 @@ function ThreadHistoryDialogContent({
                                   </span>
                                 ) : null}
                               </div>
-                              {displayVisitedTimeLabel ? (
+                              {footerTimestampText !== null ? (
                                 <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
                                   <ClockIcon
                                     aria-hidden="true"
                                     className="size-2.5 shrink-0 opacity-75"
                                   />
-                                  <span>
-                                    {gt({
-                                      context: "relative time when the user last viewed a thread",
-                                    })`Visited ${{ time: displayVisitedTimeLabel }}`}
-                                  </span>
+                                  <span>{footerTimestampText}</span>
                                 </span>
                               ) : null}
                             </div>

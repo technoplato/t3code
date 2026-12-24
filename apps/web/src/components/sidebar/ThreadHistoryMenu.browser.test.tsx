@@ -824,4 +824,76 @@ describe("ThreadHistoryMenu keyboard shortcut and rich items", () => {
       );
     });
   });
+
+  it("lets users sort recent threads by My last message and Created", async () => {
+    setup();
+    const threadC = ThreadId.make("thread-c");
+    const history: ThreadVisit[] = [
+      {
+        environmentId: envId,
+        threadId: threadA,
+        projectId,
+        title: "Visited most recently",
+        visitedAt: Date.parse("2026-12-02T13:55:00.000Z"),
+      },
+      {
+        environmentId: envId,
+        threadId: threadB,
+        projectId,
+        title: "Messaged most recently",
+        visitedAt: Date.parse("2026-12-02T13:40:00.000Z"),
+      },
+      {
+        environmentId: envId,
+        threadId: threadC,
+        projectId,
+        title: "Created most recently",
+        visitedAt: Date.parse("2026-12-02T13:30:00.000Z"),
+      },
+    ];
+    window.localStorage.setItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY, JSON.stringify(history));
+    state.shells = [
+      makeShell(threadA, "Visited most recently", {
+        createdAt: "2026-12-01T10:00:00.000Z",
+        latestUserAuthoredMessageAt: "2026-12-02T11:00:00.000Z",
+      }),
+      makeShell(threadB, "Messaged most recently", {
+        createdAt: "2026-12-02T09:00:00.000Z",
+        latestUserAuthoredMessageAt: "2026-12-02T13:50:00.000Z",
+      }),
+      makeShell(threadC, "Created most recently", {
+        createdAt: "2026-12-02T13:45:00.000Z",
+        latestUserAuthoredMessageAt: null,
+      }),
+    ];
+
+    await using screen = await render(<ThreadHistoryMenuButton onBackdrop={false} />, {
+      router: "/",
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "History" }));
+
+    const titles = () =>
+      Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+        (el) => el.textContent ?? "",
+      );
+
+    expect(titles()[0]).toContain("Visited most recently");
+
+    await userEvent.click(page.getByRole("button", { name: "Sort recent threads" }));
+    await userEvent.click(page.getByRole("menuitemradio", { name: /My last message/ }));
+    await vi.waitFor(() => {
+      expect(titles()[0]).toContain("Messaged most recently");
+      expect(titles()[1]).toContain("Visited most recently");
+      expect(titles()[2]).toContain("Created most recently");
+    });
+
+    await userEvent.click(page.getByRole("button", { name: "Sort recent threads" }));
+    await userEvent.click(page.getByRole("menuitemradio", { name: /Created/ }));
+    await vi.waitFor(() => {
+      expect(titles()[0]).toContain("Created most recently");
+      expect(titles()[1]).toContain("Messaged most recently");
+      expect(titles()[2]).toContain("Visited most recently");
+    });
+  });
 });

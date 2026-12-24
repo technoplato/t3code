@@ -270,13 +270,8 @@ export function partitionThreadList<T extends PartitionableThread>(
     : adjacentGroupMembers(
         workingShelfEnabled
           ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads, inboxSortOrder)
-          : inboxSortOrder === "longest_waiting"
-            ? sortInboxThreadsByReturn(
-                active,
-                input.inboxReturnAt,
-                visibleThreads,
-                "longest_waiting",
-              )
+          : inboxSortOrder !== "recent"
+            ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads, inboxSortOrder)
             : sortActiveThreadsByOrderKey(active, undefined, visibleThreads),
         true,
       );

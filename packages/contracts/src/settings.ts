@@ -102,7 +102,12 @@ export const SidebarThreadSortOrder = Schema.Literals(["updated_at", "created_at
 export type SidebarThreadSortOrder = typeof SidebarThreadSortOrder.Type;
 const DEFAULT_SIDEBAR_THREAD_SORT_ORDER: SidebarThreadSortOrder = "updated_at";
 
-export const SidebarInboxSortOrder = Schema.Literals(["recent", "longest_waiting"]);
+export const SidebarInboxSortOrder = Schema.Literals([
+  "recent",
+  "longest_waiting",
+  "last_user_message",
+  "created_at",
+]);
 export type SidebarInboxSortOrder = typeof SidebarInboxSortOrder.Type;
 export const DEFAULT_SIDEBAR_INBOX_SORT_ORDER: SidebarInboxSortOrder = "recent";
 

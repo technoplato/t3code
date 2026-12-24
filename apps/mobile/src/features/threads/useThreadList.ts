@@ -196,7 +196,7 @@ export function useThreadList(input: {
   const messages = useMessages();
   const { threads, workingShelfEnabled, inboxSortOrder = "recent", projectFolders = null } = input;
   const activeTimeOrdered =
-    (workingShelfEnabled || inboxSortOrder === "longest_waiting") && projectFolders === null;
+    (workingShelfEnabled || inboxSortOrder !== "recent") && projectFolders === null;
   const activeReorderDisabled = activeTimeOrdered || projectFolders !== null;
   const layoutTime = useMemo(
     () => threadListLayoutTime({ threads, now: input.now, searchQuery: input.searchQuery }),
