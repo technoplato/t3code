@@ -3,14 +3,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  MessageId,
-  ThreadId,
-  ThreadShareOgCardSummary,
-  ThreadShareRecord,
-  ThreadShareVisibility,
-} from "@t3tools/contracts";
+import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadShareOgCardSummary, ThreadShareRecord, ThreadShareVisibility } from "@t3tools/contracts/threadShare";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 import {

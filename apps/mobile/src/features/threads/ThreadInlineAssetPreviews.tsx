@@ -9,7 +9,8 @@ import {
   type InlinePdfPreviewLink,
   type InlinePreviewDisplayLabel,
 } from "@t3tools/client-runtime/thread-artifacts";
-import { AuthFilesystemReadScope, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { AsyncResult } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";

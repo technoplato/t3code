@@ -1,6 +1,7 @@
-// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- the hold re-reads the list's sections at the wall clock and bounds cross-section arrival outside an Effect runtime.
-import type { EnvironmentId } from "@t3tools/contracts";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+// oxlint-disable effecttsgo/global-date -- the hold re-reads the list's sections at the wall clock, like the list.
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { deadlineStore, minuteTick } from "../clock.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -76,7 +77,6 @@ export function createPendingThreadOrderHold(input: {
       if (refreshPendingOrder !== refresh) return;
       const current = registry.get(pendingThreadOrderAtom);
       if (current === null) return;
-      const loaded = new Set(registry.get(input.serverConfigsAtom).keys());
       const threads = registry.get(input.threadsAtom);
       const nowMs = Date.now();
       const ordered = getThreadListOrderedSection({
@@ -86,8 +86,6 @@ export function createPendingThreadOrderHold(input: {
         ...(input.queuedThreadKeysAtom
           ? { queuedThreadKeys: registry.get(input.queuedThreadKeysAtom) }
           : {}),
-        settlementEnvironmentIds: loaded,
-        snoozeEnvironmentIds: loaded,
       });
       const next = reconcilePendingThreadOrder(current, ordered);
       if (next === null) {

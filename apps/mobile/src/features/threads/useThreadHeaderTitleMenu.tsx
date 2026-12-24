@@ -9,7 +9,7 @@ import {
   resolveToolCallDisplay,
   shouldExpandToolCallsByDefault,
 } from "@t3tools/client-runtime/work-log/thinking-visibility";
-import type { ServerConfig } from "@t3tools/contracts";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";

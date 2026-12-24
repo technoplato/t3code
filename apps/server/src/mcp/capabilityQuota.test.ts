@@ -1,4 +1,5 @@
-import { ProviderDriverKind, type ServerProviderUsageWindow } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import { describe, expect, it } from "@effect/vitest";
 
 import { capabilityQuota } from "./capabilityQuota.ts";

@@ -13,8 +13,9 @@ import { webViewDecelerationRate } from "../lib/webViewDecelerationRate";
 export interface PdfPreviewProps {
   readonly uri: string;
   readonly refreshUri?: () => Promise<string | null>;
-  readonly onRefreshedUri?: (uri: string) => void;
   readonly onScrollSample?: (sample: ReaderScrollSample) => void;
+  /** Android: replaces the error when the URL serves something else, such as a web page. */
+  readonly onNotPdf?: (error: unknown) => void;
 }
 
 export function PdfPreview(props: PdfPreviewProps) {

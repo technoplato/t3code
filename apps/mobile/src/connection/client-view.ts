@@ -4,7 +4,8 @@ import {
   type ClientViewTracker,
   makeClientViewTracker,
 } from "@t3tools/client-runtime/client-view";
-import type { ClientView, EnvironmentId } from "@t3tools/contracts";
+import type { ClientView } from "@t3tools/contracts/background";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 interface ViewedThread {
   readonly target: ClientViewTarget;

@@ -1,4 +1,5 @@
-import type { ClientViewItem, ScopedThreadRef } from "@t3tools/contracts";
+import type { ClientViewItem } from "@t3tools/contracts/background";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   THREAD_SCROLL_POSITIONS_LIMIT,
   ThreadScrollPositionEntry,

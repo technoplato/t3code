@@ -1,13 +1,7 @@
-import {
-  DESKTOP_APP_ACTIVATION_PROTOCOL_VERSION,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type DesktopAppControlCommand,
-  type DesktopAppControlRequest,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DESKTOP_APP_ACTIVATION_PROTOCOL_VERSION, type DesktopAppControlCommand, type DesktopAppControlRequest } from "@t3tools/contracts/desktopAppActivation";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,

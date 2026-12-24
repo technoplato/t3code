@@ -1,29 +1,12 @@
 import * as NodeOS from "node:os";
-import {
-  ClaudeSettings,
-  type ModelRoutingActionInput,
-  type ModelRoutingActionResult,
-  type ModelRoutingCooldownEntry,
-  ModelRoutingError,
-  type ModelRoutingPoolMember,
-  type ModelRoutingResolvedFamily,
-  type ModelRoutingStatus,
-  type ModelSelection,
-  type ProjectId,
-  ProviderDriverKind,
-  type ProviderInstanceConfig,
-  ProviderInstanceId,
-  type ProviderOptionSelection,
-  type ResolvedProviderInstanceEnvironment,
-  resolveProjectProviderInstanceEnabled,
-  SecretProviderId,
-  SecretProviderKind,
-  type ServerProvider,
-  type ServerProviderModel,
-  type ServerProviderRoutingModelCooldown,
-  type ServerProviderRoutingState,
-  type ServerSettingsPatch,
-} from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import { type ModelRoutingActionInput, type ModelRoutingActionResult, type ModelRoutingCooldownEntry, ModelRoutingError, type ModelRoutingPoolMember, type ModelRoutingResolvedFamily, type ModelRoutingStatus } from "@t3tools/contracts/modelRouting";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind, type ProviderInstanceConfig, ProviderInstanceId, type ResolvedProviderInstanceEnvironment } from "@t3tools/contracts/providerInstance";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import type { ServerProvider, ServerProviderModel, ServerProviderRoutingModelCooldown, ServerProviderRoutingState } from "@t3tools/contracts/server";
+import { ClaudeSettings, resolveProjectProviderInstanceEnabled, SecretProviderKind, type ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";

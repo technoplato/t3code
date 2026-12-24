@@ -1,5 +1,9 @@
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
+import { watchShownPage } from "./threadForkNavigation";
+import { useForkFromRun } from "./useForkFromRun";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useSidebarWorkspaceTabs } from "../layout/workspace/useSystemWorkspaceTabBar";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
@@ -8,7 +12,9 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as DateTime from "effect/DateTime";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -48,6 +54,7 @@ import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
+import { useStableCallback } from "../../lib/useStableCallback";
 import { useAppActive } from "../../lib/appState";
 import {
   classifyThreadOpeningLifecycle,
@@ -72,15 +79,18 @@ import {
 import type { WorktreeSetupCardProps } from "./worktree-setup-card";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
+import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import {
   childThreadInputsTitle,
   type CodexFeedbackSubmission,
+  resolveLatestForkTarget,
 } from "@t3tools/client-runtime/state/threads";
 import { useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
-import { resolveProviderSkillsForCwd } from "@t3tools/client-runtime/providerSkills";
+import { resolveProviderMentionSkillsForCwd } from "@t3tools/client-runtime/providerSkills";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import {
@@ -88,14 +98,21 @@ import {
   deriveContentSideInsets,
   type NativeLayoutMetrics,
 } from "../../lib/reserved-regions";
-import type {
-  EnvironmentId,
-  RuntimeRequestId,
-  ScopedThreadRef,
-  ServerConfig as T3ServerConfig,
-  UsageLimitsReport,
-  RunId,
-} from "@t3tools/contracts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import {
+  type EnvironmentId,
+  MessageId,
+  type RuntimeRequestId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
+  isProviderNativeSubagentThread,
+  type OrchestrationV2ProviderSession,
+} from "@t3tools/contracts/orchestrationV2";
+import type { UsageLimitsReport } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerConfig as T3ServerConfig } from "@t3tools/contracts/server";
 import {
   appendCodexArtifactTemplateUsePrompt,
   type CodexArtifactTemplate,
@@ -117,17 +134,13 @@ import {
   presentProviderGoal,
   providerGoalControls,
 } from "@t3tools/client-runtime/state/thread-execution";
+import { resolveSubagentPillSegment } from "@t3tools/client-runtime/state/thread-subagents";
 import {
   formatModelSelectionEffort,
   type ProviderSubagentStatus,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
-import {
-  AuthOrchestrationOperateScope,
-  isProviderNativeSubagentThread,
-  MessageId,
-} from "@t3tools/contracts";
-import type { QueuedRunEdit } from "../../state/queued-run-edit";
+import { getQueuedRunEdit, type QueuedRunEdit } from "../../state/queued-run-edit";
 import type { FollowUpBehavior } from "../../lib/followUpBehavior";
 import type { ActiveTurnComposerAction } from "@t3tools/client-runtime/state/composer-dispatch";
 import * as Haptics from "expo-haptics";
@@ -136,11 +149,13 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
 } from "react";
-import { useGT, useMessages, plural, part } from "gt-react-native";
+import { useGT, useLocale, useMessages, plural, part } from "gt-react-native";
 
 import {
   AppState,
@@ -161,14 +176,17 @@ import Animated, {
   Easing,
   FadeInDown,
   FadeOut,
+  measure,
   ReduceMotion,
   useAnimatedReaction,
+  useAnimatedRef,
   useAnimatedStyle,
   useDerivedValue,
   useReducedMotion,
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
+import { scheduleOnUI } from "react-native-worklets";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import {
   useWorkspaceContentWidth,
@@ -191,7 +209,6 @@ import { assistantCitationDraftWithinLimit } from "../../lib/composerContext";
 import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
 import type { ComposerMediaSource } from "../../lib/composerImages";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
-import type { AssistantCitation } from "@t3tools/contracts";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
 import {
   ANDROID_READING_MAX_WIDTH,
@@ -233,15 +250,30 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { threadStreamHaptics } from "./threadStreamHaptics";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { orchestrationEnvironment } from "../../state/orchestration";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import type { RunStopPresentation } from "@t3tools/client-runtime/state/thread-execution";
-import type {
-  PendingApproval,
-  PendingUserInput,
-  ThreadFeedEntry,
-  ThreadFeedLatestRun,
+import {
+  buildThreadFeed,
+  createThreadFeedCache,
+  threadFeedEntryMatchesSource,
+  type PendingApproval,
+  type PendingUserInput,
+  type ThreadFeedEntry,
+  type ThreadFeedLatestRun,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { acknowledgedThreadMessagesAtom } from "../../state/acknowledged-thread-messages";
+import { pendingThreadCreationMessage } from "../../state/pending-thread-creation";
+import {
+  useQuietThreadStructure,
+  useQuietVisibleTurnItemsValue,
+  useTimelineVisibleTurnItems,
+} from "../../state/use-thread-detail";
+import {
+  appendAcceptedThreadMessages,
+  selectPendingAcknowledgedMessages,
+} from "./pending-thread-feed";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
@@ -276,6 +308,7 @@ import {
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
+import { useThreadHasSubagents, useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
@@ -285,8 +318,8 @@ import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
-import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
-import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
+import { threadOpens } from "../../state/threadOpens";
+import { reviewPrompt } from "../app-store/reviewPrompt";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
 
 function currentEpochMs(): number {
@@ -303,6 +336,22 @@ function extractAssistantFeedMessages(
         id: entry.message.id,
         runId: entry.message.runId,
         createdAt: entry.message.createdAt,
+      });
+    }
+  }
+  return result;
+}
+
+function selectAssistantOpeningMessages(
+  rows: ReadonlyArray<ThreadStructureVisibleTurnItem>,
+): ReadonlyArray<ThreadOpeningAssistantMessage> {
+  const result: Array<ThreadOpeningAssistantMessage> = [];
+  for (const { item } of rows) {
+    if (item.type === "assistant_message") {
+      result.push({
+        id: item.messageId,
+        runId: item.runId,
+        createdAt: DateTime.formatIso(item.createdAt),
       });
     }
   }
@@ -342,7 +391,8 @@ export interface ThreadDetailScreenProps {
   readonly environmentLabel: string | null;
   readonly feedbackSubmissions: ReadonlyArray<CodexFeedbackSubmission>;
   readonly onDismissFeedback: (id: MessageId) => void;
-  readonly selectedThreadFeed: ReadonlyArray<ThreadFeedEntry>;
+  readonly selectedThreadFeed?: ReadonlyArray<ThreadFeedEntry>;
+  readonly pendingCreationMessage?: QueuedThreadMessage | null;
   readonly pendingHandoff?: HandoffEndpoints | null;
   readonly activityRun: ThreadFeedLatestRun | null;
   readonly activeWorkStartedAt: string | null;
@@ -396,7 +446,7 @@ export interface ThreadDetailScreenProps {
   readonly onPickDraftFiles: () => Promise<void>;
   readonly onNativePasteImages: (uris: ReadonlyArray<string>) => Promise<boolean>;
   readonly onAttachPreviewFile?: AttachPreviewFile;
-  readonly onNativePasteText: (paste: ComposerTextPaste) => Promise<void>;
+  readonly onNativePasteText: (paste: ComposerTextPaste) => Promise<boolean>;
   readonly onRemoveDraftImage: (imageId: string) => void;
   readonly onStopThread: () => void;
   /** Present while the thread's queue is held. */
@@ -499,6 +549,7 @@ const wakeAwareVisitShell = Atom.family((key: string) => {
 });
 
 const threadVisitTracker = createThreadVisitTracker({
+  threadOpens,
   threadShellAtom: (ref) => wakeAwareVisitShell(threadKey(ref)),
   sessionGenerationAtom: environmentCatalog.sessionGenerationAtom,
   visit: threadEnvironment.visit,
@@ -511,6 +562,77 @@ const ANDROID_LONG_PRESS_MS = 400;
 const NO_RUN_STOP_ATOM = Atom.make<RunStopPresentation | null>(null).pipe(
   Atom.withLabel("mobile-thread-run-stop:empty"),
 );
+const EMPTY_TIMELINE_SEQUENCE_ATOM = Atom.make(0).pipe(
+  Atom.withLabel("mobile-thread-timeline-sequence:empty"),
+);
+
+const selectHasCompactableMessage = (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) =>
+  rows.some(
+    ({ item }) =>
+      item.type === "user_message" &&
+      ((item.attachments?.length ?? 0) > 0 || item.text.trim().toLowerCase() !== "/compact"),
+  );
+
+/**
+ * Isolated sibling that owns `isolatedTimelineVisibleTurnItemsAtom` and `buildThreadFeed` so
+ * tool updates stay inside the timeline instead of cascading through `ThreadDetailScreen`,
+ * its header, or `ThreadComposer`, while streamed assistant and reasoning deltas stay inside
+ * their individual rows.
+ */
+function ThreadTimelineFeed(
+  props: Omit<ComponentProps<typeof ThreadFeed>, "feed"> & {
+    readonly pendingCreationMessage: QueuedThreadMessage | null;
+  },
+) {
+  const { pendingCreationMessage, ...feedProps } = props;
+  const resolve = useMessages();
+  const locale = useLocale();
+  const timelineVisibleTurnItems = useTimelineVisibleTurnItems(feedProps.detailRef);
+  const structure = useQuietThreadStructure(feedProps.detailRef);
+  const acknowledgedMessages = useAtomValue(acknowledgedThreadMessagesAtom);
+  const threadKey = scopedThreadKey(feedProps.environmentId, feedProps.threadId);
+  const hasAcknowledgedForThread = acknowledgedMessages.some(
+    (entry) =>
+      entry.environmentId === feedProps.environmentId && entry.threadId === feedProps.threadId,
+  );
+  const sequence = useAtomValue(
+    feedProps.detailRef === null || !hasAcknowledgedForThread
+      ? EMPTY_TIMELINE_SEQUENCE_ATOM
+      : environmentThreadDetails.sequenceAtom(feedProps.detailRef),
+  );
+  const [feedCache] = useState(createThreadFeedCache);
+  const projectedMessages = structure?.projection.messages;
+  const pendingCreation =
+    pendingCreationMessage !== null &&
+    !projectedMessages?.some((message) => message.id === pendingCreationMessage.messageId)
+      ? [pendingThreadCreationMessage(pendingCreationMessage)]
+      : [];
+  const baseFeed = buildThreadFeed(timelineVisibleTurnItems, {
+    anchoredMessages: pendingCreation,
+    attempts: structure?.projection.attempts,
+    nodes: structure?.projection.nodes,
+    cache: feedCache,
+    resolve,
+    locale,
+  });
+  const pendingAcknowledgments = selectPendingAcknowledgedMessages(acknowledgedMessages, {
+    threadKey,
+    queuedMessages: feedProps.queuedMessages.filter((message) => message.creation === undefined),
+    sequence,
+    projectedMessages,
+  });
+  const feed = appendAcceptedThreadMessages(
+    baseFeed,
+    pendingAcknowledgments,
+    pendingCreation.length > 0 ? pendingCreationMessage : null,
+  );
+  // A message on its way is already taking the merged context along.
+  const mergeBackPending =
+    feedProps.queuedMessages.length === 0 &&
+    pendingAcknowledgments.length === 0 &&
+    hasPendingMergeBack(feedProps.threadId, structure?.projection.contextTransfers);
+  return <ThreadFeed {...feedProps} feed={feed} mergeBackPending={mergeBackPending} />;
+}
 
 // Anchors, the submitted message, follow state and pending scrolls belong to
 // one thread, so the body remounts when the thread changes.
@@ -538,6 +660,7 @@ function ThreadDetailBody(
 ) {
   const gt = useGT();
   const messages = useMessages();
+  const formattingLocale = useFormattingLocale();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const deviceType = useDeviceType();
   const workspace = useWorkspaceTabs();
@@ -551,7 +674,7 @@ function ThreadDetailBody(
   const navigation = useNavigation();
   const openLinkedThread = useOpenLinkedThread();
   const openInspector = useOpenThreadInspector();
-  const { session: voiceInputSession } = useGlobalVoiceInput();
+  const { session: voiceInputSession, pendingSendOwnerKey } = useGlobalVoiceInput();
   const reportedModelSelection = useThreadReportedModelSelection(props.selectedThreadDetailRef);
   const deviceSupportEnabled =
     !props.draftMode && props.serverConfig?.settings.enableDeviceSupport === true;
@@ -684,10 +807,16 @@ function ThreadDetailBody(
     markMobileGlobalToolCallsChange(selectedThreadKey);
     void savePreferences({ expandToolCallsByDefault: expanded });
   };
+  const openAtLastUserMessage = AsyncResult.isSuccess(preferences)
+    ? preferences.value.openThreadsAtLastUserMessage === true
+    : false;
   const workLogScrollHeight = AsyncResult.isSuccess(preferences)
     ? (preferences.value.workLogScrollHeight ?? "default")
     : "default";
   const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
+  const hasSubagents = useThreadHasSubagents(props.selectedThreadDetailRef);
+  const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
+  const agentsSegment = hasSubagents ? resolveSubagentPillSegment(turnSubagents, messages) : null;
   const defaultComposerEditorRef = useRef<ComposerEditorHandle>(null);
   const composerEditorRef = props.draftMode?.editorRef ?? defaultComposerEditorRef;
   const isProviderSubagent = isProviderNativeSubagentThread(props.selectedThread.source);
@@ -712,10 +841,12 @@ function ThreadDetailBody(
   const threadScope = useRef(new AbortController());
   const [composerHeight, setComposerHeight] = useState<number | null>(null);
   // The composer animates its height and reports a layout every frame. The feed follows those
-  // frames on the UI thread through onComposerLayout; this is only an estimate, so committing
+  // frames on the UI thread through measureComposerOverlay; this is only an estimate, so committing
   // each frame would re-render the whole screen for the length of the animation.
   const composerHeightSettle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveComposerHeight = useSharedValue(0);
   const handleComposerHeightChange = (height: number) => {
+    liveComposerHeight.set(height);
     setComposerHeight((current) => current ?? height);
     if (composerHeightSettle.current !== null) clearTimeout(composerHeightSettle.current);
     composerHeightSettle.current = setTimeout(() => {
@@ -743,6 +874,8 @@ function ThreadDetailBody(
     AuthOrchestrationOperateScope,
   );
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const latestRun = props.selectedThread.latestRun;
+  useFocusEffect(useCallback(() => reviewPrompt.threadShown(latestRun), [latestRun]));
   const anyRunStop = useAtomValue(
     props.selectedThreadDetailRef === null
       ? NO_RUN_STOP_ATOM
@@ -835,7 +968,8 @@ function ThreadDetailBody(
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Re-arm if timer clamping fires before the wake time.
   }, [snoozed, snoozedUntil, lifecycleNow]);
   // The usage-limit recovery card shows this snooze and its Wake now.
-  const lifecycleSnoozed = snoozed && !threadLimitRecoveryOwnsSnooze(props.selectedThread);
+  const lifecycleSnoozed =
+    snoozed && !threadLimitRecoveryOwnsSnooze(props.selectedThread, Date.parse(lifecycleNow));
   const settled = configLoaded && props.selectedThread.settledOverride === "settled";
   const wokeAt = configLoaded ? threadWokeAt(props.selectedThread, { now: lifecycleNow }) : null;
   const woke = isThreadWokeUnseen({
@@ -999,7 +1133,12 @@ function ThreadDetailBody(
   const statusLines = [userActionLine, lifecycleLine].filter((line) => line !== null);
   const goalPresentation =
     props.selectedThread.goal !== null && contentPresentationKind === "ready"
-      ? presentProviderGoal(props.selectedThread.goal, props.activeThreadBusy, messages)
+      ? presentProviderGoal(
+          props.selectedThread.goal,
+          props.activeThreadBusy,
+          messages,
+          formattingLocale,
+        )
       : null;
   const goalControls =
     props.selectedThread.goal !== null
@@ -1123,8 +1262,13 @@ function ThreadDetailBody(
   })();
   const showWorkingControl = floatingStatus !== null;
   const showFloatingStatus =
-    showWorkingControl || queuedCount > 0 || devicePreviewCount > 0 || browserTabCount > 0;
+    showWorkingControl ||
+    queuedCount > 0 ||
+    agentsSegment !== null ||
+    devicePreviewCount > 0 ||
+    browserTabCount > 0;
   const selectedThreadFeed = props.selectedThreadFeed;
+  const rowsRef = selectedThreadFeed === undefined ? props.selectedThreadDetailRef : null;
   // A palette message result or a link opens the thread at that message or item: earlier
   // history loads until it is in the feed, which then scrolls to it.
   const jump = useSyncExternalStore(subscribeThreadMessageJump, () =>
@@ -1174,6 +1318,10 @@ function ThreadDetailBody(
       autoJump: null,
     };
   });
+  const openingAssistantMessagesFromRows = useQuietVisibleTurnItemsValue(
+    openingState.resolved || props.draftMode ? null : rowsRef,
+    selectAssistantOpeningMessages,
+  );
   // Never resolve against a stale cached feed while the live shell is ahead: wait for sync so
   // `new-answer` lands on the real unread message instead of a previously read cached turn.
   const detailReadyForOpening =
@@ -1184,7 +1332,10 @@ function ThreadDetailBody(
       lifecycle: openingState.lifecycle,
       latestRun: props.selectedThread.latestRun,
       lastVisitedAt: openingState.lastVisitedAt,
-      assistantMessages: extractAssistantFeedMessages(selectedThreadFeed),
+      assistantMessages:
+        selectedThreadFeed !== undefined
+          ? extractAssistantFeedMessages(selectedThreadFeed)
+          : openingAssistantMessagesFromRows,
       savedScrollPosition: openingState.savedScrollPosition,
       detailBehindShell: props.detailBehindShell,
     });
@@ -1208,9 +1359,30 @@ function ThreadDetailBody(
   }
   const activeJump = jump ?? openingState.autoJump;
   const activeJumpMessageId = activeJump?.messageId ?? null;
+  const selectJumpMessageInRows = useMemo(
+    () => (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) =>
+      rows.some(({ item }) => {
+        if (String(item.id) === String(activeJumpMessageId)) return true;
+        if (item.type === "user_message" || item.type === "assistant_message") {
+          return item.messageId === activeJumpMessageId;
+        }
+        return false;
+      }),
+    [activeJumpMessageId],
+  );
+  const jumpMessageInRows = useQuietVisibleTurnItemsValue(
+    activeJumpMessageId === null ? null : rowsRef,
+    selectJumpMessageInRows,
+  );
   const activeJumpLoaded =
     activeJumpMessageId !== null &&
-    selectedThreadFeed.some((entry) => threadFeedEntryMatchesJumpId(entry, activeJumpMessageId));
+    (selectedThreadFeed !== undefined
+      ? selectedThreadFeed.some(
+          (entry) =>
+            threadFeedEntryMatchesJumpId(entry, activeJumpMessageId) ||
+            threadFeedEntryMatchesSource(entry, activeJumpMessageId),
+        )
+      : props.pendingCreationMessage?.messageId === activeJumpMessageId || jumpMessageInRows);
   const historyForJump = props.historyControls;
   if (
     jump === null &&
@@ -1249,7 +1421,6 @@ function ThreadDetailBody(
     jump,
     selectedThreadKey,
   ]);
-
   // Cross-device scroll position persistence: only records after the user moves the feed
   // (or after a new-answer landing settles), and flushes immediately on blur/unmount/switch.
   const scrollSaveDirtyRef = useRef(false);
@@ -1353,23 +1524,55 @@ function ThreadDetailBody(
     };
   }, []);
 
-  // A queued-run edit, question or approval owns the composer, and its send carries no fresh session.
-  const freshSessionAvailable =
+  const canRunThreadCommand =
     !props.draftMode &&
     props.canOperateThread &&
     props.queuedRunEdit === null &&
     props.activePendingApproval === null &&
-    props.activePendingUserInput === null &&
+    props.activePendingUserInput === null;
+  const { fork, busy: forking } = useForkFromRun(props.environmentId, props.selectedThread.title);
+  const forkTargetAtom = environmentThreadDetails.latestForkTargetAtom(
+    canRunThreadCommand ? props.selectedThreadDetailRef : null,
+  );
+  const forkTarget = useAtomValue(forkTargetAtom);
+  const forkLatest = async (consumeCommand: () => boolean) => {
+    const stillOnSourcePage = watchShownPage();
+    const target = await resolveLatestForkTarget(
+      appAtomRegistry,
+      forkTargetAtom,
+      threadEnvironment.loadEarlierHistory,
+    );
+    if (
+      !stillOnSourcePage() ||
+      !props.selectedThreadDetailRef ||
+      getQueuedRunEdit(selectedThreadKey)
+    )
+      return;
+    const pending = appAtomRegistry.get(
+      environmentThreadDetails.pendingRequestsAtom(props.selectedThreadDetailRef),
+    );
+    if (pending?.approvals.length || pending?.userInputs.length) return;
+    if (!target) Dialog.alert(messages(FORK_UNAVAILABLE));
+    else if (consumeCommand()) fork(target);
+  };
+  const freshSessionAvailable =
+    canRunThreadCommand &&
     props.selectedThread.latestRun != null &&
     props.serverConfig?.environment.capabilities.freshContext === true;
+  const rowsHaveCompactableMessage = useQuietVisibleTurnItemsValue(
+    rowsRef,
+    selectHasCompactableMessage,
+  );
   const hasCompactableConversation =
-    selectedThreadFeed.some(
-      (entry) =>
-        entry.type === "message" &&
-        entry.message.role === "user" &&
-        ((entry.message.attachments?.length ?? 0) > 0 ||
-          entry.message.text.trim().toLowerCase() !== "/compact"),
-    ) ||
+    (selectedThreadFeed !== undefined
+      ? selectedThreadFeed.some(
+          (entry) =>
+            entry.type === "message" &&
+            entry.message.role === "user" &&
+            ((entry.message.attachments?.length ?? 0) > 0 ||
+              entry.message.text.trim().toLowerCase() !== "/compact"),
+        )
+      : rowsHaveCompactableMessage) ||
     (props.historyControls?.hasMoreHistory === true &&
       props.selectedThread.latestUserMessageAt !== null);
   const composerOverlapHeight =
@@ -1453,13 +1656,9 @@ function ThreadDetailBody(
       : !keyboardStateSuspect;
   const estimatedOverlayHeight = composerOverlapHeight;
   const contentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
-  const onComposerLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      // The composer already animates its measured height on each layout.
-      contentInsetEndAdjustment.set(event.nativeEvent.layout.height);
-    },
-    [contentInsetEndAdjustment],
-  );
+  const composerOverlayRef = useAnimatedRef<Animated.View>();
+  const composerRowRef = useAnimatedRef<Animated.View>();
+  const composerRowHeight = useSharedValue(0);
   // Android lays the screen out below its opaque header and reports a zero
   // header height, so the window height overstates the room by the header.
   const [screenHeight, setScreenHeight] = useState<number | null>(null);
@@ -1473,10 +1672,39 @@ function ThreadDetailBody(
   };
   const screenAreaHeight = screenHeight ?? windowHeight;
   const draftViewportHeight = screenAreaHeight - navigationHeaderHeight - liveKeyboardHeight;
+  const { height: keyboardTranslation, progress: keyboardProgress } =
+    useReanimatedKeyboardAnimation();
+  // Match KeyboardStickyView's translation so the menu stays below the header as the keyboard moves.
+  const commandMenuStyle = useAnimatedStyle(() => {
+    const keyboardOffset = keyboardStickyEnabled
+      ? keyboardTranslation.value + keyboardProgress.value * composerKeyboardOffset
+      : 0;
+    const composerTop =
+      screenAreaHeight + keyboardOffset - controlInsets.bottom - liveComposerHeight.value;
+    return { maxHeight: Math.max(0, composerTop - navigationHeaderHeight - 12) };
+  });
+  // A send keeps the JS thread busy, so the composer's layout events arrive late, and the feed
+  // caught up on its collapse in one jump after the keyboard had closed. Follow the editor row's
+  // animated height on the UI thread instead; it leads the measured layout by a frame.
+  const measureComposerOverlay = () => {
+    "worklet";
+    const overlay = measure(composerOverlayRef);
+    if (overlay === null) return;
+    const row = measure(composerRowRef);
+    contentInsetEndAdjustment.set(
+      overlay.height + (row === null ? 0 : composerRowHeight.get() - row.height),
+    );
+  };
+  useAnimatedReaction(
+    () => composerRowHeight.get(),
+    (height, previous) => {
+      if (!questionInFlow && previous !== null && height !== previous) measureComposerOverlay();
+    },
+    [questionInFlow],
+  );
   // The question card reads the keyboard frame on the UI thread, in the same frame the sticky
   // view translates, so it gets the full height while the keyboard is closed and never crosses
   // the header while the keyboard moves.
-  const { height: keyboardTranslation } = useReanimatedKeyboardAnimation();
   const pendingUserInputMaxHeight = useDerivedValue(() =>
     derivePendingUserInputMaxHeight({
       windowHeight: screenAreaHeight,
@@ -1510,7 +1738,7 @@ function ThreadDetailBody(
   const usageLimitsOpen = usageLimitsReport !== null && activeUserInputRequestId === null;
   const [usageLimitsLayout, setUsageLimitsLayout] = useState({ overlay: 0, panel: 0 });
   const handleComposerOverlayLayout = (event: LayoutChangeEvent) => {
-    if (!questionInFlow) onComposerLayout(event);
+    if (!questionInFlow) scheduleOnUI(measureComposerOverlay);
     if (!usageLimitsOpen) return;
     const overlay = event.nativeEvent.layout.height;
     setUsageLimitsLayout((current) =>
@@ -1680,12 +1908,19 @@ function ThreadDetailBody(
       ? null
       : { width: Math.max(0, columnWidth - controlInsets.left - controlInsets.right) };
   const selectedInstanceId = props.selectedThread.modelSelection.instanceId;
+  const retainedSkillMentions = useAtomValue(
+    serverEnvironment.skillMentionsAtom(props.environmentId),
+  );
   const selectedProviderSkills = (() => {
     const provider = props.serverConfig?.providers.find(
       (candidate) => candidate.instanceId === selectedInstanceId,
     );
     return provider
-      ? resolveProviderSkillsForCwd(provider, props.threadCwd ?? props.projectWorkspaceRoot)
+      ? resolveProviderMentionSkillsForCwd(
+          provider,
+          props.threadCwd ?? props.projectWorkspaceRoot,
+          retainedSkillMentions,
+        )
       : [];
   })();
 
@@ -1701,9 +1936,18 @@ function ThreadDetailBody(
   ) => {
     const scope = threadScope.current.signal;
     const targetThreadKey = selectedThreadKey;
-    const hasUserMessage = selectedThreadFeed.some(
-      (entry) => entry.type === "message" && entry.message.role === "user",
-    );
+    const hasUserMessage =
+      selectedThreadFeed !== undefined
+        ? selectedThreadFeed.some(
+            (entry) => entry.type === "message" && entry.message.role === "user",
+          )
+        : props.pendingCreationMessage != null ||
+          (props.selectedThreadDetailRef !== null &&
+            appAtomRegistry
+              .get(
+                environmentThreadDetails.quietVisibleTurnItemsAtom(props.selectedThreadDetailRef),
+              )
+              .some(({ item }) => item.type === "user_message"));
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
     const approvalsToDecline = props.activePendingApprovals;
@@ -1746,6 +1990,7 @@ function ThreadDetailBody(
         scope.aborted ||
         Platform.OS !== "ios" ||
         !hasUserMessage ||
+        !isAtEnd ||
         !KeyboardController.isVisible()
       )
         return;
@@ -1824,11 +2069,8 @@ function ThreadDetailBody(
     !composerSlotHidden &&
     !props.isSavingQueuedEdit &&
     !props.draftMode?.interactionLocked &&
-    !(
-      voiceInputSession.ownerKey === props.composerDraftKey &&
-      voiceInputBlocksSubmission(voiceInputSession.controller.currentState)
-    );
-  const handleCiteAssistantText = (citation: AssistantCitation) => {
+    pendingSendOwnerKey !== props.composerDraftKey;
+  const handleCiteAssistantText = useStableCallback((citation: AssistantCitation) => {
     if (!canCiteAssistantText || props.composerDraftKey === null) return;
     const target = captureComposerDraftInsertion(props.composerDraftKey);
     const prefix = target.start > 0 && !/\s/.test(target.text[target.start - 1]!) ? " " : "";
@@ -1843,9 +2085,9 @@ function ThreadDetailBody(
     }
     insertComposerDraftText(props.composerDraftKey, value, target);
     composerEditorRef.current?.focus();
-  };
+  });
 
-  const handleUseArtifactTemplate = (template: CodexArtifactTemplate) => {
+  const handleUseArtifactTemplate = useStableCallback((template: CodexArtifactTemplate) => {
     const draftMessage =
       props.composerDraftKey === null ? "" : getComposerDraftSnapshot(props.composerDraftKey).text;
     const nextDraft = appendCodexArtifactTemplateUsePrompt(draftMessage, template);
@@ -1854,7 +2096,7 @@ function ThreadDetailBody(
       composerEditorRef.current?.focus();
       composerEditorRef.current?.setSelection({ start: nextDraft.length, end: nextDraft.length });
     });
-  };
+  });
 
   const scrollToEnd = () => {
     setEndFollowResetEpoch((current) => current + 1);
@@ -1962,6 +2204,18 @@ function ThreadDetailBody(
     feedTouchStartRef.current = null;
   };
 
+  const openAgents = () => {
+    Keyboard.dismiss();
+    if (props.onOpenAgentsInspector) {
+      props.onOpenAgentsInspector();
+      return;
+    }
+    navigation.navigate("ThreadAgents", {
+      environmentId: props.environmentId,
+      threadId: props.selectedThread.id,
+    });
+  };
+
   const floatingWorkingControl = (
     <FloatingWorkingControl
       colorScheme={isDarkMode ? "dark" : "light"}
@@ -1981,6 +2235,8 @@ function ThreadDetailBody(
       onScrollToEnd={handleScrollToEnd}
       onStepMessage={handleStepMessage}
       onSettleMessageStep={handleSettleMessageStep}
+      agents={agentsSegment}
+      onOpenAgents={openAgents}
       queuedCount={queuedCount}
       onOpenQueue={() => {
         Keyboard.dismiss();
@@ -1991,6 +2247,87 @@ function ThreadDetailBody(
       }}
     />
   );
+
+  const feedProps = {
+    toolCallVisibility,
+    thinkingVisibility,
+    thinkingDisclosureEpoch,
+    toolCallDisclosureEpoch,
+    expandThinkingByDefault,
+    expandToolCallsByDefault,
+    expandInlineAssetsByDefault,
+    globalExpandToolCallsByDefault,
+    onSetThreadToolCallsExpanded: toolCallsVisible ? handleSetThreadToolCallsExpanded : undefined,
+    onSetGlobalToolCallsExpanded: toolCallsVisible ? handleSetGlobalToolCallsExpanded : undefined,
+    workLogScrollHeight,
+    windowsHost: props.serverConfig?.environment.platform.os === "windows",
+    environmentId: props.environmentId,
+    threadId: props.selectedThread.id,
+    detailRef: props.selectedThreadDetailRef,
+    workspaceRoot: props.threadCwd,
+    childThreadInputs,
+    onOpenAgents: hasSubagents ? openAgents : undefined,
+    pendingHandoff: props.pendingHandoff,
+    statusLines,
+    footer: props.missingWorkspace ? (
+      <MissingWorkspaceCard thread={props.selectedThread} workspace={props.missingWorkspace} />
+    ) : null,
+    worktreeSetup: props.worktreeSetup,
+    preparingWorktree:
+      props.creationState?.kind === "preparing" &&
+      props.creationState.preparingWorktree &&
+      !props.worktreeSetup,
+    queuedMessages: props.queuedMessages,
+    dispatchingMessageId: props.dispatchingMessageId,
+    // A native subagent has no composer to edit a pending message in;
+    // Cancel on the edit banner would discard it.
+    onEditPendingMessage:
+      isProviderSubagent || pendingMessageEditBlocked ? null : handleEditPendingMessage,
+    contentPresentation: props.contentPresentation,
+    syncing: props.syncing,
+    threadTitle: props.selectedThread.title,
+    latestRun: props.activityRun,
+    activeWorkStartedAt: props.activeWorkStartedAt,
+    runlessWorkActive: props.runlessWorkActive ?? false,
+    listRef,
+    freeze,
+    anchorMessageId,
+    openAtLastUserMessage,
+    jump: activeJumpLoaded ? activeJump : null,
+    jumpPending: activeJump !== null || (!openingState.resolved && !props.draftMode),
+    endFollowResetEpoch,
+    onJumpedToMessage: handleJumpedToMessage,
+    onUserScroll: handleFeedUserScroll,
+    onScrollActivity: handleFeedScrollActivity,
+    messageStepRef,
+    viewReaderRef: feedViewReaderRef,
+    contentInsetEndAdjustment: combinedContentInsetEndAdjustment,
+    keyboardOffset: composerKeyboardOffset,
+    sendingWithKeyboard,
+    fitShortFeedToViewport: questionInFlow && !isKeyboardVisible,
+    contentBottomInset: questionInFlow
+      ? 0
+      : estimatedOverlayHeight +
+        (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP),
+    contentMaxWidth,
+    historyControls: props.historyControls,
+    contentSideInsets: deriveContentSideInsets(nativeMetrics),
+    layoutVariant,
+    usesAutomaticContentInsets: props.usesAutomaticContentInsets,
+    onHeaderMaterialVisibilityChange: props.onHeaderMaterialVisibilityChange,
+    onIsAtEndChange: handleIsAtEndChange,
+    skills: selectedProviderSkills,
+    onCiteAssistantText: canCiteAssistantText ? handleCiteAssistantText : undefined,
+    onAttachPreviewFile:
+      props.canOperateThread &&
+      !isProviderSubagent &&
+      !composerSlotHidden &&
+      !props.isSavingQueuedEdit &&
+      props.composerDraftKey !== null
+        ? props.onAttachPreviewFile
+        : undefined,
+    onUseArtifactTemplate: handleUseArtifactTemplate,
+  } satisfies Omit<ComponentProps<typeof ThreadFeed>, "feed">;
 
   return (
     <View className="flex-1" onLayout={handleScreenLayout} onTouchStart={recordClientViewGesture}>
@@ -2032,92 +2369,14 @@ function ThreadDetailBody(
             <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
               <ColumnWidth width={columnWidth}>
                 <McpServerIconsProvider environmentId={props.environmentId}>
-                  <ThreadFeed
-                    toolCallVisibility={toolCallVisibility}
-                    thinkingVisibility={thinkingVisibility}
-                    thinkingDisclosureEpoch={thinkingDisclosureEpoch}
-                    toolCallDisclosureEpoch={toolCallDisclosureEpoch}
-                    expandThinkingByDefault={expandThinkingByDefault}
-                    expandToolCallsByDefault={expandToolCallsByDefault}
-                    expandInlineAssetsByDefault={expandInlineAssetsByDefault}
-                    globalExpandToolCallsByDefault={globalExpandToolCallsByDefault}
-                    onSetThreadToolCallsExpanded={
-                      toolCallsVisible ? handleSetThreadToolCallsExpanded : undefined
-                    }
-                    onSetGlobalToolCallsExpanded={
-                      toolCallsVisible ? handleSetGlobalToolCallsExpanded : undefined
-                    }
-                    workLogScrollHeight={workLogScrollHeight}
-                    environmentId={props.environmentId}
-                    threadId={props.selectedThread.id}
-                    detailRef={props.selectedThreadDetailRef}
-                    workspaceRoot={props.threadCwd}
-                    feed={props.selectedThreadFeed}
-                    pendingHandoff={props.pendingHandoff}
-                    statusLines={statusLines}
-                    footer={
-                      props.missingWorkspace ? (
-                        <MissingWorkspaceCard
-                          thread={props.selectedThread}
-                          workspace={props.missingWorkspace}
-                        />
-                      ) : null
-                    }
-                    worktreeSetup={props.worktreeSetup}
-                    preparingWorktree={
-                      props.creationState?.kind === "preparing" &&
-                      props.creationState.preparingWorktree &&
-                      !props.worktreeSetup
-                    }
-                    queuedMessages={props.queuedMessages}
-                    dispatchingMessageId={props.dispatchingMessageId}
-                    // A native subagent has no composer to edit a pending message in;
-                    // Cancel on the edit banner would discard it.
-                    onEditPendingMessage={
-                      isProviderSubagent || pendingMessageEditBlocked
-                        ? null
-                        : handleEditPendingMessage
-                    }
-                    contentPresentation={props.contentPresentation}
-                    syncing={props.syncing}
-                    threadTitle={props.selectedThread.title}
-                    latestRun={props.activityRun}
-                    activeWorkStartedAt={props.activeWorkStartedAt}
-                    runlessWorkActive={props.runlessWorkActive ?? false}
-                    listRef={listRef}
-                    freeze={freeze}
-                    anchorMessageId={anchorMessageId}
-                    jump={activeJumpLoaded ? activeJump : null}
-                    jumpPending={
-                      activeJump !== null || (!openingState.resolved && !props.draftMode)
-                    }
-                    endFollowResetEpoch={endFollowResetEpoch}
-                    onJumpedToMessage={handleJumpedToMessage}
-                    onUserScroll={handleFeedUserScroll}
-                    onScrollActivity={handleFeedScrollActivity}
-                    messageStepRef={messageStepRef}
-                    viewReaderRef={feedViewReaderRef}
-                    contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
-                    keyboardOffset={composerKeyboardOffset}
-                    sendingWithKeyboard={sendingWithKeyboard}
-                    fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
-                    contentBottomInset={
-                      questionInFlow
-                        ? 0
-                        : estimatedOverlayHeight +
-                          (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP)
-                    }
-                    contentMaxWidth={contentMaxWidth}
-                    historyControls={props.historyControls}
-                    contentSideInsets={deriveContentSideInsets(nativeMetrics)}
-                    layoutVariant={layoutVariant}
-                    usesAutomaticContentInsets={props.usesAutomaticContentInsets}
-                    onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
-                    onIsAtEndChange={handleIsAtEndChange}
-                    skills={selectedProviderSkills}
-                    onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
-                    onUseArtifactTemplate={handleUseArtifactTemplate}
-                  />
+                  {props.selectedThreadFeed !== undefined ? (
+                    <ThreadFeed {...feedProps} feed={props.selectedThreadFeed} />
+                  ) : (
+                    <ThreadTimelineFeed
+                      {...feedProps}
+                      pendingCreationMessage={props.pendingCreationMessage ?? null}
+                    />
+                  )}
                 </McpServerIconsProvider>
               </ColumnWidth>
             </WorkspaceMutationIdProvider>
@@ -2204,7 +2463,11 @@ function ThreadDetailBody(
               {/* No paddingTop here: the overlay's measured height becomes the
                 list's bottom inset, so any padding above the pill/composer
                 pushes the resting content floor up by the same amount. */}
-              <View onLayout={handleComposerOverlayLayout} className="w-full">
+              <Animated.View
+                ref={composerOverlayRef}
+                onLayout={handleComposerOverlayLayout}
+                className="w-full"
+              >
                 <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
                   {questionInFlow ? floatingWorkingControl : null}
                   <ComposerPanels
@@ -2463,6 +2726,7 @@ function ThreadDetailBody(
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}
+                        commandMenuStyle={commandMenuStyle}
                         connectionState={props.connectionStateLabel}
                         environmentLabel={props.environmentLabel}
                         selectedThread={props.selectedThread}
@@ -2470,19 +2734,13 @@ function ThreadDetailBody(
                         hasCompactableConversation={
                           hasCompactableConversation && !props.isCompacting
                         }
+                        onForkLatest={forkTarget && !forking ? forkLatest : undefined}
                         {...(freshSessionAvailable
                           ? {
                               onFreshSession: () => setFreshSessionPending(selectedThreadKey, true),
                             }
                           : {})}
-                        offersSideChat={
-                          props.offersSideChat &&
-                          !props.draftMode &&
-                          props.canOperateThread &&
-                          props.queuedRunEdit === null &&
-                          props.activePendingApproval === null &&
-                          props.activePendingUserInput === null
-                        }
+                        offersSideChat={props.offersSideChat && canRunThreadCommand}
                         serverConfig={props.serverConfig}
                         queueCount={props.selectedThreadQueueCount}
                         activeThreadBusy={props.activeThreadBusy}
@@ -2524,6 +2782,8 @@ function ThreadDetailBody(
                               }
                         }
                         bottomInset={composerBottomInset}
+                        rowRef={composerRowRef}
+                        rowHeight={composerRowHeight}
                         onChangeDraftMessage={props.onChangeDraftMessage}
                         onPickDraftMedia={props.onPickDraftMedia}
                         onPickDraftFiles={props.onPickDraftFiles}
@@ -2541,7 +2801,7 @@ function ThreadDetailBody(
                     </>
                   )}
                 </View>
-              </View>
+              </Animated.View>
             </Animated.View>
           </ComposerPopoverHost>
         </KeyboardStickyView>

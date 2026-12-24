@@ -1,9 +1,6 @@
-import {
-  CommandId,
-  MessageId,
-  type OrchestrationV2ProviderFailure,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { resolveInstanceRoutingTier } from "@t3tools/shared/modelRouting";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

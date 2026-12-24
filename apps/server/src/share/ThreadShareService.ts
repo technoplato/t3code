@@ -1,24 +1,8 @@
 import * as NodeOS from "node:os";
 
-import {
-  type OrchestrationV2ConversationMessage,
-  type ThreadId,
-  type ThreadShareChapter,
-  ThreadShareError,
-  type ThreadShareFeedbackInput,
-  type ThreadShareFeedbackResult,
-  type ThreadShareHighlight,
-  type ThreadShareListInput,
-  type ThreadShareListResult,
-  type ThreadShareOgCardSummary,
-  type ThreadSharePublishInput,
-  type ThreadSharePublishResult,
-  type ThreadShareRecord,
-  type ThreadShareRevokeInput,
-  type ThreadShareRevokeResult,
-  type ThreadShareUpdateInput,
-  type ThreadShareVisibility,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
+import { type ThreadShareChapter, ThreadShareError, type ThreadShareFeedbackInput, type ThreadShareFeedbackResult, type ThreadShareHighlight, type ThreadShareListInput, type ThreadShareListResult, type ThreadShareOgCardSummary, type ThreadSharePublishInput, type ThreadSharePublishResult, type ThreadShareRecord, type ThreadShareRevokeInput, type ThreadShareRevokeResult, type ThreadShareUpdateInput, type ThreadShareVisibility } from "@t3tools/contracts/threadShare";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   renderThreadShareOgSvg,

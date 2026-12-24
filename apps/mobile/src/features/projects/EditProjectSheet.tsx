@@ -8,11 +8,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import {
-  AuthOrchestrationOperateScope,
-  ProjectIconColor,
-  type ProjectIconOverride,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { ProjectIconColor, type ProjectIconOverride } from "@t3tools/contracts/project";
 import { projectMonogram } from "@t3tools/shared/projectMonogram";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";

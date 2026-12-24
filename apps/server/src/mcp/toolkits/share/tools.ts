@@ -1,17 +1,6 @@
-import {
-  MessageId,
-  OrchestratorMcpFailure,
-  ThreadId,
-  ThreadShareArtKind,
-  ThreadShareArtPalette,
-  ThreadShareFeedbackResult,
-  ThreadShareListResult,
-  ThreadShareMode,
-  ThreadSharePublishResult,
-  ThreadShareRevokeResult,
-  ThreadShareVisibility,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+import { MessageId, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ThreadShareArtKind, ThreadShareArtPalette, ThreadShareFeedbackResult, ThreadShareListResult, ThreadShareMode, ThreadSharePublishResult, ThreadShareRevokeResult, ThreadShareVisibility } from "@t3tools/contracts/threadShare";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 

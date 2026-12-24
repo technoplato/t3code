@@ -1,4 +1,5 @@
-import { MessageId, type OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ChatMessage } from "../types";

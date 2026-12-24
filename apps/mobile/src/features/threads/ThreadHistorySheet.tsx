@@ -14,12 +14,9 @@ import {
   type ThreadHistoryFilterKey,
   type ThreadHistorySortOrder,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
-import {
-  EnvironmentId,
-  ThreadId,
-  type ScopedThreadRef,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Haptics from "expo-haptics";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";

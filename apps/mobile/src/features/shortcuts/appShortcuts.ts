@@ -1,5 +1,9 @@
 import type { Action } from "expo-quick-actions";
-import { type M, mSource, msg } from "gt-react-native";
+import { type M, msg } from "gt-react-native";
+import type { NavigationState } from "@react-navigation/native";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { mSource } from "gt-react-native";
 
 export const NEW_CHAT_SHORTCUT_ID = "new-task";
 export const NEW_CHAT_SHORTCUT_HREF = "/new";

@@ -1,11 +1,6 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import {
-  type DesktopBridge,
-  type DesktopPrepareMediaDragInput,
-  type DesktopStartMediaDragInput,
-  EnvironmentId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopBridge, DesktopPrepareMediaDragInput, DesktopStartMediaDragInput } from "@t3tools/contracts/ipc";
 import { markdownTree } from "~/markdown/wordsHast";
 import { describe, expect, it, vi } from "vite-plus/test";
 

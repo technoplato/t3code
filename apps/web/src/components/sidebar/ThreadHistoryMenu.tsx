@@ -23,13 +23,9 @@ import {
   type ThreadHistoryFilterKey,
   type ThreadHistorySortOrder,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
-import {
-  EnvironmentId,
-  ThreadId,
-  type OrchestrationV2ThreadHistoryPreview,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";

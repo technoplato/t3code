@@ -1,10 +1,6 @@
-import type {
-  AssetResource,
-  ChatAttachment,
-  EnvironmentId,
-  MessageId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { mSource, msg, type M } from "gt-i18n";
 import { imageMimeType } from "@t3tools/shared/image";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";

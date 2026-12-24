@@ -1,9 +1,5 @@
-import {
-  LimitAccountSort,
-  LimitAccountsView,
-  type ServerProviderUsageWindow,
-  type SyncedLimitAccountsView,
-} from "@t3tools/contracts";
+import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
+import { LimitAccountSort, LimitAccountsView, type SyncedLimitAccountsView } from "@t3tools/contracts/settings";
 import {
   displayLimitWindows,
   type LimitAccount,

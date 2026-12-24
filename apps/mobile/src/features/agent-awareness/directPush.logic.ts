@@ -1,4 +1,5 @@
-import type { DirectPushPlatform, OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import type { DirectPushPlatform } from "@t3tools/contracts/directPush";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 function toEpochMs(value: DateTime.Utc | null | undefined): number | null {

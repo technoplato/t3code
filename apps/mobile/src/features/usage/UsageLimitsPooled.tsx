@@ -1,7 +1,7 @@
 import { usageLimitsShowUsedAtom } from "../../state/preferences";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
@@ -105,16 +105,18 @@ function AccountChip({ email }: { readonly email: string }) {
   );
 }
 
-// Same gap-and-tick as the Limits rows: two clipped copies of the segment leave a see-through gap.
+// Same gap-and-tick as the Limits rows; labeled pooled bars use edge notches to stay off text.
 function PaceGap({
   timeLeft,
   initialWidth = 0,
   children,
+  notched = false,
 }: {
   readonly timeLeft: number | null;
   /** The width already known when a drop remounts the bar, so the mark draws in its first frame. */
   readonly initialWidth?: number;
   readonly children: ReactNode;
+  readonly notched?: boolean;
 }) {
   const [width, setWidth] = useState(initialWidth);
   const tickX =
@@ -127,7 +129,7 @@ function PaceGap({
       className="absolute inset-0"
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
     >
-      {tickX === null
+      {tickX === null || notched
         ? children
         : (
             [
@@ -145,7 +147,21 @@ function PaceGap({
               </View>
             </View>
           ))}
-      {tickX !== null ? (
+      {tickX !== null && notched ? (
+        (["top", "bottom"] as const).map((edge) => (
+          <View
+            key={edge}
+            className={
+              edge === "top"
+                ? "absolute top-0 h-1.5 w-1.5 items-center rounded-b-[2px] bg-grouped-card py-px"
+                : "absolute bottom-0 h-1.5 w-1.5 items-center rounded-t-[2px] bg-grouped-card py-px"
+            }
+            style={{ left: tickX - 3 }}
+          >
+            <View className="w-0.5 flex-1 rounded-full bg-foreground" />
+          </View>
+        ))
+      ) : tickX !== null ? (
         <View
           className="absolute top-0.5 bottom-0.5 w-0.5 rounded-full bg-foreground"
           style={{ left: tickX - 1 }}
@@ -184,6 +200,7 @@ function AccountSegment({
     >
       {size.width > 0 && size.height > 0 ? (
         // Numeric canvas dimensions clear Android SVG geometry cached before a segment resized.
+        // The shapes are numeric too: iOS resolves percentages against the canvas size it first drew.
         <Svg width={size.width} height={size.height} accessible={false}>
           <Defs>
             <Pattern id={patternId} width={6} height={6} patternUnits="userSpaceOnUse">
@@ -191,16 +208,22 @@ function AccountSegment({
             </Pattern>
           </Defs>
           <Rect
-            width={`${usageLimitDisplayPercent(remaining, showUsed)}%`}
-            height="100%"
+            width={(size.width * usageLimitDisplayPercent(remaining, showUsed)) / 100}
+            height={size.height}
             fill={color}
             opacity={solid ? 0.85 : 0.35}
           />
           {refillPercent > 0 ? (
             <Rect
-              x={`${showUsed ? Math.max(0, 100 - remaining - refillPercent) : 100 - Math.min(100 - remaining, refillPercent)}%`}
-              width={`${Math.min(100 - remaining, refillPercent)}%`}
-              height="100%"
+              x={
+                (size.width *
+                  (showUsed
+                    ? Math.max(0, 100 - remaining - refillPercent)
+                    : 100 - Math.min(100 - remaining, refillPercent))) /
+                100
+              }
+              width={(size.width * Math.min(100 - remaining, refillPercent)) / 100}
+              height={size.height}
               fill={`url(#${patternId})`}
             />
           ) : null}
@@ -559,6 +582,8 @@ function PoolWindowCard({
                 />
               );
             const { account, window } = member;
+            const remaining = remainingPercent(window);
+            const used = usageLimitDisplayPercent(remaining, true);
             const timeLeft = paceRemainingPercent(window, now);
             const credits = account.limits.resetCredits?.availableCount ?? 0;
             const resetsIn = resetLabels(window, now, m)?.compact;
@@ -573,19 +598,29 @@ function PoolWindowCard({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={
-                    timeLeft === null
-                      ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left`
-                      : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ timeLeft }}% of the window left`
+                    showUsed
+                      ? timeLeft === null
+                        ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ used }}% used`
+                        : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ used }}% used, ${{ timeLeft }}% of the window left`
+                      : timeLeft === null
+                        ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining }}% left`
+                        : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining }}% left, ${{ timeLeft }}% of the window left`
                   }
                   accessibilityHint={gt`Show account details`}
                   onPress={() => openAccount(account)}
                   className="flex-1 rounded-md"
                 >
-                  <PaceGap timeLeft={timeLeft} initialWidth={segmentSize.width}>
+                  <PaceGap
+                    timeLeft={
+                      timeLeft === null ? null : usageLimitDisplayPercent(timeLeft, showUsed)
+                    }
+                    initialWidth={segmentSize.width}
+                    notched
+                  >
                     <View className="absolute inset-0 rounded-md bg-subtle" />
                     <View className="absolute inset-0 overflow-hidden rounded-md">
                       <AccountSegment
-                        remaining={remainingPercent(window)}
+                        remaining={remaining}
                         color={normalizeProviderAccentColor(account.accentColor) ?? color}
                         refillPercent={window.resetsAt ? member.refillPercent : 0}
                         initialSize={segmentSize}
@@ -608,7 +643,7 @@ function PoolWindowCard({
                           </Text>
                         )}
                         <Text className="text-sm font-t3-bold tabular-nums text-foreground">
-                          {remainingPercent(window)}%
+                          {usageLimitDisplayPercent(remaining, showUsed)}%
                         </Text>
                       </View>
                       {inlineReset && (resetsIn || credits) ? (

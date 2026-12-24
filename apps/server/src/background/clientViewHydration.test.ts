@@ -1,12 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  AuthSessionId,
-  type ClientView,
-  EnvironmentId,
-  type OrchestrationV2TurnItem,
-  RpcClientId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { ClientView } from "@t3tools/contracts/background";
+import { AuthSessionId, EnvironmentId, RpcClientId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 import {

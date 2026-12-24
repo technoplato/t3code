@@ -1,5 +1,5 @@
+import { UsageProviderKind } from "@t3tools/contracts/usage";
 import { LimitAccountsView } from "@t3tools/client-runtime/state/usage-limit-accounts";
-import { UsageProviderKind } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 import { getLocalStorageItem, setLocalStorageItem } from "../../hooks/useLocalStorage";

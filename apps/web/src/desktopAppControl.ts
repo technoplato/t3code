@@ -1,16 +1,8 @@
 /* oxlint-disable t3code/no-untranslated-copy -- local desktop control socket protocol summaries returned to CLI/automation callers */
-import {
-  DESKTOP_APP_ACTIVATION_PROTOCOL_VERSION,
-  isListedThreadLineage,
-  type DesktopAppActivationErrorCode,
-  type DesktopAppActivationFailure,
-  type DesktopAppControlCommand,
-  type DesktopAppControlRequest,
-  type DesktopAppControlSuccess,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DESKTOP_APP_ACTIVATION_PROTOCOL_VERSION, type DesktopAppActivationErrorCode, type DesktopAppActivationFailure, type DesktopAppControlCommand, type DesktopAppControlRequest, type DesktopAppControlSuccess } from "@t3tools/contracts/desktopAppActivation";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import type { WorkLogScrollHeight } from "@t3tools/contracts/settings";
 import type {
   EnvironmentProject,

@@ -1,10 +1,11 @@
-import type { EnvironmentMachineKind } from "@t3tools/contracts";
+import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { msg, useMessages, type Msg } from "gt-react-native";
 
-import { ENVIRONMENT_MACHINE_SYMBOLS } from "./environmentMachineSymbols";
-import { SymbolView } from "./ui/AppSymbol";
+import { SymbolView, type AppSymbolName } from "./ui/AppSymbol";
 
-export { ENVIRONMENT_MACHINE_SYMBOLS };
+export const ENVIRONMENT_MACHINE_SYMBOLS: typeof MACHINE_SYMBOLS &
+  Record<EnvironmentMachineKind, AppSymbolName> = MACHINE_SYMBOLS;
 
 const ENVIRONMENT_MACHINE_KIND_LABELS: Record<EnvironmentMachineKind, string | Msg> = {
   server: msg({ context: "machine type" })`Server`,

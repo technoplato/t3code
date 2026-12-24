@@ -4,7 +4,7 @@ import {
   THREAD_MESSAGE_FROM_PARAM,
   THREAD_MESSAGE_LINK_PARAM,
 } from "@t3tools/client-runtime/thread-message-link";
-import type { MessageId } from "@t3tools/contracts";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
 
 import { timelineRowViewItem, type MessagesTimelineRow } from "./MessagesTimeline.logic";
 

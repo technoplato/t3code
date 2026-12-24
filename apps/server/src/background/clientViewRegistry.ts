@@ -1,10 +1,5 @@
-import type {
-  AuthSessionId,
-  ClientActivityIdentity,
-  ClientKind,
-  ClientView,
-  RpcClientId,
-} from "@t3tools/contracts";
+import type { ClientActivityIdentity, ClientKind, ClientView } from "@t3tools/contracts/background";
+import type { AuthSessionId, RpcClientId } from "@t3tools/contracts/baseSchemas";
 
 export const MAX_CLIENT_VIEWS_PER_RPC_CLIENT = 4;
 

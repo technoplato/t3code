@@ -77,7 +77,7 @@ type RowSelectionProps = {
 export function ModelRowContent(
   props: ModelRowProps &
     RowSelectionProps & {
-      readonly labelNumberOfLines: number;
+      readonly subtitleNumberOfLines: number;
     },
 ) {
   const gt = useGT();
@@ -116,6 +116,7 @@ export function ModelRowContent(
                 provider={props.option.providerDriver}
                 displayName={badge.displayName}
                 accentColor={badge.accentColor}
+                badgeText={badge.initials}
                 showBadge
                 surfaceClassName={props.selected ? "border-grouped-card" : "border-screen"}
                 size={20}
@@ -138,7 +139,7 @@ export function ModelRowContent(
                 "min-w-0 shrink text-base text-foreground",
                 props.selected ? "font-t3-semibold" : "font-t3-medium",
               )}
-              numberOfLines={props.labelNumberOfLines}
+              numberOfLines={2}
             >
               {props.option.label}
             </Text>
@@ -170,7 +171,7 @@ export function ModelRowContent(
           {subtitle ? (
             <Text
               className="text-xs text-foreground-muted"
-              numberOfLines={props.labelNumberOfLines}
+              numberOfLines={props.subtitleNumberOfLines}
             >
               {subtitle}
             </Text>

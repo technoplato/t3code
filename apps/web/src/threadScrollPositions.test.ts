@@ -1,4 +1,5 @@
-import { AuthSettingsWriteScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadScrollPositionEntry } from "@t3tools/client-runtime/state/thread-scroll-position";
 import { AsyncResult } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";

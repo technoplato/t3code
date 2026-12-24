@@ -6,7 +6,7 @@ import { HoverEffect } from "../../components/ui/HoverEffect";
 import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { SidebarInboxSortOrder } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import type {

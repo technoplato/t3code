@@ -1,12 +1,12 @@
 import { Toolbar } from "@base-ui/react/toolbar";
-import { type ProviderInstanceId } from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   providerQuota,
   quotaLineFor,
   weeklyResetWindow,
 } from "@t3tools/client-runtime/provider-quota-remaining";
 import { formatWeeklyResetFull } from "@t3tools/shared/usageLimitsCopy";
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, type Dispatch, type SetStateAction, useLayoutEffect, useRef, useState } from "react";
 import { msg, T, useMessages } from "gt-react";
 import { PlusIcon, StarIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
@@ -56,11 +56,121 @@ const PICKER_TOOLTIP_SIDE_OFFSET = 8;
 const RAIL_BUTTON_CLASS_NAME =
   "relative isolate flex w-full cursor-pointer aspect-square items-center justify-center rounded-md transition-colors hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none";
 
+const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
+  entry: ProviderInstanceEntry;
+  instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+  badgeText: string | undefined;
+  now: number;
+  selected: boolean;
+  hovered: boolean;
+  disabledInstanceIds: ReadonlySet<ProviderInstanceId> | undefined;
+  selectableUnavailableInstanceIds: ReadonlySet<ProviderInstanceId> | undefined;
+  getDisabledInstanceTooltip: ((entry: ProviderInstanceEntry) => string) | undefined;
+  messageResolver: MessageResolver;
+  onSelectInstance: (instanceId: ProviderInstanceId | "favorites") => void;
+  setHoveredInstanceId: Dispatch<SetStateAction<ProviderInstanceId | null>>;
+}) {
+  const quotaCopy = useQuotaCopy();
+  const isUnavailable = !isProviderInstancePickerReady(props.entry);
+  const isContextDisabled = props.disabledInstanceIds?.has(props.entry.instanceId) ?? false;
+  const unavailableSelectionIsReachable =
+    props.selectableUnavailableInstanceIds?.has(props.entry.instanceId) ?? false;
+  const isDisabled = (isUnavailable && !unavailableSelectionIsReachable) || isContextDisabled;
+  const showInstanceBadge = shouldShowInstanceBadge(props.entry, props.instanceEntries);
+
+  const parsedQuota = isDisabled ? null : providerQuota(props.entry.snapshot);
+  const quota = parsedQuota ? quotaLineFor(parsedQuota, null, props.now) : null;
+  const weeklyWindow = parsedQuota ? weeklyResetWindow(parsedQuota, props.now) : null;
+  const weeklyResetText =
+    quota && quota._tag !== "Unknown" && weeklyWindow && weeklyWindow.id !== quota.window.id
+      ? formatWeeklyResetFull(weeklyWindow, props.now, props.messageResolver)
+      : null;
+  const quotaText = quota
+    ? [quotaCopy(quota, props.now).full, weeklyResetText].filter(Boolean).join(" · ")
+    : null;
+  const quotaLabel = quotaText
+    ? `${props.entry.displayName} · ${quotaText}`
+    : props.entry.displayName;
+  const tooltip = isUnavailable
+    ? describeUnavailableInstance(props.entry, props.messageResolver)
+    : isContextDisabled
+      ? (props.getDisabledInstanceTooltip?.(props.entry) ?? props.entry.displayName)
+      : quotaLabel;
+
+  const button = (
+    <Toolbar.Button
+      className={cn(
+        RAIL_BUTTON_CLASS_NAME,
+        isDisabled && "opacity-50 cursor-not-allowed hover:bg-transparent",
+      )}
+      data-provider-accent-color={props.entry.accentColor}
+      onClick={() => !isDisabled && props.onSelectInstance(props.entry.instanceId)}
+      onMouseEnter={() => props.setHoveredInstanceId(props.entry.instanceId)}
+      onMouseLeave={() =>
+        props.setHoveredInstanceId((current) =>
+          current === props.entry.instanceId ? null : current,
+        )
+      }
+      onFocus={() => props.setHoveredInstanceId(props.entry.instanceId)}
+      onBlur={() =>
+        props.setHoveredInstanceId((current) =>
+          current === props.entry.instanceId ? null : current,
+        )
+      }
+      disabled={isDisabled}
+      focusableWhenDisabled={!isDisabled}
+      aria-pressed={props.selected}
+      type="button"
+      aria-label={isUnavailable || isContextDisabled ? tooltip : props.entry.displayName}
+      aria-description={quotaText ?? undefined}
+    >
+      <ProviderInstanceIcon
+        driverKind={props.entry.driverKind}
+        displayName={props.entry.displayName}
+        accentColor={props.entry.accentColor}
+        acpRegistryAgentId={props.entry.acpRegistryAgentId}
+        acpRegistryIconUrl={props.entry.acpRegistryIconUrl}
+        showBadge={showInstanceBadge}
+        badgeText={props.badgeText}
+        className="size-6 z-30"
+        iconClassName="size-5"
+        indicatorBackground={
+          props.hovered && !isDisabled
+            ? "var(--muted)"
+            : props.selected
+              ? "var(--background)"
+              : "color-mix(in oklab, var(--muted) 30%, transparent)"
+        }
+        {...(props.entry.accentColor ? { badgeClassName: "h-3 min-w-3 px-0.5 text-5xs" } : {})}
+      />
+      {quota ? <QuotaRailMeter line={quota} /> : null}
+    </Toolbar.Button>
+  );
+
+  const trigger = isDisabled ? <span className="relative block w-full">{button}</span> : button;
+
+  return (
+    <div className="relative w-full" data-model-picker-provider={props.entry.instanceId}>
+      <Tooltip>
+        <TooltipTrigger render={trigger} />
+        <TooltipPopup
+          side={PICKER_TOOLTIP_SIDE}
+          sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
+          align="center"
+        >
+          {tooltip}
+        </TooltipPopup>
+      </Tooltip>
+    </div>
+  );
+});
 export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   selectedInstanceId: ProviderInstanceId | "favorites";
   onSelectInstance: (instanceId: ProviderInstanceId | "favorites") => void;
   onFocusSearch: () => void;
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+  /** Resolved over the picker's full instance list, so the rail matches the rows and trigger. */
+  badgeTextByInstanceId: ReadonlyMap<ProviderInstanceId, string>;
   showFavorites?: boolean;
   disabledInstanceIds?: ReadonlySet<ProviderInstanceId>;
   selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId>;
@@ -70,10 +180,6 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
 }) {
   const m = useMessages();
   const now = useQuotaNow();
-  const quotaCopy = useQuotaCopy();
-  const handleSelect = (instanceId: ProviderInstanceId | "favorites") => {
-    props.onSelectInstance(instanceId);
-  };
   const showFavorites = props.showFavorites ?? true;
   const [hoveredInstanceId, setHoveredInstanceId] = useState<ProviderInstanceId | null>(null);
   const sidebarContentRef = useRef<HTMLDivElement>(null);
@@ -153,109 +259,23 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             </>
           ) : null}
 
-          {props.instanceEntries.map((entry) => {
-            const isUnavailable = !isProviderInstancePickerReady(entry);
-            const isContextDisabled = props.disabledInstanceIds?.has(entry.instanceId) ?? false;
-            const unavailableSelectionIsReachable =
-              props.selectableUnavailableInstanceIds?.has(entry.instanceId) ?? false;
-            const isDisabled =
-              (isUnavailable && !unavailableSelectionIsReachable) || isContextDisabled;
-            const isSelected = props.selectedInstanceId === entry.instanceId;
-            const isHovered = hoveredInstanceId === entry.instanceId;
-            const showInstanceBadge = shouldShowInstanceBadge(entry, props.instanceEntries);
-
-            const parsedQuota = isDisabled ? null : providerQuota(entry.snapshot);
-            const quota = parsedQuota ? quotaLineFor(parsedQuota, null, now) : null;
-            const weeklyWindow = parsedQuota ? weeklyResetWindow(parsedQuota, now) : null;
-            const weeklyResetText =
-              quota &&
-              quota._tag !== "Unknown" &&
-              weeklyWindow &&
-              weeklyWindow.id !== quota.window.id
-                ? formatWeeklyResetFull(weeklyWindow, now, m)
-                : null;
-            const quotaText = quota
-              ? [quotaCopy(quota, now).full, weeklyResetText].filter(Boolean).join(" · ")
-              : null;
-            const quotaLabel = quotaText
-              ? `${entry.displayName} · ${quotaText}`
-              : entry.displayName;
-            const tooltip = isUnavailable
-              ? describeUnavailableInstance(entry, m)
-              : isContextDisabled
-                ? (props.getDisabledInstanceTooltip?.(entry) ?? entry.displayName)
-                : quotaLabel;
-
-            const button = (
-              <Toolbar.Button
-                className={cn(
-                  "relative isolate flex w-full cursor-pointer aspect-square items-center justify-center rounded-md transition-colors hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none",
-                  isDisabled && "opacity-50 cursor-not-allowed hover:bg-transparent",
-                )}
-                data-provider-accent-color={entry.accentColor}
-                onClick={() => !isDisabled && handleSelect(entry.instanceId)}
-                onMouseEnter={() => setHoveredInstanceId(entry.instanceId)}
-                onMouseLeave={() =>
-                  setHoveredInstanceId((current) => (current === entry.instanceId ? null : current))
-                }
-                onFocus={() => setHoveredInstanceId(entry.instanceId)}
-                onBlur={() =>
-                  setHoveredInstanceId((current) => (current === entry.instanceId ? null : current))
-                }
-                disabled={isDisabled}
-                focusableWhenDisabled={!isDisabled}
-                aria-pressed={isSelected}
-                type="button"
-                aria-label={isUnavailable || isContextDisabled ? tooltip : entry.displayName}
-                aria-description={quotaText ?? undefined}
-              >
-                <ProviderInstanceIcon
-                  driverKind={entry.driverKind}
-                  displayName={entry.displayName}
-                  accentColor={entry.accentColor}
-                  acpRegistryAgentId={entry.acpRegistryAgentId}
-                  acpRegistryIconUrl={entry.acpRegistryIconUrl}
-                  showBadge={showInstanceBadge}
-                  className="size-6 z-30"
-                  iconClassName="size-5"
-                  indicatorBackground={
-                    isHovered && !isDisabled
-                      ? "var(--muted)"
-                      : isSelected
-                        ? "var(--background)"
-                        : "color-mix(in oklab, var(--muted) 30%, transparent)"
-                  }
-                  {...(entry.accentColor ? { badgeClassName: "h-3 min-w-3 px-0.5 text-5xs" } : {})}
-                />
-                {quota ? <QuotaRailMeter line={quota} /> : null}
-              </Toolbar.Button>
-            );
-
-            const trigger = isDisabled ? (
-              <span className="relative block w-full">{button}</span>
-            ) : (
-              button
-            );
-
-            return (
-              <div
-                key={entry.instanceId}
-                className="relative w-full"
-                data-model-picker-provider={entry.instanceId}
-              >
-                <Tooltip>
-                  <TooltipTrigger render={trigger} />
-                  <TooltipPopup
-                    side={PICKER_TOOLTIP_SIDE}
-                    sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
-                    align="center"
-                  >
-                    {tooltip}
-                  </TooltipPopup>
-                </Tooltip>
-              </div>
-            );
-          })}
+          {props.instanceEntries.map((entry) => (
+            <ModelPickerSidebarItem
+              key={entry.instanceId}
+              entry={entry}
+              instanceEntries={props.instanceEntries}
+              badgeText={props.badgeTextByInstanceId.get(entry.instanceId)}
+              now={now}
+              selected={props.selectedInstanceId === entry.instanceId}
+              hovered={hoveredInstanceId === entry.instanceId}
+              disabledInstanceIds={props.disabledInstanceIds}
+              selectableUnavailableInstanceIds={props.selectableUnavailableInstanceIds}
+              getDisabledInstanceTooltip={props.getDisabledInstanceTooltip}
+              messageResolver={m}
+              onSelectInstance={props.onSelectInstance}
+              setHoveredInstanceId={setHoveredInstanceId}
+            />
+          ))}
         </div>
       </div>
       {props.onAddProvider ? (

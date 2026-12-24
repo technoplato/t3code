@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 function buildThreadWindowPath(ref: ScopedThreadRef): string {
   return `/${encodeURIComponent(ref.environmentId)}/${encodeURIComponent(ref.threadId)}`;

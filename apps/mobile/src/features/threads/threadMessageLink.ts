@@ -5,7 +5,7 @@ import {
   THREAD_MESSAGE_FROM_PARAM,
   THREAD_MESSAGE_LINK_PARAM,
 } from "@t3tools/client-runtime/thread-message-link";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { requestThreadMessageJump } from "./threadMessageJump";

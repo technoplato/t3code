@@ -1,7 +1,8 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { extractInlinePreviewLinks } from "@t3tools/client-runtime/thread-artifacts";
 import { turnItemOutputImages } from "@t3tools/client-runtime/work-log/item-detail";
 import { workEntryViewedImagePath } from "@t3tools/client-runtime/work-log/presentation";
-import type { ChatAttachment, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { imageMimeType } from "@t3tools/shared/image";
 import type { FilePreviewItem } from "../../components/ui/FilePreviewModal.types";
 import { composerImageGallery } from "../../lib/composerImageGallery";

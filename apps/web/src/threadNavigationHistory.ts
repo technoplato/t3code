@@ -13,11 +13,9 @@ import {
   type ThreadVisit,
   type ThreadVisitDetails,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
-import {
-  AuthSettingsWriteScope,
-  type EnvironmentId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useRef } from "react";

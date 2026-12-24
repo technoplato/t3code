@@ -1,16 +1,9 @@
-import {
-  DEFAULT_MODEL_ROUTING_SETTINGS,
-  type ModelCapabilities,
-  type ModelRoutingSettings,
-  type ModelSelection,
-  ProviderDriverKind,
-  type ProviderInstanceConfig,
-  type ProviderInstanceId,
-  type ProviderRoutingTier,
-  type ServerProvider,
-  type ServerProviderModel,
-  type ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+import type { ModelCapabilities } from "@t3tools/contracts/model";
+import { DEFAULT_MODEL_ROUTING_SETTINGS, type ModelRoutingSettings } from "@t3tools/contracts/modelRouting";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind, type ProviderInstanceConfig, type ProviderInstanceId, type ProviderRoutingTier } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import { antigravityWindowLimitsModel } from "./usageLimits.ts";
 
 export interface KnownModelFamily {

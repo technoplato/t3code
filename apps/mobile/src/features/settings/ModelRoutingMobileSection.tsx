@@ -1,10 +1,4 @@
-import {
-  DEFAULT_MODEL_ROUTING_SETTINGS,
-  type ModelRoutingActionInput,
-  type ModelRoutingSettings,
-  type ModelRoutingStatus,
-  type ModelRoutingStrategy,
-} from "@t3tools/contracts";
+import { DEFAULT_MODEL_ROUTING_SETTINGS, type ModelRoutingActionInput, type ModelRoutingSettings, type ModelRoutingStatus, type ModelRoutingStrategy } from "@t3tools/contracts/modelRouting";
 import { KNOWN_MODEL_FAMILIES } from "@t3tools/shared/modelRouting";
 import { useGT } from "gt-react-native";
 import { useState } from "react";

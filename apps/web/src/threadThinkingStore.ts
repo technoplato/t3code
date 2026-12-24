@@ -3,7 +3,7 @@ import {
   decodeStoredThinkingVisibility,
   type ThreadThinkingPreference,
 } from "@t3tools/client-runtime/work-log/thinking-visibility";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";

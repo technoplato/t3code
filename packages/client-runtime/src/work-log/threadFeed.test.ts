@@ -1,36 +1,41 @@
 import {
+  CheckpointId,
+  CheckpointScopeId,
   EnvironmentId,
   MessageId,
   RuntimeRequestId,
   NodeId,
-  ProviderInstanceId,
-  ProviderDriverKind,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   RunAttemptId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2RunAttempt,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2RunAttempt,
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { v2Projection } from "../state/orchestrationV2TestFixtures.ts";
 import { mergeOlderHistoryIntoProjection } from "../state/threadHistoryMerge.ts";
 import { summarizeToolGroup } from "./presentation.ts";
 import { getQuestionAnswerHistory } from "./userInput.ts";
 import * as DateTime from "effect/DateTime";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildThreadFeed,
+  createWorkRowCopyCoordinator,
   formatItemCopyText,
+  resolveWorkRowCopyText,
   workEntryRowLabel,
   threadFeedCompactionLabels,
   createThreadFeedCache,
+  feedReplyIsInProgress,
   deriveThreadFeedPresentation,
   messageFoldRunId,
-  resetMobileToolCallDisclosures,
   threadFeedEntryMatchesSource,
   type ThreadFeedCache,
   type ThreadFeedEntry,
@@ -143,9 +148,20 @@ it("keeps historical plan detail accessible from its paged turn item", () => {
   expect(presented.some((entry) => threadFeedEntryMatchesSource(entry, "missing-plan"))).toBe(
     false,
   );
-  expect(
-    messageFoldRunId(entries, (entry) => threadFeedEntryMatchesSource(entry, item.id), presented),
-  ).toBe(runId);
+  expect(messageFoldRunId(entries, item.id, presented)).toBe(runId);
+});
+
+it("finds text an agent sent with send_to_user by its item id", () => {
+  const item: OrchestrationV2TurnItem = {
+    ...base("sent-draft", "2026-08-29T00:00:00.000Z", 1),
+    type: "dynamic_tool",
+    toolName: "mcp__t3-code__send_to_user",
+    input: {},
+    output: { sentMessage: "Draft plan" },
+  };
+  const feed = buildThreadFeed([projected(item, 0)]);
+  expect(feed).toMatchObject([{ type: "sent-message", itemId: item.id, text: "Draft plan" }]);
+  expect(feed.some((entry) => threadFeedEntryMatchesSource(entry, item.id))).toBe(true);
 });
 
 it("shows a compact command as one mobile divider before, during, and after compaction", () => {
@@ -411,7 +427,7 @@ it("folds settled subagent wakes into the response that launched them", () => {
     deriveThreadFeedPresentation(feed, latestRun("completed"), new Set()).find(
       (entry) => entry.id === "run-fold:run-1",
     ),
-  ).toMatchObject({ label: "Worked for 20s" });
+  ).toMatchObject({ label: "Worked for 4s" });
   // Expanded, the fold shows every row it hid.
   const expanded = rowIds("completed", new Set([runId]));
   for (const shown of ["launched", "ack-a", "wake-a", "wake-b", "final"]) {
@@ -434,6 +450,70 @@ it("folds settled subagent wakes into the response that launched them", () => {
   const rows = deriveThreadFeedPresentation(separated, latestRun("completed"), new Set());
   expect(rows.some((row) => row.id.includes("unrelated"))).toBe(true);
   expect(rows.some((row) => row.id.includes("final"))).toBe(true);
+});
+
+it("keeps a long answer visible when a delegated task wakes the run after it", () => {
+  const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+  const inRun = (run: string, item: OrchestrationV2TurnItem) => ({
+    ...item,
+    runId: RunId.make(run),
+  });
+  const reply = (id: string, run: string, second: number, ordinal: number, text: string) =>
+    inRun(run, {
+      ...assistantMessage(at(second)),
+      ...base(id, at(second), ordinal),
+      messageId: MessageId.make(id),
+      text,
+    });
+  const work = (id: string, second: number, ordinal: number) =>
+    inRun("wake", { ...command(at(second)), ...base(id, at(second), ordinal) });
+  const feed = buildThreadFeed(
+    [
+      userMessage(at(1)),
+      command(at(2)),
+      {
+        ...base("child-review", at(2), 2),
+        type: "subagent",
+        subagentId: NodeId.make("review"),
+        origin: "app_owned",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        childThreadId: ThreadId.make("thread-review"),
+        prompt: "review",
+        result: null,
+      } satisfies OrchestrationV2TurnItem,
+      reply(
+        "summary",
+        "run-1",
+        3,
+        3,
+        "### What changes for US tenants\n\n- Calling hours now have a default window.\n- Launches refuse to start without a valid timezone.\n- Sports drops the old regional copy.",
+      ),
+      inRun("wake", {
+        ...base("review-done", at(10), 4),
+        type: "notification",
+        source: { kind: "delegated_task", taskIds: [NodeId.make("review")] },
+        outcome: "completed",
+        summary: "Subagent finished",
+      }),
+      work("check-size", 11, 5),
+      work("read-logs", 12, 6),
+      reply("status", "wake", 13, 7, "The review approved the PR. Checking the test logs now."),
+    ].map((item, index) => projected(item, index)),
+  );
+  const ids = deriveThreadFeedPresentation(
+    feed,
+    {
+      runId: RunId.make("wake"),
+      status: "completed",
+      startedAt: at(10),
+      completedAt: at(13),
+    },
+    new Set(),
+  ).map((entry) => entry.id);
+  expect(ids.some((id) => id.includes("summary"))).toBe(true);
+  expect(ids.some((id) => id.includes("status"))).toBe(true);
+  expect(ids.some((id) => id.includes("read-logs"))).toBe(false);
 });
 
 it.each(["/compact", "Continue"])(
@@ -515,6 +595,56 @@ it("keeps only the latest compaction divider visible when a turn that compacted 
   expect(compactionsIn(collapsed)).toEqual([90_000]);
   expect(compactionsIn(deriveThreadFeedPresentation(feed, latestRun, new Set([runId])))).toEqual([
     100_000, 90_000,
+  ]);
+});
+
+it("collapses adjacent non-failed compaction rows in the same run", () => {
+  const compact = (id: string, ordinal: number, status: "completed" | "running" | "failed") =>
+    projected(
+      {
+        ...base(id, "2026-06-20T00:00:03.000Z", ordinal),
+        type: "compaction" as const,
+        driver: ProviderDriverKind.make("claude"),
+        status,
+      },
+      ordinal,
+    );
+  const run = {
+    runId,
+    status: "running" as const,
+    startedAt: "2026-06-20T00:00:01.000Z",
+    completedAt: null,
+  };
+  const statuses = (items: Parameters<typeof buildThreadFeed>[0], zen = false) =>
+    deriveThreadFeedPresentation(
+      buildThreadFeed([projected(userMessage(), 0), ...items]),
+      run,
+      new Set(),
+      new Set(),
+      run.startedAt,
+      false,
+      undefined,
+      zen ? { toolCallVisibility: "zen", revealedMessageId: null } : undefined,
+    ).flatMap((entry) =>
+      entry.type === "activity-group"
+        ? entry.activities.flatMap(({ projectedItem: { item } }) =>
+            item.type === "compaction" ? [item.status] : [],
+          )
+        : [],
+    );
+
+  expect(statuses([compact("c1", 1, "completed"), compact("c2", 2, "running")])).toEqual([
+    "running",
+  ]);
+  expect(
+    statuses(
+      [compact("c1", 1, "completed"), projected(command(), 2), compact("c2", 3, "running")],
+      true,
+    ),
+  ).toEqual(["running"]);
+  expect(statuses([compact("c1", 1, "failed"), compact("c2", 2, "running")])).toEqual([
+    "failed",
+    "running",
   ]);
 });
 
@@ -1085,6 +1215,30 @@ describe("buildThreadFeed", () => {
     },
   );
 
+  it("labels a retry row by its attempt and outcome instead of its stale message", () => {
+    const message = "You've used today's free messages.";
+    const activityFor = (status: "running" | "completed") =>
+      buildThreadFeed([
+        projected(
+          {
+            ...base("item-retry", "2026-06-20T00:00:03.000Z", 2),
+            type: "error",
+            status,
+            title: status === "running" ? "Provider retry" : "Provider recovered",
+            failure: { class: "usage_limit", message, code: null, retryable: true },
+            retry: { attempt: 2, maxAttempts: null, retryDelayMs: 3_600_000 },
+          },
+          0,
+        ),
+      ]).flatMap((entry) => (entry.type === "activity-group" ? entry.activities : []))[0]!;
+
+    const running = activityFor("running");
+    expect(workEntryRowLabel(running.workEntry)).toBe("Retrying provider (2)");
+    expect(workEntryRowLabel(running.workEntry, true)).toBe(`${message} Retrying in 3600s.`);
+    const recovered = activityFor("completed");
+    expect(workEntryRowLabel(recovered.workEntry)).toBe("Provider recovered (2 retries)");
+  });
+
   it("names the fold that hides a progress message, with or without a run", () => {
     const middle = {
       ...assistantMessage("2026-06-20T00:00:02.500Z"),
@@ -1103,28 +1257,15 @@ describe("buildThreadFeed", () => {
         deriveThreadFeedPresentation(feed, null, expanded).map((entry) => entry.id);
       const foldRunId = messageFoldRunId(
         feed,
-        (entry) => entry.id === "message-middle",
+        "message-middle",
         deriveThreadFeedPresentation(feed, null, new Set()),
       );
       expect(foldRunId, String(runless)).toBe(runless ? "runless:message-user" : runId);
-      // A folded row of work is under the same fold as the message beside it.
-      expect(
-        messageFoldRunId(
-          feed,
-          (entry) => entry.type === "activity-group",
-          deriveThreadFeedPresentation(feed, null, new Set()),
-        ),
-        String(runless),
-      ).toBe(foldRunId);
       expect(ids(new Set())).not.toContain("message-middle");
       expect(ids(new Set([foldRunId!]))).toContain("message-middle");
     }
     expect(
-      messageFoldRunId(
-        buildThreadFeed([projected(userMessage(), 0)]),
-        (entry) => entry.id === "message-user",
-        [],
-      ),
+      messageFoldRunId(buildThreadFeed([projected(userMessage(), 0)]), "message-user", []),
     ).toBe(null);
   });
 
@@ -1345,7 +1486,7 @@ describe("buildThreadFeed", () => {
     ).toEqual(["message-user", "run-fold", "message-steer", "run-fold", "message-assistant"]);
     const foldRunId = messageFoldRunId(
       feed,
-      (entry) => entry.id === "message-progress",
+      "message-progress",
       deriveThreadFeedPresentation(feed, null, new Set()),
     );
     expect(
@@ -1368,11 +1509,7 @@ describe("buildThreadFeed", () => {
         toolCallVisibility: "hideAll",
         revealedMessageId: null,
       });
-    const hiddenToolsFoldRunId = messageFoldRunId(
-      feed,
-      (entry) => entry.id === "message-progress",
-      hideAll(new Set()),
-    );
+    const hiddenToolsFoldRunId = messageFoldRunId(feed, "message-progress", hideAll(new Set()));
     expect(hideAll(new Set([hiddenToolsFoldRunId!])).map((entry) => entry.id)).toContain(
       "message-progress",
     );
@@ -1729,6 +1866,49 @@ describe("buildThreadFeed", () => {
     expect(presented.some((entry) => entry.type === "thinking")).toBe(false);
   });
 
+  it("counts follow-ups queued to one linked-environment thread as one active agent", () => {
+    const followUp = (
+      id: string,
+      ordinal: number,
+      status: "running" | "pending",
+    ): OrchestrationV2TurnItem => ({
+      ...base(id, `2026-06-20T00:00:0${ordinal}.000Z`, ordinal),
+      status,
+      completedAt: null,
+      type: "subagent",
+      subagentId: NodeId.make(id),
+      origin: "app_owned",
+      driver: ProviderDriverKind.make("antigravity"),
+      providerInstanceId: ProviderInstanceId.make("antigravity"),
+      childThreadId: null,
+      remoteChild: {
+        environmentId: EnvironmentId.make("linked"),
+        threadId: ThreadId.make("remote-thread"),
+        label: "Linked",
+      },
+      prompt: id,
+      result: null,
+    });
+    const startedAt = "2026-06-20T00:00:01.000Z";
+    const presented = deriveThreadFeedPresentation(
+      buildThreadFeed([
+        projected(userMessage(), 0),
+        projected(followUp("follow-up-1", 2, "running"), 1),
+        projected(followUp("follow-up-2", 3, "pending"), 2),
+      ]),
+      { runId, status: "running" as const, startedAt, completedAt: null },
+      new Set(),
+      new Set(),
+      startedAt,
+      false,
+      undefined,
+      { hasSubagents: true, toolCallVisibility: "showAll", revealedMessageId: null },
+    );
+    expect(presented.find((entry) => entry.type === "run-fold")).toMatchObject({
+      agents: { active: 1 },
+    });
+  });
+
   // regression: #40551 a finished status after the children is the parent parking, not new work
   it("keeps waiting on running subagents after the parent's finished status", () => {
     const child = (
@@ -1814,7 +1994,7 @@ describe("buildThreadFeed", () => {
       );
     const thinkingLabel = (rows: ReadonlyArray<ThreadFeedEntry>) => {
       const row = rows.find((entry) => entry.type === "thinking");
-      return row?.type === "thinking" ? row.label : undefined;
+      return row?.type === "thinking" && row.waitingOnSubagents ? row.label : undefined;
     };
     expect(present([]).map((row) => row.type)).toEqual(["message", "activity-group", "run-fold"]);
     expect(thinkingLabel(present([], "zen"))).toBe("Waiting on 2 subagents");
@@ -1953,6 +2133,18 @@ describe("buildThreadFeed", () => {
       "thinking:step",
     ]);
     expect(rows([user, step, passed], "zen", running)).toEqual(["user", "thinking:step"]);
+    const commandNotice: OrchestrationV2TurnItem = {
+      ...base("command-notice", at(4), 4),
+      type: "notification",
+      source: { kind: "command" },
+      outcome: "completed",
+      summary: "Command finished",
+    };
+    expect(rows([user, step, passed, commandNotice], "zen", running)).toEqual([
+      "user",
+      "command-notice",
+      "thinking:step",
+    ]);
     expect(rows(turn, "zen", { ...running, turnEnded: true })).toEqual(["user", "final"]);
     const nextRun = { ...running, runId: RunId.make("run-2") };
     const followUp = { ...say("follow-up", 6, true), runId: nextRun.runId };
@@ -2991,6 +3183,917 @@ it("caps live thought previews while preserving reasoning detail", () => {
   expect(activity.detail).toBe(text);
   expect(JSON.parse(activity.getFullDetail()!).item).toMatchObject({ text });
   expect(activity.getCopyText()).toContain(text);
+});
+
+it("keeps live streaming subscriptions when a reasoning or assistant preview starts formatting-only", () => {
+  const at = "2026-06-20T00:00:02.000Z";
+  const latestRun: ThreadFeedLatestRun = {
+    runId,
+    status: "running",
+    startedAt: at,
+    completedAt: null,
+  };
+  const olderReasoning: OrchestrationV2TurnItem = {
+    ...base("older-reasoning", at, 1),
+    type: "reasoning",
+    text: "Checking the feed",
+    streaming: false,
+  };
+  const formattingOnlyReasoning: OrchestrationV2TurnItem = {
+    ...base("formatting-only-reasoning", at, 2),
+    type: "reasoning",
+    status: "running",
+    completedAt: null,
+    text: "```",
+    streaming: true,
+  };
+  const emptyReasoning: OrchestrationV2TurnItem = {
+    ...base("empty-reasoning", at, 2),
+    type: "reasoning",
+    status: "running",
+    completedAt: null,
+    text: "",
+    streaming: true,
+  };
+  const formattingOnlyReply: OrchestrationV2TurnItem = {
+    ...assistantMessage(at),
+    id: TurnItemId.make("formatting-only-reply"),
+    ordinal: 3,
+    status: "running",
+    completedAt: null,
+    text: "```",
+    streaming: true,
+  };
+  const present = (
+    items: ReadonlyArray<OrchestrationV2TurnItem>,
+    toolCallVisibility: "showAll" | "zen",
+  ) =>
+    deriveThreadFeedPresentation(
+      buildThreadFeed(items.map((item, position) => projected(item, position))),
+      latestRun,
+      new Set(),
+      new Set(),
+      at,
+      false,
+      undefined,
+      { toolCallVisibility, revealedMessageId: null },
+    );
+
+  const zenAlone = present([userMessage(), formattingOnlyReasoning], "zen").find(
+    (row) => row.type === "thinking",
+  );
+  expect(zenAlone).toMatchObject({
+    type: "thinking",
+    streamingSource: { type: "reasoning", itemId: formattingOnlyReasoning.id },
+  });
+  expect(zenAlone?.type === "thinking" ? zenAlone.label : "missing").toBeUndefined();
+
+  const zenAfterVisible = present(
+    [userMessage(), olderReasoning, formattingOnlyReasoning],
+    "zen",
+  ).find((row) => row.type === "thinking");
+  expect(zenAfterVisible).toMatchObject({
+    type: "thinking",
+    label: "Checking the feed",
+    streamingSource: { type: "reasoning", itemId: formattingOnlyReasoning.id },
+  });
+
+  const zenReplyAfterVisible = present(
+    [userMessage(), olderReasoning, formattingOnlyReply],
+    "zen",
+  ).find((row) => row.type === "thinking");
+  expect(zenReplyAfterVisible).toMatchObject({
+    type: "thinking",
+    label: "Checking the feed",
+    streamingSource: { type: "assistant_message", itemId: formattingOnlyReply.id },
+  });
+
+  const groupAlone = present([userMessage(), formattingOnlyReasoning], "showAll").find(
+    (row) => row.type === "work-toggle",
+  );
+  expect(groupAlone).toMatchObject({
+    type: "work-toggle",
+    summary: "Thinking",
+    streamingThoughtItemId: formattingOnlyReasoning.id,
+  });
+  expect(groupAlone?.type === "work-toggle" ? groupAlone.thought : "missing").toBeUndefined();
+
+  const groupAfterVisible = present(
+    [userMessage(), olderReasoning, formattingOnlyReasoning],
+    "showAll",
+  ).find((row) => row.type === "work-toggle");
+  expect(groupAfterVisible).toMatchObject({
+    type: "work-toggle",
+    summary: "Thinking",
+    thought: "Checking the feed",
+    streamingThoughtItemId: formattingOnlyReasoning.id,
+  });
+
+  const groupEmptyAfterVisible = present(
+    [userMessage(), olderReasoning, emptyReasoning],
+    "showAll",
+  ).find((row) => row.type === "work-toggle");
+  expect(groupEmptyAfterVisible).toMatchObject({
+    type: "work-toggle",
+    summary: "Thinking",
+    thought: "Checking the feed",
+    streamingThoughtItemId: emptyReasoning.id,
+  });
+});
+
+it("marks compacted reasoning as expandable detail-fetch and preserves checkpoint changed-file counts", () => {
+  const at = "2026-06-20T00:00:02.000Z";
+  const reasoning: OrchestrationV2TurnItem = {
+    ...base("compacted-reasoning", at, 1),
+    type: "reasoning",
+    text: "Single-line reasoning preview…",
+    textOmitted: true,
+    streaming: false,
+  };
+  const checkpointMany: OrchestrationV2TurnItem = {
+    ...base("compacted-checkpoint-many", at, 2),
+    type: "checkpoint",
+    checkpointId: CheckpointId.make("cp-many"),
+    scopeId: CheckpointScopeId.make("scope-1"),
+    files: [],
+    filesTotal: { count: 40, additions: 210, deletions: 45 },
+    filesOmitted: true,
+  };
+  const checkpointOne: OrchestrationV2TurnItem = {
+    ...base("compacted-checkpoint-one", at, 3),
+    type: "checkpoint",
+    checkpointId: CheckpointId.make("cp-one"),
+    scopeId: CheckpointScopeId.make("scope-1"),
+    files: [],
+    filesTotal: { count: 1, additions: 4, deletions: 1 },
+    filesOmitted: true,
+  };
+  const checkpointSingleFile: OrchestrationV2TurnItem = {
+    ...base("full-checkpoint-one", at, 4),
+    type: "checkpoint",
+    checkpointId: CheckpointId.make("cp-single"),
+    scopeId: CheckpointScopeId.make("scope-1"),
+    files: [{ path: "src/only.ts", kind: "modified", additions: 4, deletions: 1 }],
+  };
+
+  const fullReasoning: OrchestrationV2TurnItem = {
+    ...base("compacted-reasoning", at, 1),
+    type: "reasoning",
+    text: "Full fetched reasoning text across multiple lines.\nSecond line.",
+    streaming: false,
+  };
+
+  const feed = buildThreadFeed([projected(reasoning, 0)]);
+  const reasoningRow = feed.flatMap((row) =>
+    row.type === "activity-group" ? row.activities : [],
+  )[0];
+  expect(reasoningRow).toMatchObject({
+    canExpand: true,
+    fetchesDetail: true,
+    detail: "Single-line reasoning preview…",
+  });
+  expect(formatItemCopyText(projected(reasoning, 0), fullReasoning)).toContain(fullReasoning.text);
+  expect(formatItemCopyText(projected(checkpointMany, 1), checkpointMany)).toContain(
+    "40 changed files",
+  );
+  expect(formatItemCopyText(projected(checkpointOne, 2), checkpointOne)).toContain(
+    "1 changed file",
+  );
+  expect(formatItemCopyText(projected(checkpointSingleFile, 3), checkpointSingleFile)).toContain(
+    "src/only.ts",
+  );
+});
+
+it("fetches full detail on unexpanded long-press copy for compacted reasoning and subagent items and falls back cleanly on failure or abort", async () => {
+  const at = "2026-06-20T00:00:02.000Z";
+  const compactedReasoning: OrchestrationV2TurnItem = {
+    ...base("compacted-reasoning-copy", at, 1),
+    type: "reasoning",
+    text: "Short reasoning preview…",
+    textOmitted: true,
+    streaming: false,
+  };
+  const fullReasoning: OrchestrationV2TurnItem = {
+    ...base("compacted-reasoning-copy", at, 1),
+    type: "reasoning",
+    text: "Complete uncompacted reasoning body.\nWith every line preserved.",
+    streaming: false,
+  };
+  const compactedSubagent: OrchestrationV2TurnItem = {
+    ...base("compacted-subagent-copy", at, 2),
+    type: "subagent",
+    subagentId: NodeId.make("node:subagent-copy"),
+    origin: "app_owned",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    childThreadId: null,
+    title: "Audit cache",
+    prompt: "",
+    promptOmitted: true,
+    result: "Preview result…",
+    resultOmitted: true,
+  };
+  const {
+    promptOmitted: _promptOmitted,
+    resultOmitted: _resultOmitted,
+    ...subagentBase
+  } = compactedSubagent;
+  const fullSubagent: OrchestrationV2TurnItem = {
+    ...subagentBase,
+    prompt: "Audit the full cache invalidation path across every worker.",
+    result: "Full subagent report with every file and finding included.",
+  };
+  const plainReasoning: OrchestrationV2TurnItem = {
+    ...base("plain-reasoning-copy", at, 3),
+    type: "reasoning",
+    text: "Short uncompacted thought.",
+    streaming: false,
+  };
+
+  const rows = buildThreadFeed([
+    projected(compactedReasoning, 0),
+    projected(compactedSubagent, 1),
+    projected(plainReasoning, 2),
+  ]).flatMap((entry) => (entry.type === "activity-group" ? entry.activities : []));
+  const [reasoningRow, subagentRow, plainRow] = rows;
+  expect(reasoningRow?.fetchesDetail).toBe(true);
+  expect(subagentRow?.fetchesDetail).toBe(true);
+  expect(plainRow?.fetchesDetail).toBe(false);
+
+  const fetchReasoning = vi.fn(async () => fullReasoning);
+  const copiedReasoning = await resolveWorkRowCopyText({
+    row: reasoningRow!,
+    fetchedItem: null,
+    isRead: false,
+    fetchTurnItem: fetchReasoning,
+  });
+  expect(fetchReasoning).toHaveBeenCalledWith(
+    {
+      threadId: reasoningRow!.projectedItem.sourceThreadId,
+      itemId: reasoningRow!.projectedItem.sourceItemId,
+      revision: at,
+    },
+    expect.any(AbortSignal),
+  );
+  expect(copiedReasoning).toContain(fullReasoning.text);
+  expect(copiedReasoning).not.toContain("Short reasoning preview…");
+
+  const fetchSubagent = vi.fn(async () => fullSubagent);
+  const copiedSubagent = await resolveWorkRowCopyText({
+    row: subagentRow!,
+    fetchedItem: null,
+    isRead: false,
+    fetchTurnItem: fetchSubagent,
+  });
+  expect(fetchSubagent).toHaveBeenCalledWith(
+    {
+      threadId: subagentRow!.projectedItem.sourceThreadId,
+      itemId: subagentRow!.projectedItem.sourceItemId,
+      revision: at,
+    },
+    expect.any(AbortSignal),
+  );
+  expect(copiedSubagent).toContain(fullSubagent.prompt);
+  expect(copiedSubagent).toContain(fullSubagent.result!);
+
+  // Offline / unavailable fetch gracefully falls back to the preview text.
+  const fallbackUnavailable = await resolveWorkRowCopyText({
+    row: reasoningRow!,
+    fetchedItem: null,
+    isRead: false,
+    fetchTurnItem: async () => null,
+  });
+  expect(fallbackUnavailable).toBe(reasoningRow!.getCopyText());
+
+  const fallbackOfflineError = await resolveWorkRowCopyText({
+    row: reasoningRow!,
+    fetchedItem: null,
+    isRead: false,
+    fetchTurnItem: async () => {
+      throw new Error("offline");
+    },
+  });
+  expect(fallbackOfflineError).toBe(reasoningRow!.getCopyText());
+
+  // Already-expanded or non-compacted rows never trigger a fetch.
+  const unusedFetch = vi.fn(async () => fullReasoning);
+  expect(
+    await resolveWorkRowCopyText({
+      row: reasoningRow!,
+      fetchedItem: fullReasoning,
+      isRead: false,
+      fetchTurnItem: unusedFetch,
+    }),
+  ).toContain(fullReasoning.text);
+  expect(
+    await resolveWorkRowCopyText({
+      row: plainRow!,
+      fetchedItem: null,
+      isRead: false,
+      fetchTurnItem: unusedFetch,
+    }),
+  ).toBe(plainRow!.getCopyText());
+  expect(unusedFetch).not.toHaveBeenCalled();
+
+  // Aborting (unmount or superseded long-press) suppresses stale clipboard writes.
+  const abortController = new AbortController();
+  const pendingCopy = resolveWorkRowCopyText({
+    row: reasoningRow!,
+    fetchedItem: null,
+    isRead: false,
+    signal: abortController.signal,
+    fetchTurnItem: async (_request, signal) =>
+      new Promise<OrchestrationV2TurnItem | null>((resolve) => {
+        signal.addEventListener("abort", () => resolve(null), { once: true });
+      }),
+  });
+  abortController.abort();
+  expect(await pendingCopy).toBeNull();
+});
+
+describe("createWorkRowCopyCoordinator", () => {
+  function createDeferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  function buildCopyRows() {
+    const at = "2026-06-20T00:00:02.000Z";
+    const compactedA: OrchestrationV2TurnItem = {
+      ...base("compacted-row-a", at, 1),
+      type: "reasoning",
+      text: "Preview A…",
+      textOmitted: true,
+      streaming: false,
+    };
+    const fullA: OrchestrationV2TurnItem = {
+      ...base("compacted-row-a", at, 1),
+      type: "reasoning",
+      text: "Full detail body for row A.",
+      streaming: false,
+    };
+    const compactedB: OrchestrationV2TurnItem = {
+      ...base("compacted-row-b", at, 2),
+      type: "reasoning",
+      text: "Preview B…",
+      textOmitted: true,
+      streaming: false,
+    };
+    const fullB: OrchestrationV2TurnItem = {
+      ...base("compacted-row-b", at, 2),
+      type: "reasoning",
+      text: "Full detail body for row B.",
+      streaming: false,
+    };
+    const plainB: OrchestrationV2TurnItem = {
+      ...base("plain-row-b", at, 3),
+      type: "reasoning",
+      text: "Uncompacted row B text.",
+      streaming: false,
+    };
+    const [rowA, rowBAsync, rowBSync] = buildThreadFeed([
+      projected(compactedA, 0),
+      projected(compactedB, 1),
+      projected(plainB, 2),
+    ]).flatMap((entry) => (entry.type === "activity-group" ? entry.activities : []));
+    return { rowA: rowA!, rowBAsync: rowBAsync!, rowBSync: rowBSync!, fullA, fullB };
+  }
+
+  it("aborts row A and ignores its late resolution after a newer synchronous copy of row B completes", async () => {
+    const { rowA, rowBSync, fullA } = buildCopyRows();
+    const coordinator = createWorkRowCopyCoordinator();
+    const deferredA = createDeferred<OrchestrationV2TurnItem | null>();
+    let signalA: AbortSignal | undefined;
+
+    let clipboard: string | null = null;
+    let copiedRowId: string | null = null;
+    const onCopy = vi.fn((rowId: string, value: string) => {
+      copiedRowId = rowId;
+      clipboard = value;
+    });
+
+    const copyA = coordinator.copy({
+      row: rowA,
+      fetchedItem: null,
+      isRead: false,
+      onCopy,
+      fetchTurnItem: async (_request, signal) => {
+        signalA = signal;
+        return deferredA.promise;
+      },
+    });
+    expect(signalA?.aborted).toBe(false);
+    expect(onCopy).not.toHaveBeenCalled();
+
+    const copyB = coordinator.copy({
+      row: rowBSync,
+      fetchedItem: null,
+      isRead: false,
+      onCopy,
+      fetchTurnItem: vi.fn(async () => null),
+    });
+
+    expect(signalA?.aborted).toBe(true);
+    expect(copiedRowId).toBe(rowBSync.id);
+    expect(clipboard).toBe(rowBSync.getCopyText());
+    await copyB;
+
+    // Even if row A's fetch ignores AbortSignal and resolves later, row B stays intact.
+    deferredA.resolve(fullA);
+    await copyA;
+
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    expect(copiedRowId).toBe(rowBSync.id);
+    expect(clipboard).toBe(rowBSync.getCopyText());
+  });
+
+  it("ignores a slow detail fetch for row A that resolves after a newer async copy of row B starts or completes", async () => {
+    const { rowA, rowBAsync, fullA, fullB } = buildCopyRows();
+    const coordinator = createWorkRowCopyCoordinator();
+    const deferredA = createDeferred<OrchestrationV2TurnItem | null>();
+    const deferredB = createDeferred<OrchestrationV2TurnItem | null>();
+    let signalA: AbortSignal | undefined;
+    let signalB: AbortSignal | undefined;
+
+    let clipboard: string | null = null;
+    let copiedRowId: string | null = null;
+    const onCopy = vi.fn((rowId: string, value: string) => {
+      copiedRowId = rowId;
+      clipboard = value;
+    });
+
+    const copyA = coordinator.copy({
+      row: rowA,
+      fetchedItem: null,
+      isRead: false,
+      onCopy,
+      fetchTurnItem: async (_request, signal) => {
+        signalA = signal;
+        return deferredA.promise;
+      },
+    });
+    const copyB = coordinator.copy({
+      row: rowBAsync,
+      fetchedItem: null,
+      isRead: false,
+      onCopy,
+      fetchTurnItem: async (_request, signal) => {
+        signalB = signal;
+        return deferredB.promise;
+      },
+    });
+
+    expect(signalA?.aborted).toBe(true);
+    expect(signalB?.aborted).toBe(false);
+
+    // Row B finishes first; then row A resolves late.
+    deferredB.resolve(fullB);
+    await copyB;
+    expect(copiedRowId).toBe(rowBAsync.id);
+    expect(clipboard).toContain(fullB.text);
+
+    deferredA.resolve(fullA);
+    await copyA;
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    expect(copiedRowId).toBe(rowBAsync.id);
+    expect(clipboard).toContain(fullB.text);
+
+    // Also verify when superseded row A resolves while row B's fetch is still pending.
+    const deferredA2 = createDeferred<OrchestrationV2TurnItem | null>();
+    const deferredB2 = createDeferred<OrchestrationV2TurnItem | null>();
+    const copyA2 = coordinator.copy({
+      row: rowA,
+      fetchedItem: null,
+      isRead: false,
+      onCopy,
+      fetchTurnItem: async () => deferredA2.promise,
+    });
+    const copyB2 = coordinator.copy({
+      row: rowBAsync,
+      fetchedItem: null,
+      isRead: false,
+      onCopy,
+      fetchTurnItem: async () => deferredB2.promise,
+    });
+
+    deferredA2.resolve(fullA);
+    await copyA2;
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    expect(copiedRowId).toBe(rowBAsync.id);
+    expect(clipboard).toContain(fullB.text);
+
+    deferredB2.resolve(fullB);
+    await copyB2;
+    expect(onCopy).toHaveBeenCalledTimes(2);
+    expect(copiedRowId).toBe(rowBAsync.id);
+    expect(clipboard).toContain(fullB.text);
+  });
+
+  it("drops an already-resolved fetch for row A when row B starts before A's continuation runs, and cancels cleanly on feed teardown", async () => {
+    const { rowA, rowBSync, fullA } = buildCopyRows();
+    const coordinator = createWorkRowCopyCoordinator();
+    const deferredA = createDeferred<OrchestrationV2TurnItem | null>();
+
+    let clipboard: string | null = null;
+    let copiedRowId: string | null = null;
+    const onCopy = vi.fn((rowId: string, value: string) => {
+      copiedRowId = rowId;
+      clipboard = value;
+    });
+
+    const copyA = coordinator.copy({
+      row: rowA,
+      fetchedItem: null,
+      isRead: false,
+      onCopy,
+      fetchTurnItem: () => deferredA.promise,
+    });
+
+    // Let resolveWorkRowCopyText format A's text before B starts, while B still runs ahead of the
+    // coordinator's clipboard continuation so the final generation/abort guard is exercised.
+    deferredA.resolve(fullA);
+    await Promise.resolve();
+    const copyB = coordinator.copy({
+      row: rowBSync,
+      fetchedItem: null,
+      isRead: false,
+      onCopy,
+      fetchTurnItem: vi.fn(async () => null),
+    });
+
+    await Promise.all([copyA, copyB]);
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    expect(copiedRowId).toBe(rowBSync.id);
+    expect(clipboard).toBe(rowBSync.getCopyText());
+
+    // Cancel aborts in-flight requests and prevents late clipboard writes.
+    const deferredAfterCancel = createDeferred<OrchestrationV2TurnItem | null>();
+    let cancelSignal: AbortSignal | undefined;
+    const copyC = coordinator.copy({
+      row: rowA,
+      fetchedItem: null,
+      isRead: false,
+      onCopy,
+      fetchTurnItem: async (_request, signal) => {
+        cancelSignal = signal;
+        return deferredAfterCancel.promise;
+      },
+    });
+    coordinator.cancel();
+    expect(cancelSignal?.aborted).toBe(true);
+    deferredAfterCancel.resolve(fullA);
+    await copyC;
+    expect(onCopy).toHaveBeenCalledTimes(1);
+  });
+
+  it("prevents a slow work-row copy from overwriting a newer non-work-row clipboard action", async () => {
+    const { rowA, fullA } = buildCopyRows();
+    const coordinator = createWorkRowCopyCoordinator();
+
+    let clipboard: string | null = null;
+    const commitCopy = vi.fn((_rowId: string, value: string) => {
+      // Simulates a shared clipboard-write observer cancelling pending work-row copies when writing.
+      coordinator.cancel();
+      clipboard = value;
+    });
+    const copyOtherClipboardAction = (value: string) => {
+      coordinator.cancel();
+      clipboard = value;
+    };
+
+    // Case 1: another clipboard action starts while the detail fetch is still in flight.
+    const deferredInFlight = createDeferred<OrchestrationV2TurnItem | null>();
+    let inFlightSignal: AbortSignal | undefined;
+    const pendingInFlight = coordinator.copy({
+      row: rowA,
+      fetchedItem: null,
+      isRead: false,
+      onCopy: commitCopy,
+      fetchTurnItem: async (_request, signal) => {
+        inFlightSignal = signal;
+        return deferredInFlight.promise;
+      },
+    });
+    expect(inFlightSignal?.aborted).toBe(false);
+
+    copyOtherClipboardAction("$review-skill");
+    expect(inFlightSignal?.aborted).toBe(true);
+
+    // Even if the slow fetch ignores AbortSignal and resolves afterward, it must not overwrite the clipboard.
+    deferredInFlight.resolve(fullA);
+    await pendingInFlight;
+    expect(commitCopy).not.toHaveBeenCalled();
+    expect(clipboard).toBe("$review-skill");
+
+    // Case 2: the detail fetch resolves, then another clipboard action cancels before the continuation runs.
+    const deferredQueued = createDeferred<OrchestrationV2TurnItem | null>();
+    const pendingQueued = coordinator.copy({
+      row: rowA,
+      fetchedItem: null,
+      isRead: false,
+      onCopy: commitCopy,
+      fetchTurnItem: () => deferredQueued.promise,
+    });
+    deferredQueued.resolve(fullA);
+    await Promise.resolve();
+    copyOtherClipboardAction("https://app.t3.codes/thread/123");
+    await pendingQueued;
+    expect(commitCopy).not.toHaveBeenCalled();
+    expect(clipboard).toBe("https://app.t3.codes/thread/123");
+
+    // Subsequent uninterrupted work-row copies still commit even when commitCopy triggers cancel().
+    const deferredNext = createDeferred<OrchestrationV2TurnItem | null>();
+    const pendingNext = coordinator.copy({
+      row: rowA,
+      fetchedItem: null,
+      isRead: false,
+      onCopy: commitCopy,
+      fetchTurnItem: async () => deferredNext.promise,
+    });
+    deferredNext.resolve(fullA);
+    await pendingNext;
+    expect(commitCopy).toHaveBeenCalledTimes(1);
+    expect(clipboard).toContain(fullA.text);
+  });
+
+  it("cancels another screen's pending work-row copy via shared clipboard-start notifications without cancelling itself", async () => {
+    const { rowA, rowBAsync, rowBSync, fullA, fullB } = buildCopyRows();
+    const clipboardListeners = new Set<() => void>();
+    const notifyClipboardWriteStart = () => {
+      for (const listener of clipboardListeners) {
+        listener();
+      }
+    };
+    const subscribeClipboardWriteStart = (listener: () => void) => {
+      clipboardListeners.add(listener);
+      return () => {
+        clipboardListeners.delete(listener);
+      };
+    };
+
+    const coordinatorA = createWorkRowCopyCoordinator({ onCopyStart: notifyClipboardWriteStart });
+    const coordinatorB = createWorkRowCopyCoordinator({ onCopyStart: notifyClipboardWriteStart });
+    const unsubA = subscribeClipboardWriteStart(() => coordinatorA.cancel());
+    const unsubB = subscribeClipboardWriteStart(() => coordinatorB.cancel());
+
+    let clipboard: string | null = null;
+    const onCopyA = vi.fn((_rowId: string, value: string) => {
+      notifyClipboardWriteStart();
+      clipboard = value;
+    });
+    const onCopyB = vi.fn((_rowId: string, value: string) => {
+      notifyClipboardWriteStart();
+      clipboard = value;
+    });
+
+    try {
+      // Screen A starts an async fetch, then Screen B starts its own async fetch.
+      const deferredA = createDeferred<OrchestrationV2TurnItem | null>();
+      const deferredB = createDeferred<OrchestrationV2TurnItem | null>();
+      let signalA: AbortSignal | undefined;
+      let signalB: AbortSignal | undefined;
+
+      const copyA = coordinatorA.copy({
+        row: rowA,
+        fetchedItem: null,
+        isRead: false,
+        onCopy: onCopyA,
+        fetchTurnItem: async (_request, signal) => {
+          signalA = signal;
+          return deferredA.promise;
+        },
+      });
+      expect(signalA?.aborted).toBe(false);
+
+      const copyB = coordinatorB.copy({
+        row: rowBAsync,
+        fetchedItem: null,
+        isRead: false,
+        onCopy: onCopyB,
+        fetchTurnItem: async (_request, signal) => {
+          signalB = signal;
+          return deferredB.promise;
+        },
+      });
+      expect(signalA?.aborted).toBe(true);
+      expect(signalB?.aborted).toBe(false);
+
+      // Even if Screen A's older fetch resolves first, it must not write or cancel Screen B.
+      deferredA.resolve(fullA);
+      await copyA;
+      expect(onCopyA).not.toHaveBeenCalled();
+      expect(clipboard).toBeNull();
+      expect(signalB?.aborted).toBe(false);
+
+      deferredB.resolve(fullB);
+      await copyB;
+      expect(onCopyB).toHaveBeenCalledTimes(1);
+      expect(clipboard).toContain(fullB.text);
+
+      // Screen A's fetch already resolved before Screen B starts, ahead of A's continuation.
+      const deferredA2 = createDeferred<OrchestrationV2TurnItem | null>();
+      const deferredB2 = createDeferred<OrchestrationV2TurnItem | null>();
+      let signalB2: AbortSignal | undefined;
+
+      const copyA2 = coordinatorA.copy({
+        row: rowA,
+        fetchedItem: null,
+        isRead: false,
+        onCopy: onCopyA,
+        fetchTurnItem: () => deferredA2.promise,
+      });
+      deferredA2.resolve(fullA);
+      await Promise.resolve();
+
+      const copyB2 = coordinatorB.copy({
+        row: rowBAsync,
+        fetchedItem: null,
+        isRead: false,
+        onCopy: onCopyB,
+        fetchTurnItem: async (_request, signal) => {
+          signalB2 = signal;
+          return deferredB2.promise;
+        },
+      });
+
+      await copyA2;
+      expect(onCopyA).not.toHaveBeenCalled();
+      expect(signalB2?.aborted).toBe(false);
+
+      deferredB2.resolve(fullB);
+      await copyB2;
+      expect(onCopyB).toHaveBeenCalledTimes(2);
+      expect(clipboard).toContain(fullB.text);
+
+      // A synchronous copy on Screen B cancels Screen A's pending fetch before A resolves late.
+      const deferredA3 = createDeferred<OrchestrationV2TurnItem | null>();
+      let signalA3: AbortSignal | undefined;
+      const copyA3 = coordinatorA.copy({
+        row: rowA,
+        fetchedItem: null,
+        isRead: false,
+        onCopy: onCopyA,
+        fetchTurnItem: async (_request, signal) => {
+          signalA3 = signal;
+          return deferredA3.promise;
+        },
+      });
+      const copyB3 = coordinatorB.copy({
+        row: rowBSync,
+        fetchedItem: null,
+        isRead: false,
+        onCopy: onCopyB,
+        fetchTurnItem: vi.fn(async () => null),
+      });
+      expect(signalA3?.aborted).toBe(true);
+      expect(clipboard).toBe(rowBSync.getCopyText());
+      await copyB3;
+
+      deferredA3.resolve(fullA);
+      await copyA3;
+      expect(onCopyA).not.toHaveBeenCalled();
+      expect(onCopyB).toHaveBeenCalledTimes(3);
+      expect(clipboard).toBe(rowBSync.getCopyText());
+    } finally {
+      unsubA();
+      unsubB();
+    }
+  });
+});
+
+it.each(["hideAll", "hideSuccessful"] as const)(
+  "keeps a deferredTurn run-fold reachable under %s without leaking the hidden tool row",
+  (toolCallVisibility) => {
+    const makeFeed = (deferredTurn: boolean) => {
+      const cmd: OrchestrationV2TurnItem = {
+        ...command(),
+        id: TurnItemId.make("cmd-anchor"),
+        ordinal: 2,
+        deferredWork: {
+          cursor: "cursor-v2",
+          itemCount: 160,
+          lastOrdinal: 161,
+          ...(deferredTurn ? { deferredTurn: true as const } : {}),
+        },
+      };
+      const answer: OrchestrationV2TurnItem = {
+        ...assistantMessage(),
+        ordinal: 162,
+      };
+      return buildThreadFeed([
+        projected(userMessage(), 0),
+        projected(cmd, 1),
+        projected(answer, 2),
+      ]);
+    };
+
+    const latestRun: ThreadFeedLatestRun = {
+      runId,
+      status: "completed",
+      startedAt: "2026-06-20T00:00:00.000Z",
+      completedAt: "2026-06-20T00:00:10.000Z",
+    };
+
+    const collapsed = deriveThreadFeedPresentation(
+      makeFeed(true),
+      latestRun,
+      new Set(),
+      new Set(),
+      null,
+      false,
+      undefined,
+      { toolCallVisibility, revealedMessageId: null },
+    );
+    expect(collapsed.find((row) => row.type === "run-fold")).toMatchObject({
+      type: "run-fold",
+      runId,
+      expanded: false,
+      deferredWorkItemIds: ["cmd-anchor"],
+    });
+    expect(
+      collapsed.some((row) => row.type === "activity-group" || row.type === "work-toggle"),
+    ).toBe(false);
+
+    const expanded = deriveThreadFeedPresentation(
+      makeFeed(true),
+      latestRun,
+      new Set([runId]),
+      new Set(),
+      null,
+      false,
+      undefined,
+      { toolCallVisibility, revealedMessageId: null },
+    );
+    expect(expanded.find((row) => row.type === "run-fold")).toMatchObject({
+      type: "run-fold",
+      runId,
+      expanded: true,
+      deferredWorkItemIds: ["cmd-anchor"],
+    });
+    expect(
+      expanded.some((row) => row.type === "activity-group" || row.type === "work-toggle"),
+    ).toBe(false);
+
+    const legacyCollapsed = deriveThreadFeedPresentation(
+      makeFeed(false),
+      latestRun,
+      new Set(),
+      new Set(),
+      null,
+      false,
+      undefined,
+      { toolCallVisibility, revealedMessageId: null },
+    );
+    expect(legacyCollapsed.some((row) => row.type === "run-fold")).toBe(false);
+  },
+);
+
+it("names the running command while a Read sent with it waits its turn", () => {
+  const at = "2026-06-20T00:00:02.000Z";
+  const running = { status: "running" as const, completedAt: null };
+  const runningCommand: OrchestrationV2TurnItem = {
+    ...base("item-command", at, 1),
+    ...running,
+    type: "command_execution",
+    input: "vp check",
+  };
+  const queuedRead: OrchestrationV2TurnItem = {
+    ...base("item-read", at, 2),
+    ...running,
+    type: "dynamic_tool",
+    toolName: "Read",
+    viewedImagePath: "/repo/shot.png",
+    input: { file_path: "/repo/shot.png" },
+  };
+  const feed = deriveThreadFeedPresentation(
+    buildThreadFeed(
+      [userMessage(), runningCommand, queuedRead].map((item, position) =>
+        projected(item, position),
+      ),
+    ),
+    { runId, status: "running", startedAt: at, completedAt: null },
+    new Set(),
+    new Set(),
+    at,
+  );
+
+  expect(feed.find((entry) => entry.type === "work-toggle")).toMatchObject({
+    live: true,
+    summary: "Running vp",
+  });
+});
+
+it("holds back a run-less reply's footer only while run-less work is active", () => {
+  const imported = { runId: null, streaming: false };
+  const idle = { unsettledRunId: null, runlessWorkActive: false };
+  expect(feedReplyIsInProgress(imported, idle)).toBe(false);
+  expect(feedReplyIsInProgress(imported, { ...idle, unsettledRunId: RunId.make("run") })).toBe(
+    false,
+  );
+  expect(feedReplyIsInProgress(imported, { ...idle, runlessWorkActive: true })).toBe(true);
 });
 
 it("expands thinking and tool call folds/groups by default and honors collapse overrides", () => {

@@ -1,6 +1,12 @@
+import { useAtomValue } from "@effect/atom-react";
+import { decodeUndeclaredUtf8Html } from "@t3tools/client-runtime/file-preview";
+import * as Effect from "effect/Effect";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { File } from "expo-file-system";
 import { T, useGT } from "gt-react-native";
-import { useState } from "react";
-import { View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { useRef, useState } from "react";
+import { Platform, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { WebView } from "react-native-webview";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -12,30 +18,51 @@ import { PdfPreview } from "../../components/PdfPreview";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { useHardwareBack } from "../../lib/backHandler";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
+import { useCutWebViewLoad } from "../../lib/useCutWebViewLoad";
 import { isPdfPreviewUri } from "../../lib/pdfPreview";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { extractScrollChromeSample, type ReaderScrollSample } from "./readerChromeScroll";
 
-export function WorkspaceFileWebPreview(props: {
-  readonly uri: string | null;
+interface LoadHandlers {
+  readonly onLoad?: (() => void) | undefined;
+  readonly onLoadError?: (() => void) | undefined;
+}
+
+interface WorkspaceFileWebPreviewOptions extends LoadHandlers {
   readonly isPdf?: boolean;
   readonly chromeHidden?: boolean;
   readonly onScrollSample?: (sample: ReaderScrollSample) => void;
-}) {
+}
+
+/** Null when the web view can load the file by its URL. */
+const localHtmlAtom = Atom.family((uri: string) =>
+  Atom.make(
+    Effect.promise(() => new File(uri).bytes().then(decodeUndeclaredUtf8Html, () => null)),
+  ).pipe(Atom.withLabel("local-html-preview")),
+);
+
+export function WorkspaceFileWebPreview(
+  props: WorkspaceFileWebPreviewOptions & { readonly uri: string | null },
+) {
   const gt = useGT();
   if (props.uri === null) {
     return <FilePreviewLoading message={gt`Preparing preview...`} background="card" />;
   }
-  return (
-    <DocumentWebPreview
-      key={props.uri}
-      uri={props.uri}
-      isPdf={props.isPdf === true}
-      chromeHidden={props.chromeHidden === true}
-      onScrollSample={props.onScrollSample}
-    />
-  );
+  // WKWebView reads a local page that declares no encoding as Windows-1252; Android assumes UTF-8.
+  if (Platform.OS === "ios" && props.uri.startsWith("file:")) {
+    return <LocalHtmlPreview key={props.uri} {...props} uri={props.uri} />;
+  }
+  return <DocumentWebPreview key={props.uri} {...props} uri={props.uri} />;
+}
+
+function LocalHtmlPreview(props: WorkspaceFileWebPreviewOptions & { readonly uri: string }) {
+  const gt = useGT();
+  const html = useAtomValue(localHtmlAtom(props.uri));
+  if (AsyncResult.isInitial(html)) {
+    return <FilePreviewLoading message={gt`Preparing preview...`} background="card" />;
+  }
+  return <DocumentWebPreview {...props} html={AsyncResult.getOrElse(html, () => null)} />;
 }
 
 function isOtherSiteWebLink(url: string, documentUri: string): boolean {
@@ -47,18 +74,25 @@ function isOtherSiteWebLink(url: string, documentUri: string): boolean {
   }
 }
 
-function DocumentWebPreview(props: {
-  readonly uri: string;
-  readonly isPdf: boolean;
-  readonly chromeHidden: boolean;
-  readonly onScrollSample?: (sample: ReaderScrollSample) => void;
-}) {
+function DocumentWebPreview(
+  props: WorkspaceFileWebPreviewOptions & { readonly uri: string; readonly html?: string | null },
+) {
   const headerInset = useContentTopInset();
   const effectiveTopInset = props.chromeHidden ? 0 : headerInset;
   const gt = useGT();
   const [loadProgress, setLoadProgress] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [linkedPdf, setLinkedPdf] = useState<string | null>(null);
+  // Android ends a load that failed as well.
+  const failed = useRef(false);
+  const handleLoadError = (url: string, description?: string) => {
+    failed.current = true;
+    setLoadProgress(0);
+    setLoadError(description || gt`The file could not be rendered.`);
+    // A page linked from the file can fail too, and must not reload the file.
+    if (!url || url.split("#", 1)[0] === props.uri.split("#", 1)[0]) props.onLoadError?.();
+  };
+  const cutLoad = useCutWebViewLoad(handleLoadError);
 
   useHardwareBack(linkedPdf !== null, () => {
     setLinkedPdf(null);
@@ -89,7 +123,9 @@ function DocumentWebPreview(props: {
       ) : null}
       <View className="flex-1" style={linkedPdf ? { display: "none" } : undefined}>
         <WebView
-          source={{ uri: props.uri }}
+          source={
+            props.html == null ? { uri: props.uri } : { html: props.html, baseUrl: props.uri }
+          }
           // react-native-webview defaults to "never", which starts the page under the header.
           contentInsetAdjustmentBehavior="automatic"
           decelerationRate={webViewDecelerationRate}
@@ -118,19 +154,24 @@ function DocumentWebPreview(props: {
           }}
           startInLoadingState
           onLoadProgress={(event) => {
+            cutLoad.handleLoadProgress(event);
             setLoadProgress(event.nativeEvent.progress);
           }}
           onLoadStart={() => {
+            cutLoad.handleLoadStart();
+            failed.current = false;
             setLoadProgress(0.05);
             setLoadError(null);
           }}
+          onLoad={(event) => {
+            if (!event.nativeEvent.loading && !failed.current) props.onLoad?.();
+          }}
           onLoadEnd={() => {
+            cutLoad.handleLoadEnd();
             setLoadProgress(0);
           }}
-          onError={(event) => {
-            setLoadProgress(0);
-            setLoadError(event.nativeEvent.description || gt`The file could not be rendered.`);
-          }}
+          onError={(event) => handleLoadError(event.nativeEvent.url, event.nativeEvent.description)}
+          onHttpError={(event) => handleLoadError(event.nativeEvent.url)}
           renderLoading={() => (
             <View className="absolute inset-0 items-center justify-center bg-card">
               <AppActivityIndicator />

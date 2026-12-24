@@ -1,4 +1,4 @@
-import type { ProviderQuotaLine } from "@t3tools/contracts";
+import type { ProviderQuotaLine } from "@t3tools/contracts/providerUsageLimits";
 import type { QuotaTone } from "@t3tools/client-runtime/provider-quota-remaining";
 import { formatQuotaLine, type QuotaLineCopy } from "@t3tools/shared/usageLimitsCopy";
 import { HistoryIcon } from "lucide-react";

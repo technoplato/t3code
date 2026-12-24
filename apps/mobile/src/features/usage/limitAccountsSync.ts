@@ -3,11 +3,8 @@ import {
   latestLimitAccountsView,
   stampLimitAccountsView,
 } from "@t3tools/client-runtime/state/usage-limit-accounts";
-import {
-  AuthSettingsWriteScope,
-  type LimitAccountsView,
-  type SyncedLimitAccountsView,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { LimitAccountsView, SyncedLimitAccountsView } from "@t3tools/contracts/settings";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { mobilePreferencesAtom } from "../../state/preferences";

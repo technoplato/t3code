@@ -8,7 +8,8 @@ import {
   type InlinePdfPreviewLink,
   type InlinePreviewDisplayLabel,
 } from "@t3tools/client-runtime/thread-artifacts";
-import { AuthFilesystemReadScope, type ScopedThreadRef } from "@t3tools/contracts";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
 import { FileTextIcon, ImageOffIcon, LayersIcon } from "lucide-react";

@@ -1,11 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  AuthSessionId,
-  type ClientView,
-  EnvironmentId,
-  RpcClientId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { ClientView } from "@t3tools/contracts/background";
+import { AuthSessionId, EnvironmentId, RpcClientId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import {
   type ClientViewRegistry,

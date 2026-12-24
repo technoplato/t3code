@@ -1,14 +1,8 @@
-import type {
-  ProviderQuota,
-  ProviderQuotaLine,
-  ProviderQuotaModelGroup,
-  ProviderQuotaWindow,
-  ServerProvider,
-  ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+import type { ProviderQuota, ProviderQuotaLine, ProviderQuotaModelGroup, ProviderQuotaWindow, ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { antigravityWindowLimitsModel } from "@t3tools/shared/usageLimits";
 
-export type { ProviderQuota, ProviderQuotaLine } from "@t3tools/contracts";
+export type { ProviderQuota, ProviderQuotaLine } from "@t3tools/contracts/providerUsageLimits";
 
 /** Providers refresh limits every 5 minutes by default; three missed refreshes mark a reading stale. */
 export const QUOTA_STALE_AFTER_MS = 15 * 60_000;

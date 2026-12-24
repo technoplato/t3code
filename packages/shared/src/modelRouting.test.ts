@@ -1,12 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  DEFAULT_MODEL_ROUTING_SETTINGS,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  SecretProviderId,
-  type ProviderInstanceConfig,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { DEFAULT_MODEL_ROUTING_SETTINGS } from "@t3tools/contracts/modelRouting";
+import { ProviderDriverKind, ProviderInstanceId, type ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   cooldownLookupKey,
   evaluateRoutingQuota,

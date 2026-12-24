@@ -7,7 +7,7 @@ import {
   resolveToolCallDisplay,
   shouldExpandToolCallsByDefault,
 } from "@t3tools/client-runtime/work-log/thinking-visibility";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 
 import type {

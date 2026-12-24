@@ -5,7 +5,7 @@ import * as NodeHttp2 from "node:http2";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { DirectPushApsEnvironment } from "@t3tools/contracts";
+import type { DirectPushApsEnvironment } from "@t3tools/contracts/directPush";
 import type { DirectLiveActivityAggregate } from "@t3tools/shared/agentAwareness";
 
 const APNS_JWT_MAX_AGE_SECONDS = 45 * 60;

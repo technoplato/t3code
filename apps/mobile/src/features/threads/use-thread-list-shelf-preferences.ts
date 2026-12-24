@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { toggleThreadGroupCollapse } from "@t3tools/client-runtime/state/thread-groups";
 import type { ThreadListGroupHeading } from "@t3tools/client-runtime/state/thread-list";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   DEFAULT_SIDEBAR_INBOX_SORT_ORDER,
   type SidebarInboxSortOrder,
 } from "@t3tools/contracts/settings";
-import { AsyncResult } from "effect/reactivity";
 import { useMemo } from "react";
 
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";

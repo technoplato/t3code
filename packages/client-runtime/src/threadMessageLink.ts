@@ -1,4 +1,4 @@
-import { MessageId } from "@t3tools/contracts";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
 
 /** `threads/<environment>/<thread>?messageId=…` opens the thread at that message or item. */
 export const THREAD_MESSAGE_LINK_PARAM = "messageId";

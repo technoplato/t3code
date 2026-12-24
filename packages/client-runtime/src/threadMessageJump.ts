@@ -1,5 +1,5 @@
 // @effect-diagnostics globalDate:off - React external-store hooks read the jump, outside an Effect runtime.
-import type { MessageId } from "@t3tools/contracts";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
 
 /** A request to open a thread at one of its messages or items. */
 export interface ThreadMessageJump {

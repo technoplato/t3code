@@ -1,6 +1,6 @@
 import { clientActivityIdentity, clientViewConnection } from "@t3tools/client-runtime/client-view";
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
-import type { ClientActivityIdentity } from "@t3tools/contracts";
+import type { ClientActivityIdentity } from "@t3tools/contracts/background";
 import Constants from "expo-constants";
 import * as Device from "expo-device";
 import { Platform } from "react-native";

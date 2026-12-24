@@ -1,9 +1,9 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   HTML_RENDER_COLUMN_WIDTH,
   type HtmlRenderArtifactCapabilities,
   htmlRenderFileName,
-  htmlRenderFrameHeight,
+  htmlRenderFitHeight,
   type HtmlRenderReference,
 } from "@t3tools/shared/htmlRender";
 import { useGT } from "gt-react";
@@ -12,6 +12,7 @@ import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from 
 
 import { observeResize } from "~/lib/observeResize";
 import { readLocalApi } from "~/localApi";
+import { textDirection } from "~/textDirection";
 import { useNativeMediaDrag } from "~/useNativeMediaDrag";
 
 import { HtmlRenderDocument, type HtmlRenderDocumentHandle } from "../files/BrowserDocumentFrame";
@@ -22,6 +23,7 @@ export function HtmlRenderDialog(props: {
   readonly src: string;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;
+  readonly onComplete?: () => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -49,7 +51,7 @@ export function HtmlRenderDialog(props: {
   const [contentHeight, setContentHeight] = useState<number>();
   // Zoom divides the page's layout width, so the page reflows to fill the card
   // at every level, and the frame is as tall as the page so only the card scrolls.
-  const height = htmlRenderFrameHeight(props.htmlRender, width / zoom, contentHeight);
+  const height = htmlRenderFitHeight(props.htmlRender, width / zoom, contentHeight);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- materializes a blob URL for primary SVG drag-out and revokes it on cleanup
   useEffect(() => {
     if (capabilities.svgCount === 0) return;
@@ -145,6 +147,7 @@ export function HtmlRenderDialog(props: {
             <div ref={measureBox}>
               <div style={{ zoom, height }}>
                 <HtmlRenderDocument
+                  key={props.src}
                   frameRef={previewRef}
                   exportHandleRef={exportHandleRef}
                   src={props.src}
@@ -152,14 +155,18 @@ export function HtmlRenderDialog(props: {
                   threadRef={props.threadRef}
                   className="block size-full outline-none"
                   onCapabilities={setCapabilities}
-                  onContentHeight={setContentHeight}
+                  awaitingHeight={contentHeight === undefined}
+                  onContentHeight={(height) => setContentHeight(height)}
+                  {...(props.onComplete ? { onComplete: props.onComplete } : {})}
                   onUnhandledEscape={props.onClose}
                 />
               </div>
             </div>
           </div>
           <div className="mt-2 flex min-w-0 items-center justify-center gap-3 text-xs text-white/80">
-            <span className="truncate">{title}</span>
+            <span className="truncate" dir={textDirection(title)}>
+              {title}
+            </span>
             <div className="flex shrink-0 items-center gap-1">
               <Button
                 aria-label={gt`Zoom out`}

@@ -1,6 +1,6 @@
 import { clientActivityIdentity, clientViewConnection } from "@t3tools/client-runtime/client-view";
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
-import type { ClientActivityIdentity } from "@t3tools/contracts";
+import type { ClientActivityIdentity } from "@t3tools/contracts/background";
 
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
 import { clientPresentationMetadata } from "../connection/clientMetadata";

@@ -10,7 +10,9 @@ import {
   type ThreadMarkdownArtifact,
 } from "@t3tools/client-runtime/thread-artifacts";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
-import { AuthFilesystemReadScope, type MessageId, type ScopedThreadRef } from "@t3tools/contracts";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import { msg, type Msg, T, useGT, useMessages } from "gt-react";

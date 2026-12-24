@@ -1,4 +1,5 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   HTML_RENDER_NATIVE_MEASURE_SCRIPT,
   htmlRenderFileName,
@@ -9,6 +10,7 @@ import {
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
+import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { msg } from "gt-i18n";
 import { useEffect, useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
@@ -16,7 +18,7 @@ import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { refreshAssetUrl, useAssetUrlState } from "../../state/assets.ts";
+import { refreshAssetUrl, useAssetUrlState, useNewSession } from "../../state/assets.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -91,6 +93,7 @@ function HtmlRenderFrame(props: {
   readonly uri: string;
   readonly nested: boolean;
   readonly onContentHeight?: (height: number) => void;
+  readonly onLoad: () => void;
   readonly onLoadError?: () => void;
 }) {
   const theme = useHtmlRenderTheme();
@@ -142,6 +145,7 @@ function HtmlRenderFrame(props: {
         }}
         onLoadEnd={() => {
           setLoaded(true);
+          props.onLoad();
           shownTheme.current = theme;
           if (theme !== initialTheme) post.current?.(htmlRenderThemeMessage(theme));
         }}
@@ -179,6 +183,79 @@ function HtmlRenderFrame(props: {
   );
 }
 
+/** A page's URL while it can be shown. A failed load is tried once more by itself. */
+function useHtmlRenderPage(environmentId: EnvironmentId, resource: AssetResource) {
+  const asset = useAssetUrlState(environmentId, resource);
+  // Signed URLs are re-minted periodically; following them would reload the page.
+  const [uri, setUri] = useState<string | null>(null);
+  if (uri === null && asset._tag === "Success") setUri(asset.url);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retried = useRef(false);
+  const loaded = useRef(false);
+  const handleLoadError = () => {
+    if (retried.current) {
+      setFailed(true);
+      return;
+    }
+    retried.current = true;
+    void refreshAssetUrl(environmentId, resource).then((next) => {
+      loaded.current = false;
+      setFailed(next === null);
+      if (next === null) return;
+      if (next !== uri) setUri(next);
+      else setAttempt((value) => value + 1);
+    });
+  };
+  const reload = () => {
+    retried.current = false;
+    setFailed(false);
+    if (uri === null) {
+      void refreshAssetUrl(environmentId, resource).then((next) => next !== null && setUri(next));
+    }
+  };
+  return {
+    uri: failed ? null : uri,
+    key: `${uri}:${attempt}`,
+    failed: failed || (uri === null && asset._tag === "Failure"),
+    handleLoad: () => {
+      loaded.current = true;
+    },
+    handleLoadError,
+    /** Loads a page again that failed or has not finished. */
+    handleNewSession: () => {
+      if (uri === null || (loaded.current && !failed)) return;
+      retried.current = false;
+      handleLoadError();
+    },
+    reload,
+  };
+}
+
+/** Mounted only for a page that failed: a thread can show many that need not follow the connection. */
+function NewSessionListener(props: {
+  readonly environmentId: EnvironmentId;
+  readonly onSession: () => void;
+}) {
+  useNewSession(props.environmentId, props.onSession);
+  return null;
+}
+
+function PageUnavailable(props: { readonly onReload: () => void }) {
+  const theme = useTheme();
+  const m = useMessages();
+  return (
+    <Pressable
+      onPress={props.onReload}
+      layout={{ flex: 1, alignItems: "center", justifyContent: "center" }}
+    >
+      <Text fontSize={14} color={theme.muted}>
+        {m(msg("Page unavailable"))}
+      </Text>
+    </Pressable>
+  );
+}
+
 /** apps/mobile's ThreadHtmlRender: the page at its measured height, with a full-screen button. */
 export function TimelineHtmlRender(props: {
   readonly environmentId: EnvironmentId;
@@ -199,26 +276,7 @@ export function TimelineHtmlRender(props: {
     measured?.key === heightCacheKey ? measured.height : measuredContentHeights.get(heightCacheKey);
   const height = htmlRenderFrameHeight(props.render, width, contentHeight);
   const resource = htmlRenderResource(attachmentId, title);
-  const asset = useAssetUrlState(props.environmentId, resource);
-  // Signed URLs are re-minted periodically; following them would reload the page.
-  const [uri, setUri] = useState<string | null>(null);
-  if (uri === null && asset._tag === "Success") setUri(asset.url);
-  const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const retried = useRef(false);
-  const handleLoadError = () => {
-    if (retried.current) {
-      setFailed(true);
-      return;
-    }
-    retried.current = true;
-    void refreshAssetUrl(props.environmentId, resource).then((next) => {
-      if (next === null) setFailed(true);
-      else if (next !== uri) setUri(next);
-      else setAttempt((value) => value + 1);
-    });
-  };
-  const showing = uri !== null && !failed;
+  const page = useHtmlRenderPage(props.environmentId, resource);
   return (
     <View layout={{ paddingLeft: 16, paddingRight: 16, marginBottom: ROW_BOTTOM_MARGIN }}>
       <View
@@ -229,7 +287,7 @@ export function TimelineHtmlRender(props: {
           justifyContent: "flex-end",
         }}
       >
-        {showing ? (
+        {page.uri !== null ? (
           <Pressable
             onPress={() =>
               navigation.navigate("HtmlRender", {
@@ -239,6 +297,7 @@ export function TimelineHtmlRender(props: {
                 title,
               })
             }
+            accessibilityTitle={m(msg`Open ${{ title }}`)}
             layout={{
               width: 28,
               height: 28,
@@ -247,8 +306,8 @@ export function TimelineHtmlRender(props: {
               borderWidth: 1,
             }}
             style={{
-              background: `${theme.card}cc`,
-              borderColor: `${theme.border}99`,
+              background: themeColorWithAlpha(theme.card, 0.8),
+              borderColor: themeColorWithAlpha(theme.border, 0.6),
               cornerRadius: 14,
             }}
           >
@@ -257,34 +316,26 @@ export function TimelineHtmlRender(props: {
         ) : null}
       </View>
       <View layout={{ height }}>
-        {showing ? (
+        {page.uri !== null ? (
           <HtmlRenderFrame
-            key={`${uri}:${attempt}`}
-            uri={uri}
+            key={page.key}
+            uri={page.uri}
             nested
             onContentHeight={(nextHeight) => {
               rememberContentHeight(attachmentId, width, nextHeight);
               setMeasured({ key: heightCacheKey, height: nextHeight });
             }}
-            onLoadError={handleLoadError}
+            onLoad={page.handleLoad}
+            onLoadError={page.handleLoadError}
           />
-        ) : failed || asset._tag === "Failure" ? (
-          <Pressable
-            onPress={() => {
-              retried.current = false;
-              setFailed(false);
-              if (uri === null) {
-                void refreshAssetUrl(props.environmentId, resource).then(
-                  (next) => next !== null && setUri(next),
-                );
-              }
-            }}
-            layout={{ flex: 1, alignItems: "center", justifyContent: "center" }}
-          >
-            <Text fontSize={14} color={theme.muted}>
-              {m(msg("Page unavailable"))}
-            </Text>
-          </Pressable>
+        ) : page.failed ? (
+          <>
+            <NewSessionListener
+              environmentId={props.environmentId}
+              onSession={page.handleNewSession}
+            />
+            <PageUnavailable onReload={page.reload} />
+          </>
         ) : (
           <View layout={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
             <ActivityIndicator />
@@ -298,23 +349,23 @@ export function TimelineHtmlRender(props: {
 /** A render full screen, as apps/mobile's attachment screen shows one. */
 export function HtmlRenderScreen() {
   const theme = useTheme();
-  const m = useMessages();
   const params = useRoute().params as DetailRoutes["HtmlRender"];
   const resource = htmlRenderResource(params.attachmentId, params.title);
-  const asset = useAssetUrlState(params.environmentId, resource);
-  const [uri, setUri] = useState<string | null>(null);
-  if (uri === null && asset._tag === "Success") setUri(asset.url);
-  const [failed, setFailed] = useState(false);
+  const page = useHtmlRenderPage(params.environmentId, resource);
+  // Android sets no time limit, so a load over a connection that went silent never fails.
+  useNewSession(params.environmentId, page.handleNewSession);
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
-      {uri !== null && !failed ? (
-        <HtmlRenderFrame uri={uri} nested={false} onLoadError={() => setFailed(true)} />
-      ) : failed || asset._tag === "Failure" ? (
-        <View layout={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-          <Text fontSize={14} color={theme.muted}>
-            {m(msg("Page unavailable"))}
-          </Text>
-        </View>
+      {page.uri !== null ? (
+        <HtmlRenderFrame
+          key={page.key}
+          uri={page.uri}
+          nested={false}
+          onLoad={page.handleLoad}
+          onLoadError={page.handleLoadError}
+        />
+      ) : page.failed ? (
+        <PageUnavailable onReload={page.reload} />
       ) : (
         <View layout={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
           <ActivityIndicator />

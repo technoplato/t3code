@@ -1,11 +1,6 @@
-import {
-  type AuthClientMetadata,
-  CLIENT_VIEW_MAX_SELECTION_LENGTH,
-  type ClientKind,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+import type { AuthClientMetadata } from "@t3tools/contracts/auth";
+import { CLIENT_VIEW_MAX_SELECTION_LENGTH, type ClientKind } from "@t3tools/contracts/background";
+import type { OrchestrationV2ConversationMessage, OrchestrationV2ThreadShell, OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { threadLinkHref } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";

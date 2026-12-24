@@ -1,15 +1,12 @@
 import { msg, T, useGT, useMessages, type Msg } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
+import type { ToolCallVisibility } from "@t3tools/contracts/settings";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   resolveGlobalThinkingVisibility,
   resolveToolCallDisplay,
 } from "@t3tools/client-runtime/work-log/thinking-visibility";
-import type {
-  ThinkingVisibility,
-  ToolCallVisibility,
-  WorkLogScrollHeight,
-} from "@t3tools/contracts/settings";
-import { AsyncResult } from "effect/reactivity";
+import { type ThinkingVisibility, type WorkLogScrollHeight } from "@t3tools/contracts/settings";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../../../components/ui/AppText";

@@ -1,4 +1,5 @@
-import type { DesktopAppControlRequest, ScopedThreadRef } from "@t3tools/contracts";
+import type { DesktopAppControlRequest } from "@t3tools/contracts/desktopAppActivation";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useRouter } from "@tanstack/react-router";
 
 import { handleDesktopAppControlRequest } from "../desktopAppControl";

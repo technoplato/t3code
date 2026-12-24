@@ -8,12 +8,9 @@ import {
 } from "@t3tools/client-runtime/thread-artifacts";
 import { turnItemOutputImages } from "@t3tools/client-runtime/work-log/item-detail";
 import { workEntryViewedImagePath } from "@t3tools/client-runtime/work-log/presentation";
-import {
-  type AssetResource,
-  type EnvironmentId,
-  type OrchestrationV2TurnItem,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 import { resolveExternalWebLinkHost } from "./externalLinkContextMenu";

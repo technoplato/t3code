@@ -1,4 +1,6 @@
-import type { EnvironmentId, PullRequestLinkedThreadsResult, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestLinkedThreadsResult } from "@t3tools/contracts/pullRequest";
+import { type ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import type { DraftId } from "./composerDraftStore";
 import {

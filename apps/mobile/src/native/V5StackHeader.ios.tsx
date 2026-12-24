@@ -1,7 +1,6 @@
 import type {
   NativeStackHeaderItem,
   NativeStackHeaderItemMenu,
-  NativeStackNavigationOptions,
 } from "@react-navigation/native-stack";
 import { useGT } from "gt-react-native";
 import { isValidElement, useEffect, useRef } from "react";
@@ -18,6 +17,7 @@ import {
   resolveIosBarWidth,
 } from "../components/ui/appBarTrailing.ios";
 import { useDeviceType, useNativeLayoutMetrics } from "./native-layout-metrics";
+import type { ScreenOptions } from "./StackHeader";
 import { HeaderItemsWidthContext } from "./header-items-width";
 import { isNativeHeaderTitleMenuSupported, NativeHeaderTitleMenu } from "./NativeHeaderTitleMenu";
 import {
@@ -42,7 +42,7 @@ type ToolbarItem =
   | NativeStackHeaderItem
   | HeaderBarButtonMailSearchToolbarItem
   | HeaderBarButtonSearchBarPlacementItem;
-type Options = NativeStackNavigationOptions & {
+type Options = ScreenOptions & {
   readonly unstable_navigationItemStyle?: "editor" | "navigator";
   readonly unstable_headerMinimizationBehavior?: StackHeaderMinimizationBehaviorIOS;
   readonly headerSubtitle?: string;
@@ -388,9 +388,10 @@ export function V5StackHeader(props: {
           // resolves `automatic` to minimize on scroll, so the tall unfolded display opts out.
           minimizationBehavior: !isDuoDevice(deviceType)
             ? undefined
-            : deviceType === "duo-unfolded" &&
-                nativeMetrics &&
-                nativeMetrics.height > nativeMetrics.width
+            : options.headerMinimizationDisabled ||
+                (deviceType === "duo-unfolded" &&
+                  nativeMetrics &&
+                  nativeMetrics.height > nativeMetrics.width)
               ? "never"
               : options.unstable_headerMinimizationBehavior,
           tintColor: options.headerTintColor,

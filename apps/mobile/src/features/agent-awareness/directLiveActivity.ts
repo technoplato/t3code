@@ -1,13 +1,8 @@
 import type { LiveActivity } from "expo-widgets";
 import Constants from "expo-constants";
-import {
-  type DirectPushRegisterLiveActivityRequest,
-  type EnvironmentId,
-  isListedThreadLineage,
-  type OrchestrationV2ThreadShell,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DirectPushRegisterLiveActivityRequest } from "@t3tools/contracts/directPush";
+import { isListedThreadLineage, type OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import {
   buildDirectLiveActivityAggregate,
   type DirectLiveActivityAggregate,

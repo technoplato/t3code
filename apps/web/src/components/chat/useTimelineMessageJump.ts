@@ -1,6 +1,6 @@
 import type { LegendListRef } from "@legendapp/list/react";
 import type { ThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
-import type { MessageId } from "@t3tools/contracts";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import { useEffect, useEffectEvent, type RefObject } from "react";
 
 import { TIMELINE_MINIMAP_TARGET_OFFSET } from "./MessagesTimeline.logic";

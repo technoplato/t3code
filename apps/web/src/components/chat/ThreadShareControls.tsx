@@ -3,15 +3,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type {
-  MessageId,
-  ScopedThreadRef,
-  ThreadShareArtPalette,
-  ThreadShareFeedbackResult,
-  ThreadShareOgCardSummary,
-  ThreadShareRecord,
-  ThreadShareVisibility,
-} from "@t3tools/contracts";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadShareArtPalette, ThreadShareFeedbackResult, ThreadShareOgCardSummary, ThreadShareRecord, ThreadShareVisibility } from "@t3tools/contracts/threadShare";
 import { msg, T, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,

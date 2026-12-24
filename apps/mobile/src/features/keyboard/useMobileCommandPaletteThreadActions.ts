@@ -19,7 +19,8 @@ import {
   resolveToolCallDisplay,
   shouldExpandToolCallsByDefault,
 } from "@t3tools/client-runtime/work-log/thinking-visibility";
-import { type ServerConfig, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 import { AsyncResult } from "effect/reactivity";
 import * as Clipboard from "expo-clipboard";

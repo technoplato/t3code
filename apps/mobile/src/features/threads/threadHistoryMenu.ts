@@ -21,14 +21,11 @@ import {
   type ThreadVisit,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
 import { resolveLastUserMessageTimestampMs } from "@t3tools/client-runtime/state/thread-inbox";
-import type {
-  EnvironmentId,
-  OrchestrationV2ThreadHistoryPreview,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ScopedThreadRef,
-  ServerProvider,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { mSource as m, msg } from "gt-react-native";
 
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";

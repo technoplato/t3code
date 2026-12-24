@@ -11,13 +11,10 @@ import {
   shellOpensToThreadVisits,
   type ThreadHistorySortOrder,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
-import {
-  EnvironmentId,
-  ThreadId,
-  type OrchestrationV2ThreadHistoryPreview,
-  type ScopedThreadRef,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";

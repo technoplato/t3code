@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   THREAD_NAVIGATION_HISTORY_LIMIT,
   ThreadNavigationHistory,

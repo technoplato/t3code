@@ -1,14 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  DEFAULT_EXCLUDED_ROUTING_PATTERNS,
-  DEFAULT_MODEL_ROUTING_SETTINGS,
-  type EnvironmentId,
-  type ModelRoutingActionInput,
-  type ModelRoutingSettings as ModelRoutingSettingsValue,
-  type ModelRoutingStatus,
-  type ModelRoutingStrategy,
-  type ServerSettingsPatch,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_EXCLUDED_ROUTING_PATTERNS, DEFAULT_MODEL_ROUTING_SETTINGS, type ModelRoutingActionInput, type ModelRoutingSettings as ModelRoutingSettingsValue, type ModelRoutingStatus, type ModelRoutingStrategy } from "@t3tools/contracts/modelRouting";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { KNOWN_MODEL_FAMILIES } from "@t3tools/shared/modelRouting";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
