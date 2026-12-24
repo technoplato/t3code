@@ -172,10 +172,10 @@ const readKeychainServicePayload = (
         }),
       );
       const [stdout, exitCode] = yield* Effect.all(
-        [collectUint8StreamText(child.stdout), child.exitCode],
+        [collectUint8StreamText({ stream: child.stdout, maxBytes: 64 * 1024 }), child.exitCode],
         { concurrency: "unbounded" },
       );
-      return exitCode === 0 ? stdout.trim() : undefined;
+      return exitCode === 0 ? stdout.text.trim() : undefined;
     }),
   ).pipe(
     Effect.timeout(KEYCHAIN_READ_TIMEOUT),
@@ -293,7 +293,7 @@ export function mapDirectOAuthUsageResponse(
   return {
     usage: hasAnySignal
       ? { rate_limits_available: true, rate_limits: rateLimits }
-      : { rate_limits_available: false, rate_limits: undefined },
+      : { rate_limits_available: false, rate_limits: null },
     resetCredits: claudeResetCreditsToContract(body.cedar_ember, nowMs),
   };
 }

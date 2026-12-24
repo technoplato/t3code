@@ -60,6 +60,7 @@ import {
   type ProviderInstanceEnvironmentVariable,
   type ProviderInstanceId,
   type ProviderDriverKind,
+  type ProviderRoutingTier,
 } from "@t3tools/contracts/providerInstance";
 import type { SecretReference } from "@t3tools/contracts/secretReference";
 import type { ServerProvider } from "@t3tools/contracts/server";

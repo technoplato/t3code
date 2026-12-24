@@ -2,7 +2,10 @@ import type { LiveActivity } from "expo-widgets";
 import Constants from "expo-constants";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DirectPushRegisterLiveActivityRequest } from "@t3tools/contracts/directPush";
-import { isListedThreadLineage, type OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  isListedThreadLineage,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   buildDirectLiveActivityAggregate,
   type DirectLiveActivityAggregate,
@@ -15,7 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { mSource as m, msg } from "gt-react-native";
 import { AppState, Platform } from "react-native";
 

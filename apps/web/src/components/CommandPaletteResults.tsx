@@ -126,7 +126,7 @@ interface CommandPaletteVirtualizedResultsProps extends Omit<
   "groups" | "highlightedItemValue"
 > {
   highlight: PaletteHighlight;
-  defaultHighlightedValue?: string | null;
+  defaultHighlightedValue?: string | null | undefined;
   rows: ReadonlyArray<CommandPaletteRow>;
   listRef: RefObject<LegendListRef | null>;
   onHoverItem?: (value: string) => void;
@@ -407,7 +407,7 @@ function HighlightableResultRow({
   ...row
 }: Omit<ComponentProps<typeof CommandPaletteResultRow>, "isActive"> & {
   highlight: PaletteHighlight;
-  defaultHighlightedValue?: string | null;
+  defaultHighlightedValue?: string | null | undefined;
 }) {
   const isActive = useStore(
     highlight,

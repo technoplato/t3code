@@ -1,5 +1,3 @@
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";

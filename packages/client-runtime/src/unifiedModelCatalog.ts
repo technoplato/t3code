@@ -1,11 +1,24 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
-import { isManagedDriverAllowed, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
+import {
+  isManagedDriverAllowed,
+  type ManagedPolicySummary,
+} from "@t3tools/contracts/managedPolicy";
 import { ANTIGRAVITY_DEFAULT_MODEL, type ModelCapabilities } from "@t3tools/contracts/model";
-import { DEFAULT_MODEL_ROUTING_SETTINGS, type ModelRoutingSettings } from "@t3tools/contracts/modelRouting";
-import { isProviderDriverKind, ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  DEFAULT_MODEL_ROUTING_SETTINGS,
+  type ModelRoutingSettings,
+} from "@t3tools/contracts/modelRouting";
+import {
+  isProviderDriverKind,
+  ProviderDriverKind,
+  type ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { resolveProjectProviderInstanceEnabled, type ServerSettings } from "@t3tools/contracts/settings";
+import {
+  resolveProjectProviderInstanceEnabled,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
 import {
   evaluateRoutingQuota,
   isCreditLaneReady,

@@ -1,6 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import type * as NodeHttp from "node:http";
-import type * as NodeNet from "node:net";
+import type * as NodeStream from "node:stream";
 
 import type { ThreadsShareInstantConfig } from "./config.ts";
 
@@ -102,7 +102,7 @@ function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
   return Buffer.concat([header, payload]);
 }
 
-function closeClientSocket(socket: NodeNet.Socket, code: number, reason: string): void {
+function closeClientSocket(socket: NodeStream.Duplex, code: number, reason: string): void {
   if (socket.destroyed) return;
   const reasonBuf = Buffer.from(reason, "utf8");
   const payload = Buffer.alloc(2 + reasonBuf.length);
@@ -118,7 +118,7 @@ function closeClientSocket(socket: NodeNet.Socket, code: number, reason: string)
 
 export function handleInstantRuntimeWsUpgrade(
   req: NodeHttp.IncomingMessage,
-  socket: NodeNet.Socket,
+  socket: NodeStream.Duplex,
   head: Buffer,
   cfg: ThreadsShareInstantConfig,
 ): void {

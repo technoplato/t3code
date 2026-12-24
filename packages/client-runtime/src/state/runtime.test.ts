@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import type { PreviewEvent } from "@t3tools/contracts/preview";
 import type { ReviewDiffPreviewInput, ReviewDiffPreviewResult } from "@t3tools/contracts/review";
 import { WS_METHODS } from "@t3tools/contracts/rpc";

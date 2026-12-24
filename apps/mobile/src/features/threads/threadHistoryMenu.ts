@@ -1,3 +1,4 @@
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { resolveThreadWorkedProviderIds } from "@t3tools/client-runtime/state/models";
 import {
@@ -30,7 +31,6 @@ import { mSource as m, msg } from "gt-react-native";
 
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import type { MessageResolver } from "../../i18n/messages";
-import { relativeTime } from "../../lib/time";
 import { resolveThreadListRowStatus, threadHasUnseenCompletion } from "./threadList";
 
 export type MobileThreadHistoryStatusKind =
@@ -303,8 +303,11 @@ function resolveMobileHistoryItemDetails(
   const activityTimestamp =
     shell?.latestRun?.completedAt ?? preview?.updatedAt ?? shell?.updatedAt ?? visitedIso;
   const timeLabel =
-    activityTimestamp !== null ? relativeTime(activityTimestamp, nowMs, resolve) : null;
-  const visitedTimeLabel = visitedIso !== null ? relativeTime(visitedIso, nowMs, resolve) : null;
+    activityTimestamp !== null
+      ? formatCompactRelativeTime(activityTimestamp, resolve, nowMs) || null
+      : null;
+  const visitedTimeLabel =
+    visitedIso !== null ? formatCompactRelativeTime(visitedIso, resolve, nowMs) || null : null;
 
   let summaryData: MobileThreadHistoryRow["summary"] = null;
   let summary: string | null = null;
@@ -437,11 +440,12 @@ export function buildMobileThreadHistoryRows(
     const lastUserMessageMs = resolveLastUserMessageTimestampMs(row.shell);
     const lastUserMessageTimeLabel =
       lastUserMessageMs !== null
-        ? relativeTime(new Date(lastUserMessageMs).toISOString(), nowMs, resolve)
+        ? formatCompactRelativeTime(new Date(lastUserMessageMs).toISOString(), resolve, nowMs) ||
+          null
         : null;
     const createdTimeLabel =
       row.shell?.createdAt != null && Number.isFinite(Date.parse(row.shell.createdAt))
-        ? relativeTime(row.shell.createdAt, nowMs, resolve)
+        ? formatCompactRelativeTime(row.shell.createdAt, resolve, nowMs) || null
         : null;
     return {
       key,

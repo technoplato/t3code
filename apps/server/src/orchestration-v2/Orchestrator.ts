@@ -23,6 +23,7 @@ import { threadIssueKeysEqual } from "@t3tools/contracts/issue";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  type OrchestrationV2ThreadHistoryPreview,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2SearchThreadInput,
   type OrchestrationV2SearchThreadResult,

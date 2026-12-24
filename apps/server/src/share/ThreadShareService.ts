@@ -2,7 +2,23 @@ import * as NodeOS from "node:os";
 
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
-import { type ThreadShareChapter, ThreadShareError, type ThreadShareFeedbackInput, type ThreadShareFeedbackResult, type ThreadShareHighlight, type ThreadShareListInput, type ThreadShareListResult, type ThreadShareOgCardSummary, type ThreadSharePublishInput, type ThreadSharePublishResult, type ThreadShareRecord, type ThreadShareRevokeInput, type ThreadShareRevokeResult, type ThreadShareUpdateInput, type ThreadShareVisibility } from "@t3tools/contracts/threadShare";
+import {
+  type ThreadShareChapter,
+  ThreadShareError,
+  type ThreadShareFeedbackInput,
+  type ThreadShareFeedbackResult,
+  type ThreadShareHighlight,
+  type ThreadShareListInput,
+  type ThreadShareListResult,
+  type ThreadShareOgCardSummary,
+  type ThreadSharePublishInput,
+  type ThreadSharePublishResult,
+  type ThreadShareRecord,
+  type ThreadShareRevokeInput,
+  type ThreadShareRevokeResult,
+  type ThreadShareUpdateInput,
+  type ThreadShareVisibility,
+} from "@t3tools/contracts/threadShare";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   renderThreadShareOgSvg,
@@ -32,7 +48,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -799,6 +816,12 @@ const make = Effect.gen(function* () {
       const projection = yield* orchestrator
         .getThreadRecords(input.threadId, ["messages", "runs"])
         .pipe(
+          Effect.tapError((cause) =>
+            Effect.logDebug("ThreadShareService.publish could not read thread", {
+              threadId: input.threadId,
+              cause,
+            }),
+          ),
           Effect.mapError(
             () =>
               new ThreadShareError({

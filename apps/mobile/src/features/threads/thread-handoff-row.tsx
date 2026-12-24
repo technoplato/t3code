@@ -15,7 +15,6 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isPooledRoutingInstance } from "@t3tools/client-runtime/unified-model-catalog";
 import { unifiedGroupLabelForDriver } from "@t3tools/shared/modelRouting";
-import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import type {
   OrchestrationV2ModelSwitch,
   OrchestrationV2ProjectedTurnItem,

@@ -12,7 +12,7 @@ import {
   type TimelineRow,
   type WorkGroupViewState,
 } from "./timelineRowContext";
-import { type WorkEntryIconName } from "./TimelineToolActivityIcon";
+import type { WorkEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
 
 type DisclosureViewState = Pick<WorkGroupViewState, "expandedEntries" | "collapsedEntries">;
 

@@ -274,9 +274,9 @@ async function loadAuthorizedSharePayload(
         session: sessionInfo,
         watching: Math.max(1, viewerCount(threadId)),
         share: safeShare,
-        messages: (share.messages ?? []).toSorted((a, b) => a.ord - b.ord),
+        messages: [...(share.messages ?? [])].sort((a, b) => a.ord - b.ord),
         reactions: share.reactions ?? [],
-        comments: (share.comments ?? []).toSorted((a, b) => a.createdAt - b.createdAt),
+        comments: [...(share.comments ?? [])].sort((a, b) => a.createdAt - b.createdAt),
       },
     };
   }
@@ -757,9 +757,9 @@ const server = NodeHttp.createServer(async (req, res) => {
       );
       const cardBySlug = new Map((cardsRes.ogCards ?? []).map((c) => [c.slug, c]));
       const now = Date.now();
-      const previews: Array<IndexSharePreview> = (sharesRes.shares ?? [])
+      const previews: Array<IndexSharePreview> = [...(sharesRes.shares ?? [])]
         .filter((s) => !s.revokedAt && (!s.expiresAt || s.expiresAt > now))
-        .toSorted((a, b) => b.updatedAt - a.updatedAt)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
         .map((s) => {
           const card = cardBySlug.get(s.slug);
           return {

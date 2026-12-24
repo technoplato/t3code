@@ -1011,8 +1011,12 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         });
         expect(keychainSpawn.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
         expect(
-          antigravityUsageEnvironment(serverEnvWithLeakedFlag, undefined, undefined)
-            .AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+          antigravityUsageEnvironment(
+            "darwin",
+            serverEnvWithLeakedFlag,
+            "/home/developer",
+            undefined,
+          ).AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
         ).toBeUndefined();
 
         // An instance's own configured environment override still enables file storage.

@@ -11,12 +11,13 @@ import {
   type ThreadImageArtifact,
   type ThreadMarkdownArtifact,
 } from "@t3tools/client-runtime/thread-artifacts";
+import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
 import { turnItemOutputImages } from "@t3tools/client-runtime/work-log/item-detail";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import { EnvironmentId, ThreadId, type MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as DateTime from "effect/DateTime";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
 import { type Msg, msg, useGT, useMessages } from "gt-react-native";
@@ -32,7 +33,6 @@ import type { FilePreviewItem } from "../../components/ui/FilePreviewModal.types
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useBarOverlap } from "../../components/ui/useBarInset";
-import { assetImageCacheKey } from "../../lib/assetImageSource";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { scopedThreadKey } from "../../lib/scopedEntities";

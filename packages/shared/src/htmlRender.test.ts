@@ -6,6 +6,7 @@ import {
   HTML_RENDER_NATIVE_MEASURE_SCRIPT,
   htmlRenderFrameHeight,
   htmlRenderFitHeight,
+  htmlRenderSvgFileName,
   injectHtmlRenderBootstrap,
   readHtmlRenderArtifactCapabilities,
   readHtmlRenderExportRequest,

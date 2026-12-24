@@ -20,6 +20,8 @@ import {
   type OrchestrationV2SearchThreadInput,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2StopSubtasksInput,
+  type OrchestrationV2StopSubtasksResult,
   type OrchestrationV2StopWorkflowInput,
   type OrchestrationV2ForceStopThreadInput,
   type OrchestrationV2ForceStopThreadResult,
@@ -40,6 +42,7 @@ import {
   isDelegatedAppThread,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
+  OrchestrationV2StopSubtasksError,
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
 } from "@t3tools/contracts/orchestrationV2";
@@ -56,7 +59,6 @@ import {
   delegatedTaskProgress,
   delegatedTaskReportRuns,
 } from "@t3tools/provider-core/server/subagentProjection";
-import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";

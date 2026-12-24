@@ -348,10 +348,11 @@ function selectAssistantOpeningMessages(
   const result: Array<ThreadOpeningAssistantMessage> = [];
   for (const { item } of rows) {
     if (item.type === "assistant_message") {
+      const timestamp = item.startedAt ?? item.completedAt;
       result.push({
         id: item.messageId,
         runId: item.runId,
-        createdAt: DateTime.formatIso(item.createdAt),
+        createdAt: timestamp !== null ? DateTime.formatIso(timestamp) : null,
       });
     }
   }

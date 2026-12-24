@@ -1,9 +1,14 @@
-import type { OrchestratorMcpProviderQuota, OrchestratorMcpQuotaWindow } from "@t3tools/contracts/orchestratorMcp";
+import type {
+  OrchestratorMcpProviderQuota,
+  OrchestratorMcpQuotaWindow,
+} from "@t3tools/contracts/orchestratorMcp";
 import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { antigravityWindowLimitsModel, remainingPercent } from "@t3tools/shared/usageLimits";
-
-import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
+import {
+  antigravityWindowLimitsModel,
+  remainingPercent,
+  windowLimitsModel,
+} from "@t3tools/shared/usageLimits";
 
 type QuotaProvider = Pick<ServerProvider, "driver" | "auth" | "models" | "usageLimits">;
 

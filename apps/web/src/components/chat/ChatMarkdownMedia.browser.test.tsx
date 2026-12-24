@@ -1,6 +1,10 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { DesktopBridge, DesktopPrepareMediaDragInput, DesktopStartMediaDragInput } from "@t3tools/contracts/ipc";
+import type {
+  DesktopBridge,
+  DesktopPrepareMediaDragInput,
+  DesktopStartMediaDragInput,
+} from "@t3tools/contracts/ipc";
 import { markdownTree } from "~/markdown/wordsHast";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -33,7 +37,7 @@ vi.mock(import("~/state/assets"), async (original) => {
 vi.mock(import("~/state/session"), async (original) => {
   const { Option } = await import("effect");
   const { PrimaryConnectionTarget } = await import("@t3tools/client-runtime/connection");
-  const { EnvironmentId } = await import("@t3tools/contracts");
+  const { EnvironmentId } = await import("@t3tools/contracts/baseSchemas");
   const target = new PrimaryConnectionTarget({
     environmentId: EnvironmentId.make("environment-1"),
     label: "Local",

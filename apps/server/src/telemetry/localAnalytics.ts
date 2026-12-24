@@ -48,6 +48,9 @@ export const LocalAnalyticsEventRecord = Schema.Struct({
   properties: Schema.Record(Schema.String, Schema.Unknown),
 });
 export type LocalAnalyticsEventRecord = typeof LocalAnalyticsEventRecord.Type;
+const encodeLocalAnalyticsRecordJson = Schema.encodeSync(
+  Schema.fromJsonString(LocalAnalyticsEventRecord),
+);
 
 export const LocalAnalyticsIngestBatch = Schema.Struct({
   schemaVersion: Schema.Literal(2),
@@ -107,8 +110,8 @@ export function constantTimeTokenEqual(actual: string, expected: string): boolea
 
 export function analyticsDayKey(capturedAt: string): string {
   const parsed = DateTime.make(capturedAt);
-  const iso = Option.isSome(parsed) ? DateTime.formatIso(parsed.value) : new Date().toISOString();
-  const day = iso.slice(0, 10);
+  if (Option.isNone(parsed)) return "unknown";
+  const day = DateTime.formatIso(parsed.value).slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : "unknown";
 }
 
@@ -193,7 +196,7 @@ const appendRecordsToDisk = Effect.fn("localAnalytics.appendRecordsToDisk")(func
   for (const record of records) {
     const day = analyticsDayKey(record.capturedAt);
     const lines = byDay.get(day);
-    const line = JSON.stringify(record);
+    const line = encodeLocalAnalyticsRecordJson(record);
     if (lines) {
       lines.push(line);
     } else {

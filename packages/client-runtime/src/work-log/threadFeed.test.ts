@@ -36,6 +36,7 @@ import {
   feedReplyIsInProgress,
   deriveThreadFeedPresentation,
   messageFoldRunId,
+  resetMobileToolCallDisclosures,
   threadFeedEntryMatchesSource,
   type ThreadFeedCache,
   type ThreadFeedEntry,

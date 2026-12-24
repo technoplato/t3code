@@ -1,12 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as UrlParams from "effect/http/UrlParams";
+import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "vite-plus/test";
 
 import * as ClaudeOAuthUsage from "./claudeOAuthUsage.ts";
@@ -143,6 +145,8 @@ describe("claudeOAuthUsage pure helpers", () => {
 effectIt.layer(NodeServices.layer)("readClaudeDirectOAuthUsage", (it) => {
   it.effect("reads live usage directly from Anthropic OAuth API without spawning the CLI", () =>
     Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-24T15:00:00.000Z"));
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const configDir = yield* fs.makeTempDirectoryScoped();
@@ -151,7 +155,7 @@ effectIt.layer(NodeServices.layer)("readClaudeDirectOAuthUsage", (it) => {
         JSON.stringify({
           claudeAiOauth: {
             accessToken: "sk-ant-oat-fresh-token",
-            expiresAt: Date.now() + 60 * 60 * 1000,
+            expiresAt: nowMs + 60 * 60 * 1000,
             subscriptionType: "max",
             rateLimitTier: "default_claude_max_20x",
           },
@@ -210,6 +214,8 @@ effectIt.layer(NodeServices.layer)("readClaudeDirectOAuthUsage", (it) => {
     "returns undefined when the OAuth token is expired so CLI fallback can refresh it",
     () =>
       Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-24T15:00:00.000Z"));
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const configDir = yield* fs.makeTempDirectoryScoped();
@@ -218,7 +224,7 @@ effectIt.layer(NodeServices.layer)("readClaudeDirectOAuthUsage", (it) => {
           JSON.stringify({
             claudeAiOauth: {
               accessToken: "sk-ant-oat-expired-token",
-              expiresAt: Date.now() - 1000,
+              expiresAt: nowMs - 1000,
             },
           }),
         );
@@ -245,6 +251,8 @@ effectIt.layer(NodeServices.layer)("readClaudeDirectOAuthUsage", (it) => {
 
   it.effect("returns undefined cleanly on HTTP 401 so caller falls back to CLI", () =>
     Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-24T15:00:00.000Z"));
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const configDir = yield* fs.makeTempDirectoryScoped();
@@ -253,7 +261,7 @@ effectIt.layer(NodeServices.layer)("readClaudeDirectOAuthUsage", (it) => {
         JSON.stringify({
           claudeAiOauth: {
             accessToken: "sk-ant-oat-revoked",
-            expiresAt: Date.now() + 3_600_000,
+            expiresAt: nowMs + 3_600_000,
           },
         }),
       );

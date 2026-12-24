@@ -224,6 +224,9 @@
       "import": "./src/antigravityEnv.mjs"
     }
   },
+  "scripts": {
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
   "dependencies": {
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
@@ -266,8 +269,5 @@
     "koffi": "3.3.6",
     "micromark-util-types": "catalog:",
     "vite-plus": "catalog:"
-  },
-  "scripts": {
-    "test": "vp test run --config ../../vite.config.ts --dir ."
   }
 }

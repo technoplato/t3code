@@ -23,7 +23,6 @@ import {
 import { parseUrl } from "@t3tools/shared/url";
 import { isWindowsDrivePath } from "@t3tools/shared/path";
 import { absoluteFilePathMatches, literalFileLinkLabel } from "@t3tools/shared/markdownLinks";
-import { escapeFileLinkDollars } from "@t3tools/shared/markdownLinks";
 import { bareThreadLinkMatches, parseInlineCodeThreadLink } from "@t3tools/shared/threadLinks";
 import {
   rehypeNormalizeLocalFileLinks,

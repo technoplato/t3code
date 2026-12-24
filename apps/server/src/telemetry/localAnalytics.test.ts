@@ -17,8 +17,11 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import { expect } from "vite-plus/test";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../http.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
@@ -30,6 +33,18 @@ import {
   LOCAL_ANALYTICS_TOKEN_HEADER,
   type LocalAnalyticsEventRecord,
 } from "./localAnalytics.ts";
+
+const layerLocalAnalyticsIngestDeps = EnvironmentAuth.layer.pipe(
+  Layer.provide(ManagedPolicy.layerTest()),
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(ServerEnvironment.layerIdentity),
+  Layer.provideMerge(
+    ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-local-ingest-" }).pipe(
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    ),
+  ),
+);
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("LocalAnalytics", (it) => {
   it.effect(
@@ -46,6 +61,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("LocalAnalytics",
           );
         });
 
+        const serverConfigLayer = ServerConfig.ServerConfig.layerTest(process.cwd(), {
+          prefix: "t3-local-ana-",
+        });
         const stateDir = yield* Effect.gen(function* () {
           const config = yield* ServerConfig.ServerConfig;
           const analytics = yield* AnalyticsService.AnalyticsService;
@@ -80,9 +98,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("LocalAnalytics",
         }).pipe(
           Effect.provide(
             AnalyticsService.layer.pipe(
+              Layer.provideMerge(serverConfigLayer),
               Layer.provide(
                 Layer.mergeAll(
-                  ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-local-ana-" }),
                   ConfigProvider.layer(
                     ConfigProvider.fromUnknown({
                       T3CODE_TELEMETRY_HOST: "https://ingest.t3.codes",
@@ -137,24 +155,49 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("LocalAnalytics",
       }),
   );
 
+  it.effect("projects device metadata onto feature.used only at full tier", () =>
+    Effect.sync(() => {
+      const minimal = projectEvent("minimal", "feature.used", {
+        feature: "terminal.open",
+        surface: "mobile",
+        deviceModel: "Apple Vision Pro",
+      });
+      const full = projectEvent("full", "feature.used", {
+        feature: "terminal.open",
+        surface: "mobile",
+        deviceModel: "Apple Vision Pro",
+        clientOs: "visionOS",
+      });
+      expect(minimal?.properties).toEqual({ feature: "terminal.open", surface: "mobile" });
+      expect(full?.properties).toEqual({
+        feature: "terminal.open",
+        surface: "mobile",
+        deviceModel: "Apple Vision Pro",
+        clientOs: "visionOS",
+      });
+    }),
+  );
+});
+
+it.layer(layerLocalAnalyticsIngestDeps)("LocalAnalytics HTTP ingest", (it) => {
   it.effect(
     "authenticates POST /api/local-analytics/ingest, rejects invalid tokens, and deduplicates forwarded UUIDs",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const serverConfigLayer = ServerConfig.ServerConfig.layerTest(process.cwd(), {
-          prefix: "t3-local-ingest-",
-        });
-        const authLayer = EnvironmentAuth.layer.pipe(Layer.provide(serverConfigLayer));
-        const routeDeps = Layer.mergeAll(serverConfigLayer, authLayer);
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const config = yield* ServerConfig.ServerConfig;
+        const routeDeps = Layer.mergeAll(
+          ServerConfig.layer(config),
+          Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth),
+        );
         const services = yield* Layer.build(
           HttpRouter.serve(ServerHttp.layerLocalAnalyticsIngestRoute, {
             disableListenLog: true,
             disableLogger: true,
           }).pipe(Layer.provide(routeDeps), Layer.provideMerge(NodeHttpServer.layerTest)),
         );
-        const config = Context.get(services, ServerConfig.ServerConfig);
         const client = Context.get(services, HttpClient.HttpClient);
         const token = yield* ensureLocalAnalyticsToken(config.stateDir);
 
@@ -210,28 +253,5 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("LocalAnalytics",
           source: "forwarded",
         });
       }),
-  );
-
-  it.effect("projects device metadata onto feature.used only at full tier", () =>
-    Effect.sync(() => {
-      const minimal = projectEvent("minimal", "feature.used", {
-        feature: "terminal.open",
-        surface: "mobile",
-        deviceModel: "Apple Vision Pro",
-      });
-      const full = projectEvent("full", "feature.used", {
-        feature: "terminal.open",
-        surface: "mobile",
-        deviceModel: "Apple Vision Pro",
-        clientOs: "visionOS",
-      });
-      expect(minimal?.properties).toEqual({ feature: "terminal.open", surface: "mobile" });
-      expect(full?.properties).toEqual({
-        feature: "terminal.open",
-        surface: "mobile",
-        deviceModel: "Apple Vision Pro",
-        clientOs: "visionOS",
-      });
-    }),
   );
 });

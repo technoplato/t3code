@@ -1,6 +1,7 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   formatWorkingDurationLabel,
@@ -29,7 +30,8 @@ import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 import { msg, T, useGT, useMessages } from "gt-react";
 import {
@@ -118,7 +120,6 @@ import {
   ThreadNavigationHistory,
 } from "../../threadNavigationHistory";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useUiStateStore } from "../../uiStateStore";
 import { useEnvironmentLookups } from "../CommandPaletteLookups";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
@@ -780,20 +781,20 @@ function ThreadHistoryDialogContent({
     );
     const activityTimeLabel =
       presentation.activityTimestamp !== null
-        ? formatRelativeTimeLabel(presentation.activityTimestamp, nowMs, messages)
+        ? formatRelativeTimeLabel(presentation.activityTimestamp, messages, nowMs)
         : null;
     const visitedTimeLabel =
       presentation.showVisitedTime && presentation.visitedTimestamp !== null
-        ? formatRelativeTimeLabel(presentation.visitedTimestamp, nowMs, messages)
+        ? formatRelativeTimeLabel(presentation.visitedTimestamp, messages, nowMs)
         : null;
     const lastUserMessageMs = resolveLastUserMessageTimestampMs(row.shell);
     const lastUserMessageTimeLabel =
       lastUserMessageMs !== null
-        ? formatRelativeTimeLabel(new Date(lastUserMessageMs).toISOString(), nowMs, messages)
+        ? formatRelativeTimeLabel(new Date(lastUserMessageMs).toISOString(), messages, nowMs)
         : null;
     const createdTimeLabel =
       row.shell?.createdAt != null && Number.isFinite(Date.parse(row.shell.createdAt))
-        ? formatRelativeTimeLabel(row.shell.createdAt, nowMs, messages)
+        ? formatRelativeTimeLabel(row.shell.createdAt, messages, nowMs)
         : null;
 
     const logicalProjectKey =

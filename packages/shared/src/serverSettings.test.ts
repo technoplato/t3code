@@ -1,4 +1,4 @@
-import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -7,6 +7,8 @@ import {
   SecretProviderKind,
   ServerSettings,
   ServerSettingsPatch,
+  THREAD_NAVIGATION_HISTORY_LIMIT,
+  THREAD_SCROLL_POSITIONS_LIMIT,
 } from "@t3tools/contracts/settings";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";

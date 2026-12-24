@@ -403,15 +403,13 @@ function ThreadHistoryCard(props: {
       props.onOpenCustomSnooze(shell);
       return;
     }
-    const selection = resolveThreadListSnoozeMenuSelection(
-      {
-        event,
-        displayedPresets: snoozePresets,
-        now: new Date(),
-        presets: serverConfig?.settings.snoozePresets,
-      },
-      m,
-    );
+    const selection = resolveThreadListSnoozeMenuSelection({
+      event,
+      displayedPresets: snoozePresets,
+      now: new Date(),
+      presets: serverConfig?.settings.snoozePresets,
+      resolve: m,
+    });
     if (selection._tag === "selected") {
       props.onSnooze(shell, selection.preset.snoozedUntil);
     } else if (selection._tag === "expired") {

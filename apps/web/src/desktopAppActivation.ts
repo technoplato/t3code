@@ -2,6 +2,7 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/base
 import type {
   DesktopAppActivationFailure,
   DesktopAppActivationResponse,
+  DesktopAppOpenWorkspaceRequest,
 } from "@t3tools/contracts/desktopAppActivation";
 import type {
   ExecutionEnvironmentPlatformOs,

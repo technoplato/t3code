@@ -5,7 +5,7 @@ import {
   HTML_RENDER_NATIVE_MEASURE_SCRIPT,
   HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
   htmlRenderFileName,
-  htmlRenderFrameHeight,
+  htmlRenderFitHeight,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   readHtmlRenderArtifactCapabilities,
@@ -587,7 +587,7 @@ export function ThreadHtmlRender(props: {
   });
   const contentHeight =
     measured?.key === heightCacheKey ? measured.height : measuredContentHeights.get(heightCacheKey);
-  const height = htmlRenderFrameHeight(props.render, props.frameWidth, contentHeight);
+  const height = htmlRenderFitHeight(props.render, props.frameWidth, contentHeight);
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,

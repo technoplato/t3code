@@ -553,6 +553,7 @@ export interface ThreadFeedProps {
   readonly onSetThreadToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
   readonly onSetGlobalToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
   readonly workLogScrollHeight?: WorkLogScrollHeight;
+  readonly windowsHost?: boolean;
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly preparingWorktree?: boolean;
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
@@ -3866,6 +3867,9 @@ function useThreadFeedPresentation(
       props.runlessWorkActive ?? false,
       feedCache,
       {
+        hasSubagents: props.onOpenAgents !== undefined,
+        environmentId: props.environmentId,
+        childThreadInputs: props.childThreadInputs,
         toolCallVisibility: props.toolCallVisibility ?? "showAll",
         ...(props.thinkingVisibility !== undefined
           ? { thinkingVisibility: props.thinkingVisibility }
@@ -3873,6 +3877,7 @@ function useThreadFeedPresentation(
         revealedMessageId,
         expandThinkingByDefault: props.expandThinkingByDefault ?? false,
         expandToolCallsByDefault: props.expandToolCallsByDefault ?? false,
+        windowsHost: props.windowsHost ?? false,
         collapsedRunIds: collapsedTurnIds,
         collapsedWorkGroupIds,
         expandedWorkRowIds,

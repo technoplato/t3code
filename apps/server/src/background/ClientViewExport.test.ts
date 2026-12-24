@@ -1,7 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import type { ClientActivityReportInput, ClientView } from "@t3tools/contracts/background";
-import { AuthSessionId, EnvironmentId, RpcClientId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  AuthSessionId,
+  EnvironmentId,
+  RpcClientId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";

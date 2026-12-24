@@ -3,7 +3,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   HTML_RENDER_NATIVE_MEASURE_SCRIPT,
   htmlRenderFileName,
-  htmlRenderFrameHeight,
+  htmlRenderFitHeight,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   readHtmlRenderContentHeight,
@@ -274,7 +274,7 @@ export function TimelineHtmlRender(props: {
   });
   const contentHeight =
     measured?.key === heightCacheKey ? measured.height : measuredContentHeights.get(heightCacheKey);
-  const height = htmlRenderFrameHeight(props.render, width, contentHeight);
+  const height = htmlRenderFitHeight(props.render, width, contentHeight);
   const resource = htmlRenderResource(attachmentId, title);
   const page = useHtmlRenderPage(props.environmentId, resource);
   return (

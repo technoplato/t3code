@@ -1,4 +1,8 @@
-import { CLIENT_IDENTITY_MAX_TEXT_LENGTH, CLIENT_VIEW_MAX_ITEMS, ClientActivityIdentity } from "@t3tools/contracts/background";
+import {
+  CLIENT_IDENTITY_MAX_TEXT_LENGTH,
+  CLIENT_VIEW_MAX_ITEMS,
+  ClientActivityIdentity,
+} from "@t3tools/contracts/background";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";

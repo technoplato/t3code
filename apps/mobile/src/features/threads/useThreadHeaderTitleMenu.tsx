@@ -13,7 +13,7 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, type Msg, useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 
@@ -336,15 +336,13 @@ export function useThreadHeaderTitleMenu(input: {
                 title: preset.label,
                 subtitle: preset.whenLabel,
                 onPress: () => {
-                  const selection = resolveThreadListSnoozeMenuSelection(
-                    {
-                      event: `snooze:${preset.id}`,
-                      displayedPresets: snoozePresets,
-                      now: new Date(),
-                      presets: serverConfig?.settings.snoozePresets,
-                    },
-                    m,
-                  );
+                  const selection = resolveThreadListSnoozeMenuSelection({
+                    event: `snooze:${preset.id}`,
+                    displayedPresets: snoozePresets,
+                    now: new Date(),
+                    presets: serverConfig?.settings.snoozePresets,
+                    resolve: m,
+                  });
                   if (selection._tag === "selected") {
                     void snoozeThread(thread, selection.preset.snoozedUntil);
                   } else if (selection._tag === "expired") {

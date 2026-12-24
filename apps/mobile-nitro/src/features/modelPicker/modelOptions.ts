@@ -9,7 +9,6 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
 import { buildUnifiedModelCatalog } from "@t3tools/client-runtime/unified-model-catalog";
-import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 
 export type ModelOption = {
@@ -135,8 +134,13 @@ function computeModelOptions(
     });
     if (unified.enabled && unified.models.length > 0) {
       const groupByKey = new Map(unified.groups.map((group) => [group.groupKey, group] as const));
+      const providerById = new Map(
+        config.providers.map((provider) => [provider.instanceId, provider] as const),
+      );
       return unified.models.map((entry) => {
         const group = groupByKey.get(entry.groupKey);
+        const provider = providerById.get(entry.instanceId);
+        const model = provider?.models.find((candidate) => candidate.slug === entry.slug);
         const groupAllExhausted =
           group !== undefined &&
           group.models.length > 0 &&
@@ -156,9 +160,11 @@ function computeModelOptions(
           shortName: entry.shortName ?? entry.name,
           providerKey: entry.groupKey,
           providerLabel: group?.pooled ? headerParts.join(" · ") : entry.groupLabel,
+          providerIconUrl: group?.pooled ? null : (provider?.iconUrl ?? null),
           driver: entry.driverKind,
           isDefault: false,
           isLegacy: entry.isLegacy,
+          supportsAudioInput: model?.supportsAudioInput === true,
           capabilities: entry.capabilities,
           supportedRuntimeModes: entry.supportedRuntimeModes,
           selection: { instanceId: entry.instanceId, model: entry.slug },

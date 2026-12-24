@@ -97,8 +97,6 @@ function dropValidator(
         section,
         now,
         queuedThreadKeys: appAtomRegistry.get(queuedThreadKeysAtom),
-        settlementEnvironmentIds: new Set(configs.keys()),
-        snoozeEnvironmentIds: new Set(configs.keys()),
       }),
       allThreads: threads,
       section,

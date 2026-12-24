@@ -312,6 +312,9 @@
     "./work-log/thinking-visibility": "./src/work-log/thinkingVisibility.ts",
     "./work-log/reasoning-timeline": "./src/work-log/reasoningTimeline.ts"
   },
+  "scripts": {
+    "test": "vp test run"
+  },
   "dependencies": {
     "@pierre/diffs": "catalog:",
     "@t3tools/contracts": "workspace:*",
@@ -360,8 +363,5 @@
     "remark-parse": "catalog:",
     "unified": "catalog:",
     "vite-plus": "catalog:"
-  },
-  "scripts": {
-    "test": "vp test run"
   }
 }

@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
 import type {
   EnvironmentProject,
@@ -12,7 +13,6 @@ import {
   type EnvironmentThreadSearchMatch,
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery, scoreThreadSearch, threadRecentUse } from "@t3tools/shared/paletteSearch";
-import { AsyncResult } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
@@ -28,15 +28,13 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import { relativeTime } from "../../lib/time";
 import { uuidv4 } from "../../lib/uuid";
 import { useProjects } from "../../state/entities";
-import { mobilePreferencesAtom } from "../../state/preferences";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import { searchThreadShellsAtom } from "../../state/threads";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import { useWorkspaceState } from "../../state/workspace";
-import { useThreadSearchHistory } from "../home/useThreadSearchHistory";
+import { useRememberThreadSearch, useThreadSearchHistory } from "../home/useThreadSearchHistory";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import {
   startOpeningDetail,
@@ -78,11 +76,8 @@ export function ThreadSearchSheet({
 
   const [query, setQuery] = useState("");
   const [now] = useState(() => Date.now());
-  const { remember: rememberQuery } = useThreadSearchHistory(setQuery);
-  const preferences = useAtomValue(mobilePreferencesAtom);
-  const recentQueries = AsyncResult.isSuccess(preferences)
-    ? (preferences.value.threadSearchHistory ?? [])
-    : [];
+  const rememberQuery = useRememberThreadSearch();
+  const { queries: recentQueries } = useThreadSearchHistory();
 
   const allThreads = useAtomValue(searchThreadShellsAtom);
   const projects = useProjects();
@@ -95,6 +90,10 @@ export function ThreadSearchSheet({
     .map((env) => env.environmentId);
 
   const searchableThreads = filterSearchableThreads(allThreads);
+  const selectedThreadKey =
+    route.params?.environmentId && route.params?.threadId
+      ? `${route.params.environmentId}:${route.params.threadId}`
+      : null;
   const { search, searchMatches, projectTitleByKey, environmentLabelById } =
     useThreadListSearchMatches({
       threads: searchableThreads,
@@ -103,6 +102,7 @@ export function ThreadSearchSheet({
       environmentIds: connectedEnvironmentIds,
       projectRefs: null,
       query,
+      selectedThreadKey,
     });
 
   const projectByKey = new Map<string, EnvironmentProject>();
@@ -391,7 +391,7 @@ export function ThreadSearchSheet({
               const context = [entry.projectTitle, entry.environmentLabel]
                 .filter(Boolean)
                 .join(" · ");
-              const timeLabel = relativeTime(entry.activityTimestamp, now, m);
+              const timeLabel = formatCompactRelativeTime(entry.activityTimestamp, m, now);
               return (
                 <Pressable
                   key={entry.key}

@@ -1,4 +1,10 @@
-import type { ProviderQuota, ProviderQuotaLine, ProviderQuotaModelGroup, ProviderQuotaWindow, ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
+import type {
+  ProviderQuota,
+  ProviderQuotaLine,
+  ProviderQuotaModelGroup,
+  ProviderQuotaWindow,
+  ServerProviderUsageWindow,
+} from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { antigravityWindowLimitsModel } from "@t3tools/shared/usageLimits";
 

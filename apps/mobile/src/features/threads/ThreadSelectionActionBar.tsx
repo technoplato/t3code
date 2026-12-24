@@ -196,15 +196,13 @@ export function ThreadSelectionActionBar(props: {
       setCustomSnoozeOpen(true);
       return;
     }
-    const selection = resolveThreadListSnoozeMenuSelection(
-      {
-        event: nativeEvent.event,
-        displayedPresets: snoozePresets,
-        now: new Date(),
-        presets: props.snoozePresets,
-      },
-      m,
-    );
+    const selection = resolveThreadListSnoozeMenuSelection({
+      event: nativeEvent.event,
+      displayedPresets: snoozePresets,
+      now: new Date(),
+      presets: props.snoozePresets,
+      resolve: m,
+    });
     if (selection._tag === "selected") {
       const targets = snoozableThreads;
       props.onExit();

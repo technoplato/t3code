@@ -3,7 +3,6 @@ import {
   composerShortcutEmpty,
 } from "@t3tools/client-runtime/composer-shortcut-context";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { resolveThreadOrigin } from "@t3tools/client-runtime/thread-origin";
 import { useThreadTitle } from "../state/threadTitles";
@@ -104,7 +103,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { resolveIdleCompaction } from "@t3tools/contracts/settings";
+import { resolveIdleCompaction, type ServerSettings } from "@t3tools/contracts/settings";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
 import { heldComposerSendBannerItem } from "./chat/ComposerHeldSendBanner";
@@ -351,6 +350,7 @@ import {
   usePrimaryEnvironment,
 } from "../state/environments";
 import {
+  readThreadTurnItems,
   resolveThreadDetailRef,
   useEnvironmentSupportsServerBrowser,
   useProject,
@@ -4117,24 +4117,31 @@ export default function ChatView(props: ChatViewProps) {
   const onExpandTimelineImage = (preview: ExpandedImagePreview) => {
     const selected = preview.images[preview.index];
     if (!selected || selected.type === "video") {
-      openExpandedImagePreview(routeThreadKey, preview);
+      openExpandedImagePreview(routeThreadKey, preview, true);
       return;
     }
     const workEntries = timelineEntries.flatMap((entry) =>
       entry.kind === "work" ? [entry.entry] : [],
     );
+    const turnItems =
+      routeThreadDetailRef === null
+        ? []
+        : readThreadTurnItems(routeThreadDetailRef)
+            .filter(isCompleteTurnItemRow)
+            .map((entry) => entry.item);
     const { expandedImages } = buildThreadArtifactsAndGallery({
       environmentId,
       threadId: isServerThread ? threadId : undefined,
       workspaceRoot: activeWorktreePath ?? activeProject?.workspaceRoot ?? null,
       messages: timelineMessages,
-      turnItems: serverVisibleTurnItems.filter(isCompleteTurnItemRow).map((entry) => entry.item),
+      turnItems,
       workEntries,
       attachmentUrlById: timelineAttachmentUrlById,
     });
     openExpandedImagePreview(
       routeThreadKey,
       widenExpandedImagePreviewToThread(preview, expandedImages),
+      true,
     );
   };
   const onExpandTimelineImageStable = useStableCallback(onExpandTimelineImage);
@@ -5440,12 +5447,13 @@ function usePendingHandoffRow(
   projection: ReturnType<typeof selectPendingHandoffSource>,
   selection: ModelSelection | null | undefined,
   freshSession: boolean,
+  settings?: Pick<ServerSettings, "providerInstances" | "modelRouting"> | null,
 ) {
   const providers = useAtomValue(
     providersIgnoringCheckedAtAtom(providerEnvironmentId ?? environmentId),
   );
   const available = providerEnvironmentId === undefined ? EMPTY_PROVIDERS : providers;
-  const endpoints = resolvePendingHandoff(projection, selection, available, freshSession);
+  const endpoints = resolvePendingHandoff(projection, selection, available, freshSession, settings);
   if (endpoints === null) return null;
   return (
     <div className="chat-content-lane">

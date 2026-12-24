@@ -1491,14 +1491,14 @@ export function threadFeedEntryMatchesSource(
 }
 
 /**
- * The key a run fold uses for the first entry `isTarget` picks, a message or a row of work: its
- * run, or for an imported entry with no run, the runless key of the user message before it, or
- * the segment after its run's last steer when `presented` shows that fold. Null for user
- * messages, which never fold.
+ * The key a run fold uses for the target source id or predicate match: its run, or for an
+ * imported entry with no run, the runless key of the user message before it, or the segment
+ * after its run's last steer when `presented` shows that fold. Null for user messages, which
+ * never fold.
  */
 export function messageFoldRunId(
   feed: ReadonlyArray<ThreadFeedEntry>,
-  isTarget: (entry: ThreadFeedEntry) => boolean,
+  target: string | ((entry: ThreadFeedEntry) => boolean),
   presented: ReadonlyArray<{ readonly type: string; readonly runId?: RunId | null }>,
   latestRun: ThreadFeedLatestRun | null = null,
 ): RunId | null {
@@ -1512,13 +1512,16 @@ export function messageFoldRunId(
       : (wakeTargetByRunId.get(runId) ?? runId);
   for (const entry of feed) {
     if (entry.type === "message" && entry.message.role === "user") {
-      if (isTarget(entry)) return null;
+      if (typeof target === "string" ? entry.id === target : target(entry)) return null;
       if (isSteerMessage(entry.message) && entry.message.runId != null) {
         lastSteerIdByRunId.set(foldKey(entry.message.runId), entry.id);
       }
       runlessKey = entry.message.runId == null ? RunId.make(`runless:${entry.id}`) : null;
-    } else if (isTarget(entry)) {
-      const runId = feedEntryFoldRunId(entry, runlessKey);
+    } else if (
+      typeof target === "string" ? threadFeedEntryMatchesSource(entry, target) : target(entry)
+    ) {
+      const ownRunId = feedEntryFoldRunId(entry, runlessKey);
+      const runId = ownRunId === null ? null : foldKey(ownRunId);
       const steerId = runId === null ? undefined : lastSteerIdByRunId.get(runId);
       if (runId === null || steerId === undefined) return runId;
       // Tool visibility can drop all output before the steer, leaving no split.
@@ -2101,6 +2104,10 @@ function presentationRestart(
     previous.display.toolCallVisibility !== display.toolCallVisibility ||
     previous.display.thinkingVisibility !== display.thinkingVisibility ||
     previous.display.revealedMessageId !== display.revealedMessageId ||
+    previous.display.windowsHost !== display.windowsHost ||
+    previous.display.hasSubagents !== display.hasSubagents ||
+    previous.display.environmentId !== display.environmentId ||
+    previous.display.childThreadInputs !== display.childThreadInputs ||
     Boolean(previous.display.expandThinkingByDefault) !==
       Boolean(display.expandThinkingByDefault) ||
     Boolean(previous.display.expandToolCallsByDefault) !==

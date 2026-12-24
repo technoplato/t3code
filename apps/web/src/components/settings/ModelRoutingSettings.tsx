@@ -1,9 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { DEFAULT_EXCLUDED_ROUTING_PATTERNS, DEFAULT_MODEL_ROUTING_SETTINGS, type ModelRoutingActionInput, type ModelRoutingSettings as ModelRoutingSettingsValue, type ModelRoutingStatus, type ModelRoutingStrategy } from "@t3tools/contracts/modelRouting";
+import {
+  DEFAULT_EXCLUDED_ROUTING_PATTERNS,
+  DEFAULT_MODEL_ROUTING_SETTINGS,
+  type ModelRoutingActionInput,
+  type ModelRoutingSettings as ModelRoutingSettingsValue,
+  type ModelRoutingStatus,
+  type ModelRoutingStrategy,
+} from "@t3tools/contracts/modelRouting";
 import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { KNOWN_MODEL_FAMILIES } from "@t3tools/shared/modelRouting";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, Var } from "gt-react";
 import { ArrowUpCircleIcon, RefreshCwIcon, RotateCcwIcon } from "lucide-react";
 import { useState } from "react";

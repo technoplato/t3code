@@ -1,4 +1,12 @@
-import { CLIENT_IDENTITY_MAX_TEXT_LENGTH, CLIENT_VIEW_MAX_ITEMS, CLIENT_VIEW_MAX_SELECTION_LENGTH, type ClientActivityIdentity, type ClientView, type ClientViewItem, type ClientViewSelection } from "@t3tools/contracts/background";
+import {
+  CLIENT_IDENTITY_MAX_TEXT_LENGTH,
+  CLIENT_VIEW_MAX_ITEMS,
+  CLIENT_VIEW_MAX_SELECTION_LENGTH,
+  type ClientActivityIdentity,
+  type ClientView,
+  type ClientViewItem,
+  type ClientViewSelection,
+} from "@t3tools/contracts/background";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 /** How long a change in what shows waits, so one scroll is one report. */

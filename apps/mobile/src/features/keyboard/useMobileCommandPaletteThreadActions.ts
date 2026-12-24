@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -20,9 +21,8 @@ import {
   shouldExpandToolCallsByDefault,
 } from "@t3tools/client-runtime/work-log/thinking-visibility";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Clipboard from "expo-clipboard";
 import { useGT, useMessages } from "gt-react-native";
 
@@ -74,17 +74,15 @@ function resolveSnoozeSelectionAtNow(
   event: string,
   displayedPresets: ReadonlyArray<ReturnType<typeof resolveThreadListSnoozePresets>[number]>,
   presets: Parameters<typeof resolveThreadListSnoozeMenuSelection>[0]["presets"],
-  m: Parameters<typeof resolveThreadListSnoozeMenuSelection>[1],
+  resolve: NonNullable<Parameters<typeof resolveThreadListSnoozeMenuSelection>[0]["resolve"]>,
 ) {
-  return resolveThreadListSnoozeMenuSelection(
-    {
-      event,
-      displayedPresets,
-      now: new Date(),
-      presets,
-    },
-    m,
-  );
+  return resolveThreadListSnoozeMenuSelection({
+    event,
+    displayedPresets,
+    now: new Date(),
+    presets,
+    resolve,
+  });
 }
 
 function mobileIconFor(icon: CurrentThreadPaletteIcon): AppSymbolName {
@@ -138,7 +136,7 @@ function mobileIconFor(icon: CurrentThreadPaletteIcon): AppSymbolName {
 
 export function useMobileCommandPaletteThreadActions(input: {
   readonly activeThread: EnvironmentThreadShell | null | undefined;
-  readonly serverConfig: ServerConfig | undefined;
+  readonly serverConfig: EnvironmentServerConfig | undefined;
   readonly nowMs: number;
   readonly onRequestCustomSnooze?: (thread: EnvironmentThreadShell) => void;
 }): ReadonlyArray<CommandPaletteItem> {

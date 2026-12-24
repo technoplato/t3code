@@ -840,7 +840,7 @@ export const layerLocalAnalyticsIngestRoute = HttpRouter.add(
       return HttpServerResponse.text("Invalid local analytics payload.", { status: 400 });
     }
     const result = yield* ingestForwardedAnalyticsBatch(config.stateDir, decoded.success.events);
-    return yield* HttpServerResponse.json(result, { status: 200 });
+    return HttpServerResponse.jsonUnsafe(result, { status: 200 });
   }).pipe(
     Effect.catchTags({
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
