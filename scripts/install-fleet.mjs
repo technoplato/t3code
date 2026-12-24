@@ -17,6 +17,7 @@ import {
   parseDevicectlDevicesJson,
   parseProvisioningProfilePlistXml,
   patchPbxprojSigningProfiles,
+  reconcileEntitlementsAppGroups,
   resolveFleetPaths,
   selectFleetTargets,
   stampPlistBundleVersion,
@@ -367,6 +368,8 @@ function ensureThreeDeviceProfiles(devices, paths) {
         name: localMatch.check.name,
         uuid: localMatch.check.uuid,
         expiresAtIso: localMatch.check.expiresAtIso,
+        applicationGroups:
+          localMatch.profile.Entitlements?.["com.apple.security.application-groups"] ?? [],
         source: "local-verified",
       };
       continue;
@@ -427,6 +430,7 @@ function ensureThreeDeviceProfiles(devices, paths) {
         name: verified.name,
         uuid: verified.uuid,
         expiresAtIso: verified.expiresAtIso,
+        applicationGroups: decoded?.Entitlements?.["com.apple.security.application-groups"] ?? [],
         source: "asc-created",
       };
     } finally {
@@ -874,6 +878,26 @@ function buildMobileIosRelease({
     const stamped = stampPlistBundleVersion(raw, mobileBuildNumber);
     if (stamped.changed) {
       NodeFS.writeFileSync(plistPath, stamped.text, "utf8");
+    }
+  }
+
+  // Reconcile generated .entitlements App Groups with the active 3-device profiles so
+  // expo prebuild --clean succeeds even before App Group containers are bound in Developer Portal.
+  for (const spec of APPLE_SIGNING_CONFIG.profiles) {
+    const entitlementsPath = NodePath.join(
+      mobileIosRoot,
+      spec.targetName,
+      `${spec.targetName}.entitlements`,
+    );
+    if (!NodeFS.existsSync(entitlementsPath)) continue;
+    const allowedGroups = profilesByBundleId[spec.bundleId]?.applicationGroups ?? [];
+    const raw = NodeFS.readFileSync(entitlementsPath, "utf8");
+    const reconciled = reconcileEntitlementsAppGroups(raw, allowedGroups);
+    if (reconciled.changed) {
+      NodeFS.writeFileSync(entitlementsPath, reconciled.text, "utf8");
+      console.log(
+        `[fleet] Reconciled ${spec.targetName}.entitlements (removed unsupported App Group(s): ${reconciled.removed.join(", ") || "empty"} for profile "${profilesByBundleId[spec.bundleId]?.name ?? spec.bundleId}").`,
+      );
     }
   }
 

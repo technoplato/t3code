@@ -124,6 +124,15 @@ export function patchPbxprojSigningProfiles(
   options: { readonly teamId: string },
 ): { readonly text: string; readonly updatedBlocks: number };
 
+export function reconcileEntitlementsAppGroups(
+  entitlementsXml: string,
+  allowedGroups?: ReadonlyArray<string>,
+): {
+  readonly text: string;
+  readonly changed: boolean;
+  readonly removed: ReadonlyArray<string>;
+};
+
 export function stampPlistBundleVersion(
   plistXml: string,
   buildNumber: string | number,

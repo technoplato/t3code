@@ -253,6 +253,10 @@ export function parseProvisioningProfilePlistXml(xml) {
   const entitlementsBody =
     xml.match(/<key>Entitlements<\/key>\s*<dict>([\s\S]*?)<\/dict>/)?.[1] ?? "";
   const applicationIdentifier = readSimpleTag(entitlementsBody, "application-identifier", "string");
+  const applicationGroups = readStringArray(
+    entitlementsBody,
+    "com.apple.security.application-groups",
+  );
 
   return {
     UUID: readSimpleTag(xml, "UUID", "string") ?? "",
@@ -265,6 +269,7 @@ export function parseProvisioningProfilePlistXml(xml) {
     ProvisionedDevices: readStringArray(xml, "ProvisionedDevices"),
     Entitlements: {
       "application-identifier": applicationIdentifier ?? "",
+      "com.apple.security.application-groups": applicationGroups,
     },
   };
 }
@@ -353,6 +358,37 @@ export function patchPbxprojSigningProfiles(pbxprojText, profileNameByBundleId, 
   });
 
   return { text: result, updatedBlocks };
+}
+
+export function reconcileEntitlementsAppGroups(entitlementsXml, allowedGroups = []) {
+  const allowed = new Set(allowedGroups.map((g) => String(g).trim()).filter(Boolean));
+  const blockPattern =
+    /[ \t]*<key>com\.apple\.security\.application-groups<\/key>\s*(?:<array\s*\/>|<array>[\s\S]*?<\/array>)\r?\n?/;
+  const match = entitlementsXml.match(blockPattern);
+  if (!match) {
+    return { text: entitlementsXml, changed: false, removed: [] };
+  }
+  const requested = Array.from(match[0].matchAll(/<string>([^<]*)<\/string>/g), (m) =>
+    m[1].trim(),
+  ).filter(Boolean);
+  const kept = requested.filter((group) => allowed.has(group));
+  const removed = requested.filter((group) => !allowed.has(group));
+  if (removed.length === 0 && requested.length > 0) {
+    return { text: entitlementsXml, changed: false, removed: [] };
+  }
+  if (kept.length === 0) {
+    return {
+      text: entitlementsXml.replace(blockPattern, ""),
+      changed: true,
+      removed,
+    };
+  }
+  const replacement = `    <key>com.apple.security.application-groups</key>\n    <array>\n${kept.map((g) => `      <string>${escapeXml(g)}</string>`).join("\n")}\n    </array>\n`;
+  return {
+    text: entitlementsXml.replace(blockPattern, replacement),
+    changed: true,
+    removed,
+  };
 }
 
 export function stampPlistBundleVersion(plistXml, buildNumber) {
