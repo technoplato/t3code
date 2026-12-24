@@ -14,6 +14,8 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import { readClaudeOAuthCredentials } from "./claudeOAuthUsage.ts";
+
 const API_BASE = "https://api.anthropic.com";
 const PROGRAM = "cedar_ember";
 const GRANT_ID = /^[a-z0-9_-]{1,40}$/;
@@ -196,6 +198,8 @@ const readJson = Effect.fn("claudeResetCredits.readJson")(function* <S extends S
 const readAccessToken = Effect.fn("claudeResetCredits.readAccessToken")(function* (
   configDir: string,
 ) {
+  const oauth = yield* readClaudeOAuthCredentials({ configDir });
+  if (oauth?.accessToken) return oauth.accessToken;
   if ((yield* HostProcess.Platform) === "darwin") return undefined;
   const path = yield* Path.Path;
   const credentials = yield* readJson(Credentials, path.join(configDir, ".credentials.json"));

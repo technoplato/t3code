@@ -34,6 +34,7 @@ import {
 import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeScopedLimitNames, recordClaudeUsageResponse } from "../claudeUsageLimits.ts";
+import * as ClaudeOAuthUsage from "../claudeOAuthUsage.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
@@ -256,9 +257,33 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         allowed ? ClaudeResetCredits.readClaudeOrganizationId(accountConfigPath) : Effect.undefined,
       ),
     );
+    const hasDirectUnsupportedUsageEnv =
+      Boolean(processEnv.ANTHROPIC_API_KEY?.trim()) ||
+      customClaudeApiEndpointHost(processEnv.ANTHROPIC_BASE_URL) !== undefined ||
+      Boolean(processEnv.CLAUDE_CODE_OAUTH_TOKEN?.trim());
+    const readDirectOAuthUsage = (version?: string) =>
+      hasDirectUnsupportedUsageEnv
+        ? Effect.undefined
+        : usageAccess.pipe(
+            Effect.flatMap((allowed) =>
+              allowed
+                ? ClaudeOAuthUsage.readClaudeDirectOAuthUsage({
+                    configDir,
+                    accountConfigPath,
+                    isDefaultHome: !customHome,
+                    version,
+                  })
+                : Effect.undefined,
+            ),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          );
     // Per-instance capabilities cache: keyed on binary + resolved HOME so
     // account-specific probes never share auth metadata across instances.
-    // A transient miss may reuse the last account once, but its usage windows keep their age.
+    // Under heavy host load, keep the last verified account metadata or fall back
+    // to direct Anthropic OAuth usage HTTP instead of collapsing to warning/empty quota.
     const lastGoodCapabilities = yield* Ref.make<ClaudeCapabilitiesProbe | undefined>(undefined);
     const capabilitiesProbeCache = yield* Cache.makeWith(
       () =>
@@ -275,20 +300,47 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           ),
           Effect.ensuring(modelRoutes.settle),
           Effect.catch((error) =>
-            Ref.getAndSet(lastGoodCapabilities, undefined).pipe(
+            Ref.get(lastGoodCapabilities).pipe(
               Effect.flatMap((capabilities) =>
-                capabilities === undefined
-                  ? Effect.fail(error)
-                  : readOrganizationId.pipe(
-                      Effect.flatMap((workspaceId) =>
-                        workspaceId === capabilities.workspaceId
-                          ? Effect.succeed({
-                              _tag: "fallback" as const,
-                              capabilities: withoutUsage(capabilities),
-                            })
-                          : Effect.fail(error),
-                      ),
-                    ),
+                Effect.gen(function* () {
+                  const direct = yield* readDirectOAuthUsage();
+                  if (capabilities !== undefined) {
+                    const workspaceId = direct?.workspaceId ?? (yield* readOrganizationId);
+                    if (workspaceId === capabilities.workspaceId) {
+                      return {
+                        _tag: "fallback" as const,
+                        capabilities: direct
+                          ? {
+                              ...capabilities,
+                              ...(direct.email ? { email: direct.email } : {}),
+                              ...(direct.subscriptionType
+                                ? { subscriptionType: direct.subscriptionType }
+                                : {}),
+                              usage: direct.usage,
+                              usageCheckedAt: direct.checkedAt,
+                            }
+                          : withoutUsage(capabilities),
+                      };
+                    }
+                  }
+                  if (direct !== undefined) {
+                    return {
+                      _tag: "fallback" as const,
+                      capabilities: {
+                        email: direct.email,
+                        workspaceId: direct.workspaceId,
+                        subscriptionType: direct.subscriptionType ?? "max",
+                        tokenSource: "oauth",
+                        apiKeySource: undefined,
+                        apiProvider: "firstParty",
+                        slashCommands: [],
+                        usage: direct.usage,
+                        usageCheckedAt: direct.checkedAt,
+                      } satisfies ClaudeCapabilitiesProbe,
+                    };
+                  }
+                  return yield* Effect.fail(error);
+                }),
               ),
             ),
           ),
@@ -338,6 +390,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                       ? ClaudeResetCredits.readClaudeResetCredits(configDir, version)
                       : Effect.undefined,
                   ),
+                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                   Effect.provideService(HttpClient.HttpClient, httpClient),
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.provideService(Path.Path, path),
@@ -346,7 +399,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           ),
           Effect.flatMap((provider) => {
             if (provider.auth.status === "unauthenticated") {
-              return Cache.invalidateAll(capabilitiesProbeCache).pipe(Effect.as(provider));
+              return Ref.set(lastGoodCapabilities, undefined).pipe(
+                Effect.andThen(Cache.invalidateAll(capabilitiesProbeCache)),
+                Effect.as(provider),
+              );
             }
             if (provider.auth.status === "unknown" && provider.auth.workspaceId === undefined) {
               return readOrganizationId.pipe(
@@ -375,14 +431,41 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       const current = yield* readCurrentSnapshot;
       const version = current?.version ?? undefined;
       const checkedAt = DateTime.formatIso(yield* DateTime.now);
-      const hasStaticApiKey = Boolean(processEnv.ANTHROPIC_API_KEY?.trim());
-      const hasCustomEndpoint =
-        customClaudeApiEndpointHost(processEnv.ANTHROPIC_BASE_URL) !== undefined;
-      const hasUnsupportedTokenLane =
-        Boolean(processEnv.CLAUDE_CODE_OAUTH_TOKEN?.trim()) &&
-        current?.usageLimits?.unavailable?.reason === "unsupported";
-      if (hasStaticApiKey || hasCustomEndpoint || hasUnsupportedTokenLane) {
+      if (hasDirectUnsupportedUsageEnv) {
         return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+      }
+      // Fast path: read Anthropic's OAuth usage endpoint directly (~200ms, zero CLI spawn) so
+      // quota refreshes stay instantaneous even under heavy host CPU/swap pressure.
+      const direct = yield* readDirectOAuthUsage(version);
+      if (direct !== undefined) {
+        const directAuth =
+          direct.email || direct.workspaceId
+            ? {
+                ...(direct.email ? { email: direct.email } : {}),
+                ...(direct.workspaceId ? { workspaceId: direct.workspaceId } : {}),
+              }
+            : undefined;
+        const directSwitchedAccount =
+          (direct.email !== undefined &&
+            current?.auth.email !== undefined &&
+            direct.email.toLowerCase() !== current.auth.email.toLowerCase()) ||
+          (direct.workspaceId !== undefined &&
+            current?.auth.workspaceId !== undefined &&
+            direct.workspaceId !== current.auth.workspaceId);
+        if (directSwitchedAccount) {
+          yield* Ref.set(lastGoodCapabilities, undefined);
+          yield* Cache.invalidateAll(capabilitiesProbeCache);
+        }
+        const usageLimits = yield* recordClaudeUsageResponse(scopedLimitNames, {
+          response: direct.usage,
+          checkedAt: direct.checkedAt,
+        });
+        return {
+          usageLimits: direct.resetCredits
+            ? { ...usageLimits, resetCredits: direct.resetCredits }
+            : usageLimits,
+          ...(directAuth ? { auth: directAuth } : {}),
+        };
       }
       const probed = yield* probeClaudeCapabilities(
         effectiveConfig,
@@ -463,6 +546,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       checkProvider,
       checkUsageLimits,
+      refreshUsageOnInterval: checkUsageLimits,
       recoverUsageOnInterval: true,
       retryCheckSoon: (provider) =>
         provider.enabled &&
@@ -540,6 +624,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           ClaudeResetCredits.isSettledClaudeResetCreditFailure,
         );
       },
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(HttpClient.HttpClient, httpClient),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),

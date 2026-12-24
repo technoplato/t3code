@@ -292,6 +292,7 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly managedMcpConfig: boolean;
   readonly spawnVia: LaunchedChild.Spawn | "launcher-thread" | undefined;
   readonly settingsFile?: string | undefined;
+  readonly settingSources?: ReadonlyArray<SettingSource> | undefined;
 }): ClaudeQueryOptions {
   const { spawnVia } = input;
   return {
@@ -308,7 +309,7 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
     persistSession: false,
     pathToClaudeCodeExecutable: input.executablePath,
     abortController: input.abortController,
-    settingSources: [...CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES],
+    settingSources: [...(input.settingSources ?? CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES)],
     // Keep settings for slash-command discovery, but disable hooks so health checks do not run SessionStart repeatedly.
     settings: input.settingsFile ?? CLAUDE_CAPABILITIES_PROBE_SETTINGS,
     allowedTools: [],
@@ -675,6 +676,7 @@ const probeClaudeCapabilities = (
                 managedMcpConfig,
                 spawnVia,
                 settingsFile,
+                ...(includeStatus === "usageOnly" ? { settingSources: [] } : {}),
               }),
             });
             const init = await q.initializationResult();
