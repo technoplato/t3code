@@ -1,0 +1,59 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { AppShortcutItem } from "app-t3platform";
+import { msg } from "gt-i18n";
+
+import { m, type MessageResolver } from "../../i18n/messages.ts";
+
+const NEW_CHAT_SHORTCUT_ID = "new-task";
+const NEW_CHAT_SHORTCUT_HREF = "/new";
+const QUOTA_SHORTCUT_ID = "usage";
+const QUOTA_SHORTCUT_HREF = "/settings/usage?tab=limits";
+const LEGACY_USAGE_SHORTCUT_HREF = "/settings/usage";
+const RECENTS_SHORTCUT_ID = "recents";
+const RECENTS_SHORTCUT_HREF = "/history";
+const RECENTS_SHORTCUT_ALIAS_HREF = "/recents";
+const THREAD_SHORTCUT_HREF_PATTERN = /^\/threads\/[^/?#]+\/[^/?#]+$/;
+
+/** Launcher shortcuts survive updates; allowlist destinations so malformed or stale paths cannot navigate. */
+export function shortcutHref(href: string | null | undefined): string | null {
+  if (typeof href !== "string") return null;
+  const trimmed = href.trim();
+  return trimmed === NEW_CHAT_SHORTCUT_HREF ||
+    trimmed === QUOTA_SHORTCUT_HREF ||
+    trimmed === LEGACY_USAGE_SHORTCUT_HREF ||
+    trimmed === RECENTS_SHORTCUT_HREF ||
+    trimmed === RECENTS_SHORTCUT_ALIAS_HREF ||
+    THREAD_SHORTCUT_HREF_PATTERN.test(trimmed)
+    ? trimmed
+    : null;
+}
+
+/**
+ * App-icon Quick Actions ordered for closest-to-icon priority on iOS (very bottom when in the
+ * Dock/bottom rows): 1st New chat, 2nd Show quota, 3rd Show recents.
+ */
+export function buildAppShortcutItems(resolve: MessageResolver = m): AppShortcutItem[] {
+  return [
+    {
+      id: NEW_CHAT_SHORTCUT_ID,
+      title: resolve(msg("New chat")),
+      subtitle: "",
+      href: NEW_CHAT_SHORTCUT_HREF,
+      icon: "square.and.pencil",
+    },
+    {
+      id: QUOTA_SHORTCUT_ID,
+      title: resolve(msg("Show quota")),
+      subtitle: "",
+      href: QUOTA_SHORTCUT_HREF,
+      icon: "chart.bar.xaxis",
+    },
+    {
+      id: RECENTS_SHORTCUT_ID,
+      title: resolve(msg("Show recents")),
+      subtitle: "",
+      href: RECENTS_SHORTCUT_HREF,
+      icon: "clock.arrow.circlepath",
+    },
+  ];
+}

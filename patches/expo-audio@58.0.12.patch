@@ -1,0 +1,1460 @@
+diff --git a/android/src/main/java/expo/modules/audio/AudioModule.kt b/android/src/main/java/expo/modules/audio/AudioModule.kt
+index 6c81fce3dd518d3b82e3280940a001c7be84dd0a..16125c679c870e2eae48f8db953dedd3fc842c3d 100644
+--- a/android/src/main/java/expo/modules/audio/AudioModule.kt
++++ b/android/src/main/java/expo/modules/audio/AudioModule.kt
+@@ -677,7 +677,7 @@ class AudioModule : Module() {
+         }
+       }
+ 
+-      Function("pause") { player: AudioPlayer ->
++      Function("pause") { player: AudioPlayer, /* deactivateSession - iOS only */ _: Boolean? ->
+         runOnMain {
+           player.isPaused = false
+           player.ref.pause()
+@@ -824,10 +824,14 @@ class AudioModule : Module() {
+         return@Function recorder.getAvailableInputs(audioManager)
+       }
+ 
+-      Function("setInput") { recorder: AudioRecorder, input: String ->
++      AsyncFunction("setInput") Coroutine { recorder: AudioRecorder, input: String ->
+         recorder.setInput(input, audioManager)
+       }
+ 
++      Function("cancelInputSelection") { recorder: AudioRecorder ->
++        recorder.cancelInputSelection()
++      }
++
+       Function("startRecordingAtTime") { recorder: AudioRecorder, seconds: Double ->
+         checkRecordingPermission()
+         if (recorder.isPrepared) {
+diff --git a/android/src/main/java/expo/modules/audio/AudioRecorder.kt b/android/src/main/java/expo/modules/audio/AudioRecorder.kt
+index 2ff4a474fdea3efa652436a8a3960c3669ad298b..1ced279991294d3d81cb20fa339ca73e5d6d6c01 100644
+--- a/android/src/main/java/expo/modules/audio/AudioRecorder.kt
++++ b/android/src/main/java/expo/modules/audio/AudioRecorder.kt
+@@ -19,6 +19,9 @@ import expo.modules.kotlin.exception.CodedException
+ import expo.modules.kotlin.exception.Exceptions
+ import expo.modules.kotlin.sharedobjects.SharedObject
+ import kotlinx.coroutines.Job
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.job
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.launch
+ import java.io.File
+@@ -42,12 +45,19 @@ class AudioRecorder(
+   var isPrepared = false
+ 
+   private var recorder: MediaRecorder? = null
++  private val inputRoute = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++    RecordingInputRoute(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
++  } else {
++    null
++  }
+   val id = UUID.randomUUID().toString()
+   var startTime = 0L
+   var isRecording = false
+   var isPaused = false
+   private var isPausedBySystem = false
+   private var recordingTimerJob: Job? = null
++  private var inputSelectionJob: Job? = null
++  private var inputSelectionCanceled = false
+   private var durationLimitMillis: Long? = null
+   var useForegroundService = false
+ 
+@@ -90,6 +100,7 @@ class AudioRecorder(
+       throw AudioRecorderAlreadyPreparedException()
+     }
+ 
++    synchronized(this) { inputSelectionCanceled = false }
+     val recordingOptions = options ?: this.options
+     val mediaRecorder = createRecorder(recordingOptions)
+     recorder = mediaRecorder
+@@ -245,10 +256,15 @@ class AudioRecorder(
+   }
+ 
+   private fun reset() {
++    cancelInputSelection()
+     recordingTimerJob?.cancel()
+     recordingTimerJob = null
+ 
+-    recorder?.release()
++    try {
++      recorder?.release()
++    } finally {
++      inputRoute?.close()
++    }
+     recorder = null
+     isRecording = false
+     isPaused = false
+@@ -468,55 +484,68 @@ class AudioRecorder(
+       throw DeviceInfoNotFoundException()
+     }
+ 
+-    return getMapFromDeviceInfo(deviceInfo)
++    return getMapFromDeviceInfo(deviceInfo, recordingInputs(audioManager))
+   }
+ 
+   private fun hasRecordingPermissions() =
+     ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+ 
+-  fun getAvailableInputs(audioManager: AudioManager) =
+-    audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).mapNotNull { deviceInfo ->
+-      val type = deviceInfo.type
+-      if (type == AudioDeviceInfo.TYPE_BUILTIN_MIC || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+-        getMapFromDeviceInfo(deviceInfo)
+-      } else {
+-        null
+-      }
++  fun getAvailableInputs(audioManager: AudioManager): List<Bundle> {
++    val inputs = recordingInputs(audioManager)
++    return inputs.map { getMapFromDeviceInfo(it, inputs) }
++  }
++
++  suspend fun setInput(uid: String, audioManager: AudioManager) {
++    val job = currentCoroutineContext().job
++    synchronized(this) {
++      if (inputSelectionCanceled) throw CancellationException("Input selection canceled")
++      inputSelectionJob = job
++    }
++    try {
++      setInputDevice(uid, audioManager)
++    } finally {
++      synchronized(this) { if (inputSelectionJob === job) inputSelectionJob = null }
+     }
++  }
++
++  fun cancelInputSelection() {
++    val job = synchronized(this) {
++      inputSelectionCanceled = true
++      inputSelectionJob
++    }
++    job?.cancel()
++  }
+ 
+   @Suppress("DEPRECATION")
+-  fun setInput(uid: String, audioManager: AudioManager) {
+-    val deviceInfo: AudioDeviceInfo? = getDeviceInfoFromUid(uid, audioManager)
++  private suspend fun setInputDevice(uid: String, audioManager: AudioManager) {
++    val deviceInfo = getDeviceInfoFromUid(uid, audioManager) ?: throw PreferredInputNotFoundException()
+ 
+     if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+       throw SetAudioInputNotSupportedException()
+     }
+ 
+-    if (deviceInfo != null && deviceInfo.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+-        audioManager.setCommunicationDevice(deviceInfo)
+-      } else {
++    try {
++      if (inputRoute != null) {
++        inputRoute.select(deviceInfo)
++      } else if (deviceInfo.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+         audioManager.startBluetoothSco()
+-      }
+-    } else {
+-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+-        audioManager.clearCommunicationDevice()
+       } else {
+         audioManager.stopBluetoothSco()
+       }
+-    }
+-
+-    val success = recorder?.setPreferredDevice(deviceInfo)
+-    if (success == false) {
+-      throw PreferredInputNotFoundException()
++      val source = getDeviceInfoFromUid(uid, audioManager)?.takeIf { it.isSource }
++      if (recorder?.setPreferredDevice(source) != true) {
++        throw PreferredInputNotFoundException()
++      }
++    } catch (error: Exception) {
++      inputRoute?.close()
++      throw error
+     }
+   }
+ 
+   private fun getDeviceInfoFromUid(uid: String, audioManager: AudioManager): AudioDeviceInfo? {
+-    val id = uid.toInt()
+-    val audioDevices: Array<AudioDeviceInfo> = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
++    val audioDevices = recordingInputs(audioManager)
+     for (device in audioDevices) {
+-      if (device.id == id) {
++      if (recordingInputUid(device, audioDevices) == uid) {
+         return device
+       }
+     }
+diff --git a/android/src/main/java/expo/modules/audio/AudioUtils.kt b/android/src/main/java/expo/modules/audio/AudioUtils.kt
+index 81819c1d771bdeec093bb35a65a5e1e1af0cf9d7..b52d0cd0622c233b45115b90057c1765337e4297 100644
+--- a/android/src/main/java/expo/modules/audio/AudioUtils.kt
++++ b/android/src/main/java/expo/modules/audio/AudioUtils.kt
+@@ -2,6 +2,8 @@ package expo.modules.audio
+ 
+ import android.content.Context
+ import android.media.AudioDeviceInfo
++import android.media.AudioManager
++import android.os.Build
+ import android.os.Bundle
+ import androidx.annotation.OptIn
+ import androidx.media3.common.Player
+@@ -17,22 +19,57 @@ fun ensureDirExists(dir: File): File {
+   return dir
+ }
+ 
+-fun getMapFromDeviceInfo(deviceInfo: AudioDeviceInfo): Bundle {
++fun getMapFromDeviceInfo(deviceInfo: AudioDeviceInfo, inputs: List<AudioDeviceInfo>): Bundle {
+   val map = Bundle()
+-  val type = when (deviceInfo.type) {
+-    AudioDeviceInfo.TYPE_BUILTIN_MIC -> "MicrophoneBuiltIn"
+-    AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "BluetoothSCO"
+-    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "BluetoothA2DP"
+-    AudioDeviceInfo.TYPE_TELEPHONY -> "Telephony"
+-    AudioDeviceInfo.TYPE_WIRED_HEADSET -> "MicrophoneWired"
+-    else -> "Unknown device type"
+-  }
++  val type = recordingInputType(deviceInfo.type) ?: "Unknown device type"
+   map.putString("name", deviceInfo.productName.toString())
+   map.putString("type", type)
+-  map.putString("uid", deviceInfo.id.toString())
++  map.putString("uid", recordingInputUid(deviceInfo, inputs))
+   return map
+ }
+ 
++fun recordingInputs(manager: AudioManager): List<AudioDeviceInfo> {
++  val inputs = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter {
++    recordingInputType(it.type) != null
++  }
++  val bluetooth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++    manager.availableCommunicationDevices.filter { isBluetoothInput(it.type) }
++  } else {
++    emptyList()
++  }
++  // Some Bluetooth microphone ports appear only after the communication route is activated.
++  return (inputs + bluetooth).distinctBy {
++    if (isBluetoothInput(it.type)) recordingInputUid(it) else "port:${it.id}"
++  }
++}
++
++internal fun isBluetoothInput(type: Int) = type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
++  type == AudioDeviceInfo.TYPE_BLE_HEADSET
++
++internal fun recordingInputType(type: Int): String? = when (type) {
++  AudioDeviceInfo.TYPE_BUILTIN_MIC -> "MicrophoneBuiltIn"
++  AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "BluetoothSCO"
++  AudioDeviceInfo.TYPE_BLE_HEADSET -> "BluetoothLE"
++  AudioDeviceInfo.TYPE_WIRED_HEADSET -> "MicrophoneWired"
++  AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USBAudio"
++  AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_LINE_DIGITAL -> "LineIn"
++  else -> null
++}
++
++fun recordingInputUid(device: AudioDeviceInfo, inputs: List<AudioDeviceInfo> = emptyList()): String {
++  val base = recordingInputBaseUid(device)
++  val ambiguous = !isBluetoothInput(device.type) && inputs.any {
++    it.id != device.id && recordingInputBaseUid(it) == base
++  }
++  return if (ambiguous) "$base:port:${device.id}" else base
++}
++
++private fun recordingInputBaseUid(device: AudioDeviceInfo): String {
++  // Port IDs and USB addresses (ALSA card numbers) change on reconnect; Bluetooth addresses don't.
++  val stable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isBluetoothInput(device.type)
++  return "android:${device.type}:${if (stable) device.address.ifBlank { device.productName } else device.productName}"
++}
++
+ @OptIn(UnstableApi::class)
+ fun buildBasicMediaSession(context: Context, player: Player, onPlay: () -> Unit): MediaSession {
+   return MediaSession.Builder(context, PlayRequestingPlayer(player, onPlay))
+diff --git a/android/src/main/java/expo/modules/audio/RecordingInputRoute.kt b/android/src/main/java/expo/modules/audio/RecordingInputRoute.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..372ab7554df73f043b9cb832a6b1d769d2ed69bf
+--- /dev/null
++++ b/android/src/main/java/expo/modules/audio/RecordingInputRoute.kt
+@@ -0,0 +1,53 @@
++package expo.modules.audio
++
++import android.media.AudioDeviceInfo
++import android.media.AudioManager
++import androidx.annotation.RequiresApi
++import java.io.Closeable
++import java.util.concurrent.Executor
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.withTimeout
++
++@RequiresApi(31)
++class RecordingInputRoute(private val manager: AudioManager) : Closeable {
++  private var previousMode: Int? = null
++
++  suspend fun select(input: AudioDeviceInfo) {
++    if (!isBluetoothInput(input.type)) {
++      close()
++      return
++    }
++    // Communication routing takes the headset's output; Android pairs its microphone.
++    val output = manager.availableCommunicationDevices.firstOrNull {
++      it.isSink && it.type == input.type &&
++        if (input.address.isNotBlank()) it.address == input.address else it.productName == input.productName
++    } ?: throw PreferredInputNotFoundException()
++    val ready = CompletableDeferred<Unit>()
++    val listener = AudioManager.OnCommunicationDeviceChangedListener {
++      if (it?.id == output.id) ready.complete(Unit)
++    }
++    manager.addOnCommunicationDeviceChangedListener(Executor { it.run() }, listener)
++    try {
++      if (previousMode == null) previousMode = manager.mode
++      manager.mode = AudioManager.MODE_IN_COMMUNICATION
++      if (!manager.setCommunicationDevice(output)) throw PreferredInputNotFoundException()
++      if (manager.communicationDevice?.id == output.id) ready.complete(Unit)
++      withTimeout(5_000) { ready.await() }
++    } catch (error: Exception) {
++      close()
++      throw error
++    } finally {
++      manager.removeOnCommunicationDeviceChangedListener(listener)
++    }
++  }
++
++  override fun close() {
++    val mode = previousMode ?: return
++    previousMode = null
++    try {
++      manager.clearCommunicationDevice()
++    } finally {
++      if (manager.mode == AudioManager.MODE_IN_COMMUNICATION) manager.mode = mode
++    }
++  }
++}
+diff --git a/android/src/test/java/expo/modules/audio/RecordingInputIdentityTest.kt b/android/src/test/java/expo/modules/audio/RecordingInputIdentityTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..4dd0567e2170770e9b0f6a17dc4581bc769d5c6a
+--- /dev/null
++++ b/android/src/test/java/expo/modules/audio/RecordingInputIdentityTest.kt
+@@ -0,0 +1,35 @@
++package expo.modules.audio
++
++import android.media.AudioDeviceInfo
++import android.media.AudioManager
++import io.mockk.every
++import io.mockk.mockk
++import org.junit.Assert.*
++import org.junit.Test
++
++class RecordingInputIdentityTest {
++  private fun device(id: Int) = mockk<AudioDeviceInfo> {
++    every { this@mockk.id } returns id
++    every { type } returns AudioDeviceInfo.TYPE_USB_DEVICE
++    every { productName } returns "USB Microphone"
++    every { address } returns "card=$id;device=0;"
++  }
++
++  @Test
++  fun identicalUsbMicrophonesRemainSelectable() {
++    val first = device(1)
++    val second = device(2)
++    val manager = mockk<AudioManager> {
++      every { getDevices(AudioManager.GET_DEVICES_INPUTS) } returns arrayOf(first, second)
++    }
++    val inputs = recordingInputs(manager)
++    assertEquals(2, inputs.size)
++    val firstUid = recordingInputUid(first, inputs)
++    val secondUid = recordingInputUid(second, inputs)
++    assertNotEquals(firstUid, secondUid)
++    assertSame(first, inputs.single { recordingInputUid(it, inputs) == firstUid })
++    assertSame(second, inputs.single { recordingInputUid(it, inputs) == secondUid })
++    val reconnected = device(99)
++    assertEquals(recordingInputUid(first, listOf(first)), recordingInputUid(reconnected, listOf(reconnected)))
++  }
++}
+diff --git a/build/Audio.types.d.ts b/build/Audio.types.d.ts
+index 332b0c2f38310616c6bff64cb86fc8d5688d1280..3a85e31d28c67e9af637871a5a687bda8b613520 100644
+--- a/build/Audio.types.d.ts
++++ b/build/Audio.types.d.ts
+@@ -295,6 +295,8 @@ export type RecorderState = {
+     canRecord: boolean;
+     /** Whether recording is currently in progress. */
+     isRecording: boolean;
++    /** Whether recording is temporarily paused by a system interruption (call, timer, alarm, Siri) and awaiting auto-resume. */
++    isPausedBySystem?: boolean;
+     /** Duration of the current recording in milliseconds. */
+     durationMillis: number;
+     /**
+@@ -613,6 +615,8 @@ export type AudioMode = {
+      * @default false
+      */
+     shouldRouteThroughEarpiece: boolean;
++    /** On iOS, disabling Bluetooth input still allows Bluetooth playback. */
++    allowBluetoothRecording?: boolean;
+     /**
+      * Whether audio recording should continue when the app moves to the background.
+      *
+diff --git a/build/AudioModule.types.d.ts b/build/AudioModule.types.d.ts
+index 0d63c9b949cfae7a101902fc3bb70fcf46094f68..a312b8fcdaf728220db3d6c04d92fd78a4aa101c 100644
+--- a/build/AudioModule.types.d.ts
++++ b/build/AudioModule.types.d.ts
+@@ -8,6 +8,8 @@ import type { AudioStream } from './AudioStream.types';
+  */
+ export declare class NativeAudioModule extends NativeModule {
+     setIsAudioActiveAsync(active: boolean): Promise<void>;
++    /** iOS only: protect the shared session from delayed expo-audio deactivation. */
++    setAudioSessionOwner?(owned: boolean): void;
+     setAudioModeAsync(category: Partial<AudioMode>): Promise<void>;
+     requestRecordingPermissionsAsync(): Promise<PermissionResponse>;
+     requestNotificationPermissionsAsync(): Promise<PermissionResponse>;
+@@ -135,8 +137,9 @@ export declare class AudioPlayer extends SharedObject<AudioEvents> {
+     play(): void;
+     /**
+      * Pauses the player.
++     * @param deactivateSession On iOS, pass false when handing the shared session to another player.
+      */
+-    pause(): void;
++    pause(deactivateSession?: boolean): void;
+     /**
+      * Replaces the current audio source with a new one.
+      */
+diff --git a/ios/AudioModule.swift b/ios/AudioModule.swift
+index 6d26c72148005a36361168310dca6ebdeead8d85..0db175273786664da45b12ad620160587ae55649 100644
+--- a/ios/AudioModule.swift
++++ b/ios/AudioModule.swift
+@@ -1,13 +1,27 @@
+ import ExpoModulesCore
+ import os
++#if os(iOS)
++import UIKit
++#if canImport(CallKit)
++import CallKit
++#endif
++#endif
+ 
+ public class AudioModule: Module {
+   private let registry = AudioComponentRegistry()
+ 
+   private let sessionQueue = DispatchQueue(label: "expo.modules.audio.session", qos: .userInitiated)
+   private var sessionIsActive = false
++  private var hasAudioSessionOwner = false
+   private var audioSessionActivityKeepers = Set<String>()
+   private let audioEnabled = OSAllocatedUnfairLock(initialState: true)
++  #if os(iOS)
++  private var recorderResumeGeneration: UInt64 = 0
++  private let recorderResumeDelaysMs = [0, 300, 800, 1_500, 3_000, 5_000, 8_000]
++  #if canImport(CallKit)
++  private var callObserver: RecorderCallObserver?
++  #endif
++  #endif
+ 
+   // MARK: Properties
+   private var recordingSettings = [String: Any]()
+@@ -41,6 +55,16 @@ public class AudioModule: Module {
+       try setIsAudioActive(isActive)
+     }
+ 
++    // Video shares AVAudioSession but is absent from this module's registry.
++    Function("setAudioSessionOwner") { (owned: Bool) in
++      self.sessionQueue.sync {
++        self.hasAudioSessionOwner = owned
++        if !owned {
++          self.deactivateSession()
++        }
++      }
++    }
++
+     AsyncFunction("requestRecordingPermissionsAsync") { (promise: Promise) in
+       #if os(iOS)
+       appContext?.permissions?.askForPermission(
+@@ -98,6 +122,13 @@ public class AudioModule: Module {
+       registry.removeAllPreloadedPlayers()
+       registry.removeAll()
+       NotificationCenter.default.removeObserver(self)
++      #if os(iOS)
++      cancelScheduledRecorderResume()
++      #if canImport(CallKit)
++      callObserver?.onAllCallsEnded = nil
++      callObserver = nil
++      #endif
++      #endif
+       sessionQueue.async {
+         self.audioSessionActivityKeepers.removeAll()
+         if self.sessionIsActive {
+@@ -122,9 +153,9 @@ public class AudioModule: Module {
+         resumeAllPlayers()
+       }
+       #if os(iOS)
+-      if !allowsBackgroundRecording {
+-        resumeAllRecorders()
+-      }
++      // Always rescue recorders paused by a background interruption or route drop,
++      // even when background recording is enabled.
++      scheduleRecorderResume(reason: "foreground")
+       #endif
+     }
+ 
+@@ -259,9 +290,9 @@ public class AudioModule: Module {
+         }
+       }
+ 
+-      Function("pause") { player in
++      Function("pause") { (player: AudioPlayer, deactivateSession: Bool?) in
+         player.ref.pause()
+-        if !player.keepAudioSessionActive {
++        if deactivateSession != false && !player.keepAudioSessionActive {
+           self.deactivateSession()
+         }
+       }
+@@ -485,12 +516,13 @@ public class AudioModule: Module {
+ 
+       AsyncFunction("prepareToRecordAsync") { (recorder, options: RecordingOptions?) in
+         try AudioRecordingRequester.requireUsageDescription()
+-        let deactivateSessionOnFailure = sessionQueue.sync {
+-          !sessionIsActive && audioSessionActivityKeepers.isEmpty
++        let (activateSession, deactivateSessionOnFailure) = sessionQueue.sync {
++          (!hasAudioSessionOwner || !sessionIsActive, !sessionIsActive && audioSessionActivityKeepers.isEmpty)
+         }
+         try recorder.prepare(
+           options: options,
+           sessionOptions: sessionOptions,
++          activateSession: activateSession,
+           deactivateSessionOnFailure: deactivateSessionOnFailure
+         )
+         recordSessionActive(true)
+@@ -525,6 +557,7 @@ public class AudioModule: Module {
+ 
+       AsyncFunction("stop") { recorder in
+         try checkPermissions()
++        self.cancelScheduledRecorderResume()
+         recorder.stopRecording()
+       }
+ 
+@@ -641,6 +674,38 @@ public class AudioModule: Module {
+       name: AVAudioSession.mediaServicesWereResetNotification,
+       object: session
+     )
++
++    NotificationCenter.default.addObserver(
++      self,
++      selector: #selector(handleApplicationDidBecomeActive(_:)),
++      name: UIApplication.didBecomeActiveNotification,
++      object: nil
++    )
++
++    #if compiler(>=6.4)
++    if #available(iOS 27.0, *) {
++      NotificationCenter.default.addObserver(
++        self,
++        selector: #selector(handleAudioSessionDidBecomeInactive(_:)),
++        name: AVAudioSession.didBecomeInactiveNotification,
++        object: session
++      )
++      NotificationCenter.default.addObserver(
++        self,
++        selector: #selector(handleAudioSessionResumptionRecommendation(_:)),
++        name: AVAudioSession.resumptionRecommendationNotification,
++        object: session
++      )
++    }
++    #endif
++
++    #if canImport(CallKit)
++    let observer = RecorderCallObserver(queue: sessionQueue)
++    observer.onAllCallsEnded = { [weak self] in
++      self?.scheduleRecorderResumeOnSessionQueue(reason: "callEnded")
++    }
++    callObserver = observer
++    #endif
+     #endif
+   }
+ 
+@@ -669,6 +734,9 @@ public class AudioModule: Module {
+   }
+ 
+   private func handleInterruptionBegan() {
++    #if os(iOS)
++    cancelScheduledRecorderResume()
++    #endif
+     interruptedPlayers.removeAll()
+     playerVolumes.removeAll()
+ 
+@@ -696,12 +764,16 @@ public class AudioModule: Module {
+ 
+   private func handleInterruptionEnded(with options: AVAudioSession.InterruptionOptions) {
+     sessionQueue.async { [weak self] in
+-      guard let self, self.audioEnabled.withLock({ $0 }), self.applySessionActive(true) else {
++      guard let self, self.audioEnabled.withLock({ $0 }) else {
+         return
+       }
+-      if options.contains(.shouldResume) {
+-        self.resumeInterruptedPlayers()
++      if options.contains(.shouldResume), self.applySessionActive(true) {
++        self.resumeInterruptedPlayersOnly()
+       }
++      #if os(iOS)
++      // Timers, alarms, Siri, and many calls end without .shouldResume; always recover recorders.
++      self.scheduleRecorderResumeOnSessionQueue(reason: "interruptionEnded")
++      #endif
+     }
+   }
+ 
+@@ -718,10 +790,58 @@ public class AudioModule: Module {
+     default:
+       break
+     }
++
++    #if os(iOS)
++    switch reason {
++    case .oldDeviceUnavailable, .newDeviceAvailable, .routeConfigurationChange, .override, .wakeFromSleep:
++      var needsResume = false
++      registry.allRecorders.values.forEach { recorder in
++        if recorder.markSystemPausedIfHardwareStopped() || recorder.needsSystemResume {
++          needsResume = true
++        }
++      }
++      if needsResume {
++        scheduleRecorderResume(reason: "routeChange")
++      }
++    default:
++      break
++    }
++    #endif
+   }
+ 
+   #if os(iOS)
++  @objc private func handleApplicationDidBecomeActive(_ notification: Notification) {
++    scheduleRecorderResume(reason: "didBecomeActive")
++  }
++
++  #if compiler(>=6.4)
++  @available(iOS 27.0, *)
++  @objc private func handleAudioSessionDidBecomeInactive(_ notification: Notification) {
++    let context = notification.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext
++    // Source rawValue 2 is system deactivation; ignore the app's own Stop/Cancel deactivations.
++    guard context?.source.rawValue == 2 else {
++      return
++    }
++    cancelScheduledRecorderResume()
++    registry.allRecorders.values.forEach { recorder in
++      recorder.pauseForSystem()
++    }
++    recordSessionActive(false)
++  }
++
++  @available(iOS 27.0, *)
++  @objc private func handleAudioSessionResumptionRecommendation(_ notification: Notification) {
++    let context = notification.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext
++    // Recommendation rawValue 1 is shouldResume.
++    guard context?.recommendation.rawValue == 1 else {
++      return
++    }
++    scheduleRecorderResume(reason: "resumptionRecommendation")
++  }
++  #endif
++
+   @objc private func handleMediaServicesReset(_ notification: Notification) {
++    cancelScheduledRecorderResume()
+     reconfigureAudioSession()
+ 
+     registry.allRecorders.values.forEach { recorder in
+@@ -756,9 +876,102 @@ public class AudioModule: Module {
+       self.applySessionActive(true)
+     }
+   }
++
++  private var hasRecordersNeedingResume: Bool {
++    registry.allRecorders.values.contains { $0.needsSystemResume }
++  }
++
++  private func cancelScheduledRecorderResume() {
++    sessionQueue.async { [weak self] in
++      self?.recorderResumeGeneration &+= 1
++    }
++  }
++
++  private func scheduleRecorderResume(reason: String) {
++    sessionQueue.async { [weak self] in
++      self?.scheduleRecorderResumeOnSessionQueue(reason: reason)
++    }
++  }
++
++  private func scheduleRecorderResumeOnSessionQueue(reason: String) {
++    guard audioEnabled.withLock({ $0 }), allowsRecording, hasRecordersNeedingResume else {
++      return
++    }
++    recorderResumeGeneration &+= 1
++    let generation = recorderResumeGeneration
++    attemptRecorderResumeOnSessionQueue(generation: generation, attemptIndex: 0, reason: reason)
++  }
++
++  private func attemptRecorderResumeOnSessionQueue(generation: UInt64, attemptIndex: Int, reason: String) {
++    guard recorderResumeGeneration == generation, audioEnabled.withLock({ $0 }), allowsRecording else {
++      return
++    }
++    let pendingRecorders = registry.allRecorders.values.filter { $0.needsSystemResume }
++    guard !pendingRecorders.isEmpty else {
++      return
++    }
++
++    let session = AVAudioSession.sharedInstance()
++    if session.category != .playAndRecord || session.categoryOptions != sessionOptions {
++      do {
++        try applyRecordingCategory(session: session, options: &sessionOptions)
++      } catch {
++        log.warn("[expo-audio] Failed to re-apply recording category during \(reason) resume: \(error.localizedDescription)")
++      }
++    }
++    applyRecordingInterruptionPolicy(session: session, allowsRecording: true)
++
++    if applySessionActive(true) {
++      pendingRecorders.forEach { recorder in
++        _ = recorder.resumeAfterSystemPause()
++      }
++    }
++
++    let remaining = registry.allRecorders.values.contains { $0.needsSystemResume }
++    guard remaining else {
++      return
++    }
++
++    let nextAttempt = attemptIndex + 1
++    guard nextAttempt < recorderResumeDelaysMs.count else {
++      return
++    }
++    let delayMs = recorderResumeDelaysMs[nextAttempt]
++    sessionQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self] in
++      self?.attemptRecorderResumeOnSessionQueue(
++        generation: generation,
++        attemptIndex: nextAttempt,
++        reason: reason
++      )
++    }
++  }
++
++  private func applyRecordingCategory(
++    session: AVAudioSession,
++    options: inout AVAudioSession.CategoryOptions
++  ) throws {
++    do {
++      try session.setCategory(.playAndRecord, mode: .default, options: options)
++    } catch {
++      if options.contains(.overrideMutedMicrophoneInterruption) {
++        options.remove(.overrideMutedMicrophoneInterruption)
++        try session.setCategory(.playAndRecord, mode: .default, options: options)
++      } else {
++        throw error
++      }
++    }
++  }
++
++  private func applyRecordingInterruptionPolicy(session: AVAudioSession, allowsRecording: Bool) {
++    try? session.setPrefersNoInterruptionsFromSystemAlerts(allowsRecording)
++    try? session.setAllowHapticsAndSystemSoundsDuringRecording(allowsRecording)
++    if allowsRecording, #available(iOS 17.0, *) {
++      try? session.setPrefersInterruptionOnRouteDisconnect(false)
++    }
++  }
+   #endif
+ 
+-  private func resumeInterruptedPlayers() {
++  private func resumeInterruptedPlayersOnly() {
+     registry.allPlayables.forEach { playable in
+       if interruptedPlayers.contains(playable.id) {
+         switch interruptionMode {
+@@ -772,12 +985,6 @@ public class AudioModule: Module {
+       }
+     }
+ 
+-#if os(iOS)
+-    registry.allRecorders.values.forEach { recorder in
+-      try? recorder.resumeAfterSystemPause()
+-    }
+-#endif
+-
+     interruptedPlayers.removeAll()
+     playerVolumes.removeAll()
+   }
+@@ -810,9 +1017,7 @@ public class AudioModule: Module {
+ 
+   private func resumeAllRecorders() {
+ #if os(iOS)
+-    registry.allRecorders.values.forEach { recorder in
+-      try? recorder.resumeAfterSystemPause()
+-    }
++    scheduleRecorderResume(reason: "resumeAllRecorders")
+ #endif
+   }
+ 
+@@ -827,6 +1032,9 @@ public class AudioModule: Module {
+   private func setIsAudioActive(_ isActive: Bool) throws {
+     audioEnabled.withLock { $0 = isActive }
+     if !isActive {
++      #if os(iOS)
++      cancelScheduledRecorderResume()
++      #endif
+       pauseAllPlayers()
+     }
+ 
+@@ -857,9 +1065,10 @@ public class AudioModule: Module {
+ 
+     #if os(iOS)
+     if !mode.allowsRecording {
++      cancelScheduledRecorderResume()
+       registry.allRecorders.values.forEach { recorder in
+         if recorder.isRecording {
+-          recorder.ref.stop()
++          recorder.stopRecording()
+         }
+         recorder.allowsRecording = false
+       }
+@@ -895,22 +1104,40 @@ public class AudioModule: Module {
+         if !mode.shouldRouteThroughEarpiece {
+           categoryOptions.insert(.defaultToSpeaker)
+         }
++        if mode.allowBluetoothRecording {
+ #if compiler(>=6.2) // Xcode 26
+-        categoryOptions.insert(.allowBluetoothHFP)
++          categoryOptions.insert(.allowBluetoothHFP)
+ #else
+-        categoryOptions.insert(.allowBluetooth)
++          categoryOptions.insert(.allowBluetooth)
+ #endif
++        }
++        categoryOptions.insert(.allowBluetoothA2DP)
++        categoryOptions.insert(.allowAirPlay)
++        #if os(iOS)
++        categoryOptions.insert(.overrideMutedMicrophoneInterruption)
++        #endif
+       }
+ #endif
+ 
+       sessionOptions = categoryOptions
+     }
+ 
++    #if os(iOS)
++    if category == .playAndRecord {
++      try applyRecordingCategory(session: session, options: &sessionOptions)
++    } else if sessionOptions.isEmpty {
++      try session.setCategory(category, mode: .default)
++    } else {
++      try session.setCategory(category, options: sessionOptions)
++    }
++    applyRecordingInterruptionPolicy(session: session, allowsRecording: mode.allowsRecording)
++    #else
+     if sessionOptions.isEmpty {
+       try session.setCategory(category, mode: .default)
+     } else {
+       try session.setCategory(category, options: sessionOptions)
+     }
++    #endif
+   }
+ 
+   private func canStartPlayback() -> Bool {
+@@ -960,6 +1187,7 @@ public class AudioModule: Module {
+     sessionQueue.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
+       guard let self,
+         self.sessionIsActive,
++        !self.hasAudioSessionOwner,
+         self.audioSessionActivityKeepers.isEmpty,
+         !self.isSessionInUse else {
+         return
+@@ -998,7 +1226,7 @@ public class AudioModule: Module {
+       return true
+     }
+     #if os(iOS)
+-    return registry.allRecorders.values.contains { $0.isRecording }
++    return registry.allRecorders.values.contains { $0.isRecording || $0.needsSystemResume }
+     #else
+     return false
+     #endif
+@@ -1032,3 +1260,21 @@ public class AudioModule: Module {
+     #endif
+   }
+ }
++
++#if os(iOS) && canImport(CallKit)
++private final class RecorderCallObserver: NSObject, CXCallObserverDelegate {
++  private let observer = CXCallObserver()
++  var onAllCallsEnded: (() -> Void)?
++
++  init(queue: DispatchQueue) {
++    super.init()
++    observer.setDelegate(self, queue: queue)
++  }
++
++  func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
++    if call.hasEnded && !callObserver.calls.contains(where: { !$0.hasEnded }) {
++      onAllCallsEnded?()
++    }
++  }
++}
++#endif
+diff --git a/ios/AudioRecorder.swift b/ios/AudioRecorder.swift
+index 198fe6dc95b564ff3916657f14ea67fc44d2e424..8293b9f481d39b5d2c834510d3bcf93d96d9f227 100644
+--- a/ios/AudioRecorder.swift
++++ b/ios/AudioRecorder.swift
+@@ -13,6 +13,7 @@ enum RecordingState {
+ 
+ class AudioRecorder: SharedRef<AVAudioRecorder>, RecordingResultHandler {
+   let id = UUID().uuidString
++  private let stateLock = NSLock()
+   private var recordingDelegate: RecordingDelegate?
+   private var startTimestamp = 0
+   private var totalRecordedDuration = 0
+@@ -26,7 +27,13 @@ class AudioRecorder: SharedRef<AVAudioRecorder>, RecordingResultHandler {
+   private var currentSessionOptions: AVAudioSession.CategoryOptions = []
+   private var durationLimitSeconds: TimeInterval?
+ 
+-  private var isPrepared: Bool {
++  private func withStateLock<T>(_ body: () throws -> T) rethrows -> T {
++    stateLock.lock()
++    defer { stateLock.unlock() }
++    return try body()
++  }
++
++  private var isPreparedLocked: Bool {
+     currentState == .prepared || currentState == .recording || currentState == .paused
+   }
+ 
+@@ -41,6 +48,12 @@ class AudioRecorder: SharedRef<AVAudioRecorder>, RecordingResultHandler {
+     ref.isRecording
+   }
+ 
++  var needsSystemResume: Bool {
++    withStateLock {
++      (isPausedBySystem && currentState == .paused) || (currentState == .recording && !ref.isRecording)
++    }
++  }
++
+   var currentTime: Double {
+     let time = ref.currentTime * 1000
+     return time.isNaN ? 0 : time
+@@ -60,19 +73,19 @@ class AudioRecorder: SharedRef<AVAudioRecorder>, RecordingResultHandler {
+     return (attributes?[.size] as? Int64) ?? 0
+   }
+ 
+-  private var currentSessionDuration: Int {
++  private var currentSessionDurationLocked: Int {
+     guard startTimestamp > 0, currentState == .recording else {
+       return 0
+     }
+-    return deviceCurrentTime - startTimestamp
++    return max(0, deviceCurrentTime - startTimestamp)
+   }
+ 
+-  private var totalDuration: Int {
++  private var totalDurationLocked: Int {
+     switch currentState {
+     case .recording:
+-      return totalRecordedDuration + currentSessionDuration
++      return max(totalRecordedDuration + currentSessionDurationLocked, Int(max(0, currentTime)))
+     case .paused:
+-      return totalRecordedDuration
++      return max(totalRecordedDuration, Int(max(0, currentTime)))
+     case .stopped, .idle, .prepared, .error:
+       return 0
+     }
+@@ -81,53 +94,75 @@ class AudioRecorder: SharedRef<AVAudioRecorder>, RecordingResultHandler {
+   func prepare(
+     options: RecordingOptions?,
+     sessionOptions: AVAudioSession.CategoryOptions = [],
++    activateSession: Bool = true,
+     deactivateSessionOnFailure: Bool = true
+   ) throws {
+-    if currentState == .recording {
+-      ref.stop()
++    withStateLock {
++      if currentState == .recording {
++        ref.stop()
++      }
++      isPausedBySystem = false
++      resetDurationTrackingLocked()
++      durationLimitSeconds = nil
++      mediaServicesDidReset = false
+     }
+-    resetDurationTracking()
+-    durationLimitSeconds = nil
+-    mediaServicesDidReset = false
+ 
+     let session = AVAudioSession.sharedInstance()
++    var appliedOptions = sessionOptions
+     do {
+-      try session.setCategory(.playAndRecord, mode: .default, options: sessionOptions)
+-      try session.setActive(true)
++      let categoryMatches = session.category == .playAndRecord && session.mode == .default && session.categoryOptions == appliedOptions
++      if !categoryMatches {
++        do {
++          try session.setCategory(.playAndRecord, mode: .default, options: appliedOptions)
++        } catch {
++          if appliedOptions.contains(.overrideMutedMicrophoneInterruption) {
++            appliedOptions.remove(.overrideMutedMicrophoneInterruption)
++            try session.setCategory(.playAndRecord, mode: .default, options: appliedOptions)
++          } else {
++            throw error
++          }
++        }
++      }
++      if activateSession || !categoryMatches {
++        try session.setActive(true)
++      }
+     } catch {
+-      currentState = .error
++      withStateLock { currentState = .error }
+       throw AudioRecordingException("Failed to configure audio session: \(error.localizedDescription)")
+     }
+ 
+-    if let options = options ?? currentOptions {
++    let targetOptions = withStateLock { options ?? currentOptions }
++    if let options = targetOptions {
+       let newRecorder: AVAudioRecorder
+       do {
+         newRecorder = try AudioUtils.createRecorder(directory: recordingDirectory(for: options), with: options)
+       } catch {
+-        currentState = .error
++        withStateLock { currentState = .error }
+         if deactivateSessionOnFailure {
+           try? session.setActive(false)
+         }
+         throw error
+       }
+ 
+-      currentOptions = options
+-      currentSessionOptions = sessionOptions
+-      ref.delegate = nil
+-      ref = newRecorder
+-      ref.delegate = recordingDelegate
++      withStateLock {
++        currentOptions = options
++        currentSessionOptions = appliedOptions
++        ref.delegate = nil
++        ref = newRecorder
++        ref.delegate = recordingDelegate
++      }
+     }
+ 
+     let prepared = ref.prepareToRecord()
+     if prepared {
+-      currentState = .prepared
++      withStateLock { currentState = .prepared }
+     } else {
+-      currentState = .error
++      withStateLock { currentState = .error }
+       throw AudioRecordingException("Failed to prepare recorder")
+     }
+   }
+ 
+-  private func resetDurationTracking() {
++  private func resetDurationTrackingLocked() {
+     startTimestamp = 0
+     totalRecordedDuration = 0
+     // `durationLimitSeconds` is deliberately NOT cleared here. This helper runs
+@@ -138,129 +173,223 @@ class AudioRecorder: SharedRef<AVAudioRecorder>, RecordingResultHandler {
+   }
+ 
+   func recordForDuration(_ seconds: TimeInterval, atTime absoluteTime: TimeInterval? = nil) {
+-    if currentState == .paused && ref.currentTime >= seconds {
+-      stopRecording()
+-      return
+-    }
++    withStateLock {
++      if currentState == .paused && ref.currentTime >= seconds {
++        stopRecordingLocked()
++        return
++      }
+ 
+-    if let absoluteTime {
+-      ref.record(atTime: absoluteTime, forDuration: seconds)
+-    } else {
+-      ref.record(forDuration: seconds)
++      if let absoluteTime {
++        ref.record(atTime: absoluteTime, forDuration: seconds)
++      } else {
++        ref.record(forDuration: seconds)
++      }
++      updateStateForDirectRecordingLocked()
++      durationLimitSeconds = seconds
+     }
+-    updateStateForDirectRecording()
+-    durationLimitSeconds = seconds
+   }
+ 
+   func record(atTime absoluteTime: TimeInterval) {
+-    ref.record(atTime: absoluteTime)
+-    updateStateForDirectRecording()
+-    durationLimitSeconds = nil
++    withStateLock {
++      ref.record(atTime: absoluteTime)
++      updateStateForDirectRecordingLocked()
++      durationLimitSeconds = nil
++    }
+   }
+ 
+   func startRecording() throws -> [String: Any] {
+-    isPausedBySystem = false
+-    guard allowsRecording else {
+-      throw RecordingDisabledException()
+-    }
++    return try withStateLock {
++      guard allowsRecording else {
++        throw RecordingDisabledException()
++      }
+ 
+-    guard currentState == .prepared || currentState == .paused else {
+-      return [:]
+-    }
++      guard currentState == .prepared || currentState == .paused else {
++        return [:]
++      }
+ 
+-    if currentState != .paused {
+-      resetDurationTracking()
+-    }
++      let wasPaused = currentState == .paused
++      if !wasPaused {
++        resetDurationTrackingLocked()
++      }
+ 
+-    // If the recording was armed with a duration, re-apply it.
+-    if let limit = durationLimitSeconds {
+-      if ref.currentTime >= limit {
+-        // The allowance is already spent; stop rather than resume.
+-        stopRecording()
+-        return getRecordingStatus()
++      // If the recording was armed with a duration, re-apply it.
++      let started: Bool
++      if let limit = durationLimitSeconds {
++        if ref.currentTime >= limit {
++          // The allowance is already spent; stop rather than resume.
++          stopRecordingLocked()
++          return getRecordingStatusLocked()
++        }
++        started = ref.record(forDuration: limit)
++      } else {
++        started = ref.record()
+       }
+-      ref.record(forDuration: limit)
+-    } else {
+-      ref.record()
+-    }
+ 
+-    startTimestamp = deviceCurrentTime
+-    currentState = .recording
+-    return getRecordingStatus()
++      guard started else {
++        throw AudioRecordingException("Failed to start audio recording")
++      }
++
++      isPausedBySystem = false
++      startTimestamp = deviceCurrentTime
++      currentState = .recording
++      return getRecordingStatusLocked()
++    }
+   }
+ 
+   // Public method to update state when calling native recording methods directly
+   func updateStateForDirectRecording() {
++    withStateLock {
++      updateStateForDirectRecordingLocked()
++    }
++  }
++
++  private func updateStateForDirectRecordingLocked() {
+     isPausedBySystem = false
+     if currentState != .paused {
+-      resetDurationTracking()
++      resetDurationTrackingLocked()
+     }
+     startTimestamp = deviceCurrentTime
+     currentState = .recording
+   }
+ 
+   func stopRecording() {
++    withStateLock {
++      stopRecordingLocked()
++    }
++  }
++
++  private func stopRecordingLocked() {
++    isPausedBySystem = false
+     guard currentState == .recording || currentState == .paused else {
+       return
+     }
+ 
+     ref.stop()
+     currentState = .stopped
+-    resetDurationTracking()
++    resetDurationTrackingLocked()
+     durationLimitSeconds = nil
+   }
+ 
+   func pauseRecording() {
+-    isPausedBySystem = false
++    withStateLock {
++      pauseRecordingLocked(bySystem: false)
++    }
++  }
++
++  private func pauseRecordingLocked(bySystem: Bool) {
++    isPausedBySystem = bySystem
+     guard currentState == .recording else {
+       return
+     }
+ 
+     ref.pause()
+-    totalRecordedDuration += currentSessionDuration
++    totalRecordedDuration = max(totalRecordedDuration + currentSessionDurationLocked, Int(max(0, currentTime)))
+     startTimestamp = 0
+     currentState = .paused
+   }
+ 
+   func pauseForSystem() {
+-    if currentState == .recording {
+-      pauseRecording()
++    withStateLock {
++      if currentState == .recording {
++        pauseRecordingLocked(bySystem: true)
++      }
++    }
++  }
++
++  @discardableResult
++  func markSystemPausedIfHardwareStopped() -> Bool {
++    withStateLock {
++      guard currentState == .recording, !ref.isRecording else {
++        return false
++      }
++      totalRecordedDuration = max(totalRecordedDuration + currentSessionDurationLocked, Int(max(0, currentTime)))
++      startTimestamp = 0
++      currentState = .paused
+       isPausedBySystem = true
++      return true
+     }
+   }
+ 
+-  func resumeAfterSystemPause() throws {
+-    if isPausedBySystem && currentState == .paused {
+-      _ = try startRecording()
++  @discardableResult
++  func resumeAfterSystemPause() -> Bool {
++    withStateLock {
++      if currentState == .recording && ref.isRecording {
++        isPausedBySystem = false
++        return true
++      }
++      if currentState == .recording && !ref.isRecording {
++        totalRecordedDuration = max(totalRecordedDuration + currentSessionDurationLocked, Int(max(0, currentTime)))
++        startTimestamp = 0
++        currentState = .paused
++        isPausedBySystem = true
++      }
++      guard isPausedBySystem && currentState == .paused && allowsRecording else {
++        return false
++      }
++
++      if let limit = durationLimitSeconds {
++        if ref.currentTime >= limit {
++          stopRecordingLocked()
++          return true
++        }
++        guard ref.record(forDuration: limit) else {
++          return false
++        }
++      } else {
++        guard ref.record() else {
++          return false
++        }
++      }
++
++      isPausedBySystem = false
++      startTimestamp = deviceCurrentTime
++      currentState = .recording
++      return true
+     }
+   }
+ 
+   func getRecordingStatus() -> [String: Any] {
++    withStateLock {
++      getRecordingStatusLocked()
++    }
++  }
++
++  private func getRecordingStatusLocked() -> [String: Any] {
++    let isActivelyRecording = currentState == .recording && ref.isRecording
+     var result: [String: Any] = [
+-      "canRecord": isPrepared,
+-      "isRecording": currentState == .recording,
+-      "durationMillis": totalDuration,
++      "canRecord": isPreparedLocked,
++      "isRecording": isActivelyRecording,
++      "isPausedBySystem": isPausedBySystem,
++      "durationMillis": totalDurationLocked,
+       "fileSize": fileSize,
+       "mediaServicesDidReset": mediaServicesDidReset,
+       "url": ref.url.absoluteString
+     ]
+ 
+     if ref.isMeteringEnabled {
+-      ref.updateMeters()
+-      result["metering"] = ref.averagePower(forChannel: 0)
++      if isActivelyRecording {
++        ref.updateMeters()
++        result["metering"] = ref.averagePower(forChannel: 0)
++      } else if isPausedBySystem {
++        result["metering"] = Float(-160)
++      }
+     }
+ 
+     return result
+   }
+ 
+   func handleMediaServicesReset() {
+-    mediaServicesDidReset = true
+-    resetDurationTracking()
+-    durationLimitSeconds = nil
++    let (savedOptions, savedSessionOptions) = withStateLock { () -> (RecordingOptions?, AVAudioSession.CategoryOptions) in
++      mediaServicesDidReset = true
++      isPausedBySystem = false
++      resetDurationTrackingLocked()
++      durationLimitSeconds = nil
++      return (currentOptions, currentSessionOptions)
++    }
+ 
+-    if let options = currentOptions {
++    if let options = savedOptions {
+       do {
+-        try prepare(options: options, sessionOptions: currentSessionOptions)
++        try prepare(options: options, sessionOptions: savedSessionOptions)
+         emit(event: recordingStatus, payload: [
+           "id": id,
+           "isFinished": true,
+@@ -273,7 +402,7 @@ class AudioRecorder: SharedRef<AVAudioRecorder>, RecordingResultHandler {
+       } catch {}
+     }
+ 
+-    currentState = .error
++    withStateLock { currentState = .error }
+     emit(event: recordingStatus, payload: [
+       "id": id,
+       "isFinished": true,
+@@ -285,25 +414,31 @@ class AudioRecorder: SharedRef<AVAudioRecorder>, RecordingResultHandler {
+   }
+ 
+   func didFinish(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+-    // Update internal state when recording finishes automatically (e.g., from recordForDuration)
+-    currentState = .stopped
+-    resetDurationTracking()
+-    durationLimitSeconds = nil
++    // Update internal state when AVAudioRecorder finishes or fails.
++    withStateLock {
++      currentState = flag ? .stopped : .error
++      isPausedBySystem = false
++      resetDurationTrackingLocked()
++      durationLimitSeconds = nil
++    }
+ 
+     emit(event: recordingStatus, payload: [
+       "id": id,
+       "isFinished": true,
+-      "hasError": false,
+-      "error": nil,
++      "hasError": !flag,
++      "error": flag ? nil : "Recording failed",
+       "url": recorder.url.absoluteString
+     ])
+   }
+ 
+   func encodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+     // Update internal state on error
+-    currentState = .error
+-    resetDurationTracking()
+-    durationLimitSeconds = nil
++    withStateLock {
++      currentState = .error
++      isPausedBySystem = false
++      resetDurationTrackingLocked()
++      durationLimitSeconds = nil
++    }
+ 
+     emit(event: recordingStatus, payload: [
+       "id": id,
+@@ -325,8 +460,12 @@ class AudioRecorder: SharedRef<AVAudioRecorder>, RecordingResultHandler {
+   override func sharedObjectWillRelease() {
+     owningRegistry?.remove(self)
+ 
+-    if currentState == .recording {
+-      ref.stop()
++    withStateLock {
++      if currentState == .recording || currentState == .paused {
++        ref.stop()
++        currentState = .stopped
++      }
++      isPausedBySystem = false
+     }
+ 
+     ref.delegate = nil
+diff --git a/ios/AudioRecords.swift b/ios/AudioRecords.swift
+index 7b8b42175d2dceb0be8d178d91b69465c5a84c09..9caf2e2ea969943f4f40f675967e6ec1bff3f70f 100644
+--- a/ios/AudioRecords.swift
++++ b/ios/AudioRecords.swift
+@@ -6,6 +6,7 @@ struct AudioMode: Record {
+   @Field var allowsRecording: Bool = false
+   @Field var shouldPlayInBackground: Bool = false
+   @Field var shouldRouteThroughEarpiece: Bool = false
++  @Field var allowBluetoothRecording: Bool = true
+   @Field var allowsBackgroundRecording: Bool = false
+ }
+ 
+diff --git a/ios/AudioUtils.swift b/ios/AudioUtils.swift
+index 41f63da33bd9acf0926944605fc9dfcc4721dd88..048a8f529ea6ba6e0653c8399e52d4f49222efdd 100644
+--- a/ios/AudioUtils.swift
++++ b/ios/AudioUtils.swift
+@@ -21,6 +21,11 @@ struct RecordingUtils {
+   }
+ 
+   static func setInput(_ input: String) throws {
++    let session = AVAudioSession.sharedInstance()
++    if session.currentRoute.inputs.first?.uid == input && session.preferredInput?.uid == input {
++      return
++    }
++
+     var preferredInput: AVAudioSessionPortDescription?
+     if let currentInputs = AVAudioSession.sharedInstance().availableInputs {
+       for desc in currentInputs where desc.uid == input {
+diff --git a/src/Audio.types.ts b/src/Audio.types.ts
+index fe5f5c3a08d2be39b0fdb1da6ae6b158931cac4c..a12e1af8d5de8b8def079124cbb32ef1eee272dd 100644
+--- a/src/Audio.types.ts
++++ b/src/Audio.types.ts
+@@ -310,6 +310,8 @@ export type RecorderState = {
+   canRecord: boolean;
+   /** Whether recording is currently in progress. */
+   isRecording: boolean;
++  /** Whether recording is temporarily paused by a system interruption (call, timer, alarm, Siri) and awaiting auto-resume. */
++  isPausedBySystem?: boolean;
+   /** Duration of the current recording in milliseconds. */
+   durationMillis: number;
+   /**
+@@ -646,6 +648,8 @@ export type AudioMode = {
+    * @default false
+    */
+   shouldRouteThroughEarpiece: boolean;
++  /** On iOS, disabling Bluetooth input still allows Bluetooth playback. */
++  allowBluetoothRecording?: boolean;
+   /**
+    * Whether audio recording should continue when the app moves to the background.
+    *
+diff --git a/src/AudioModule.types.ts b/src/AudioModule.types.ts
+index 3194a8ebd1b91793d03a1692c563b5d2e83c2738..d8822a6c2ad8a581275e2ca428f4b5d0ed961be2 100644
+--- a/src/AudioModule.types.ts
++++ b/src/AudioModule.types.ts
+@@ -24,6 +24,8 @@ import type { AudioStream } from './AudioStream.types';
+  */
+ export declare class NativeAudioModule extends NativeModule {
+   setIsAudioActiveAsync(active: boolean): Promise<void>;
++  /** iOS only: protect the shared session from delayed expo-audio deactivation. */
++  setAudioSessionOwner?(owned: boolean): void;
+   setAudioModeAsync(category: Partial<AudioMode>): Promise<void>;
+   requestRecordingPermissionsAsync(): Promise<PermissionResponse>;
+   requestNotificationPermissionsAsync(): Promise<PermissionResponse>;
+@@ -175,8 +177,9 @@ export declare class AudioPlayer extends SharedObject<AudioEvents> {
+ 
+   /**
+    * Pauses the player.
++   * @param deactivateSession On iOS, pass false when handing the shared session to another player.
+    */
+-  pause(): void;
++  pause(deactivateSession?: boolean): void;
+ 
+   /**
+    * Replaces the current audio source with a new one.

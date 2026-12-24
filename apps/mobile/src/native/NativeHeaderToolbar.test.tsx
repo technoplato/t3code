@@ -1,0 +1,257 @@
+import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vite-plus/test";
+
+type HeaderOptions = {
+  unstable_headerLeftItems?: () => NativeStackHeaderItem[];
+  unstable_headerRightItems?: () => NativeStackHeaderItem[];
+  unstable_headerToolbarItems?: () => NativeStackHeaderItem[];
+};
+
+const harness = vi.hoisted(() => ({
+  params: { path: ["first", "guide.pdf"] },
+  appliedOptions: {} as HeaderOptions,
+  renderedItems: [] as NativeStackHeaderItem[],
+  setOptionsCalls: 0,
+}));
+
+// Native headers retain the actions materialized when navigation applies options. Like React
+// Navigation, the header renders again only when the options are no longer shallowly equal.
+vi.mock("@react-navigation/native", async () => {
+  // vi.mock factories run before the file's imports.
+  const { createContext, use } = await vi.importActual<typeof import("react")>("react");
+  const navigation = {
+    setOptions(options: HeaderOptions) {
+      harness.setOptionsCalls += 1;
+      const previous: Record<string, unknown> = harness.appliedOptions;
+      const next: Record<string, unknown> = { ...previous, ...options };
+      harness.appliedOptions = next;
+      if (
+        Object.keys(next).length === Object.keys(previous).length &&
+        Object.keys(next).every((key) => next[key] === previous[key])
+      )
+        return;
+      harness.renderedItems =
+        options.unstable_headerLeftItems?.() ??
+        options.unstable_headerRightItems?.() ??
+        options.unstable_headerToolbarItems?.() ??
+        [];
+    },
+  };
+  const navigationContext = createContext<typeof navigation | undefined>(navigation);
+  return {
+    // Outside a workspace tab slot the header writes to the route's navigation.
+    NavigationRouteContext: createContext(undefined),
+    NavigationContext: navigationContext,
+    useNavigation: () =>
+      use(navigationContext) ?? {
+        setOptions() {
+          throw new Error("Cannot call setOptions outside a screen");
+        },
+      },
+    useRoute: () => ({ key: "file", name: "ThreadFile", params: harness.params }),
+  };
+});
+
+import { NavigationContext } from "@react-navigation/native";
+import { NativeHeaderToolbar } from "./NativeHeaderToolbar";
+
+let root: Root | null = null;
+
+afterEach(() => {
+  act(() => root?.unmount());
+  root = null;
+  harness.appliedOptions = {};
+  harness.renderedItems = [];
+  harness.setOptionsCalls = 0;
+  vi.unstubAllGlobals();
+});
+
+it.each(["left"] as const)(
+  "dispatches retained %s actions to the latest committed handlers without registering again",
+  (placement) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    root = createRoot(document.createElement("div"));
+    const onPress = vi.fn();
+    const render = (path: string) =>
+      act(() =>
+        root!.render(
+          <NativeHeaderToolbar placement={placement}>
+            <NativeHeaderToolbar.Button label="Open" onPress={() => onPress("button", path)} />
+            <NativeHeaderToolbar.Menu title="File">
+              <NativeHeaderToolbar.MenuAction onPress={() => onPress("menu", path)}>
+                Open
+              </NativeHeaderToolbar.MenuAction>
+              <NativeHeaderToolbar.Menu title="More">
+                <NativeHeaderToolbar.MenuAction onPress={() => onPress("nested", path)}>
+                  Open
+                </NativeHeaderToolbar.MenuAction>
+              </NativeHeaderToolbar.Menu>
+            </NativeHeaderToolbar.Menu>
+          </NativeHeaderToolbar>,
+        ),
+      );
+
+    render("first/guide.pdf");
+    const [button, menu] = harness.renderedItems;
+    if (button?.type !== "button" || menu?.type !== "menu") {
+      throw new Error("Expected the native button and menu");
+    }
+    const [action, submenu] = menu.menu.items;
+    if (action?.type !== "action" || submenu?.type !== "submenu") {
+      throw new Error("Expected the direct action and submenu");
+    }
+    const nested = submenu.items[0];
+    if (nested?.type !== "action") throw new Error("Expected the nested action");
+    const press = () => {
+      button.onPress?.();
+      action.onPress?.();
+      nested.onPress?.();
+    };
+    press();
+    expect(onPress.mock.calls).toEqual([
+      ["button", "first/guide.pdf"],
+      ["menu", "first/guide.pdf"],
+      ["nested", "first/guide.pdf"],
+    ]);
+    onPress.mockClear();
+    const registrations = harness.setOptionsCalls;
+    expect(registrations).toBeGreaterThan(0);
+
+    render("second/guide.pdf");
+
+    expect(harness.setOptionsCalls).toBe(registrations);
+    expect(harness.renderedItems).toEqual([button, menu]);
+    press();
+    expect(onPress.mock.calls).toEqual([
+      ["button", "second/guide.pdf"],
+      ["menu", "second/guide.pdf"],
+      ["nested", "second/guide.pdf"],
+    ]);
+  },
+);
+
+it("isolates toolbar handlers and ignores retained actions after their toolbar unmounts", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot(document.createElement("div"));
+  const onPress = vi.fn();
+  const toolbar = (id: string, value: string) => (
+    <NativeHeaderToolbar key={id}>
+      <NativeHeaderToolbar.Button label={id} onPress={() => onPress(id, value)} />
+    </NativeHeaderToolbar>
+  );
+  act(() => root!.render([toolbar("first", "initial")]));
+  const first = harness.renderedItems[0];
+  if (first?.type !== "button") throw new Error("Expected the first native button");
+  act(() => root!.render([toolbar("first", "initial"), toolbar("second", "initial")]));
+  const second = harness.renderedItems[0];
+  if (second?.type !== "button") throw new Error("Expected the second native button");
+
+  act(() => root!.render([toolbar("first", "updated"), toolbar("second", "updated")]));
+  first.onPress?.();
+  second.onPress?.();
+  expect(onPress.mock.calls).toEqual([
+    ["first", "updated"],
+    ["second", "updated"],
+  ]);
+
+  onPress.mockClear();
+  act(() => root!.render([toolbar("second", "remaining")]));
+  first.onPress?.();
+  second.onPress?.();
+  expect(onPress.mock.calls).toEqual([["second", "remaining"]]);
+
+  onPress.mockClear();
+  act(() => root!.render(null));
+  second.onPress?.();
+  expect(onPress).not.toHaveBeenCalled();
+});
+
+it("wires both primary onPress and long-press menu items on a menu button", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot(document.createElement("div"));
+  const onBack = vi.fn();
+  const onSelect = vi.fn();
+  const render = (tag: string) =>
+    act(() =>
+      root!.render(
+        <NativeHeaderToolbar placement="left">
+          <NativeHeaderToolbar.Menu
+            label="Back"
+            accessibilityLabel="Back"
+            title="History"
+            icon="chevron.left"
+            onPress={() => onBack(tag)}
+          >
+            <NativeHeaderToolbar.MenuAction onPress={() => onSelect(tag)}>
+              Previous thread
+            </NativeHeaderToolbar.MenuAction>
+          </NativeHeaderToolbar.Menu>
+        </NativeHeaderToolbar>,
+      ),
+    );
+
+  render("first");
+  const item = harness.renderedItems[0] as
+    | (Extract<NativeStackHeaderItem, { type: "menu" }> & { onPress?: () => void })
+    | undefined;
+  expect(item?.type).toBe("menu");
+  expect(item?.label).toBe("Back");
+  expect(item?.menu.title).toBe("History");
+  expect(typeof item?.onPress).toBe("function");
+
+  item?.onPress?.();
+  const firstAction = item?.menu.items[0];
+  if (firstAction?.type === "action") firstAction.onPress();
+  expect(onBack).toHaveBeenCalledWith("first");
+  expect(onSelect).toHaveBeenCalledWith("first");
+
+  render("second");
+  item?.onPress?.();
+  expect(onBack).toHaveBeenLastCalledWith("second");
+});
+
+it("reapplies toolbar items when the navigation options writer changes without clearing them", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot(document.createElement("div"));
+  let latestItems: NativeStackHeaderItem[] = [];
+  const makeNav = () => ({
+    setOptions(options: HeaderOptions) {
+      if (options.unstable_headerRightItems) {
+        latestItems = options.unstable_headerRightItems();
+      }
+    },
+  });
+  const navA = makeNav();
+  const navB = makeNav();
+  const renderWithNav = (nav: ReturnType<typeof makeNav>) =>
+    act(() =>
+      root!.render(
+        <NavigationContext value={nav as never}>
+          <NativeHeaderToolbar placement="right">
+            <NativeHeaderToolbar.Button
+              identifier="thread-history"
+              label="History"
+              icon="clock.arrow.circlepath"
+              onPress={() => {}}
+            />
+          </NativeHeaderToolbar>
+        </NavigationContext>,
+      ),
+    );
+
+  renderWithNav(navA);
+  expect(latestItems).toHaveLength(1);
+  expect(latestItems[0]?.type === "button" ? latestItems[0].identifier : null).toBe(
+    "thread-history",
+  );
+
+  // Switching writer runs the toolbar cleanup (`() => []`); NativeStackScreenOptions must still
+  // write the items to the new writer even though the options signature itself did not change.
+  renderWithNav(navB);
+  expect(latestItems).toHaveLength(1);
+  expect(latestItems[0]?.type === "button" ? latestItems[0].identifier : null).toBe(
+    "thread-history",
+  );
+});

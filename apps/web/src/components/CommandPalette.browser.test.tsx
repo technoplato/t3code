@@ -1,0 +1,505 @@
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { AsyncResult } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import { render } from "../../test/render";
+import { openCommandPalette } from "../commandPaletteBus";
+import { useCommandPaletteStore } from "../commandPaletteStore";
+import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
+import { removeLocalStorageItem } from "../hooks/useLocalStorage";
+import { makeThreadFixture } from "../test-fixtures";
+import { useThreadThinkingStore } from "../threadThinkingStore";
+import { useThreadToolCallStore } from "../threadToolCallStore";
+import type { Project, Thread } from "../types";
+import { CommandPalette } from "./CommandPalette";
+import { filterCommandPaletteGroups } from "./CommandPalette.logic";
+
+const entities = vi.hoisted(() => ({
+  projects: [] as ReadonlyArray<Project>,
+  threads: [] as ReadonlyArray<Thread>,
+  activeThread: undefined as Thread | undefined,
+  activeThreadProjection: null as unknown,
+  canOperate: false,
+  delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
+  handleNewThread: vi.fn(async () => undefined),
+  forkFromRun: vi.fn<(...args: ReadonlyArray<unknown>) => Promise<unknown>>(async () => null),
+  waitForThreadShell: null as ((...args: ReadonlyArray<unknown>) => Promise<boolean>) | null,
+  preloadThreadPullRequestsPanel: vi.fn(),
+}));
+vi.mock("./CommandPalette.logic", { spy: true });
+vi.mock("./chat/rightPanelSurfacePreload", async (original) => ({
+  ...(await original<typeof import("./chat/rightPanelSurfacePreload")>()),
+  preloadThreadPullRequestsPanel: entities.preloadThreadPullRequestsPanel,
+}));
+vi.mock("../state/session", async (original) => {
+  const actual = await original<typeof import("../state/session")>();
+  return {
+    ...actual,
+    useEnvironmentScope: (
+      environmentId: Parameters<typeof actual.useEnvironmentScope>[0],
+      scope: Parameters<typeof actual.useEnvironmentScope>[1],
+    ) => entities.canOperate || actual.useEnvironmentScope(environmentId, scope),
+  };
+});
+vi.mock("../state/server", async (original) => {
+  const actual = await original<typeof import("../state/server")>();
+  const { Atom } = await import("effect/reactivity");
+  const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
+  const { THREAD_JUMP_KEYBINDING_COMMANDS } = await import("@t3tools/contracts/keybindings");
+  // The default jump bindings are desktop-only; these hold in the browser too.
+  const jumpBindings = compileResolvedKeybindingsConfig(
+    THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
+      key: `mod+${index + 1}`,
+      command,
+    })),
+  );
+  return { ...actual, primaryServerKeybindingsAtom: Atom.make(jumpBindings) };
+});
+vi.mock("../hooks/useHandleNewThread", async (original) => {
+  const actual = await original<typeof import("../hooks/useHandleNewThread")>();
+  return {
+    ...actual,
+    useHandleNewThread: () => ({
+      ...actual.useHandleNewThread(),
+      activeThread: entities.activeThread,
+      handleNewThread: entities.handleNewThread,
+    }),
+  };
+});
+vi.mock("../state/entities", async (original) => {
+  const actual = await original<typeof import("../state/entities")>();
+  return {
+    ...actual,
+    useProjects: () => entities.projects,
+    useVisibleThreadShells: () => entities.threads,
+    usePaletteThreadShells: () => entities.threads,
+    readVisibleThreadShells: () => entities.threads,
+    useServerConfigs: () =>
+      new Map([[EnvironmentId.make("local"), { environment: { capabilities: {} } }]]),
+    useDelegatedUnderParent: () => entities.delegatedUnderParent,
+    useThreadProjection: (ref: Parameters<typeof actual.useThreadProjection>[0]) =>
+      entities.activeThreadProjection !== null
+        ? (entities.activeThreadProjection as ReturnType<typeof actual.useThreadProjection>)
+        : actual.useThreadProjection(ref),
+    waitForThreadShell: (
+      ref: Parameters<typeof actual.waitForThreadShell>[0],
+      timeoutMs?: number,
+    ) =>
+      entities.waitForThreadShell !== null
+        ? entities.waitForThreadShell(ref, timeoutMs)
+        : actual.waitForThreadShell(ref, timeoutMs),
+  };
+});
+vi.mock("../state/use-atom-command", async (original) => {
+  const actual = await original<typeof import("../state/use-atom-command")>();
+  const { threadEnvironment } = await import("../state/threads");
+  return {
+    ...actual,
+    useAtomCommand: ((command: unknown, options: unknown) =>
+      command === threadEnvironment.forkFromRun
+        ? entities.forkFromRun
+        : actual.useAtomCommand(
+            command as never,
+            options as never,
+          )) as typeof actual.useAtomCommand,
+  };
+});
+
+function setup(state: Partial<typeof entities> = {}) {
+  // Earlier browser test files share this origin's localStorage; a remembered project
+  // that is not listed here hides the default "New thread in <project>" row.
+  removeLocalStorageItem(LAST_USED_PROJECT_STORAGE_KEY);
+  useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
+  entities.projects = state.projects ?? [];
+  entities.threads = state.threads ?? [];
+  entities.activeThread = state.activeThread;
+  entities.activeThreadProjection = state.activeThreadProjection ?? null;
+  entities.canOperate = state.canOperate ?? false;
+  entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
+  entities.handleNewThread.mockClear();
+  entities.forkFromRun.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  entities.waitForThreadShell = state.waitForThreadShell ?? null;
+  entities.preloadThreadPullRequestsPanel.mockClear();
+}
+
+function setupThreadWithLinkedPullRequest() {
+  const thread = makeThreadFixture({
+    environmentId: EnvironmentId.make("local"),
+    pullRequests: [
+      {
+        host: "github.com",
+        repository: "acme/app",
+        number: 1,
+        url: "https://github.com/acme/app/pull/1",
+        source: "manual",
+        linkedAt: "2026-03-01T00:00:00.000Z",
+        snapshot: null,
+        stack: null,
+      },
+    ],
+  });
+  setup({ threads: [thread], activeThread: thread });
+}
+
+function makeProject(title: string): Project {
+  return {
+    id: ProjectId.make(title),
+    environmentId: EnvironmentId.make("local"),
+    title,
+    workspaceRoot: `/work/${title}`,
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    createdAt: "2026-03-01T00:00:00.000Z",
+    updatedAt: "2026-03-01T00:00:00.000Z",
+    scripts: [],
+  };
+}
+
+/** Newest first, so `alpha N` is the Nth search result. */
+function makeSearchableThreads(count: number) {
+  return Array.from({ length: count }, (_, index) =>
+    makeThreadFixture({
+      id: ThreadId.make(`alpha-${index}`),
+      environmentId: EnvironmentId.make("local"),
+      title: `alpha ${index}`,
+      updatedAt: new Date(Date.UTC(2026, 2, 1, 0, count - index)).toISOString(),
+    }),
+  );
+}
+
+describe("CommandPalette open intents", () => {
+  it("opens a searched project's latest listed thread, not a newer subagent, delegated task, or parked thread", async () => {
+    const environmentId = EnvironmentId.make("local");
+    const projectId = ProjectId.make("acme");
+    const parentId = ThreadId.make("parent");
+    const delegatedId = ThreadId.make("delegated");
+    setup({
+      projects: [
+        {
+          id: projectId,
+          environmentId,
+          title: "Acme",
+          workspaceRoot: "/work/acme",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          createdAt: "2026-03-01T00:00:00.000Z",
+          updatedAt: "2026-03-01T00:00:00.000Z",
+          scripts: [],
+        },
+      ],
+      threads: [
+        makeThreadFixture({
+          id: parentId,
+          environmentId,
+          projectId,
+          latestUserMessageAt: "2026-03-02T00:00:00.000Z",
+        }),
+        makeThreadFixture({
+          id: ThreadId.make("subagent"),
+          environmentId,
+          projectId,
+          updatedAt: "2026-03-03T00:00:00.000Z",
+          lineage: {
+            rootThreadId: parentId,
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+          },
+        }),
+        makeThreadFixture({
+          id: delegatedId,
+          environmentId,
+          projectId,
+          latestUserMessageAt: "2026-03-04T00:00:00.000Z",
+          delegatedFrom: {
+            environmentId,
+            threadId: parentId,
+            title: "Parent",
+          },
+        }),
+        makeThreadFixture({
+          id: ThreadId.make("settled"),
+          environmentId,
+          projectId,
+          latestUserMessageAt: "2026-03-05T00:00:00.000Z",
+          settledOverride: "settled",
+        }),
+        makeThreadFixture({
+          id: ThreadId.make("snoozed"),
+          environmentId,
+          projectId,
+          latestUserMessageAt: "2026-03-06T00:00:00.000Z",
+          snoozedUntil: "2999-01-01T00:00:00.000Z",
+        }),
+      ],
+    });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ query: "Acme" });
+    await page.getByRole("option", { name: /Acme/ }).first().click();
+
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/parent"));
+  });
+
+  it("numbers filtered New thread in... rows from 1 and jumps to them", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    setup({ projects: [makeProject("server"), makeProject("lima")] });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ open: "new-thread-in" });
+    await userEvent.fill(page.getByPlaceholder("Search..."), "li");
+    await expect.element(page.getByRole("option", { name: /server/ })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("option", { name: /lima/ })).toMatchTextContent("Ctrl1");
+    await userEvent.keyboard("{Control>}1{/Control}");
+
+    await vi.waitFor(() =>
+      expect(entities.handleNewThread).toHaveBeenCalledWith({
+        environmentId: EnvironmentId.make("local"),
+        projectId: ProjectId.make("lima"),
+      }),
+    );
+  });
+
+  it("exposes current-thread Thinking and Tool calls submenus and root search actions", async () => {
+    const activeThread = makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      id: ThreadId.make("thread-current"),
+      projectId: ProjectId.make("t3code"),
+      title: "Current chat",
+    });
+    const key = scopedThreadKey(scopeThreadRef(activeThread.environmentId, activeThread.id));
+    useThreadThinkingStore.setState({ overrideByThreadKey: {} });
+    useThreadToolCallStore.setState({ overrideByThreadKey: {} });
+    setup({
+      projects: [makeProject("t3code")],
+      threads: [activeThread],
+      activeThread,
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    // Root search finds "Hide thinking" directly from nested Thinking submenu and applies it.
+    openCommandPalette({ query: "hide thinking" });
+    const hideThinking = page.getByRole("option", { name: /Hide thinking.*This thread/ });
+    await expect.element(hideThinking).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => {
+      expect(useThreadThinkingStore.getState().overrideByThreadKey[key]).toBe("hidden");
+    });
+
+    // Opening Tool calls submenu via keyboard lets the user pick "Expanded".
+    openCommandPalette({ query: "tool calls" });
+    const toolCallsRow = page.getByRole("option", { name: /^Tool calls/ }).first();
+    await expect.element(toolCallsRow).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("option", { name: /^Expanded/ }).first()).toBeVisible();
+    await userEvent.fill(page.getByPlaceholder("Search..."), "expanded");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => {
+      expect(useThreadToolCallStore.getState().overrideByThreadKey[key]).toBe(true);
+    });
+  });
+
+  it("visibly highlights the first matching result while typing and moves cleanly on ArrowDown", async () => {
+    const first = makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      id: ThreadId.make("t3-asks"),
+      projectId: ProjectId.make("t3code"),
+      title: "t3 asks",
+      updatedAt: "2026-12-14T15:00:00.000Z",
+    });
+    const second = makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      id: ThreadId.make("t3-asks-archive"),
+      projectId: ProjectId.make("t3code"),
+      title: "t3 asks archive",
+      updatedAt: "2026-12-13T15:00:00.000Z",
+    });
+    setup({
+      projects: [makeProject("t3code")],
+      threads: [first, second],
+      activeThread: first,
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({});
+    const input = page.getByPlaceholder("Search commands, projects, and threads...");
+    await expect.element(input).toHaveFocus();
+    await userEvent.type(input, "t3 asks");
+
+    const options = page.getByRole("option");
+    await expect.element(options.first()).toHaveAttribute("data-active", "true");
+    await expect.element(options.nth(1)).not.toHaveAttribute("data-active");
+
+    // Moving down once advances highlight from the already-active first row to the second row.
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(options.first()).not.toHaveAttribute("data-active");
+    await expect.element(options.nth(1)).toHaveAttribute("data-active", "true");
+
+    // Typing further to narrow to a single result visibly highlights that single row.
+    await userEvent.type(input, " archive");
+    await expect
+      .element(page.getByRole("option", { name: /t3 asks archive/ }))
+      .toHaveAttribute("data-active", "true");
+  });
+
+  it("exposes right-click and header actions (Rename thread, Toggle thread details, Artifacts & Media, Share link)", async () => {
+    const active = makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      id: ThreadId.make("rename-me"),
+      projectId: ProjectId.make("t3code"),
+      title: "Original title",
+      branch: "custom",
+    });
+    setup({
+      projects: [makeProject("t3code")],
+      threads: [active],
+      activeThread: active,
+      canOperate: true,
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ query: "toggle thread details" });
+    await expect.element(page.getByRole("option", { name: /Toggle thread details/ })).toBeVisible();
+
+    const input = page.getByPlaceholder("Search commands, projects, and threads...");
+    await userEvent.fill(input, "artifacts");
+    await expect.element(page.getByRole("option", { name: /Artifacts & Media/ })).toBeVisible();
+
+    await userEvent.fill(input, "share link");
+    await expect.element(page.getByRole("option", { name: /^Share link/ })).toBeVisible();
+
+    await userEvent.fill(input, "rename thread");
+    const renameOption = page.getByRole("option", { name: /^Rename thread/ });
+    await expect.element(renameOption).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+
+    const renameInput = page.getByPlaceholder("Thread title");
+    await expect.element(renameInput).toHaveValue("Original title");
+    await expect.element(page.getByRole("button", { name: "Save (Enter)" })).toBeVisible();
+  });
+
+  it("forks the current thread from Command K and automatically opens the rename dialog", async () => {
+    const environmentId = EnvironmentId.make("local");
+    const sourceThreadId = ThreadId.make("fork-source");
+    const latestRunId = RunId.make("run-2");
+    const active = makeThreadFixture({
+      environmentId,
+      id: sourceThreadId,
+      projectId: ProjectId.make("t3code"),
+      title: "Original title",
+      branch: "custom",
+    });
+    setup({
+      projects: [makeProject("t3code")],
+      threads: [active],
+      activeThread: active,
+      activeThreadProjection: {
+        environmentId,
+        id: sourceThreadId,
+        projection: {
+          thread: { id: sourceThreadId, activeProviderThreadId: null, forkedFrom: null },
+          runs: [{ id: latestRunId, status: "completed", ordinal: 2 }],
+          visibleTurnItems: [
+            {
+              sourceThreadId,
+              item: {
+                type: "assistant_message",
+                runId: latestRunId,
+                status: "completed",
+                providerThreadId: null,
+              },
+            },
+          ],
+          providerThreads: [],
+          providerSessions: [],
+        },
+      },
+      canOperate: true,
+      waitForThreadShell: async () => true,
+    });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ query: "fork" });
+    const forkOption = page.getByRole("option", { name: /^Fork thread/ });
+    await expect.element(forkOption).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+
+    await vi.waitFor(() => {
+      expect(entities.forkFromRun).toHaveBeenCalledTimes(1);
+    });
+    const forkCall = entities.forkFromRun.mock.calls[0]?.[0] as {
+      environmentId: EnvironmentId;
+      input: {
+        sourceThreadId: ThreadId;
+        targetThreadId: ThreadId;
+        runId: RunId;
+        title: string;
+      };
+    };
+    expect(forkCall.environmentId).toBe(environmentId);
+    expect(forkCall.input.sourceThreadId).toBe(sourceThreadId);
+    expect(forkCall.input.runId).toBe(latestRunId);
+    expect(forkCall.input.title).toBe("Original title fork");
+    expect(screen.router?.state.location.pathname).toContain(forkCall.input.targetThreadId);
+
+    const renameInput = page.getByPlaceholder("Thread title");
+    await expect.element(renameInput).toBeVisible();
+    await expect.element(renameInput).toHaveValue("Original title fork");
+    await expect.element(page.getByRole("button", { name: "Save (Enter)" })).toBeVisible();
+  });
+
+  it("preloads the linked items panel when hover after typing highlights its row", async () => {
+    setupThreadWithLinkedPullRequest();
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({});
+    await userEvent.fill(page.getByRole("combobox"), "linked");
+    const option = page.getByRole("option", { name: /Show linked items/ });
+    await option.hover();
+
+    await expect.element(option).toHaveAttribute("data-highlighted");
+    expect(entities.preloadThreadPullRequestsPanel).toHaveBeenCalled();
+  });
+
+  it("preloads the linked items panel when ArrowDown after typing highlights its row", async () => {
+    setupThreadWithLinkedPullRequest();
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({});
+    await userEvent.fill(page.getByRole("combobox"), "linked");
+    const option = page.getByRole("option", { name: /Show linked items/ });
+    await expect.element(option).toBeVisible();
+    await userEvent.keyboard("{ArrowDown}");
+
+    await expect.element(option).toHaveAttribute("data-highlighted");
+    expect(entities.preloadThreadPullRequestsPanel).toHaveBeenCalled();
+  });
+
+  it("moves the highlight without filtering again, and Enter opens the row it reached", async () => {
+    setup({ threads: makeSearchableThreads(20) });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    // Typing would leave a debounced message search to land among the moves.
+    openCommandPalette({ query: "alpha" });
+    const rows = page.getByRole("option", { name: /alpha/ });
+    // The first move also records that the user reached the results.
+    await rows.nth(1).hover();
+    await expect.element(rows.nth(1)).toHaveAttribute("data-active");
+
+    const filterPasses = vi.mocked(filterCommandPaletteGroups);
+    filterPasses.mockClear();
+    await rows.nth(2).hover();
+    await expect.element(rows.nth(2)).toHaveAttribute("data-active");
+    await userEvent.keyboard("{ArrowDown>15/}");
+
+    const active = page.getByRole("option", { name: /alpha 17/ });
+    await expect.element(active).toHaveAttribute("data-active");
+    await expect.element(active).toBeInViewport();
+    expect(document.querySelectorAll('[role="option"][data-active]')).toHaveLength(1);
+    expect(filterPasses.mock.calls.length, "redundant palette filter passes").toBe(0);
+
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/alpha-17"));
+  });
+});

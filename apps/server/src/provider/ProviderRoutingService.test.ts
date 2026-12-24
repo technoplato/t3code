@@ -1,0 +1,501 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { DEFAULT_MODEL_ROUTING_SETTINGS } from "@t3tools/contracts/modelRouting";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ProviderInstanceConfig,
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { assert, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+
+import * as ServerSettings from "../serverSettings.ts";
+import * as ProviderRouting from "./ProviderRoutingService.ts";
+import * as ProviderRegistryMock from "./testUtils/providerRegistryMock.ts";
+
+const CLAUDE = ProviderDriverKind.make("claudeAgent");
+
+const CLAUDE_MODELS: ServerProvider["models"] = [
+  { slug: "claude-opus-5-6", name: "Claude Opus 5.6", isCustom: false, capabilities: null },
+  { slug: "claude-fable-5-2", name: "Claude Fable 5.2", isCustom: false, capabilities: null },
+  { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5", isCustom: false, capabilities: null },
+];
+
+function makeClaudeProvider(id: string, overrides?: Partial<ServerProvider>): ServerProvider {
+  return {
+    instanceId: ProviderInstanceId.make(id),
+    driver: CLAUDE,
+    displayName: id,
+    enabled: true,
+    installed: true,
+    version: "2.1.354",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-21T21:30:00.000Z",
+    models: CLAUDE_MODELS,
+    slashCommands: [],
+    skills: [],
+    ...overrides,
+  };
+}
+
+const serializeExpiredCreditState = (nowMs: number): string =>
+  JSON.stringify({
+    version: 1,
+    cooldowns: {
+      claude_credits_a: { untilMs: nowMs - 10_000, reason: "credit_exhausted" },
+    },
+    creditProbes: {
+      claude_credits_a: {
+        status: "exhausted",
+        checkedAtMs: nowMs - 3_610_000,
+        expiresAtMs: nowMs - 10_000,
+      },
+    },
+  });
+
+const makeTempStateFile = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-provider-routing-test-" });
+  return path.join(dir, "model-routing-state.json");
+});
+
+function makeRoutingLayer(input: {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly providerInstances: Readonly<Record<string, ProviderInstanceConfig>>;
+  readonly stateFilePath: string;
+  readonly probeCreditLane: NonNullable<
+    ProviderRouting.ProviderRoutingServiceOptions["probeCreditLane"]
+  >;
+  readonly onCreditProbeSettled?:
+    | ProviderRouting.ProviderRoutingServiceOptions["onCreditProbeSettled"]
+    | undefined;
+  readonly apiCreditsCooldownMinutes?: number;
+}) {
+  const settingsLayer = ServerSettings.layerTest({
+    providerInstances: input.providerInstances,
+    modelRouting: {
+      ...DEFAULT_MODEL_ROUTING_SETTINGS,
+      localCreditLanesBootstrapped: true,
+      ...(input.apiCreditsCooldownMinutes !== undefined
+        ? { apiCreditsCooldownMinutes: input.apiCreditsCooldownMinutes }
+        : {}),
+    },
+  });
+  const registryLayer = ProviderRegistryMock.layer(input.providers);
+  return ProviderRouting.makeLayer({
+    stateFilePath: input.stateFilePath,
+    disableBackgroundReconcile: true,
+    probeCreditLane: input.probeCreditLane,
+    onCreditProbeSettled: input.onCreditProbeSettled,
+  }).pipe(Layer.provide(Layer.mergeAll(settingsLayer, registryLayer, NodeServices.layer)));
+}
+
+it.layer(NodeServices.layer)("ProviderRoutingService", (it) => {
+  it("classifies real Claude CLI credit-probe JSON results accurately", () => {
+    assert.deepStrictEqual(
+      ProviderRouting.parseClaudeCreditProbeOutput({
+        code: 1,
+        stdout: JSON.stringify([
+          { type: "system", subtype: "init", model: "claude-haiku-5-5" },
+          {
+            type: "result",
+            subtype: "success",
+            is_error: true,
+            api_error_status: 400,
+            result: "Credit balance is too low · Add funds: clau.de/add-funds",
+          },
+        ]),
+        stderr: "",
+      }),
+      {
+        status: "exhausted",
+        detail: "Credit balance is too low · Add funds: clau.de/add-funds",
+      },
+    );
+
+    assert.deepStrictEqual(
+      ProviderRouting.parseClaudeCreditProbeOutput({
+        code: 1,
+        stdout: JSON.stringify({
+          type: "result",
+          subtype: "success",
+          is_error: true,
+          result: "Not logged in · Please run /login",
+        }),
+        stderr: "",
+      }),
+      {
+        status: "unavailable",
+        detail: "Not logged in · Please run /login",
+      },
+    );
+
+    assert.deepStrictEqual(
+      ProviderRouting.parseClaudeCreditProbeOutput({
+        code: 0,
+        stdout: JSON.stringify({
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          result: "OK",
+        }),
+        stderr: "",
+      }),
+      { status: "ok" },
+    );
+  });
+
+  it.effect(
+    "skips all exhausted credit lanes on the very first turn and lands directly on the soonest-reset subscription",
+    () =>
+      Effect.gen(function* () {
+        const stateFilePath = yield* makeTempStateFile;
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+        const futureSoon = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 2 * 24 * 60 * 60 * 1000));
+        const futureLater = DateTime.formatIso(
+          DateTime.makeUnsafe(nowMs + 5 * 24 * 60 * 60 * 1000),
+        );
+        const providers = [
+          makeClaudeProvider("claude_credits_apple-login"),
+          makeClaudeProvider("claude_credits_halfjew22"),
+          makeClaudeProvider("claude_credits_ld"),
+          makeClaudeProvider("claude_halfjew22", {
+            usageLimits: {
+              checkedAt: nowIso,
+              windows: [
+                {
+                  id: "seven_day",
+                  kind: "weekly",
+                  label: "Weekly",
+                  usedPercent: 55,
+                  resetsAt: futureSoon,
+                },
+              ],
+            },
+          }),
+          makeClaudeProvider("claude_ld", {
+            usageLimits: {
+              checkedAt: nowIso,
+              windows: [
+                {
+                  id: "seven_day",
+                  kind: "weekly",
+                  label: "Weekly",
+                  usedPercent: 51,
+                  resetsAt: futureLater,
+                },
+              ],
+            },
+          }),
+        ];
+        const providerInstances: Record<string, ProviderInstanceConfig> = {
+          "claude_credits_apple-login": { driver: CLAUDE, routingTier: "credits" },
+          claude_credits_halfjew22: { driver: CLAUDE, routingTier: "credits" },
+          claude_credits_ld: { driver: CLAUDE, routingTier: "credits" },
+          claude_halfjew22: { driver: CLAUDE },
+          claude_ld: { driver: CLAUDE },
+        };
+        const probed: Array<string> = [];
+
+        const layer = makeRoutingLayer({
+          providers,
+          providerInstances,
+          stateFilePath,
+          probeCreditLane: (input) =>
+            Effect.sync(() => {
+              probed.push(String(input.instanceId));
+              return {
+                status: "exhausted" as const,
+                detail: "Credit balance is too low · Add funds: clau.de/add-funds",
+              };
+            }),
+        });
+
+        const first = yield* Effect.gen(function* () {
+          const routing = yield* ProviderRouting.ProviderRoutingService;
+          const resolved = yield* routing.resolveModelSelection({
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claude_credits_apple-login"),
+              model: "claude-opus-5-6",
+            },
+          });
+          const status = yield* routing.getStatus;
+          return { resolved, status };
+        }).pipe(Effect.provide(layer));
+
+        assert.strictEqual(first.resolved.modelSelection.instanceId, "claude_halfjew22");
+        assert.strictEqual(first.resolved.choice?.reason, "earliest_reset");
+        assert.deepStrictEqual(probed.toSorted(), [
+          "claude_credits_apple-login",
+          "claude_credits_halfjew22",
+          "claude_credits_ld",
+        ]);
+        const creditMembers = first.status.members.filter((m) => m.tier === "credits");
+        assert.isTrue(
+          creditMembers.every((m) => !m.ready && m.cooldownReason === "credit_exhausted"),
+        );
+
+        // A brand-new service instance (simulating server restart) loads persisted cooldowns
+        // and immediately picks claude_halfjew22 without re-probing any dead credit lane.
+        const restartProbes: Array<string> = [];
+        const restartedLayer = makeRoutingLayer({
+          providers,
+          providerInstances,
+          stateFilePath,
+          probeCreditLane: (input) =>
+            Effect.sync(() => {
+              restartProbes.push(String(input.instanceId));
+              return { status: "exhausted" as const };
+            }),
+        });
+
+        const afterRestart = yield* Effect.gen(function* () {
+          const routing = yield* ProviderRouting.ProviderRoutingService;
+          return yield* routing.resolveModelSelection({
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claude_credits_apple-login"),
+              model: "claude-opus-5-6",
+            },
+          });
+        }).pipe(Effect.provide(restartedLayer));
+
+        assert.strictEqual(afterRestart.modelSelection.instanceId, "claude_halfjew22");
+        assert.deepStrictEqual(restartProbes, []);
+      }),
+  );
+
+  it.effect(
+    "routes straight to the first funded credit lane and caches its ok status across turns",
+    () =>
+      Effect.gen(function* () {
+        const stateFilePath = yield* makeTempStateFile;
+        const providers = [
+          makeClaudeProvider("claude_credits_a"),
+          makeClaudeProvider("claude_credits_b"),
+          makeClaudeProvider("claude_sub"),
+        ];
+        const providerInstances: Record<string, ProviderInstanceConfig> = {
+          claude_credits_a: { driver: CLAUDE, routingTier: "credits" },
+          claude_credits_b: { driver: CLAUDE, routingTier: "credits" },
+          claude_sub: { driver: CLAUDE },
+        };
+        let probeCalls = 0;
+
+        const layer = makeRoutingLayer({
+          providers,
+          providerInstances,
+          stateFilePath,
+          probeCreditLane: (input) =>
+            Effect.sync(() => {
+              probeCalls += 1;
+              return input.instanceId === "claude_credits_b"
+                ? { status: "ok" as const }
+                : { status: "exhausted" as const };
+            }),
+        });
+
+        const results = yield* Effect.gen(function* () {
+          const routing = yield* ProviderRouting.ProviderRoutingService;
+          const first = yield* routing.resolveModelSelection({
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claude_sub"),
+              model: "claude-opus-5-6",
+            },
+          });
+          const countAfterFirst = probeCalls;
+          const second = yield* routing.resolveModelSelection({
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claude_sub"),
+              model: "claude-opus-5-6",
+            },
+          });
+          return { first, second, countAfterFirst, countAfterSecond: probeCalls };
+        }).pipe(Effect.provide(layer));
+
+        assert.strictEqual(results.first.modelSelection.instanceId, "claude_credits_b");
+        assert.strictEqual(results.first.choice?.reason, "credits");
+        assert.strictEqual(results.second.modelSelection.instanceId, "claude_credits_b");
+        assert.strictEqual(results.countAfterFirst, 2);
+        assert.strictEqual(results.countAfterSecond, 2);
+      }),
+  );
+
+  it.effect(
+    "re-probes expired exhausted credit lanes silently in the background without routing the user turn into them",
+    () =>
+      Effect.gen(function* () {
+        const stateFilePath = yield* makeTempStateFile;
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const fs = yield* FileSystem.FileSystem;
+        // Seed persisted state where the credit lane was previously exhausted and its cooldown already expired.
+        yield* fs.writeFileString(stateFilePath, serializeExpiredCreditState(nowMs));
+
+        const providers = [
+          makeClaudeProvider("claude_credits_a"),
+          makeClaudeProvider("claude_sub"),
+        ];
+        const providerInstances: Record<string, ProviderInstanceConfig> = {
+          claude_credits_a: { driver: CLAUDE, routingTier: "credits" },
+          claude_sub: { driver: CLAUDE },
+        };
+
+        const bgSettled = yield* Deferred.make<void>();
+        const layer = makeRoutingLayer({
+          providers,
+          providerInstances,
+          stateFilePath,
+          probeCreditLane: () => Effect.succeed({ status: "ok" as const }),
+          onCreditProbeSettled: () => Deferred.succeed(bgSettled, undefined).pipe(Effect.asVoid),
+        });
+
+        const outcome = yield* Effect.gen(function* () {
+          const routing = yield* ProviderRouting.ProviderRoutingService;
+          // Immediate turn skips the previously-exhausted lane and uses the ready subscription.
+          const immediate = yield* routing.resolveModelSelection({
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claude_credits_a"),
+              model: "claude-opus-5-6",
+            },
+          });
+          // Once the silent background re-probe finishes and sees credits were topped up,
+          // the next turn uses the funded credit lane automatically.
+          yield* Deferred.await(bgSettled);
+          const afterTopUp = yield* routing.resolveModelSelection({
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claude_sub"),
+              model: "claude-opus-5-6",
+            },
+          });
+          return { immediate, afterTopUp };
+        }).pipe(Effect.provide(layer));
+
+        assert.strictEqual(outcome.immediate.modelSelection.instanceId, "claude_sub");
+        assert.strictEqual(outcome.afterTopUp.modelSelection.instanceId, "claude_credits_a");
+        assert.strictEqual(outcome.afterTopUp.choice?.reason, "credits");
+      }),
+  );
+
+  it.effect(
+    "normalizes credit-lane usage_limit hits to credit_exhausted and clears both cooldown and probe on clearCooldown",
+    () =>
+      Effect.gen(function* () {
+        const stateFilePath = yield* makeTempStateFile;
+        const providers = [
+          makeClaudeProvider("claude_credits_a"),
+          makeClaudeProvider("claude_sub"),
+        ];
+        const providerInstances: Record<string, ProviderInstanceConfig> = {
+          claude_credits_a: { driver: CLAUDE, routingTier: "credits" },
+          claude_sub: { driver: CLAUDE },
+        };
+        let probeCount = 0;
+
+        const layer = makeRoutingLayer({
+          providers,
+          providerInstances,
+          stateFilePath,
+          probeCreditLane: () =>
+            Effect.sync(() => {
+              probeCount += 1;
+              return { status: "ok" as const };
+            }),
+        });
+
+        const outcome = yield* Effect.gen(function* () {
+          const routing = yield* ProviderRouting.ProviderRoutingService;
+          yield* routing.recordLimitHit({
+            instanceId: ProviderInstanceId.make("claude_credits_a"),
+            reason: "usage_limit",
+          });
+          const statusWhileBlocked = yield* routing.getStatus;
+          const routedWhileBlocked = yield* routing.resolveModelSelection({
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claude_credits_a"),
+              model: "claude-opus-5-6",
+            },
+          });
+          yield* routing.clearCooldown(ProviderInstanceId.make("claude_credits_a"));
+          const routedAfterClear = yield* routing.resolveModelSelection({
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claude_sub"),
+              model: "claude-opus-5-6",
+            },
+          });
+          return { statusWhileBlocked, routedWhileBlocked, routedAfterClear, probeCount };
+        }).pipe(Effect.provide(layer));
+
+        const creditMember = outcome.statusWhileBlocked.members.find(
+          (m) => m.instanceId === "claude_credits_a",
+        );
+        assert.strictEqual(creditMember?.ready, false);
+        assert.strictEqual(creditMember?.cooldownReason, "credit_exhausted");
+        assert.strictEqual(outcome.routedWhileBlocked.modelSelection.instanceId, "claude_sub");
+        assert.strictEqual(outcome.routedAfterClear.modelSelection.instanceId, "claude_credits_a");
+        assert.strictEqual(outcome.probeCount, 1);
+      }),
+  );
+
+  it.effect(
+    "decorates ServerProvider snapshots with credit exhaustion and cooldown routingState",
+    () =>
+      Effect.gen(function* () {
+        const stateFilePath = yield* makeTempStateFile;
+        const providers = [
+          makeClaudeProvider("claude_credits_a"),
+          makeClaudeProvider("claude_sub"),
+        ];
+        const providerInstances: Record<string, ProviderInstanceConfig> = {
+          claude_credits_a: { driver: CLAUDE, routingTier: "credits" },
+          claude_sub: { driver: CLAUDE },
+        };
+
+        const layer = makeRoutingLayer({
+          providers,
+          providerInstances,
+          stateFilePath,
+          probeCreditLane: () =>
+            Effect.succeed({ status: "exhausted" as const, detail: "Credit balance is too low" }),
+        });
+
+        const outcome = yield* Effect.gen(function* () {
+          const routing = yield* ProviderRouting.ProviderRoutingService;
+          yield* routing.recordLimitHit({
+            instanceId: ProviderInstanceId.make("claude_credits_a"),
+            reason: "credit_exhausted",
+          });
+          yield* routing.recordLimitHit({
+            instanceId: ProviderInstanceId.make("claude_sub"),
+            model: "claude-fable-5-2",
+            reason: "model_unsupported",
+          });
+          const decorated = yield* routing.decorateProviders(providers);
+          yield* routing.clearCooldown();
+          const cleared = yield* routing.decorateProviders(providers);
+          return { decorated, cleared };
+        }).pipe(Effect.provide(layer));
+
+        const decoratedCredit = outcome.decorated.find((p) => p.instanceId === "claude_credits_a");
+        const decoratedSub = outcome.decorated.find((p) => p.instanceId === "claude_sub");
+        assert.strictEqual(decoratedCredit?.routingState?.creditStatus, "exhausted");
+        assert.strictEqual(decoratedCredit?.routingState?.cooldownReason, "credit_exhausted");
+        assert.ok(decoratedCredit?.routingState?.cooldownUntil);
+        assert.strictEqual(
+          decoratedSub?.routingState?.modelCooldowns?.["claude-fable-5-2"]?.reason,
+          "model_unsupported",
+        );
+
+        const clearedCredit = outcome.cleared.find((p) => p.instanceId === "claude_credits_a");
+        const clearedSub = outcome.cleared.find((p) => p.instanceId === "claude_sub");
+        assert.strictEqual(clearedCredit?.routingState, undefined);
+        assert.strictEqual(clearedSub?.routingState, undefined);
+      }),
+  );
+});
