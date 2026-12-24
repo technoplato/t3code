@@ -352,6 +352,24 @@ export async function openThreadPopout(
   }
 }
 
+/**
+ * Reports how an open ended. A window closed while it was getting ready is no failure, but shows
+ * nothing either, so it reports neither.
+ */
+export function settleThreadPopout(
+  opening: Promise<boolean>,
+  report: {
+    readonly isShown: () => boolean;
+    readonly onOpened: (() => void) | undefined;
+    readonly onFailure: (error?: unknown) => void;
+  },
+): Promise<void> {
+  return opening.then((opened) => {
+    if (!opened) report.onFailure();
+    else if (report.isShown()) report.onOpened?.();
+  }, report.onFailure);
+}
+
 /** Closes every pop-out. Nothing draws into them once the part of the app that does is gone. */
 export function closeAllThreadPopouts(): void {
   for (const cancel of cancelPendingOpens) cancel();

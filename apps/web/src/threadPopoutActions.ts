@@ -8,6 +8,7 @@ import {
   closeThreadPopout,
   isThreadPoppedOut,
   openThreadPopout,
+  settleThreadPopout,
   useThreadPopoutStore,
 } from "./threadPopoutStore";
 import { buildThreadRouteParams } from "./threadRoutes";
@@ -24,11 +25,10 @@ export function popOutThread(threadRef: ScopedThreadRef, m: M, onOpened?: () => 
       ...(error instanceof Error ? { description: error.message } : {}),
     });
   };
-  void openThreadPopout(threadRef, () => import("./components/threadPopoutChat")).then((opened) => {
-    if (!opened) reportFailure();
-    // A window closed while it was getting ready is no failure, but shows nothing either.
-    else if (isThreadPoppedOut(threadRef)) onOpened?.();
-  }, reportFailure);
+  void settleThreadPopout(
+    openThreadPopout(threadRef, () => import("./components/threadPopoutChat")),
+    { isShown: () => isThreadPoppedOut(threadRef), onOpened, onFailure: reportFailure },
+  );
 }
 
 /**
