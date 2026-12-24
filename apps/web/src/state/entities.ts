@@ -154,6 +154,17 @@ const projectOrganizationEnvironmentIdsAtom = Atom.make((get) => {
   return previous !== null && sameEnvironmentIdSet(previous, next) ? previous : next;
 }).pipe(Atom.withLabel("web-project-organization-environment-ids"));
 
+const projectThemeEnvironmentIdsAtom = Atom.make((get) => {
+  const next = new Set<EnvironmentId>();
+  for (const [environmentId, config] of get(environmentPresentations.serverConfigsAtom)) {
+    if (config.environment.capabilities.projectThemes === true) {
+      next.add(environmentId);
+    }
+  }
+  const previous = Option.getOrNull(get.self<ReadonlySet<EnvironmentId>>());
+  return previous !== null && sameEnvironmentIdSet(previous, next) ? previous : next;
+}).pipe(Atom.withLabel("web-project-theme-environment-ids"));
+
 /** Enabled environments whose server config has loaded; skips unrelated config pushes. */
 export function useServerConfigEnvironmentIds(): ReadonlySet<EnvironmentId> {
   return useAtomValue(serverConfigEnvironmentIdsAtom);
@@ -162,6 +173,11 @@ export function useServerConfigEnvironmentIds(): ReadonlySet<EnvironmentId> {
 /** Enabled environments whose server supports pinning and archiving projects. */
 export function useProjectOrganizationEnvironmentIds(): ReadonlySet<EnvironmentId> {
   return useAtomValue(projectOrganizationEnvironmentIdsAtom);
+}
+
+/** Enabled environments whose server persists per-project themes. */
+export function useProjectThemeEnvironmentIds(): ReadonlySet<EnvironmentId> {
+  return useAtomValue(projectThemeEnvironmentIdsAtom);
 }
 
 /** Whether any connected environment is hiding tagged threads right now. */

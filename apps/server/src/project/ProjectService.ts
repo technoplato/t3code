@@ -241,6 +241,7 @@ export const make = Effect.gen(function* () {
     defaultThreadEnvMode: row.defaultThreadEnvMode,
     autoPull: row.autoPull,
     projectIcon: row.projectIcon,
+    themeId: row.themeId,
     scripts: row.scripts,
     trackedFolders: row.trackedFolders,
     pinnedAt: row.pinnedAt,
@@ -720,6 +721,7 @@ export const make = Effect.gen(function* () {
         ...(input.autoPull === undefined ? {} : { autoPull: input.autoPull }),
         ...(input.projectIcon === undefined ? {} : { projectIcon: input.projectIcon }),
         ...(input.faviconPath === undefined ? {} : { faviconPath: input.faviconPath }),
+        ...(input.themeId === undefined ? {} : { themeId: input.themeId }),
         ...(input.defaultThreadEnvMode === undefined
           ? {}
           : { defaultThreadEnvMode: input.defaultThreadEnvMode }),

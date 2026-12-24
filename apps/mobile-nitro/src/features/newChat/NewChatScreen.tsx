@@ -53,6 +53,7 @@ import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useIOSChromePosture } from "../../ui/chromePosture.ts";
+import { ProjectThemeProvider } from "../../ui/ProjectThemeProvider.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { alert, dismissKeyboard } from "../../ui/uikit.ts";
 import { changeRequestTermKind } from "../pull-requests/pullRequestPresentation.ts";
@@ -650,5 +651,14 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
 /** apps/mobile's new-task draft: pick where it runs, then the first message creates the thread. */
 export function NewChatScreen() {
   const draft = useAtomValue(newChatDraftAtom);
-  return draft === null ? null : <NewChatContent key={draft.threadId} draft={draft} />;
+  if (draft === null) return null;
+  const projectRef =
+    draft.environmentId !== null && draft.projectId !== null
+      ? { environmentId: draft.environmentId, projectId: draft.projectId }
+      : null;
+  return (
+    <ProjectThemeProvider projectRef={projectRef}>
+      <NewChatContent key={draft.threadId} draft={draft} />
+    </ProjectThemeProvider>
+  );
 }

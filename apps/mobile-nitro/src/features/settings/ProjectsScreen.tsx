@@ -5,6 +5,7 @@ import {
   pickableProjectGroups,
   type ProjectGroup,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { projectGroupThemeState } from "@t3tools/client-runtime/state/project-theme";
 import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
 import {
   runAtomCommand,
@@ -17,11 +18,13 @@ import {
   shellSnapshotSequence,
 } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { MOBILE_THEME_OPTIONS } from "@t3tools/shared/mobileTheme";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, plural, part } from "gt-i18n";
 import { useRef, useState } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
+import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import type { AddProjectRoutes, SettingsRoutes } from "../../routes.ts";
@@ -32,9 +35,13 @@ import { environmentSession, sessionHasScope } from "../../state/server.ts";
 import { environmentThreadShells, readUnloadedThreadCount } from "../../state/threads.ts";
 import { ContextMenu } from "../../ui/ContextMenu.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
+import { Icon } from "../../ui/Icon.tsx";
+import { MenuOverlay } from "../../ui/MenuButton.tsx";
+import { usePublishedEnvironmentThemes } from "../../ui/ProjectThemeProvider.tsx";
 import { SwipeActions } from "../../ui/SwipeActions.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert, showAlert } from "../../ui/uikit.ts";
+import { nitroThemeDisplayName } from "./AppearanceScreen.tsx";
 import {
   ActionRow,
   ConfirmRow,
@@ -259,8 +266,10 @@ export function ProjectScreen() {
 function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProject> }) {
   const navigation = useNavigation<Navigation>();
   const m = useMessages();
+  const theme = useTheme();
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
+  const publishedThemes = usePublishedEnvironmentThemes();
   const members = props.group.members.map((member) => member.project);
   const displayName = deriveProjectGroupLabel({
     groupKey: props.group.key,
@@ -279,6 +288,27 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
       presentations.get(member.environmentId)?.serverConfig?.environment.capabilities
         .projectOrganization === true,
   );
+  const canTheme = members.every(
+    (member) =>
+      connected(member) &&
+      presentations.get(member.environmentId)?.serverConfig?.environment.capabilities
+        .projectThemes === true,
+  );
+  const themeState = projectGroupThemeState(members);
+  const themeOptions: ReadonlyArray<{ readonly id: string; readonly label: string }> = [
+    ...MOBILE_THEME_OPTIONS.filter((option) => option.id !== "material-you").map((option) => ({
+      id: option.id,
+      label: nitroThemeDisplayName(option, m),
+    })),
+    ...publishedThemes.map((entry) => ({ id: entry.id, label: entry.label })),
+  ];
+  const currentThemeLabel =
+    themeState.kind === "mixed"
+      ? m(msg("Mixed"))
+      : themeState.kind === "default"
+        ? m(msg("App theme"))
+        : (themeOptions.find((option) => option.id === themeState.themeId)?.label ??
+          themeState.themeId);
 
   const runAll = async (
     targets: ReadonlyArray<EnvironmentProject>,
@@ -302,6 +332,7 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
     readonly title?: string;
     readonly pinned?: boolean;
     readonly archived?: boolean;
+    readonly themeId?: string | null;
   }) =>
     runAll(members, (member) =>
       runAtomCommand(appAtomRegistry, projectEnvironment.update, {
@@ -343,6 +374,64 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
           disabled={trimmed === "" || trimmed === displayName || !members.every(connected)}
           onPress={() => void update({ title: trimmed })}
         />
+      </GroupedSection>
+      <GroupedSection
+        title={m(msg("Appearance"))}
+        footer={
+          canTheme
+            ? m(msg("Theme windows and screens showing this project."))
+            : m(msg("Update and connect every machine with this project to change this."))
+        }
+      >
+        <View
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 14,
+            minHeight: 48,
+            paddingLeft: 18,
+            paddingRight: 18,
+          }}
+        >
+          <Icon
+            name="paintbrush"
+            size={20}
+            color={!canTheme || pending ? theme.tertiary : theme.iconMuted}
+          />
+          <Text
+            fontSize={17}
+            color={!canTheme || pending ? theme.tertiary : theme.foreground}
+            layout={{ flex: 1 }}
+          >
+            {m(msg("Window theme"))}
+          </Text>
+          <Text fontSize={15} color={theme.muted}>
+            {currentThemeLabel}
+          </Text>
+          <Icon name="chevron.up.chevron.down" size={12} color={theme.chevron} />
+          {canTheme && !pending ? (
+            <MenuOverlay
+              accessibilityTitle={m(msg("Window theme"))}
+              items={[
+                {
+                  id: "__app_default__",
+                  title: m(msg("App theme")),
+                  group: "",
+                  on: themeState.kind === "default",
+                },
+                ...themeOptions.map((option) => ({
+                  id: option.id,
+                  title: option.label,
+                  group: "themes",
+                  on: themeState.kind === "uniform" && themeState.themeId === option.id,
+                })),
+              ]}
+              onSelect={(id) => {
+                void update({ themeId: id === "__app_default__" ? null : id });
+              }}
+            />
+          ) : null}
+        </View>
       </GroupedSection>
       <GroupedSection
         title={m(msg("Organize"))}

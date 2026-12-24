@@ -5,7 +5,7 @@ import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
-import { useTheme } from "~/hooks/useTheme";
+import { useRenderedAppearance } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
 import {
   PIERRE_TREE_UNSAFE_CSS,
@@ -58,7 +58,7 @@ export function DiffFileTree({
   className,
 }: DiffFileTreeProps) {
   const gt = useGT();
-  const { resolvedTheme } = useTheme();
+  const resolvedTheme = useRenderedAppearance();
   const paths = entries.map((entry) => entry.path);
   const presented = diffFileTreeModel(paths);
   const modelPaths = presented.paths;

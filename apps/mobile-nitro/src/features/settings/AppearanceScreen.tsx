@@ -57,6 +57,8 @@ const THEME_NAMES: Readonly<Record<string, string | Msg>> = {
   ocean: msg({ context: "color theme name" })`Ocean`,
   ember: msg({ context: "color theme name" })`Ember`,
   iris: msg({ context: "color theme name" })`Iris`,
+  "black-flag": msg({ context: "color theme name" })`Black Flag`,
+  scribe: msg({ context: "color theme name" })`Gilded Plum`,
 };
 
 const TOOL_CALL_VISIBILITY_OPTIONS: ReadonlyArray<{
@@ -112,7 +114,7 @@ function fontSizeFormat(locale: string) {
   return format;
 }
 
-function themeName(
+export function nitroThemeDisplayName(
   option: { readonly id: string; readonly label: string },
   resolve: MessageResolver,
 ) {
@@ -621,7 +623,7 @@ export function AppearanceScreen() {
               <ThemeCard
                 key={option.id}
                 id={option.id}
-                label={themeName(option, m)}
+                label={nitroThemeDisplayName(option, m)}
                 systemPalettes={systemPalettes}
                 lightSelected={themeIds.light === option.id}
                 darkSelected={themeIds.dark === option.id}
@@ -630,6 +632,15 @@ export function AppearanceScreen() {
           </View>
         ))}
       </View>
+
+      <GroupedSection key="project-themes" title={m(msg("Project themes"))}>
+        <ToggleRow
+          title={m(msg("Match project theme"))}
+          description={m(msg("Theme each screen to match its open project."))}
+          value={preferencesLoaded ? preferences.projectThemesEnabled : null}
+          onChange={(projectThemesEnabled) => void savePreferences({ projectThemesEnabled })}
+        />
+      </GroupedSection>
 
       {belowFoldReady ? (
         <>

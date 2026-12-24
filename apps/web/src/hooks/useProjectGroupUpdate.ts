@@ -13,7 +13,11 @@ import { type M, useMessages, msg } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import type { SidebarProjectGroupMember } from "../sidebarProjectGrouping";
-import { useProjectOrganizationEnvironmentIds, useProjects } from "../state/entities";
+import {
+  useProjectOrganizationEnvironmentIds,
+  useProjectThemeEnvironmentIds,
+  useProjects,
+} from "../state/entities";
 import { readEnvironment } from "../state/environments";
 import { projectEnvironment } from "../state/projects";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../state/session";
@@ -23,6 +27,7 @@ export type ProjectGroupUpdate = Partial<{
   title: string;
   faviconPath: string | null;
   projectIcon: ProjectIconOverride | null;
+  themeId: string | null;
   pinned: boolean;
   archived: boolean;
 }>;
@@ -39,6 +44,7 @@ type ProjectGroupMember = Pick<
 export function useProjectGroupUpdate() {
   const m = useMessages();
   const organizableEnvironmentIds = useProjectOrganizationEnvironmentIds();
+  const themeableEnvironmentIds = useProjectThemeEnvironmentIds();
   const updateProject = useOrchestrationCommand(projectEnvironment.update, {
     reportFailure: false,
   });
@@ -86,7 +92,11 @@ export function useProjectGroupUpdate() {
   const canOrganizeProjectGroup = (members: ReadonlyArray<ProjectGroupMember>) =>
     members.every((member) => organizableEnvironmentIds.has(member.environmentId));
 
-  return { updateProjectGroup, canOrganizeProjectGroup };
+  /** Older servers drop per-project theme updates. */
+  const canThemeProjectGroup = (members: ReadonlyArray<ProjectGroupMember>) =>
+    members.every((member) => themeableEnvironmentIds.has(member.environmentId));
+
+  return { updateProjectGroup, canOrganizeProjectGroup, canThemeProjectGroup };
 }
 
 /** Pin state for a project group, shared by every list that can pin or unpin a project. */

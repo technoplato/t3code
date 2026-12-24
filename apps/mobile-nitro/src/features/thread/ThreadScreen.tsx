@@ -127,6 +127,7 @@ import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
+import { ProjectThemeProvider } from "../../ui/ProjectThemeProvider.tsx";
 import { type Theme, useTheme } from "../../ui/theme.ts";
 import {
   confirm,
@@ -443,6 +444,21 @@ function useSyncingMessages(threadRef: ScopedThreadRef, hasDetail: boolean) {
 }
 
 export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspectorPreviewProps }) {
+  const routeParams = useRoute().params as DetailRoutes["Thread"];
+  const params = props?.inspectorPreview ?? routeParams;
+  const { environmentId, threadId } = params;
+  const [threadRef] = useState<ScopedThreadRef>(() => ({ environmentId, threadId }));
+  const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
+  const projectRef =
+    shell !== null ? { environmentId: shell.environmentId, projectId: shell.projectId } : null;
+  return (
+    <ProjectThemeProvider projectRef={projectRef}>
+      <ThreadScreenBody {...props} />
+    </ProjectThemeProvider>
+  );
+}
+
+function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorPreviewProps }) {
   const theme = useTheme();
   const bottomInset = useBottomInset();
   const contentSides = useThreadContentInsets();

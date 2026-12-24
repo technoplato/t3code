@@ -7,6 +7,7 @@ import { themeCssValueFetches, themeCssWithoutDeclarations } from "@t3tools/shar
 
 let themeSheet: CSSStyleSheet | null = null;
 let appliedCss = "";
+const documentThemeSheets = new WeakMap<Document, { readonly sheet: CSSStyleSheet; css: string }>();
 
 type RuleParent = Pick<CSSStyleSheet, "cssRules" | "deleteRule">;
 
@@ -139,4 +140,37 @@ export function applyThemeCss(css: string | undefined): void {
   }
   appliedCss = next;
   for (const listener of themeCssListeners) listener();
+}
+
+/** Applies sanitized theme CSS to an independent document (e.g. a thread pop-out window). */
+export function applyThemeCssToDocument(target: Document, css: string | undefined): void {
+  if (typeof document !== "undefined" && target === document) {
+    applyThemeCss(css);
+    return;
+  }
+  const view = target.defaultView;
+  const SheetCtor = view?.CSSStyleSheet;
+  if (!SheetCtor) return;
+  const next = css ?? "";
+  let entry = documentThemeSheets.get(target);
+  if (entry && entry.css === next) return;
+  if (!entry) {
+    const sheet = new SheetCtor();
+    target.adoptedStyleSheets = [...target.adoptedStyleSheets, sheet];
+    entry = { sheet, css: "" };
+    documentThemeSheets.set(target, entry);
+  }
+  try {
+    const cleaned = withoutFetchingShorthands(next);
+    // Clean on a temporary main-document sheet so CSSOM instanceof checks stay valid across realms.
+    const sanitizer = new CSSStyleSheet();
+    sanitizer.replaceSync(cleaned);
+    stripFetches(sanitizer);
+    const safeCss = Array.from(sanitizer.cssRules, (rule) => rule.cssText).join("\n");
+    entry.sheet.replaceSync(safeCss);
+    entry.css = next;
+  } catch {
+    entry.sheet.replaceSync("");
+    entry.css = "";
+  }
 }

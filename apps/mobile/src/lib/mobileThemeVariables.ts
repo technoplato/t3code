@@ -1,8 +1,10 @@
+import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import defaultThemeVariables from "../../generated-uniwind-default-theme-variables.json";
 import {
   DEFAULT_MOBILE_THEME_ID,
   flattenThemeColor,
   getMobileThemeVariables,
+  resolveMobileThemeVariables,
   themeColorWithAlpha,
   themeColorWithContrast,
   type MobileThemeAppearance,
@@ -50,6 +52,23 @@ export function getMobileThemeRuntimeVariables(
   return withVisibleSelection(platformThemeVariables(themeId, appearance, platform));
 }
 
+/** Resolves any built-in or published theme id for project overrides; returns null when unknown. */
+export function getMobileThemeRuntimeVariablesForId(
+  themeId: string,
+  appearance: MobileThemeAppearance,
+  platform: string,
+  extraThemes?: ReadonlyArray<ThemeDefinition>,
+): MobileThemeVariables | null {
+  const usesDefaultPalette = themeId === DEFAULT_MOBILE_THEME_ID || themeId === "material-you";
+  const variables = usesDefaultPalette
+    ? defaults[appearance]
+    : resolveMobileThemeVariables(themeId, appearance, extraThemes);
+  if (variables === null) return null;
+  return withVisibleSelection(
+    applyPlatformThemeVariables(variables, usesDefaultPalette, appearance, platform),
+  );
+}
+
 function platformThemeVariables(
   themeId: MobileThemeId,
   appearance: MobileThemeAppearance,
@@ -59,6 +78,15 @@ function platformThemeVariables(
   const variables = usesDefaultPalette
     ? defaults[appearance]
     : getMobileThemeVariables(themeId, appearance);
+  return applyPlatformThemeVariables(variables, usesDefaultPalette, appearance, platform);
+}
+
+function applyPlatformThemeVariables(
+  variables: MobileThemeVariables,
+  usesDefaultPalette: boolean,
+  appearance: MobileThemeAppearance,
+  platform: string,
+): MobileThemeVariables {
   const frame = themeColorWithAlpha(
     variables[usesDefaultPalette ? "--color-row-hover" : "--color-drawer"],
     1,

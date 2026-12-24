@@ -6,6 +6,7 @@ import {
   DesktopEnvironmentBootstrapSchema,
   DesktopMediaReadSchema,
   DesktopThemeSchema,
+  DesktopWindowChromeInputSchema,
   PickedThemeFileSchema,
   PickFolderOptionsSchema,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
@@ -421,6 +422,16 @@ export const setTheme = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.window.setTheme")(function* (theme) {
     const electronTheme = yield* ElectronTheme.ElectronTheme;
     yield* electronTheme.setSource(theme);
+  }),
+});
+
+export const setWindowChrome = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.SET_WINDOW_CHROME_CHANNEL,
+  payload: DesktopWindowChromeInputSchema,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.setWindowChrome")(function* (input, event) {
+    const desktopWindow = yield* DesktopWindow.DesktopWindow;
+    yield* desktopWindow.setWindowChrome(input, event?.sender.id);
   }),
 });
 
