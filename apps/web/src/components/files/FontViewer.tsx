@@ -5,7 +5,8 @@ import template from "./fontViewer.html?raw";
 import css from "./fontViewer.css?inline";
 import { previewHtml } from "./previewHtml";
 
-import { useTheme } from "~/hooks/useTheme";
+import { useOwnerWindow } from "~/lib/ownerWindow";
+import { useWindowTheme } from "~/windowTheme";
 
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 
@@ -46,8 +47,10 @@ async function readFont(src: string, signal: AbortSignal) {
   });
 }
 
-const fontColors = (style = getComputedStyle(document.documentElement)) =>
-  [style.getPropertyValue("--background"), style.getPropertyValue("--foreground")] as const;
+const fontColors = (ownerWindow: Window) => {
+  const style = ownerWindow.getComputedStyle(ownerWindow.document.documentElement);
+  return [style.getPropertyValue("--background"), style.getPropertyValue("--foreground")] as const;
+};
 
 export default function FontViewer(props: {
   readonly src: string;
@@ -58,14 +61,15 @@ export default function FontViewer(props: {
   const readMessages = useEffectEvent(() => m);
   const handleLoad = useEffectEvent(() => props.onLoad?.());
   const gt = useGT();
-  const { theme, resolvedTheme, themeHalves } = useTheme();
-  const [[background, foreground], setColors] = useState(fontColors);
+  const ownerWindow = useOwnerWindow();
+  const { themeId, appearance } = useWindowTheme();
+  const [[background, foreground], setColors] = useState(() => fontColors(ownerWindow));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read the host DOM's applied theme tokens so the sandboxed font preview receives the current palette.
   useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- Read tokens after useTheme applies the selected palette.
-    setColors(fontColors());
+    // oxlint-disable-next-line react/set-state-in-effect -- Read tokens after the window theme applies the selected palette.
+    setColors(fontColors(ownerWindow));
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Theme values invalidate the palette read from the host DOM.
-  }, [theme, resolvedTheme, themeHalves]);
+  }, [ownerWindow, themeId, appearance]);
   const [data, setData] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the font from its URL and abort the request and timeout when the source changes or unmounts.

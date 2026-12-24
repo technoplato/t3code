@@ -13,7 +13,11 @@ import * as Semaphore from "effect/Semaphore";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
-import type { DesktopSnapShotEvent } from "@t3tools/contracts/ipc";
+import type {
+  DesktopSnapShotEvent,
+  DesktopWindowChrome,
+  DesktopWindowChromeInput,
+} from "@t3tools/contracts/ipc";
 import type { DatabaseMigrationProgress } from "@t3tools/contracts/server";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
@@ -171,6 +175,10 @@ export class DesktopWindow extends Context.Service<
     /** The open thread pop-out window that was admitted under `name`. */
     readonly threadPopout: (name: string) => Effect.Effect<Option.Option<Electron.BrowserWindow>>;
     readonly runMainContentsCommand: (command: MainWindowContentsCommand) => Effect.Effect<void>;
+    readonly setWindowChrome: (
+      input: DesktopWindowChromeInput,
+      senderWebContentsId?: number,
+    ) => Effect.Effect<void>;
     readonly syncAppearance: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/window/DesktopWindow") {}
@@ -481,6 +489,7 @@ function concealPendingQuitWindow(
 function getWindowTitleBarOptions(
   shouldUseDarkColors: boolean,
   platform: NodeJS.Platform,
+  symbolColor?: string,
 ): WindowTitleBarOptions {
   if (platform === "darwin") {
     return {
@@ -497,7 +506,9 @@ function getWindowTitleBarOptions(
     titleBarOverlay: {
       color: TITLEBAR_COLOR,
       height: platform === "win32" ? WINDOWS_TITLEBAR_HEIGHT : WORKSPACE_TOPBAR_HEIGHT,
-      symbolColor: shouldUseDarkColors ? TITLEBAR_DARK_SYMBOL_COLOR : TITLEBAR_LIGHT_SYMBOL_COLOR,
+      symbolColor:
+        symbolColor ??
+        (shouldUseDarkColors ? TITLEBAR_DARK_SYMBOL_COLOR : TITLEBAR_LIGHT_SYMBOL_COLOR),
     },
   };
 }
@@ -507,14 +518,21 @@ function syncWindowAppearance(
   hasTitleBarOverlay: boolean,
   shouldUseDarkColors: boolean,
   platform: NodeJS.Platform,
+  chrome?: DesktopWindowChrome | null,
 ): Effect.Effect<void> {
   return Effect.sync(() => {
     if (window.isDestroyed()) {
       return;
     }
 
-    window.setBackgroundColor(getInitialWindowBackgroundColor(shouldUseDarkColors));
-    const { titleBarOverlay } = getWindowTitleBarOptions(shouldUseDarkColors, platform);
+    window.setBackgroundColor(
+      chrome?.backgroundColor ?? getInitialWindowBackgroundColor(shouldUseDarkColors),
+    );
+    const { titleBarOverlay } = getWindowTitleBarOptions(
+      shouldUseDarkColors,
+      platform,
+      chrome?.symbolColor,
+    );
     if (hasTitleBarOverlay && typeof titleBarOverlay === "object") {
       window.setTitleBarOverlay(titleBarOverlay);
     }
@@ -574,6 +592,8 @@ export const make = Effect.gen(function* () {
   // process and state. One IPC call from the app's top frame buys one window with that name.
   const allowedThreadPopoutNames = new Set<string>();
   const threadPopouts = new Map<string, Electron.BrowserWindow>();
+  const windowChromes = new WeakMap<Electron.BrowserWindow, DesktopWindowChrome>();
+  const pendingPopoutChromes = new Map<string, DesktopWindowChrome>();
   // The theme as of the last sync, for the title bar of a pop-out opened after it.
   let shouldUseDarkColors = false;
 
@@ -959,6 +979,7 @@ export const make = Effect.gen(function* () {
         return openWebLink(details);
       }
       const { workAreaSize } = Electron.screen.getDisplayMatching(window.getBounds());
+      const pendingChrome = pendingPopoutChromes.get(details.frameName);
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
@@ -967,10 +988,14 @@ export const make = Effect.gen(function* () {
           minWidth: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.width,
           minHeight: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.height,
           autoHideMenuBar: true,
-          backgroundColor: window.getBackgroundColor(),
+          backgroundColor: pendingChrome?.backgroundColor ?? window.getBackgroundColor(),
           ...iconOption,
           // The chat draws its own header, like the main window.
-          ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
+          ...getWindowTitleBarOptions(
+            shouldUseDarkColors,
+            environment.platform,
+            pendingChrome?.symbolColor,
+          ),
         },
       };
     });
@@ -1036,6 +1061,11 @@ export const make = Effect.gen(function* () {
     });
     window.webContents.on("did-create-window", (popout, { frameName }) => {
       threadPopouts.set(frameName, popout);
+      const pendingChrome = pendingPopoutChromes.get(frameName);
+      if (pendingChrome) {
+        pendingPopoutChromes.delete(frameName);
+        windowChromes.set(popout, pendingChrome);
+      }
       // The app runs in this window's page. A covered or minimized page stops its frames,
       // timers and resize observers, which would freeze every pop-out it draws.
       holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
@@ -1082,6 +1112,7 @@ export const make = Effect.gen(function* () {
       });
       popout.once("closed", () => {
         threadPopouts.delete(frameName);
+        pendingPopoutChromes.delete(frameName);
         if (threadPopouts.size === 0 && !window.isDestroyed()) {
           holdBackgroundThrottlingOff(window.webContents, "thread-popouts", false);
         }
@@ -1670,14 +1701,66 @@ export const make = Effect.gen(function* () {
       else if (command === "forceReload") webContents.reloadIgnoringCache();
       else webContents.toggleDevTools();
     }),
+    setWindowChrome: Effect.fn("desktop.window.setWindowChrome")(
+      function* (input, senderWebContentsId) {
+        if (input.popout !== null) {
+          const popout = threadPopouts.get(input.popout);
+          if (popout && !popout.isDestroyed()) {
+            if (input.chrome) windowChromes.set(popout, input.chrome);
+            else windowChromes.delete(popout);
+            yield* syncWindowAppearance(
+              popout,
+              environment.platform !== "darwin",
+              shouldUseDarkColors,
+              environment.platform,
+              input.chrome,
+            );
+            return;
+          }
+          if (input.chrome) pendingPopoutChromes.set(input.popout, input.chrome);
+          else pendingPopoutChromes.delete(input.popout);
+          return;
+        }
+
+        const matched =
+          senderWebContentsId === undefined
+            ? Option.none()
+            : yield* electronWindow.appWindowByWebContentsId(senderWebContentsId);
+        const targetWindow = Option.isSome(matched)
+          ? matched
+          : yield* electronWindow.focusedMainOrFirst;
+        if (Option.isNone(targetWindow) || targetWindow.value.isDestroyed()) return;
+        if (input.chrome) windowChromes.set(targetWindow.value, input.chrome);
+        else windowChromes.delete(targetWindow.value);
+        yield* syncWindowAppearance(
+          targetWindow.value,
+          environment.platform !== "darwin",
+          shouldUseDarkColors,
+          environment.platform,
+          input.chrome,
+        );
+      },
+    ),
     syncAppearance: Effect.gen(function* () {
       shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
       yield* electronWindow.syncAllAppearance((window, { titleBarOverlay }) =>
-        syncWindowAppearance(window, titleBarOverlay, shouldUseDarkColors, environment.platform),
+        syncWindowAppearance(
+          window,
+          titleBarOverlay,
+          shouldUseDarkColors,
+          environment.platform,
+          windowChromes.get(window),
+        ),
       );
       // Chromium makes a pop-out's window, so ElectronWindow does not know it has an overlay.
       for (const popout of threadPopouts.values()) {
-        yield* syncWindowAppearance(popout, true, shouldUseDarkColors, environment.platform);
+        yield* syncWindowAppearance(
+          popout,
+          environment.platform !== "darwin",
+          shouldUseDarkColors,
+          environment.platform,
+          windowChromes.get(popout),
+        );
       }
     }).pipe(Effect.withSpan("desktop.window.syncAppearance")),
   });

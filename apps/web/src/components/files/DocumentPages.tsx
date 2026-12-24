@@ -3,7 +3,8 @@ import { MinusIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import { FileSurfaceAction } from "./fileSurfaceChrome";
 import { useGT } from "gt-react";
 import { useEffect, useRef, useState } from "react";
-import { useTheme } from "~/hooks/useTheme";
+import { useOwnerWindow } from "~/lib/ownerWindow";
+import { useWindowTheme } from "~/windowTheme";
 import { observeResize } from "~/lib/observeResize";
 import template from "./documentPages.html?raw";
 import css from "./documentPages.css?inline";
@@ -88,8 +89,8 @@ export function sanitizeDocumentHtml(source: string): string {
   return container.innerHTML;
 }
 
-function documentColors() {
-  const style = getComputedStyle(document.documentElement);
+function documentColors(ownerWindow: Window) {
+  const style = ownerWindow.getComputedStyle(ownerWindow.document.documentElement);
   return {
     background: style.getPropertyValue("--background"),
     foreground: style.getPropertyValue("--foreground"),
@@ -106,15 +107,16 @@ export default function DocumentPages(props: {
   readonly details?: string;
 }) {
   const gt = useGT();
-  const { theme, resolvedTheme, themeHalves } = useTheme();
-  const [colors, setColors] = useState(documentColors);
+  const ownerWindow = useOwnerWindow();
+  const { themeId, appearance } = useWindowTheme();
+  const [colors, setColors] = useState(() => documentColors(ownerWindow));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read the host DOM's applied theme tokens so the sandboxed document receives the current palette.
   useEffect(() => {
     // The iframe cannot inherit the host palette across its sandbox boundary.
-    // oxlint-disable-next-line react/set-state-in-effect -- Read tokens after useTheme applies the selected palette.
-    setColors(documentColors());
+    // oxlint-disable-next-line react/set-state-in-effect -- Read tokens after the window theme applies the selected palette.
+    setColors(documentColors(ownerWindow));
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Theme values invalidate the palette read from the host DOM.
-  }, [theme, resolvedTheme, themeHalves]);
+  }, [ownerWindow, themeId, appearance]);
   const [zoom, setZoom] = useState(1);
   const [outputHeight, setOutputHeight] = useState<number>();
   const stopObserving = useRef<(() => void) | null>(null);
@@ -122,7 +124,7 @@ export default function DocumentPages(props: {
   useEffect(() => () => stopObserving.current?.(), []);
   const srcDoc = previewHtml(template, {
     css,
-    theme: resolvedTheme,
+    theme: appearance,
     ...colors,
     zoom: String(zoom),
     output: String(props.output ?? false),

@@ -8,6 +8,10 @@ import {
 } from "../../../lib/androidNavigationStyle";
 
 import { useAtomValue } from "@effect/atom-react";
+import { resolveWindowTheme } from "@t3tools/client-runtime/state/project-theme";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import { publishedThemeDefinitions } from "@t3tools/shared/themeFile";
+import { BUILT_IN_THEME_IDS, type ThemeDefinition } from "@t3tools/shared/themePalettes";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
@@ -28,6 +32,7 @@ import {
   type MobileMonoFontId,
 } from "../../../lib/fontFamilies";
 import { appAtomRegistry } from "../../../state/atom-registry";
+import { useProject, useServerConfigs } from "../../../state/entities";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import type { Preferences } from "../../../persistence/mobile-preferences";
@@ -37,7 +42,10 @@ import {
   type MaterialYouPalettes,
 } from "../../../lib/materialYouPalette";
 import { materialYouPaletteToMobileThemeVariables } from "../../../lib/materialYouTheme";
-import { getMobileThemeRuntimeVariables } from "../../../lib/mobileThemeVariables";
+import {
+  getMobileThemeRuntimeVariables,
+  getMobileThemeRuntimeVariablesForId,
+} from "../../../lib/mobileThemeVariables";
 import type { MobileThemeVariables } from "../../../lib/mobileTheme";
 import {
   createMobileThemePairPatch,
@@ -89,6 +97,8 @@ interface AppearancePreferencesContextValue {
   readonly setCodeWordBreak: (value: boolean) => void;
   readonly mathRenderingEnabled: boolean;
   readonly setMathRenderingEnabled: (value: boolean) => void;
+  readonly projectThemesEnabled: boolean;
+  readonly setProjectThemesEnabled: (value: boolean) => void;
 }
 
 const AppearancePreferencesContext = createContext<AppearancePreferencesContextValue | null>(null);
@@ -328,6 +338,10 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const setMathRenderingEnabled = (value: boolean) =>
     updatePreferences({ mathRenderingEnabled: value });
 
+  const projectThemesEnabled = storedPreferences?.projectThemesEnabled !== false;
+  const setProjectThemesEnabled = (value: boolean) =>
+    updatePreferences({ projectThemesEnabled: value });
+
   const value = useMemo(
     (): AppearancePreferencesContextValue => ({
       appearance,
@@ -358,6 +372,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setCodeWordBreak,
       mathRenderingEnabled,
       setMathRenderingEnabled,
+      projectThemesEnabled,
+      setProjectThemesEnabled,
     }),
     [
       appearance,
@@ -385,6 +401,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setCodeWordBreak,
       mathRenderingEnabled,
       setMathRenderingEnabled,
+      projectThemesEnabled,
+      setProjectThemesEnabled,
     ],
   );
 
@@ -403,6 +421,77 @@ export function useAppearancePreferences(): AppearancePreferencesContextValue {
     throw new Error("useAppearancePreferences must be used within AppearancePreferencesProvider");
   }
   return context;
+}
+
+export function usePublishedEnvironmentThemes(): ReadonlyArray<ThemeDefinition> {
+  const serverConfigs = useServerConfigs();
+  return useMemo(() => {
+    const byId = new Map<string, ThemeDefinition>();
+    for (const config of serverConfigs.values()) {
+      for (const def of publishedThemeDefinitions(config.environmentThemes)) {
+        if (!byId.has(def.id)) byId.set(def.id, def);
+      }
+    }
+    return [...byId.values()];
+  }, [serverConfigs]);
+}
+
+/** Scopes a project's assigned theme over a thread or draft screen without re-theming the sidebar. */
+export function ProjectThemeScope(props: {
+  readonly projectRef: ScopedProjectRef | null;
+  readonly children: ReactNode;
+}) {
+  const base = useAppearancePreferences();
+  const project = useProject(props.projectRef);
+  const publishedThemes = usePublishedEnvironmentThemes();
+  const resolved = resolveWindowTheme({
+    appThemeId: base.themeId,
+    projectThemeId: project?.themeId ?? null,
+    projectThemesEnabled: base.projectThemesEnabled,
+    previewThemeId: null,
+  });
+
+  const override = useMemo(() => {
+    if (!resolved.isProjectOverride) return null;
+    const activeVariables = getMobileThemeRuntimeVariablesForId(
+      resolved.themeId,
+      base.themeAppearance,
+      Platform.OS,
+      publishedThemes,
+    );
+    if (activeVariables === null) return null;
+    const lightVariables =
+      getMobileThemeRuntimeVariablesForId(
+        resolved.themeId,
+        "light",
+        Platform.OS,
+        publishedThemes,
+      ) ?? base.themeVariablesByAppearance.light;
+    const darkVariables =
+      getMobileThemeRuntimeVariablesForId(resolved.themeId, "dark", Platform.OS, publishedThemes) ??
+      base.themeVariablesByAppearance.dark;
+    const isBuiltIn = (BUILT_IN_THEME_IDS as readonly string[]).includes(resolved.themeId);
+    const themeName = isBuiltIn
+      ? getMobileUniwindThemeName(resolved.themeId as MobileThemeId, base.themeAppearance)
+      : base.themeAppearance;
+    const value: AppearancePreferencesContextValue = {
+      ...base,
+      systemColorsActive: false,
+      themeVariables: activeVariables,
+      themeVariablesByAppearance: { light: lightVariables, dark: darkVariables },
+    };
+    return { themeName, activeVariables, value };
+  }, [base, publishedThemes, resolved.isProjectOverride, resolved.themeId]);
+
+  if (override === null) return props.children;
+
+  return (
+    <AppearancePreferencesContext.Provider value={override.value}>
+      <ScopedTheme theme={override.themeName}>
+        <ScopedVariables variables={override.activeVariables}>{props.children}</ScopedVariables>
+      </ScopedTheme>
+    </AppearancePreferencesContext.Provider>
+  );
 }
 
 export function useAndroidFloatingTabs() {

@@ -352,23 +352,26 @@ function terminalFontOptions(family: string, size: number): { family?: string; s
 }
 
 export function terminalThemeFromApp(mountElement?: HTMLElement | null): GhosttyTheme {
+  const ownerDocument = mountElement?.ownerDocument ?? document;
+  const ownerWindow = ownerDocument.defaultView ?? window;
+  const readComputedStyle = ownerWindow.getComputedStyle ?? getComputedStyle;
   const drawerSurface =
     mountElement?.closest("[data-thread-terminal-drawer]") ??
-    document.querySelector("[data-thread-terminal-drawer]") ??
-    document.body;
-  const drawerStyles = getComputedStyle(drawerSurface);
-  const themeStyles = mountElement ? getComputedStyle(mountElement) : drawerStyles;
+    ownerDocument.querySelector("[data-thread-terminal-drawer]") ??
+    ownerDocument.body;
+  const drawerStyles = readComputedStyle(drawerSurface);
+  const themeStyles = mountElement ? readComputedStyle(mountElement) : drawerStyles;
   const colorScheme = themeStyles.colorScheme;
   const isDark =
     colorScheme === "dark"
       ? true
       : colorScheme === "light"
         ? false
-        : document.documentElement.classList.contains("dark");
+        : ownerDocument.documentElement.classList.contains("dark");
   const fallbackBackground = isDark ? "rgb(14, 18, 24)" : "rgb(255, 255, 255)";
   const fallbackForeground = isDark ? "rgb(237, 241, 247)" : "rgb(28, 33, 41)";
-  const bodyStyles = getComputedStyle(document.body);
-  const rootThemeStyles = getComputedStyle(document.documentElement);
+  const bodyStyles = readComputedStyle(ownerDocument.body);
+  const rootThemeStyles = readComputedStyle(ownerDocument.documentElement);
   const background = normalizeComputedColor(
     drawerStyles.backgroundColor,
     normalizeComputedColor(bodyStyles.backgroundColor, fallbackBackground),
@@ -1303,7 +1306,7 @@ function TerminalSessionViewport({
         if (!activeTerminal) return;
         activeTerminal.setTheme(terminalThemeFromApp(containerRef.current));
       });
-      themeObserver.observe(document.documentElement, {
+      themeObserver.observe(mount.ownerDocument.documentElement, {
         attributes: true,
         attributeFilter: ["class", "style"],
       });

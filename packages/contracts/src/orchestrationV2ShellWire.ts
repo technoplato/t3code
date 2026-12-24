@@ -139,6 +139,7 @@ export const PROJECT_SHELL_WIRE_POLICY = {
   autoPull: "keep",
   faviconPath: "keep",
   projectIcon: "keep",
+  themeId: "keep",
   scripts: "empty-array",
   trackedFolders: "keep",
   pinnedAt: "keep",

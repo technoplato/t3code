@@ -128,6 +128,9 @@ export const ProjectFaviconPath = NonBlankString.check(
 );
 export type ProjectFaviconPath = typeof ProjectFaviconPath.Type;
 
+export const ProjectThemeId = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
+export type ProjectThemeId = typeof ProjectThemeId.Type;
+
 export const ProjectIconOverride = Schema.Union([
   ProjectLucideIcon,
   ProjectEmojiIcon,
@@ -185,6 +188,7 @@ export const Project = Schema.Struct({
   repositoryIdentity: Schema.optional(Schema.NullOr(RepositoryIdentity)),
   faviconPath: Schema.optional(Schema.NullOr(NonBlankString)),
   projectIcon: Schema.optional(Schema.NullOr(ReceivedProjectIcon)),
+  themeId: Schema.optional(Schema.NullOr(ProjectThemeId)),
   defaultModelSelection: Schema.NullOr(ModelSelection),
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),
   // Opt-in because background sync performs network I/O and may move the checkout.
@@ -223,6 +227,11 @@ export const ProjectUpdatePayload = Schema.Struct({
   autoPull: Schema.optional(Schema.Boolean),
   projectIcon: Schema.optional(Schema.NullOr(ProjectIconOverride)),
   faviconPath: Schema.optional(Schema.NullOr(NonBlankString)),
+  themeId: Schema.optional(
+    Schema.NullOr(ProjectThemeId).annotate({
+      description: "Theme id for windows showing this project; null follows the app theme.",
+    }),
+  ),
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),
   scripts: Schema.optional(Schema.Array(ProjectScript)),
   trackedFolders: Schema.optional(

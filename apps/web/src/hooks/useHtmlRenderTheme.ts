@@ -12,34 +12,27 @@ import {
   getStandardThemeColors,
   getThemeColorsForMode,
   getThemeDefinition,
-  resolveThemeHalf,
   subscribeToCustomThemes,
   themeColorToHex,
   type ThemeAppearance,
-  type ThemeHalves,
-  type ThemePreference,
 } from "../themePalette";
+import { useWindowTheme } from "../windowTheme";
 import { useClientSettings } from "./useSettings";
-import { useTheme } from "./useTheme";
 
-function resolveActiveThemeColors(
-  theme: ThemePreference,
-  halves: ThemeHalves | null,
-  appearance: ThemeAppearance,
-) {
-  const definition = getThemeDefinition(resolveThemeHalf(theme, halves, appearance));
+function resolveActiveThemeColors(themeId: string, appearance: ThemeAppearance) {
+  const definition = themeId === "t3-code" ? null : getThemeDefinition(themeId);
   return definition === null
     ? getStandardThemeColors(appearance)
     : (getThemeColorsForMode(definition, appearance) ?? definition.colors);
 }
 
 export function useHtmlRenderTheme() {
-  const { theme, resolvedTheme, themeHalves } = useTheme();
+  const { themeId, appearance } = useWindowTheme();
   // Custom and published palettes can be edited in place, under an unchanged preference.
   const colors = useSyncExternalStore(
     subscribeToCustomThemes,
-    () => resolveActiveThemeColors(theme, themeHalves, resolvedTheme),
-    () => getStandardThemeColors(resolvedTheme),
+    () => resolveActiveThemeColors(themeId, appearance),
+    () => getStandardThemeColors(appearance),
   );
   const sans = useClientSettings((settings) => settings.fontFamilySans);
   const mono = useClientSettings((settings) => settings.fontFamilyCode);
@@ -47,7 +40,7 @@ export function useHtmlRenderTheme() {
     Object.fromEntries(
       Object.entries(colors).map(([role, color]) => [role, themeColorToHex(color) ?? color]),
     ) as typeof colors,
-    resolvedTheme,
+    appearance,
     {
       sans: appearanceFontStack(sans, HTML_RENDER_DEFAULT_FONTS.sans),
       mono: appearanceFontStack(mono, HTML_RENDER_DEFAULT_FONTS.mono),

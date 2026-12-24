@@ -1,6 +1,9 @@
+import { projectGroupThemeState } from "@t3tools/client-runtime/state/project-theme";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { CSSProperties } from "react";
 import { useState } from "react";
-import { msg, useGT, useMessages, type Msg } from "gt-react";
+import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
+import { InfoIcon, RotateCcwIcon } from "lucide-react";
 import {
   DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE,
   DEFAULT_UNIFIED_SETTINGS,
@@ -21,12 +24,30 @@ import {
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
 import { useCustomThemes } from "../../hooks/useCustomThemes";
+import { useProjectGroupUpdate } from "../../hooks/useProjectGroupUpdate";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
+import { useEnvironmentsWithScope } from "../../state/session";
+import { useWindowTheme } from "../../windowTheme";
+import { ProjectFavicon } from "../ProjectFavicon";
+import { Alert, AlertDescription } from "../ui/alert";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
+import { Button } from "../ui/button";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
+import { findProjectThemeOption, useProjectThemeOptions } from "./projectThemeOptions";
+import { ThemePreviewCircle } from "./ThemePreviewCircles";
 import { ThemeLibrary } from "./ThemeSettings";
+import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -109,8 +130,52 @@ export function AppearanceSettingsPanel() {
   const m = useMessages();
   const customThemes = useCustomThemes();
   const [isImportThemeOpen, setIsImportThemeOpen] = useState(false);
+  const [resetAllDialogOpen, setResetAllDialogOpen] = useState(false);
+  const [isResettingProjectThemes, setIsResettingProjectThemes] = useState(false);
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const windowTheme = useWindowTheme();
+  const projectThemeOptions = useProjectThemeOptions();
+  const projectGroups = useSettingsProjectGroups();
+  const { updateProjectGroup, canThemeProjectGroup } = useProjectGroupUpdate();
+  const operableEnvironmentIds = useEnvironmentsWithScope(
+    projectGroups.flatMap((group) => group.memberProjects),
+    AuthOrchestrationOperateScope,
+  );
+  const assignedProjectThemeGroups = projectGroups.flatMap((group) => {
+    const state = projectGroupThemeState(group.memberProjects);
+    if (state.kind === "default") return [];
+    const editable =
+      canThemeProjectGroup(group.memberProjects) &&
+      group.memberProjects.every((member) => operableEnvironmentIds.has(member.environmentId));
+    const option =
+      state.kind === "uniform" ? findProjectThemeOption(projectThemeOptions, state.themeId) : null;
+    return [{ group, state, option, editable }];
+  });
+  const resettableProjectThemeGroups = assignedProjectThemeGroups.filter((entry) => entry.editable);
+  const activeWindowThemeOption =
+    windowTheme.source === "project" && !windowTheme.previewing
+      ? findProjectThemeOption(projectThemeOptions, windowTheme.themeId)
+      : null;
+  const resetOneProjectTheme = async (
+    members: (typeof assignedProjectThemeGroups)[number]["group"]["memberProjects"],
+  ) => {
+    setIsResettingProjectThemes(true);
+    await updateProjectGroup(members, { themeId: null }, gt`Failed to reset project theme`);
+    setIsResettingProjectThemes(false);
+  };
+  const resetAllProjectThemes = async () => {
+    setIsResettingProjectThemes(true);
+    setResetAllDialogOpen(false);
+    for (const entry of resettableProjectThemeGroups) {
+      await updateProjectGroup(
+        entry.group.memberProjects,
+        { themeId: null },
+        gt`Failed to reset project theme`,
+      );
+    }
+    setIsResettingProjectThemes(false);
+  };
   const environmentStageLabel = useEnvironmentStageLabel();
   const environmentStageVariant = resolveSidebarStageBackdropVariant(environmentStageLabel);
   const environmentIdentificationOptionList =
@@ -129,8 +194,8 @@ export function AppearanceSettingsPanel() {
     ) !== null;
   const environmentIdentificationDescription = themeHidesEnvironmentArtwork
     ? environmentStageVariant
-      ? gt`Only built-in themes show artwork, so this theme shows the version pill.`
-      : gt`Only built-in themes show artwork.`
+      ? gt`This theme doesn't show artwork, so the version pill is shown instead.`
+      : gt`This theme doesn't show artwork.`
     : environmentStageVariant
       ? gt`Choose how Dev and Nightly environments are identified.`
       : gt`Show Dev or Nightly artwork in the sidebar header.`;
@@ -158,6 +223,26 @@ export function AppearanceSettingsPanel() {
   return (
     <SettingsPageContainer>
       <SettingsSection id="appearance" title={gt`Colors & themes`} variant="plain" hideTitle>
+        {windowTheme.source === "project" && !windowTheme.previewing ? (
+          <Alert variant="info" className="mb-4">
+            <InfoIcon aria-hidden />
+            <AlertDescription>
+              {windowTheme.projectName ? (
+                <T>
+                  This window is using <Var>{windowTheme.projectName}</Var>'s theme,{" "}
+                  <Var>{activeWindowThemeOption?.label ?? windowTheme.themeId}</Var>. Changes here
+                  apply everywhere else.
+                </T>
+              ) : (
+                <T>
+                  This window is using a project theme,{" "}
+                  <Var>{activeWindowThemeOption?.label ?? windowTheme.themeId}</Var>. Changes here
+                  apply everywhere else.
+                </T>
+              )}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         <div id={searchableSetting("theme").id}>
           <ThemeLibrary
             appearanceMode={appearanceMode}
@@ -174,6 +259,117 @@ export function AppearanceSettingsPanel() {
           />
         </div>
       </SettingsSection>
+
+      <SettingsSection id="appearance-project-themes" title={gt`Project themes`}>
+        <SettingsRow
+          {...searchableSetting("project-themes")}
+          description={gt`Match each window to its open project.`}
+          resetAction={
+            settings.projectThemesEnabled !== DEFAULT_UNIFIED_SETTINGS.projectThemesEnabled ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset project themes setting to default`}
+                onClick={() =>
+                  updateSettings({
+                    projectThemesEnabled: DEFAULT_UNIFIED_SETTINGS.projectThemesEnabled,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.projectThemesEnabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ projectThemesEnabled: Boolean(checked) })
+              }
+              aria-label={gt`Match each window to its open project`}
+            />
+          }
+        />
+        {assignedProjectThemeGroups.map(({ group, state, option, editable }) => (
+          <SettingsRow
+            key={group.projectKey}
+            title={
+              <span className="inline-flex min-w-0 items-center gap-2">
+                <ProjectFavicon project={group} className="size-4 shrink-0" />
+                <span className="truncate">{group.displayName}</span>
+              </span>
+            }
+            description={
+              state.kind === "mixed"
+                ? gt`Mixed across checkouts`
+                : (option?.label ?? gt`Unavailable here`)
+            }
+            control={
+              <div className="flex items-center gap-2">
+                {option ? (
+                  <span className="flex shrink-0 items-center gap-1" aria-hidden>
+                    {option.previews.map((preview) => (
+                      <ThemePreviewCircle
+                        key={preview.mode}
+                        colors={preview.colors}
+                        mode={preview.mode}
+                        className="size-3.5 border-0"
+                      />
+                    ))}
+                  </span>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!editable || isResettingProjectThemes}
+                  onClick={() => void resetOneProjectTheme(group.memberProjects)}
+                >
+                  <RotateCcwIcon />
+                  <T>Reset</T>
+                </Button>
+              </div>
+            }
+          />
+        ))}
+        {resettableProjectThemeGroups.length >= 2 ? (
+          <SettingsRow
+            title={gt`Reset all project themes`}
+            description={gt`Return every project to the app theme.`}
+            control={
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isResettingProjectThemes}
+                onClick={() => setResetAllDialogOpen(true)}
+              >
+                <T>Reset all</T>
+              </Button>
+            }
+          />
+        ) : null}
+      </SettingsSection>
+
+      <AlertDialog open={resetAllDialogOpen} onOpenChange={setResetAllDialogOpen}>
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              <T>Reset all project themes?</T>
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              <T>Every project will go back to using the app theme.</T>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button size="sm" variant="outline" />}>
+              <T>Cancel</T>
+            </AlertDialogClose>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={isResettingProjectThemes}
+              onClick={() => void resetAllProjectThemes()}
+            >
+              <T>Reset all</T>
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
 
       <SettingsSection id="appearance-interface" title={gt`Interface`}>
         <SettingsRow

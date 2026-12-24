@@ -98,16 +98,18 @@ const LABEL_FONT_WEIGHT = 600;
 const PRIMARY_COLOR = "var(--primary)";
 const STROKE_COLORS = [PRIMARY_COLOR, "#ef4444", "#f59e0b", "#22c55e", "#ffffff", "#000000"];
 
-function resolveColor(color: string): string {
+function resolveColor(color: string, ownerDocument: Document = document): string {
   if (color !== PRIMARY_COLOR) return color;
+  const view = ownerDocument.defaultView ?? window;
   return (
-    getComputedStyle(document.documentElement).getPropertyValue("--primary").trim() || "#2563eb"
+    view.getComputedStyle(ownerDocument.documentElement).getPropertyValue("--primary").trim() ||
+    "#2563eb"
   );
 }
 
-function labelColors(swatch: string) {
+function labelColors(swatch: string, ownerDocument: Document = document) {
   return {
-    color: resolveColor(swatch),
+    color: resolveColor(swatch, ownerDocument),
     outline:
       swatch === "#000000" || swatch === PRIMARY_COLOR
         ? "rgba(255,255,255,0.85)"
@@ -455,9 +457,10 @@ export function ImageAnnotationOverlay({
     }
     if (tool === "text") {
       finishLabel();
+      const ownerDoc = event.currentTarget.ownerDocument;
       setLabelDraft({
         anchor: { x, y },
-        ...labelColors(color),
+        ...labelColors(color, ownerDoc),
         size: LABEL_SCREEN_SIZE * scale,
         input: "",
         mark: null,
@@ -468,12 +471,13 @@ export function ImageAnnotationOverlay({
     const layer = liveLayerRef.current;
     if (!layer) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    const strokeColor = resolveColor(color);
+    const ownerDoc = layer.ownerDocument;
+    const strokeColor = resolveColor(color, ownerDoc);
     const width = STROKE_SCREEN_WIDTH * scale;
-    const group = document.createElementNS(SVG_NS, "g");
+    const group = ownerDoc.createElementNS(SVG_NS, "g");
     group.setAttribute("stroke", strokeColor);
     group.setAttribute("stroke-width", String(width));
-    const path = group.appendChild(document.createElementNS(SVG_NS, "path"));
+    const path = group.appendChild(ownerDoc.createElementNS(SVG_NS, "path"));
     layer.appendChild(group);
     activeStrokeRef.current = {
       kind: tool,
@@ -667,12 +671,13 @@ export function ImageAnnotationOverlay({
                 role="radio"
                 aria-checked={color === swatch}
                 aria-label={colorLabels[swatch]}
-                onClick={() => {
+                onClick={(event) => {
+                  const ownerDoc = event.currentTarget.ownerDocument;
                   setColor(swatch);
                   if (tool === "erase") setTool("draw");
                   setLabelDraft((current) => {
                     if (!current) return null;
-                    const colors = labelColors(swatch);
+                    const colors = labelColors(swatch, ownerDoc);
                     return {
                       ...current,
                       ...colors,

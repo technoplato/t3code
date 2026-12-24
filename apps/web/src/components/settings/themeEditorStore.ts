@@ -1,3 +1,4 @@
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { create } from "zustand";
 
 import {
@@ -7,11 +8,24 @@ import {
   type ThemePreference,
 } from "../../themePalette";
 
+export type ThemeEditorSaveTarget =
+  | { readonly kind: "app" }
+  | {
+      readonly kind: "project";
+      readonly projectName: string;
+      readonly members: ReadonlyArray<{
+        readonly environmentId: EnvironmentId;
+        readonly id: ProjectId;
+        readonly environmentLabel?: string | null;
+      }>;
+    };
+
 export type ThemeEditorSessionInput = {
   editingThemeId: string | null;
   seedThemeId: string | null;
   seedName: string | null;
   initialAppearance: ThemeAppearance;
+  saveTarget?: ThemeEditorSaveTarget;
 };
 
 export type ThemeEditorSession = ThemeEditorSessionInput & {

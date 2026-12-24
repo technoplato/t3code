@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { projectGroupThemeState } from "@t3tools/client-runtime/state/project-theme";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
 
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -12,7 +13,12 @@ import { InfoIcon, Trash2Icon } from "lucide-react";
 import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 
-import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
+import {
+  getClientSettings,
+  persistClientSettingsUpdate,
+  updateClientSettings,
+  useClientSettings,
+} from "../../hooks/useSettings";
 import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
 import { SCRATCH_PROJECT_TITLE } from "@t3tools/client-runtime/state/scratch-project-title";
 import {
@@ -44,6 +50,8 @@ import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
 import { ProjectWorktreeLayoutSettings } from "./ProjectWorktreeLayoutSettings";
+import { findProjectThemeOption, useProjectThemeOptions } from "./projectThemeOptions";
+import { ThemePreviewCircle } from "./ThemePreviewCircles";
 import {
   defaultProjectIcon,
   hasDefaultProjectIcon,
@@ -287,11 +295,66 @@ function ProjectDetail({
       ? window.desktopBridge?.pickProjectFavicon
       : undefined;
 
-  const { updateProjectGroup, canOrganizeProjectGroup } = useProjectGroupUpdate();
+  const { updateProjectGroup, canOrganizeProjectGroup, canThemeProjectGroup } =
+    useProjectGroupUpdate();
   const updateAllMembers = (
     input: ProjectGroupUpdate | ((member: SidebarProjectGroupMember) => ProjectGroupUpdate),
     failureTitle: string,
   ) => updateProjectGroup(group.memberProjects, input, failureTitle);
+  const canTheme =
+    allMembers.every((member) => editableIds.has(member.environmentId)) &&
+    canThemeProjectGroup(allMembers);
+  const unsupportedThemeMember = !canThemeProjectGroup(allMembers)
+    ? allMembers.find((member) => !canThemeProjectGroup([member]))
+    : undefined;
+  const projectThemeOptions = useProjectThemeOptions();
+  const projectThemeState = projectGroupThemeState(allMembers);
+  const selectedThemeOption =
+    projectThemeState.kind === "uniform"
+      ? findProjectThemeOption(projectThemeOptions, projectThemeState.themeId)
+      : null;
+  const [isSavingTheme, setIsSavingTheme] = useState(false);
+  const setProjectTheme = async (themeId: string | null) => {
+    setIsSavingTheme(true);
+    const turnedOn = themeId !== null && !getClientSettings().projectThemesEnabled;
+    if (turnedOn) {
+      await updateClientSettings({ projectThemesEnabled: true });
+    }
+    const result = await updateProjectGroup(
+      allMembers,
+      { themeId },
+      gt`Failed to update project theme`,
+    );
+    setIsSavingTheme(false);
+    if (result._tag === "Success" && turnedOn) {
+      toastManager.add(stackedThreadToast({ title: gt`Project themes turned on` }));
+    }
+  };
+  const projectThemeValue =
+    projectThemeState.kind === "default"
+      ? "__app__"
+      : projectThemeState.kind === "mixed"
+        ? "__mixed__"
+        : projectThemeState.themeId;
+  const projectThemeDescription = unsupportedThemeMember
+    ? unsupportedThemeMember.environmentLabel
+      ? gt`Update T3 Code on ${{ machine: unsupportedThemeMember.environmentLabel }} to use project themes.`
+      : gt`Update T3 Code on this machine to use project themes.`
+    : projectThemeState.kind === "default"
+      ? gt`Uses the app theme.`
+      : projectThemeState.kind === "mixed"
+        ? gt`Checkouts in this group use different themes.`
+        : selectedThemeOption
+          ? selectedThemeOption.source === "custom"
+            ? gt`${{ theme: selectedThemeOption.label }} · This browser only`
+            : selectedThemeOption.label
+          : gt`Unavailable here`;
+  const projectThemeSelectLabel =
+    projectThemeState.kind === "default"
+      ? gt`App theme`
+      : projectThemeState.kind === "mixed"
+        ? gt`Mixed`
+        : (selectedThemeOption?.label ?? gt`Unavailable here`);
   const canOrganize =
     allMembers.every((member) => editableIds.has(member.environmentId)) &&
     canOrganizeProjectGroup(allMembers);
@@ -563,6 +626,75 @@ function ProjectDetail({
                 >
                   <T>Choose file</T>
                 </Button>
+              </div>
+            }
+          />
+          <SettingsRow
+            title={gt`Theme`}
+            description={projectThemeDescription}
+            resetAction={
+              projectThemeState.kind !== "default" ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset project theme to app theme`}
+                  disabled={isSavingTheme || !canTheme}
+                  onClick={() => void setProjectTheme(null)}
+                />
+              ) : null
+            }
+            control={
+              <div className="flex items-center gap-2">
+                {selectedThemeOption ? (
+                  <span className="flex shrink-0 items-center gap-1" aria-hidden>
+                    {selectedThemeOption.previews.map((preview) => (
+                      <ThemePreviewCircle
+                        key={preview.mode}
+                        colors={preview.colors}
+                        mode={preview.mode}
+                        className="size-3.5 border-0"
+                      />
+                    ))}
+                  </span>
+                ) : null}
+                <div className="w-44">
+                  <Select
+                    disabled={isSavingTheme || !canTheme}
+                    value={projectThemeValue}
+                    onValueChange={(value) => {
+                      if (typeof value !== "string" || value === "__mixed__") return;
+                      void setProjectTheme(value === "__app__" ? null : value);
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      className="w-full min-w-0"
+                      aria-label={gt`Project theme`}
+                    >
+                      <SelectValue>{projectThemeSelectLabel}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      <SelectItem hideIndicator value="__app__">
+                        <T>App theme</T>
+                      </SelectItem>
+                      {projectThemeOptions.map((option) => (
+                        <SelectItem hideIndicator key={option.id} value={option.id}>
+                          <span className="flex w-full items-center justify-between gap-2">
+                            <span className="truncate">{option.label}</span>
+                            <span className="flex shrink-0 items-center gap-1" aria-hidden>
+                              {option.previews.map((preview) => (
+                                <ThemePreviewCircle
+                                  key={preview.mode}
+                                  colors={preview.colors}
+                                  mode={preview.mode}
+                                  className="size-3 border-0"
+                                />
+                              ))}
+                            </span>
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
               </div>
             }
           />

@@ -1,8 +1,8 @@
 import * as Function from "effect/Function";
-import type { DesktopBridge } from "@t3tools/contracts/ipc";
+import type { DesktopBridge, DesktopWindowChrome } from "@t3tools/contracts/ipc";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
 import * as Schema from "effect/Schema";
-import { useSyncExternalStore } from "react";
+import { useContext, useSyncExternalStore } from "react";
 import {
   applyThemePalette,
   CUSTOM_THEMES_STORAGE_KEY,
@@ -15,6 +15,7 @@ import {
   resolveDesktopTheme,
   resolveThemeAppearance,
   resolveThemeHalf,
+  resolveWindowChrome,
   subscribeToThemePreview,
   THEME_PREVIEW_ID,
   THEME_APPEARANCE_MODE_STORAGE_KEY,
@@ -25,6 +26,7 @@ import {
   type ThemeHalves,
   type ThemePreferenceMode,
 } from "../themePalette";
+import { WindowThemeContext } from "../windowThemeContext";
 
 type Theme = ThemePreference;
 type ThemeSnapshot = {
@@ -124,11 +126,68 @@ export class DesktopThemeSyncError extends Schema.TaggedError<DesktopThemeSyncEr
 
 const isDesktopThemeSyncError = Schema.is(DesktopThemeSyncError);
 
+export interface MainWindowThemeOverride {
+  readonly themeId: string;
+  readonly appearance: ThemeAppearance;
+  readonly source: "app" | "project";
+  readonly projectName: string | null;
+  readonly previewing: boolean;
+}
+
 let listeners: Array<() => void> = [];
 let lastSnapshot: ThemeSnapshot | null = null;
 let lastDesktopTheme: "light" | "dark" | "system" | null = null;
 let lastAppliedTheme: ThemeSnapshot | null = null;
+let lastAppliedPaintSignature: string | null = null;
+let mainWindowThemeOverride: MainWindowThemeOverride | null = null;
+const lastSyncedWindowChrome = new Map<string, string>();
 let loggedThemeReadFailure = false;
+
+export function syncDesktopWindowChrome(
+  popout: string | null,
+  chrome: DesktopWindowChrome | null,
+): void {
+  if (typeof window === "undefined") return;
+  const bridge = window.desktopBridge;
+  if (!bridge || typeof bridge.setWindowChrome !== "function") return;
+  const key = popout ?? "__main__";
+  const signature = chrome ? `${chrome.backgroundColor}|${chrome.symbolColor}` : "null";
+  if (lastSyncedWindowChrome.get(key) === signature) return;
+  lastSyncedWindowChrome.set(key, signature);
+  void bridge.setWindowChrome({ popout, chrome }).catch(() => {
+    if (lastSyncedWindowChrome.get(key) === signature) {
+      lastSyncedWindowChrome.delete(key);
+    }
+  });
+}
+
+export function clearSyncedWindowChrome(popout: string): void {
+  lastSyncedWindowChrome.delete(popout);
+}
+
+export function getMainWindowThemeOverride(): MainWindowThemeOverride | null {
+  return mainWindowThemeOverride;
+}
+
+export function setMainWindowThemeOverride(
+  next: MainWindowThemeOverride | null,
+  { suppressTransitions = true } = {},
+): void {
+  if (
+    mainWindowThemeOverride?.themeId === next?.themeId &&
+    mainWindowThemeOverride?.appearance === next?.appearance &&
+    mainWindowThemeOverride?.source === next?.source &&
+    mainWindowThemeOverride?.projectName === next?.projectName &&
+    mainWindowThemeOverride?.previewing === next?.previewing
+  ) {
+    return;
+  }
+  mainWindowThemeOverride = next;
+  lastAppliedTheme = null;
+  lastAppliedPaintSignature = null;
+  applyTheme(readSnapshot(), { suppressTransitions });
+  emitChange();
+}
 
 function emitChange() {
   for (const listener of listeners) listener();
@@ -247,16 +306,16 @@ function getStored(onReadFailure?: () => void): Theme {
   }
 }
 
-function ensureThemeColorMetaTag(): HTMLMetaElement {
-  let element = document.querySelector<HTMLMetaElement>(DYNAMIC_THEME_COLOR_SELECTOR);
+function ensureThemeColorMetaTag(target: Document): HTMLMetaElement {
+  let element = target.querySelector<HTMLMetaElement>(DYNAMIC_THEME_COLOR_SELECTOR);
   if (element) {
     return element;
   }
 
-  element = document.createElement("meta");
+  element = target.createElement("meta");
   element.name = THEME_COLOR_META_NAME;
   element.setAttribute("data-dynamic-theme-color", "true");
-  document.head.append(element);
+  target.head.append(element);
   return element;
 }
 
@@ -274,39 +333,59 @@ function normalizeThemeColor(value: string | null | undefined): string | null {
   return value?.trim() ?? null;
 }
 
-function resolveBrowserChromeSurface(): HTMLElement {
+function resolveBrowserChromeSurface(target: Document): HTMLElement {
   return (
-    document.querySelector<HTMLElement>("main[data-slot='sidebar-inset']") ??
-    document.querySelector<HTMLElement>("[data-slot='sidebar-inner']") ??
-    document.body
+    target.querySelector<HTMLElement>("main[data-slot='sidebar-inset']") ??
+    target.querySelector<HTMLElement>("[data-slot='sidebar-inner']") ??
+    target.body
   );
 }
 
-export function syncBrowserChromeTheme() {
-  if (typeof document === "undefined" || typeof getComputedStyle === "undefined") return;
-  const rootStyles = getComputedStyle(document.documentElement);
-  const themeChromeColor = document.documentElement.dataset.themeId
+export function syncBrowserChromeTheme(target: Document = document) {
+  if (typeof document === "undefined" || !target) return;
+  const view = target.defaultView ?? (typeof window !== "undefined" ? window : null);
+  const readComputedStyle = view?.getComputedStyle ?? globalThis.getComputedStyle;
+  if (typeof readComputedStyle !== "function") return;
+  const rootStyles = readComputedStyle(target.documentElement);
+  const themeChromeColor = target.documentElement.dataset.themeId
     ? normalizeThemeColor(rootStyles.getPropertyValue("--app-chrome-background"))
     : null;
   const surfaceColor = normalizeThemeColor(
-    getComputedStyle(resolveBrowserChromeSurface()).backgroundColor,
+    readComputedStyle(resolveBrowserChromeSurface(target)).backgroundColor,
   );
-  const fallbackColor = normalizeThemeColor(getComputedStyle(document.body).backgroundColor);
+  const fallbackColor = normalizeThemeColor(readComputedStyle(target.body).backgroundColor);
   const backgroundColor = themeChromeColor ?? surfaceColor ?? fallbackColor;
   if (!backgroundColor) return;
 
-  document.documentElement.style.backgroundColor = backgroundColor;
-  document.body.style.backgroundColor = backgroundColor;
-  const themeColorMetas = document.querySelectorAll<HTMLMetaElement>(
+  target.documentElement.style.backgroundColor = backgroundColor;
+  target.body.style.backgroundColor = backgroundColor;
+  const themeColorMetas = target.querySelectorAll<HTMLMetaElement>(
     `meta[name="${THEME_COLOR_META_NAME}"]`,
   );
   if (themeColorMetas.length === 0) {
-    ensureThemeColorMetaTag().setAttribute("content", backgroundColor);
+    ensureThemeColorMetaTag(target).setAttribute("content", backgroundColor);
     return;
   }
   for (const element of themeColorMetas) {
     element.setAttribute("content", backgroundColor);
   }
+}
+
+function resolveEffectiveMainWindowPaint(snapshot: ThemeSnapshot): {
+  readonly theme: ThemePreference;
+  readonly appearance: ThemeAppearance;
+} {
+  if (mainWindowThemeOverride !== null && mainWindowThemeOverride.source === "project") {
+    const theme =
+      mainWindowThemeOverride.themeId === "t3-code"
+        ? mainWindowThemeOverride.appearance
+        : mainWindowThemeOverride.themeId;
+    return { theme, appearance: mainWindowThemeOverride.appearance };
+  }
+  return {
+    theme: resolveThemeHalf(snapshot.theme, snapshot.themeHalves, snapshot.resolvedTheme),
+    appearance: snapshot.resolvedTheme,
+  };
 }
 
 function applyTheme(
@@ -317,8 +396,9 @@ function applyTheme(
   if (preservePreview && document.documentElement.dataset?.themeId === THEME_PREVIEW_ID) {
     return;
   }
-  const { theme, resolvedTheme, themeHalves } = snapshot;
-  if (lastAppliedTheme === snapshot) {
+  const effective = resolveEffectiveMainWindowPaint(snapshot);
+  const paintSignature = `${effective.theme}|${effective.appearance}`;
+  if (lastAppliedTheme === snapshot && lastAppliedPaintSignature === paintSignature) {
     syncDesktopTheme(snapshot);
     return;
   }
@@ -326,11 +406,13 @@ function applyTheme(
   if (suppressTransitions) {
     document.documentElement.classList.add("no-transitions");
   }
-  applyThemePalette(resolveThemeHalf(theme, themeHalves, resolvedTheme), resolvedTheme);
-  document.documentElement.classList.toggle("dark", resolvedTheme === "dark");
+  applyThemePalette(effective.theme, effective.appearance, document);
+  document.documentElement.classList.toggle("dark", effective.appearance === "dark");
   lastAppliedTheme = snapshot;
-  syncBrowserChromeTheme();
+  lastAppliedPaintSignature = paintSignature;
+  syncBrowserChromeTheme(document);
   syncDesktopTheme(snapshot);
+  syncDesktopWindowChrome(null, resolveWindowChrome(effective.theme, effective.appearance));
   if (suppressTransitions) {
     // Force a reflow so the no-transitions class takes effect before removal
     void document.documentElement.offsetHeight;
@@ -514,17 +596,29 @@ export function subscribeRenderedAppearance(listener: () => void): () => void {
 }
 
 export function getRenderedAppearance(): ThemeAppearance {
-  return getThemePreviewAppearance() ?? getSnapshot().resolvedTheme;
+  return (
+    getThemePreviewAppearance() ??
+    (mainWindowThemeOverride?.source === "project" ? mainWindowThemeOverride.appearance : null) ??
+    getSnapshot().resolvedTheme
+  );
 }
 
 export function useRenderedAppearance() {
+  const windowTheme = useContext(WindowThemeContext);
   const { resolvedTheme } = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const previewAppearance = useSyncExternalStore(
     subscribeToThemePreview,
     getThemePreviewAppearance,
     () => null,
   );
-  return previewAppearance ?? resolvedTheme;
+  const mainOverrideAppearance = useSyncExternalStore(
+    subscribe,
+    () =>
+      mainWindowThemeOverride?.source === "project" ? mainWindowThemeOverride.appearance : null,
+    () => null,
+  );
+  if (windowTheme) return windowTheme.appearance;
+  return previewAppearance ?? mainOverrideAppearance ?? resolvedTheme;
 }
 
 export function setTheme(next: Theme): boolean {
@@ -648,6 +742,7 @@ function clearThemeHalves(): boolean {
 export function refreshTheme({ preservePreview = false } = {}): void {
   if (typeof window === "undefined") return;
   lastAppliedTheme = null;
+  lastAppliedPaintSignature = null;
   applyTheme(readSnapshot(), { suppressTransitions: true, preservePreview });
   emitChange();
 }

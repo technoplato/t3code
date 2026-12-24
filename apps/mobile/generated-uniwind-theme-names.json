@@ -8,5 +8,9 @@
   "ember-light",
   "ember-dark",
   "iris-light",
-  "iris-dark"
+  "iris-dark",
+  "black-flag-light",
+  "black-flag-dark",
+  "scribe-light",
+  "scribe-dark"
 ]

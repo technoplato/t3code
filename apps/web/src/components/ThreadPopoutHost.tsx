@@ -10,7 +10,12 @@ import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { ComposerHandleContext } from "../composerHandleContext";
+import { useCustomThemes } from "../hooks/useCustomThemes";
+import { useEnvironmentThemeDefinitions } from "../hooks/useEnvironmentTheme";
+import { syncDesktopWindowChrome } from "../hooks/useTheme";
 import { OwnerWindowContext } from "../lib/ownerWindow";
+import { resolveWindowChrome } from "../themePalette";
+import { usePopoutWindowTheme, WindowThemeContext } from "../windowTheme";
 import { moveWorkspaceFocus, startWorkspaceFocusIn } from "../lib/workspaceFocus";
 import { usePanelAnimationSettings } from "../panelAnimations";
 import type { AppRouter } from "../router";
@@ -150,6 +155,17 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
   const panelAnimations = usePanelAnimationSettings();
   const broadcasting = useBroadcastMode(popout.window);
   const composerRef = useRef<ChatComposerHandle | null>(null);
+  const popoutTheme = usePopoutWindowTheme(shell?.environmentId ?? null, shell?.projectId ?? null);
+  const customThemes = useCustomThemes();
+  const environmentThemes = useEnvironmentThemeDefinitions();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- paints the pop-out window's own project theme and native Electron chrome
+  useEffect(() => {
+    popout.applyTheme(popoutTheme);
+    const themePref =
+      popoutTheme.themeId === "t3-code" ? popoutTheme.appearance : popoutTheme.themeId;
+    syncDesktopWindowChrome(popout.name, resolveWindowChrome(themePref, popoutTheme.appearance));
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- customThemes and environmentThemes invalidate resolved palette colors
+  }, [popout, popoutTheme.themeId, popoutTheme.appearance, customThemes, environmentThemes]);
 
   if (gone) return null;
   return createPortal(
@@ -160,22 +176,24 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
     >
       {/* React moves a title to the head of the document it is drawn in: the native window's name. */}
       <title>{broadcasting ? APP_DISPLAY_NAME : shell?.title}</title>
-      <RouterContextProvider router={popoutRouter}>
-        <OwnerWindowContext value={popout.window}>
-          <PortalContainerContext value={popout.popups}>
-            <ConfirmDialogHost />
-            <SharedTooltipProvider>
-              <ComposerHandleContext value={composerRef}>
-                <ChatView
-                  environmentId={threadRef.environmentId}
-                  threadId={threadRef.threadId}
-                  routeKind="server"
-                />
-              </ComposerHandleContext>
-            </SharedTooltipProvider>
-          </PortalContainerContext>
-        </OwnerWindowContext>
-      </RouterContextProvider>
+      <WindowThemeContext value={popoutTheme}>
+        <RouterContextProvider router={popoutRouter}>
+          <OwnerWindowContext value={popout.window}>
+            <PortalContainerContext value={popout.popups}>
+              <ConfirmDialogHost />
+              <SharedTooltipProvider>
+                <ComposerHandleContext value={composerRef}>
+                  <ChatView
+                    environmentId={threadRef.environmentId}
+                    threadId={threadRef.threadId}
+                    routeKind="server"
+                  />
+                </ComposerHandleContext>
+              </SharedTooltipProvider>
+            </PortalContainerContext>
+          </OwnerWindowContext>
+        </RouterContextProvider>
+      </WindowThemeContext>
       <QuitHoldOverlay />
     </div>,
     popout.chat,
