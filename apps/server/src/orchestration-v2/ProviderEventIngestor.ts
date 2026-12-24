@@ -1084,25 +1084,11 @@ export const layer: Layer.Layer<
                           ? ("usage_limit" as const)
                           : null;
                     if (reason !== null) {
-                      const modelScoped = failure.limitWindow?.modelScoped;
-                      const model =
-                        modelScoped === true && input.runId !== undefined
-                          ? yield* projections
-                              .getThreadRecords(input.threadId, ["runs"], {
-                                runIds: [input.runId],
-                              })
-                              .pipe(
-                                Effect.map(({ runs }) => runs[0]?.modelSelection.model),
-                                Effect.orElseSucceed(() => undefined),
-                              )
-                          : undefined;
                       yield* routingOption.value
                         .recordLimitHit({
                           instanceId: input.providerInstanceId,
-                          model,
                           resetAt: failure.resetAt ?? null,
                           reason,
-                          modelScoped,
                         })
                         .pipe(Effect.ignore);
                     }

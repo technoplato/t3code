@@ -99,6 +99,22 @@ describe("buildThreadActionItems", () => {
     expect(runThread).toHaveBeenCalledWith(remote);
   });
 
+  it("opens a new window only where the caller can make one", () => {
+    const thread = makeThread();
+    const input = { threads: [thread], projectByKey: new Map(), icon: null };
+    const runThread = vi.fn(async () => {});
+    const runThreadInNewWindow = vi.fn();
+    const onOpened = vi.fn();
+
+    const [withoutWindows] = buildThreadActionItems({ ...input, runThread });
+    expect(withoutWindows?.runInNewWindow).toBeUndefined();
+
+    const [withWindows] = buildThreadActionItems({ ...input, runThread, runThreadInNewWindow });
+    withWindows?.runInNewWindow?.(onOpened);
+    expect(runThreadInNewWindow).toHaveBeenCalledWith(thread, onOpened);
+    expect(runThread).not.toHaveBeenCalled();
+  });
+
   it("ranks thread title matches ahead of contextual project-name matches", () => {
     const threadItems = buildThreadActionItems({
       threads: [

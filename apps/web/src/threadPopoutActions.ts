@@ -4,11 +4,19 @@ import { type M, msg } from "gt-react";
 
 import { toastManager } from "./components/ui/toast";
 import { useOwnerWindow } from "./lib/ownerWindow";
-import { closeThreadPopout, openThreadPopout, useThreadPopoutStore } from "./threadPopoutStore";
+import {
+  closeThreadPopout,
+  isThreadPoppedOut,
+  openThreadPopout,
+  useThreadPopoutStore,
+} from "./threadPopoutStore";
 import { buildThreadRouteParams } from "./threadRoutes";
 
-/** Opens the thread in its own window. A failure leaves the thread where it is and says so. */
-export function popOutThread(threadRef: ScopedThreadRef, m: M): void {
+/**
+ * Opens the thread in its own window. A failure leaves the thread where it is and says so.
+ * `onOpened` runs once the window shows the thread, for state that is kept per window.
+ */
+export function popOutThread(threadRef: ScopedThreadRef, m: M, onOpened?: () => void): void {
   const reportFailure = (error?: unknown) => {
     toastManager.add({
       type: "error",
@@ -18,6 +26,8 @@ export function popOutThread(threadRef: ScopedThreadRef, m: M): void {
   };
   void openThreadPopout(threadRef, () => import("./components/threadPopoutChat")).then((opened) => {
     if (!opened) reportFailure();
+    // A window closed while it was getting ready is no failure, but shows nothing either.
+    else if (isThreadPoppedOut(threadRef)) onOpened?.();
   }, reportFailure);
 }
 

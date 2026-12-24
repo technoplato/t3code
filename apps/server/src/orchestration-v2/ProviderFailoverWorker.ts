@@ -164,7 +164,6 @@ export const layer = Layer.effectDiscard(
         model: latestRun.modelSelection.model,
         resetAt: latestError.failure.resetAt ?? null,
         reason,
-        modelScoped: latestError.failure.limitWindow?.modelScoped,
       });
 
       const triedInstances = new Set<ProviderInstanceId>([failedInstanceId]);

@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import packageJson from "../package.json" with { type: "json" };
 import { pointServicePathAtRuntime, resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
 import * as ServerConfig from "./config.ts";
-import { fixPath, skipKeychainCertificatesForClaude } from "./os-jank.ts";
+import { fixPath } from "./os-jank.ts";
 import * as ProcessLauncher from "./process/ProcessLauncher.ts";
 import * as SpawnWorker from "./process/SpawnWorker.ts";
 import * as ProcessRunner from "./processRunner.ts";
@@ -25,21 +25,18 @@ const layerServer = Layer.unwrap(
     // Before fixPath: its login shell probe inherits PATH.
     yield* pointServicePathAtRuntime(config.baseDir, packageJson.version);
     // The login shell runs while the application's modules load. Nothing in the application may be
-    // built before all of it finishes: its services copy the environment.
+    // built before both finish: its services copy the environment.
     const modulesLoaded = yield* Deferred.make<void>();
-    const [, , { layerApplication }] = yield* Effect.all(
+    const [, { layerApplication }] = yield* Effect.all(
       [
         fixPath({ shellEnvironmentPrepared: config.shellEnvironmentPrepared }).pipe(
-          Effect.provideService(PosixProbeTimeoutStart, Deferred.await(modulesLoaded)),
-        ),
-        skipKeychainCertificatesForClaude().pipe(
           Effect.provideService(PosixProbeTimeoutStart, Deferred.await(modulesLoaded)),
         ),
         Effect.promise(() => import("./server.ts")).pipe(
           Effect.tap(() => Deferred.succeed(modulesLoaded, undefined)),
         ),
       ],
-      { concurrency: 3 },
+      { concurrency: 2 },
     );
     return layerApplication.pipe(
       Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),

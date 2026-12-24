@@ -329,8 +329,6 @@ export interface RecordLimitHitInput {
   readonly model?: string | null | undefined;
   readonly resetAt?: string | null | undefined;
   readonly reason: RuntimeCooldown["reason"];
-  /** The limit covers only `model` (such as Claude's weekly Fable allowance); other models still run. */
-  readonly modelScoped?: boolean | undefined;
 }
 
 export interface ProviderRoutingServiceShape {
@@ -501,8 +499,6 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   const recordLimitHit: ProviderRoutingServiceShape["recordLimitHit"] = Effect.fn(
     "ProviderRoutingService.recordLimitHit",
   )(function* (input) {
-    // Without the model's name, blocking the whole login would be wrong; its next failure names it.
-    if (input.modelScoped === true && !input.model) return;
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
     const tier =
@@ -527,7 +523,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     const untilMs =
       parsedReset !== null && parsedReset > nowMs ? parsedReset : nowMs + defaultDurationMs;
     const key =
-      (effectiveReason === "model_unsupported" || input.modelScoped === true) && input.model
+      effectiveReason === "model_unsupported" && input.model
         ? cooldownLookupKey(input.instanceId, input.model)
         : cooldownLookupKey(input.instanceId);
     yield* Ref.update(cooldownsRef, (current) => {

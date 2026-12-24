@@ -53,7 +53,6 @@ const LOGIN_SHELL_ENV_NAMES = [
 ] as const;
 const LOGIN_SHELL_TIMEOUT = Duration.seconds(5);
 const SLOW_LOGIN_SHELL_TIMEOUT = Duration.seconds(20);
-const TRUST_SETTINGS_TIMEOUT = Duration.seconds(5);
 
 export const PosixShellProbe = Context.Reference<PosixProbe>("t3/os-jank/PosixShellProbe", {
   defaultValue: () => runPosixProbe,
@@ -236,31 +235,6 @@ export const fixPath = Effect.fn("fixPath")(function* (options?: {
     ),
   );
 });
-
-// `security` says this when nobody added a trusted authority for the user, or with `-d` for the Mac.
-const NO_TRUST_SETTINGS = "No Trust Settings were found";
-const READ_TRUST_SETTINGS =
-  "/usr/bin/security dump-trust-settings 2>&1; /usr/bin/security dump-trust-settings -d 2>&1; true";
-
-/**
- * At every start, Claude Code has macOS judge each certificate in the keychain, which takes seconds
- * with hundreds of them. Its own certificate list is enough unless somebody made this Mac trust
- * another authority, such as a company's firewall or a debugging proxy.
- */
-export const skipKeychainCertificatesForClaude = Effect.fn("skipKeychainCertificatesForClaude")(
-  function* () {
-    if ((yield* HostProcess.Platform) !== "darwin") return;
-    const env = yield* HostProcess.Environment;
-    if (env.CLAUDE_CODE_CERT_STORE !== undefined) return;
-    const probe = yield* PosixShellProbe;
-    const output = yield* probe(
-      "/bin/sh",
-      ["-c", READ_TRUST_SETTINGS],
-      TRUST_SETTINGS_TIMEOUT,
-    ).pipe(Effect.orElseSucceed(() => ""));
-    if (output.split(NO_TRUST_SETTINGS).length === 3) env.CLAUDE_CODE_CERT_STORE = "bundled";
-  },
-);
 
 const readLoginShellOutput = Effect.fn("readLoginShellOutput")(
   function* (shell: string, names: ReadonlyArray<string>) {
