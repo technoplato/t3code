@@ -50,7 +50,7 @@ import {
   rejectRequestsUntilServing,
 } from "./httpResponseErrorGuard.ts";
 import { pointServicePathAtRuntime, resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
-import { fixPath } from "./os-jank.ts";
+import { fixPath, skipKeychainCertificatesForClaude } from "./os-jank.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -1131,6 +1131,7 @@ const layerMakeServer = Layer.unwrap(
     // Before fixPath: its login shell probe inherits PATH.
     yield* pointServicePathAtRuntime(config.baseDir, packageJson.version);
     yield* fixPath({ shellEnvironmentPrepared: config.shellEnvironmentPrepared });
+    yield* skipKeychainCertificatesForClaude();
     // Only the app's own server: a dev server must not compete with the one in use.
     if (config.mode === "desktop") yield* raiseServerPriority;
 

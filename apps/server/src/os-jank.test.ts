@@ -5,7 +5,12 @@ import { CommandAvailability, WindowsShellEnvironment } from "@t3tools/shared/sh
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { fixPath, PosixShellProbeExecFile, refreshWindowsPath } from "./os-jank.ts";
+import {
+  fixPath,
+  PosixShellProbeExecFile,
+  refreshWindowsPath,
+  skipKeychainCertificatesForClaude,
+} from "./os-jank.ts";
 
 it.effect("hydrates PATH when the desktop handoff is absent", () =>
   Effect.gen(function* () {
@@ -128,5 +133,43 @@ it.effect("adds a directory an installer wrote to the registry after launch", ()
     );
 
     assert.deepEqual(env, { PATH: `C:\\Tools;C:\\Windows;${installed}` });
+  }),
+);
+
+it.effect("skips the keychain's certificates only on a Mac that trusts no added authority", () =>
+  Effect.gen(function* () {
+    const none = () => {
+      throw Object.assign(new Error("exit 1"), {
+        stderr: "SecTrustSettingsCopyCertificates: No Trust Settings were found.\n",
+      });
+    };
+    const failed = () => {
+      throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT", stderr: "" });
+    };
+    const added = () => "Number of trusted certs = 1\n";
+    const certStore = (input: {
+      readonly user: () => string;
+      readonly mac: () => string;
+      readonly platform?: NodeJS.Platform;
+      readonly already?: string;
+    }) => {
+      const env: NodeJS.ProcessEnv = {};
+      if (input.already !== undefined) env.CLAUDE_CODE_CERT_STORE = input.already;
+      return skipKeychainCertificatesForClaude().pipe(
+        Effect.provideService(HostProcess.Platform, input.platform ?? "darwin"),
+        Effect.provideService(HostProcess.Environment, env),
+        Effect.provideService(PosixShellProbeExecFile, (_file, args) =>
+          args.includes("-d") ? input.mac() : input.user(),
+        ),
+        Effect.map(() => env.CLAUDE_CODE_CERT_STORE),
+      );
+    };
+
+    assert.equal(yield* certStore({ user: none, mac: none }), "bundled");
+    assert.isUndefined(yield* certStore({ user: added, mac: none }));
+    assert.isUndefined(yield* certStore({ user: none, mac: added }));
+    assert.isUndefined(yield* certStore({ user: failed, mac: none }));
+    assert.isUndefined(yield* certStore({ user: none, mac: none, platform: "linux" }));
+    assert.equal(yield* certStore({ user: none, mac: none, already: "system" }), "system");
   }),
 );

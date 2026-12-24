@@ -222,6 +222,36 @@ export const fixPath = Effect.fn("fixPath")(function* (options?: {
   );
 });
 
+const NO_TRUST_SETTINGS = "No Trust Settings were found";
+
+/**
+ * At every start, Claude Code has macOS judge each certificate in the keychain, which takes seconds
+ * with hundreds of them. Its own certificate list is enough unless somebody made this Mac trust
+ * another authority, such as a company's firewall or a debugging proxy.
+ */
+export const skipKeychainCertificatesForClaude = Effect.fn("skipKeychainCertificatesForClaude")(
+  function* () {
+    if ((yield* HostProcess.Platform) !== "darwin") return;
+    const env = yield* HostProcess.Environment;
+    if (env.CLAUDE_CODE_CERT_STORE !== undefined) return;
+    const execFile = yield* PosixShellProbeExecFile;
+    // `security` exits 1 with this message when a domain (the user's, or `-d` the Mac's) has none.
+    const hasNone = (domain: ReadonlyArray<string>) =>
+      Effect.sync(() => {
+        try {
+          execFile("/usr/bin/security", ["dump-trust-settings", ...domain], {
+            encoding: "utf8",
+            timeout: 2_000,
+          });
+          return false;
+        } catch (error) {
+          return String((error as { stderr?: unknown } | null)?.stderr).includes(NO_TRUST_SETTINGS);
+        }
+      });
+    if ((yield* hasNone([])) && (yield* hasNone(["-d"]))) env.CLAUDE_CODE_CERT_STORE = "bundled";
+  },
+);
+
 const readLoginShellOutput = Effect.fn("readLoginShellOutput")(
   function* (shell: string, names: ReadonlyArray<string>) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
