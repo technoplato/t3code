@@ -164,6 +164,7 @@ vi.mock("../state/entities", async (original) => ({
   useEnvironmentThreadRefs: () => [],
   useServerConfigs: () => new Map(),
   useProjectOrganizationEnvironmentIds: () => new Set(),
+  useProjectThemeEnvironmentIds: () => new Set(),
   waitForProject: scopes.waitForProject,
 }));
 vi.mock("../state/queries", async (original) => ({

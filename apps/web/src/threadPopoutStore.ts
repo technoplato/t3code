@@ -8,7 +8,6 @@ import { isElectron } from "./env";
 import { clearSyncedWindowChrome, syncBrowserChromeTheme } from "./hooks/useTheme";
 import { trackPenPresses } from "./lib/pressPointer";
 import { applyThemePalette, resolveWindowChrome, type ThemeAppearance } from "./themePalette";
-import { resolvePopoutWindowThemeSync } from "./windowTheme";
 
 export interface ThreadPopout {
   readonly key: string;
@@ -289,6 +288,8 @@ export async function openThreadPopout(
   // The caller imports the chat. The EPUB preview page bundles this store too, and an import()
   // here makes Rolldown move the main page's modules into extra eagerly loaded chunks.
   loadChat: () => Promise<typeof import("./components/threadPopoutChat")>,
+  // Passed in because `windowTheme` reaches `localApi`, which imports this store.
+  initialTheme: { readonly themeId: string; readonly appearance: ThemeAppearance },
 ): Promise<boolean> {
   if (revealThreadPopout(threadRef)) return true;
   const key = scopedThreadKey(threadRef);
@@ -307,7 +308,6 @@ export async function openThreadPopout(
   try {
     openedPopouts += 1;
     const name = `t3-thread-popout:${openedPopouts}`;
-    const initialTheme = resolvePopoutWindowThemeSync(threadRef);
     const initialChrome = resolveWindowChrome(
       initialTheme.themeId === "t3-code" ? initialTheme.appearance : initialTheme.themeId,
       initialTheme.appearance,
