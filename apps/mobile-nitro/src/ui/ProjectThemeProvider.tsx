@@ -16,7 +16,9 @@ export function usePublishedEnvironmentThemes(): ReadonlyArray<ThemeDefinition> 
   return useMemo(() => {
     const byId = new Map<string, ThemeDefinition>();
     for (const presentation of presentations.values()) {
-      for (const def of publishedThemeDefinitions(presentation.serverConfig?.environmentThemes)) {
+      for (const def of publishedThemeDefinitions(
+        presentation.serverConfig?.environmentThemes ?? [],
+      )) {
         if (!byId.has(def.id)) byId.set(def.id, def);
       }
     }
@@ -37,7 +39,9 @@ export function ProjectThemeProvider(props: {
     preferencesAtom,
     (preferences) => preferences.projectThemesEnabled,
   );
-  const project = useAtomValue(projectAtomOrNone(props.projectRef));
+  const project = useAtomValue(
+    projectAtomOrNone(props.projectRef?.environmentId, props.projectRef?.projectId),
+  );
   const publishedThemes = usePublishedEnvironmentThemes();
   const resolved = resolveWindowTheme({
     appTheme: { themeId: appThemeId, appearance },

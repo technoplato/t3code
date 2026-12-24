@@ -258,10 +258,10 @@ const NO_PROJECT = Atom.make<EnvironmentProject | null>(null);
 
 /** A project's atom, or a null one while its id is unknown (an empty id fails validation). */
 export function projectAtomOrNone(
-  environmentId: EnvironmentId,
+  environmentId: EnvironmentId | undefined,
   projectId: ProjectId | null | undefined,
 ) {
-  return projectId == null
+  return environmentId === undefined || projectId == null
     ? NO_PROJECT
     : environmentProjects.projectAtom({ environmentId, projectId });
 }

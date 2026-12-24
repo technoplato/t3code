@@ -16,7 +16,7 @@ export type ThemeEditorSaveTarget =
       readonly members: ReadonlyArray<{
         readonly environmentId: EnvironmentId;
         readonly id: ProjectId;
-        readonly environmentLabel?: string | null;
+        readonly environmentLabel: string | null;
       }>;
     };
 

@@ -156,16 +156,16 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
   const broadcasting = useBroadcastMode(popout.window);
   const composerRef = useRef<ChatComposerHandle | null>(null);
   const popoutTheme = usePopoutWindowTheme(shell?.environmentId ?? null, shell?.projectId ?? null);
+  const { themeId, appearance } = popoutTheme;
   const customThemes = useCustomThemes();
   const environmentThemes = useEnvironmentThemeDefinitions();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- paints the pop-out window's own project theme and native Electron chrome
   useEffect(() => {
-    popout.applyTheme(popoutTheme);
-    const themePref =
-      popoutTheme.themeId === "t3-code" ? popoutTheme.appearance : popoutTheme.themeId;
-    syncDesktopWindowChrome(popout.name, resolveWindowChrome(themePref, popoutTheme.appearance));
+    popout.applyTheme({ themeId, appearance });
+    const themePref = themeId === "t3-code" ? appearance : themeId;
+    syncDesktopWindowChrome(popout.name, resolveWindowChrome(themePref, appearance));
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- customThemes and environmentThemes invalidate resolved palette colors
-  }, [popout, popoutTheme.themeId, popoutTheme.appearance, customThemes, environmentThemes]);
+  }, [popout, themeId, appearance, customThemes, environmentThemes]);
 
   if (gone) return null;
   return createPortal(

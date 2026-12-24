@@ -327,7 +327,9 @@ function ProjectDetail({
     );
     setIsSavingTheme(false);
     if (result._tag === "Success" && turnedOn) {
-      toastManager.add(stackedThreadToast({ title: gt`Project themes turned on` }));
+      toastManager.add(
+        stackedThreadToast({ type: "success", title: gt`Project themes turned on` }),
+      );
     }
   };
   const projectThemeValue =

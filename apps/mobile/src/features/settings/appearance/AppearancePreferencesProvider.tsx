@@ -429,7 +429,7 @@ export function usePublishedEnvironmentThemes(): ReadonlyArray<ThemeDefinition> 
   return useMemo(() => {
     const byId = new Map<string, ThemeDefinition>();
     for (const config of serverConfigs.values()) {
-      for (const def of publishedThemeDefinitions(config.environmentThemes)) {
+      for (const def of publishedThemeDefinitions(config.environmentThemes ?? [])) {
         if (!byId.has(def.id)) byId.set(def.id, def);
       }
     }

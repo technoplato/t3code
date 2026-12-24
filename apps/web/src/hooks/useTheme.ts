@@ -165,7 +165,7 @@ export function clearSyncedWindowChrome(popout: string): void {
   lastSyncedWindowChrome.delete(popout);
 }
 
-export function getMainWindowThemeOverride(): MainWindowThemeOverride | null {
+function getMainWindowThemeOverride(): MainWindowThemeOverride | null {
   return mainWindowThemeOverride;
 }
 
@@ -603,6 +603,10 @@ export function getRenderedAppearance(): ThemeAppearance {
   );
 }
 
+export function useMainWindowThemeOverride(): MainWindowThemeOverride | null {
+  return useSyncExternalStore(subscribe, getMainWindowThemeOverride, () => null);
+}
+
 export function useRenderedAppearance() {
   const windowTheme = useContext(WindowThemeContext);
   const { resolvedTheme } = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
@@ -772,6 +776,7 @@ export function useTheme() {
     followSystem: snapshot.followSystem,
     appearanceMode: snapshot.appearanceMode,
     resolvedTheme,
+    systemDark: snapshot.systemDark,
     themeHalves: snapshot.themeHalves,
   } as const;
 }

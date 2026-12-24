@@ -1,30 +1,18 @@
 import { useMessages, msg } from "gt-react";
-import { lazy, Suspense, useSyncExternalStore } from "react";
+import { lazy, Suspense } from "react";
 
+import { useThemeDefinition } from "../../hooks/useCustomThemes";
 import { useProjectGroupUpdate } from "../../hooks/useProjectGroupUpdate";
 import { getClientSettings, updateClientSettings } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
 
-import {
-  getThemeDefinition,
-  subscribeToCustomThemes,
-  type ThemeAppearance,
-  type ThemeDefinition,
-} from "../../themePalette";
+import { getThemeDefinition, type ThemeAppearance, type ThemeDefinition } from "../../themePalette";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useThemeEditorStore } from "./themeEditorStore";
 
 const ThemeEditorPanel = lazy(() =>
   import("./ThemeEditorPanel").then((module) => ({ default: module.ThemeEditorPanel })),
 );
-
-function useThemeDefinition(id: string | null | undefined) {
-  return useSyncExternalStore(
-    subscribeToCustomThemes,
-    () => (id ? (getThemeDefinition(id) ?? null) : null),
-    () => null,
-  );
-}
 
 export function ThemeEditorHost() {
   const m = useMessages();

@@ -47,7 +47,7 @@ import {
 } from "./settings/ThemePreviewCircles";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
-export const PROJECT_THEME_ANY_GROUP = "project-theme:any";
+const PROJECT_THEME_ANY_GROUP = "project-theme:any";
 export const PROJECT_THEME_PICK_GROUP_PREFIX = "project-theme:pick:";
 export const PROJECT_THEME_OPTION_VALUE_PREFIX = "project-theme-option:";
 export const PROJECT_THEME_APP_OPTION_TOKEN = "__app__";
@@ -175,6 +175,7 @@ export function useCommandPaletteThemeItems(options?: {
     if (result._tag === "Success" && turnedOn) {
       toastManager.add(
         stackedThreadToast({
+          type: "success",
           title: gt`Project themes turned on`,
         }),
       );

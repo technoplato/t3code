@@ -7,14 +7,13 @@ import { useContext, useEffect, useRef, useSyncExternalStore } from "react";
 
 import { useThemeEditorStore } from "./components/settings/themeEditorStore";
 import { useComposerDraftStore } from "./composerDraftStore";
-import { useCustomThemes } from "./hooks/useCustomThemes";
-import { useEnvironmentThemeDefinitions } from "./hooks/useEnvironmentTheme";
+import { useThemeDefinition } from "./hooks/useCustomThemes";
 import { getClientSettings, useClientSettings } from "./hooks/useSettings";
 import { useShownThreadRouteTarget } from "./hooks/useShownThreadRouteTarget";
 import {
-  getMainWindowThemeOverride,
   getThemeSnapshot,
   setMainWindowThemeOverride,
+  useMainWindowThemeOverride,
   useTheme,
 } from "./hooks/useTheme";
 import { readProject, readThreadShell, useProject, useQuietThreadShell } from "./state/entities";
@@ -45,7 +44,7 @@ function emitPreviewChange(): void {
   for (const listener of previewListeners) listener();
 }
 
-export function getProjectThemePreview(): ProjectThemePreview | null {
+function getProjectThemePreview(): ProjectThemePreview | null {
   return projectThemePreview;
 }
 
@@ -69,7 +68,7 @@ function subscribeProjectThemePreview(listener: () => void): () => void {
   return () => previewListeners.delete(listener);
 }
 
-export function useProjectThemePreview(): ProjectThemePreview | null {
+function useProjectThemePreview(): ProjectThemePreview | null {
   return useSyncExternalStore(subscribeProjectThemePreview, getProjectThemePreview, () => null);
 }
 
@@ -130,58 +129,47 @@ export function resolvePopoutWindowThemeSync(threadRef: ScopedThreadRef): Window
   };
 }
 
+/** Resolves the app or project theme, again whenever the custom or published themes change. */
+function useResolvedWindowTheme(input: {
+  readonly enabled: boolean;
+  readonly projectThemeId: string | null | undefined;
+}) {
+  const { theme, resolvedTheme, systemDark, appearanceMode, themeHalves } = useTheme();
+  const appTheme = useThemeDefinition(resolveThemeHalf(theme, themeHalves, resolvedTheme));
+  const projectTheme = useThemeDefinition(input.projectThemeId);
+  return resolveWindowTheme({
+    appTheme: { themeId: appTheme?.id ?? "t3-code", appearance: resolvedTheme },
+    requestedAppearance: resolveRequestedAppearance(appearanceMode, systemDark),
+    enabled: input.enabled,
+    projectThemeId: input.projectThemeId,
+    appearancesOf: (themeId) => resolveThemeAppearances(themeId, projectTheme),
+  });
+}
+
 /** Reactive resolved theme for an independent pop-out window. */
 export function usePopoutWindowTheme(
   environmentId: EnvironmentId | null,
   projectId: ProjectId | null,
 ): WindowThemeContextValue {
-  const { theme, resolvedTheme, systemDark, appearanceMode, themeHalves } = useTheme();
-  useCustomThemes();
-  useEnvironmentThemeDefinitions();
   const projectThemesEnabled = useClientSettings((settings) => settings.projectThemesEnabled);
   const project = useProject(
     environmentId !== null && projectId !== null ? scopeProjectRef(environmentId, projectId) : null,
   );
-  const appThemeId = resolveAppThemeId(theme, themeHalves, resolvedTheme);
-  const requestedAppearance = resolveRequestedAppearance(appearanceMode, systemDark);
-  const resolved = resolveWindowTheme({
-    appTheme: { themeId: appThemeId, appearance: resolvedTheme },
-    requestedAppearance,
+  const { themeId, appearance, source } = useResolvedWindowTheme({
     enabled: projectThemesEnabled,
     projectThemeId: project?.themeId,
-    appearancesOf: resolveThemeAppearances,
   });
-  return {
-    ...resolved,
-    projectName: project?.title ?? null,
-    previewing: false,
-  };
+  return { themeId, appearance, source, projectName: project?.title ?? null, previewing: false };
 }
 
 /** Effective theme painted in the current window (main window or thread pop-out). */
 export function useWindowTheme(): WindowThemeContextValue {
   const popoutTheme = useContext(WindowThemeContext);
-  const { theme, resolvedTheme, themeHalves } = useTheme();
-  useCustomThemes();
-  useEnvironmentThemeDefinitions();
+  const override = useMainWindowThemeOverride();
+  const { themeId, appearance } = useResolvedWindowTheme({ enabled: false, projectThemeId: null });
   if (popoutTheme) return popoutTheme;
-  const override = getMainWindowThemeOverride();
-  if (override && override.source === "project") {
-    return {
-      themeId: override.themeId,
-      appearance: override.appearance,
-      source: override.source,
-      projectName: override.projectName,
-      previewing: override.previewing,
-    };
-  }
-  return {
-    themeId: resolveAppThemeId(theme, themeHalves, resolvedTheme),
-    appearance: resolvedTheme,
-    source: "app",
-    projectName: null,
-    previewing: false,
-  };
+  if (override?.source === "project") return override;
+  return { themeId, appearance, source: "app", projectName: null, previewing: false };
 }
 
 /** Active project shown in the main window (including under Settings / Usage modals). */
@@ -218,62 +206,42 @@ export function useActiveWindowProject() {
 export function MainWindowThemeCoordinator() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const { project, loading } = useActiveWindowProject();
-  const { theme, resolvedTheme, systemDark, appearanceMode, themeHalves } = useTheme();
-  const customThemes = useCustomThemes();
-  const environmentThemes = useEnvironmentThemeDefinitions();
   const projectThemesEnabled = useClientSettings((settings) => settings.projectThemesEnabled);
   const preview = useProjectThemePreview();
   const themeEditorOpen = useThemeEditorStore((store) => store.session !== null);
   const lastResolvedRef = useRef<WindowThemeContextValue | null>(null);
 
-  const appThemeId = resolveAppThemeId(theme, themeHalves, resolvedTheme);
-  const requestedAppearance = resolveRequestedAppearance(appearanceMode, systemDark);
   const activePreview = themeEditorOpen ? null : preview;
-  const effectiveProjectThemeId =
-    activePreview !== null ? activePreview.themeId : (project?.themeId ?? null);
-  const resolved = resolveWindowTheme({
-    appTheme: { themeId: appThemeId, appearance: resolvedTheme },
-    requestedAppearance,
-    enabled: activePreview !== null ? true : projectThemesEnabled,
-    projectThemeId: effectiveProjectThemeId,
-    appearancesOf: resolveThemeAppearances,
+  const { themeId, appearance, source } = useResolvedWindowTheme({
+    enabled: activePreview !== null || projectThemesEnabled,
+    projectThemeId: activePreview !== null ? activePreview.themeId : project?.themeId,
   });
-
-  const nextValue: WindowThemeContextValue = {
-    ...resolved,
-    projectName:
-      activePreview !== null
-        ? (activePreview.projectName ?? project?.title ?? null)
-        : (project?.title ?? null),
-    previewing: activePreview !== null,
-  };
+  const projectName = activePreview?.projectName ?? project?.title ?? null;
+  const previewing = activePreview !== null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the resolved per-project window theme to the DOM, desktop chrome, and cold-boot cache
   useEffect(() => {
-    if (loading && activePreview === null && lastResolvedRef.current !== null) {
+    if (loading && !previewing && lastResolvedRef.current !== null) {
       return;
     }
+    const nextValue = { themeId, appearance, source, projectName, previewing };
     lastResolvedRef.current = nextValue;
     setMainWindowThemeOverride(nextValue, { suppressTransitions: true });
-    if (activePreview === null) {
+    if (!previewing) {
       persistLastWindowTheme(
         pathname,
-        projectThemesEnabled && nextValue.source === "project" ? nextValue.themeId : null,
+        projectThemesEnabled && source === "project" ? themeId : null,
       );
     }
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- customThemes and environmentThemes invalidate resolved palette lookups
   }, [
     loading,
-    activePreview,
     pathname,
     projectThemesEnabled,
-    nextValue.themeId,
-    nextValue.appearance,
-    nextValue.source,
-    nextValue.projectName,
-    nextValue.previewing,
-    customThemes,
-    environmentThemes,
+    themeId,
+    appearance,
+    source,
+    projectName,
+    previewing,
   ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the main window project override if the app shell unmounts

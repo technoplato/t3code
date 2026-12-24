@@ -9,7 +9,6 @@ import { msg } from "gt-react";
 import type { MessageResolver } from "./i18n/messages";
 import {
   canonicalizeThemeDefinition as canonicalizeSharedThemeDefinition,
-  createVividThemeColors,
   formatThemeColorNumber,
   getDefaultThemeColors,
   getStandardThemeColors,
@@ -22,7 +21,6 @@ import {
   themeRelativeLuminance,
   themeRgbToHexColor,
   themeColorToHex,
-  toCanonicalThemeColor,
   THEME_BLACK_FOREGROUND,
   THEME_WHITE_FOREGROUND,
   type ThemeRgbColor,
@@ -31,7 +29,6 @@ import {
   getThemeColorsForMode,
   getThemeModes,
   isRecord,
-  isReservedThemeId,
   isThemeAppearance,
   isThemeCss,
   isThemeId,
@@ -130,7 +127,6 @@ const LEGACY_T3_CHAT_DARK_THEME_ID = "t3-chat-dark";
 export const ThemePreference = Schema.String;
 export type ThemePreference = typeof ThemePreference.Type;
 
-const THEME_COLOR_ROLE_SET: ReadonlySet<string> = new Set(THEME_COLOR_ROLES);
 export type ThemePreferenceMode = ThemeAppearance | "system";
 
 const customThemeListeners = new Set<() => void>();
@@ -791,9 +787,11 @@ export function applyThemeColorPreview(
   setThemePreviewAppearance(appearance);
 }
 
-export function resolveThemeAppearances(themeId: string): ReadonlyArray<ThemeAppearance> | null {
+export function resolveThemeAppearances(
+  themeId: string,
+  definition: ThemeDefinition | null = getThemeDefinition(themeId),
+): ReadonlyArray<ThemeAppearance> | null {
   if (themeId === "t3-code") return ["light", "dark"];
-  const definition = getThemeDefinition(themeId);
   return definition ? getThemeModes(definition) : null;
 }
 
