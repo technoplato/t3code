@@ -339,7 +339,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                       } satisfies ClaudeCapabilitiesProbe,
                     };
                   }
-                  return yield* Effect.fail(error);
+                  return yield* error;
                 }),
               ),
             ),

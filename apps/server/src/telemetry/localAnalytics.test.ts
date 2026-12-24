@@ -64,7 +64,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("LocalAnalytics",
         const serverConfigLayer = ServerConfig.ServerConfig.layerTest(process.cwd(), {
           prefix: "t3-local-ana-",
         });
-        const stateDir = yield* Effect.gen(function* () {
+        yield* Effect.gen(function* () {
           const config = yield* ServerConfig.ServerConfig;
           const analytics = yield* AnalyticsService.AnalyticsService;
           // Upstream tier is off, and ingest host defaults to https://ingest.t3.codes.
@@ -94,7 +94,39 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("LocalAnalytics",
             }),
           );
           yield* analytics.flush;
-          return config.stateDir;
+
+          // Zero requests ever left to upstream https://ingest.t3.codes.
+          expect(upstreamRequests).toEqual([]);
+
+          const analyticsDir = path.join(config.stateDir, LOCAL_ANALYTICS_DIR_NAME);
+          const files = yield* fs.readDirectory(analyticsDir);
+          expect(files.length).toBe(1);
+          const raw = yield* fs.readFileString(path.join(analyticsDir, files[0]!));
+          const rows = raw
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line) as LocalAnalyticsEventRecord);
+          expect(rows.map((r) => r.event)).toEqual([
+            "client.connected",
+            "feature.used",
+            "client.disconnected",
+          ]);
+          expect(rows[0]?.properties).toMatchObject({
+            surface: "mobile",
+            deviceModel: "Apple Vision Pro",
+            connectionMethod: "tailscale",
+          });
+          expect(rows[1]?.properties).toMatchObject({
+            feature: "terminal.open",
+            surface: "mobile",
+            deviceModel: "iPhone 17 Pro Max",
+            clientOs: "iOS",
+          });
+          expect(rows[2]?.properties).toMatchObject({
+            surface: "mobile",
+            deviceModel: "Apple Vision Pro",
+            durationSeconds: 185,
+          });
         }).pipe(
           Effect.provide(
             AnalyticsService.layer.pipe(
@@ -119,39 +151,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("LocalAnalytics",
             ),
           ),
         );
-
-        // Zero requests ever left to upstream https://ingest.t3.codes.
-        expect(upstreamRequests).toEqual([]);
-
-        const analyticsDir = path.join(stateDir, LOCAL_ANALYTICS_DIR_NAME);
-        const files = yield* fs.readDirectory(analyticsDir);
-        expect(files.length).toBe(1);
-        const raw = yield* fs.readFileString(path.join(analyticsDir, files[0]!));
-        const rows = raw
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as LocalAnalyticsEventRecord);
-        expect(rows.map((r) => r.event)).toEqual([
-          "client.connected",
-          "feature.used",
-          "client.disconnected",
-        ]);
-        expect(rows[0]?.properties).toMatchObject({
-          surface: "mobile",
-          deviceModel: "Apple Vision Pro",
-          connectionMethod: "tailscale",
-        });
-        expect(rows[1]?.properties).toMatchObject({
-          feature: "terminal.open",
-          surface: "mobile",
-          deviceModel: "iPhone 17 Pro Max",
-          clientOs: "iOS",
-        });
-        expect(rows[2]?.properties).toMatchObject({
-          surface: "mobile",
-          deviceModel: "Apple Vision Pro",
-          durationSeconds: 185,
-        });
       }),
   );
 
