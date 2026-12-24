@@ -178,8 +178,428 @@ index 76b2199c2d3f879463fed5d2bd49038b0428a2e7..f0c2e9c4054822a2a753ef730cf3f0b6
    if #available(iOS 18.0, *) {
      env["isActivityUpdateReduced"] = environment.isActivityUpdateReduced
      env["activityFamily"] = "\(environment.activityFamily)"
+diff --git a/ios/Widgets/AgentActivityCard.swift b/ios/Widgets/AgentActivityCard.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..e21a1111fb9c9913f5504f49e2a547397f27056d
+--- /dev/null
++++ b/ios/Widgets/AgentActivityCard.swift
+@@ -0,0 +1,414 @@
++import ExpoModulesCore
++import os
++import SwiftUI
++import WidgetKit
++
++/**
++ The Live Activity of `apps/mobile/src/widgets/AgentActivity.tsx`, drawn without its layout script (#3725).
++
++ Every push makes iOS draw the card about nine times for each of its hosts (phone, Watch, Mac). Through the
++ script each of those drawings ran all sections in JavaScriptCore and built one type-erased Expo view for each
++ text, spacer and modifier. That work took most of the 1.5 J an update cost on a locked iPhone.
++
++ The stacks, modifiers and their order are the script's own, so the pixels are too. Change both together:
++ `agentActivityCard.test.ts` fails when the script changes. Props this file cannot read go to the script.
++ */
++struct AgentActivityCard: View {
++  enum Section {
++    case banner, bannerSmall, compactLeading, compactTrailing, minimal, expandedLeading, expandedBottom
++  }
++
++  @Environment(\.colorScheme) private var colorScheme
++  @Environment(\.isLuminanceReduced) private var isLuminanceReduced
++  @Environment(\.widgetRenderingMode) private var widgetRenderingMode
++
++  let state: AgentActivityState
++  let isStale: Bool
++  let section: Section
++
++  var body: some View {
++    let look = AgentActivityLook(
++      isLight: colorScheme == .light,
++      isDimmed: isLuminanceReduced,
++      isMonochrome: widgetRenderingMode == .accented || widgetRenderingMode == .vibrant
++    )
++    let card = AgentActivityContent(state: state, isStale: isStale)
++    switch section {
++    case .banner: AgentActivityBanner(card: card, look: look)
++    case .bannerSmall: AgentActivityBannerSmall(card: card, look: look)
++    case .compactLeading:
++      AgentActivityLogo(height: 14, style: look.tint(card.hero?.phase)).link(card.link)
++    case .compactTrailing: AgentActivityCompactTrailing(card: card, look: look)
++    case .minimal:
++      if let hero = card.hero {
++        AgentActivityGlyph(phase: hero.phase, size: 13, style: look.tint(hero.phase)).link(card.link)
++      } else {
++        AgentActivityLogo(height: 11, style: look.tint(nil)).link(card.link)
++      }
++    case .expandedLeading: AgentActivityExpandedLeading(card: card, look: look)
++    case .expandedBottom: AgentActivityExpandedBottom(card: card, look: look)
++    }
++  }
++}
++
++// MARK: - What the card says
++
++struct AgentActivityState: Decodable {
++  enum Phase: String, Decodable {
++    case starting, running, completed, failed, stale
++    case waitingForApproval = "waiting_for_approval"
++    case waitingForInput = "waiting_for_input"
++
++    var needsAttention: Bool { self == .waitingForApproval || self == .waitingForInput }
++
++    var priority: Int {
++      switch self {
++      case .waitingForApproval, .waitingForInput: 0
++      case .failed: 1
++      case .running, .starting: 2
++      case .completed, .stale: 3
++      }
++    }
++
++    var symbol: String {
++      switch self {
++      case .waitingForApproval: "exclamationmark.circle.fill"
++      case .waitingForInput: "questionmark.circle.fill"
++      case .failed: "xmark.octagon.fill"
++      case .completed: "checkmark.circle.fill"
++      case .starting: "circle.dotted"
++      case .stale: "clock.arrow.circlepath"
++      case .running: "circle.dashed"
++      }
++    }
++  }
++
++  struct Row: Decodable {
++    let projectTitle: String
++    let threadTitle: String
++    var phase: Phase
++    var status: String
++    let deepLink: String
++  }
++
++  /// Translated copy; an activity updated by a push has none and falls back to English.
++  struct Copy: Decodable {
++    let outOfDate: String
++    let failed: String
++    let done: String
++    let workFailed: String
++    let workCompleted: String
++    let statusOutOfDate: String
++    let approval: String
++    let input: String
++    let activeAgents: [String: String]
++    let active: [String: String]
++    let needAttention: [String: String]
++  }
++
++  let text: Copy?
++  let activeCount: Int
++  let urlScheme: String?
++  let activities: [Row]
++
++  private static let last = OSAllocatedUnfairLock<(props: String, state: AgentActivityState?)?>(initialState: nil)
++
++  /// iOS asks for every section of one update in turn, so the last props are read once.
++  static func read(name: String, props: String?) -> AgentActivityState? {
++    guard name == "AgentActivity", let props else { return nil }
++    if let hit = last.withLock({ $0?.props == props ? $0 : nil }) { return hit.state }
++    let state = try? JSONDecoder().decode(AgentActivityState.self, from: Data(props.utf8))
++    last.withLock { $0 = (props, state) }
++    return state
++  }
++}
++
++/// Everything the sections share, worked out as the script does.
++struct AgentActivityContent {
++  let rows: [AgentActivityState.Row]
++  let attention: AgentActivityState.Row?
++  let failed: AgentActivityState.Row?
++  let hero: AgentActivityState.Row?
++  let allDone: Bool
++  let isStale: Bool
++  let activeCount: Int
++  let agentsLabel: String
++  let attentionSuffix: String
++  let activeLabel: String
++  let compactLabel: String
++  let link: URL?
++
++  var showsCompactGlyph: Bool { attention == nil && failed == nil && !allDone && !isStale }
++
++  init(state: AgentActivityState, isStale: Bool) {
++    let text = state.text
++    // Rows still under way go stale after the expiry, so they cannot claim agents still work.
++    let activities = !isStale ? state.activities : state.activities.map { row in
++      guard row.phase != .completed, row.phase != .failed else { return row }
++      var row = row
++      row.phase = .stale
++      row.status = text?.outOfDate ?? "Out of date"
++      return row
++    }
++    rows = (0...3).flatMap { priority in activities.filter { $0.phase.priority == priority } }
++
++    let waiting = activities.filter(\.phase.needsAttention)
++    attention = waiting.first
++    failed = activities.first { $0.phase == .failed }
++    hero = attention ?? failed ?? rows.first
++    self.isStale = isStale
++    activeCount = state.activeCount
++    allDone = state.activeCount == 0
++
++    let count = String(state.activeCount)
++    if allDone {
++      agentsLabel = failed != nil
++        ? (text?.workFailed ?? "Agent work failed")
++        : (text?.workCompleted ?? "Agent work completed")
++      activeLabel = failed != nil ? (text?.failed ?? "Failed") : (text?.done ?? "Done")
++    } else if isStale {
++      agentsLabel = text?.statusOutOfDate ?? "Agent status out of date"
++      activeLabel = text?.outOfDate ?? "Out of date"
++    } else {
++      agentsLabel = text?.activeAgents[count] ?? "\(count) active \(state.activeCount == 1 ? "agent" : "agents")"
++      activeLabel = text?.active[count] ?? "\(count) active"
++    }
++    attentionSuffix = waiting.isEmpty
++      ? ""
++      : text?.needAttention[String(waiting.count)] ?? "\(waiting.count) need\(waiting.count == 1 ? "s" : "") attention"
++    compactLabel = switch (attention?.phase, failed) {
++    case (.waitingForApproval, _): text?.approval ?? "Approval"
++    case (.some, _): text?.input ?? "Input"
++    case (nil, .some): text?.failed ?? "Failed"
++    case (nil, nil): activeLabel
++    }
++
++    let path = (attention ?? rows.first)?.deepLink ?? ""
++    let scheme = state.urlScheme.flatMap { $0.isEmpty ? nil : $0 } ?? "t3code"
++    link = path.hasPrefix("/") && !path.hasPrefix("//")
++      ? try? URL.convert(from: "\(scheme)://\(path.dropFirst())", appContext: WidgetsContext.shared.context)
++      : nil
++  }
++}
++
++// MARK: - How it looks
++
++struct AgentActivityLook {
++  let isLight: Bool
++  let isDimmed: Bool
++  let isMonochrome: Bool
++
++  static let primary = AnyShapeStyle(HierarchicalShapeStyle.primary)
++  static let secondary = AnyShapeStyle(HierarchicalShapeStyle.secondary)
++  private static let approval = colors(light: "#d97706", dark: "#fcd34d")
++  private static let input = colors(light: "#4f46e5", dark: "#a5b4fc")
++  private static let failed = colors(light: "#dc2626", dark: "#fca5a5")
++  private static let completed = colors(light: "#059669", dark: "#6ee7b7")
++  private static let working = colors(light: "#0284c7", dark: "#7dd3fc")
++
++  func tint(_ phase: AgentActivityState.Phase?) -> AnyShapeStyle {
++    if isDimmed { return Self.secondary }
++    if isMonochrome { return Self.primary }
++    let colors: (light: AnyShapeStyle, dark: AnyShapeStyle)
++    switch phase {
++    case .waitingForApproval: colors = Self.approval
++    case .waitingForInput: colors = Self.input
++    case .failed: colors = Self.failed
++    case .completed: colors = Self.completed
++    case .stale: return Self.secondary
++    case .starting, .running, nil: colors = Self.working
++    }
++    return isLight ? colors.light : colors.dark
++  }
++
++  /// The conversion the script's colours go through.
++  private static func colors(light: String, dark: String) -> (light: AnyShapeStyle, dark: AnyShapeStyle) {
++    let style = { (hex: String) in AnyShapeStyle((try? Color.convert(from: hex)) ?? .primary) }
++    return (style(light), style(dark))
++  }
++}
++
++private extension View {
++  @ViewBuilder
++  func link(_ url: URL?) -> some View {
++    if let url { widgetURL(url) } else { self }
++  }
++}
++
++private struct AgentActivityLogo: View {
++  let height: CGFloat
++  let style: AnyShapeStyle
++
++  var body: some View {
++    HStack { Image("T3Mark").resizable() }
++      .frame(width: height * 1.5, height: height)
++      .foregroundStyle(style)
++  }
++}
++
++private struct AgentActivityGlyph: View {
++  let phase: AgentActivityState.Phase
++  let size: CGFloat
++  let style: AnyShapeStyle
++
++  var body: some View {
++    HStack { Image(systemName: phase.symbol).resizable() }
++      .frame(width: size, height: size)
++      .foregroundStyle(style)
++  }
++}
++
++private struct AgentActivityRow: View {
++  let row: AgentActivityState.Row
++  let look: AgentActivityLook
++
++  var body: some View {
++    HStack(alignment: .center, spacing: 7) {
++      Text(row.threadTitle)
++        .font(.system(size: 13, weight: .semibold))
++        .foregroundStyle(AgentActivityLook.primary)
++        .lineLimit(1)
++      Text(row.projectTitle)
++        .font(.system(size: 11))
++        .foregroundStyle(AgentActivityLook.secondary)
++        .lineLimit(1)
++      Spacer(minLength: 8)
++      Text(row.status)
++        .font(.system(size: 11, weight: .semibold))
++        .foregroundStyle(look.tint(row.phase))
++        .layoutPriority(1)
++    }
++  }
++}
++
++private struct AgentActivityRows: View {
++  let rows: ArraySlice<AgentActivityState.Row>
++  let look: AgentActivityLook
++
++  var body: some View {
++    ForEach(rows.indices, id: \.self) { AgentActivityRow(row: rows[$0], look: look) }
++  }
++}
++
++private struct AgentActivityBanner: View {
++  let card: AgentActivityContent
++  let look: AgentActivityLook
++
++  private var glass: Color? {
++    if #available(iOS 26.0, *) { .clear } else { nil }
++  }
++
++  var body: some View {
++    VStack(alignment: .leading, spacing: 6) {
++      ZStack {
++        HStack(alignment: .center, spacing: 0) {
++          AgentActivityLogo(height: 13, style: AgentActivityLook.primary)
++          Spacer(minLength: 0)
++        }
++        HStack(alignment: .center, spacing: 6) {
++          Spacer(minLength: 0)
++          Text(card.agentsLabel)
++            .font(.system(size: 13, weight: .semibold))
++            .foregroundStyle(card.allDone ? look.tint(card.hero?.phase) : AgentActivityLook.primary)
++            .lineLimit(1)
++          if !card.attentionSuffix.isEmpty {
++            Text(verbatim: "·")
++              .font(.system(size: 13))
++              .foregroundStyle(AgentActivityLook.secondary)
++            Text(card.attentionSuffix)
++              .font(.system(size: 13, weight: .semibold))
++              .foregroundStyle(look.tint(card.hero?.phase))
++              .lineLimit(1)
++          }
++          Spacer(minLength: 0)
++        }
++      }
++      AgentActivityRows(rows: card.rows.prefix(5), look: look)
++    }
++    .padding(14)
++    .activityBackgroundTint(glass)
++    .link(card.link)
++  }
++}
++
++private struct AgentActivityBannerSmall: View {
++  let card: AgentActivityContent
++  let look: AgentActivityLook
++
++  var body: some View {
++    VStack(alignment: .leading, spacing: 5) {
++      HStack(alignment: .center, spacing: 7) {
++        AgentActivityLogo(height: 14, style: AgentActivityLook.primary)
++        Text(card.attentionSuffix.isEmpty ? card.activeLabel : card.attentionSuffix)
++          .font(.system(size: 13, weight: .bold))
++          .foregroundStyle(look.tint(card.hero?.phase))
++          .lineLimit(1)
++        Spacer(minLength: 6)
++      }
++      if let row = card.rows.first {
++        HStack(alignment: .center, spacing: 7) {
++          Text(row.threadTitle)
++            .font(.system(size: 12, weight: .semibold))
++            .foregroundStyle(AgentActivityLook.primary)
++            .lineLimit(1)
++          Spacer(minLength: 6)
++          Text(row.status)
++            .font(.system(size: 11))
++            .foregroundStyle(look.tint(row.phase))
++        }
++      }
++    }
++    .padding(10)
++  }
++}
++
++private struct AgentActivityCompactTrailing: View {
++  let card: AgentActivityContent
++  let look: AgentActivityLook
++
++  var body: some View {
++    // Working agents show the thread list's glyph alone; words mean attention or an outcome.
++    if card.showsCompactGlyph {
++      let phase = card.hero?.phase ?? .running
++      HStack { AgentActivityGlyph(phase: phase, size: 14, style: look.tint(phase)) }
++        .accessibilityElement(children: .ignore)
++        .accessibilityLabel(card.agentsLabel)
++        .link(card.link)
++    } else {
++      Text(card.compactLabel)
++        .font(.system(size: 11, weight: .semibold))
++        .foregroundStyle(look.tint(card.hero?.phase))
++        .lineLimit(1)
++        .minimumScaleFactor(0.5)
++        .link(card.link)
++    }
++  }
++}
++
++private struct AgentActivityExpandedLeading: View {
++  let card: AgentActivityContent
++  let look: AgentActivityLook
++
++  var body: some View {
++    HStack(alignment: .center, spacing: 5) {
++      AgentActivityLogo(height: 15, style: look.tint(card.hero?.phase))
++      Text(card.allDone || card.isStale ? card.activeLabel : String(card.activeCount))
++        .font(.system(size: 13, weight: .bold))
++        .foregroundStyle(look.tint(card.hero?.phase))
++    }
++    .padding(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 0))
++  }
++}
++
++private struct AgentActivityExpandedBottom: View {
++  let card: AgentActivityContent
++  let look: AgentActivityLook
++
++  var body: some View {
++    VStack(alignment: .leading, spacing: 5) {
++      AgentActivityRows(rows: card.rows.prefix(3), look: look)
++    }
++    .padding(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
++    .link(card.link)
++  }
++}
 diff --git a/ios/Widgets/WidgetLiveActivity.swift b/ios/Widgets/WidgetLiveActivity.swift
-index 4d135c4e4eb1f846315654ed9d835a935d120d42..dae47445b27516fa2464a25b68bddc8f6dec3e1e 100644
+index 4d135c4e4eb1f846315654ed9d835a935d120d42..c9e24577b381da88649bd49e2e643132cc208ade 100644
 --- a/ios/Widgets/WidgetLiveActivity.swift
 +++ b/ios/Widgets/WidgetLiveActivity.swift
 @@ -19,53 +19,41 @@ struct LiveActivityAttributes: ActivityAttributes {
@@ -244,16 +664,71 @@ index 4d135c4e4eb1f846315654ed9d835a935d120d42..dae47445b27516fa2464a25b68bddc8f
        }
        if let url = context.attributes.url.flatMap(URL.init(string:)) {
          return island.widgetURL(url)
-@@ -77,11 +65,16 @@ public struct WidgetLiveActivity: Widget {
+@@ -76,12 +64,71 @@ public struct WidgetLiveActivity: Widget {
+   }
  }
  
++/// Draws AgentActivity in plain SwiftUI; any other activity through its layout script.
  private struct LiveActivitySectionView: View {
-+  @Environment(\.self) var env
    let context: ActivityViewContext<LiveActivityAttributes>
 -  let nodes: [String: Any]
    let sectionName: String
  
++  private var section: AgentActivityCard.Section? {
++    switch sectionName {
++    case "compactLeading": .compactLeading
++    case "compactTrailing": .compactTrailing
++    case "minimal": .minimal
++    case "expandedLeading": .expandedLeading
++    case "expandedBottom": .expandedBottom
++    default: nil
++    }
++  }
++
    var body: some View {
++    if let state = AgentActivityState.read(name: context.state.name, props: context.state.props) {
++      if let section {
++        AgentActivityCard(state: state, isStale: context.isStale, section: section)
++      }
++    } else {
++      ScriptedLiveActivitySectionView(context: context, sectionName: sectionName)
++    }
++  }
++}
++
++private struct LiveActivityBannerView: View {
++  let context: ActivityViewContext<LiveActivityAttributes>
++
++  var body: some View {
++    if let state = AgentActivityState.read(name: context.state.name, props: context.state.props) {
++      if #available(iOS 18.0, *) {
++        AgentActivityFamilyBanner(state: state, isStale: context.isStale)
++      } else {
++        AgentActivityCard(state: state, isStale: context.isStale, section: .banner)
++      }
++    } else {
++      ScriptedLiveActivityBannerView(context: context)
++    }
++  }
++}
++
++@available(iOS 18.0, *)
++private struct AgentActivityFamilyBanner: View {
++  @Environment(\.activityFamily) private var activityFamily
++  let state: AgentActivityState
++  let isStale: Bool
++
++  var body: some View {
++    AgentActivityCard(state: state, isStale: isStale, section: activityFamily == .small ? .bannerSmall : .banner)
++  }
++}
++
++private struct ScriptedLiveActivitySectionView: View {
++  @Environment(\.self) var env
++  let context: ActivityViewContext<LiveActivityAttributes>
++  let sectionName: String
++
++  var body: some View {
 +    let nodes = getLiveActivityNodes(
 +      forName: context.state.name,
 +      props: context.state.props,
@@ -262,10 +737,12 @@ index 4d135c4e4eb1f846315654ed9d835a935d120d42..dae47445b27516fa2464a25b68bddc8f
      if let node = nodes[sectionName] as? [String: Any] {
        WidgetsDynamicView(name: context.activityID, kind: .liveActivity, node: node)
      } else {
-@@ -91,10 +84,17 @@ private struct LiveActivitySectionView: View {
+@@ -90,11 +137,18 @@ private struct LiveActivitySectionView: View {
+   }
  }
  
- private struct LiveActivityBannerView: View {
+-private struct LiveActivityBannerView: View {
++private struct ScriptedLiveActivityBannerView: View {
 +  // Read inside the rendered view: Widget-level values do not include the
 +  // presentation's color scheme, rendering mode, or reduced-luminance state.
 +  @Environment(\.self) var env
