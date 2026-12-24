@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import indexHtml from "../index.html?raw";
 import {
+  BLACK_FLAG_THEME,
   CUSTOM_THEMES_STORAGE_KEY,
   getThemeColorsForMode,
   invalidateCustomThemes,
   isKnownThemePreference,
   resolveThemeAppearance,
+  SCRIBE_THEME,
   T3_CHAT_THEME,
   EMBER_THEME,
   GROVE_THEME,
@@ -38,6 +40,7 @@ function runBootScript(options: {
   storage?: Record<string, string>;
   storageThrows?: boolean;
   prefersDark: boolean;
+  pathname?: string;
 }): BootResult {
   const classes = new Set<string>();
   const bootVariables: Record<string, string> = {};
@@ -71,6 +74,7 @@ function runBootScript(options: {
     querySelectorAll: (selector: string) => (selector === 'meta[name="theme-color"]' ? [meta] : []),
   };
   const fakeWindow = {
+    location: options.pathname ? { pathname: options.pathname } : undefined,
     localStorage: {
       getItem: (key: string): string | null => {
         if (options.storageThrows) throw new Error("storage blocked");
@@ -192,6 +196,16 @@ describe("index.html boot script", () => {
       storage: { [THEME_STORAGE_KEY]: "dark" },
       prefersDark: false,
     },
+    {
+      name: "Black Flag defaults to dark when no explicit appearance mode is stored",
+      storage: { [THEME_STORAGE_KEY]: "black-flag" },
+      prefersDark: false,
+    },
+    {
+      name: "Gilded Plum defaults to dark when no explicit appearance mode is stored",
+      storage: { [THEME_STORAGE_KEY]: "scribe" },
+      prefersDark: false,
+    },
   ];
 
   it.each(parityCases)("matches the runtime appearance: $name", ({ storage, prefersDark }) => {
@@ -200,8 +214,15 @@ describe("index.html boot script", () => {
   });
 
   it("keeps every built-in boot splash in sync with the real palettes", () => {
-    for (const theme of [T3_CHAT_THEME, GROVE_THEME, OCEAN_THEME, EMBER_THEME, IRIS_THEME]) {
-      expect(theme.appearance).toBe("light");
+    for (const theme of [
+      T3_CHAT_THEME,
+      GROVE_THEME,
+      OCEAN_THEME,
+      EMBER_THEME,
+      IRIS_THEME,
+      BLACK_FLAG_THEME,
+      SCRIBE_THEME,
+    ]) {
       for (const mode of ["light", "dark"] as const) {
         const colors = getThemeColorsForMode(theme, mode);
         expect(colors).not.toBeNull();
@@ -221,5 +242,34 @@ describe("index.html boot script", () => {
         expect(boot.metaContent).toBe(colors!.chrome);
       }
     }
+  });
+
+  it("applies the cached project window theme only when the cold-launch path matches", () => {
+    const lastWindowTheme = JSON.stringify({
+      path: "/env-1/thread-1",
+      themeId: "black-flag",
+    });
+    const matched = runBootScript({
+      storage: {
+        [THEME_STORAGE_KEY]: "iris",
+        [THEME_APPEARANCE_MODE_STORAGE_KEY]: "dark",
+        "t3code:last-window-theme:v1": lastWindowTheme,
+      },
+      prefersDark: true,
+      pathname: "/env-1/thread-1",
+    });
+    expect(matched.themeId).toBe("black-flag");
+    expect(matched.backgroundColor).toBe(BLACK_FLAG_THEME.colors.chrome);
+
+    const mismatched = runBootScript({
+      storage: {
+        [THEME_STORAGE_KEY]: "iris",
+        [THEME_APPEARANCE_MODE_STORAGE_KEY]: "dark",
+        "t3code:last-window-theme:v1": lastWindowTheme,
+      },
+      prefersDark: true,
+      pathname: "/env-1/thread-2",
+    });
+    expect(mismatched.themeId).toBe("iris");
   });
 });

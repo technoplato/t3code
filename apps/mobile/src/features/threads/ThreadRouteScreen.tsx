@@ -39,7 +39,14 @@ import {
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
 } from "@t3tools/contracts/auth";
-import { EnvironmentId, MessageId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -103,6 +110,8 @@ import {
   stagePendingTerminalLaunch,
 } from "../terminal/terminalLaunchContext";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
+import { ProjectThemeScope } from "../settings/appearance/AppearancePreferencesProvider";
+import { useNewTaskFlow } from "./new-task-flow-provider";
 import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./ThreadScreenHost";
 import { draftRouteIdentity } from "./thread-route-state";
 import { NewTaskDraftRouteScreen, type NewTaskDraftRouteParams } from "./NewTaskDraftRouteScreen";
@@ -485,17 +494,49 @@ function ReopenedThreadClose(props: {
 }
 
 export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
+  const draft = props.route.params?.draft;
+  const flow = useNewTaskFlow();
+  const liveEnvironmentIdRaw = draft ? null : firstRouteParam(props.route.params?.environmentId);
+  const liveThreadIdRaw = draft ? null : firstRouteParam(props.route.params?.threadId);
+  const liveShell = useQuietThreadShell(
+    liveEnvironmentIdRaw !== null && liveThreadIdRaw !== null
+      ? {
+          environmentId: EnvironmentId.make(liveEnvironmentIdRaw),
+          threadId: ThreadId.make(liveThreadIdRaw),
+        }
+      : null,
+  );
+  const draftEnvironmentIdRaw = draft ? firstRouteParam(draft.environmentId) : null;
+  const draftProjectIdRaw = draft ? firstRouteParam(draft.projectId) : null;
+  const projectRef: ScopedProjectRef | null = draft
+    ? flow.selectedProject !== null
+      ? {
+          environmentId: flow.selectedProject.environmentId,
+          projectId: flow.selectedProject.id,
+        }
+      : draftEnvironmentIdRaw !== null && draftProjectIdRaw !== null
+        ? {
+            environmentId: EnvironmentId.make(draftEnvironmentIdRaw),
+            projectId: ProjectId.make(draftProjectIdRaw),
+          }
+        : null
+    : liveShell !== null
+      ? { environmentId: liveShell.environmentId, projectId: liveShell.projectId }
+      : null;
+
   return (
-    <ThreadScreenHost>
-      {props.route.params?.draft ? (
-        <NewTaskDraftRouteScreen
-          key={draftRouteIdentity(props.route.params.draft)}
-          route={{ ...props.route, params: props.route.params.draft }}
-        />
-      ) : (
-        <LiveThreadRouteController {...props} />
-      )}
-    </ThreadScreenHost>
+    <ProjectThemeScope projectRef={projectRef}>
+      <ThreadScreenHost>
+        {draft ? (
+          <NewTaskDraftRouteScreen
+            key={draftRouteIdentity(draft)}
+            route={{ ...props.route, params: draft }}
+          />
+        ) : (
+          <LiveThreadRouteController {...props} />
+        )}
+      </ThreadScreenHost>
+    </ProjectThemeScope>
   );
 }
 

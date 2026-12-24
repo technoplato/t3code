@@ -3,7 +3,12 @@ import * as Schema from "effect/Schema";
 import { IsoDateTime, NonBlankString, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { RepositoryIdentity, ThreadEnvMode } from "./environment.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { ProjectScript, ProjectTrackedFolders, ReceivedProjectIcon } from "./project.ts";
+import {
+  ProjectScript,
+  ProjectThemeId,
+  ProjectTrackedFolders,
+  ReceivedProjectIcon,
+} from "./project.ts";
 
 export const OrchestrationProjectShell = Schema.Struct({
   id: ProjectId,
@@ -19,6 +24,7 @@ export const OrchestrationProjectShell = Schema.Struct({
   autoPull: Schema.optional(Schema.Boolean),
   faviconPath: Schema.optional(Schema.NullOr(NonBlankString)),
   projectIcon: Schema.optional(Schema.NullOr(ReceivedProjectIcon)),
+  themeId: Schema.optional(Schema.NullOr(ProjectThemeId)),
   scripts: Schema.Array(ProjectScript),
   // Absent from older servers; that means a single-folder project.
   trackedFolders: Schema.optional(ProjectTrackedFolders),

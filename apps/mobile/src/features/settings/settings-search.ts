@@ -51,6 +51,8 @@ const SETTINGS_SEARCH_TERMS = {
   SettingsAppearance: [
     msg("Color scheme"),
     msg("Themes"),
+    msg("Project themes"),
+    msg({ context: "settings search keyword" })`window theme`,
     msg({ context: "settings search keyword" })`show usage consumed`,
     msg({ context: "settings search keyword" })`usage limits`,
     msg({ context: "settings search keyword" })`usage bars`,

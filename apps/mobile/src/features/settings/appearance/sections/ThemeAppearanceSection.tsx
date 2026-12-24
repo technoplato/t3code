@@ -5,9 +5,12 @@ import Svg, { Circle, Defs, RadialGradient, Stop } from "react-native-svg";
 import { ScopedTheme, ScopedVariables } from "uniwind";
 
 import { mixThemePreviewBase, THEME_PREVIEW_RENDER_SPECS } from "@t3tools/shared/themePreview";
+import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 
 import { SymbolView } from "../../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../../components/ui/AppText";
+import { SettingsSection } from "../../components/SettingsSection";
+import { SettingsSwitchRow } from "../../components/SettingsSwitchRow";
 import {
   getMobileThemePreviewColors,
   MOBILE_THEME_OPTIONS,
@@ -26,9 +29,11 @@ const THEME_NAMES: Readonly<Record<string, string | Msg>> = {
   ocean: msg({ context: "color theme name" })`Ocean`,
   ember: msg({ context: "color theme name" })`Ember`,
   iris: msg({ context: "color theme name" })`Iris`,
+  "black-flag": msg({ context: "color theme name" })`Black Flag`,
+  scribe: msg({ context: "color theme name" })`Gilded Plum`,
 };
 
-function themeName(
+export function mobileThemeDisplayName(
   theme: { readonly id: string; readonly label: string },
   resolve: MessageResolver,
 ) {
@@ -47,10 +52,12 @@ const APPEARANCE_MODES: ReadonlyArray<{
 
 const previewPercentage = (value: number) => `${value * 100}%`;
 
-const PreviewOrb = memo(function PreviewOrb(props: {
+export const PreviewOrb = memo(function PreviewOrb(props: {
   readonly appearance: MobileThemeAppearance;
   readonly compact?: boolean;
-  readonly themeId: MobileThemeId;
+  readonly small?: boolean;
+  readonly themeId: string;
+  readonly extraThemes?: ReadonlyArray<ThemeDefinition>;
 }) {
   const idPrefix = useId().replaceAll(":", "");
   const accentGradientId = `${idPrefix}-accent-glow`;
@@ -60,7 +67,7 @@ const PreviewOrb = memo(function PreviewOrb(props: {
   const colors =
     props.themeId === "material-you" && palette
       ? { canvas: palette.surface, accent: palette.primary, messageAction: palette.tertiary }
-      : getMobileThemePreviewColors(props.themeId, props.appearance);
+      : getMobileThemePreviewColors(props.themeId, props.appearance, props.extraThemes);
   const spec = THEME_PREVIEW_RENDER_SPECS[props.appearance];
   const accentRadius = Math.hypot(
     Math.max(spec.accent.center[0], 1 - spec.accent.center[0]),
@@ -72,7 +79,7 @@ const PreviewOrb = memo(function PreviewOrb(props: {
   );
   return (
     <View
-      className={`${props.compact ? "size-14" : "size-16"} overflow-hidden rounded-full border`}
+      className={`${props.small ? "size-7" : props.compact ? "size-14" : "size-16"} overflow-hidden rounded-full border`}
       style={{
         borderColor:
           props.appearance === "dark" ? "rgba(255, 255, 255, 0.14)" : "rgba(0, 0, 0, 0.1)",
@@ -316,6 +323,8 @@ export function ThemeAppearanceSection() {
   const m = useMessages();
   const {
     isReady,
+    projectThemesEnabled,
+    setProjectThemesEnabled,
     setThemeIdForAppearance,
     setThemeIdForBothAppearances,
     setThemeMode,
@@ -352,7 +361,7 @@ export function ThemeAppearanceSection() {
             <ThemeCard
               disabled={!isReady}
               key={theme.id}
-              label={themeName(theme, m)}
+              label={mobileThemeDisplayName(theme, m)}
               darkSelected={theme.id === themeIds.dark}
               lightSelected={theme.id === themeIds.light}
               onSelect={(appearance) => setThemeIdForAppearance(appearance, theme.id)}
@@ -362,6 +371,17 @@ export function ThemeAppearanceSection() {
           ))}
         </View>
       </View>
+
+      <SettingsSection title={gt`Project themes`}>
+        <SettingsSwitchRow
+          disabled={!isReady}
+          icon="paintbrush"
+          label={gt`Match project theme`}
+          subtitle={gt`Theme each screen to match its open project.`}
+          onValueChange={setProjectThemesEnabled}
+          value={projectThemesEnabled}
+        />
+      </SettingsSection>
     </View>
   );
 }

@@ -5,12 +5,14 @@ import {
   PROJECT_ICON_COLORS,
   flattenThemeColor,
   getMobileThemeVariables,
+  resolveMobileThemeVariables,
   type MobileThemeAppearance,
   type MobileThemeVariables,
   themeColorWithAlpha,
   themeColorWithContrast,
 } from "@t3tools/shared/mobileTheme";
-import { useSyncExternalStore } from "react";
+import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
+import { createContext, useContext, useSyncExternalStore } from "react";
 import { Platform } from "nitro-ui-core";
 import { Appearance } from "nitro-ui-renderer";
 
@@ -88,7 +90,7 @@ const ANDROID_CARD_TEXT_ROLES = [
 /** Mirrors apps/mobile's mobileThemeVariables.ts Android chrome & card derivation. */
 function applyAndroidThemeVariables(
   variables: MobileThemeVariables,
-  themeId: ThemeId,
+  themeId: string,
   appearance: MobileThemeAppearance,
 ): MobileThemeVariables {
   const usesDefaultPalette = themeId === DEFAULT_MOBILE_THEME_ID || themeId === "material-you";
@@ -124,7 +126,7 @@ function applyAndroidThemeVariables(
 /** Mirrors apps/mobile's mobileThemeVariables.ts: the default light sidebar is the grey frame. */
 function applyIosThemeVariables(
   variables: MobileThemeVariables,
-  themeId: ThemeId,
+  themeId: string,
   appearance: MobileThemeAppearance,
 ): MobileThemeVariables {
   const usesDefaultPalette = themeId === DEFAULT_MOBILE_THEME_ID || themeId === "material-you";
@@ -158,20 +160,11 @@ function withVisibleSelection(variables: MobileThemeVariables): MobileThemeVaria
 }
 
 /** apps/mobile's theme tokens for a color theme, under the names Nitro's components use. */
-function buildTheme(themeId: ThemeId, appearance: MobileThemeAppearance) {
-  const baseVariables = getMobileThemeVariables(
-    themeId === "material-you" ? DEFAULT_MOBILE_THEME_ID : themeId,
-    appearance,
-  );
-  const systemPalettes = themeId === "material-you" ? readSystemColorPalettes() : null;
-  const resolved =
-    themeId === "material-you" && systemPalettes !== null
-      ? materialYouPaletteToMobileThemeVariables(
-          systemPalettes[appearance],
-          appearance,
-          baseVariables,
-        )
-      : baseVariables;
+function buildThemeFromVariables(
+  themeId: string,
+  appearance: MobileThemeAppearance,
+  resolved: MobileThemeVariables,
+) {
   // Material You keeps its palette's own selection roles, as it does in apps/mobile.
   const v =
     Platform.OS !== "android"
@@ -257,7 +250,26 @@ function buildTheme(themeId: ThemeId, appearance: MobileThemeAppearance) {
   };
 }
 
+function buildTheme(themeId: ThemeId, appearance: MobileThemeAppearance) {
+  const baseVariables = getMobileThemeVariables(
+    themeId === "material-you" ? DEFAULT_MOBILE_THEME_ID : themeId,
+    appearance,
+  );
+  const systemPalettes = themeId === "material-you" ? readSystemColorPalettes() : null;
+  const resolved =
+    themeId === "material-you" && systemPalettes !== null
+      ? materialYouPaletteToMobileThemeVariables(
+          systemPalettes[appearance],
+          appearance,
+          baseVariables,
+        )
+      : baseVariables;
+  return buildThemeFromVariables(themeId, appearance, resolved);
+}
+
 export type Theme = ReturnType<typeof buildTheme>;
+
+export const ProjectThemeContext = createContext<Theme | null>(null);
 
 const cache = new Map<string, Theme>();
 
@@ -269,6 +281,20 @@ export function themeFor(themeId: ThemeId, appearance: MobileThemeAppearance): T
     cache.set(key, theme);
   }
   return theme;
+}
+
+/** Resolves any built-in or published theme id for a project override; null if unknown. */
+export function resolveProjectTheme(
+  themeId: string,
+  appearance: MobileThemeAppearance,
+  extraThemes?: ReadonlyArray<ThemeDefinition>,
+): Theme | null {
+  if (themeId === DEFAULT_MOBILE_THEME_ID) {
+    return themeFor(DEFAULT_MOBILE_THEME_ID, appearance);
+  }
+  const variables = resolveMobileThemeVariables(themeId, appearance, extraThemes);
+  if (variables === null) return null;
+  return buildThemeFromVariables(themeId, appearance, variables);
 }
 
 const appearanceListeners = new Set<() => void>();
@@ -301,14 +327,18 @@ function getAppearance() {
   return observedAppearance ?? Appearance.getColorScheme();
 }
 
-/** The chosen color theme for the current appearance, like apps/mobile's per-appearance themes. */
+export function useAppAppearance(): MobileThemeAppearance {
+  return useSyncExternalStore(subscribeAppearance, getAppearance) === "dark" ? "dark" : "light";
+}
+
+/** The chosen color theme for the current appearance, or a scoped project override when inside one. */
 export function useTheme(): Theme {
-  const appearance =
-    useSyncExternalStore(subscribeAppearance, getAppearance) === "dark" ? "dark" : "light";
+  const override = useContext(ProjectThemeContext);
+  const appearance = useAppAppearance();
   const themeId = useAtomValue(preferencesAtom, (preferences) =>
     appearance === "dark" ? preferences.darkThemeId : preferences.lightThemeId,
   );
-  return themeFor(themeId, appearance);
+  return override ?? themeFor(themeId, appearance);
 }
 
 /** apps/mobile's projectMonogramColor: a stable hue from the project's name. */

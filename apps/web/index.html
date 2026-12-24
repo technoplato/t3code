@@ -122,6 +122,38 @@
               chrome: "oklch(0.225975 0.031062 293.741)",
             },
           },
+          "black-flag": {
+            light: {
+              background: "oklch(0.98 0.004 90)",
+              foreground: "oklch(0.18 0.005 260)",
+              accent: "oklch(0.36 0.018 250)",
+              chrome: "oklch(0.93 0.005 90)",
+            },
+            dark: {
+              background: "oklch(0.17 0.004 260)",
+              foreground: "oklch(0.935 0.007 90)",
+              accent: "oklch(0.8 0.022 245)",
+              chrome: "oklch(0 0 0)",
+            },
+          },
+          scribe: {
+            light: {
+              background: "oklch(0.972 0.014 84)",
+              foreground: "oklch(0.27 0.045 345)",
+              accent: "oklch(0.52 0.098 72)",
+              chrome: "oklch(0.925 0.024 76)",
+            },
+            dark: {
+              background: "oklch(0.215 0.022 352)",
+              foreground: "oklch(0.94 0.02 82)",
+              accent: "oklch(0.79 0.1 82)",
+              chrome: "oklch(0.165 0.028 338)",
+            },
+          },
+        };
+        const BUILT_IN_THEME_BASE_APPEARANCE = {
+          "black-flag": "dark",
+          scribe: "dark",
         };
         const BUILT_IN_THEME_MODES = Object.fromEntries(
           Object.entries(BUILT_IN_THEME_PALETTES).map(([id, palettes]) => [
@@ -138,12 +170,15 @@
           "ocean",
           "ember",
           "iris",
+          "black-flag",
+          "scribe",
           "t3-chat-dark",
           "t3-grove",
           "t3-ocean",
           "t3-ember",
           "t3-iris",
         ];
+        const LAST_WINDOW_THEME_STORAGE_KEY = "t3code:last-window-theme:v1";
         const setThemeColor = (color) => {
           for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
             meta.setAttribute("content", color);
@@ -248,7 +283,9 @@
             themeModes !== null;
           const theme = isKnownTheme && storedTheme ? storedTheme : "system";
           const isThemed = isKnownTheme && themeModes !== null;
-          const baseAppearance = customTheme ? customTheme.appearance : "light";
+          const baseAppearance = customTheme
+            ? customTheme.appearance
+            : (BUILT_IN_THEME_BASE_APPEARANCE[themeId] ?? "light");
           const systemMode = prefersDark ? "dark" : "light";
           const storedAppearanceMode = window.localStorage.getItem(
             THEME_APPEARANCE_MODE_STORAGE_KEY,
@@ -302,7 +339,7 @@
               : themeModes.includes(appearanceMode)
                 ? appearanceMode
                 : baseAppearance;
-          const isDark =
+          let isDark =
             halfThemeId !== null
               ? wantedMode === "dark"
               : isThemed
@@ -310,10 +347,59 @@
                 : appearanceMode === "system"
                   ? prefersDark
                   : appearanceMode === "dark";
-          const effectiveIsThemed = halfThemeId !== null || isThemed;
-          const effectiveThemeId = halfThemeId ?? themeId;
-          const effectiveCustomTheme = halfThemeId !== null ? halfCustomTheme : customTheme;
-          const effectiveThemeMode = halfThemeId !== null ? wantedMode : themeMode;
+          let effectiveIsThemed = halfThemeId !== null || isThemed;
+          let effectiveThemeId = halfThemeId ?? themeId;
+          let effectiveCustomTheme = halfThemeId !== null ? halfCustomTheme : customTheme;
+          let effectiveThemeMode = halfThemeId !== null ? wantedMode : themeMode;
+          let usedLastWindowTheme = false;
+          try {
+            const currentPath =
+              typeof window.location?.pathname === "string" ? window.location.pathname : null;
+            if (currentPath) {
+              const lastRaw = JSON.parse(
+                window.localStorage.getItem(LAST_WINDOW_THEME_STORAGE_KEY) ?? "null",
+              );
+              if (
+                isRecord(lastRaw) &&
+                lastRaw.path === currentPath &&
+                typeof lastRaw.themeId === "string"
+              ) {
+                const candidateId = LEGACY_THEME_IDS[lastRaw.themeId] ?? lastRaw.themeId;
+                if (candidateId === "t3-code") {
+                  effectiveIsThemed = false;
+                  effectiveThemeId = "";
+                  effectiveCustomTheme = null;
+                  effectiveThemeMode = wantedMode;
+                  isDark = wantedMode === "dark";
+                  usedLastWindowTheme = true;
+                } else {
+                  const projectBuiltIn = BUILT_IN_THEME_MODES[candidateId] ?? null;
+                  const projectCustom = projectBuiltIn ? null : findCustomTheme(candidateId);
+                  const projectModes =
+                    projectBuiltIn ??
+                    (projectCustom
+                      ? ["light", "dark"].filter(
+                          (mode) =>
+                            mode === projectCustom.appearance || projectCustom.variants?.[mode],
+                        )
+                      : null);
+                  if (projectModes && projectModes.length > 0) {
+                    const projectMode = projectModes.includes(wantedMode)
+                      ? wantedMode
+                      : projectCustom
+                        ? projectCustom.appearance
+                        : (BUILT_IN_THEME_BASE_APPEARANCE[candidateId] ?? projectModes[0]);
+                    effectiveIsThemed = true;
+                    effectiveThemeId = candidateId;
+                    effectiveCustomTheme = projectCustom;
+                    effectiveThemeMode = projectMode;
+                    isDark = projectMode === "dark";
+                    usedLastWindowTheme = true;
+                  }
+                }
+              }
+            }
+          } catch {}
           const customColors =
             effectiveIsThemed && effectiveCustomTheme
               ? effectiveThemeMode === effectiveCustomTheme.appearance
@@ -354,7 +440,8 @@
           }
           // A resolved half is a selection even when the base theme is gone
           // (deleting the base leaves the mix pointing at a real theme).
-          const hasSelection = halfThemeId !== null || (isKnownTheme && storedTheme !== null);
+          const hasSelection =
+            usedLastWindowTheme || halfThemeId !== null || (isKnownTheme && storedTheme !== null);
           if (hasSelection) {
             document.documentElement.dataset.themeSelected = "true";
           } else {

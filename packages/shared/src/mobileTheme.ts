@@ -10,6 +10,7 @@ import {
   type MobileThemeId as SharedMobileThemeId,
   type ThemeAppearance,
   type ThemeColors,
+  type ThemeDefinition,
 } from "@t3tools/shared/themePalettes";
 import {
   STANDARD_THEME_PREVIEW_COLORS,
@@ -704,13 +705,82 @@ export function getMobileThemeVariables(
   return overrides ? ({ ...baseVariables, ...overrides } as MobileThemeVariables) : baseVariables;
 }
 
-export function getMobileThemePreviewColors(
-  themeId: MobileThemeId,
+function findMobileThemeDefinition(
+  themeId: string,
+  extraThemes?: ReadonlyArray<ThemeDefinition>,
+): ThemeDefinition | null {
+  return (
+    BUILT_IN_THEMES.find((candidate) => candidate.id === themeId) ??
+    extraThemes?.find((candidate) => candidate.id === themeId) ??
+    null
+  );
+}
+
+export function getMobileThemeAppearances(
+  themeId: string,
+  extraThemes?: ReadonlyArray<ThemeDefinition>,
+): ReadonlyArray<MobileThemeAppearance> | null {
+  if (themeId === DEFAULT_MOBILE_THEME_ID || themeId === "material-you") {
+    return ["light", "dark"];
+  }
+  const definition = findMobileThemeDefinition(themeId, extraThemes);
+  if (!definition) return null;
+  const appearances: MobileThemeAppearance[] = [];
+  if (getThemeColorsForAppearance(definition, "light") !== null) appearances.push("light");
+  if (getThemeColorsForAppearance(definition, "dark") !== null) appearances.push("dark");
+  return appearances.length > 0 ? appearances : null;
+}
+
+function getMobileThemeVariablesForDefinition(
+  theme: ThemeDefinition,
   appearance: MobileThemeAppearance,
+  overrides: Partial<MobileThemeVariables> | null = null,
+): MobileThemeVariables {
+  const colors = getThemeColorsForAppearance(theme, appearance) ?? theme.colors;
+  const groupedCard =
+    theme.id === "t3-chat"
+      ? appearance === "light"
+        ? colors.toolbarControl
+        : colors.surface
+      : colors.muted;
+  const prominentAction: readonly [string, string] | undefined =
+    theme.id === "t3-chat" && appearance === "dark"
+      ? [colors.messageActionForeground, colors.messageAction]
+      : theme.id !== "t3-chat"
+        ? [colors.messageAction, colors.messageActionForeground]
+        : undefined;
+  const baseVariables = createMobileThemeVariables(
+    colors,
+    appearance,
+    groupedCard,
+    prominentAction,
+  );
+  return overrides ? ({ ...baseVariables, ...overrides } as MobileThemeVariables) : baseVariables;
+}
+
+/** Resolves built-in or published themes without falling back to T3 Chat on unknown ids. */
+export function resolveMobileThemeVariables(
+  themeId: string,
+  appearance: MobileThemeAppearance,
+  extraThemes?: ReadonlyArray<ThemeDefinition>,
+  overrides: Partial<MobileThemeVariables> | null = null,
+): MobileThemeVariables | null {
+  if (themeId === DEFAULT_MOBILE_THEME_ID) {
+    return getMobileThemeVariables(DEFAULT_MOBILE_THEME_ID, appearance, overrides);
+  }
+  const definition = findMobileThemeDefinition(themeId, extraThemes);
+  if (!definition) return null;
+  return getMobileThemeVariablesForDefinition(definition, appearance, overrides);
+}
+
+export function getMobileThemePreviewColors(
+  themeId: string,
+  appearance: MobileThemeAppearance,
+  extraThemes?: ReadonlyArray<ThemeDefinition>,
 ): ThemePreviewColors {
   if (themeId === DEFAULT_MOBILE_THEME_ID || themeId === "material-you")
     return STANDARD_THEME_PREVIEW_COLORS[appearance];
-  const theme = BUILT_IN_THEMES.find((candidate) => candidate.id === themeId) ?? T3_CHAT_THEME;
+  const theme = findMobileThemeDefinition(themeId, extraThemes) ?? T3_CHAT_THEME;
   const colors = getThemeColorsForAppearance(theme, appearance) ?? theme.colors;
   return {
     canvas: themeColorToNativeColor(colors.canvas),

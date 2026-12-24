@@ -1,6 +1,8 @@
 import { useMessages, msg } from "gt-react";
 import { lazy, Suspense, useSyncExternalStore } from "react";
 
+import { useProjectGroupUpdate } from "../../hooks/useProjectGroupUpdate";
+import { getClientSettings, updateClientSettings } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
 
 import {
@@ -29,6 +31,7 @@ export function ThemeEditorHost() {
   const session = useThemeEditorStore((store) => store.session);
   const closeThemeEditor = useThemeEditorStore((store) => store.closeThemeEditor);
   const { theme, setTheme, themeHalves, refreshTheme } = useTheme();
+  const { updateProjectGroup } = useProjectGroupUpdate();
   const editingTheme = useThemeDefinition(session?.editingThemeId);
   const seedTheme = useThemeDefinition(session?.seedThemeId);
 
@@ -36,6 +39,20 @@ export function ThemeEditorHost() {
     savedTheme: ThemeDefinition,
     { created, mergedAppearance }: { created: boolean; mergedAppearance?: ThemeAppearance },
   ) => {
+    const saveTarget = session?.saveTarget;
+    if (saveTarget?.kind === "project") {
+      if (!getClientSettings().projectThemesEnabled) {
+        void updateClientSettings({ projectThemesEnabled: true });
+      }
+      void updateProjectGroup(
+        saveTarget.members,
+        { themeId: savedTheme.id },
+        m(msg("Failed to update project theme")),
+      );
+      refreshTheme();
+      return true;
+    }
+
     if (mergedAppearance) {
       if (!setTheme(savedTheme.id)) {
         toastManager.add(

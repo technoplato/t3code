@@ -18,7 +18,7 @@ import {
 } from "~/components/ui/select";
 import { observeResize } from "~/lib/observeResize";
 import { externalUrl } from "./office/links";
-import { useTheme } from "~/hooks/useTheme";
+import { useRenderedAppearance } from "~/hooks/useTheme";
 import { FileSurfaceAction, FileSurfaceLoading } from "./fileSurfaceChrome";
 import type { EpubLocation, EpubPage, OfficeWorkerResult } from "./officePreviewProtocol";
 import { epubSource, prepareEpubDocument } from "./epubSource";
@@ -44,7 +44,7 @@ function ReadingFrame(props: {
   readonly navigate: (location: EpubLocation) => void;
 }) {
   const gt = useGT();
-  const { resolvedTheme } = useTheme();
+  const resolvedTheme = useRenderedAppearance();
   const container = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const fixed = props.page.fixed;

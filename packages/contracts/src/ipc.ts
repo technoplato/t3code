@@ -107,6 +107,22 @@ export const DesktopUpdateStatusSchema = Schema.Literals([
 ]);
 export const DesktopRuntimeArchSchema = Schema.Literals(["arm64", "x64", "other"]);
 export const DesktopThemeSchema = Schema.Literals(["light", "dark", "system"]);
+
+const HexColorSchema = Schema.String.check(Schema.isPattern(/^#[0-9a-f]{6}$/));
+
+export const DesktopWindowChromeSchema = Schema.Struct({
+  backgroundColor: HexColorSchema,
+  symbolColor: HexColorSchema,
+});
+export type DesktopWindowChrome = typeof DesktopWindowChromeSchema.Type;
+
+export const DesktopWindowChromeInputSchema = Schema.Struct({
+  /** null is the calling window; otherwise a "t3-thread-popout:N" name. */
+  popout: Schema.NullOr(Schema.String),
+  /** null returns the window to the app default. */
+  chrome: Schema.NullOr(DesktopWindowChromeSchema),
+});
+export type DesktopWindowChromeInput = typeof DesktopWindowChromeInputSchema.Type;
 export const DesktopUpdateChannelSchema = Schema.Literals(["latest", "nightly"]);
 export const DesktopAppStageLabelSchema = Schema.Literals(["Alpha", "Beta", "Dev", "Nightly"]);
 
@@ -1272,6 +1288,8 @@ export interface DesktopBridge {
   pickProjectFavicon: (initialPath?: string) => Promise<string | null>;
   pickThemeFiles: () => Promise<readonly PickedThemeFile[] | null>;
   setTheme: (theme: DesktopTheme) => Promise<void>;
+  /** Sets the native background and titlebar overlay chrome for the main window or a pop-out. */
+  setWindowChrome?: (input: DesktopWindowChromeInput) => Promise<void>;
   showContextMenu: <T extends string>(
     items: readonly ContextMenuItem<T>[],
     position?: { x: number; y: number },
