@@ -100,6 +100,7 @@ import {
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { arePooledRoutingInstances } from "@t3tools/shared/modelRouting";
 import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
@@ -1983,6 +1984,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return driver === "codex" || driver === "claudeAgent" ? driver : undefined;
   });
 
+  /** Whether the login router treats two logins as one, so a running turn's can stand in. */
+  const sharePool = (left: ProviderInstanceId, right: ProviderInstanceId) =>
+    serverSettings.getSettings.pipe(
+      Effect.orDie,
+      Effect.map((settings) =>
+        arePooledRoutingInstances({
+          leftInstanceId: left,
+          rightInstanceId: right,
+          providerInstances: settings.providerInstances,
+          routingSettings: settings.modelRouting,
+        }),
+      ),
+    );
+
   /** Unsupported goal controls can become new objectives in native providers. */
   const ensureGoalCommandSupported = Effect.fn("Orchestrator.ensureGoalCommandSupported")(
     function* (
@@ -2112,6 +2127,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     return false;
   });
+
+  // A job the agent detached, such as `nohup … &`, is in no roster, and closing the process ends
+  // it. Only a finished delegate's own releases wait on it; a Stop or a provider switch still
+  // closes. Callers hold thread locks, so a slow read counts as a job instead of being waited for.
+  const sessionHasJobEndingWithProcess = Effect.fn("Orchestrator.sessionHasJobEndingWithProcess")(
+    function* (providerSessionId: ProviderSessionId) {
+      const session = yield* providerSessions
+        .get(providerSessionId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      const probe = Option.getOrUndefined(session)?.hasJobsEndingWithProcess;
+      // A failed probe cannot confirm that the job ended.
+      return probe === undefined
+        ? false
+        : yield* probe.pipe(
+            Effect.timeoutOption("3 seconds"),
+            Effect.map(Option.getOrElse(() => true)),
+            Effect.catchCause(() => Effect.succeed(true)),
+          );
+    },
+  );
 
   // Runs in every command transaction; avoid reading thousands of finished leaf nodes.
   const readCommandProjection = (
@@ -6637,13 +6672,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         liveSessions,
         (session) =>
           Effect.gen(function* () {
-            // Delegates auto-settle as soon as the parent receives their result. Keep the
-            // copy available until idle expiry, just as when releasing the finished task.
+            // Delegates auto-settle as soon as the parent receives their result. Keep the copy
+            // and any job the agent detached until idle expiry, just as when releasing the
+            // finished task.
             if (
               origin === "auto-settle" &&
               isDelegatedAppThread(thread) &&
               !isProviderNativeSubagentThread(thread) &&
-              (yield* backgroundCompactions.forFollowUp(session.id, thread.activeProviderThreadId))
+              ((yield* backgroundCompactions.forFollowUp(
+                session.id,
+                thread.activeProviderThreadId,
+              )) ||
+                (yield* sessionHasJobEndingWithProcess(session.id)))
             )
               return;
             yield* emit(
@@ -7350,6 +7390,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
     readonly forceRestart: boolean;
+    /** The selection carries the running turn's login in place of the one the message had. */
+    readonly loginSubstituted?: boolean;
   }) {
     const targetRun = input.projection.runs.find((candidate) => candidate.id === input.targetRunId);
     if (targetRun === undefined) {
@@ -7620,6 +7662,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         input.delegatedCompletion === undefined && input.notification === undefined;
       if (
         steerCarriesSelection &&
+        // Nobody picked a substituted login, so it never replaces the thread's own.
+        !(input.loginSubstituted === true && instanceChanged) &&
         (instanceChanged ||
           !modelSelectionsEqual(input.projection.thread.modelSelection, input.modelSelection))
       ) {
@@ -8642,6 +8686,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       dispatchMode = { type: "start_immediately" };
     }
+    // The router picks a login for a new turn. A message that joins the running turn uses the
+    // login that turn already has, or it would wait as a new turn until the running one ends.
+    const steerTargetRunId =
+      dispatchMode.type === "steer_active" ? dispatchMode.targetRunId : undefined;
+    const steerLogin =
+      command.loginRouted === true
+        ? projection.runs.find((run) => run.id === steerTargetRunId)?.providerInstanceId
+        : undefined;
+    const steerSelection =
+      steerLogin !== undefined &&
+      steerLogin !== modelSelection.instanceId &&
+      (yield* sharePool(steerLogin, modelSelection.instanceId))
+        ? { ...modelSelection, instanceId: steerLogin }
+        : modelSelection;
     // A scheduled steer-or-start send never stops, restarts or skips the turn it would join.
     // Decided under the thread lock, so a request or model switch since the scheduler's read counts.
     const unattended = command.scheduledTaskId !== undefined && command.deliveryIntent === "auto";
@@ -8651,7 +8709,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !unattendedSteerAllowed(
         projection,
         dispatchMode.targetRunId,
-        modelSelection,
+        steerSelection,
         command.attachments.length > 0,
       )
     ) {
@@ -8786,7 +8844,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         target !== undefined &&
         isActiveRun(target) &&
-        target.providerInstanceId !== command.modelSelection.instanceId &&
+        target.providerInstanceId !== steerSelection.instanceId &&
         !(yield* stopReachedRun(command, command.threadId, target.id))
       ) {
         // Before the provider session starts, the adapter's capabilities stand in for its own.
@@ -8977,13 +9035,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             })
             .pipe(mapDispatchError(command));
           yield* ensureSteeringMessage(command, command);
+          // It keeps the router's login in case that turn never runs; joining swaps it.
           steerWhenReadyRunId = target.id;
           dispatchMode = { type: "queue_after_active" };
         }
       }
     }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
-      yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
+      const joinSelection = dispatchMode.type === "steer_active" ? steerSelection : modelSelection;
+      yield* ensureGoalCommandSupported(command, command, joinSelection.instanceId);
       yield* dispatchSteerIntoRun({
         command,
         events,
@@ -8991,9 +9051,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection,
         modelSelection:
           delegatedCompletion === undefined && notification === undefined
-            ? modelSelection
+            ? joinSelection
             : (projection.runs.find((run) => run.id === dispatchMode.targetRunId)?.modelSelection ??
-              modelSelection),
+              joinSelection),
         delegatedCompletion,
         ...(notification === undefined ? {} : { notification }),
         targetRunId: dispatchMode.targetRunId,
@@ -9010,6 +9070,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         forceRestart: dispatchMode.type === "restart_active",
+        loginSubstituted: joinSelection.instanceId !== modelSelection.instanceId,
       });
       return;
     }
@@ -13627,15 +13688,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
+    const target = projection.runs.find((run) => run.id === command.targetRunId);
     // A scheduled delivery steers on the thread's current pick, so /goal must suit that provider.
-    const modelSelection = queuedRunModelSelection(projection, queuedRun);
+    const queuedSelection = queuedRunModelSelection(projection, queuedRun);
+    // The router may have queued the message on another login. A turn that cannot restart for
+    // new input takes it on its own login.
+    const targetTurns =
+      target === undefined ? undefined : providerTurnCapabilities(projection, target);
+    const loginSubstituted =
+      target !== undefined &&
+      targetTurns !== undefined &&
+      providerSwitchWaitsForTurn(targetTurns) &&
+      target.providerInstanceId !== queuedSelection.instanceId &&
+      target.modelSelection.model === queuedSelection.model &&
+      (yield* sharePool(target.providerInstanceId, queuedSelection.instanceId));
+    const modelSelection = loginSubstituted
+      ? { ...queuedSelection, instanceId: target.providerInstanceId }
+      : queuedSelection;
     const parsedGoalCommand = parseGoalCommand(queuedMessage);
     const goalCommand =
       parsedGoalCommand === null ||
       (yield* goalDriverFor(command, modelSelection.instanceId)) === undefined
         ? null
         : parsedGoalCommand;
-    const target = projection.runs.find((run) => run.id === command.targetRunId);
     const targetMessage = projection.messages.find(
       (message) => message.id === target?.userMessageId,
     );
@@ -13878,6 +13953,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { idleCompaction: queuedMessage.idleCompaction }),
       forceRestart: false,
+      loginSubstituted,
     });
   });
 
@@ -17154,6 +17230,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             // A native subagent that Claude resumed for its own finished background task is in
             // no roster; closing now kills it mid-turn. The idle timer releases the process later.
             if (yield* sessionHasBackgroundWork(session, child.providerThreads)) continue;
+            // Nor is a job the agent detached; the idle timer releases the process once it exits.
+            if (yield* sessionHasJobEndingWithProcess(session.id)) continue;
             // A follow-up needs this process for its fork or installed summary. Idle expiry still applies.
             if (
               yield* backgroundCompactions.forFollowUp(

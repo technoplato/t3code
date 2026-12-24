@@ -835,6 +835,13 @@ export interface ProviderAdapterSessionRuntime {
    * must keep Waiting.
    */
   readonly backgroundTasksEndWithProcess?: true;
+  /**
+   * True while closing the session's process would end a job the agent started that the probes
+   * above cannot see, such as a `nohup … &` command. It holds only a release nobody asked for,
+   * the idle one and a finished delegate's: a Stop, a detach the user asked for and a provider
+   * switch still close the process and end the job.
+   */
+  readonly hasJobsEndingWithProcess?: Effect.Effect<boolean>;
   readonly getModelContextWindow?: (
     modelSelection: ModelSelection,
     cwd?: string | null,

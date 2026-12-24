@@ -298,6 +298,7 @@ import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
+import * as UpdateDelayLog from "./observability/UpdateDelayLog.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ClientViewExport from "./background/ClientViewExport.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
@@ -1775,6 +1776,13 @@ const projectLiveShellEvent = (stored: ApplicationStoredEvent) => {
   liveShellEvents.set(stored, compact);
   return compact;
 };
+const MAX_TRACKED_UPDATE_TIMES = 4_096;
+const threadItemOccurredAtMs = (item: OrchestrationV2ThreadStreamItem) =>
+  item.kind === "event" && "occurredAt" in item.event
+    ? DateTime.toEpochMillis(item.event.occurredAt)
+    : undefined;
+const describeUpdateDelayClient = (props: ReturnType<typeof readClientAnalyticsProps>) =>
+  [props.surface, props.clientOs, props.clientDeviceType].filter(Boolean).join(" ") || "unknown";
 type ShellRead = ReturnType<
   ThreadManagementService.ThreadManagementService["Service"]["getThreadShell"]
 >;
@@ -1794,6 +1802,8 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     readonly compactShell?: boolean;
     readonly compactIds?: boolean;
     readonly acceptShellDeltas?: boolean;
+    /** Lets the update delay log follow this subscription. */
+    readonly requestId?: string;
   }) {
     const sql = yield* SqlClient.SqlClient;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -1802,8 +1812,18 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const projectService = yield* ProjectService.ProjectService;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
     let subagentThreadIds = new Set<string>();
-    const filterSubagentTranscript = (stored: ApplicationStoredEvent) =>
-      shouldPublishShellApplicationEvent(stored, subagentThreadIds);
+    const occurredAtBySequence = new Map<number, number>();
+    const filterSubagentTranscript = (stored: ApplicationStoredEvent) => {
+      const publish = shouldPublishShellApplicationEvent(stored, subagentThreadIds);
+      if (publish && "event" in stored) {
+        occurredAtBySequence.set(stored.sequence, DateTime.toEpochMillis(stored.event.occurredAt));
+        // Coalesced updates are never looked up, so the oldest entries make room.
+        if (occurredAtBySequence.size > MAX_TRACKED_UPDATE_TIMES) {
+          occurredAtBySequence.delete(occurredAtBySequence.keys().next().value!);
+        }
+      }
+      return publish;
+    };
 
     const enrichmentChanges = yield* projectEnrichment.subscribeChanges;
     const loadProjectMetadataSnapshot = Effect.fn("ws.orchestrationV2.loadProjectMetadataSnapshot")(
@@ -2132,11 +2152,23 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const deduped = (
       input.acceptShellDeltas === true ? guarded : skipUnchangedThreadShells(guarded)
     ).pipe(dedupeShellEnrichment);
-    return applyShellStreamWireOptions(deduped, {
+    const wired = applyShellStreamWireOptions(deduped, {
       compactShell: input.compactShell === true,
       compactIds: input.compactIds === true,
       acceptShellDeltas: input.acceptShellDeltas === true,
-    }).pipe(
+    });
+    const { measure } = yield* UpdateDelayLog.UpdateDelayTracker;
+    return (
+      input.requestId === undefined
+        ? wired
+        : measure(wired, {
+            channel: "threads",
+            requestId: input.requestId,
+            // A coalesced row is timed from its newest change.
+            occurredAtMs: (item) =>
+              "sequence" in item ? occurredAtBySequence.get(item.sequence) : undefined,
+          })
+    ).pipe(
       Stream.mapError(
         (cause) =>
           new OrchestrationV2GetShellSnapshotError({
@@ -3176,13 +3208,20 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
           ),
         );
       },
-      [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input) =>
-        Stream.unwrap(subscribeOrchestrationV2Shell(input)),
-      [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input) =>
+      [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input, { requestId }) =>
+        Stream.unwrap(subscribeOrchestrationV2Shell({ ...input, requestId: String(requestId) })),
+      [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input, { requestId }) =>
         Stream.unwrap(
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(threadViewers.view(input.threadId)),
             Effect.andThen(subscribeOrchestrationV2Thread(input)),
+            Effect.zipWith(UpdateDelayLog.UpdateDelayTracker, (stream, { measure }) =>
+              measure(stream, {
+                channel: "thread",
+                requestId: String(requestId),
+                occurredAtMs: threadItemOccurredAtMs,
+              }),
+            ),
           ),
         ),
       [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input) =>
@@ -5162,8 +5201,16 @@ export const makeWsRoute = <E, R>(
       };
       const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
         const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
+        const updateDelay = yield* UpdateDelayLog.makeUpdateDelayTracker({
+          client: describeUpdateDelayClient(clientAnalyticsProps),
+          ackWindow,
+        });
         yield* startRpcServer(connection).pipe(
-          Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol, { ackWindow })),
+          Effect.provideService(
+            RpcServer.Protocol,
+            withOutputWindow(protocol, { ackWindow, onClientAck: updateDelay.confirmed }),
+          ),
+          Effect.provideService(UpdateDelayLog.UpdateDelayTracker, updateDelay),
           Effect.forkScoped,
         );
         return httpEffect;

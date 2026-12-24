@@ -440,6 +440,8 @@ const STEER_TOOL_GRACE_MS = 3_000;
 const STEER_MOVE_RETRY_WINDOW = "15 seconds";
 // How long a Stop waits for the CLI to exit before the user is offered Force stop.
 const CLAUDE_STOP_CONFIRM_TIMEOUT_MS = 10_000;
+/** How long a listed background command without a running process still counts as work. */
+const CLAUDE_ENDED_COMMAND_GRACE_MS = 10 * 60_000;
 // A wake turn waits at most this long for the CLI to apply a changed model selection.
 const CLAUDE_LIVE_SELECTION_TIMEOUT_MS = 10_000;
 // Matches the stderr tail the SDK keeps for a CLI it spawns itself.
@@ -622,12 +624,12 @@ function findProcessRootInTable(
  * `.app` bundles (`ppid === 1` with an executable under `.app/Contents/MacOS/`) and their
  * descendants in `rows`. A launchd root whose executable is unknown is spared too.
  */
-export function selectMarkedMacOsDescendants(
+export function selectMarkedMacOsDescendants<E = never>(
   rows: ReadonlyArray<ClaudeProcessRow>,
   psEnvOutput: string,
   marker: string,
-  readExecutables: (pids: ReadonlyArray<number>) => Effect.Effect<string>,
-): Effect.Effect<ReadonlyArray<ClaudeProcessRow>> {
+  readExecutables: (pids: ReadonlyArray<number>) => Effect.Effect<string, E>,
+): Effect.Effect<ReadonlyArray<ClaudeProcessRow>, E> {
   const marked = parseMarkedMacOsPsPids(psEnvOutput, marker);
   const byPid = new Map(rows.map((row) => [row.pid, row] as const));
   const candidates = rows.flatMap((row) =>
@@ -775,6 +777,23 @@ export function makeClaudeDescendantPoll(
           return exited ? Effect.void : refresh;
         }),
         /**
+         * Reads the table while the CLI runs: what a close may stop outside the CLI's own group,
+         * which holds only what serves the CLI itself, such as its stdio MCP servers. Undefined
+         * when the table could not be read.
+         */
+        jobs: read((rows): ClaudeJobCandidates | undefined => {
+          if (rows.byPid.size === 0) return undefined;
+          tracker.record(rows, !exited);
+          const cliGroup = rows.byPid.get(cliPid)?.pgid;
+          const outsideCliGroup = (row: ClaudeProcessRow) => row.pgid !== cliGroup;
+          return exited || cliGroup === undefined
+            ? { tracked: [], startedSince: [] }
+            : {
+                tracked: [...tracker.tracked.values()].filter(outsideCliGroup),
+                startedSince: tracker.startedSince(rows).filter(outsideCliGroup),
+              };
+        }),
+        /**
          * Reads the table after the CLI exited: what it left that is still the same process, and
          * what else started since the CLI did, which a job that left its tree may be among.
          */
@@ -798,6 +817,62 @@ export function makeClaudeDescendantPoll(
     },
     hasLive: () => live.size > 0,
   };
+}
+
+interface ClaudeJobCandidates {
+  /** Known to come from the CLI. */
+  readonly tracked: ReadonlyArray<ClaudeProcessRow>;
+  /** Started since the CLI did; only its marker tells whether the CLI started them. */
+  readonly startedSince: ReadonlyArray<ClaudeProcessRow>;
+}
+
+/**
+ * True while closing the CLI would stop a job it started outside its own group. A read that fails
+ * cannot rule a job out, so it also answers true and the next check reads again.
+ */
+export function makeClaudeJobProbe<E>(options: {
+  readonly candidates: Effect.Effect<ClaudeJobCandidates | undefined>;
+  /** Which of `pids` a close would stop, judged among `rows` exactly as the close judges them. */
+  readonly selectMarked: (
+    rows: ReadonlyArray<ClaudeProcessRow>,
+    pids: ReadonlyArray<number>,
+  ) => Effect.Effect<ReadonlyArray<ClaudeProcessRow>, E>;
+  readonly isAnyRunning: (rows: ReadonlyArray<ClaudeProcessRow>) => Effect.Effect<boolean, E>;
+}): Effect.Effect<boolean> {
+  // A process keeps its launch environment, so one read settles it for as long as it lives.
+  let settled = new Map<number, { readonly startTimeSeconds: number; readonly job: boolean }>();
+  return options.candidates.pipe(
+    Effect.flatMap((candidates) => {
+      if (candidates === undefined) return Effect.succeed(true);
+      const { tracked, startedSince } = candidates;
+      const known = (row: ClaudeProcessRow) => {
+        const entry = settled.get(row.pid);
+        return entry?.startTimeSeconds === row.startTimeSeconds ? entry : undefined;
+      };
+      const unread = startedSince.filter((row) => known(row) === undefined).map((row) => row.pid);
+      return (
+        unread.length === 0
+          ? Effect.succeed<ReadonlyArray<ClaudeProcessRow>>([])
+          : options.selectMarked(startedSince, unread)
+      ).pipe(
+        Effect.flatMap((marked) => {
+          const markedPids = new Set(marked.map((row) => row.pid));
+          settled = new Map(
+            startedSince.map((row) => [
+              row.pid,
+              {
+                startTimeSeconds: row.startTimeSeconds,
+                job: known(row)?.job ?? markedPids.has(row.pid),
+              },
+            ]),
+          );
+          const jobs = [...tracked, ...startedSince.filter((row) => known(row)?.job === true)];
+          return jobs.length === 0 ? Effect.succeed(false) : options.isAnyRunning(jobs);
+        }),
+      );
+    }),
+    Effect.orElseSucceed(() => true),
+  );
 }
 
 export const ClaudeProviderCapabilities = {
@@ -1016,6 +1091,11 @@ export interface ClaudeAgentSdkQuerySession {
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   /** Completes once the CLI process has exited, after its last transcript write. */
   readonly exited?: Effect.Effect<void>;
+  /**
+   * True while closing the CLI would stop a job it started outside its own group, such as a
+   * `nohup … &` command its task list never held.
+   */
+  readonly hasJobsEndingWithProcess?: Effect.Effect<boolean>;
   /** User MCP servers left out after Claude never finished registering them. */
   readonly unavailableMcpServers?: ReadonlyArray<string>;
 }
@@ -1906,12 +1986,27 @@ export const makeLayerQueryRunner = (
           ),
         );
       };
-      /** Which rows still carry `marker` (`NAME=value`) in their launch environment. */
-      const withMarker = (rows: ReadonlyArray<ClaudeProcessRow>, marker: string) => {
-        if (rows.length === 0) return Effect.succeed([]);
+      // `ps -p` exits 1 when any pid has exited but still lists the rest.
+      const readExecutables = (pids: ReadonlyArray<number>) =>
+        processRunner
+          .run({
+            command: "ps",
+            args: ["-ww", "-o", "pid=,comm=", "-p", pids.join(",")],
+            timeout: "5 seconds",
+          })
+          .pipe(Effect.map((comm) => comm.stdout));
+      /** Which of `pids` still carry `marker` (`NAME=value`) in their launch environment. */
+      const readMarked = <E>(
+        rows: ReadonlyArray<ClaudeProcessRow>,
+        pids: ReadonlyArray<number>,
+        marker: string,
+        executables: (pids: ReadonlyArray<number>) => Effect.Effect<string, E>,
+      ): Effect.Effect<ReadonlyArray<ClaudeProcessRow>, ProcessRunner.ProcessRunError | E> => {
+        if (pids.length === 0) return Effect.succeed([]);
         if (platform === "linux") {
+          const asked = new Set(pids);
           return Effect.forEach(
-            rows,
+            rows.filter((row) => asked.has(row.pid)),
             (row) =>
               fileSystem.readFileString(`/proc/${row.pid}/environ`).pipe(
                 Effect.map((environ) => (environ.split("\0").includes(marker) ? [row] : [])),
@@ -1924,29 +2019,36 @@ export const makeLayerQueryRunner = (
         return processRunner
           .run({
             command: "ps",
-            args: ["-E", "-ww", "-o", "pid=,command=", "-p", rows.map((row) => row.pid).join(",")],
+            args: ["-E", "-ww", "-o", "pid=,command=", "-p", pids.join(",")],
             timeout: "5 seconds",
             maxOutputBytes: 8 * 1024 * 1024,
           })
           .pipe(
             Effect.flatMap((result) =>
-              selectMarkedMacOsDescendants(rows, result.stdout, marker, (pids) =>
-                processRunner
-                  .run({
-                    command: "ps",
-                    args: ["-ww", "-o", "pid=,comm=", "-p", pids.join(",")],
-                    timeout: "5 seconds",
-                  })
-                  // `ps -p` exits 1 when any pid has exited but still lists the rest.
-                  .pipe(
-                    Effect.map((comm) => comm.stdout),
-                    Effect.orElseSucceed(() => ""),
-                  ),
-              ),
+              selectMarkedMacOsDescendants(rows, result.stdout, marker, executables),
             ),
-            Effect.orElseSucceed(() => []),
           );
       };
+      const withMarker = (rows: ReadonlyArray<ClaudeProcessRow>, marker: string) =>
+        readMarked(
+          rows,
+          rows.map((row) => row.pid),
+          marker,
+          (pids) => readExecutables(pids).pipe(Effect.orElseSucceed(() => "")),
+        ).pipe(Effect.orElseSucceed(() => []));
+      /** An exited child its parent has not reaped stays in the table; it runs nothing. */
+      const isAnyRunning = (rows: ReadonlyArray<ClaudeProcessRow>) =>
+        processRunner
+          .run({
+            command: "ps",
+            args: ["-o", "pid=,stat=", "-p", rows.map((row) => row.pid).join(",")],
+            timeout: "5 seconds",
+          })
+          .pipe(
+            Effect.map((result) =>
+              result.stdout.split("\n").some((line) => /^\s*\d+\s+[^Z\s]/.test(line)),
+            ),
+          );
       const trackDescendants = (cliPid: number, marker: string) => {
         const tracker = descendantPoll.track(cliPid);
         const work = () => {
@@ -1965,7 +2067,12 @@ export const makeLayerQueryRunner = (
             for (const row of rows) killClaudeDescendant(row);
           }),
         );
-        return { refresh: tracker.refresh, work, settle: tracker.settle, stop };
+        const hasJobs = makeClaudeJobProbe({
+          candidates: tracker.jobs,
+          selectMarked: (rows, pids) => readMarked(rows, pids, marker, readExecutables),
+          isAnyRunning,
+        });
+        return { refresh: tracker.refresh, work, settle: tracker.settle, stop, hasJobs };
       };
 
       // The open span below is the tracing boundary for both attempts.
@@ -2556,6 +2663,11 @@ export const makeLayerQueryRunner = (
             ),
           ),
           exited: Effect.promise(() => processExit ?? Promise.resolve()),
+          hasJobsEndingWithProcess: Effect.suspend(() =>
+            processExited || descendants === undefined
+              ? Effect.succeed(false)
+              : descendants.hasJobs,
+          ),
         } satisfies ClaudeAgentSdkQuerySession;
       });
 
@@ -7598,6 +7710,27 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // CronCreate and /loop jobs live only in the Claude process; each turn's Stop hook reports
         // the full list, so the latest one replaces this record.
         const sessionCronNativeThreads = new Set<string>();
+        // Claude can end a background command without reporting it, which would list it for good.
+        let commandsWithoutProcess: { readonly taskIds: string; readonly sinceMs: number } | null =
+          null;
+        const listedCommandsMayRun = Effect.fnUntraced(function* (taskIds: string) {
+          const live = yield* Ref.get(queryContext);
+          // A probe that cannot tell reports a job, so only a confirmed absence starts the clock.
+          if (
+            live === null ||
+            live.stopping ||
+            live.query.hasJobsEndingWithProcess === undefined ||
+            (yield* live.query.hasJobsEndingWithProcess)
+          ) {
+            commandsWithoutProcess = null;
+            return true;
+          }
+          const now = yield* Clock.currentTimeMillis;
+          if (commandsWithoutProcess?.taskIds !== taskIds) {
+            commandsWithoutProcess = { taskIds, sinceMs: now };
+          }
+          return now - commandsWithoutProcess.sinceMs < CLAUDE_ENDED_COMMAND_GRACE_MS;
+        });
         // Native threads whose current turn Claude started by itself inside the early-fire margin.
         const possibleEarlyWakeNativeThreads = new Set<string>();
         // Turn starts a due or nearly due ScheduleWakeup may have caused.
@@ -17576,6 +17709,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           events: Stream.fromEffectRepeat(Queue.take(events)),
           backgroundTasksEndWithProcess: true,
+          hasJobsEndingWithProcess: Effect.gen(function* () {
+            const live = yield* Ref.get(queryContext);
+            return live === null || live.stopping
+              ? false
+              : yield* live.query.hasJobsEndingWithProcess ?? Effect.succeed(false);
+          }),
           hasPendingBackgroundWork: Effect.gen(function* () {
             // A wakeup can be up to an hour out, past the idle timeout, and dies with the process.
             if (
@@ -17585,11 +17724,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ) {
               return true;
             }
-            for (const roster of (yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()) {
-              if (roster.size > 0) {
-                return true;
-              }
-            }
+            // Only a command must have a process of its own, so any other listed task holds.
+            const listed = [
+              ...(yield* Ref.get(pendingBackgroundTasksByNativeThread)).values(),
+            ].flatMap((roster) => [...roster.values()]);
+            if (listed.some((task) => task.kind !== "command")) return true;
             for (const subagent of (yield* Ref.get(sessionSubagentsByTaskId)).values()) {
               if (subagent.task.status === "running") {
                 return true;
@@ -17608,7 +17747,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 return true;
               }
             }
-            return false;
+            return (
+              listed.length > 0 &&
+              (yield* listedCommandsMayRun(listed.map((task) => task.taskId).join(" ")))
+            );
           }),
           hasPendingBackgroundWorkForThread,
           ensureThread: Effect.fn("ClaudeAdapter.ensureThread")(

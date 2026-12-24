@@ -7582,6 +7582,33 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  // regression: #3394 commands Claude never reported as ended held idle sessions open for hours
+  it.effect("stops counting a listed command once its process has been gone for ten minutes", () =>
+    Effect.gen(function* () {
+      let running = true;
+      const h = yield* makeClaudeHarness({
+        query: { hasJobsEndingWithProcess: Effect.sync(() => running) },
+      });
+      yield* h.startTurn("Run the build in background.");
+      yield* h.claude.emitAndWait(wakeTaskStarted);
+      yield* h.finishTurn();
+      yield* TestClock.adjust("1 hour");
+      assert.isTrue(yield* h.hasPendingBackgroundWork);
+
+      running = false;
+      assert.isTrue(yield* h.hasPendingBackgroundWork);
+      yield* TestClock.adjust("9 minutes");
+      assert.isTrue(yield* h.hasPendingBackgroundWork, "its report may still come");
+      running = true;
+      assert.isTrue(yield* h.hasPendingBackgroundWork);
+      running = false;
+      yield* TestClock.adjust("9 minutes");
+      assert.isTrue(yield* h.hasPendingBackgroundWork, "a running process restarts the wait");
+      yield* TestClock.adjust("10 minutes");
+      assert.isFalse(yield* h.hasPendingBackgroundWork);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "owes a wake turn when a task finishes during the last model request, not before the next tool round",
     () =>

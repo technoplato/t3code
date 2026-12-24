@@ -30,6 +30,7 @@ import {
   type ClaudeAgentSdkQueryOpenInput,
   layerQueryRunner,
   makeClaudeDescendantPoll,
+  makeClaudeJobProbe,
   makeLayerQueryRunner,
   selectMarkedMacOsDescendants,
   spawnClaudeProcessGroup,
@@ -554,11 +555,149 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     }),
   );
 
+  // regression: #3394 the task list never holds a `nohup … &` job, so an idle release killed it.
+  // The plain `sleep` stays in the CLI's group, as a stdio MCP server does, and must not count.
+  it.effect("reports a job the CLI detached as ending with it until the job exits", () =>
+    Effect.gen(function* () {
+      const cli = fakeClaudeCli(
+        [
+          'dir=$(dirname "$0")',
+          "sleep 600 > /dev/null 2>&1 &",
+          `perl -e 'setpgrp(0, 0); exec @ARGV' sh -c '"$1/job" "$1" &' sh "$dir"`,
+          "cat > /dev/null",
+        ].join("\n"),
+      );
+      const dir = NodePath.dirname(cli);
+      // Node, because macOS hides the launch environment of its own binaries, sh and sleep among
+      // them. Node opens the FIFO itself, so the job is readable once the test sees it open.
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "job.mjs"),
+        [
+          'import * as NodeFS from "node:fs";',
+          "const dir = process.argv[2];",
+          'NodeFS.writeFileSync(dir + "/leftover.pid", String(process.pid));',
+          'NodeFS.openSync(dir + "/alive", "w");',
+          "setInterval(() => {}, 600_000);",
+        ].join("\n"),
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "job"),
+        `#!/bin/sh\nexec "${process.execPath}" "$1/job.mjs" "$1"\n`,
+        { mode: 0o755 },
+      );
+      NodeChildProcess.execFileSync("mkfifo", [NodePath.join(dir, "alive")]);
+      const leftoverPid = () =>
+        Number(NodeFS.readFileSync(NodePath.join(dir, "leftover.pid"), "utf8"));
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(leftoverPid());
+          } catch {}
+          NodeFS.rmSync(dir, { recursive: true, force: true });
+        }),
+      );
+      const alive = NodeFS.createReadStream(NodePath.join(dir, "alive"));
+      const leftoverStarted = new Promise<void>((resolve) => alive.once("open", () => resolve()));
+      const leftoverStopped = new Promise<void>((resolve) => alive.once("close", () => resolve()));
+      alive.resume();
+
+      const session = yield* openFakeCli(cli).pipe(Effect.provide(realQueryRunner));
+      yield* Effect.promise(() => leftoverStarted);
+      assert.isTrue(yield* session.hasJobsEndingWithProcess!);
+
+      process.kill(leftoverPid(), "SIGKILL");
+      yield* Effect.promise(() => leftoverStopped);
+      assert.isFalse(yield* session.hasJobsEndingWithProcess!);
+      yield* session.close;
+    }),
+  );
+
   const processRow = (pid: number, ppid: number, startedSecond: number) => ({
     pid,
     ppid,
     pgid: pid,
     startTimeSeconds: startedSecond,
+  });
+
+  describe("makeClaudeJobProbe", () => {
+    const helper = processRow(1500, 1, 5);
+    const candidates = {
+      tracked: [] as ReadonlyArray<ReturnType<typeof processRow>>,
+      startedSince: [helper],
+    };
+
+    it.effect("counts a failed read as a job and reads the same process again", () =>
+      Effect.gen(function* () {
+        let table: typeof candidates | undefined;
+        let markerReadable = false;
+        const asked: Array<ReadonlyArray<number>> = [];
+        const probe = makeClaudeJobProbe({
+          candidates: Effect.sync(() => table),
+          selectMarked: (_rows, pids) => {
+            asked.push(pids);
+            return markerReadable ? Effect.succeed([]) : Effect.fail("ps timed out");
+          },
+          isAnyRunning: () => Effect.succeed(true),
+        });
+        assert.isTrue(yield* probe, "the process table could not be read");
+        table = candidates;
+        assert.isTrue(yield* probe, "the launch environments could not be read");
+        markerReadable = true;
+        assert.isFalse(yield* probe);
+        assert.isFalse(yield* probe);
+        assert.deepStrictEqual(asked, [[1500], [1500]], "a settled process is not read again");
+      }),
+    );
+
+    it.effect(
+      "remembers a job until it stops running, and not for a process that took its pid",
+      () =>
+        Effect.gen(function* () {
+          let rows = [helper];
+          let running = true;
+          let marked: ReadonlyArray<typeof helper> = [helper];
+          const probe = makeClaudeJobProbe({
+            candidates: Effect.sync(() => ({ tracked: [], startedSince: rows })),
+            selectMarked: () => Effect.succeed(marked),
+            isAnyRunning: () => Effect.succeed(running),
+          });
+          assert.isTrue(yield* probe);
+          marked = [];
+          assert.isTrue(yield* probe, "its launch environment is read only once");
+          running = false;
+          assert.isFalse(yield* probe, "a zombie is no job");
+          running = true;
+          rows = [processRow(1500, 1, 9)];
+          assert.isFalse(yield* probe);
+        }),
+    );
+
+    it.effect("judges a process that joins an app the CLI opened by the whole tree", () =>
+      Effect.gen(function* () {
+        const app = processRow(1400, 1, 4);
+        const appHelper = processRow(1401, 1400, 8);
+        let rows = [app];
+        const probe = makeClaudeJobProbe({
+          candidates: Effect.sync(() => ({ tracked: [], startedSince: rows })),
+          selectMarked: (all, pids) =>
+            selectMarkedMacOsDescendants(
+              all,
+              pids.map((pid) => `${pid} /Applications/Some.app/x MARK=1`).join("\n"),
+              "MARK=1",
+              (roots) =>
+                Effect.succeed(
+                  roots
+                    .map((pid) => `${pid} /Applications/Some.app/Contents/MacOS/Some`)
+                    .join("\n"),
+                ),
+            ),
+          isAnyRunning: () => Effect.succeed(true),
+        });
+        assert.isFalse(yield* probe);
+        rows = [app, appHelper];
+        assert.isFalse(yield* probe);
+      }),
+    );
   });
 
   it.effect(

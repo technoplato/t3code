@@ -951,6 +951,12 @@ const waitFlag = Flag.Boolean("wait").pipe(
   ),
   Flag.withDefault(false),
 );
+const silentFlag = Flag.Boolean("silent").pipe(
+  Flag.withDescription(
+    "Do not tell the thread that delegated this one when the run ends. For a wake the thread asked for itself.",
+  ),
+  Flag.withDefault(false),
+);
 const outputSchemaFlag = Flag.String("output-schema").pipe(
   Flag.withDescription(
     "File holding a JSON Schema. The agent must return data matching it; --wait --json prints it as `output`.",
@@ -1211,6 +1217,7 @@ const threadSendCommand = Command.make("send", {
   thread: threadArgument,
   message: messageArgument,
   outputSchema: outputSchemaFlag,
+  silent: silentFlag,
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
@@ -1246,7 +1253,13 @@ const threadSendCommand = Command.make("send", {
           }
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            {
+              threadId,
+              message,
+              mode: "queue",
+              ...(flags.silent ? { silent: true } : {}),
+              ...output,
+            },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {

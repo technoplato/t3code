@@ -2000,9 +2000,19 @@ export const layerWithOptions = (
           const hasListeningAgentServer = runtimeProcessBound
             ? false
             : yield* hasListeningAgentServerFor(entry.attachedThreadIds);
+          // The same close would kill a job the agent detached, which no task list holds.
+          const hasJobEndingWithProcess =
+            runtimeProcessBound ||
+            hasListeningAgentServer ||
+            probedRuntime.hasJobsEndingWithProcess === undefined
+              ? false
+              : yield* probedRuntime.hasJobsEndingWithProcess.pipe(
+                  Effect.catchCause(() => Effect.succeed(false)),
+                );
           const hasPendingWork =
             hasPendingRuntimeWork ||
             hasListeningAgentServer ||
+            hasJobEndingWithProcess ||
             // Closing now would skip the archive of a child whose parent has not taken its result.
             Option.isSome(
               yield* Effect.findFirst(entry.idleThreadUnloads.values(), ({ threadId }) =>
@@ -2015,7 +2025,8 @@ export const layerWithOptions = (
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
             // Closing the process would kill work that ends with it, so only cap pins it would survive.
-            const processBound = runtimeProcessBound || hasListeningAgentServer;
+            const processBound =
+              runtimeProcessBound || hasListeningAgentServer || hasJobEndingWithProcess;
             if (processBound || now - pinnedSinceMs < maxIdlePinMs) {
               const shouldContinuePin = yield* Ref.modify(sessions, (latest) => {
                 const latestEntry = latest.get(key);
@@ -2038,6 +2049,7 @@ export const layerWithOptions = (
                 providerSessionId: input.providerSessionId,
                 pinnedForMs: now - pinnedSinceMs,
                 ...(hasListeningAgentServer ? { listeningAgentServer: true } : {}),
+                ...(hasJobEndingWithProcess ? { jobEndingWithProcess: true } : {}),
               });
               return "retry";
             }
