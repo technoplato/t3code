@@ -20,9 +20,19 @@ const IPAD_UDID = "00008103-001944E83E60801E";
 const VISION_PRO_UDID = "00008142-0009684021F1401C";
 
 describe("createFleetDevices & selectFleetTargets", () => {
-  it("declares all 5 fleet devices in safe deploy order and supports custom visionOS artifact slot", () => {
+  it("declares all 7 fleet devices in safe deploy order and supports custom visionOS artifact slot", () => {
     const devices = createFleetDevices({});
-    expect(devices.map((d) => d.id)).toEqual(["m5", "laptop", "iphone", "ipad", "vision-pro"]);
+    expect(devices.map((d) => d.id)).toEqual([
+      "m5",
+      "oldmini",
+      "laptop",
+      "work-macbook",
+      "iphone",
+      "ipad",
+      "vision-pro",
+    ]);
+    expect(devices.find((d) => d.id === "oldmini")?.sshHosts).toEqual(["oldmini", "mini-ocr"]);
+    expect(devices.find((d) => d.id === "work-macbook")?.sshHosts).toEqual(["work", "work-tunnel"]);
     expect(devices.find((d) => d.id === "vision-pro")?.artifactSlot).toBe("ios");
 
     const nativeVision = createFleetDevices({
@@ -269,13 +279,15 @@ describe("patchPbxprojSigningProfiles & stampPlistBundleVersion", () => {
 
 describe("evaluateFleetSyncPlan & buildFleetWatchLaunchAgentPlist", () => {
   it("fast-paths when all non-M5 devices match desiredBuildId and queues pending-offline devices", () => {
-    const ids = ["m5", "laptop", "iphone", "ipad", "vision-pro"];
+    const ids = ["m5", "oldmini", "laptop", "work-macbook", "iphone", "ipad", "vision-pro"];
     const synced = evaluateFleetSyncPlan(
       {
         desiredBuildId: "b1",
         devices: {
           m5: { status: "installed", installedBuildId: "b1" },
+          oldmini: { status: "installed", installedBuildId: "b1" },
           laptop: { status: "installed", installedBuildId: "b1" },
+          "work-macbook": { status: "installed", installedBuildId: "b1" },
           iphone: { status: "installed", installedBuildId: "b1" },
           ipad: { status: "installed", installedBuildId: "b1" },
           "vision-pro": { status: "installed", installedBuildId: "b1" },
@@ -291,7 +303,9 @@ describe("evaluateFleetSyncPlan & buildFleetWatchLaunchAgentPlist", () => {
         desiredBuildId: "b2",
         devices: {
           m5: { status: "installed", installedBuildId: "b2" },
+          oldmini: { status: "installed", installedBuildId: "b2" },
           laptop: { status: "installed", installedBuildId: "b2" },
+          "work-macbook": { status: "pending-offline", installedBuildId: null },
           iphone: { status: "installed", installedBuildId: "b2" },
           ipad: { status: "installed", installedBuildId: "b1" },
           "vision-pro": { status: "pending-offline", installedBuildId: null },
@@ -300,7 +314,7 @@ describe("evaluateFleetSyncPlan & buildFleetWatchLaunchAgentPlist", () => {
       ids,
     );
     expect(pending.needsWork).toBe(true);
-    expect(pending.pendingIds).toEqual(["ipad", "vision-pro"]);
+    expect(pending.pendingIds).toEqual(["work-macbook", "ipad", "vision-pro"]);
 
     const pendingWithM5Swap = evaluateFleetSyncPlan(
       {
@@ -315,7 +329,9 @@ describe("evaluateFleetSyncPlan & buildFleetWatchLaunchAgentPlist", () => {
             pendingBuildId: "b3",
             stagedAppPath: "/Users/blackflag/.t3-custom/fleet/latest/macos/T3 Code (Custom).app",
           },
+          oldmini: { status: "installed", installedBuildId: "b3" },
           laptop: { status: "installed", installedBuildId: "b3" },
+          "work-macbook": { status: "installed", installedBuildId: "b3" },
           iphone: { status: "installed", installedBuildId: "b3" },
           ipad: { status: "pending-offline", installedBuildId: "b2" },
           "vision-pro": { status: "installed", installedBuildId: "b3" },

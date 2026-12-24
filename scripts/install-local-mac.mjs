@@ -20,11 +20,11 @@ const cliArgs = process.argv.slice(2);
 const repoRoot = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const macOnly = cliArgs.includes("--mac-only") || process.env.T3CODE_INSTALL_MAC_ONLY === "1";
 
-// Every T3 Code custom install must cover all 5 devices (M5, Mac laptop, iPhone, iPad, Vision Pro)
-// unless --mac-only is passed explicitly (used internally by install-fleet.mjs or targeted debugging).
+// Every T3 Code custom install must cover all 7 devices (M5, Old Mac mini, personal MacBook,
+// Work MacBook, iPhone, iPad, Vision Pro) unless --mac-only is passed explicitly.
 if (!macOnly) {
   console.log(
-    "[install:mac] Delegating to 5-device fleet installer (M5, Mac laptop, iPhone, iPad, Vision Pro). Pass --mac-only for Mac-only installs.",
+    "[install:mac] Delegating to 7-device fleet installer (M5, Old Mac mini, Mac laptop, Work MacBook, iPhone, iPad, Vision Pro). Pass --mac-only for Mac-only installs.",
   );
   const forwardedArgs = cliArgs.filter((arg) => arg !== "--mac-only");
   const delegated = NodeChildProcess.spawnSync(

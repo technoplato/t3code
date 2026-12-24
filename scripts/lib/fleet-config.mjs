@@ -34,7 +34,9 @@ export const APPLE_SIGNING_CONFIG = {
 };
 
 export function createFleetDevices(env = process.env) {
+  const oldMiniOverride = env.T3CODE_INSTALL_OLDMINI_HOST?.trim();
   const laptopOverride = env.T3CODE_INSTALL_LAPTOP_HOST?.trim();
+  const workMacBookOverride = env.T3CODE_INSTALL_WORK_MACBOOK_HOST?.trim();
   const visionArtifactSlot = env.T3CODE_VISIONOS_ARTIFACT_SLOT?.trim() || "ios";
   const visionBundleId = env.T3CODE_VISIONOS_BUNDLE_ID?.trim() || APPLE_SIGNING_CONFIG.bundleId;
   const iosBundleId = env.T3CODE_IOS_BUNDLE_ID?.trim() || APPLE_SIGNING_CONFIG.bundleId;
@@ -50,11 +52,31 @@ export function createFleetDevices(env = process.env) {
       artifactSlot: "macos",
     },
     {
+      id: "oldmini",
+      label: "Old Mac mini",
+      role: "macos-remote",
+      platform: "macos",
+      sshHosts: oldMiniOverride ? [oldMiniOverride] : ["oldmini", "mini-ocr"],
+      bundleId: APPLE_SIGNING_CONFIG.macBundleId,
+      productName: APPLE_SIGNING_CONFIG.macProductName,
+      artifactSlot: "macos",
+    },
+    {
       id: "laptop",
       label: "Mac laptop",
       role: "macos-remote",
       platform: "macos",
       sshHosts: laptopOverride ? [laptopOverride] : ["laptop-self", "laptop"],
+      bundleId: APPLE_SIGNING_CONFIG.macBundleId,
+      productName: APPLE_SIGNING_CONFIG.macProductName,
+      artifactSlot: "macos",
+    },
+    {
+      id: "work-macbook",
+      label: "Work MacBook",
+      role: "macos-remote",
+      platform: "macos",
+      sshHosts: workMacBookOverride ? [workMacBookOverride] : ["work", "work-tunnel"],
       bundleId: APPLE_SIGNING_CONFIG.macBundleId,
       productName: APPLE_SIGNING_CONFIG.macProductName,
       artifactSlot: "macos",

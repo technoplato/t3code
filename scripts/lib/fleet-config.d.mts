@@ -17,7 +17,7 @@ export interface AppleSigningConfig {
 }
 
 export interface FleetDevice {
-  readonly id: "m5" | "laptop" | "iphone" | "ipad" | "vision-pro";
+  readonly id: "m5" | "oldmini" | "laptop" | "work-macbook" | "iphone" | "ipad" | "vision-pro";
   readonly label: string;
   readonly role: "macos-local" | "macos-remote" | "ios" | "ipad" | "visionos";
   readonly platform: "macos" | "ios" | "visionos";

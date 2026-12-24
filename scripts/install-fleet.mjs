@@ -80,21 +80,23 @@ function parseCliArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`install-fleet — build, sign, install, and verify T3 Code across all 5 devices
+  console.log(`install-fleet — build, sign, install, and verify T3 Code across all 7 devices
 
-Targets (default: all 5):
-  m5          This M5 (/Applications/T3 Code (Custom).app, restarted strictly LAST)
-  laptop      Mac laptop over SSH (laptop-self / laptop)
-  iphone      Michael's iPhone (00008150-001915CC0178401C)
-  ipad        Michael's iPad (00008103-001944E83E60801E)
-  vision-pro  Michael's Apple Vision Pro (00008142-0009684021F1401C)
+Targets (default: all 7):
+  m5            This M5 Mac mini (/Applications/T3 Code (Custom).app, restarted strictly LAST)
+  oldmini       Old Mac mini over SSH (oldmini / mini-ocr)
+  laptop        Personal MacBook over SSH (laptop-self / laptop)
+  work-macbook  Work MacBook over SSH (work / work-tunnel)
+  iphone        Michael's iPhone (00008150-001915CC0178401C)
+  ipad          Michael's iPad (00008103-001944E83E60801E)
+  vision-pro    Michael's Apple Vision Pro (00008142-0009684021F1401C)
 
 Usage:
   node scripts/install-fleet.mjs [options]
 
 Modes:
-  (default)             Build and deploy to all 5 devices (M5 restart strictly last)
-  --status              Read-only live status audit across all 5 devices
+  (default)             Build and deploy to all 7 devices (M5 restart strictly last)
+  --status              Read-only live status audit across all 7 devices
   --sync                Install pinned latest build onto any pending/sleeping devices
   --check-profiles      Verify/refresh 3-device Apple provisioning profiles only
   --write-watch-plist   Write ~/Library/LaunchAgents/com.t3code.fleet-watch.plist
@@ -106,11 +108,11 @@ Options:
   --skip-mac-build      Skip Mac desktop build
   --skip-mobile-build   Skip iOS/iPadOS/Vision Pro Xcode build
   --clean-prebuild      Run expo prebuild --clean + pod install before Xcode build
-  --no-restart          Skip restarting both Mac laptop and M5
-  --no-m5-restart       Restart Mac laptop normally, skip restarting M5
+  --no-restart          Skip restarting remote Macs and M5
+  --no-m5-restart       Restart remote Macs normally, skip restarting M5
   --swap-m5             With --sync: also swap in the staged M5 build and restart T3 Code
   --restart-delay <ms>  Detached M5 restart delay (default: 3000)
-  --allow-pending       Exit 0 when sleeping wireless devices are recorded pending-offline
+  --allow-pending       Exit 0 when sleeping/offline devices are recorded pending-offline
   --no-m5q              Do not wrap heavy builds with m5q
   --json                Output machine-readable JSON (with --status)
 `);
@@ -539,7 +541,63 @@ function readRemoteMacAppInfo(host, productName) {
   };
 }
 
-async function deployMacAppToRemoteHost({ host, sourceAppPath, productName, restart }) {
+function ensureLocalAnalyticsCollectorConfig(paths) {
+  const tokenPath = NodePath.join(paths.stateDir, "local-analytics-token");
+  let token = "";
+  try {
+    token = NodeFS.readFileSync(tokenPath, "utf8").trim();
+  } catch {
+    // Created below
+  }
+  if (token.length < 32) {
+    token = NodeCrypto.randomBytes(32).toString("hex");
+    NodeFS.mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
+    NodeFS.writeFileSync(tokenPath, `${token}\n`, { mode: 0o600 });
+  }
+  const explicitUrl = process.env.T3CODE_LOCAL_ANALYTICS_COLLECTOR_URL?.trim();
+  let collectorUrl = explicitUrl;
+  if (!collectorUrl) {
+    const runtimeState = readJsonFile(NodePath.join(paths.stateDir, "server-runtime.json"), null);
+    const port =
+      typeof runtimeState?.port === "number" && Number.isInteger(runtimeState.port)
+        ? runtimeState.port
+        : 3773;
+    const tsProbe = NodeChildProcess.spawnSync("tailscale", ["ip", "-4"], {
+      encoding: "utf8",
+      timeout: 3_000,
+    });
+    const hostIp =
+      tsProbe.status === 0 && tsProbe.stdout.trim()
+        ? tsProbe.stdout.trim().split(/\s+/)[0]
+        : "100.100.58.69";
+    collectorUrl = `http://${hostIp}:${port}/api/local-analytics/ingest`;
+  }
+  return { collectorUrl, token };
+}
+
+function syncLocalAnalyticsConfigToRemoteMac({ host, paths }) {
+  try {
+    const config = ensureLocalAnalyticsCollectorConfig(paths);
+    const encoded = Buffer.from(`${JSON.stringify(config, null, 2)}\n`, "utf8").toString("base64");
+    const cmd = `mkdir -p "$HOME/.t3-custom/userdata" && umask 077 && printf '%s' '${encoded}' | /usr/bin/base64 -D > "$HOME/.t3-custom/userdata/local-analytics.json.tmp" && mv "$HOME/.t3-custom/userdata/local-analytics.json.tmp" "$HOME/.t3-custom/userdata/local-analytics.json"`;
+    const result = NodeChildProcess.spawnSync(
+      "ssh",
+      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd],
+      { encoding: "utf8", timeout: 15_000 },
+    );
+    if (result.status !== 0) {
+      console.warn(
+        `[fleet] Warning: failed to sync local-analytics.json to ${host}: ${(result.stderr || "").trim().slice(0, 160)}`,
+      );
+    }
+  } catch (error) {
+    console.warn(
+      `[fleet] Warning: failed to sync local-analytics.json to ${host}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+async function deployMacAppToRemoteHost({ host, sourceAppPath, productName, restart, paths }) {
   const remoteScript = buildRemoteMacInstallAndRestartScript({
     productName,
     defaultHomeDirName: ".t3-custom",
@@ -602,6 +660,10 @@ async function deployMacAppToRemoteHost({ host, sourceAppPath, productName, rest
       maybeFinish();
     });
   });
+
+  if (paths) {
+    syncLocalAnalyticsConfigToRemoteMac({ host, paths });
+  }
 }
 
 async function installAppleAppOnDevice({ device, appPath, expectedBuildNumber }) {
@@ -1117,6 +1179,7 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
                 sourceAppPath: macArtifact,
                 productName: device.productName,
                 restart: true,
+                paths,
               });
             },
           );
@@ -1389,7 +1452,8 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
 
   // Step 1: Build, sign, verify, and pin M5 Mac app into staging ONLY — never touch
   // /Applications/T3 Code (Custom).app until Step 5 quits the running server.
-  if (selectedIds.has("m5") || selectedIds.has("laptop")) {
+  const hasMacTarget = selectedDevices.some((d) => d.platform === "macos");
+  if (hasMacTarget) {
     let sourceMacForPin = stagedMacAppPath;
     if (!opts.skipBuild && !opts.skipMacBuild) {
       console.log(
@@ -1459,47 +1523,54 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
     }
   }
 
-  // Step 2: Deploy & gracefully restart Mac laptop BEFORE any local M5 restart.
-  if (selectedIds.has("laptop")) {
-    const laptopDevice = allDevices.find((d) => d.id === "laptop");
-    console.log("[fleet] Step 2/4: Deploying signed T3 Code (Custom) to Mac laptop...");
+  // Step 2: Deploy & gracefully restart all remote Macs (Old Mac mini, personal MacBook,
+  // Work MacBook) BEFORE any local M5 restart.
+  const remoteMacTargets = selectedDevices.filter((d) => d.role === "macos-remote");
+  if (remoteMacTargets.length > 0) {
+    console.log(
+      `[fleet] Step 2/4: Deploying signed T3 Code (Custom) to remote Macs (${remoteMacTargets.map((d) => d.label).join(", ")})...`,
+    );
     const sourceMacApp = nextState.artifacts.macos?.path ?? m5InstalledAppPath;
-    const reachable = resolveReachableSshHost(laptopDevice.sshHosts);
-    if (!reachable) {
-      nextState.devices.laptop = {
-        ...nextState.devices.laptop,
-        status: "pending-offline",
-        pendingBuildId: buildId,
-        lastAttemptAt: new Date().toISOString(),
-        detail: `SSH unreachable (${laptopDevice.sshHosts.join(", ")})`,
-      };
-      summaryRows.push({
-        id: "laptop",
-        label: laptopDevice.label,
-        target: laptopDevice.sshHosts.join("/"),
-        status: "pending-offline",
-        build: revision,
-        detail: "SSH unreachable; queued for fleet-watch --sync",
-      });
-    } else {
+    for (const remoteMac of remoteMacTargets) {
+      const reachable = resolveReachableSshHost(remoteMac.sshHosts);
+      if (!reachable) {
+        nextState.devices[remoteMac.id] = {
+          ...nextState.devices[remoteMac.id],
+          status: "pending-offline",
+          pendingBuildId: buildId,
+          lastAttemptAt: new Date().toISOString(),
+          detail: `SSH unreachable (${remoteMac.sshHosts.join(", ")})`,
+        };
+        summaryRows.push({
+          id: remoteMac.id,
+          label: remoteMac.label,
+          target: remoteMac.sshHosts.join("/"),
+          status: "pending-offline",
+          build: revision,
+          detail: "SSH unreachable; queued for fleet-watch --sync",
+        });
+        continue;
+      }
+
       try {
         const lockResult = await withDeviceLock(
           paths.locksDir,
-          "laptop",
+          remoteMac.id,
           `install-fleet ${buildId}`,
           async () => {
             await deployMacAppToRemoteHost({
               host: reachable.host,
               sourceAppPath: sourceMacApp,
-              productName: laptopDevice.productName,
+              productName: remoteMac.productName,
               restart: !opts.noRestart,
+              paths,
             });
           },
         );
         if (!lockResult.locked) {
-          throw new Error(`laptop deploy lock busy (${lockResult.holder})`);
+          throw new Error(`${remoteMac.id} deploy lock busy (${lockResult.holder})`);
         }
-        nextState.devices.laptop = {
+        nextState.devices[remoteMac.id] = {
           status: "installed",
           installedBuildId: buildId,
           target: reachable.host,
@@ -1507,24 +1578,24 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
           detail: `deployed to ${reachable.hostname}${opts.noRestart ? " (no restart)" : " & restarted"}`,
         };
         summaryRows.push({
-          id: "laptop",
-          label: laptopDevice.label,
+          id: remoteMac.id,
+          label: remoteMac.label,
           target: `${reachable.host} (${reachable.hostname})`,
           status: "installed",
           build: revision,
-          detail: nextState.devices.laptop.detail,
+          detail: nextState.devices[remoteMac.id].detail,
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        nextState.devices.laptop = {
-          ...nextState.devices.laptop,
+        nextState.devices[remoteMac.id] = {
+          ...nextState.devices[remoteMac.id],
           status: "failed",
           lastAttemptAt: new Date().toISOString(),
           detail: message,
         };
         summaryRows.push({
-          id: "laptop",
-          label: laptopDevice.label,
+          id: remoteMac.id,
+          label: remoteMac.label,
           target: reachable.host,
           status: "failed",
           build: revision,
@@ -1684,7 +1755,7 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
     results: summaryRows.map(({ id, status, build }) => ({ id, status, build })),
   });
 
-  console.log("\n=== 5-Device Fleet Deploy Summary ===");
+  console.log(`\n=== ${selectedDevices.length}-Device Fleet Deploy Summary ===`);
   console.log(formatFleetSummaryTable(summaryRows));
   console.log(`[fleet] Receipt saved: ${paths.statePath}`);
 
