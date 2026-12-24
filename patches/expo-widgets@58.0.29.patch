@@ -180,10 +180,10 @@ index 76b2199c2d3f879463fed5d2bd49038b0428a2e7..f0c2e9c4054822a2a753ef730cf3f0b6
      env["activityFamily"] = "\(environment.activityFamily)"
 diff --git a/ios/Widgets/AgentActivityCard.swift b/ios/Widgets/AgentActivityCard.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e21a1111fb9c9913f5504f49e2a547397f27056d
+index 0000000000000000000000000000000000000000..0fc30b34ff2f8a57cd59bd38445eebaca1ed3593
 --- /dev/null
 +++ b/ios/Widgets/AgentActivityCard.swift
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,419 @@
 +import ExpoModulesCore
 +import os
 +import SwiftUI
@@ -336,11 +336,13 @@ index 0000000000000000000000000000000000000000..e21a1111fb9c9913f5504f49e2a54739
 +      row.status = text?.outOfDate ?? "Out of date"
 +      return row
 +    }
-+    rows = (0...3).flatMap { priority in activities.filter { $0.phase.priority == priority } }
-+
++    let rows = (0...3).flatMap { priority in activities.filter { $0.phase.priority == priority } }
 +    let waiting = activities.filter(\.phase.needsAttention)
-+    attention = waiting.first
-+    failed = activities.first { $0.phase == .failed }
++    let attention = waiting.first
++    let failed = activities.first { $0.phase == .failed }
++    self.rows = rows
++    self.attention = attention
++    self.failed = failed
 +    hero = attention ?? failed ?? rows.first
 +    self.isStale = isStale
 +    activeCount = state.activeCount
@@ -371,9 +373,11 @@ index 0000000000000000000000000000000000000000..e21a1111fb9c9913f5504f49e2a54739
 +
 +    let path = (attention ?? rows.first)?.deepLink ?? ""
 +    let scheme = state.urlScheme.flatMap { $0.isEmpty ? nil : $0 } ?? "t3code"
-+    link = path.hasPrefix("/") && !path.hasPrefix("//")
-+      ? try? URL.convert(from: "\(scheme)://\(path.dropFirst())", appContext: WidgetsContext.shared.context)
-+      : nil
++    if path.hasPrefix("/"), !path.hasPrefix("//") {
++      link = try? URL.convert(from: "\(scheme)://\(path.dropFirst())", appContext: WidgetsContext.shared.context)
++    } else {
++      link = nil
++    }
 +  }
 +}
 +
@@ -481,7 +485,8 @@ index 0000000000000000000000000000000000000000..e21a1111fb9c9913f5504f49e2a54739
 +  let look: AgentActivityLook
 +
 +  private var glass: Color? {
-+    if #available(iOS 26.0, *) { .clear } else { nil }
++    if #available(iOS 26.0, *) { return Color.clear }
++    return nil
 +  }
 +
 +  var body: some View {
