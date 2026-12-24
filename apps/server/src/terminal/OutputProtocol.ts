@@ -70,6 +70,8 @@ interface Window {
 
 export interface OutputWindowOptions {
   readonly ackWindow?: number;
+  /** Runs for each Ack the client itself sent, never for the ones this window sends for it. */
+  readonly onClientAck?: (requestId: string) => Effect.Effect<void>;
 }
 
 export function withOutputWindow(
@@ -85,6 +87,7 @@ export function withOutputWindow(
   // reaches send; departed clients are pruned when a window opens instead.
   const clients = new Map<number, Map<string, Window>>();
   let receive: Parameters<RpcServer.Protocol["Service"]["run"]>[0];
+  const onClientAck = options?.onClientAck;
   const windowFor = (clientId: number, requestId: string) => clients.get(clientId)?.get(requestId);
   const openWindow = Effect.fnUntraced(function* (
     clientId: number,
@@ -106,7 +109,10 @@ export function withOutputWindow(
     ...protocol,
     run: (write) => {
       receive = write;
-      return protocol.run((clientId, message) =>
+      const receiveWindowed = (
+        clientId: number,
+        message: Parameters<typeof write>[1],
+      ): Effect.Effect<void> =>
         Effect.suspend(() => {
           if (message._tag === "Request") {
             const bytes = SOCKET_BYTE_WINDOWED_STREAMS.has(message.tag);
@@ -127,7 +133,14 @@ export function withOutputWindow(
             }
           }
           return write(clientId, message);
-        }),
+        });
+      return protocol.run((clientId, message) =>
+        onClientAck !== undefined && message._tag === "Ack"
+          ? Effect.andThen(
+              onClientAck(String(message.requestId)),
+              receiveWindowed(clientId, message),
+            )
+          : receiveWindowed(clientId, message),
       );
     },
     send: (clientId, response, transferables) =>

@@ -2,12 +2,15 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  MessageId,
   NodeId,
   PlanId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
   RunId,
   ThreadId,
   type OrchestrationV2PlanArtifact,
@@ -20,6 +23,7 @@ import * as Layer from "effect/Layer";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderRouting from "../provider/ProviderRoutingService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -128,5 +132,92 @@ describe("ProviderEventIngestor plan updates", () => {
       assert.equal(yield* reportedBy(laterRunId), laterRunId);
       assert.equal(yield* reportedBy(originRunId), originRunId);
     }).pipe(Effect.provide(layer)),
+  );
+});
+
+describe("ProviderEventIngestor usage limits", () => {
+  const limitHitFor = (limitWindow: { readonly kind: "weekly"; readonly modelScoped?: true }) =>
+    Effect.gen(function* () {
+      yield* createThread;
+      const now = yield* DateTime.now;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      yield* eventSink.write({
+        events: [
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "run.created",
+            threadId,
+            runId: originRunId,
+            occurredAt: now,
+            payload: {
+              id: originRunId,
+              threadId,
+              ordinal: 1,
+              providerInstanceId: instanceId,
+              modelSelection: { instanceId, model: "claude-fable-5-2" },
+              providerThreadId: null,
+              userMessageId: MessageId.make("message:usage-limit"),
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "running",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+        ],
+      });
+      const hits: Array<ProviderRouting.RecordLimitHitInput> = [];
+      yield* ingestor
+        .ingestNormalized({
+          providerSessionId: ProviderSessionId.make("provider-session:usage-limit"),
+          providerInstanceId: instanceId,
+          threadId,
+          runId: originRunId,
+          event: {
+            type: "turn.terminal",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            providerThreadId: ProviderThreadId.make("provider-thread:usage-limit"),
+            providerTurnId: ProviderTurnId.make("provider-turn:usage-limit"),
+            runOrdinal: 1,
+            failureItemOrdinal: 1,
+            status: "failed",
+            failure: {
+              class: "usage_limit",
+              message: "Rate limit reached.",
+              code: "api_error_429",
+              retryable: true,
+              resetAt: "2026-12-25T07:00:00.000Z",
+              limitWindow,
+            },
+            threadDisposition: "reusable",
+          },
+        })
+        .pipe(
+          Effect.provideService(ProviderRouting.ProviderRoutingService, {
+            recordLimitHit: (hit) => Effect.sync(() => void hits.push(hit)),
+          } as ProviderRouting.ProviderRoutingServiceShape),
+        );
+      assert.lengthOf(hits, 1);
+      return hits[0];
+    }).pipe(Effect.provide(layer));
+
+  it.effect("names the run's model when the limit covers only that model", () =>
+    Effect.gen(function* () {
+      const hit = yield* limitHitFor({ kind: "weekly", modelScoped: true });
+      assert.equal(hit?.model, "claude-fable-5-2");
+      assert.equal(hit?.modelScoped, true);
+    }),
+  );
+
+  it.effect("blocks the whole login when the limit covers every model", () =>
+    Effect.gen(function* () {
+      const hit = yield* limitHitFor({ kind: "weekly" });
+      assert.isUndefined(hit?.modelScoped);
+    }),
   );
 });
