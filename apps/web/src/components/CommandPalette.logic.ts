@@ -843,7 +843,9 @@ export function buildNestedSearchItems(
         if (topLevelNames.has(title)) return [];
         const { searchTitle: _searchTitle, nestedTitle: _nestedTitle, ...rest } = child;
         // Only the combined title: child keywords like "theme" would list every theme.
-        return [{ ...rest, title, titlePrefix: prefix, searchTerms: [title] }];
+        // The row cuts the prefix off the title, so a title of its own must not claim one.
+        const ownPrefix = child.nestedTitle === undefined ? { titlePrefix: prefix } : {};
+        return [{ ...rest, title, ...ownPrefix, searchTerms: [title] }];
       }),
     );
   });
