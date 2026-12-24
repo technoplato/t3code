@@ -1,4 +1,5 @@
 import type { NavigationState, PartialState } from "@react-navigation/native";
+import { parseThreadLinkDeepLink } from "@t3tools/shared/promptLinks";
 
 /**
  * The Expo dev client launches the app via
@@ -12,9 +13,25 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
   return (
     !route.includes("://expo-development-client") &&
     !route.includes("://expo-sharing") &&
-    !/^t3code(-dev|-preview)?:\/*$/.test(url) &&
+    !/^(?:t3code(?:-dev|-preview)?|t3-thread):\/*$/i.test(url) &&
     (cloudConfigured || !CLOUD_ONLY_LINK_PATH.test(route))
   );
+}
+
+/** Rewrites a `t3-thread://v2/<env>/<thread>` deep link to the app's canonical `threads/` route. */
+export function normalizeAppLinkUrl(url: string): string {
+  const parsed = parseThreadLinkDeepLink(url);
+  if (!parsed) return url;
+  return `t3code://threads/${encodeURIComponent(parsed.environmentId)}/${encodeURIComponent(parsed.threadId)}${parsed.search}`;
+}
+
+/** Fallback when React Navigation strips `t3-thread://` before handing the path to `getStateFromPath`. */
+export function rewriteThreadLinkPath(path: string): string {
+  const trimmed = path.replace(/^\/+/, "");
+  if (!/^v2\//i.test(trimmed)) return path;
+  const parsed = parseThreadLinkDeepLink(`t3-thread://${trimmed}`);
+  if (!parsed) return path;
+  return `threads/${encodeURIComponent(parsed.environmentId)}/${encodeURIComponent(parsed.threadId)}${parsed.search}`;
 }
 
 /**

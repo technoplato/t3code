@@ -1,5 +1,6 @@
 import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
 import { trimMessageText } from "./model.ts";
+import { parseThreadLinkHref, THREAD_LINK_PROTOCOL } from "./threadLinks.ts";
 import { parseUrl } from "./url.ts";
 
 export const PROMPT_LINK_MAX_PROMPT_LENGTH = 8_000;
@@ -232,11 +233,40 @@ export function buildNewThreadLink(input: {
 
 const APP_SCHEME = /^(?:t3code(?:-[a-z]+)?|xyz\.pisspoursoftware\.harness\.t3):$/;
 const THREAD_PATH = /^\/([^/]+)\/([^/]+)(?:\/([^/]+))?\/?$/;
+const THREAD_LINK_SCHEME_PREFIX = new RegExp(`^${THREAD_LINK_PROTOCOL}://`, "i");
+
+export function parseThreadLinkDeepLink(value: string): {
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly search: string;
+} | null {
+  const trimmed = value.trim();
+  if (!THREAD_LINK_SCHEME_PREFIX.test(trimmed)) return null;
+  const withoutHash = trimmed.split("#", 1)[0] ?? "";
+  const queryIndex = withoutHash.indexOf("?");
+  const base = (queryIndex === -1 ? withoutHash : withoutHash.slice(0, queryIndex)).replace(
+    /\/+$/,
+    "",
+  );
+  const search = queryIndex === -1 ? "" : withoutHash.slice(queryIndex);
+  const normalized = `${THREAD_LINK_PROTOCOL}://${base.slice(THREAD_LINK_PROTOCOL.length + 3)}`;
+  const parsed = parseThreadLinkHref(normalized);
+  if (!parsed || parsed.environmentId === null) return null;
+  return {
+    environmentId: String(parsed.environmentId),
+    threadId: String(parsed.threadId),
+    search,
+  };
+}
 
 export function promptLinkAppPath(
   value: string,
   hostedAppUrl: string = DEFAULT_HOSTED_APP_URL,
 ): string | null {
+  const threadDeepLink = parseThreadLinkDeepLink(value);
+  if (threadDeepLink) {
+    return `/${encodeURIComponent(threadDeepLink.environmentId)}/${encodeURIComponent(threadDeepLink.threadId)}${threadDeepLink.search}`;
+  }
   const url = parseUrl(value);
   if (!url) return null;
   const withMessageParam = (envId: string, threadId: string, pathMessageId?: string) => {

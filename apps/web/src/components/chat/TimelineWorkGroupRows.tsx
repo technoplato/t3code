@@ -627,21 +627,17 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
   const toggleButton = (
     <button
       type="button"
-      className={cn(
-        "group/live-work flex min-h-6 cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-        row.expanded === true ? "min-w-0 flex-1" : "w-full max-w-full",
-      )}
+      className="group/live-work flex min-h-6 min-w-0 flex-1 cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       aria-expanded={row.expanded === true}
       onClick={() => ctx.onToggleWorkGroup(groupId, row.id, row.expanded === true)}
     >
       {activity}
     </button>
   );
-  if (row.expanded !== true) return toggleButton;
   return (
     <div className="group/timeline-row flex min-h-6 w-full max-w-full items-center gap-1.5">
       {toggleButton}
-      <ThinkingExpansionQuickActions />
+      <ThinkingExpansionQuickActions currentlyExpanded={row.expanded === true} />
     </div>
   );
 }
@@ -814,7 +810,7 @@ export function LiveWorkEntryTimelineRow({
   const allReasoning =
     row.groupedEntries.length > 0 &&
     row.groupedEntries.every((entry) => entry.itemType === "reasoning");
-  const showThinkingActions = row.expanded && allReasoning;
+  const showThinkingActions = allReasoning;
   const showToolCallActions = !allReasoning && row.groupedEntries.length > 0;
   const showInlineActions = showThinkingActions || showToolCallActions;
   const toggleButton = (
@@ -898,7 +894,7 @@ export function LiveWorkEntryTimelineRow({
     <div className="group/timeline-row flex min-h-6 w-full max-w-full items-center gap-1.5">
       {toggleButton}
       {showThinkingActions ? (
-        <ThinkingExpansionQuickActions />
+        <ThinkingExpansionQuickActions currentlyExpanded={row.expanded} />
       ) : (
         <ToolCallExpansionQuickActions currentlyExpanded={row.expanded} />
       )}
@@ -922,11 +918,11 @@ export function WorkGroupToggleTimelineRow({
       failed={row.hasFailure}
       expanded={row.expanded}
       inlineActions={
-        isReasoningGroup && row.expanded ? (
-          <ThinkingExpansionQuickActions />
-        ) : !isReasoningGroup ? (
+        isReasoningGroup ? (
+          <ThinkingExpansionQuickActions currentlyExpanded={row.expanded} />
+        ) : (
           <ToolCallExpansionQuickActions currentlyExpanded={row.expanded} />
-        ) : undefined
+        )
       }
       createdAt={row.createdAt}
       timestampFormat={ctx.timestampFormat}

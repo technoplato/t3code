@@ -2,7 +2,10 @@ import {
   isMonochromeSourceControlIcon,
   sourceControlClients,
 } from "@t3tools/client-runtime/source-control-clients";
-import { inlineCodeFileLinkRegexFor } from "@t3tools/shared/markdownLinks";
+import {
+  INLINE_CODE_WEB_URL_REGEX_SOURCE,
+  inlineCodeFileLinkRegexFor,
+} from "@t3tools/shared/markdownLinks";
 import {
   flattenThemeColor,
   isDarkThemeColor,
@@ -301,7 +304,9 @@ function buildStyleJson(
     codeBlockSyntaxColors: theme.syntax,
     linkVariants: hostLinkVariants(linkColor),
     inlineCodeLinkPattern:
-      variant === "forge" ? undefined : inlineCodeFileLinkRegexFor(windowsDrivePaths).source,
+      variant === "forge"
+        ? undefined
+        : `(?:${inlineCodeFileLinkRegexFor(windowsDrivePaths).source}|${INLINE_CODE_WEB_URL_REGEX_SOURCE})`,
     labels: {
       openLink: resolve(msg("Open link")),
       copyLink: resolve(msg("Copy link")),

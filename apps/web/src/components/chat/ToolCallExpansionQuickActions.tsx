@@ -2,7 +2,6 @@ import { T, useGT } from "gt-react";
 import { FoldVerticalIcon, UnfoldVerticalIcon } from "lucide-react";
 import { use, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 
-import { cn } from "~/lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { TimelineRowCtx } from "./timelineRowContext";
 
@@ -44,12 +43,7 @@ export function ToolCallExpansionQuickActions({
 
   return (
     <div
-      className={cn(
-        "inline-flex shrink-0 items-center overflow-hidden rounded-md border border-border/60 bg-background/70 transition-opacity hover:opacity-100",
-        isExpanded
-          ? "opacity-75 group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100"
-          : "pointer-events-none absolute opacity-0 group-hover/timeline-row:pointer-events-auto group-hover/timeline-row:static group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:pointer-events-auto group-focus-within/timeline-row:static group-focus-within/timeline-row:opacity-100",
-      )}
+      className="inline-flex shrink-0 items-center overflow-hidden rounded-md border border-border/60 bg-background/70 opacity-75 transition-opacity group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100 hover:opacity-100"
       data-tool-call-quick-actions
       onClick={stopPropagation}
       onPointerDown={stopPropagation}

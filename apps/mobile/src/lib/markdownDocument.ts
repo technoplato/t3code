@@ -7,6 +7,7 @@ import {
   absoluteFilePathMatches,
   inlineCodeFileLinkRegexFor,
   isInlineCodeFileLink,
+  parseInlineCodeWebUrl,
   parseMarkdownFileLink,
 } from "@t3tools/shared/markdownLinks";
 import {
@@ -564,6 +565,7 @@ function transformNativeMarkdown(
   const ownAutolinkParse = autolinks && needsOwnAutolinkParse(input);
   const markdown = ownAutolinkParse ? markdownWithNativeAutolinks(input) : input;
   const linkUrls = autolinks && !ownAutolinkParse && /https?:\/\//i.test(markdown);
+  const linkInlineUrls = autolinks && /`[^`\r\n]*https?:\/\//i.test(markdown);
   const breakTables = tableBreaks && mayHaveTableUnderText(markdown);
   const linkThreads = hasThreadLinks(markdown);
   const checks = fileLink ? fileLinkChecks(markdown, fileLink) : undefined;
@@ -571,13 +573,15 @@ function transformNativeMarkdown(
     checks !== undefined && (checks.inlineCode || documentChecks?.inlineCode === true);
   const linkProseFiles = checks !== undefined && (checks.prose || documentChecks?.prose === true);
   const drivePaths = fileLink !== inlineCodeFileLinkRegexFor(false);
-  if (!linkFiles && !linkProseFiles && !linkThreads && !breakTables && !linkUrls) return markdown;
+  if (!linkFiles && !linkProseFiles && !linkThreads && !linkInlineUrls && !breakTables && !linkUrls)
+    return markdown;
   // Without a tree an earlier pass already parsed, URL-only edits go through the shared rewriter,
   // which reparses only what a streaming reply added.
   if (
     !linkFiles &&
     !linkProseFiles &&
     !linkThreads &&
+    !linkInlineUrls &&
     !breakTables &&
     lastParse?.markdown !== markdown
   )
@@ -587,7 +591,7 @@ function transformNativeMarkdown(
   const fileEdits: MarkdownEdit[] = [];
   let rewritesPipe = false;
   const visit = (node: MarkdownNode, math = false) => {
-    if ((linkFiles || linkThreads) && node.type === "inlineCode") {
+    if ((linkFiles || linkThreads || linkInlineUrls) && node.type === "inlineCode") {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
       if (start !== undefined && end !== undefined) {
@@ -595,6 +599,19 @@ function transformNativeMarkdown(
         if (inlineThread !== null) {
           const content = formatThreadLink(inlineThread.link, inlineThread.label ?? undefined);
           const edit = { start, end, content };
+          edits.push(edit);
+          fileEdits.push(edit);
+          if (node.value.includes("|")) rewritesPipe = true;
+          return;
+        }
+        const inlineUrl = linkInlineUrls ? parseInlineCodeWebUrl(node.value) : null;
+        if (inlineUrl !== null) {
+          const escaped = node.value.replace(/[\\[\]&]/g, "\\$&");
+          const edit = {
+            start,
+            end,
+            content: `[${escaped}](<${inlineUrl}>)`,
+          };
           edits.push(edit);
           fileEdits.push(edit);
           if (node.value.includes("|")) rewritesPipe = true;

@@ -1,4 +1,5 @@
 import { promptLinkSearchFromQuery } from "../features/prompt-links/prompt-link-model.ts";
+import { parseThreadLinkDeepLink } from "@t3tools/shared/promptLinks";
 import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 
 import type { ServerSettingsPage, SettingsRoutes } from "../routes.ts";
@@ -225,6 +226,28 @@ export function parseAppLink(href: string): AppLink | null {
   const trimmed = href.trim();
   const routeOnly = trimmed.split(/[?#]/)[0] ?? "";
   if (IGNORED_LIFECYCLE_LINK.test(routeOnly)) return null;
+
+  const threadDeepLink = parseThreadLinkDeepLink(trimmed);
+  if (threadDeepLink) {
+    const query = new URLSearchParams(
+      threadDeepLink.search.startsWith("?")
+        ? threadDeepLink.search.slice(1)
+        : threadDeepLink.search,
+    );
+    const promptSearch = promptLinkSearchFromQuery(query, ["prompt"]);
+    return promptSearch
+      ? {
+          kind: "thread",
+          environmentId: threadDeepLink.environmentId,
+          threadId: threadDeepLink.threadId,
+          promptSearch,
+        }
+      : {
+          kind: "thread",
+          environmentId: threadDeepLink.environmentId,
+          threadId: threadDeepLink.threadId,
+        };
+  }
 
   let rest: string;
   if (APP_SCHEME.test(trimmed)) {

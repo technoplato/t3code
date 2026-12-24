@@ -15,7 +15,11 @@ const stopPropagation = (
 const segmentButtonClassName =
   "inline-flex h-5 cursor-pointer items-center gap-1 px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.1]";
 
-export function ThinkingExpansionQuickActions() {
+export function ThinkingExpansionQuickActions({
+  currentlyExpanded,
+}: {
+  readonly currentlyExpanded?: boolean | undefined;
+} = {}) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   const {
@@ -27,8 +31,8 @@ export function ThinkingExpansionQuickActions() {
 
   if (!onSetThreadThinkingVisibility || !onSetGlobalThinkingVisibility) return null;
 
-  const targetVisibility: ThinkingVisibility =
-    thinkingVisibility === "expanded" ? "collapsed" : "expanded";
+  const isExpanded = currentlyExpanded ?? thinkingVisibility === "expanded";
+  const targetVisibility: ThinkingVisibility = isExpanded ? "collapsed" : "expanded";
   const targetExpanded = targetVisibility === "expanded";
   const showGlobalAction = globalThinkingVisibility !== targetVisibility;
   const Icon = targetExpanded ? UnfoldVerticalIcon : FoldVerticalIcon;
