@@ -904,6 +904,7 @@ function buildMobileIosRelease({
   console.log(
     `[fleet] Building iOS/iPadOS/Vision Pro Release app (CFBundleVersion=${mobileBuildNumber})...`,
   );
+  const xcodeJobs = Number.parseInt(process.env.T3CODE_XCODE_JOBS ?? "", 10);
   const xcodeArgs = [
     "-workspace",
     workspacePath,
@@ -915,6 +916,7 @@ function buildMobileIosRelease({
     "generic/platform=iOS",
     "-derivedDataPath",
     mobileDerivedData,
+    ...(Number.isFinite(xcodeJobs) && xcodeJobs > 0 ? ["-jobs", String(xcodeJobs)] : []),
     `CURRENT_PROJECT_VERSION=${mobileBuildNumber}`,
     "build",
   ];
