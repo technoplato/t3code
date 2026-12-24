@@ -955,8 +955,16 @@ const make = Effect.gen(function* () {
                 : undefined,
             })
             .pipe(
+              // Whether the message starts a turn or joins one is decided later, under the
+              // thread's lock, so the command says that this login is only the router's pick.
               Effect.map((resolved) =>
-                resolved.routed ? { ...command, modelSelection: resolved.modelSelection } : command,
+                resolved.choice === null
+                  ? command
+                  : {
+                      ...command,
+                      ...(resolved.routed ? { modelSelection: resolved.modelSelection } : {}),
+                      loginRouted: true as const,
+                    },
               ),
             );
         }),
