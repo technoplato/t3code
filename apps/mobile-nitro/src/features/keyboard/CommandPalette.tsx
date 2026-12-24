@@ -608,7 +608,7 @@ function OpenCommandPaletteContent() {
       includeNestedTitle: boolean,
     ): ReadonlyArray<CommandPaletteItem> => {
       const state = projectGroupThemeState(groupMembers);
-      const currentThemeId = state.kind === "uniform" ? state.themeId : undefined;
+      const currentThemeId = state.kind === "uniform" ? state.themeId : null;
       return [
         {
           key: `projectTheme:${groupKey}:default`,
@@ -616,7 +616,7 @@ function OpenCommandPaletteContent() {
           icon: "paintbrush",
           title: m(msg("App theme")),
           ...(includeNestedTitle ? { nestedTitle: m(msg("Project theme: App theme")) } : {}),
-          checked: currentThemeId === null,
+          checked: state.kind === "default",
           searchTerms: ["app default", "reset", "inherit", "clear", "none"],
           run: () => applyGroupTheme(groupMembers, null),
         },
@@ -669,7 +669,7 @@ function OpenCommandPaletteContent() {
           run: () => {},
         });
         const activeThemeState = projectGroupThemeState(activeMembers);
-        if (activeThemeState.kind === "mixed" || activeThemeState.themeId !== null) {
+        if (activeThemeState.kind !== "default") {
           actions.push({
             key: "projectThemeReset",
             kind: "action",
@@ -702,7 +702,7 @@ function OpenCommandPaletteContent() {
           const currentLabel =
             state.kind === "mixed"
               ? m(msg("Mixed"))
-              : state.themeId === null
+              : state.kind === "default"
                 ? m(msg("App theme"))
                 : (themeOptions.find((option) => option.id === state.themeId)?.label ??
                   state.themeId);

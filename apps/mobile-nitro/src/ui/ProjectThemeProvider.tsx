@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveWindowTheme } from "@t3tools/client-runtime/state/project-theme";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import { getMobileThemeAppearances } from "@t3tools/shared/mobileTheme";
 import { publishedThemeDefinitions } from "@t3tools/shared/themeFile";
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import { useMemo, type ReactNode } from "react";
@@ -15,7 +16,9 @@ export function usePublishedEnvironmentThemes(): ReadonlyArray<ThemeDefinition> 
   return useMemo(() => {
     const byId = new Map<string, ThemeDefinition>();
     for (const presentation of presentations.values()) {
-      for (const def of publishedThemeDefinitions(presentation.serverConfig?.environmentThemes)) {
+      for (const def of publishedThemeDefinitions(
+        presentation.serverConfig?.environmentThemes ?? [],
+      )) {
         if (!byId.has(def.id)) byId.set(def.id, def);
       }
     }
@@ -36,19 +39,22 @@ export function ProjectThemeProvider(props: {
     preferencesAtom,
     (preferences) => preferences.projectThemesEnabled,
   );
-  const project = useAtomValue(projectAtomOrNone(props.projectRef));
+  const project = useAtomValue(
+    projectAtomOrNone(props.projectRef?.environmentId, props.projectRef?.projectId),
+  );
   const publishedThemes = usePublishedEnvironmentThemes();
   const resolved = resolveWindowTheme({
-    appThemeId,
-    projectThemeId: project?.themeId ?? null,
-    projectThemesEnabled,
-    previewThemeId: null,
+    appTheme: { themeId: appThemeId, appearance },
+    requestedAppearance: appearance,
+    enabled: projectThemesEnabled,
+    projectThemeId: project?.themeId,
+    appearancesOf: (themeId) => getMobileThemeAppearances(themeId, publishedThemes),
   });
 
   const overrideTheme = useMemo(() => {
-    if (!resolved.isProjectOverride) return null;
-    return resolveProjectTheme(resolved.themeId, appearance, publishedThemes);
-  }, [appearance, publishedThemes, resolved.isProjectOverride, resolved.themeId]);
+    if (resolved.source !== "project") return null;
+    return resolveProjectTheme(resolved.themeId, resolved.appearance, publishedThemes);
+  }, [publishedThemes, resolved.source, resolved.themeId, resolved.appearance]);
 
   if (overrideTheme === null) return props.children;
   return (

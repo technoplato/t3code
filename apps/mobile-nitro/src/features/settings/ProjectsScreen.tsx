@@ -305,7 +305,7 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
   const currentThemeLabel =
     themeState.kind === "mixed"
       ? m(msg("Mixed"))
-      : themeState.themeId === null
+      : themeState.kind === "default"
         ? m(msg("App theme"))
         : (themeOptions.find((option) => option.id === themeState.themeId)?.label ??
           themeState.themeId);

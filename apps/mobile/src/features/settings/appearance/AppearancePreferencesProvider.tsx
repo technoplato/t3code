@@ -10,6 +10,7 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { resolveWindowTheme } from "@t3tools/client-runtime/state/project-theme";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import { getMobileThemeAppearances } from "@t3tools/shared/mobileTheme";
 import { publishedThemeDefinitions } from "@t3tools/shared/themeFile";
 import { BUILT_IN_THEME_IDS, type ThemeDefinition } from "@t3tools/shared/themePalettes";
 import * as Atom from "effect/reactivity/Atom";
@@ -428,7 +429,7 @@ export function usePublishedEnvironmentThemes(): ReadonlyArray<ThemeDefinition> 
   return useMemo(() => {
     const byId = new Map<string, ThemeDefinition>();
     for (const config of serverConfigs.values()) {
-      for (const def of publishedThemeDefinitions(config.environmentThemes)) {
+      for (const def of publishedThemeDefinitions(config.environmentThemes ?? [])) {
         if (!byId.has(def.id)) byId.set(def.id, def);
       }
     }
@@ -445,17 +446,18 @@ export function ProjectThemeScope(props: {
   const project = useProject(props.projectRef);
   const publishedThemes = usePublishedEnvironmentThemes();
   const resolved = resolveWindowTheme({
-    appThemeId: base.themeId,
-    projectThemeId: project?.themeId ?? null,
-    projectThemesEnabled: base.projectThemesEnabled,
-    previewThemeId: null,
+    appTheme: { themeId: base.themeId, appearance: base.themeAppearance },
+    requestedAppearance: base.themeAppearance,
+    enabled: base.projectThemesEnabled,
+    projectThemeId: project?.themeId,
+    appearancesOf: (themeId) => getMobileThemeAppearances(themeId, publishedThemes),
   });
 
   const override = useMemo(() => {
-    if (!resolved.isProjectOverride) return null;
+    if (resolved.source !== "project") return null;
     const activeVariables = getMobileThemeRuntimeVariablesForId(
       resolved.themeId,
-      base.themeAppearance,
+      resolved.appearance,
       Platform.OS,
       publishedThemes,
     );
@@ -472,16 +474,17 @@ export function ProjectThemeScope(props: {
       base.themeVariablesByAppearance.dark;
     const isBuiltIn = (BUILT_IN_THEME_IDS as readonly string[]).includes(resolved.themeId);
     const themeName = isBuiltIn
-      ? getMobileUniwindThemeName(resolved.themeId as MobileThemeId, base.themeAppearance)
-      : base.themeAppearance;
+      ? getMobileUniwindThemeName(resolved.themeId as MobileThemeId, resolved.appearance)
+      : resolved.appearance;
     const value: AppearancePreferencesContextValue = {
       ...base,
+      themeAppearance: resolved.appearance,
       systemColorsActive: false,
       themeVariables: activeVariables,
       themeVariablesByAppearance: { light: lightVariables, dark: darkVariables },
     };
     return { themeName, activeVariables, value };
-  }, [base, publishedThemes, resolved.isProjectOverride, resolved.themeId]);
+  }, [base, publishedThemes, resolved.source, resolved.themeId, resolved.appearance]);
 
   if (override === null) return props.children;
 

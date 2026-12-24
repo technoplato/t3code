@@ -12,9 +12,8 @@ import { createPortal } from "react-dom";
 import { ComposerHandleContext } from "../composerHandleContext";
 import { useCustomThemes } from "../hooks/useCustomThemes";
 import { useEnvironmentThemeDefinitions } from "../hooks/useEnvironmentTheme";
-import { syncDesktopWindowChrome } from "../hooks/useTheme";
 import { OwnerWindowContext } from "../lib/ownerWindow";
-import { resolveWindowChrome } from "../themePalette";
+import { syncThreadPopoutChrome } from "../threadPopoutTheming";
 import { usePopoutWindowTheme, WindowThemeContext } from "../windowTheme";
 import { moveWorkspaceFocus, startWorkspaceFocusIn } from "../lib/workspaceFocus";
 import { usePanelAnimationSettings } from "../panelAnimations";
@@ -156,16 +155,15 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
   const broadcasting = useBroadcastMode(popout.window);
   const composerRef = useRef<ChatComposerHandle | null>(null);
   const popoutTheme = usePopoutWindowTheme(shell?.environmentId ?? null, shell?.projectId ?? null);
+  const { themeId, appearance } = popoutTheme;
   const customThemes = useCustomThemes();
   const environmentThemes = useEnvironmentThemeDefinitions();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- paints the pop-out window's own project theme and native Electron chrome
   useEffect(() => {
-    popout.applyTheme(popoutTheme);
-    const themePref =
-      popoutTheme.themeId === "t3-code" ? popoutTheme.appearance : popoutTheme.themeId;
-    syncDesktopWindowChrome(popout.name, resolveWindowChrome(themePref, popoutTheme.appearance));
+    popout.applyTheme({ themeId, appearance });
+    syncThreadPopoutChrome(popout.name, { themeId, appearance });
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- customThemes and environmentThemes invalidate resolved palette colors
-  }, [popout, popoutTheme.themeId, popoutTheme.appearance, customThemes, environmentThemes]);
+  }, [popout, themeId, appearance, customThemes, environmentThemes]);
 
   if (gone) return null;
   return createPortal(

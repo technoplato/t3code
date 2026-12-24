@@ -57,6 +57,7 @@ import {
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
+import { threadPopoutTheming } from "~/threadPopoutTheming";
 import {
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
@@ -693,7 +694,9 @@ it("/side in a thread pop-out starts nothing and keeps the draft", async () => {
   const prompt = "/side what is this?";
   useComposerDraftStore.getState().setPrompt(threadRef, prompt);
 
-  expect(await openThreadPopout(threadRef, () => import("./threadPopoutChat"))).toBe(true);
+  expect(
+    await openThreadPopout(threadRef, () => import("./threadPopoutChat"), threadPopoutTheming),
+  ).toBe(true);
   const popout = threadPopoutWindow(threadRef)!.document;
   const send = await vi.waitFor(() => {
     const button = popout.querySelector<HTMLButtonElement>('button[type="submit"]');
@@ -719,7 +722,9 @@ it("returns focus to the pop-out composer when one of its menus closes", async (
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
 
-  expect(await openThreadPopout(threadRef, () => import("./threadPopoutChat"))).toBe(true);
+  expect(
+    await openThreadPopout(threadRef, () => import("./threadPopoutChat"), threadPopoutTheming),
+  ).toBe(true);
   const popoutWindow = threadPopoutWindow(threadRef)!;
   const popout = popoutWindow.document;
   const trigger = await vi.waitFor(() => {
@@ -786,7 +791,9 @@ it("copies selected Markdown and user context chips in a thread pop-out", async 
   const answer = `Answer 0 for ${thread.id}.`;
   await expect.element(page.getByText(answer)).toBeVisible();
 
-  expect(await openThreadPopout(threadRef, () => import("./threadPopoutChat"))).toBe(true);
+  expect(
+    await openThreadPopout(threadRef, () => import("./threadPopoutChat"), threadPopoutTheming),
+  ).toBe(true);
   const popout = threadPopoutWindow(threadRef)!.document;
   const paragraph = await vi.waitFor(() => {
     const match = [...popout.querySelectorAll("p")].find((p) => p.textContent === answer);

@@ -705,7 +705,7 @@ export function getMobileThemeVariables(
   return overrides ? ({ ...baseVariables, ...overrides } as MobileThemeVariables) : baseVariables;
 }
 
-export function findMobileThemeDefinition(
+function findMobileThemeDefinition(
   themeId: string,
   extraThemes?: ReadonlyArray<ThemeDefinition>,
 ): ThemeDefinition | null {
@@ -731,7 +731,7 @@ export function getMobileThemeAppearances(
   return appearances.length > 0 ? appearances : null;
 }
 
-export function getMobileThemeVariablesForDefinition(
+function getMobileThemeVariablesForDefinition(
   theme: ThemeDefinition,
   appearance: MobileThemeAppearance,
   overrides: Partial<MobileThemeVariables> | null = null,

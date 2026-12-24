@@ -118,7 +118,7 @@ export default function FontViewer(props: {
   const srcDoc = previewHtml(template, {
     css,
     font: data,
-    theme: resolvedTheme,
+    theme: appearance,
     background,
     foreground,
     heading: escapeHtml(gt`Font preview`),

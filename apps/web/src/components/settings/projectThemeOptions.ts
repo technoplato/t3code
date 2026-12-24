@@ -24,7 +24,7 @@ const THEME_SEARCH_ALIASES: Readonly<Record<string, ReadonlyArray<string>>> = {
   "t3-code": ["t3-code", "t3 code", "standard", "stock"],
 };
 
-export function buildProjectThemeOptions(input: {
+function buildProjectThemeOptions(input: {
   readonly customThemes: ReadonlyArray<ThemeDefinition>;
   readonly environmentThemes: ReadonlyArray<ThemeDefinition>;
 }): ReadonlyArray<ProjectThemeOption> {

@@ -50,7 +50,7 @@ import { primaryServerSettingsAtom, serverEnvironment } from "~/state/server";
 import { useEnvironments, usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { WindowThemeContext } from "~/windowThemeContext";
-import { getMainWindowThemeOverride, useTheme } from "./useTheme";
+import { useMainWindowThemeOverride, useTheme } from "./useTheme";
 import { type M, useMessages, msg } from "gt-react";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -423,7 +423,7 @@ export function useEnvironmentIdentificationMode(): EnvironmentIdentificationMod
     getThemePreviewSidebarArtwork,
     () => null,
   );
-  const mainOverride = getMainWindowThemeOverride();
+  const mainOverride = useMainWindowThemeOverride();
   const activeTheme = windowTheme
     ? windowTheme.themeId === "t3-code"
       ? windowTheme.appearance

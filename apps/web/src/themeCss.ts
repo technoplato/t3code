@@ -104,21 +104,6 @@ function stripFetches(parent: RuleParent): void {
   }
 }
 
-const themeCssListeners = new Set<() => void>();
-
-/**
- * The applied theme rules as text, after cleaning, and a way to hear when they change. A
- * constructed sheet belongs to one document, so a thread pop-out keeps its own copy.
- */
-export function readAppliedThemeCss(): string {
-  return themeSheet ? Array.from(themeSheet.cssRules, (rule) => rule.cssText).join("\n") : "";
-}
-
-export function subscribeThemeCss(listener: () => void): () => void {
-  themeCssListeners.add(listener);
-  return () => themeCssListeners.delete(listener);
-}
-
 export function applyThemeCss(css: string | undefined): void {
   if (typeof document === "undefined" || typeof CSSStyleSheet === "undefined") return;
   const next = css ?? "";
@@ -135,11 +120,9 @@ export function applyThemeCss(css: string | undefined): void {
     // A half-cleaned sheet can still fetch; leave none applied so the next call retries.
     themeSheet.replaceSync("");
     appliedCss = "";
-    for (const listener of themeCssListeners) listener();
     throw error;
   }
   appliedCss = next;
-  for (const listener of themeCssListeners) listener();
 }
 
 /** Applies sanitized theme CSS to an independent document (e.g. a thread pop-out window). */
