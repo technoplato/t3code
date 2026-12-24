@@ -200,9 +200,33 @@ const NOT_WAL = "ERR_SQLITE_NOT_WAL";
 // Only drain small batches: zero and overflowing counts can vacuum the entire free list.
 const incrementalVacuum = /^\s*PRAGMA\s+incremental_vacuum\s*\(\s*[1-9]\d{0,3}\s*\)/i;
 
+let priorityModulePath: string | undefined;
+/**
+ * macOS schedules each thread on its own, so a raised server would still wait for database threads
+ * that queue beside every compiler. Threads started after this call ask for the raised class too;
+ * it has no effect until the process itself holds a raised role.
+ */
+export const raiseDatabaseThreads = (koffiModulePath: string) => {
+  priorityModulePath = koffiModulePath;
+};
+
 // Inline worker source also runs in bundles and single-executable builds without module files.
 const workerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
+if (workerData.priorityModulePath !== undefined) {
+  try {
+    const QOS_CLASS_USER_INTERACTIVE = 0x21;
+    const code = require(workerData.priorityModulePath)
+      .load("/usr/lib/libSystem.B.dylib")
+      .func("int pthread_set_qos_class_self_np(unsigned int qos_class, int relative_priority)")(
+        QOS_CLASS_USER_INTERACTIVE,
+        0,
+      );
+    if (code !== 0) throw new Error("code " + code);
+  } catch (error) {
+    process.emitWarning("SQLite thread priority not raised: " + error);
+  }
+}
 const { DatabaseSync } = require("node:sqlite");
 const describe = (error) => ({
   message: String(error && error.message ? error.message : error),
@@ -469,6 +493,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         requireWal: options.role === "reader",
         allowExtension: false,
         prepareCacheSize: 200,
+        priorityModulePath,
       },
     });
     let announce: (startup: WorkerStartup) => void = () => {};
