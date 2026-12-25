@@ -15,7 +15,6 @@ import {
 import {
   DEFAULT_LISTEN_HOST,
   DEFAULT_LISTEN_PORT,
-  DEFAULT_PUBLIC_ORIGIN,
   loadThreadsShareConfig,
   threadsShareArtDir,
 } from "./config.ts";
@@ -126,7 +125,7 @@ function isBotUserAgent(req: NodeHttp.IncomingMessage): boolean {
 
 function isHttpsRequest(req: NodeHttp.IncomingMessage): boolean {
   const proto = req.headers["x-forwarded-proto"];
-  return proto === "https" || DEFAULT_PUBLIC_ORIGIN.startsWith("https://");
+  return proto === "https" || cfg.publicOrigin.startsWith("https://");
 }
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
@@ -466,6 +465,7 @@ const server = NodeHttp.createServer(async (req, res) => {
       if (!NodeFS.existsSync(pngPath)) {
         const spec = safeJsonParse<Partial<ThreadShareArtInput>>(card.artSpecJson, {});
         const rendered = await renderAndCacheOgPng({
+          site: new URL(cfg.publicOrigin).host,
           slug: card.slug,
           issueNumber: card.issueNumber,
           title: card.title,
@@ -515,7 +515,7 @@ const server = NodeHttp.createServer(async (req, res) => {
       const stay = url.searchParams.get("stay") === "1";
       const { html, nonce } = renderOgHtml({
         card,
-        publicOrigin: DEFAULT_PUBLIC_ORIGIN,
+        publicOrigin: cfg.publicOrigin,
         stay,
       });
       sendHtml(res, 200, html, nonce);
@@ -533,7 +533,7 @@ const server = NodeHttp.createServer(async (req, res) => {
       const { html, nonce } = renderViewerHtml({
         threadId,
         anchorMessageId,
-        publicOrigin: DEFAULT_PUBLIC_ORIGIN,
+        publicOrigin: cfg.publicOrigin,
         instantAppId: cfg.appId,
         ogCard,
       });
@@ -783,7 +783,7 @@ const server = NodeHttp.createServer(async (req, res) => {
           cards: previews,
           email: session?.email ?? null,
           isOwner: Boolean(session?.isOwner),
-          publicOrigin: DEFAULT_PUBLIC_ORIGIN,
+          publicOrigin: cfg.publicOrigin,
         }),
       );
       return;

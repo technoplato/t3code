@@ -21,7 +21,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadShareTool = Tool.make("t3_thread_share", {
   description:
-    "Share a thread or message on threads.pisspoursoftware.xyz via self-hosted InstantDB with AI OG art. Actions: publish, update, list, revoke, feedback. Omit `threadId` for this thread.",
+    "Share a thread or message on the user's own share site via self-hosted InstantDB with AI OG art. Actions: publish, update, list, revoke, feedback. Omit `threadId` for this thread.",
   parameters: Schema.Struct({
     action: Schema.Literals(["publish", "update", "list", "revoke", "feedback"]),
     threadId: Schema.optional(ThreadId),

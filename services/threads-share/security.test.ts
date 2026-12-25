@@ -12,6 +12,7 @@ import type { ThreadsShareInstantConfig } from "./config.ts";
 const FUTURE_EXP_SEC = 4_102_444_800; // 2100-01-01T00:00:00Z
 
 const testCfg: ThreadsShareInstantConfig = {
+  publicOrigin: "https://threads.example.com",
   apiUrl: "http://127.0.0.1:28888",
   appId: "6b2238f5-fcfd-4e06-bba6-939754b98fab",
   adminToken: "admin-token",

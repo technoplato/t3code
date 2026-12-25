@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { renderThreadShareOgSvg, type ThreadShareArtInput } from "./threadShareArt.ts";
 
 const baseInput: ThreadShareArtInput = {
+  site: "threads.example.com",
   slug: "ab12cd34ef",
   issueNumber: 7,
   title: "Gate identity, not paths, on self-hosted InstantDB",
@@ -31,6 +32,7 @@ describe("threadShareArt", () => {
     expect(first.artHash).toBe(second.artHash);
     expect(first.svg).toContain('width="1200" height="630"');
     expect(first.svg).toContain("NO. 007");
+    expect(first.svg).toContain("THREADS.EXAMPLE.COM // ");
     expect(first.svg).toContain("ON AIR");
     expect(first.svg).toContain("InstantDB");
 

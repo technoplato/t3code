@@ -47,6 +47,8 @@ export interface ThreadShareArtStats {
 }
 
 export interface ThreadShareArtInput {
+  /** The host that serves the shared threads, printed at the foot. */
+  readonly site: string;
   readonly slug: string;
   readonly issueNumber: number;
   readonly title: string;
@@ -573,7 +575,7 @@ export function renderThreadShareOgSvg(input: ThreadShareArtInput): {
 
   <!-- Footer Furniture -->
   <g>
-    <text x="80" y="592" font-family="Menlo, Monaco, monospace" font-size="12" font-weight="700" letter-spacing="1.2" fill="${palette.muted}">THREADS.PISSPOURSOFTWARE.XYZ // ${escapeXml(modelPill)}</text>
+    <text x="80" y="592" font-family="Menlo, Monaco, monospace" font-size="12" font-weight="700" letter-spacing="1.2" fill="${palette.muted}">${escapeXml(input.site.toUpperCase())} // ${escapeXml(modelPill)}</text>
     <text x="1120" y="592" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12" font-weight="700" letter-spacing="1.2" fill="${palette.muted}">${escapeXml(statsLabel)}</text>
   </g>
 

@@ -41,12 +41,12 @@ All notable changes to this custom T3 Code fork are documented in this file and 
 
 - Added long-press on the thread view **Back** button across iPhone, iPad, Apple Vision Pro, Android, and macOS Desktop to open the **Thread History** picker directly (while a quick tap still navigates back and native iOS edge/content swipe-back gestures remain enabled).
 
-## 2026-12-05 — Self-Hosted InstantDB Thread & Message Sharing (`threads.pisspoursoftware.xyz`)
+## 2026-12-05 — Self-Hosted InstantDB Thread & Message Sharing
 
 ### Added
 
-- Added self-hosted InstantDB thread and message sharing (`ThreadShareService` + persistent `threads.pisspoursoftware.xyz` server via `xyz.pisspoursoftware.threads-share` LaunchAgent and `knophy-router` Caddy) with zero Ping Labs cloud relay dependency.
-- Added two-tier public/access-controlled URLs: always-public collectible OG links (`https://threads.pisspoursoftware.xyz/og/<slug>` + immutable 1200×630 editorial PNG artwork at `/og/<slug>/art.<hash>.png`) that forward to live thread and message deep links (`https://threads.pisspoursoftware.xyz/t3/<threadId>` and `/t3/<threadId>/<messageId>`).
+- Added self-hosted InstantDB thread and message sharing (`ThreadShareService` + persistent share server via `xyz.pisspoursoftware.threads-share` LaunchAgent and `knophy-router` Caddy) with zero Ping Labs cloud relay dependency.
+- Added two-tier public/access-controlled URLs: always-public collectible OG links (`/og/<slug>` + immutable 1200×630 editorial PNG artwork at `/og/<slug>/art.<hash>.png`) that forward to live thread and message deep links (`/t3/<threadId>` and `/t3/<threadId>/<messageId>`).
 - Added in-T3 agent summarization (`TextGeneration`) and deterministic collectible OG art printing (`code-diff`, `architecture`, `debugging`, `highlighted-message`, `essay` templates + 6 editorial palettes + Thread DNA strip + chapter jump rail & highlights) with pre-publish secret/PII redaction and client-project public-share guards.
 - Added per-share visibility controls (`public`, `cloudflare_users` email allowlist enforced by InstantDB CEL permissions + RS256 Cloudflare Access JWT verification on `/auth/cf`, and `private`), **On Air** live turn sync with presence counts, anchored message reactions & comments, seen-up-to read cursors, a global Share Manager kill switch, owner-only `t3code://` / `xyz.pisspoursoftware.harness.t3://` message deep links, and the `t3_thread_share` MCP tool.
 - Added thread and per-message **Share link** / **Share message** actions across Mac desktop, web, iPhone, iPad, and Apple Vision Pro.

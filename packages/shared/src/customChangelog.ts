@@ -114,7 +114,7 @@ export const CUSTOM_CHANGELOG: ReadonlyArray<ChangelogRelease> = [
       {
         kind: "added",
         summary:
-          "Added self-hosted InstantDB thread and message sharing at threads.pisspoursoftware.xyz with always-public AI-summarized OG links (/og/<slug>) and message-level deep links (/t3/<threadId>/<messageId>).",
+          "Added self-hosted InstantDB thread and message sharing on your own domain with always-public AI-summarized OG links (/og/<slug>) and message-level deep links (/t3/<threadId>/<messageId>).",
       },
       {
         kind: "added",

@@ -59,9 +59,6 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 
-const PUBLIC_ORIGIN =
-  process.env.T3_THREADS_SHARE_ORIGIN?.replace(/\/+$/, "") ||
-  "https://threads.pisspoursoftware.xyz";
 const LOCAL_SHARE_SERVER =
   process.env.T3_THREADS_SHARE_LOCAL_URL?.replace(/\/+$/, "") || "http://127.0.0.1:5340";
 const DEFAULT_LIVE_MINUTES = 120;
@@ -72,6 +69,8 @@ const ART_MOTIFS_JSON = JSON.stringify(THREAD_SHARE_ART_MOTIFS);
 const isThreadShareError = Schema.is(ThreadShareError);
 
 interface InstantShareConfig {
+  /** Where shared threads are served, such as https://threads.example.com. */
+  readonly publicOrigin: string;
   readonly apiUrl: string;
   readonly appId: string;
   readonly adminToken: string;
@@ -178,8 +177,11 @@ function resolveShareStatePath(path: Path.Path, fileName: string): string {
 function parseInstantConfig(raw: string): InstantShareConfig | null {
   try {
     const parsed = JSON.parse(raw) as Partial<InstantShareConfig>;
+    const publicOrigin = process.env.T3_THREADS_SHARE_ORIGIN || parsed.publicOrigin;
     if (!parsed.apiUrl || !parsed.appId || !parsed.adminToken) return null;
+    if (!publicOrigin || !URL.canParse(publicOrigin)) return null;
     return {
+      publicOrigin: publicOrigin.replace(/\/+$/, ""),
       apiUrl: parsed.apiUrl.replace(/\/+$/, ""),
       appId: parsed.appId,
       adminToken: parsed.adminToken,
@@ -232,17 +234,18 @@ function computeOgArtHash(input: ThreadShareArtInput): string {
 }
 
 function buildUrls(input: {
+  readonly publicOrigin: string;
   readonly slug: string;
   readonly artHash: string;
   readonly envId: string;
   readonly threadId: string;
   readonly messageId?: string | null;
 }) {
-  const ogUrl = `${PUBLIC_ORIGIN}/og/${encodeURIComponent(input.slug)}`;
-  const artUrl = `${PUBLIC_ORIGIN}/og/${encodeURIComponent(input.slug)}/art.${encodeURIComponent(input.artHash)}.png`;
+  const ogUrl = `${input.publicOrigin}/og/${encodeURIComponent(input.slug)}`;
+  const artUrl = `${input.publicOrigin}/og/${encodeURIComponent(input.slug)}/art.${encodeURIComponent(input.artHash)}.png`;
   const directUrl = input.messageId
-    ? `${PUBLIC_ORIGIN}/t3/${encodeURIComponent(input.threadId)}/${encodeURIComponent(input.messageId)}`
-    : `${PUBLIC_ORIGIN}/t3/${encodeURIComponent(input.threadId)}`;
+    ? `${input.publicOrigin}/t3/${encodeURIComponent(input.threadId)}/${encodeURIComponent(input.messageId)}`
+    : `${input.publicOrigin}/t3/${encodeURIComponent(input.threadId)}`;
   const deepLinkUrl = input.messageId
     ? `t3code://threads/${encodeURIComponent(input.envId)}/${encodeURIComponent(input.threadId)}?messageId=${encodeURIComponent(input.messageId)}`
     : `t3code://threads/${encodeURIComponent(input.envId)}/${encodeURIComponent(input.threadId)}`;
@@ -486,7 +489,7 @@ const make = Effect.gen(function* () {
           new ThreadShareError({
             reason: "not_configured",
             detail:
-              "Self-hosted InstantDB thread sharing is not configured (~/.t3-custom/threads-share/instant.json missing).",
+              "Self-hosted InstantDB thread sharing is not configured (~/.t3-custom/threads-share/instant.json is missing or has no apiUrl, appId, adminToken or publicOrigin).",
           }),
       ),
     );
@@ -566,8 +569,13 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.timeout("10 seconds"), Effect.ignore);
 
-  const mapShareRow = (row: InstantShareRow, artHash: string): ThreadShareRecord => {
+  const mapShareRow = (
+    publicOrigin: string,
+    row: InstantShareRow,
+    artHash: string,
+  ): ThreadShareRecord => {
     const urls = buildUrls({
+      publicOrigin,
       slug: row.slug,
       artHash,
       envId: row.envId,
@@ -600,8 +608,13 @@ const make = Effect.gen(function* () {
     };
   };
 
-  const mapOgCardRow = (card: InstantOgCardRow, envId: string): ThreadShareOgCardSummary => {
+  const mapOgCardRow = (
+    publicOrigin: string,
+    card: InstantOgCardRow,
+    envId: string,
+  ): ThreadShareOgCardSummary => {
     const urls = buildUrls({
+      publicOrigin,
       slug: card.slug,
       artHash: card.artHash,
       envId,
@@ -667,7 +680,7 @@ const make = Effect.gen(function* () {
         .slice(0, 9000);
 
       const prompt = [
-        "You are the editorial art director for T3 Shared Threads (threads.pisspoursoftware.xyz).",
+        "You are the editorial art director for T3 Shared Threads.",
         "Analyze this already-redacted coding conversation and output ONLY a valid JSON object (no markdown fences, no prose).",
         "Required JSON keys:",
         '- "title": punchy editorial headline <= 64 chars',
@@ -972,6 +985,7 @@ const make = Effect.gen(function* () {
       const modelLabel = projection.thread.modelSelection?.model ?? null;
 
       const artInput: ThreadShareArtInput = {
+        site: new URL(cfg.publicOrigin).host,
         slug: cardSlug,
         issueNumber,
         title: brief.title,
@@ -1160,6 +1174,7 @@ const make = Effect.gen(function* () {
       }
 
       const urls = buildUrls({
+        publicOrigin: cfg.publicOrigin,
         slug: cardSlug,
         artHash,
         envId,
@@ -1202,6 +1217,7 @@ const make = Effect.gen(function* () {
         chapters: brief.chapters,
         highlights: brief.highlights,
         ...buildUrls({
+          publicOrigin: cfg.publicOrigin,
           slug: threadSlug,
           artHash,
           envId,
@@ -1238,10 +1254,10 @@ const make = Effect.gen(function* () {
       const shares = (res.shares ?? [])
         .filter((s) => !s.revokedAt)
         .toSorted((a, b) => b.updatedAt - a.updatedAt)
-        .map((s) => mapShareRow(s, cardBySlug.get(s.slug)?.artHash ?? "default"));
+        .map((s) => mapShareRow(cfg.publicOrigin, s, cardBySlug.get(s.slug)?.artHash ?? "default"));
       const ogCards = activeCards
         .toSorted((a, b) => b.updatedAt - a.updatedAt)
-        .map((c) => mapOgCardRow(c, envId));
+        .map((c) => mapOgCardRow(cfg.publicOrigin, c, envId));
 
       return { shares, ogCards };
     },

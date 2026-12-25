@@ -4,6 +4,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 export interface ThreadsShareInstantConfig {
+  /** Where shared threads are served, such as https://threads.example.com. */
+  readonly publicOrigin: string;
   readonly apiUrl: string;
   readonly appId: string;
   readonly adminToken: string;
@@ -13,9 +15,6 @@ export interface ThreadsShareInstantConfig {
   readonly cfAccessAud?: string;
 }
 
-export const DEFAULT_PUBLIC_ORIGIN =
-  process.env.T3_THREADS_SHARE_ORIGIN?.replace(/\/+$/, "") ||
-  "https://threads.pisspoursoftware.xyz";
 export const DEFAULT_LISTEN_HOST = process.env.T3_THREADS_SHARE_HOST || "127.0.0.1";
 export const DEFAULT_LISTEN_PORT = Number(process.env.T3_THREADS_SHARE_PORT || "5340");
 
@@ -43,6 +42,10 @@ export function loadThreadsShareConfig(): ThreadsShareInstantConfig {
   if (!parsed.apiUrl || !parsed.appId || !parsed.adminToken) {
     throw new Error(`Incomplete InstantDB config at ${configPath}`);
   }
+  const publicOrigin = process.env.T3_THREADS_SHARE_ORIGIN || parsed.publicOrigin;
+  if (!publicOrigin || !URL.canParse(publicOrigin)) {
+    throw new Error(`Set publicOrigin in ${configPath}, or T3_THREADS_SHARE_ORIGIN`);
+  }
 
   let sessionSecret = parsed.sessionSecret;
   if (!sessionSecret) {
@@ -56,6 +59,7 @@ export function loadThreadsShareConfig(): ThreadsShareInstantConfig {
   }
 
   return {
+    publicOrigin: publicOrigin.replace(/\/+$/, ""),
     apiUrl: parsed.apiUrl.replace(/\/+$/, ""),
     appId: parsed.appId,
     adminToken: parsed.adminToken,

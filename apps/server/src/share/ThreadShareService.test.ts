@@ -138,6 +138,7 @@ function makeMockInstantHttpClient() {
 }
 
 const TEST_INSTANT_CONFIG_JSON = JSON.stringify({
+  publicOrigin: "https://threads.example.com/",
   apiUrl: "http://instant.test",
   appId: "app-test-1",
   adminToken: "tok-test-1",
@@ -249,12 +250,8 @@ describe("ThreadShareService", () => {
             messageId: msg2,
             visibility: "public",
           });
-          expect(published.ogUrl).toMatch(
-            /^https:\/\/threads\.pisspoursoftware\.xyz\/og\/[a-z0-9]+$/,
-          );
-          expect(published.directUrl).toBe(
-            `https://threads.pisspoursoftware.xyz/t3/${threadId}/${msg2}`,
-          );
+          expect(published.ogUrl).toMatch(/^https:\/\/threads\.example\.com\/og\/[a-z0-9]+$/);
+          expect(published.directUrl).toBe(`https://threads.example.com/t3/${threadId}/${msg2}`);
           expect(published.deepLinkUrl).toBe(
             `t3code://threads/${EnvironmentId.make("env-test-1")}/${threadId}?messageId=${msg2}`,
           );

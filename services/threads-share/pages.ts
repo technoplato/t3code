@@ -77,7 +77,7 @@ export function renderOgHtml(input: {
       : `Shared T3 Thread (No. ${String(card.issueNumber).padStart(3, "0")})`
     : card.title;
   const ogDesc = card.teaserOnly
-    ? "Protected T3 Code thread hosted on threads.pisspoursoftware.xyz."
+    ? `Protected T3 Code thread hosted on ${new URL(publicOrigin).host}.`
     : card.dek;
   const issueLabel = `NO. ${String(card.issueNumber).padStart(3, "0")}`;
 
@@ -438,7 +438,7 @@ export function renderIndexHtml(input: {
   <header>
     <div>
       <h1>T3 Shared Threads</h1>
-      <div class="sub">SELF-HOSTED INSTANTDB · THREADS.PISSPOURSOFTWARE.XYZ</div>
+      <div class="sub">SELF-HOSTED INSTANTDB · ${escapeHtml(new URL(publicOrigin).host.toUpperCase())}</div>
     </div>
     ${
       email

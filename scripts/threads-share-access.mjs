@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Cloudflare Access manager for threads.pisspoursoftware.xyz: status | setup-public | enable-auth-gate | enable-t3-gate.
+// Cloudflare Access manager for the threads share site: status | setup-public | enable-auth-gate | enable-t3-gate.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -7,7 +7,11 @@ import * as NodePath from "node:path";
 
 const ACCOUNT_ID = "d6f9ebd4f56b194ca634d758929cde28";
 const PUBLIC_POLICY_ID = "eb53a37f-4c48-4ab2-bb61-105bac2509f2";
-const HOST = "threads.pisspoursoftware.xyz";
+const CONFIG_PATH = NodePath.join(NodeOS.homedir(), ".t3-custom", "threads-share", "instant.json");
+const HOST = new URL(
+  process.env.T3_THREADS_SHARE_ORIGIN ||
+    JSON.parse(NodeFS.readFileSync(CONFIG_PATH, "utf8")).publicOrigin,
+).host;
 
 function loadCfToken() {
   const envPath = NodePath.join(NodeOS.homedir(), ".config", "knophy-host", "access.env");
@@ -114,7 +118,7 @@ if (cmd === "status") {
     allowList,
   );
   // Persist aud into ~/.t3-custom/threads-share/instant.json so JWT verification enforces exact aud!
-  const cfgPath = NodePath.join(NodeOS.homedir(), ".t3-custom", "threads-share", "instant.json");
+  const cfgPath = CONFIG_PATH;
   if (NodeFS.existsSync(cfgPath) && authApp.aud) {
     const cfg = JSON.parse(NodeFS.readFileSync(cfgPath, "utf8"));
     cfg.cfAccessAud = authApp.aud;
@@ -142,7 +146,7 @@ if (cmd === "status") {
     `${HOST}/t3/* (Cloudflare Access gated)`,
     allowList,
   );
-  const cfgPath = NodePath.join(NodeOS.homedir(), ".t3-custom", "threads-share", "instant.json");
+  const cfgPath = CONFIG_PATH;
   if (NodeFS.existsSync(cfgPath) && t3App.aud) {
     const cfg = JSON.parse(NodeFS.readFileSync(cfgPath, "utf8"));
     cfg.cfAccessAud = t3App.aud;
