@@ -136,12 +136,16 @@ describe("Spec: Delegated Completion Delivery", () => {
         // The parent has the result, so the sweep settles the child; that must not end the job either.
         Story.when(Thread.autoSettle(child)),
         Story.events(child, (events) => {
-          assert.deepEqual(
-            events.flatMap((event) =>
-              event.type === "provider-session.detached" ? [event.payload.reason] : [],
-            ),
-            jobRunning ? [] : ["Delegated task finished."],
+          const reasons = events.flatMap((event) =>
+            event.type === "provider-session.detached" ? [event.payload.reason] : [],
           );
+          if (jobRunning) assert.isEmpty(reasons);
+          // The close then saves the session's last status and detaches again, without a reason.
+          else
+            assert.deepEqual(
+              reasons.filter((reason) => reason !== undefined),
+              ["Delegated task finished."],
+            );
         }),
       );
     },
