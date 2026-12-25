@@ -985,6 +985,11 @@ export const OrchestrationV2Run = Schema.Struct({
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
+  /**
+   * This queued run was cancelled because its message is dealt with: it joined another run of the
+   * thread, or the thread's own agent took it back. A delegating parent is told nothing.
+   */
+  absorbed: Schema.optional(Schema.Literal(true)),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -4111,6 +4116,8 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+    /** The agent of this very thread took the message back, so its parent need not hear of it. */
+    byOwnAgent: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.edit"),

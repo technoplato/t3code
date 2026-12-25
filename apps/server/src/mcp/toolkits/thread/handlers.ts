@@ -56,11 +56,19 @@ export function queueEntry(
 }
 const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
   threadId: ThreadId | undefined,
-  command: (common: { commandId: CommandId; threadId: ThreadId }) => OrchestrationV2Command,
+  command: (
+    common: { commandId: CommandId; threadId: ThreadId },
+    byOwnAgent: boolean,
+  ) => OrchestrationV2Command,
 ) {
-  const { threads, projection } = yield* readThread(threadId);
+  const { threads, projection, caller } = yield* readThread(threadId);
   const result = yield* threads
-    .dispatch(command({ commandId: yield* newCommandId(), threadId: projection.thread.id }))
+    .dispatch(
+      command(
+        { commandId: yield* newCommandId(), threadId: projection.thread.id },
+        caller?.id === projection.thread.id,
+      ),
+    )
     .pipe(Effect.mapError(dispatchFailure));
   return { sequence: result.sequence };
 });
@@ -488,10 +496,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             }));
           }
           default:
-            return yield* dispatch(input.threadId, (common) => ({
+            return yield* dispatch(input.threadId, (common, byOwnAgent) => ({
               ...common,
               type: "queued-run.cancel",
               runId,
+              ...(byOwnAgent ? { byOwnAgent: true as const } : {}),
             }));
         }
       }),

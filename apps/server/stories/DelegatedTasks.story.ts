@@ -158,6 +158,56 @@ describe("Spec: Delegated Completion Delivery", () => {
     );
   });
 
+  // regression: #3946 a message taken into a delegate's open run reached its parent as a cancelled task
+  it.effect.each([
+    { end: "steered into its open run", told: false },
+    { end: "taken back by its own agent", told: false },
+    { end: "taken back by its own agent, quieted by the parent", told: false },
+    { end: "cancelled by someone else", told: true },
+  ] as const)("tells a parent of a delegate's queued message $end: $told", (row) => {
+    const parent = Thread.ref(`absorbed-parent-${row.end}`);
+    const child = Thread.ref(`absorbed-child-${row.end}`);
+    const quiet = row.end.endsWith("quieted by the parent");
+    return story(
+      Story.runningTurn(parent, "delegate a build"),
+      Story.when(Thread.delegate(parent, "start it", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /start it/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(child, "BUILD_STARTED")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /BUILD_STARTED/),
+      Story.emit(Provider.turnCompleted(parent)),
+      ...(quiet
+        ? [Story.when(Thread.quietDelegated(parent, child, { quiet: true, reach: "child" }))]
+        : []),
+
+      Story.when(Thread.send(child, "watch the build")),
+      Story.turnStarts(child, "watch the build"),
+      Story.when(Thread.queue(child, "one more thing")),
+      Story.when(
+        row.end === "steered into its open run"
+          ? Thread.promoteQueued(child)
+          : Thread.cancelQueued(child, 0, row.told ? {} : { byOwnAgent: true }),
+      ),
+      ...(row.told
+        ? [Story.turnStarts(parent, /cancelled/), Story.emit(Provider.turnCompleted(parent))]
+        : [
+            Story.runs(parent, ["completed", "completed"]),
+            Story.projection(parent, (p) => {
+              assert.equal(p.subagents[2]?.status, "cancelled");
+              assert.equal(p.subagents[2]?.completionDelivery?.state, "disposed");
+            }),
+          ]),
+
+      // The run that took the message still reports, unless the parent asked for quiet.
+      Story.emit(Provider.assistantMessage(child, "BUILD_READ")),
+      Story.emit(Provider.turnCompleted(child)),
+      ...(quiet
+        ? [Story.runs(parent, ["completed", "completed"])]
+        : [Story.turnStarts(parent, /BUILD_READ/), Story.emit(Provider.turnCompleted(parent))]),
+    );
+  });
+
   // regression: #3394 a finished delegate's process was closed under a job it had detached
   it.effect.each([true, false] as const)(
     "releases a finished delegate's process only when no detached job would end with it (%s)",
