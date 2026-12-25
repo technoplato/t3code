@@ -44,6 +44,7 @@ import {
 } from "./agentLiveActivity";
 import { getAppleApsEnvironment } from "./applePushNative";
 import { supportsAgentAwarenessPush } from "./capabilities";
+import { createLiveActivityPassGate } from "./directLiveActivity.logic";
 import { resolveAppleDirectPushPlatform } from "./directPush.logic";
 import { resolveApsEnvironment } from "./registrationPayload";
 import { setDirectLiveActivityArmer } from "./remoteRegistration";
@@ -52,6 +53,7 @@ const LIVE_ACTIVITY_STALE_AFTER_MS = 10 * 60_000;
 const LIVE_ACTIVITY_DONE_DISMISSAL_MS = 5 * 60_000;
 const LIVE_ACTIVITY_ARM_GRACE_MS = 8_000;
 const LIVE_ACTIVITY_TOKEN_REREGISTER_MS = 60_000;
+const LIVE_ACTIVITY_RETRY_MS = 1_000;
 
 const registerDirectLiveActivityCommand = createEnvironmentCommand(connectionAtomRuntime, {
   label: "directPush.registerLiveActivity",
@@ -69,6 +71,7 @@ let liveActivitiesEnabled = true;
 let observedPushToStartToken: string | null = null;
 let armedUntilMs = 0;
 let lastLocalPropsSignature: string | null = null;
+const passGate = createLiveActivityPassGate();
 let lastObservedActivityToken: { readonly activityId: string; readonly token: string } | null =
   null;
 const tokenListenersByActivityId = new Map<string, { remove: () => void }>();
@@ -221,6 +224,11 @@ function clearTokenRetryTimer(activityId: string): void {
   }
 }
 
+/** For something iOS or a server refused. */
+function retryPassSoon(): void {
+  passGate.dueBy(Date.now() + LIVE_ACTIVITY_RETRY_MS);
+}
+
 async function pushLiveActivityTokenToConnectedServers(input: {
   readonly activityId?: string;
   readonly token: string | null;
@@ -230,7 +238,10 @@ async function pushLiveActivityTokenToConnectedServers(input: {
   const connectedEnvs = appAtomRegistry.get(connectedEnvironmentIdsAtom);
   if (connectedEnvs.length === 0) return;
   const deviceId = await loadPersistentDeviceId();
-  if (!deviceId) return;
+  if (!deviceId) {
+    retryPassSoon();
+    return;
+  }
 
   const bundleId = currentBundleId();
   const apsEnvironment =
@@ -286,6 +297,8 @@ async function pushLiveActivityTokenToConnectedServers(input: {
       } else {
         registeredTokenByEnv.set(environmentId, { token: input.token, atMs: Date.now() });
       }
+    } else {
+      retryPassSoon();
     }
   }
 }
@@ -375,11 +388,16 @@ function endAllLocalLiveActivitiesImmediately(): void {
   void pushLiveActivityTokenToConnectedServers({ token: null, force: true });
 }
 
-export function reconcileDirectAppleLiveActivities(): void {
+export function reconcileDirectAppleLiveActivities(
+  cause: "server-message" | "local-change" = "local-change",
+): void {
   if (!canUseDirectAppleLiveActivities()) return;
 
   const aggregate = buildCurrentAggregate();
   void publishAgentActivityWidget({ kind: "snapshot", aggregate }).catch(() => {});
+
+  const signature = localPropsSignature(aggregate);
+  if (!passGate.begin({ cause, shown: signature, nowMs: Date.now() })) return;
 
   safeDismissEnded();
   let activities = safeGetActivities();
@@ -402,16 +420,15 @@ export function reconcileDirectAppleLiveActivities(): void {
   const current = activities[0] ?? null;
   cleanupStaleActivityListeners(new Set(current ? [current.getId()] : []));
 
-  const props = buildLiveActivityProps(aggregate);
-  const signature = localPropsSignature(aggregate);
-
   if (aggregate.activeCount > 0) {
     armedUntilMs = 0;
     if (current) {
       observeAndRegisterActivityToken(current);
       if (lastLocalPropsSignature !== signature) {
         lastLocalPropsSignature = signature;
-        void current.update(props, liveActivityStaleDate()).catch(() => {});
+        void current
+          .update(buildLiveActivityProps(aggregate), liveActivityStaleDate())
+          .catch(() => {});
       }
       return;
     }
@@ -419,13 +436,19 @@ export function reconcileDirectAppleLiveActivities(): void {
     // ActivityKit only allows starting a new Live Activity while the app is foregrounded.
     if (AppState.currentState === "active") {
       try {
-        const started = startAgentLiveActivity(props, liveActivityStaleDate());
+        const started = startAgentLiveActivity(
+          buildLiveActivityProps(aggregate),
+          liveActivityStaleDate(),
+        );
         if (started) {
           lastLocalPropsSignature = signature;
           observeAndRegisterActivityToken(started);
+        } else {
+          retryPassSoon();
         }
       } catch {
-        // Live Activities disabled in iOS system Settings or unsupported
+        // Live Activities disabled in iOS system Settings, unsupported, or the app is not visible yet
+        retryPassSoon();
       }
     }
     return;
@@ -443,6 +466,7 @@ export function reconcileDirectAppleLiveActivities(): void {
 
   // Give an optimistic arm-on-send a brief grace window for the server's `running` shell to arrive.
   if (Date.now() < armedUntilMs) {
+    passGate.dueBy(armedUntilMs);
     observeAndRegisterActivityToken(current);
     return;
   }
@@ -451,7 +475,10 @@ export function reconcileDirectAppleLiveActivities(): void {
   lastObservedActivityToken = null;
   if (aggregate.activities.length > 0) {
     void current
-      .end({ after: new Date(Date.now() + LIVE_ACTIVITY_DONE_DISMISSAL_MS) }, props)
+      .end(
+        { after: new Date(Date.now() + LIVE_ACTIVITY_DONE_DISMISSAL_MS) },
+        buildLiveActivityProps(aggregate),
+      )
       .catch(() => {});
   } else {
     void current.end("immediate").catch(() => {});
@@ -476,6 +503,7 @@ export function armDirectAppleLiveActivityForLocalWork(input: {
       const existing = safeGetActivities();
       if (existing.length > 0) {
         armedUntilMs = Date.now() + LIVE_ACTIVITY_ARM_GRACE_MS;
+        passGate.dueBy(armedUntilMs);
         observeAndRegisterActivityToken(existing[0]!);
         return;
       }
@@ -510,6 +538,7 @@ export function armDirectAppleLiveActivityForLocalWork(input: {
         if (started) {
           armedUntilMs = Date.now() + LIVE_ACTIVITY_ARM_GRACE_MS;
           lastLocalPropsSignature = null;
+          passGate.dueBy(0);
           observeAndRegisterActivityToken(started);
         }
       } catch {
@@ -583,7 +612,7 @@ export function installDirectAppleLiveActivities(callbacks: {
         (shellState) => {
           if (shellState.status === "live" && Option.isSome(shellState.snapshot)) {
             threadsByEnv.set(envId, shellState.snapshot.value.threads);
-            reconcileDirectAppleLiveActivities();
+            reconcileDirectAppleLiveActivities("server-message");
           }
         },
         { immediate: true },
