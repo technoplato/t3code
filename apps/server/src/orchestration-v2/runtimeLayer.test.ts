@@ -2686,6 +2686,44 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
+  it.effect("an agent's answer to a question that outlived its turn stays the agent's message", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-async-question-agent");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-async-question-agent-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: ProjectId.make("runtime-async-question-agent-project"),
+        title: "Async question answered by an agent",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+      const answeredBy = { threadId: ThreadId.make("runtime-async-question-agent-sender") };
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("runtime-async-question-agent-answer"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        answeredBy,
+        threadId,
+        requestId,
+        answers: { color: "Blue", sizes: [], note: "" },
+      });
+      const { messages } = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(messages, 1);
+      assert.equal(messages[0]?.createdBy, "agent");
+      assert.equal(messages[0]?.creationSource, "mcp");
+      assert.equal(messages[0]?.senderThreadId, answeredBy.threadId);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect("dismisses message-capable questions directly and while settling", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

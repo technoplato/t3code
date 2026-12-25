@@ -14398,10 +14398,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId: MessageId.make(`async-answer:${command.requestId}`),
           text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
-          createdBy: "user" as const,
+          // An agent's answer is the agent's message, never the user's word.
+          createdBy: command.createdBy ?? ("user" as const),
           // A person's answer keeps their client so it counts like a typed reply.
           creationSource:
-            command.createdBy === "user" ? (command.creationSource ?? "server") : "server",
+            command.createdBy === undefined ? "server" : (command.creationSource ?? "server"),
+          ...(command.createdBy !== "agent" || command.answeredBy === undefined
+            ? {}
+            : command.answeredBy.environmentId === undefined
+              ? { senderThreadId: command.answeredBy.threadId }
+              : {
+                  linkedSender: {
+                    environmentId: command.answeredBy.environmentId,
+                    threadId: command.answeredBy.threadId,
+                  },
+                }),
           ...(answerModel === undefined ? {} : { modelSelection: answerModel }),
           dispatchMode,
         };

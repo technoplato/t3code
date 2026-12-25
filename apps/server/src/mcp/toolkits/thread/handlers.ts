@@ -347,7 +347,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
   ),
   t3_pending_request: McpToolAccess.either(
-    (input) => input.action !== "respond",
+    (input) => input.action === "list" || input.action === "read",
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         if (input.action === "list") {
@@ -366,10 +366,30 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (input.action === "withdraw") {
+          const { threads, projection } = yield* readQuestion({
+            threadId: input.threadId,
+            requestId,
+          });
+          if (scope.thread?.threadId !== projection.thread.id) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Only the thread that asked a question can withdraw it.",
+            });
+          }
+          const withdrawn = yield* threads
+            .dispatch({
+              type: "thread.user-input.dismiss",
+              threadId: projection.thread.id,
+              commandId: yield* newCommandId(),
+              requestId,
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          return { sequence: withdrawn.sequence };
+        }
         const answers = yield* required(input.answers, "answers");
-        const answeredBy = McpInvocationContext.callerThread(
-          yield* McpInvocationContext.McpInvocationContext,
-        );
+        const answeredBy = McpInvocationContext.callerThread(scope);
         const { threads, projection, item } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
