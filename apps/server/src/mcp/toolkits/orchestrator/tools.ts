@@ -29,6 +29,8 @@ import {
   OrchestratorMcpScheduleTaskResult,
   OrchestratorMcpTaskCancelInput,
   OrchestratorMcpTaskCancelResult,
+  OrchestratorMcpTaskQuietInput,
+  OrchestratorMcpTaskQuietResult,
   OrchestratorMcpTaskStatusInput,
   OrchestratorMcpThreadForceStopInput,
   OrchestratorMcpThreadInterruptInput,
@@ -137,6 +139,20 @@ const TaskCancelTool = Tool.make("task_cancel", {
 })
   .annotate(Tool.Title, "Cancel delegated task")
   .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const TaskQuietTool = Tool.make("task_quiet", {
+  description:
+    "Choose whether a delegate's completed turns wake its parent. Parent: give `taskId`; `quiet:true` stops the notes for that child's later turns, `quiet:false` brings them back. Delegate: omit `taskId`; `quiet:true` when this follow-up turn has nothing the parent needs. Failures, questions and `t3_thread_send` always reach the parent. A delegate's first result cannot be quiet.",
+  parameters: OrchestratorMcpTaskQuietInput,
+  success: OrchestratorMcpTaskQuietResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Quiet a delegate's turn ends")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const WorkflowStopTool = Tool.make("t3_workflow_stop", {
@@ -407,6 +423,7 @@ export const OrchestratorToolkit = Toolkit.make(
   DelegateTaskTool,
   TaskStatusTool,
   TaskCancelTool,
+  TaskQuietTool,
   WorkflowStopTool,
   BackgroundWaitTool,
   ScheduleTaskTool,

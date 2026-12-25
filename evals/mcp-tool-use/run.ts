@@ -1672,6 +1672,11 @@ export const t3Default = (
       };
     case "task_cancel":
       return { taskId: input.taskId, status: "cancel_requested" };
+    case "task_quiet":
+      return {
+        quiet: input.quiet,
+        reach: input.taskId === undefined ? "this_turn" : "every_later_turn",
+      };
     case "link_pull_request": {
       const alreadyLinked = sample.linked.has(pr().url);
       sample.linked.add(pr().url);

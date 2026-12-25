@@ -202,6 +202,51 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     );
   });
 
+  it.effect("a command that ends after its thread changed provider is reported there", () => {
+    const t = Thread.ref("wake-after-switch");
+    let dropped = 0;
+    return story(
+      Story.runningTurn(t, "start the type check"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.switchProvider(t, claudeModel)),
+      Story.bufferedWake(t, "Type check completed (exit code 0)", () => {
+        dropped += 1;
+      }),
+      Story.call(codex.unloadThread, { threadId: t }),
+      Story.succeed(codex.unloadThread),
+      // Claude holds none of that output, so a replay would end this turn with nothing said.
+      Story.call(claude.startTurn, {
+        threadId: t,
+        text: /Type check completed \(exit code 0\)$/,
+        creationSource: "server",
+      }),
+      Story.succeed(claude.startTurn),
+      Story.emit(Provider.turnRunning(t)),
+      Story.projection(t, () => assert.equal(dropped, 1)),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed", "completed"]),
+      Story.projection(t, () => assert.equal(dropped, 1)),
+    );
+  });
+
+  it.effect("a command that ends on the provider that ran it is replayed from its buffer", () => {
+    const t = Thread.ref("wake-without-switch");
+    let dropped = 0;
+    return story(
+      Story.runningTurn(t, "start the type check"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.bufferedWake(t, "Type check completed (exit code 0)", () => {
+        dropped += 1;
+      }),
+      Story.call(codex.startTurn, { threadId: t, creationSource: "provider" }),
+      Story.succeed(codex.startTurn),
+      Story.emit(Provider.turnRunning(t)),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed", "completed"]),
+      Story.projection(t, () => assert.equal(dropped, 0)),
+    );
+  });
+
   it.effect(
     "[#64439] the handoff ends its sources with the model used right before the switch",
     () => {

@@ -80,21 +80,34 @@ export const layer = Layer.effectDiscard(
       request: ProviderContinuationRequests.ProviderContinuationRequest,
       messageId: MessageId,
       dispatched: Orchestrator.OrchestratorV2DispatchResult,
+      forgetBuffer: () => void,
     ) {
       const created = dispatched.storedEvents.flatMap(({ event }) =>
         event.type === "run.created" && event.payload.userMessageId === messageId
           ? [event.payload]
           : [],
       )[0];
-      if (created === undefined) return;
+      if (created === undefined) return false;
       const onRunEndedWithoutStarting = request.onRunEndedWithoutStarting;
+      const buffered = request.delivery !== "message_text";
+      const dropBuffer = onRunEndedWithoutStarting ?? request.clearIfCurrent;
+      // The thread can change its login while the wake waits. The run then never reads the buffer
+      // of the session that asked, which would count as background work for as long as it lives.
+      const runsElsewhere = (run: OrchestrationV2Run) =>
+        buffered &&
+        run.startedAt !== null &&
+        run.providerThreadId !== null &&
+        run.providerThreadId !== request.providerThreadId;
+      let dropped = false;
       // It queues when the run before it has not closed yet. A held run waits for the user.
       const isOnItsWay = (run: OrchestrationV2Run) =>
         run.status === "queued" && run.queueHeld !== true;
       let latest = created;
       const track = () => (isOnItsWay(latest) ? requests.track?.(request.threadId) : undefined);
       let settle = track();
-      if (settle === undefined && onRunEndedWithoutStarting === undefined) return;
+      if (settle === undefined && onRunEndedWithoutStarting === undefined && !buffered) {
+        return false;
+      }
       yield* threads
         .streamStoredEventsFrom({
           threadId: request.threadId,
@@ -113,8 +126,13 @@ export const layer = Layer.effectDiscard(
             changed?.();
             return latest;
           }),
+          Stream.tap((run) => {
+            if (dropped || dropBuffer === undefined || !runsElsewhere(run)) return Effect.void;
+            dropped = true;
+            return dropBuffer();
+          }),
           Stream.filter((run) =>
-            onRunEndedWithoutStarting === undefined
+            onRunEndedWithoutStarting === undefined && !buffered
               ? !isOnItsWay(run)
               : ThreadManagementService.isTerminalRunStatus(run.status),
           ),
@@ -127,7 +145,12 @@ export const layer = Layer.effectDiscard(
               ? onRunEndedWithoutStarting()
               : Effect.void,
           ),
-          Effect.ensuring(Effect.sync(() => settle?.())),
+          Effect.ensuring(
+            Effect.sync(() => {
+              settle?.();
+              forgetBuffer();
+            }),
+          ),
           Effect.catchCause((cause) =>
             Effect.logWarning("orchestration-v2.provider-continuation.run-watch-failed", {
               threadId: request.threadId,
@@ -137,6 +160,7 @@ export const layer = Layer.effectDiscard(
           ),
           Effect.forkScoped,
         );
+      return true;
     });
 
     const readContinuation = Effect.fn("ProviderContinuationService.readContinuation")(function* (
@@ -261,6 +285,12 @@ export const layer = Layer.effectDiscard(
             ordinal: projection.messages.length + 1,
           }));
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
+        // Before the dispatch: its run can start before the dispatch returns.
+        const forgetBuffer =
+          request.delivery === "message_text"
+            ? () => {}
+            : (requests.markBuffered?.(messageId, request.providerThreadId) ?? (() => {}));
+        let following = false;
         const dispatch = threads
           .dispatch({
             type: "message.dispatch",
@@ -279,7 +309,13 @@ export const layer = Layer.effectDiscard(
             // Only buffered wakes use creationSource "provider"; Claude would drain an empty buffer instead of prompting message_text.
             creationSource: request.delivery === "message_text" ? "server" : "provider",
           })
-          .pipe(Effect.tap((dispatched) => followRun(request, messageId, dispatched)));
+          .pipe(
+            Effect.tap((dispatched) =>
+              Effect.map(followRun(request, messageId, dispatched, forgetBuffer), (follows) => {
+                following = follows;
+              }),
+            ),
+          );
         yield* (request.dispatchIfCurrent ?? Effect.asSome)(dispatch).pipe(
           // Catch after dispatchIfCurrent so adapters see raw failures first; clearIfCurrent is idempotent and covers others.
           Effect.catchTags({
@@ -291,6 +327,11 @@ export const layer = Layer.effectDiscard(
                 instanceId: error.instanceId,
               }).pipe(Effect.andThen(request.clearIfCurrent?.() ?? Effect.void)),
           }),
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (!following) forgetBuffer();
+            }),
+          ),
         );
       },
     );

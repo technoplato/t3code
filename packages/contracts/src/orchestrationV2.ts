@@ -1228,6 +1228,12 @@ export const OrchestrationV2Subagent = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   executedModel: Schema.optional(Schema.String),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "never"])),
+  /**
+   * A completed run of this task sends the parent no note; a failure or a question still does.
+   * Follow-ups copy it from the child's original task. Its own key, not a `completionWake` value:
+   * an older client refuses a literal it does not know but ignores a key.
+   */
+  quiet: Schema.optional(Schema.Literal(true)),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.
   cancelledRunId: Schema.optional(RunId),
@@ -4190,6 +4196,18 @@ export const OrchestrationV2Command = Schema.Union([
     parentThreadId: ThreadId,
     taskId: NodeId,
     completionWake: Schema.Literals(["always", "settled_only", "never"]),
+  }),
+  /**
+   * Whether completed runs of a delegated child send its parent a note. `task` changes one task,
+   * so one turn; `child` also changes the child's original task, so every later follow-up.
+   */
+  Schema.Struct({
+    type: Schema.Literal("delegated_task.quiet"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    quiet: Schema.Boolean,
+    reach: Schema.Literals(["task", "child"]),
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.completion-delivery.acknowledge"),
