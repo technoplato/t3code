@@ -1,9 +1,12 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import { createEnvironmentSubscriptionAtomFamily } from "@t3tools/client-runtime/state/runtime";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { VcsListRefsResult } from "@t3tools/contracts/git";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
@@ -17,6 +20,7 @@ import { act, useEffect, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import type { ComposerDraft } from "../../state/use-composer-drafts";
+import { makeThreadShellFixture } from "../../test-fixtures";
 
 const mocks = vi.hoisted(() => ({
   restoreModelOptions: vi.fn((value: unknown) => value),
@@ -39,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   repositoryChoices: vi.fn(),
   refreshRepositoryChoices: vi.fn(),
   appActive: new Set<() => void>(),
+  threads: { atom: null as Atom.Writable<ReadonlyArray<EnvironmentThreadShell>> | null },
 }));
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: {
@@ -49,7 +54,7 @@ vi.mock("../../state/atom-registry", () => ({
 }));
 vi.mock("../../state/entities", () => ({
   useProjects: mocks.projects,
-  useThreadShells: () => [],
+  useThreadShells: () => useAtomValue(mocks.threads.atom!),
   useEnvironmentServerConfig: () => mocks.serverConfig() ?? null,
   useServerConfigs: () => new Map(),
 }));
@@ -67,7 +72,15 @@ vi.mock("../../state/presentation", () => ({
   useEnvironmentConnection: mocks.presentation,
 }));
 vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: {} }));
-vi.mock("../../state/threads", () => ({ olderSettledThreads: {}, threadFamilies: {} }));
+vi.mock("../../state/threads", () => ({
+  environmentThreadShells: {
+    get threadShellsAtom() {
+      return mocks.threads.atom;
+    },
+  },
+  olderSettledThreads: {},
+  threadFamilies: {},
+}));
 vi.mock("../../state/pull-requests", () => ({ composerPullRequests: {} }));
 vi.mock("../../state/project-grouping", () => ({
   useMobileProjectGroupingSettings: () => ({ sidebarProjectGroupingMode: "none" }),
@@ -125,6 +138,7 @@ vi.mock("../../state/use-worktree-repository-choices", () => ({
 }));
 
 import { NewTaskFlowProvider, useNewTaskFlow } from "./new-task-flow-provider";
+import { useNewTaskProjectScopes } from "./use-new-task-project-scopes";
 
 function project(environment: string, id: string): EnvironmentProject {
   return {
@@ -153,6 +167,8 @@ function setup() {
   });
   const registry = AtomRegistry.make();
   mocks.registry.mockReturnValue(registry);
+  const threads = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]).pipe(Atom.keepAlive);
+  mocks.threads.atom = threads;
   const projects = [project("one", "a"), project("one", "b"), project("two", "b")];
   mocks.projects.mockReturnValue(projects);
   mocks.presentation.mockReturnValue({
@@ -232,8 +248,20 @@ function setup() {
   mocks.writeSettings.mockImplementation(write);
   mocks.writeText.mockImplementation((key, text) => write(key, { text }));
   let current: ReturnType<typeof useNewTaskFlow>;
+  let renders = 0;
+  let pickerProjects: ReadonlyArray<string> = [];
+  let pickerRenders = 0;
+  function Picker() {
+    const scopes = useNewTaskProjectScopes();
+    useLayoutEffect(() => {
+      pickerProjects = scopes.map((scope) => scope.title);
+      pickerRenders += 1;
+    });
+    return null;
+  }
   function Probe(props: { readonly pickOnMount?: EnvironmentProject }) {
     const value = useNewTaskFlow();
+    renders += 1;
     useLayoutEffect(() => {
       current = value;
     });
@@ -268,12 +296,26 @@ function setup() {
     get current() {
       return current;
     },
+    get renders() {
+      return renders;
+    },
+    picker: () => ({ projects: pickerProjects, renders: pickerRenders }),
+    /** The live project list, as the server's messages change it. */
+    liveProjects() {
+      const live = Atom.make<ReadonlyArray<EnvironmentProject>>(projects).pipe(Atom.keepAlive);
+      mocks.projects.mockImplementation(() => useAtomValue(live));
+      return (next: ReadonlyArray<EnvironmentProject>) => act(() => registry.set(live, next));
+    },
+    setThreads(next: ReadonlyArray<EnvironmentThreadShell>) {
+      act(() => registry.set(threads, next));
+    },
     async render(active: boolean, pickOnMount?: EnvironmentProject, routeDraftId?: string) {
       await act(async () =>
         root.render(
           <RegistryContext.Provider value={registry}>
             <NewTaskFlowProvider active={active} flowKey="test-flow" routeDraftId={routeDraftId}>
               <Probe pickOnMount={pickOnMount} />
+              <Picker />
             </NewTaskFlowProvider>
           </RegistryContext.Provider>,
         ),
@@ -513,4 +555,55 @@ it("saves the effort chosen in the picker over the previously remembered effort"
     ...selection,
     options,
   });
+});
+
+it("does not render the app's draft flow again for an agent's message", async () => {
+  using screen = setup();
+  await screen.render(false);
+  const at = (minute: number) => `2026-10-26T00:0${minute}:00Z`;
+  const thread = makeThreadShellFixture({
+    environmentId: EnvironmentId.make("one"),
+    projectId: ProjectId.make("a"),
+    latestUserMessageAt: at(1),
+    updatedAt: at(1),
+  });
+  screen.setThreads([thread]);
+  const renders = screen.renders;
+  screen.setThreads([{ ...thread, updatedAt: at(2), itemCount: 1 }]);
+  screen.setThreads([{ ...thread, updatedAt: at(3), itemCount: 2 }]);
+  expect(screen.renders).toBe(renders);
+});
+
+it("orders an open project picker by the user's messages at once, and leaves it alone between them", async () => {
+  using screen = setup();
+  const setProjects = screen.liveProjects();
+  await screen.render(false);
+  const at = (minute: number) => `2026-10-26T00:0${minute}:00Z`;
+  const thread = (id: string, projectId: string, minute: number) =>
+    makeThreadShellFixture({
+      id: ThreadId.make(id),
+      environmentId: EnvironmentId.make("one"),
+      projectId: ProjectId.make(projectId),
+      latestUserMessageAt: at(minute),
+      updatedAt: at(minute),
+    });
+  const [inA, inB] = [thread("in-a", "a", 1), thread("in-b", "b", 2)];
+  screen.setThreads([inA, inB]);
+  expect(screen.picker().projects.slice(0, 2)).toEqual(["b", "a"]);
+
+  const { renders } = screen.picker();
+  screen.setThreads([{ ...inA, updatedAt: at(5), itemCount: 1 }, inB]);
+  expect(screen.picker().renders).toBe(renders);
+
+  // The user writes in a, then starts a thread in b.
+  screen.setThreads([{ ...inA, latestUserMessageAt: at(6) }, inB]);
+  expect(screen.picker().projects.slice(0, 2)).toEqual(["a", "b"]);
+  screen.setThreads([{ ...inA, latestUserMessageAt: at(6) }, inB, thread("new", "b", 7)]);
+  expect(screen.picker().projects.slice(0, 2)).toEqual(["b", "a"]);
+
+  const [a, b, other] = screen.projects;
+  setProjects([a!, { ...b!, title: "renamed" }, other!]);
+  expect(screen.picker().projects).toEqual(["renamed", "a", "b"]);
+  setProjects([a!, other!]);
+  expect(screen.picker().projects).toEqual(["a", "b"]);
 });
