@@ -10,7 +10,6 @@ import * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { makeMutable } from "react-native-reanimated";
 
 import {
   type MicrophoneEntry,
@@ -120,6 +119,9 @@ export const voiceInputAvailableAtom = Atom.make((get) => {
   return transcriber !== null && transcriber !== "checking";
 });
 
+/** The last levels heard, newest last. */
+export type VoiceAudioLevelsAtom = Atom.Writable<ReadonlyArray<number>>;
+
 /**
  * The app has one microphone and one dictation at a time, so the session
  * lives for the registry's lifetime rather than any screen's.
@@ -128,9 +130,9 @@ export const voiceInputAtom = Atom.make((get) => {
   const registry = get.registry;
   // Mounted so the recorder can read known microphones synchronously.
   get.mount(mobilePreferencesAtom);
-  const audioLevels = makeMutable<ReadonlyArray<number>>(
+  const audioLevels: VoiceAudioLevelsAtom = Atom.make<ReadonlyArray<number>>(
     Array<number>(VOICE_WAVEFORM_SAMPLE_COUNT).fill(0),
-  );
+  ).pipe(Atom.keepAlive);
   let keepAwakeSequence = 0;
   let audioToken: ReturnType<typeof acquireAudioSession> | null = null;
   let recordingMicrophoneOrder: ReadonlyArray<MicrophoneEntry> | null = null;
@@ -227,7 +229,7 @@ export const voiceInputAtom = Atom.make((get) => {
       }
       return null;
     },
-    publishAudioLevels: (levels) => audioLevels.set(levels),
+    publishAudioLevels: (levels) => registry.set(audioLevels, levels),
     keepAwake: () => keepScreenAwake(`voice-input:${++keepAwakeSequence}`),
   });
   get.subscribe(voiceRouteAtom, () => {

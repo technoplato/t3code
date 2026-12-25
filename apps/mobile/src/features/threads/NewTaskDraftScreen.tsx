@@ -99,6 +99,7 @@ import {
 } from "../sharing/IncomingShareProvider";
 import { idleShareFlagAtom, idleShareImportPhaseAtom } from "./incomingShareImport";
 import { newTaskFlowKey } from "./new-task-flow-state";
+import { useNewTaskProjectScopes } from "./use-new-task-project-scopes";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -180,7 +181,8 @@ export function NewTaskDraftScreen(props: {
   const currentRoute = useRoute();
   const flowKey = newTaskFlowKey(currentRoute);
   const { getShare, isLoading: isIncomingShareInboxLoading } = useIncomingShare();
-  const { projectScopes, selectedProject, selectedProjectKey, setProject } = flow;
+  const { selectedProject, selectedProjectKey, setProject } = flow;
+  const projectScopes = useNewTaskProjectScopes();
   // selectedProject falls back to the environment's first project; remember only a chosen one.
   const hasExplicitProject =
     selectedProject !== null &&

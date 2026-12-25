@@ -1692,8 +1692,10 @@ function ThreadDetailBody(
     const overlay = measure(composerOverlayRef);
     if (overlay === null) return;
     const row = measure(composerRowRef);
+    // Zero until the composer's first frame; the measured layout is already right then.
+    const rowHeight = composerRowHeight.get();
     contentInsetEndAdjustment.set(
-      overlay.height + (row === null ? 0 : composerRowHeight.get() - row.height),
+      overlay.height + (row === null || rowHeight === 0 ? 0 : rowHeight - row.height),
     );
   };
   useAnimatedReaction(

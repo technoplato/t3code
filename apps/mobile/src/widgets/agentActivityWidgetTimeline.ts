@@ -83,6 +83,17 @@ export function agentActivityText(
   };
 }
 
+/** When the widget stops claiming that agents published at `now` still work; null when none does. */
+export function agentActivityWidgetStaleAt(
+  source: AgentActivityWidgetSource,
+  now: number,
+): number | null {
+  const rows = source.kind === "snapshot" ? (source.aggregate?.activities ?? []) : [];
+  return rows.some((row) => row.phase !== "completed" && row.phase !== "failed")
+    ? now + AGENT_ACTIVITY_WIDGET_STALE_AFTER_MS
+    : null;
+}
+
 export function agentActivityWidgetTimeline(
   source: AgentActivityWidgetSource,
   now: number,
@@ -117,10 +128,8 @@ export function agentActivityWidgetTimeline(
     updatedAt: aggregate.updatedAt,
     activities: aggregate.activities,
   };
-  const hasInFlightRows = props.activities.some(
-    (row) => row.phase !== "completed" && row.phase !== "failed",
-  );
-  if (!hasInFlightRows) {
+  const staleAt = agentActivityWidgetStaleAt(source, now);
+  if (staleAt === null) {
     return [{ date: new Date(now), props }];
   }
   const staleProps: AgentActivityProps = {
@@ -133,6 +142,6 @@ export function agentActivityWidgetTimeline(
   };
   return [
     { date: new Date(now), props },
-    { date: new Date(now + AGENT_ACTIVITY_WIDGET_STALE_AFTER_MS), props: staleProps },
+    { date: new Date(staleAt), props: staleProps },
   ];
 }

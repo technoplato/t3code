@@ -74,6 +74,15 @@ public final class T3NativeControlsModule: Module {
       ViewName("ScrollEdgeBleed")
     }
 
+    View(T3LevelBarsView.self) {
+      ViewName("LevelBars")
+      Prop("initialBars") { (view: T3LevelBarsView, bars: T3LevelBars) in view.setInitialBars(bars) }
+      Prop("barCount") { (view: T3LevelBarsView, value: Int?) in view.barCount = value }
+      Prop("barWidth") { (view: T3LevelBarsView, value: CGFloat) in view.barWidth = value }
+      Prop("barColor") { (view: T3LevelBarsView, value: UIColor) in view.barColor = value }
+      AsyncFunction("setBars") { (view: T3LevelBarsView, bars: T3LevelBars) in view.setBars(bars) }
+    }
+
     View(T3HoverEffectView.self) {
       ViewName("HoverEffect")
       Prop("enabled") { (view: T3HoverEffectView, value: Bool) in view.hoverEnabled = value }

@@ -1,20 +1,14 @@
+import { useAtomMount } from "@effect/atom-react";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { READ_ALOUD_SPEEDS } from "@t3tools/contracts/readAloud";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT } from "gt-react-native";
-import { memo, useEffect, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
-import Animated, {
-  Easing,
-  FadeInDown,
-  FadeOut,
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withTiming,
-  type SharedValue,
-} from "react-native-reanimated";
+import Animated, { FadeInDown, FadeOut, useReducedMotion } from "react-native-reanimated";
 
 import { ComposerSurface } from "../../components/ComposerSurface";
+import { type LevelBarLook, LevelMeter } from "../../components/LevelMeter";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -31,9 +25,28 @@ import { getReadAloudAway, scrollToReadAloud, subscribeReadAloudAway } from "./r
 const WAVEFORM_BAR_COUNT = 24;
 const WAVEFORM_HEIGHT = 16;
 const WAVEFORM_REST_SCALE = 0.2;
-const WAVEFORM_TIMING = { duration: 100, easing: Easing.out(Easing.quad) };
-const WAVEFORM_BAR_IDS = Array.from({ length: WAVEFORM_BAR_COUNT }, (_, index) => String(index));
 const SILENT_LEVELS: ReadonlyArray<number> = Array<number>(WAVEFORM_BAR_COUNT).fill(0);
+
+const silentLevelsAtom = Atom.make(SILENT_LEVELS);
+const playedLevelsAtom = Atom.make<ReadonlyArray<number>>((get) => {
+  let levels = SILENT_LEVELS;
+  get.addFinalizer(
+    readAloudController.subscribeLevel((level) => {
+      levels = [...levels.slice(1), level];
+      get.setSelf(levels);
+    }),
+  );
+  return levels;
+});
+
+const readAloudBar: LevelBarLook = (level) => {
+  "worklet";
+  return { opacity: 0.3 + level * 0.55, scaleY: Math.max(WAVEFORM_REST_SCALE, level) };
+};
+const stillReadAloudBar: LevelBarLook = (level) => {
+  "worklet";
+  return { opacity: 0.3 + level * 0.55, scaleY: 0.4 };
+};
 const BAR_SHAPE = { borderRadius: 22, borderCurve: "circular", overflow: "hidden" } as const;
 
 /**
@@ -74,16 +87,9 @@ function ReadAloudBarControls(props: {
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const settings = useReadAloudSettings();
   const away = useSyncExternalStore(subscribeReadAloudAway, getReadAloudAway);
-  const levels = useSharedValue(SILENT_LEVELS);
-  const silent = useSharedValue(SILENT_LEVELS);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feeds the playback's loudness to the waveform's shared value, which moves the bars without re-rendering
-  useEffect(() => {
-    let history = SILENT_LEVELS;
-    return readAloudController.subscribeLevel((level) => {
-      history = [...history.slice(1), level];
-      levels.set(history);
-    });
-  }, [levels]);
+  // Kept while paused, so the bars go on where they stopped.
+  useAtomMount(playedLevelsAtom);
+  const reducedMotion = useReducedMotion();
 
   const reportError = () => alertReadAloudError(id, gt`Could not read aloud`);
   const changeSpeed = (speed: number) => {
@@ -155,7 +161,12 @@ function ReadAloudBarControls(props: {
             </Text>
           )}
         </View>
-        <ReadAloudWaveform levels={status === "playing" ? levels : silent} />
+        <LevelMeter
+          levels={status === "playing" ? playedLevelsAtom : silentLevelsAtom}
+          look={reducedMotion ? stillReadAloudBar : readAloudBar}
+          height={WAVEFORM_HEIGHT}
+          barCount={WAVEFORM_BAR_COUNT}
+        />
         <Menu
           accessible
           accessibilityRole="button"
@@ -208,46 +219,3 @@ function BarButton(props: {
     </Pressable>
   );
 }
-
-const ReadAloudWaveform = memo(function ReadAloudWaveform(props: {
-  readonly levels: SharedValue<ReadonlyArray<number>>;
-}) {
-  return (
-    <View
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-      className="h-11 flex-row items-center justify-end gap-0.5"
-    >
-      {WAVEFORM_BAR_IDS.map((id, index) => (
-        <WaveformBar key={id} levels={props.levels} index={index} />
-      ))}
-    </View>
-  );
-});
-
-const WaveformBar = memo(function WaveformBar(props: {
-  readonly levels: SharedValue<ReadonlyArray<number>>;
-  readonly index: number;
-}) {
-  const { levels, index } = props;
-  const reducedMotion = useReducedMotion();
-  const style = useAnimatedStyle(() => {
-    const level = levels.value[index] ?? 0;
-    return {
-      opacity: withTiming(0.3 + level * 0.55, WAVEFORM_TIMING),
-      transform: [
-        {
-          scaleY: reducedMotion
-            ? 0.4
-            : withTiming(Math.max(WAVEFORM_REST_SCALE, level), WAVEFORM_TIMING),
-        },
-      ],
-    };
-  });
-  return (
-    <Animated.View
-      className="w-0.5 rounded-full bg-foreground"
-      style={[{ height: WAVEFORM_HEIGHT }, style]}
-    />
-  );
-});
