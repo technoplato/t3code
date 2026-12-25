@@ -76,6 +76,133 @@ describe("Spec: Delegated Completion Delivery", () => {
     },
   );
 
+  // regression: #3621 each event a delegate waited for also woke its parent
+  it.effect("does not tell the parent when a silent send's run ends", () => {
+    const parent = Thread.ref("silent-wake-parent");
+    const child = Thread.ref("silent-wake-child");
+    return story(
+      Story.runningTurn(parent, "delegate a build"),
+      Story.when(Thread.delegate(parent, "start it", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /start it/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(child, "BUILD_STARTED")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /BUILD_STARTED/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(
+        Thread.send(child, "the build ended", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          silent: true,
+        }),
+      ),
+      Story.turnStarts(child, /the build ended/),
+      Story.emit(Provider.assistantMessage(child, "BUILD_READ")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.runs(parent, ["completed", "completed"]),
+      Story.projection(parent, (p) => {
+        assert.lengthOf(p.subagents, 1);
+      }),
+    );
+  });
+
+  // regression: #3946 each turn end of a delegate woke its parent, news or not
+  it.effect.each([
+    { by: "the child, for one turn", reach: "task", laterWakes: true },
+    { by: "the parent, for every later turn", reach: "child", laterWakes: false },
+  ] as const)("ends a delegate's turn without a note when quieted by $by", (row) => {
+    const parent = Thread.ref(`quiet-parent-${row.reach}`);
+    const child = Thread.ref(`quiet-child-${row.reach}`);
+    const followUp = (text: string, report: string) => [
+      Story.when(Thread.send(child, text)),
+      Story.turnStarts(child, text),
+      Story.emit(Provider.assistantMessage(child, report)),
+    ];
+    return story(
+      Story.runningTurn(parent, "delegate a build"),
+      Story.when(Thread.delegate(parent, "start it", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /start it/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(child, "BUILD_STARTED")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /BUILD_STARTED/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      ...followUp("the build waits", "NOTHING_NEW"),
+      Story.when(Thread.quietDelegated(parent, child, { quiet: true, reach: row.reach })),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.runs(parent, ["completed", "completed"]),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[1]?.result, "NOTHING_NEW");
+        assert.equal(p.subagents[1]?.completionDelivery?.state, "disposed");
+      }),
+
+      ...followUp("the build ended", "BUILD_READ"),
+      Story.emit(Provider.turnCompleted(child)),
+      ...(row.laterWakes
+        ? [Story.turnStarts(parent, /BUILD_READ/), Story.emit(Provider.turnCompleted(parent))]
+        : [Story.runs(parent, ["completed", "completed"])]),
+
+      // A failure reaches the parent however quiet the child is.
+      Story.when(Thread.send(child, "build again")),
+      Story.turnStarts(child, "build again"),
+      Story.emit(Provider.turnFailed(child, { message: "BUILD_BROKE" })),
+      Story.turnStarts(parent),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.when(Thread.quietDelegated(parent, child, { quiet: false, reach: "child" })),
+      ...followUp("one more look", "LOUD_AGAIN"),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /LOUD_AGAIN/),
+      Story.emit(Provider.turnCompleted(parent)),
+    );
+  });
+
+  // regression: #3394 a finished delegate's process was closed under a job it had detached
+  it.effect.each([true, false] as const)(
+    "releases a finished delegate's process only when no detached job would end with it (%s)",
+    (jobRunning) => {
+      const releaseStory = Story.make({
+        name: `delegate-release-job-${String(jobRunning)}`,
+        providers: {
+          claudeAgent: {
+            driver: "claudeAgent",
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+            hasJobsEndingWithProcess: Effect.succeed(jobRunning),
+          },
+        },
+      });
+      const parent = Thread.ref(`release-parent-${String(jobRunning)}`);
+      const child = Thread.ref(`release-child-${String(jobRunning)}`);
+      return releaseStory(
+        Story.runningTurn(parent, "delegate a build"),
+        Story.when(
+          Thread.delegate(parent, "start the build", { as: child, completionWake: "always" }),
+        ),
+        Story.turnStarts(child, /start the build/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.emit(Provider.assistantMessage(child, "BUILD_STARTED")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(parent, /BUILD_STARTED/),
+        Story.emit(Provider.turnCompleted(parent)),
+        // The parent has the result, so the sweep settles the child; that must not end the job either.
+        Story.when(Thread.autoSettle(child)),
+        Story.events(child, (events) => {
+          const reasons = events.flatMap((event) =>
+            event.type === "provider-session.detached" ? [event.payload.reason] : [],
+          );
+          if (jobRunning) assert.isEmpty(reasons);
+          // The close then saves the session's last status and detaches again, without a reason.
+          else
+            assert.deepEqual(
+              reasons.filter((reason) => reason !== undefined),
+              ["Delegated task finished."],
+            );
+        }),
+      );
+    },
+  );
+
   it.effect(
     "batches sibling completions into one queued wake, rewrites on partial ack, and cancels once all are acked",
     () => {

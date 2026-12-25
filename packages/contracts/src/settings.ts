@@ -355,6 +355,12 @@ const DEFAULT_SIDE_THREAD_OPEN_TARGET: SideThreadOpenTarget = "panel";
 /** Where a click on a file link in the chat opens the file. */
 const FileLinkOpenTarget = Schema.Literals(["dialog", "panel"]);
 /**
+ * What a double-click on a thread in the sidebar does. One click already opens the thread in this
+ * window, so "main" adds nothing to it. "window" renames where a thread cannot have its own window.
+ */
+export const SidebarThreadDoubleClick = Schema.Literals(["rename", "window", "main"]);
+export type SidebarThreadDoubleClick = typeof SidebarThreadDoubleClick.Type;
+/**
  * What the address bar searches with when the input is not an address.
  * "custom" uses `browserCustomSearchUrl`, a template with `%s` for the query.
  */
@@ -624,6 +630,9 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   fileLinkOpenTarget: FileLinkOpenTarget.pipe(
     Schema.withDecodingDefault(Effect.succeed("dialog" as const)),
+  ),
+  sidebarThreadDoubleClick: SidebarThreadDoubleClick.pipe(
+    Schema.withDecodingDefault(Effect.succeed("rename" as const)),
   ),
   proactivePanelsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showSkillsInSlashMenu: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),

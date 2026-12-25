@@ -52,7 +52,7 @@ import {
   AuthFilesystemReadScope,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { FilesystemBrowseResult } from "@t3tools/contracts/filesystem";
 import { type DesktopWslState, PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts/ipc";
 import type { Project } from "@t3tools/contracts/project";
@@ -311,6 +311,9 @@ import {
 } from "./CommandPaletteResults";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { Checkbox } from "./ui/checkbox";
+import { Kbd, KbdGroup } from "./ui/kbd";
+import { popOutThread } from "../threadPopoutActions";
+import { threadPopoutsSupported } from "../threadPopoutStore";
 import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
@@ -2647,6 +2650,12 @@ function OpenCommandPaletteDialog(props: {
                     params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),
                   });
                 },
+                ...(threadPopoutsSupported
+                  ? {
+                      runThreadInNewWindow: (threadRef: ScopedThreadRef) =>
+                        popOutThread(threadRef, messages),
+                    }
+                  : {}),
               },
               messages,
             )
@@ -3508,6 +3517,18 @@ function OpenCommandPaletteDialog(props: {
   const resolveEffectiveHighlightedItemValue = (value: string | null): string | null =>
     value !== null && resultRows.itemValues.includes(value) ? value : defaultHighlightedItemValue;
 
+  const highlightedNewWindowAction = (value: string | null) => {
+    const item = findHighlightedCommandPaletteItem(
+      displayedGroups,
+      resolveEffectiveHighlightedItemValue(value),
+    );
+    return item?.kind === "action" ? item.runInNewWindow : undefined;
+  };
+  const canOpenHighlightInNewWindow = useStore(
+    highlight,
+    ({ value }) => highlightedNewWindowAction(value) !== undefined,
+  );
+
   const inputPlaceholder =
     renameThreadFlow !== null
       ? gt`Thread title`
@@ -3748,6 +3769,24 @@ function OpenCommandPaletteDialog(props: {
       // Base UI's list navigation would cancel these; they extend the text selection.
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
       return;
+    }
+
+    if (
+      event.key === "Enter" &&
+      isPrimaryModifierPressed(event) &&
+      !event.shiftKey &&
+      !event.altKey
+    ) {
+      const openInNewWindow = highlightedNewWindowAction(highlightedItemValue);
+      if (openInNewWindow) {
+        // Base UI would otherwise also click the row, which opens the thread here too.
+        (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        openInNewWindow();
+        return;
+      }
     }
 
     if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
@@ -4126,6 +4165,17 @@ function OpenCommandPaletteDialog(props: {
       aria-label={gt`Command palette`}
       autoHighlight={autoHighlightsFirstRow ? "always" : false}
       footerActionLabel={footerActionLabel}
+      footerHints={
+        canOpenHighlightInNewWindow ? (
+          <KbdGroup>
+            <Kbd>{submitModifierLabel}</Kbd>
+            <Kbd>Enter</Kbd>
+            <span>
+              <T>New window</T>
+            </span>
+          </KbdGroup>
+        ) : null
+      }
       footerTrailing={footerTrailing}
       inputAccessory={inputAccessory}
       inputProps={{

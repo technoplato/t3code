@@ -12,7 +12,13 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { fixPath, PosixAccountShell, PosixShellProbe, refreshWindowsPath } from "./os-jank.ts";
+import {
+  fixPath,
+  PosixAccountShell,
+  PosixShellProbe,
+  refreshWindowsPath,
+  skipKeychainCertificatesForClaude,
+} from "./os-jank.ts";
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "keeps the event loop free while the login shell runs",
@@ -213,5 +219,33 @@ it.effect("adds a directory an installer wrote to the registry after launch", ()
     );
 
     assert.deepEqual(env, { PATH: `C:\\Tools;C:\\Windows;${installed}` });
+  }),
+);
+
+it.effect("skips the keychain's certificates only on a Mac that trusts no added authority", () =>
+  Effect.gen(function* () {
+    const none = "SecTrustSettingsCopyCertificates: No Trust Settings were found.\n";
+    const added = "Number of trusted certs = 1\nCert 0: Company Firewall CA\n";
+    const certStore = (output: string | undefined, platform: NodeJS.Platform, already?: string) => {
+      const env: NodeJS.ProcessEnv = {};
+      if (already !== undefined) env.CLAUDE_CODE_CERT_STORE = already;
+      return skipKeychainCertificatesForClaude().pipe(
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provideService(HostProcess.Environment, env),
+        Effect.provideService(PosixShellProbe, (file) =>
+          output === undefined
+            ? Effect.fail(new PosixProbeTimeoutError({ file }))
+            : Effect.succeed(output),
+        ),
+        Effect.map(() => env.CLAUDE_CODE_CERT_STORE),
+      );
+    };
+
+    assert.equal(yield* certStore(none + none, "darwin"), "bundled");
+    assert.isUndefined(yield* certStore(added + none, "darwin"));
+    assert.isUndefined(yield* certStore(none + added, "darwin"));
+    assert.isUndefined(yield* certStore(undefined, "darwin"));
+    assert.isUndefined(yield* certStore(none + none, "linux"));
+    assert.equal(yield* certStore(none + none, "darwin", "system"), "system");
   }),
 );

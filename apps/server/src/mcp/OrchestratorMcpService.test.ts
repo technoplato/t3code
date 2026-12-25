@@ -5462,6 +5462,20 @@ describe("OrchestratorMcpService thread stop", () => {
           assert.equal(wrongOwner.code, "task_not_found");
           assert.include(wrongOwner.message, parentThreadId);
 
+          // The parent still waits for the first result, so the child cannot hide it.
+          const firstResult = yield* service
+            .quietTask(scopeOf(childThreadId), { quiet: true })
+            .pipe(Effect.flip);
+          assert.equal(firstResult.code, "invalid_request");
+          for (const quiet of [true, false]) {
+            assert.deepEqual(yield* service.quietTask(owner, { taskId: task.id, quiet }), {
+              quiet,
+              reach: "every_later_turn",
+            });
+            const [stored] = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents;
+            assert.equal(stored?.quiet ?? false, quiet);
+          }
+
           // Queue a follow-up in the child via sendToThread, then cancel the delegated task.
           onInterrupt = Effect.forEach(
             [
