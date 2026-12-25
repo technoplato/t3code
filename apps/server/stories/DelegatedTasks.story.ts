@@ -189,13 +189,20 @@ describe("Spec: Delegated Completion Delivery", () => {
           ? Thread.promoteQueued(child)
           : Thread.cancelQueued(child, 0, row.told ? {} : { byOwnAgent: true }),
       ),
+      ...(row.end === "steered into its open run"
+        ? [
+            Story.call(Provider.steerTurn, { threadId: child, text: "one more thing" }),
+            Story.succeed(Provider.steerTurn),
+          ]
+        : []),
       ...(row.told
         ? [Story.turnStarts(parent, /cancelled/), Story.emit(Provider.turnCompleted(parent))]
         : [
             Story.runs(parent, ["completed", "completed"]),
             Story.projection(parent, (p) => {
-              assert.equal(p.subagents[2]?.status, "cancelled");
-              assert.equal(p.subagents[2]?.completionDelivery?.state, "disposed");
+              const task = p.subagents.find((subagent) => subagent.prompt === "one more thing");
+              assert.equal(task?.status, "cancelled");
+              assert.equal(task?.completionDelivery?.state, "disposed");
             }),
           ]),
 
