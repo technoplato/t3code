@@ -12,19 +12,24 @@ import { useEnvironmentThemeDefinitions } from "./hooks/useEnvironmentTheme";
 import { getClientSettings, useClientSettings } from "./hooks/useSettings";
 import { useShownThreadRouteTarget } from "./hooks/useShownThreadRouteTarget";
 import {
+  clearSyncedWindowChrome,
   getMainWindowThemeOverride,
   getThemeSnapshot,
   setMainWindowThemeOverride,
+  syncBrowserChromeTheme,
   useTheme,
 } from "./hooks/useTheme";
 import { readProject, readThreadShell, useProject, useQuietThreadShell } from "./state/entities";
 import { useEnvironmentShellStatus } from "./state/shell";
 import {
+  applyThemePalette,
   getThemeDefinition,
   resolveThemeAppearances,
   resolveThemeHalf,
+  resolveWindowChrome,
   type ThemeAppearance,
 } from "./themePalette";
+import type { ThreadPopoutTheme, ThreadPopoutTheming } from "./threadPopoutStore";
 import { isThreadRouteSnapshotAuthoritative } from "./threadRoutes";
 import { WindowThemeContext, type WindowThemeContextValue } from "./windowThemeContext";
 
@@ -103,7 +108,7 @@ function persistLastWindowTheme(path: string, themeId: string | null): void {
 }
 
 /** Synchronously resolves a pop-out's initial theme before `window.open` creates its frame. */
-export function resolvePopoutWindowThemeSync(threadRef: ScopedThreadRef): WindowThemeContextValue {
+function resolvePopoutWindowThemeSync(threadRef: ScopedThreadRef): WindowThemeContextValue {
   const snapshot = getThemeSnapshot();
   const appThemeId = resolveAppThemeId(
     snapshot.theme,
@@ -127,6 +132,25 @@ export function resolvePopoutWindowThemeSync(threadRef: ScopedThreadRef): Window
     ...resolved,
     projectName: project?.title ?? null,
     previewing: false,
+  };
+}
+
+function themePreferenceOf({ themeId, appearance }: ThreadPopoutTheme): string {
+  return themeId === "t3-code" ? appearance : themeId;
+}
+
+/** Everything `openThreadPopout` needs to theme the thread's window. */
+export function threadPopoutTheming(threadRef: ScopedThreadRef): ThreadPopoutTheming {
+  const initialTheme = resolvePopoutWindowThemeSync(threadRef);
+  return {
+    initialTheme,
+    initialChrome: resolveWindowChrome(themePreferenceOf(initialTheme), initialTheme.appearance),
+    paint: (theme, target) => {
+      applyThemePalette(themePreferenceOf(theme), theme.appearance, target);
+      target.documentElement.classList.toggle("dark", theme.appearance === "dark");
+      syncBrowserChromeTheme(target);
+    },
+    release: clearSyncedWindowChrome,
   };
 }
 

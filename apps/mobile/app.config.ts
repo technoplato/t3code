@@ -522,7 +522,14 @@ const config: ExpoConfig = {
     // Compile out the unused pedometer to avoid an iOS motion purpose string.
     ["expo-sensors", { motionPermission: false }],
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.
-    ...(!isIosPersonalTeamBuild ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin] : []),
+    ...(!isIosPersonalTeamBuild
+      ? [
+          "./plugins/withWidgetLogoAsset.cjs",
+          // Undocumented by Apple, so never in a store build.
+          ["./plugins/withCardPaceSignals.cjs", { wanted: Boolean(ownTeamBundleIdentifier) }],
+          widgetsPlugin,
+        ]
+      : []),
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidOptionalHardwareFeatures.cjs",
     "./plugins/withAndroidGradleHeap.cjs",

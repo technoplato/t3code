@@ -163,7 +163,7 @@ import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
-import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { getClientSettings, updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import {
@@ -219,7 +219,12 @@ import {
   isThreadTriageAction,
   threadActionRequiresOperate,
 } from "./threadActionMenu.logic";
-import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
+import {
+  closeThreadPopout,
+  isThreadPoppedOut,
+  resolveSidebarThreadDoubleClick,
+  threadPopoutsSupported,
+} from "../threadPopoutStore";
 import { popOutThread } from "../threadPopoutActions";
 import {
   applySidebarThreadDrop,
@@ -1922,6 +1927,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
 
   const readOpensPullRequestsInRightPanel = useStableCallback(() => routeThreadRef !== null);
+  const locationBeforeClickRef = useRef<{
+    readonly threadKey: string;
+    readonly href: string;
+  } | null>(null);
   const handleThreadClick = (event: ReactMouseEvent, threadRef: ScopedThreadRef) => {
     if (isSidebarNestedLinkClick(event.target)) return;
     const isMac = isMacPlatform(navigator.platform);
@@ -1958,6 +1967,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (!terminalOpen) composerRef?.current?.focusAtEnd();
       }
     }
+    locationBeforeClickRef.current =
+      routeThreadKey === threadKey ? null : { threadKey, href: router.state.location.href };
     navigateToThread(threadRef);
     if (routeThreadKey !== threadKey) return;
     const doc = event.currentTarget.ownerDocument;
@@ -1981,6 +1992,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     doc.addEventListener("pointerdown", disarm, true);
   };
   const handleThreadClickStable = useStableCallback(handleThreadClick);
+  const handleThreadDoubleClick = useStableCallback((threadRef: ScopedThreadRef, title: string) => {
+    const action = resolveSidebarThreadDoubleClick(getClientSettings().sidebarThreadDoubleClick);
+    if (action === "rename") startThreadRename(threadRef, title);
+    if (action !== "window" || useThreadSelectionStore.getState().selectionMode) return;
+    popOutThread(threadRef, messages);
+    // The first of the two clicks opened the thread here too; put back what this window showed.
+    const before = locationBeforeClickRef.current;
+    locationBeforeClickRef.current = null;
+    if (before?.threadKey === scopedThreadKey(threadRef)) {
+      void router.navigate({ href: before.href, replace: true });
+    }
+  });
   const handleThreadActivate = useStableCallback((threadRef: ScopedThreadRef) => {
     if (useThreadSelectionStore.getState().selectionMode) {
       toggleThreadSelection(scopedThreadKey(threadRef));
@@ -4711,6 +4734,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           timestampFormat={timestampFormat}
                           onThreadClick={handleThreadClickStable}
                           onThreadActivate={handleThreadActivate}
+                          onThreadDoubleClick={handleThreadDoubleClick}
                           onStartRename={startThreadRename}
                           onRenameTitleChange={setRenamingTitle}
                           onCommitRename={commitThreadRename}

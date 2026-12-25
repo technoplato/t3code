@@ -65,6 +65,7 @@ import {
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { isElectron } from "../../env";
+import { resolveSidebarThreadDoubleClick, threadPopoutsSupported } from "../../threadPopoutStore";
 import { buildHostedChannelSelectionUrl, type HostedAppChannel } from "../../hostedPairing";
 import {
   readAppearanceModePreference,
@@ -627,6 +628,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.fileLinkOpenTarget !== DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget
       ? [gt`Open file links in`]
       : []),
+    ...(settings.sidebarThreadDoubleClick !== DEFAULT_UNIFIED_SETTINGS.sidebarThreadDoubleClick
+      ? [gt`Double-click a thread in the sidebar`]
+      : []),
     ...(settings.toolCallVisibility !== DEFAULT_UNIFIED_SETTINGS.toolCallVisibility
       ? [gt`Tool calls in chat`]
       : []),
@@ -787,6 +791,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
       sideThreadOpenTarget: DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget,
       fileLinkOpenTarget: DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget,
+      sidebarThreadDoubleClick: DEFAULT_UNIFIED_SETTINGS.sidebarThreadDoubleClick,
       toolCallVisibility: DEFAULT_UNIFIED_SETTINGS.toolCallVisibility,
       thinkingVisibility: DEFAULT_UNIFIED_SETTINGS.thinkingVisibility,
       expandThinkingByDefault: DEFAULT_UNIFIED_SETTINGS.expandThinkingByDefault,
@@ -1428,6 +1433,9 @@ export function ChatSettingsPanel() {
     { value: "mod-enter", label: gt`${{ modifierLabel }} + Enter always` },
   ] as const;
   const settings = useScopedSettings();
+  const sidebarThreadDoubleClick = resolveSidebarThreadDoubleClick(
+    settings.sidebarThreadDoubleClick,
+  );
   const updateSettings = useUpdateScopedSettings();
   const [resizeImageAttachments, setResizeImageAttachments] = useResizeImageAttachments();
 
@@ -1707,6 +1715,60 @@ export function ChatSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="opening-threads" title={gt`Opening threads`}>
+        <SettingsRow
+          {...setting("sidebar-thread-double-click")}
+          description={gt`One click opens a thread in this window. F2 and the right-click menu always rename it.`}
+          resetAction={
+            settings.sidebarThreadDoubleClick !==
+            DEFAULT_UNIFIED_SETTINGS.sidebarThreadDoubleClick ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset double-click in the sidebar to default`}
+                onClick={() =>
+                  updateSettings({
+                    sidebarThreadDoubleClick: DEFAULT_UNIFIED_SETTINGS.sidebarThreadDoubleClick,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={sidebarThreadDoubleClick}
+              onValueChange={(value) => {
+                if (value === "rename" || value === "window" || value === "main") {
+                  updateSettings({ sidebarThreadDoubleClick: value });
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-auto min-w-0"
+                aria-label={gt`Double-click a thread in the sidebar`}
+              >
+                <SelectValue>
+                  {sidebarThreadDoubleClick === "window"
+                    ? gt`Opens a new window`
+                    : sidebarThreadDoubleClick === "main"
+                      ? gt`Opens in this window`
+                      : gt`Renames it`}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem value="rename">
+                  <T>Renames it</T>
+                </SelectItem>
+                {threadPopoutsSupported ? (
+                  <SelectItem value="window">
+                    <T>Opens a new window</T>
+                  </SelectItem>
+                ) : null}
+                <SelectItem value="main">
+                  <T>Opens in this window</T>
+                </SelectItem>
+              </SelectPopup>
+            </Select>
+          }
+        />
         <SettingsRow
           {...setting("open-threads-at-last-user-message")}
           description={gt`Show your last message at the top with the reply below it, instead of jumping to the end.`}

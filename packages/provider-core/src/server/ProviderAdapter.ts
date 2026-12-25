@@ -926,6 +926,13 @@ export interface ProviderAdapterSessionRuntime {
    */
   readonly backgroundTasksEndWithProcess?: true;
   /**
+   * True while closing the session's process would end a job the agent started that the probes
+   * above cannot see, such as a `nohup … &` command. It holds only a release nobody asked for,
+   * the idle one and a finished delegate's: a Stop, a detach the user asked for and a provider
+   * switch still close the process and end the job.
+   */
+  readonly hasJobsEndingWithProcess?: Effect.Effect<boolean>;
+  /**
    * Whether a network change may now end an idle session before its timeout, or unload the idle
    * thread of a shared one. Set it only if that closes the connection to the model, the agent can
    * resume the conversation, and T3 sees the background work and dev servers it started.

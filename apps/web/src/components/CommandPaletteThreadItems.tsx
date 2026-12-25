@@ -36,6 +36,8 @@ import { threadEnvironment } from "../state/threads";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useAtomCommand } from "../state/use-atom-command";
 import { recordThreadVisit } from "../threadNavigationHistory";
+import { popOutThread } from "../threadPopoutActions";
+import { threadPopoutsSupported } from "../threadPopoutStore";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { markThreadSwitchIntent } from "../observability/perfTelemetry";
@@ -152,8 +154,9 @@ type PaletteActiveThread = {
 function useThreadActionItems(input: {
   readonly activeThread: PaletteActiveThread | null;
   readonly runThread: (thread: SidebarThreadSummary) => Promise<void>;
+  readonly runThreadInNewWindow: (thread: SidebarThreadSummary, onOpened?: () => void) => void;
 }) {
-  const { activeThread, runThread } = input;
+  const { activeThread, runThread, runThreadInNewWindow } = input;
   const messages = useMessages();
   const gt = useGT();
   const threads = usePaletteThreadShells();
@@ -213,6 +216,7 @@ function useThreadActionItems(input: {
         );
       },
       runThread,
+      ...(threadPopoutsSupported ? { runThreadInNewWindow } : {}),
     },
     messages,
   );
@@ -236,8 +240,7 @@ export function useCommandPaletteThreadItems(input: {
   const [now] = useState(() => Date.now());
   // Rows already shown keep their places when a slower environment answers.
   const [shownOrder, setShownOrder] = useState<ShownOrder | null>(null);
-  // Reads the query when picked, so the rows need not be rebuilt on every keystroke.
-  const runThread = useStableCallback(async (thread: SidebarThreadSummary) => {
+  const recordPick = (thread: SidebarThreadSummary) => {
     // A pick sends its open with the query, always, so the server records
     // it; the thread view then skips its own open. The open thread is no pick.
     const isOpen =
@@ -264,10 +267,6 @@ export function useCommandPaletteThreadItems(input: {
         },
       });
     }
-    markThreadSwitchIntent(
-      "command-palette",
-      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-    );
     if (thread.lineage.relationshipToParent !== "subagent") {
       recordThreadVisit(
         {
@@ -279,12 +278,26 @@ export function useCommandPaletteThreadItems(input: {
         { refreshTimestamp: true },
       );
     }
+  };
+  // Both read the query when picked, so the rows need not be rebuilt on every keystroke.
+  const runThread = useStableCallback(async (thread: SidebarThreadSummary) => {
+    markThreadSwitchIntent(
+      "command-palette",
+      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+    );
+    recordPick(thread);
     await navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),
     });
   });
-  const threadItems = useThreadActionItems({ activeThread, runThread });
+  const runThreadInNewWindow = useStableCallback(
+    (thread: SidebarThreadSummary, onOpened?: () => void) => {
+      recordPick(thread);
+      popOutThread(scopeThreadRef(thread.environmentId, thread.id), messages, onOpened);
+    },
+  );
+  const threadItems = useThreadActionItems({ activeThread, runThread, runThreadInNewWindow });
 
   const itemByValue = new Map(threadItems.map((item) => [item.value, item]));
   const itemForMatch = (match: EnvironmentThreadSearchMatch) =>
@@ -300,6 +313,13 @@ export function useCommandPaletteThreadItems(input: {
     if (!item) return [];
     // The snippet replaces the project line, so a message row is as tall as a title row.
     const { description: _description, ...rest } = item;
+    // Opens the thread's find on the word at the matched message, so it is in view.
+    const findMatch = () =>
+      openThreadFindOnQuery(
+        scopedThreadKey(scopeThreadRef(match.environmentId, match.threadId)),
+        findForMessageMatch(match, messageSearch.query),
+      );
+    const { runInNewWindow } = item;
     return [
       {
         ...rest,
@@ -313,14 +333,12 @@ export function useCommandPaletteThreadItems(input: {
           query: messageSearch.query,
           quality: match.quality,
         },
-        // Opens the thread with find on the word at the matched message, so it is in view.
         run: async () => {
           await item.run();
-          openThreadFindOnQuery(
-            scopedThreadKey(scopeThreadRef(match.environmentId, match.threadId)),
-            findForMessageMatch(match, messageSearch.query),
-          );
+          findMatch();
         },
+        // Each window has its own find, so this one waits for the window.
+        ...(runInNewWindow ? { runInNewWindow: () => runInNewWindow(findMatch) } : {}),
       },
     ];
   });

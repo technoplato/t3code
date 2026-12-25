@@ -1,19 +1,30 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { DesktopWindowChrome } from "@t3tools/contracts/ipc";
+import type { SidebarThreadDoubleClick } from "@t3tools/contracts/settings";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
+import type { ThemeAppearance, ThemeDefinition } from "@t3tools/shared/themePalettes";
 import { create } from "zustand";
 
 import { isElectron } from "./env";
-import { clearSyncedWindowChrome, syncBrowserChromeTheme } from "./hooks/useTheme";
 import { trackPenPresses } from "./lib/pressPointer";
-import {
-  applyThemePalette,
-  resolveWindowChrome,
-  type ThemeAppearance,
-  type ThemeDefinition,
-} from "./themePalette";
-import { resolvePopoutWindowThemeSync } from "./windowTheme";
+
+export interface ThreadPopoutTheme {
+  readonly themeId: string;
+  readonly appearance: ThemeAppearance;
+  /** The theme's colors, so that an edit to them paints the window again. */
+  readonly definition?: ThemeDefinition | null;
+}
+
+/** How a pop-out is themed. Injected, so this store does not load the palette or server state. */
+export interface ThreadPopoutTheming {
+  readonly initialTheme: ThreadPopoutTheme;
+  readonly initialChrome: DesktopWindowChrome | null;
+  readonly paint: (theme: ThreadPopoutTheme, target: Document) => void;
+  /** Runs once the window named `name` is gone. */
+  readonly release: (name: string) => void;
+}
 
 export interface ThreadPopout {
   readonly key: string;
@@ -28,11 +39,7 @@ export interface ThreadPopout {
   /** The chat, which `openThreadPopout` loads before it lists the window. */
   readonly ChatView: typeof import("./components/ChatView").default;
   /** Repaints this pop-out's document with its own project or app theme. */
-  readonly applyTheme: (theme: {
-    readonly themeId: string;
-    readonly appearance: ThemeAppearance;
-    readonly definition?: ThemeDefinition | null;
-  }) => void;
+  readonly applyTheme: (theme: ThreadPopoutTheme) => void;
   readonly stopMirroringStyles: () => void;
 }
 
@@ -61,6 +68,14 @@ export interface ThreadPopoutCitation {
 }
 
 export const threadPopoutsSupported = isElectron;
+
+/** The saved choice, or renaming where the choice is a window this app cannot make. */
+export function resolveSidebarThreadDoubleClick(
+  preference: SidebarThreadDoubleClick,
+  windowsSupported = threadPopoutsSupported,
+): SidebarThreadDoubleClick {
+  return preference === "window" && !windowsSupported ? "rename" : preference;
+}
 
 // `window.open` reuses a window that has the same name, and a closing window keeps its name for a
 // moment. A fresh name for each pop-out always makes a new window.
@@ -158,28 +173,14 @@ function windowControlsOverlayOf(view: Window | null): WindowControlsOverlay | u
  */
 function mirrorDocumentStyles(
   child: Document,
-  initialTheme: {
-    readonly themeId: string;
-    readonly appearance: ThemeAppearance;
-    readonly definition?: ThemeDefinition | null;
-  },
+  { initialTheme, paint }: ThreadPopoutTheming,
 ): {
-  readonly applyTheme: (theme: {
-    readonly themeId: string;
-    readonly appearance: ThemeAppearance;
-    readonly definition?: ThemeDefinition | null;
-  }) => void;
+  readonly applyTheme: (theme: ThreadPopoutTheme) => void;
   readonly stop: () => void;
 } {
   const copies = new Map<Node, Node>();
   const overlay = windowControlsOverlayOf(child.defaultView);
   let ownTheme = initialTheme;
-  const applyOwnTheme = () => {
-    const themePref = ownTheme.themeId === "t3-code" ? ownTheme.appearance : ownTheme.themeId;
-    applyThemePalette(themePref, ownTheme.appearance, child);
-    child.documentElement.classList.toggle("dark", ownTheme.appearance === "dark");
-    syncBrowserChromeTheme(child);
-  };
   const syncHead = () => {
     const sources = document.head.querySelectorAll('style, link[rel="stylesheet"]');
     const live = new Set<Node>(sources);
@@ -206,7 +207,7 @@ function mirrorDocumentStyles(
       child.documentElement.setAttribute(name, source.getAttribute(name) ?? "");
     }
     child.documentElement.classList.toggle("wco", overlay?.visible === true);
-    applyOwnTheme();
+    paint(ownTheme, child);
   };
   syncHead();
   syncRoot();
@@ -218,7 +219,7 @@ function mirrorDocumentStyles(
   return {
     applyTheme: (nextTheme) => {
       ownTheme = nextTheme;
-      applyOwnTheme();
+      paint(ownTheme, child);
     },
     stop: () => {
       headObserver.disconnect();
@@ -300,6 +301,7 @@ export async function openThreadPopout(
   // The caller imports the chat. The EPUB preview page bundles this store too, and an import()
   // here makes Rolldown move the main page's modules into extra eagerly loaded chunks.
   loadChat: () => Promise<typeof import("./components/threadPopoutChat")>,
+  theming: ThreadPopoutTheming,
 ): Promise<boolean> {
   if (revealThreadPopout(threadRef)) return true;
   const key = scopedThreadKey(threadRef);
@@ -318,23 +320,19 @@ export async function openThreadPopout(
   try {
     openedPopouts += 1;
     const name = `t3-thread-popout:${openedPopouts}`;
-    const initialTheme = resolvePopoutWindowThemeSync(threadRef);
-    const initialChrome = resolveWindowChrome(
-      initialTheme.themeId === "t3-code" ? initialTheme.appearance : initialTheme.themeId,
-      initialTheme.appearance,
-    );
-    await window.desktopBridge?.setWindowChrome?.({ popout: name, chrome: initialChrome });
+    await window.desktopBridge?.setWindowChrome?.({ popout: name, chrome: theming.initialChrome });
     await window.desktopBridge?.allowThreadPopout(name);
     if (cancelled) return true;
     const child = window.open("about:blank", name, "popup");
     if (child === null) return false;
     makeNodesWithThisDocument(child.document);
     trackPenPresses(child.document);
-    const styleMirror = mirrorDocumentStyles(child.document, initialTheme);
+    const styleMirror = mirrorDocumentStyles(child.document, theming);
     const stopTrackingWindowButtons = trackWindowButtons(child.document, name);
     const stopMirroringStyles = () => {
       styleMirror.stop();
       stopTrackingWindowButtons();
+      theming.release(name);
     };
     pending = { window: child, stopMirroringStyles };
     // A window closed while it gets ready never reports its styles as loaded.
@@ -383,6 +381,24 @@ export async function openThreadPopout(
   }
 }
 
+/**
+ * Reports how an open ended. A window closed while it was getting ready is no failure, but shows
+ * nothing either, so it reports neither.
+ */
+export function settleThreadPopout(
+  opening: Promise<boolean>,
+  report: {
+    readonly isShown: () => boolean;
+    readonly onOpened: (() => void) | undefined;
+    readonly onFailure: (error?: unknown) => void;
+  },
+): Promise<void> {
+  return opening.then((opened) => {
+    if (!opened) report.onFailure();
+    else if (report.isShown()) report.onOpened?.();
+  }, report.onFailure);
+}
+
 /** Closes every pop-out. Nothing draws into them once the part of the app that does is gone. */
 export function closeAllThreadPopouts(): void {
   for (const cancel of cancelPendingOpens) cancel();
@@ -402,6 +418,5 @@ export function closeThreadPopout(threadRef: ScopedThreadRef): void {
     };
   });
   popout.stopMirroringStyles();
-  clearSyncedWindowChrome(popout.name);
   popout.window.close();
 }
