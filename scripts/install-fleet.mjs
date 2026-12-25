@@ -858,7 +858,7 @@ function buildMobileIosRelease({
     const prebuildCmd = resolveCommandWithM5q(
       "vp",
       ["exec", "expo", "prebuild", "--clean", "--platform", "ios", "--no-install"],
-      { useM5q, buildClass: "heavy" },
+      { useM5q, buildClass: "release" },
     );
     runSync(prebuildCmd.command, prebuildCmd.args, {
       cwd: mobileRoot,
