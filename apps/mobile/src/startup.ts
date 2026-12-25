@@ -1,3 +1,5 @@
+import Constants from "expo-constants";
+import * as SecureStore from "expo-secure-store";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as SplashScreen from "expo-splash-screen";
@@ -14,6 +16,10 @@ import {
   type FoundationHotModule,
 } from "./lib/foundation-fast-refresh";
 import { appAtomRegistry } from "./state/atom-registry";
+import {
+  configureIosKeychainAccessGroups,
+  ensureLegacyIosKeychainMigrated,
+} from "./persistence/keychain-migration";
 import { mobilePreferencesAtom } from "./state/preferences";
 import { shellCachesReadAtom } from "./state/shell";
 
@@ -34,6 +40,8 @@ void SplashScreen.preventAutoHideAsync().catch(() => {});
 // The iOS splash shows the welcome art; Home fades in under it rather than cutting. Welcome
 // covers the splash with an identical first frame, so the fade is invisible there.
 if (Platform.OS === "ios") SplashScreen.setOptions({ fade: true, duration: 250 });
+configureIosKeychainAccessGroups(Constants.expoConfig?.extra, Platform.OS, SecureStore);
+void ensureLegacyIosKeychainMigrated();
 prewarmDpopProofKeyPair();
 
 /**

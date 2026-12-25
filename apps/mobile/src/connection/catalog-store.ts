@@ -16,6 +16,7 @@ import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
 import { migrateLegacyConnectionCatalog } from "./migration";
 
 export const CONNECTION_CATALOG_KEY = "t3code.connection-catalog.v1";
+const CONNECTION_CATALOG_CORRUPT_BACKUP_KEY = "t3code.connection-catalog.v1.corrupt-backup";
 export const LEGACY_CONNECTIONS_KEY = "t3code.connections";
 
 const CATALOG_ERROR_MESSAGES = {
@@ -108,6 +109,7 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
       catalog = yield* decodeCatalog(raw).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Discarding corrupt mobile connection catalog", error).pipe(
+            Effect.andThen(setItem(CONNECTION_CATALOG_CORRUPT_BACKUP_KEY, raw).pipe(Effect.ignore)),
             Effect.andThen(deleteItem(CONNECTION_CATALOG_KEY)),
             Effect.andThen(loadLegacyCatalog()),
           ),
