@@ -180,10 +180,10 @@ index 76b2199c2d3f879463fed5d2bd49038b0428a2e7..f0c2e9c4054822a2a753ef730cf3f0b6
      env["activityFamily"] = "\(environment.activityFamily)"
 diff --git a/ios/Widgets/AgentActivityCard.swift b/ios/Widgets/AgentActivityCard.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..0fc30b34ff2f8a57cd59bd38445eebaca1ed3593
+index 0000000000000000000000000000000000000000..bcfee430eda315473b89784176924e89fbd45492
 --- /dev/null
 +++ b/ios/Widgets/AgentActivityCard.swift
-@@ -0,0 +1,419 @@
+@@ -0,0 +1,420 @@
 +import ExpoModulesCore
 +import os
 +import SwiftUI
@@ -442,7 +442,8 @@ index 0000000000000000000000000000000000000000..0fc30b34ff2f8a57cd59bd38445eebac
 +  let style: AnyShapeStyle
 +
 +  var body: some View {
-+    HStack { Image(systemName: phase.symbol).resizable() }
++    // Expo draws a symbol at size 24 and then fits it to the frame; another size moves its edges by a part of a pixel.
++    HStack { Image(systemName: phase.symbol).resizable().font(.system(size: 24)) }
 +      .frame(width: size, height: size)
 +      .foregroundStyle(style)
 +  }
