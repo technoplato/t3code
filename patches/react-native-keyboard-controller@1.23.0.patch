@@ -400,6 +400,95 @@ index 444fef5eea3988b60cb62a6b4b42084ef0510fd9..3e684bf71d5e58659a8367733a7c2ee4
      }
    }, [offset]);
  }
+diff --git a/lib/commonjs/components/ScrollViewWithBottomPadding/index.js b/lib/commonjs/components/ScrollViewWithBottomPadding/index.js
+index 6fd39e90bdb3784ef5bf786e02753086a3e47773..1b014d9088ea7272d9763b7f338f75d5f1be22c1 100644
+--- a/lib/commonjs/components/ScrollViewWithBottomPadding/index.js
++++ b/lib/commonjs/components/ScrollViewWithBottomPadding/index.js
+@@ -32,6 +32,18 @@ const ScrollViewWithBottomPadding = /*#__PURE__*/(0, _react.forwardRef)(({
+     contentOffset
+   } = rest;
+   const prevContentOffsetY = (0, _reactNativeReanimated.useSharedValue)(null);
++
++  // The two insets below capture numbers, so each keeps its object until a
++  // number changes. Animated props are compared shallowly: an equal inset in
++  // a new object would commit the whole view tree at every render of a list.
++  const insetTop = (contentInset === null || contentInset === void 0 ? void 0 : contentInset.top) || 0;
++  const insetBottom = (contentInset === null || contentInset === void 0 ? void 0 : contentInset.bottom) || 0;
++  const insetLeft = (contentInset === null || contentInset === void 0 ? void 0 : contentInset.left) || 0;
++  const insetRight = (contentInset === null || contentInset === void 0 ? void 0 : contentInset.right) || 0;
++  const indicatorInsetTop = (scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.top) || 0;
++  const indicatorInsetBottom = (scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.bottom) || 0;
++  const indicatorInsetLeft = scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.left;
++  const indicatorInsetRight = scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.right;
+   (0, _react.useEffect)(() => {
+     if (contentOffsetY) {
+       // eslint-disable-next-line react-compiler/react-compiler
+@@ -47,13 +59,23 @@ const ScrollViewWithBottomPadding = /*#__PURE__*/(0, _react.forwardRef)(({
+         bottom: dynamicBottom
+       },
+       effective: {
+-        top: dynamicTop + ((contentInset === null || contentInset === void 0 ? void 0 : contentInset.top) || 0),
+-        bottom: dynamicBottom + ((contentInset === null || contentInset === void 0 ? void 0 : contentInset.bottom) || 0),
+-        left: (contentInset === null || contentInset === void 0 ? void 0 : contentInset.left) || 0,
+-        right: (contentInset === null || contentInset === void 0 ? void 0 : contentInset.right) || 0
++        top: dynamicTop + insetTop,
++        bottom: dynamicBottom + insetBottom,
++        left: insetLeft,
++        right: insetRight
+       }
+     };
+-  }, [inverted, contentInset === null || contentInset === void 0 ? void 0 : contentInset.top, contentInset === null || contentInset === void 0 ? void 0 : contentInset.bottom, contentInset === null || contentInset === void 0 ? void 0 : contentInset.left, contentInset === null || contentInset === void 0 ? void 0 : contentInset.right]);
++  }, [inverted, insetTop, insetBottom, insetLeft, insetRight]);
++
++  const indicatorInsets = (0, _reanimated.useDerivedValue)(() => {
++    const indicatorPadding = (scrollIndicatorPadding ?? bottomPadding).value;
++    return {
++      bottom: (!inverted ? indicatorPadding : 0) + indicatorInsetBottom,
++      top: (inverted ? indicatorPadding : 0) + indicatorInsetTop,
++      right: indicatorInsetRight,
++      left: indicatorInsetLeft
++    };
++  }, [inverted, indicatorInsetTop, indicatorInsetBottom, indicatorInsetLeft, indicatorInsetRight]);
+   (0, _reanimated.useAnimatedReaction)(() => insets.value.effective, (current, previous) => {
+     if (!onContentInsetChange) {
+       return;
+@@ -63,23 +85,18 @@ const ScrollViewWithBottomPadding = /*#__PURE__*/(0, _react.forwardRef)(({
+     }
+     (0, _reactNativeReanimated.runOnJS)(onContentInsetChange)(current);
+   }, [onContentInsetChange]);
++  // This one captures the `contentOffset` object on purpose. A list hands over
++  // a new one at each render, and the restart keeps this worklet behind the
++  // reaction that writes `contentOffsetY`: inset and offset leave together.
+   const animatedProps = (0, _reanimated.useAnimatedProps)(() => {
+     const {
+       dynamic,
+       effective
+     } = insets.value;
+-    const indicatorPadding = scrollIndicatorPadding ?? bottomPadding;
+-    const indicatorTop = (inverted ? indicatorPadding.value : 0) + ((scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.top) || 0);
+-    const indicatorBottom = (!inverted ? indicatorPadding.value : 0) + ((scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.bottom) || 0);
+     const result = {
+       // iOS prop
+       contentInset: effective,
+-      scrollIndicatorInsets: {
+-        bottom: indicatorBottom,
+-        top: indicatorTop,
+-        right: scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.right,
+-        left: scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.left
+-      },
++      scrollIndicatorInsets: indicatorInsets.value,
+       // Android prop
+       contentInsetBottom: dynamic.bottom,
+       contentInsetTop: dynamic.top
+@@ -98,7 +115,7 @@ const ScrollViewWithBottomPadding = /*#__PURE__*/(0, _react.forwardRef)(({
+       }
+     }
+     return result;
+-  }, [scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.bottom, scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.top, scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.right, scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.left, inverted, contentOffsetY, contentOffset === null || contentOffset === void 0 ? void 0 : contentOffset.x]);
++  }, [contentOffsetY, contentOffset === null || contentOffset === void 0 ? void 0 : contentOffset.x]);
+   return /*#__PURE__*/_react.default.createElement(ReanimatedClippingScrollView, {
+     animatedProps: animatedProps,
+     applyWorkaroundForContentInsetHitTestBug: applyWorkaroundForContentInsetHitTestBug,
 diff --git a/lib/commonjs/hooks/useKeyboardState/index.js b/lib/commonjs/hooks/useKeyboardState/index.js
 index a4b287006a47011a58c8a16f19b31a479087f44e..4084025d644c8555b269f9d496266e2cb3234024 100644
 --- a/lib/commonjs/hooks/useKeyboardState/index.js
@@ -713,6 +802,95 @@ index eddfd75913fef9111178771b4d5b4ba49864d217..d03dbd1e1fcbecb1866fb02547961a75
      }
    }, [offset]);
  }
+diff --git a/lib/module/components/ScrollViewWithBottomPadding/index.js b/lib/module/components/ScrollViewWithBottomPadding/index.js
+index 5cee63e9048f47b466bab88b9bf6f0743f2d1184..47cc5a90ed7caf23216ce380d4da5b44c2d230e1 100644
+--- a/lib/module/components/ScrollViewWithBottomPadding/index.js
++++ b/lib/module/components/ScrollViewWithBottomPadding/index.js
+@@ -24,6 +24,18 @@ const ScrollViewWithBottomPadding = /*#__PURE__*/forwardRef(({
+     contentOffset
+   } = rest;
+   const prevContentOffsetY = useSharedValue(null);
++
++  // The two insets below capture numbers, so each keeps its object until a
++  // number changes. Animated props are compared shallowly: an equal inset in
++  // a new object would commit the whole view tree at every render of a list.
++  const insetTop = (contentInset === null || contentInset === void 0 ? void 0 : contentInset.top) || 0;
++  const insetBottom = (contentInset === null || contentInset === void 0 ? void 0 : contentInset.bottom) || 0;
++  const insetLeft = (contentInset === null || contentInset === void 0 ? void 0 : contentInset.left) || 0;
++  const insetRight = (contentInset === null || contentInset === void 0 ? void 0 : contentInset.right) || 0;
++  const indicatorInsetTop = (scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.top) || 0;
++  const indicatorInsetBottom = (scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.bottom) || 0;
++  const indicatorInsetLeft = scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.left;
++  const indicatorInsetRight = scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.right;
+   useEffect(() => {
+     if (contentOffsetY) {
+       // eslint-disable-next-line react-compiler/react-compiler
+@@ -39,13 +51,23 @@ const ScrollViewWithBottomPadding = /*#__PURE__*/forwardRef(({
+         bottom: dynamicBottom
+       },
+       effective: {
+-        top: dynamicTop + ((contentInset === null || contentInset === void 0 ? void 0 : contentInset.top) || 0),
+-        bottom: dynamicBottom + ((contentInset === null || contentInset === void 0 ? void 0 : contentInset.bottom) || 0),
+-        left: (contentInset === null || contentInset === void 0 ? void 0 : contentInset.left) || 0,
+-        right: (contentInset === null || contentInset === void 0 ? void 0 : contentInset.right) || 0
++        top: dynamicTop + insetTop,
++        bottom: dynamicBottom + insetBottom,
++        left: insetLeft,
++        right: insetRight
+       }
+     };
+-  }, [inverted, contentInset === null || contentInset === void 0 ? void 0 : contentInset.top, contentInset === null || contentInset === void 0 ? void 0 : contentInset.bottom, contentInset === null || contentInset === void 0 ? void 0 : contentInset.left, contentInset === null || contentInset === void 0 ? void 0 : contentInset.right]);
++  }, [inverted, insetTop, insetBottom, insetLeft, insetRight]);
++
++  const indicatorInsets = useDerivedValue(() => {
++    const indicatorPadding = (scrollIndicatorPadding ?? bottomPadding).value;
++    return {
++      bottom: (!inverted ? indicatorPadding : 0) + indicatorInsetBottom,
++      top: (inverted ? indicatorPadding : 0) + indicatorInsetTop,
++      right: indicatorInsetRight,
++      left: indicatorInsetLeft
++    };
++  }, [inverted, indicatorInsetTop, indicatorInsetBottom, indicatorInsetLeft, indicatorInsetRight]);
+   useAnimatedReaction(() => insets.value.effective, (current, previous) => {
+     if (!onContentInsetChange) {
+       return;
+@@ -55,23 +77,18 @@ const ScrollViewWithBottomPadding = /*#__PURE__*/forwardRef(({
+     }
+     runOnJS(onContentInsetChange)(current);
+   }, [onContentInsetChange]);
++  // This one captures the `contentOffset` object on purpose. A list hands over
++  // a new one at each render, and the restart keeps this worklet behind the
++  // reaction that writes `contentOffsetY`: inset and offset leave together.
+   const animatedProps = useAnimatedProps(() => {
+     const {
+       dynamic,
+       effective
+     } = insets.value;
+-    const indicatorPadding = scrollIndicatorPadding ?? bottomPadding;
+-    const indicatorTop = (inverted ? indicatorPadding.value : 0) + ((scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.top) || 0);
+-    const indicatorBottom = (!inverted ? indicatorPadding.value : 0) + ((scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.bottom) || 0);
+     const result = {
+       // iOS prop
+       contentInset: effective,
+-      scrollIndicatorInsets: {
+-        bottom: indicatorBottom,
+-        top: indicatorTop,
+-        right: scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.right,
+-        left: scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.left
+-      },
++      scrollIndicatorInsets: indicatorInsets.value,
+       // Android prop
+       contentInsetBottom: dynamic.bottom,
+       contentInsetTop: dynamic.top
+@@ -90,7 +107,7 @@ const ScrollViewWithBottomPadding = /*#__PURE__*/forwardRef(({
+       }
+     }
+     return result;
+-  }, [scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.bottom, scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.top, scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.right, scrollIndicatorInsets === null || scrollIndicatorInsets === void 0 ? void 0 : scrollIndicatorInsets.left, inverted, contentOffsetY, contentOffset === null || contentOffset === void 0 ? void 0 : contentOffset.x]);
++  }, [contentOffsetY, contentOffset === null || contentOffset === void 0 ? void 0 : contentOffset.x]);
+   return /*#__PURE__*/React.createElement(ReanimatedClippingScrollView, {
+     animatedProps: animatedProps,
+     applyWorkaroundForContentInsetHitTestBug: applyWorkaroundForContentInsetHitTestBug,
 diff --git a/lib/module/hooks/useKeyboardState/index.js b/lib/module/hooks/useKeyboardState/index.js
 index 8da7c09fbb398253420d7bfcd9a85abdb981065b..31b1ff4370d8328a0569e559e3bbfa4b201f5a9d 100644
 --- a/lib/module/hooks/useKeyboardState/index.js
@@ -1234,6 +1412,115 @@ index 00b01bf2e8c8e948c15e1b89318bb82fef2c5f3f..26c4560230921074aa8ce31fad4615e5
        }
      },
      [offset],
+diff --git a/src/components/ScrollViewWithBottomPadding/index.tsx b/src/components/ScrollViewWithBottomPadding/index.tsx
+index 6902a73cd39b165d6aa919d5058f032b4e316a93..5e09260fab5e0f937014a258e39aaaea30a6d811 100644
+--- a/src/components/ScrollViewWithBottomPadding/index.tsx
++++ b/src/components/ScrollViewWithBottomPadding/index.tsx
+@@ -76,6 +76,18 @@ const ScrollViewWithBottomPadding = forwardRef<
+     const { contentOffset } = rest;
+     const prevContentOffsetY = useSharedValue<number | null>(null);
+ 
++    // The two insets below capture numbers, so each keeps its object until a
++    // number changes. Animated props are compared shallowly: an equal inset in
++    // a new object would commit the whole view tree at every render of a list.
++    const insetTop = contentInset?.top || 0;
++    const insetBottom = contentInset?.bottom || 0;
++    const insetLeft = contentInset?.left || 0;
++    const insetRight = contentInset?.right || 0;
++    const indicatorInsetTop = scrollIndicatorInsets?.top || 0;
++    const indicatorInsetBottom = scrollIndicatorInsets?.bottom || 0;
++    const indicatorInsetLeft = scrollIndicatorInsets?.left;
++    const indicatorInsetRight = scrollIndicatorInsets?.right;
++
+     useEffect(() => {
+       if (contentOffsetY) {
+         // eslint-disable-next-line react-compiler/react-compiler
+@@ -93,18 +105,29 @@ const ScrollViewWithBottomPadding = forwardRef<
+           bottom: dynamicBottom,
+         },
+         effective: {
+-          top: dynamicTop + (contentInset?.top || 0),
+-          bottom: dynamicBottom + (contentInset?.bottom || 0),
+-          left: contentInset?.left || 0,
+-          right: contentInset?.right || 0,
++          top: dynamicTop + insetTop,
++          bottom: dynamicBottom + insetBottom,
++          left: insetLeft,
++          right: insetRight,
+         } as ScrollViewContentInsets,
+       };
++    }, [inverted, insetTop, insetBottom, insetLeft, insetRight]);
++
++    const indicatorInsets = useDerivedValue(() => {
++      const indicatorPadding = (scrollIndicatorPadding ?? bottomPadding).value;
++
++      return {
++        bottom: (!inverted ? indicatorPadding : 0) + indicatorInsetBottom,
++        top: (inverted ? indicatorPadding : 0) + indicatorInsetTop,
++        right: indicatorInsetRight,
++        left: indicatorInsetLeft,
++      };
+     }, [
+       inverted,
+-      contentInset?.top,
+-      contentInset?.bottom,
+-      contentInset?.left,
+-      contentInset?.right,
++      indicatorInsetTop,
++      indicatorInsetBottom,
++      indicatorInsetLeft,
++      indicatorInsetRight,
+     ]);
+ 
+     useAnimatedReaction(
+@@ -127,26 +150,16 @@ const ScrollViewWithBottomPadding = forwardRef<
+       [onContentInsetChange],
+     );
+ 
++    // This one captures the `contentOffset` object on purpose. A list hands over
++    // a new one at each render, and the restart keeps this worklet behind the
++    // reaction that writes `contentOffsetY`: inset and offset leave together.
+     const animatedProps = useAnimatedProps(() => {
+       const { dynamic, effective } = insets.value;
+ 
+-      const indicatorPadding = scrollIndicatorPadding ?? bottomPadding;
+-      const indicatorTop =
+-        (inverted ? indicatorPadding.value : 0) +
+-        (scrollIndicatorInsets?.top || 0);
+-      const indicatorBottom =
+-        (!inverted ? indicatorPadding.value : 0) +
+-        (scrollIndicatorInsets?.bottom || 0);
+-
+       const result: Record<string, unknown> = {
+         // iOS prop
+         contentInset: effective,
+-        scrollIndicatorInsets: {
+-          bottom: indicatorBottom,
+-          top: indicatorTop,
+-          right: scrollIndicatorInsets?.right,
+-          left: scrollIndicatorInsets?.left,
+-        },
++        scrollIndicatorInsets: indicatorInsets.value,
+         // Android prop
+         contentInsetBottom: dynamic.bottom,
+         contentInsetTop: dynamic.top,
+@@ -164,15 +177,7 @@ const ScrollViewWithBottomPadding = forwardRef<
+       }
+ 
+       return result;
+-    }, [
+-      scrollIndicatorInsets?.bottom,
+-      scrollIndicatorInsets?.top,
+-      scrollIndicatorInsets?.right,
+-      scrollIndicatorInsets?.left,
+-      inverted,
+-      contentOffsetY,
+-      contentOffset?.x,
+-    ]);
++    }, [contentOffsetY, contentOffset?.x]);
+ 
+     return (
+       <ReanimatedClippingScrollView
 diff --git a/src/hooks/useKeyboardState/index.ts b/src/hooks/useKeyboardState/index.ts
 index e5fe38dd8e7b8370bfb575296259933094857ca5..d0b98f60a6d7ad7f72ebd70b22e1ce6b7fb56874 100644
 --- a/src/hooks/useKeyboardState/index.ts
