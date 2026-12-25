@@ -20,3 +20,5 @@ Notices printed, none affecting a result:
 - unit and stories: "ExperimentalWarning: SQLite is an experimental feature and might change at any time".
 
 The stages ran from a script file so that the quotes and "&" survived; the three check stages ran at the same time, as written in the command.
+
+Environment: the stages ran on Node v22.24.0. The root `package.json` pins Node 26.15.1, so this run does not show behavior on the pinned version.
