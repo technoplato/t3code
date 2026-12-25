@@ -5,6 +5,7 @@ import { type M, msg } from "gt-react";
 import { toastManager } from "./components/ui/toast";
 import { useOwnerWindow } from "./lib/ownerWindow";
 import { closeThreadPopout, openThreadPopout, useThreadPopoutStore } from "./threadPopoutStore";
+import { threadPopoutTheming } from "./windowTheme";
 import { buildThreadRouteParams } from "./threadRoutes";
 
 /** Opens the thread in its own window. A failure leaves the thread where it is and says so. */
@@ -16,7 +17,11 @@ export function popOutThread(threadRef: ScopedThreadRef, m: M): void {
       ...(error instanceof Error ? { description: error.message } : {}),
     });
   };
-  void openThreadPopout(threadRef, () => import("./components/threadPopoutChat")).then((opened) => {
+  void openThreadPopout(
+    threadRef,
+    () => import("./components/threadPopoutChat"),
+    threadPopoutTheming(threadRef),
+  ).then((opened) => {
     if (!opened) reportFailure();
   }, reportFailure);
 }
