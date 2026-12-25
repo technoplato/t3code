@@ -904,6 +904,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "delegated_task.remote.start":
     case "delegated_task.remote.stop":
     case "delegated_task.wake-policy":
+    case "delegated_task.quiet":
     case "delegated_task.completion-delivery.acknowledge":
     case "delegated_task.completion-delivery.dispose":
     case "thread.created.record":
@@ -12321,6 +12322,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: message.createdAt,
         payload: { ...run, delegatedTaskId: openFollowup.id },
       });
+      // The child called its last turn quiet; this one may have something to tell again.
+      if (openFollowup.quiet === true && original.quiet !== true) {
+        const { quiet: _quiet, ...task } = openFollowup;
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "subagent.updated",
+          threadId: parentThreadId,
+          ...(task.runId === null ? {} : { runId: task.runId }),
+          nodeId: task.id,
+          driver: task.driver,
+          occurredAt: message.createdAt,
+          payload: { ...task, updatedAt: message.createdAt },
+        });
+      }
       return;
     }
     const owner = followUpOwnerRun(parent.runs);
@@ -13243,6 +13260,64 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     return completionPlan.parentRun?.id;
   });
+
+  // Under the parent's lock like finalization, so a turn that ends now sees the mark or misses it whole.
+  const dispatchDelegatedTaskQuiet = Effect.fn("orchestrationV2.dispatch.delegatedTaskQuiet")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.quiet" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const { parentThreadId } = command;
+      const [named] = (yield* projectionStore
+        .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [command.taskId] })
+        .pipe(mapDispatchError(command))).subagents;
+      if (named === undefined || named.origin !== "app_owned" || named.childThreadId === null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Delegated task ${command.taskId} is not a task of thread ${parentThreadId} that runs here.`,
+        });
+      }
+      let tasks = [named];
+      if (command.reach === "child") {
+        const child = yield* projectionStore
+          .getThread(named.childThreadId)
+          .pipe(mapDispatchError(command));
+        const originalId = child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined;
+        // Follow-ups copy the original task; those still open were copied before this change.
+        tasks = (yield* projectionStore
+          .getThreadRecords(parentThreadId, ["subagents"], {
+            subagentChildThreadIds: [named.childThreadId],
+          })
+          .pipe(mapDispatchError(command))).subagents.filter(
+          (task) => task.origin === "app_owned" && (task.id === originalId || task.result === null),
+        );
+      }
+      const now = yield* DateTime.now;
+      const emitEvent = emit(events, command);
+      for (const { quiet: _quiet, ...task } of tasks) {
+        yield* emitEvent({
+          type: "subagent.updated",
+          threadId: parentThreadId,
+          ...(task.runId === null ? {} : { runId: task.runId }),
+          nodeId: task.id,
+          driver: task.driver,
+          providerInstanceId: task.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...task,
+            ...(command.quiet
+              ? { quiet: true as const }
+              : // A child started silent has no notes to bring back until its policy allows them.
+                task.completionWake === "never"
+                ? { completionWake: "always" as const }
+                : {}),
+            updatedAt: now,
+          },
+        });
+      }
+    },
+  );
 
   const dispatchCreatedThreadRecord = Effect.fn("orchestrationV2.dispatch.createdThreadRecord")(
     function* (
@@ -18020,7 +18095,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         offer: false,
       };
     }
-    if (input.task.completionWake === "never" || input.updatedTask.completionWake === "never") {
+    if (
+      input.task.completionWake === "never" ||
+      input.updatedTask.completionWake === "never" ||
+      (input.updatedTask.quiet === true && input.updatedTask.status === "completed")
+    ) {
       return {
         task: {
           ...input.updatedTask,
@@ -19859,6 +19938,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command,
           events,
         );
+        break;
+      case "delegated_task.quiet":
+        yield* dispatchDelegatedTaskQuiet(command, events);
         break;
       case "delegated_task.completion-delivery.acknowledge":
       case "delegated_task.completion-delivery.dispose":

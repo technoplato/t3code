@@ -49,6 +49,8 @@ import {
   type OrchestratorMcpTarget,
   type OrchestratorMcpTaskCancelInput,
   type OrchestratorMcpTaskCancelResult,
+  type OrchestratorMcpTaskQuietInput,
+  type OrchestratorMcpTaskQuietResult,
   type OrchestratorMcpUpdateScheduledTaskInput,
   type OrchestratorMcpListScheduledTasksInput,
   type OrchestratorMcpThreadDetail,
@@ -252,6 +254,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpTaskCancelInput,
   ) => Effect.Effect<OrchestratorMcpTaskCancelResult, OrchestratorMcpFailure>;
+  readonly quietTask: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpTaskQuietInput,
+  ) => Effect.Effect<OrchestratorMcpTaskQuietResult, OrchestratorMcpFailure>;
   readonly createThreads: (
     scope: McpInvocationScope,
     input: OrchestratorMcpCreateThreadsInput,
@@ -3798,6 +3804,79 @@ const make = Effect.gen(function* () {
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
       return yield* readTask(scope, taskId, false, true);
+    }),
+    quietTask: Effect.fn("OrchestratorMcpService.quietTask")(function* (callerScope, input) {
+      const scope = yield* requireThreadScope(callerScope, "task_quiet");
+      const setQuiet = (parentThreadId: ThreadId, taskId: NodeId, reach: "task" | "child") =>
+        requestKey(input.clientRequestId).pipe(
+          Effect.flatMap((key) =>
+            threadManagement.dispatch({
+              type: "delegated_task.quiet",
+              commandId: stableCommandId({
+                scope,
+                requestKey: key,
+                operation: "quiet-task",
+              }),
+              parentThreadId,
+              taskId,
+              quiet: input.quiet,
+              reach,
+            }),
+          ),
+          Effect.mapError((error) =>
+            failure(
+              "orchestration_error",
+              `Unable to change the turn notes of delegated task ${taskId}: ${errorMessage(error)}`,
+            ),
+          ),
+        );
+      if (input.taskId !== undefined) {
+        const taskId = input.taskId;
+        const task = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
+          (candidate) => candidate.id === taskId && candidate.origin === "app_owned",
+        );
+        if (task === undefined) return yield* taskNotFound(scope, taskId);
+        if (task.childThreadId === null) {
+          return yield* failure(
+            "invalid_request",
+            `Delegated task ${taskId} runs in a linked environment. Its turn notes cannot be changed.`,
+          );
+        }
+        yield* setQuiet(scope.thread.threadId, taskId, "child");
+        return { quiet: input.quiet, reach: "every_later_turn" as const };
+      }
+      const caller = yield* loadCallerRecords(scope.thread.threadId, ["runs"]);
+      const { lineage, forkedFrom } = caller.thread;
+      if (lineage.relationshipToParent !== "subagent" || lineage.parentThreadId === null) {
+        return yield* failure(
+          "invalid_request",
+          "This thread is no delegate, so its turn ends wake no parent. Give the `taskId` of a task you started.",
+        );
+      }
+      const parentThreadId = lineage.parentThreadId;
+      // A message queued behind this turn is a later run with its own task.
+      const taskId = ThreadManagementService.latestActiveRun({
+        runs: caller.runs.filter((run) => run.status !== "queued"),
+      })?.delegatedTaskId;
+      const originalId = forkedFrom?.type === "node" ? forkedFrom.nodeId : undefined;
+      if (taskId === undefined || taskId === originalId) {
+        const original =
+          originalId === undefined
+            ? undefined
+            : (yield* loadTasks(parentThreadId, [originalId])).find(
+                (task) => task.id === originalId,
+              );
+        // Without a follow-up task, only an unfinished original one would send a note.
+        if (original?.result === null && input.quiet) {
+          return yield* failure(
+            "invalid_request",
+            "Your parent still waits for this task's first result, so this turn cannot end quietly.",
+          );
+        }
+        return { quiet: input.quiet, reach: "this_turn" as const };
+      }
+      yield* setQuiet(parentThreadId, taskId, "task");
+      return { quiet: input.quiet, reach: "this_turn" as const };
     }),
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "task_cancel");
