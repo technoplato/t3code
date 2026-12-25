@@ -4,6 +4,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SecureStore from "expo-secure-store";
 
+import { ensureLegacyIosKeychainMigrated, iosPrimaryKeychainOptions } from "./keychain-migration";
+
 const MobileSecureStorageOperation = Schema.Literals(["read", "write", "delete"]);
 
 export class MobileSecureStorageError extends Schema.TaggedError<MobileSecureStorageError>()(
@@ -31,19 +33,33 @@ export class MobileSecureStorage extends Context.Service<
 const make = MobileSecureStorage.of({
   getItem: Effect.fn("MobileSecureStorage.getItem")((key) =>
     Effect.tryPromise({
-      try: () => SecureStore.getItemAsync(key),
+      try: async () => {
+        await ensureLegacyIosKeychainMigrated();
+        const opts = iosPrimaryKeychainOptions();
+        return opts ? SecureStore.getItemAsync(key, opts) : SecureStore.getItemAsync(key);
+      },
       catch: (cause) => new MobileSecureStorageError({ operation: "read", key, cause }),
     }),
   ),
   setItem: Effect.fn("MobileSecureStorage.setItem")((key, value) =>
     Effect.tryPromise({
-      try: () => SecureStore.setItemAsync(key, value),
+      try: async () => {
+        await ensureLegacyIosKeychainMigrated();
+        const opts = iosPrimaryKeychainOptions();
+        return opts
+          ? SecureStore.setItemAsync(key, value, opts)
+          : SecureStore.setItemAsync(key, value);
+      },
       catch: (cause) => new MobileSecureStorageError({ operation: "write", key, cause }),
     }),
   ),
   removeItem: Effect.fn("MobileSecureStorage.removeItem")((key) =>
     Effect.tryPromise({
-      try: () => SecureStore.deleteItemAsync(key),
+      try: async () => {
+        await ensureLegacyIosKeychainMigrated();
+        const opts = iosPrimaryKeychainOptions();
+        return opts ? SecureStore.deleteItemAsync(key, opts) : SecureStore.deleteItemAsync(key);
+      },
       catch: (cause) => new MobileSecureStorageError({ operation: "delete", key, cause }),
     }),
   ),

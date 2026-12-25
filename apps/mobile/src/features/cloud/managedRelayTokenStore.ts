@@ -3,6 +3,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SecureStore from "expo-secure-store";
 
+import {
+  ensureLegacyIosKeychainMigrated,
+  iosPrimaryKeychainOptions,
+} from "../../persistence/keychain-migration";
+
 const MANAGED_RELAY_TOKEN_CACHE_KEY = "t3code.cloud.relay-access-tokens";
 const MANAGED_RELAY_TOKEN_CACHE_VERSION = 1;
 
@@ -53,7 +58,13 @@ function logStoreFailure(error: ManagedRelayTokenStoreError) {
 }
 
 const loadManagedRelayAccessTokens = Effect.tryPromise({
-  try: () => SecureStore.getItemAsync(MANAGED_RELAY_TOKEN_CACHE_KEY),
+  try: async () => {
+    await ensureLegacyIosKeychainMigrated();
+    const opts = iosPrimaryKeychainOptions();
+    return opts
+      ? SecureStore.getItemAsync(MANAGED_RELAY_TOKEN_CACHE_KEY, opts)
+      : SecureStore.getItemAsync(MANAGED_RELAY_TOKEN_CACHE_KEY);
+  },
   catch: (cause) =>
     new ManagedRelayTokenStoreError({
       operation: "read",
@@ -95,7 +106,13 @@ const saveManagedRelayAccessTokens = (
     ),
     Effect.flatMap((encoded) =>
       Effect.tryPromise({
-        try: () => SecureStore.setItemAsync(MANAGED_RELAY_TOKEN_CACHE_KEY, encoded),
+        try: async () => {
+          await ensureLegacyIosKeychainMigrated();
+          const opts = iosPrimaryKeychainOptions();
+          return opts
+            ? SecureStore.setItemAsync(MANAGED_RELAY_TOKEN_CACHE_KEY, encoded, opts)
+            : SecureStore.setItemAsync(MANAGED_RELAY_TOKEN_CACHE_KEY, encoded);
+        },
         catch: (cause) =>
           new ManagedRelayTokenStoreError({
             operation: "write",
@@ -107,7 +124,13 @@ const saveManagedRelayAccessTokens = (
   );
 
 const clearManagedRelayAccessTokens = Effect.tryPromise({
-  try: () => SecureStore.deleteItemAsync(MANAGED_RELAY_TOKEN_CACHE_KEY),
+  try: async () => {
+    await ensureLegacyIosKeychainMigrated();
+    const opts = iosPrimaryKeychainOptions();
+    return opts
+      ? SecureStore.deleteItemAsync(MANAGED_RELAY_TOKEN_CACHE_KEY, opts)
+      : SecureStore.deleteItemAsync(MANAGED_RELAY_TOKEN_CACHE_KEY);
+  },
   catch: (cause) =>
     new ManagedRelayTokenStoreError({
       operation: "clear",

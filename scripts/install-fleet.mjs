@@ -69,6 +69,7 @@ function parseCliArgs(argv) {
     skipBuild: argv.includes("--skip-build"),
     skipMacBuild: argv.includes("--skip-mac-build"),
     skipMobileBuild: argv.includes("--skip-mobile-build"),
+    skipMobileVerify: argv.includes("--skip-mobile-verify"),
     cleanPrebuild: argv.includes("--clean-prebuild"),
     noRestart: argv.includes("--no-restart") || process.env.T3CODE_DESKTOP_NO_RESTART === "1",
     noM5Restart: argv.includes("--no-m5-restart"),
@@ -809,6 +810,31 @@ function verifyMobileBundleEmbeddedProfiles(appPath, allDevices) {
   });
 }
 
+function verifyMobileBundleKeychainGate(appPath, previousAppPath = null) {
+  const scriptPath = NodePath.join(repoRoot, "scripts", "verify-mobile-post-install.mjs");
+  const args = [scriptPath, "--bundle-only", "--app", appPath];
+  if (previousAppPath && NodeFS.existsSync(previousAppPath) && previousAppPath !== appPath) {
+    args.push("--previous-app", previousAppPath);
+  }
+  runSync(process.execPath, args, { stdio: "inherit" });
+}
+
+function runPostInstallMobileVerify({ appPath, skipDevices = false, waitServerMs = 30_000 }) {
+  const scriptPath = NodePath.join(repoRoot, "scripts", "verify-mobile-post-install.mjs");
+  const args = [scriptPath, "--wait-server-ms", String(waitServerMs)];
+  if (appPath && NodeFS.existsSync(appPath)) {
+    args.push("--app", appPath);
+  }
+  if (skipDevices) {
+    args.push("--skip-devices");
+  }
+  console.log(
+    "[fleet] Post-install check: verifying mobile bundle Keychain + live threads & providers...",
+  );
+  const res = NodeChildProcess.spawnSync(process.execPath, args, { stdio: "inherit" });
+  return res.status === 0;
+}
+
 function buildMobileIosRelease({
   allDevices,
   paths,
@@ -832,7 +858,7 @@ function buildMobileIosRelease({
     const prebuildCmd = resolveCommandWithM5q(
       "vp",
       ["exec", "expo", "prebuild", "--clean", "--platform", "ios", "--no-install"],
-      { useM5q, buildClass: "heavy" },
+      { useM5q, buildClass: "release" },
     );
     runSync(prebuildCmd.command, prebuildCmd.args, {
       cwd: mobileRoot,
@@ -943,6 +969,11 @@ function buildMobileIosRelease({
   verifyMobileBundleEmbeddedProfiles(mobileBuiltAppPath, allDevices);
 
   const pinnedIosApp = NodePath.join(paths.latestDir, "ios", "T3Code.app");
+  // Fail closed before pinning if Keychain access groups regressed (e.g. dropped legacy group).
+  verifyMobileBundleKeychainGate(
+    mobileBuiltAppPath,
+    NodeFS.existsSync(pinnedIosApp) ? pinnedIosApp : null,
+  );
   pinArtifactAtomically(mobileBuiltAppPath, pinnedIosApp);
   console.log(`[fleet] Verified & pinned signed mobile build -> ${pinnedIosApp}`);
   return {
@@ -1680,6 +1711,9 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
         );
       }
       verifyMobileBundleEmbeddedProfiles(candidatePath, allDevices);
+      if (!opts.skipMobileVerify) {
+        verifyMobileBundleKeychainGate(candidatePath);
+      }
       const bundleVersion = readBundlePlistField(candidatePath, "CFBundleVersion") ?? "1";
       const shortVersion =
         readBundlePlistField(candidatePath, "CFBundleShortVersionString") ?? "2.3.0";
@@ -1788,6 +1822,7 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
   // Step 5 (STRICTLY LAST): Swap staged bundle & gracefully restart local M5 only after every
   // remote/mobile device finished. Quit + swap + relaunch happen together so the running server's
   // bundle is never replaced or deleted underneath it.
+  let ranPostInstallMobileVerify = false;
   if (macNeedsSwapAndRestart) {
     if (opts.noRestart || opts.noM5Restart) {
       console.log(
@@ -1822,6 +1857,28 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
           );
         }
         if (isRunningInsideMacApp(running)) {
+          if (!opts.skipMobileVerify && !summaryRows.some((r) => r.status === "failed")) {
+            ranPostInstallMobileVerify = true;
+            const pinnedIosPath =
+              mobileArtifact?.appPath ?? NodePath.join(paths.latestDir, "ios", "T3Code.app");
+            const ok = runPostInstallMobileVerify({
+              appPath: pinnedIosPath,
+              skipDevices: appleTargets.length === 0,
+              waitServerMs: 10_000,
+            });
+            if (!ok) {
+              summaryRows.push({
+                id: "mobile-verify",
+                label: "Post-install mobile verify",
+                target: "tailnet+local",
+                status: "failed",
+                build: mobileArtifact
+                  ? `${mobileArtifact.shortVersion} (${mobileArtifact.bundleVersion})`
+                  : "-",
+                detail: "verify-mobile-post-install failed before detached M5 restart",
+              });
+            }
+          }
           const scheduled = scheduleDetachedMacAppRestart({
             installedAppPath: m5InstalledAppPath,
             stagedAppPath: stagedForSwap,
@@ -1854,6 +1911,38 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
             force: true,
           });
         }
+      }
+    }
+  }
+
+  const scheduledDetachedM5Restart =
+    nextState.devices.m5?.restartHelperPid != null &&
+    String(nextState.devices.m5?.detail ?? "").includes("restart scheduled");
+  if (
+    !opts.skipMobileVerify &&
+    !ranPostInstallMobileVerify &&
+    !scheduledDetachedM5Restart &&
+    !summaryRows.some((r) => r.status === "failed")
+  ) {
+    const pinnedIosPath =
+      mobileArtifact?.appPath ?? NodePath.join(paths.latestDir, "ios", "T3Code.app");
+    if (NodeFS.existsSync(pinnedIosPath)) {
+      const ok = runPostInstallMobileVerify({
+        appPath: pinnedIosPath,
+        skipDevices: appleTargets.length === 0,
+        waitServerMs: 30_000,
+      });
+      if (!ok) {
+        summaryRows.push({
+          id: "mobile-verify",
+          label: "Post-install mobile verify",
+          target: "tailnet+local",
+          status: "failed",
+          build: mobileArtifact
+            ? `${mobileArtifact.shortVersion} (${mobileArtifact.bundleVersion})`
+            : "-",
+          detail: "verify-mobile-post-install failed",
+        });
       }
     }
   }

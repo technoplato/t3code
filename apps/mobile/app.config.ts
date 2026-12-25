@@ -152,6 +152,20 @@ const HOSTED_APP_HOST = "app.t3.codes";
 const iosBundleIdentifier = isIosPersonalTeamBuild
   ? personalTeamBundleIdentifier!
   : (ownTeamBundleIdentifier ?? variant.iosBundleIdentifier);
+const iosAppleTeamId = ownTeamId ?? UPSTREAM_APPLE_TEAM_ID;
+// Custom paid-team forks previously stored Keychain items under the variant's bundle ID
+// (`com.t3tools.t3code`). Keeping the legacy group second lets the app migrate those credentials
+// into its own bundle ID group without orphaning saved environments or DPoP keys.
+const legacyIosKeychainBundleIdentifier =
+  !isIosPersonalTeamBuild && iosBundleIdentifier !== variant.iosBundleIdentifier
+    ? variant.iosBundleIdentifier
+    : null;
+const iosKeychainAccessGroups = [
+  `$(AppIdentifierPrefix)${iosBundleIdentifier}`,
+  ...(legacyIosKeychainBundleIdentifier
+    ? [`$(AppIdentifierPrefix)${legacyIosKeychainBundleIdentifier}`]
+    : []),
+];
 
 const dmSansFonts = {
   regular: "@expo-google-fonts/dm-sans/400Regular/DMSans_400Regular.ttf",
@@ -302,14 +316,14 @@ const config: ExpoConfig = {
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
-    appleTeamId: ownTeamId ?? UPSTREAM_APPLE_TEAM_ID,
+    appleTeamId: iosAppleTeamId,
     associatedDomains: [
       `applinks:${variant.relyingParty}`,
       `webcredentials:${variant.relyingParty}`,
       `applinks:${HOSTED_APP_HOST}`,
     ],
     entitlements: {
-      "keychain-access-groups": [`$(AppIdentifierPrefix)${iosBundleIdentifier}`],
+      "keychain-access-groups": iosKeychainAccessGroups,
     },
     infoPlist: {
       UISupportedInterfaceOrientations: [
@@ -547,6 +561,12 @@ const config: ExpoConfig = {
   extra: {
     appVariant: APP_VARIANT,
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
+    iosKeychain: {
+      primaryAccessGroup: `${iosAppleTeamId}.${iosBundleIdentifier}`,
+      legacyAccessGroup: legacyIosKeychainBundleIdentifier
+        ? `${iosAppleTeamId}.${legacyIosKeychainBundleIdentifier}`
+        : null,
+    },
     relay: {
       url: relayUrl,
     },

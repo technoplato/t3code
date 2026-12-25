@@ -11,6 +11,11 @@ import { msg } from "gt-react-native";
 
 import { MarkedText, translatableError, translatableMessage } from "@t3tools/client-runtime/errors";
 import * as SecureStore from "expo-secure-store";
+
+import {
+  ensureLegacyIosKeychainMigrated,
+  iosPrimaryKeychainOptions,
+} from "../../persistence/keychain-migration";
 import { DpopProof } from "@t3tools/client-runtime/relay";
 import { DpopPublicJwk } from "@t3tools/shared/dpopCommon";
 import * as Layer from "effect/Layer";
@@ -148,7 +153,13 @@ export const generateDpopProofKeyPair = Effect.fn("dpop.generateDpopProofKeyPair
 const loadStoredDpopProofKeyPair = Effect.fn("dpop.loadStoredDpopProofKeyPair")(
   function* (): Effect.fn.Return<DpopProofKeyPair | null, CloudDpopError> {
     const stored = yield* Effect.tryPromise({
-      try: () => SecureStore.getItemAsync(DPOP_PROOF_KEY_STORAGE_KEY),
+      try: async () => {
+        await ensureLegacyIosKeychainMigrated();
+        const opts = iosPrimaryKeychainOptions();
+        return opts
+          ? SecureStore.getItemAsync(DPOP_PROOF_KEY_STORAGE_KEY, opts)
+          : SecureStore.getItemAsync(DPOP_PROOF_KEY_STORAGE_KEY);
+      },
       catch: cloudDpopError(msg("Could not read the DPoP proof key.")),
     });
     if (!stored) return null;
@@ -199,7 +210,13 @@ export const loadOrCreateDpopProofKeyPair = Effect.fn("dpop.loadOrCreateDpopProo
       Effect.mapError(cloudDpopError(msg("Could not encode the DPoP proof key."))),
     );
     yield* Effect.tryPromise({
-      try: () => SecureStore.setItemAsync(DPOP_PROOF_KEY_STORAGE_KEY, encodedPrivateJwk),
+      try: async () => {
+        await ensureLegacyIosKeychainMigrated();
+        const opts = iosPrimaryKeychainOptions();
+        return opts
+          ? SecureStore.setItemAsync(DPOP_PROOF_KEY_STORAGE_KEY, encodedPrivateJwk, opts)
+          : SecureStore.setItemAsync(DPOP_PROOF_KEY_STORAGE_KEY, encodedPrivateJwk);
+      },
       catch: cloudDpopError(msg("Could not store the DPoP proof key.")),
     });
     return generated;
