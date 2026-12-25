@@ -251,6 +251,11 @@ export interface ClaudeAgentSdkQuerySession {
   /** Completes once the CLI process has exited, after its last transcript write. */
   readonly exited?: Effect.Effect<void>;
   /**
+   * True while closing the CLI would stop a job it started outside its own group, such as a
+   * `nohup … &` command its task list never held.
+   */
+  readonly hasJobsEndingWithProcess?: Effect.Effect<boolean>;
+  /**
    * Whether a server the thread's agent started, such as a dev server or a database, is listening.
    * Closing this process ends it. Scans the host's ports, so ask only before closing.
    */

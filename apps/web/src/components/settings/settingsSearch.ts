@@ -605,6 +605,15 @@ const SETTINGS_SEARCH_ITEMS = [
   },
 
   {
+    id: "sidebar-thread-double-click",
+    title: msg("Double-click a thread in the sidebar"),
+    to: "/settings/chat",
+    searchTerms: [
+      msg("Opening threads"),
+      msg("double click rename new window current window pop out project list explorer"),
+    ],
+  },
+  {
     id: "open-threads-at-last-user-message",
     title: msg("Open threads at your last message"),
     to: "/settings/chat",

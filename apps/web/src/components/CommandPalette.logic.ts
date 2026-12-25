@@ -56,9 +56,11 @@ export function buildLinkedThreadActionItems(
     query: string;
     icon: ReactNode;
     runThread: (thread: Pick<SidebarThreadSummary, "environmentId" | "id">) => Promise<void>;
+    runThreadInNewWindow?: (threadRef: ScopedThreadRef) => void;
   },
   resolve: MessageResolver = mSource,
 ): CommandPaletteActionItem[] {
+  const { runThreadInNewWindow } = input;
   return input.threads.map((thread) => ({
     kind: "action",
     value: `thread:${input.environmentId}:${thread.id}`,
@@ -69,6 +71,12 @@ export function buildLinkedThreadActionItems(
     searchTerms: [input.query, thread.title],
     icon: input.icon,
     run: () => input.runThread({ environmentId: input.environmentId, id: thread.id }),
+    ...(runThreadInNewWindow
+      ? {
+          runInNewWindow: () =>
+            runThreadInNewWindow({ environmentId: input.environmentId, threadId: thread.id }),
+        }
+      : {}),
   }));
 }
 
@@ -275,6 +283,8 @@ export interface CommandPaletteActionItem extends CommandPaletteItem {
   /** Title shown when surfaced directly in root search outside its submenu. */
   readonly nestedTitle?: string;
   readonly run: () => Promise<void>;
+  /** What the primary modifier with Enter does; set on thread rows where windows can be opened. */
+  readonly runInNewWindow?: (onOpened?: () => void) => void;
   /** A pin toggle on the row, also reached with the pin shortcut while the row is highlighted. */
   readonly pin?: CommandPaletteItemPin;
   /** Set on toggle rows; exposed to assistive technology as `aria-checked`. */
@@ -518,6 +528,8 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     renderTrailingContent?: (thread: TThread) => ReactNode;
     renderDescription?: (thread: TThread, meta: { projectTitle: string | undefined }) => ReactNode;
     runThread: (thread: TThread) => Promise<void>;
+    /** Pass it only where a thread can have its own window. */
+    runThreadInNewWindow?: (thread: TThread, onOpened?: () => void) => void;
     /** Makes the environment searchable; pass it only with two or more environments. */
     environmentLabelOf?: (thread: TThread) => string | null;
   },
@@ -525,6 +537,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
 ): CommandPaletteActionItem[] {
   // Callers order these: recents by last use, search results by rank.
   const visibleThreads = filterSearchableThreads(input.threads);
+  const { runThreadInNewWindow } = input;
 
   return visibleThreads.map((thread) => {
     const project = input.projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
@@ -581,6 +594,9 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
           await input.runThread(thread);
         },
       },
+      runThreadInNewWindow
+        ? { runInNewWindow: (onOpened?: () => void) => runThreadInNewWindow(thread, onOpened) }
+        : {},
     );
   });
 }
@@ -827,7 +843,9 @@ export function buildNestedSearchItems(
         if (topLevelNames.has(title)) return [];
         const { searchTitle: _searchTitle, nestedTitle: _nestedTitle, ...rest } = child;
         // Only the combined title: child keywords like "theme" would list every theme.
-        return [{ ...rest, title, titlePrefix: prefix, searchTerms: [title] }];
+        // The row cuts the prefix off the title, so a title of its own must not claim one.
+        const ownPrefix = child.nestedTitle === undefined ? { titlePrefix: prefix } : {};
+        return [{ ...rest, title, ...ownPrefix, searchTerms: [title] }];
       }),
     );
   });

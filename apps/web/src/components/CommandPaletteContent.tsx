@@ -41,6 +41,8 @@ type CommandPaletteContentProps = Omit<ComponentProps<typeof Command>, "children
   readonly children: ReactNode;
   readonly escapeLabel?: ReactNode;
   readonly footerActionLabel?: ReactNode;
+  /** More key hints, shown after the Enter one. */
+  readonly footerHints?: ReactNode;
   readonly footerTrailing?: ReactNode;
   readonly inputAccessory?: ReactNode;
   readonly inputProps: ComponentProps<typeof CommandInput>;
@@ -54,6 +56,7 @@ export function CommandPaletteContent({
   children,
   escapeLabel,
   footerActionLabel,
+  footerHints,
   footerTrailing,
   inputAccessory,
   inputProps,
@@ -112,6 +115,7 @@ export function CommandPaletteContent({
                 <span>{footerActionLabel}</span>
               </KbdGroup>
             ) : null}
+            {footerHints}
             {showBackHint ? (
               <KbdGroup>
                 <Kbd>Backspace</Kbd>

@@ -41,6 +41,7 @@ export interface StoryProviderConfig {
   readonly backgroundTasksEndWithProcess?: true;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly hasRunningDetachedCommand?: Effect.Effect<boolean>;
+  readonly hasJobsEndingWithProcess?: Effect.Effect<boolean>;
   readonly idleTimeoutMs?: number;
   readonly continuationKey?: string;
   readonly planSelectionTransition?: ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"];
@@ -200,6 +201,9 @@ export const make = (input: {
         ...(input.config.prepareCompaction === true
           ? { prepareCompaction: () => Effect.die("unexpected prepareCompaction") }
           : {}),
+        ...(input.config.hasJobsEndingWithProcess === undefined
+          ? {}
+          : { hasJobsEndingWithProcess: input.config.hasJobsEndingWithProcess }),
         events: Stream.fromQueue(events),
         ensureThread: Effect.fn("Story.StubAdapter.ensureThread")(function* ({
           threadId,

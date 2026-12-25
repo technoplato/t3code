@@ -519,6 +519,7 @@ export interface FakeClaudeQueryOptions {
       | "unavailableMcpServers"
     >
   >;
+  readonly hasJobsEndingWithProcess?: Effect.Effect<boolean>;
   readonly subagentLaunchToolUseId?: ClaudeAdapter.ClaudeAgentSdkQueryRunnerShape["subagentLaunchToolUseId"];
   readonly subagentModel?: ClaudeAdapter.ClaudeAgentSdkQueryRunnerShape["subagentModel"];
   readonly onInterrupt?: (
@@ -945,6 +946,9 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
         ...(options.mcp?.unavailableMcpServers === undefined
           ? {}
           : { unavailableMcpServers: options.mcp.unavailableMcpServers }),
+        ...(options.hasJobsEndingWithProcess === undefined
+          ? {}
+          : { hasJobsEndingWithProcess: options.hasJobsEndingWithProcess }),
         interrupt: Effect.suspend(() => {
           interruptCount += 1;
           return options.onInterrupt?.(controller, processIndex) ?? Effect.void;

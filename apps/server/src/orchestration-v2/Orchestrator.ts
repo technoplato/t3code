@@ -2301,6 +2301,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
+  // A job the agent detached, such as `nohup … &`, is in no roster, and closing the process ends
+  // it. Only a finished delegate's own releases wait on it; a Stop or a provider switch still
+  // closes. Callers hold thread locks, so a slow read counts as a job instead of being waited for.
+  const sessionHasJobEndingWithProcess = Effect.fn("Orchestrator.sessionHasJobEndingWithProcess")(
+    function* (providerSessionId: ProviderSessionId) {
+      const session = yield* providerSessions
+        .get(providerSessionId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      const probe = Option.getOrUndefined(session)?.hasJobsEndingWithProcess;
+      // A failed probe cannot confirm that the job ended.
+      return probe === undefined
+        ? false
+        : yield* probe.pipe(
+            Effect.timeoutOption("3 seconds"),
+            Effect.map(Option.getOrElse(() => true)),
+            Effect.catchCause(() => Effect.succeed(true)),
+          );
+    },
+  );
+
   // Runs in every command transaction; avoid reading thousands of finished leaf nodes.
   const readCommandProjection = (
     threadId: ThreadId,
@@ -7184,13 +7204,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         liveSessions,
         (session) =>
           Effect.gen(function* () {
-            // Delegates auto-settle as soon as the parent receives their result. Keep the
-            // copy available until idle expiry, just as when releasing the finished task.
+            // Delegates auto-settle as soon as the parent receives their result. Keep the copy
+            // and any job the agent detached until idle expiry, just as when releasing the
+            // finished task.
             if (
               origin === "auto-settle" &&
               isDelegatedAppThread(thread) &&
               !isProviderNativeSubagentThread(thread) &&
-              (yield* backgroundCompactions.forFollowUp(session.id, thread.activeProviderThreadId))
+              ((yield* backgroundCompactions.forFollowUp(
+                session.id,
+                thread.activeProviderThreadId,
+              )) ||
+                (yield* sessionHasJobEndingWithProcess(session.id)))
             )
               return;
             yield* emit(
@@ -18201,6 +18226,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               })
             )
               continue;
+            // Nor is a job the agent detached; the idle timer releases the process once it exits.
+            if (yield* sessionHasJobEndingWithProcess(session.id)) continue;
             // A follow-up needs this process for its fork or installed summary. Idle expiry still applies.
             if (
               yield* backgroundCompactions.forFollowUp(

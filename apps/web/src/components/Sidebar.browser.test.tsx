@@ -19,7 +19,10 @@ import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/ba
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  type SidebarThreadDoubleClick,
+} from "@t3tools/contracts/settings";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
@@ -47,8 +50,10 @@ import {
 import { projectFaviconUrlAtom } from "../state/assets";
 import { useEnvironmentIdentities } from "../state/environments";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
+import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
+import { popOutThread } from "../threadPopoutActions";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
 import type { Project } from "../types";
@@ -73,6 +78,19 @@ vi.mock("./sidebar/SidebarThreadRow", { spy: true });
 vi.mock("../state/session", { spy: true });
 vi.mock("../state/use-orchestration-command", { spy: true });
 vi.mock("../localApi", { spy: true });
+// Only the desktop app has thread windows.
+vi.mock(import("../threadPopoutStore"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    resolveSidebarThreadDoubleClick: (preference) =>
+      actual.resolveSidebarThreadDoubleClick(preference, true),
+  };
+});
+vi.mock(import("../threadPopoutActions"), async (original) => ({
+  ...(await original()),
+  popOutThread: vi.fn(),
+}));
 vi.mock("../state/terminalSessions", { spy: true });
 vi.mock(import("../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
@@ -921,6 +939,93 @@ describe("sidebar thread click", () => {
     expect(navigate).toHaveBeenCalledWith(
       expect.objectContaining({ params: expect.objectContaining({ threadId: "thread-1" }) }),
     );
+  });
+});
+
+describe("sidebar thread double-click", () => {
+  /** Double-clicks Thread 1 while Thread 0 is open. */
+  async function doubleClickOtherThread(
+    sidebarThreadDoubleClick: SidebarThreadDoubleClick,
+    check: (seen: {
+      readonly navigate: ReadonlyArray<unknown>;
+      readonly renameField: Element | null;
+    }) => void,
+  ) {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarThreadDoubleClick });
+    vi.mocked(popOutThread).mockReset();
+    // Renaming needs permission when it starts and for as long as the field shows.
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(readEnvironmentScope).mockReset();
+      vi.mocked(useEnvironmentScope).mockReset();
+    });
+
+    const activeProject = project("active");
+    const threads = [threadShell(activeProject.id, 0), threadShell(activeProject.id, 1)];
+    const routeThreadRef = scopeThreadRef(activeProject.environmentId, threads[0]!.id);
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: routeThreadRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: scopeProjectRef(activeProject.environmentId, activeProject.id),
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+      { router: "/local/thread-0" },
+    );
+    const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
+    const row = screen.getByText("Thread 1").first().element();
+    await act(() => {
+      row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, detail: 2 }));
+    });
+    check({
+      navigate: navigate.mock.calls.map(([target]) => target),
+      renameField: document.querySelector('input[value="Thread 1"]'),
+    });
+  }
+  const opened = expect.objectContaining({
+    params: expect.objectContaining({ threadId: "thread-1" }),
+  });
+
+  it("renames by default", async () => {
+    await doubleClickOtherThread("rename", ({ navigate, renameField }) => {
+      expect(renameField).not.toBeNull();
+      expect(navigate).toEqual([opened]);
+      expect(popOutThread).not.toHaveBeenCalled();
+    });
+  });
+
+  it("opens a new window and leaves this one on the thread it showed", async () => {
+    await doubleClickOtherThread("window", ({ navigate, renameField }) => {
+      expect(popOutThread).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(popOutThread).mock.calls[0]?.[0]).toEqual({
+        environmentId: "local",
+        threadId: "thread-1",
+      });
+      expect(navigate).toEqual([opened, { href: "/local/thread-0", replace: true }]);
+      expect(renameField).toBeNull();
+    });
+  });
+
+  it("only opens the thread here when set to this window", async () => {
+    await doubleClickOtherThread("main", ({ navigate, renameField }) => {
+      expect(navigate).toEqual([opened]);
+      expect(renameField).toBeNull();
+      expect(popOutThread).not.toHaveBeenCalled();
+    });
   });
 });
 
