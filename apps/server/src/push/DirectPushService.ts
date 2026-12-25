@@ -263,9 +263,14 @@ function evaluateDirectPushThread(input: {
     };
   }
 
-  // 2. If the thread is actively working again, clear any prior completion/attention alert.
+  // 2. Working again: an answered request goes, and so does a reply the user has read. An unread
+  // one stays, since agents start turns too and the next reply replaces it (same collapse id).
   if (shell.status === "running" || shell.status === "preparing" || shell.status === "starting") {
-    return existingAlert ? { action: "clear" } : { action: "none" };
+    if (existingAlert === null) return { action: "none" };
+    const isRequest = existingAlert.kind === "approval" || existingAlert.kind === "input";
+    return isRequest || isThreadReadForAlert(shell, existingAlert)
+      ? { action: "clear" }
+      : { action: "none" };
   }
 
   // 3. If an existing alert was read (on any device) or its attention request cleared, clean up!

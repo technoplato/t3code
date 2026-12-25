@@ -687,6 +687,46 @@ describe("DirectPushService", () => {
       }),
   );
 
+  it.effect("keeps an unread reply's notice when the thread runs again, until it is read", () =>
+    Effect.gen(function* () {
+      const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-direct-push-stays-"));
+      try {
+        const first = makeShell({ id: THREAD_A, title: "Front door" });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([[THREAD_A, first]]);
+        const kinds: Array<string> = [];
+        const transport: DirectApnsTransport = {
+          send: async (request) => {
+            kinds.push(request.pushType);
+            return { ok: true, status: 200, reason: null, apnsId: "apns-ok" };
+          },
+        };
+        yield* Effect.gen(function* () {
+          const service = yield* DirectPushService.DirectPushService;
+          yield* service.registerDevice(PHONE);
+          yield* service.processThread(THREAD_A);
+          assert.deepStrictEqual(kinds, ["alert"]);
+
+          const running = {
+            ...first,
+            status: "running",
+            latestRunCompletedAt: null,
+          } as OrchestrationV2ThreadShell;
+          shells.set(THREAD_A, running);
+          yield* service.processThread(THREAD_A);
+          assert.deepStrictEqual(kinds, ["alert"]);
+          assert.strictEqual((yield* service.getStatus).activeAlertCount, 1);
+
+          shells.set(THREAD_A, { ...running, lastVisitedAt: T2 });
+          yield* service.processThread(THREAD_A);
+          assert.deepStrictEqual(kinds, ["alert", "background"]);
+          assert.strictEqual((yield* service.getStatus).activeAlertCount, 0);
+        }).pipe(Effect.provide(makeTestLayer({ tmpDir, shells, transport })));
+      } finally {
+        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }),
+  );
+
   it.effect("completionPushOnlyFrom silences completions elsewhere, and only completions", () =>
     Effect.gen(function* () {
       const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-direct-push-desk-"));
