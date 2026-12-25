@@ -119,10 +119,11 @@ export function checkHidIdleGate(input: {
     return { allowed: true };
   }
   const threshold = input.minIdleSeconds ?? HID_IDLE_GATE_SECONDS;
-  if (input.idleSeconds !== null && input.idleSeconds < threshold) {
+  // No reading counts as "he is at the computer".
+  if (input.idleSeconds === null || input.idleSeconds < threshold) {
     return {
       allowed: false,
-      message: `Refused mutating CUA tool "${input.tool}" while host HID is active (idle ${input.idleSeconds}s < ${threshold}s). Pass explicitUserRequest: true when Michael explicitly asked for computer use, or use agent_display / read-only tools.`,
+      message: `Refused mutating CUA tool "${input.tool}" while host HID is active (idle ${input.idleSeconds === null ? "unknown" : `${input.idleSeconds}s`}, needs ${threshold}s). Pass explicitUserRequest: true when Michael explicitly asked for computer use, or use agent_display / read-only tools.`,
     };
   }
   return { allowed: true };

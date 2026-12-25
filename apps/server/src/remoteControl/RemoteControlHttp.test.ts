@@ -28,6 +28,7 @@ describe("RemoteControlHttp", () => {
       checkHidIdleGate({ tool: "click", idleSeconds: 120, explicitUserRequest: true }),
     ).toEqual({ allowed: true });
     expect(checkHidIdleGate({ tool: "click", idleSeconds: 950 })).toEqual({ allowed: true });
+    expect(checkHidIdleGate({ tool: "click", idleSeconds: null }).allowed).toBe(false);
   });
 
   it("clamps timeouts and resolves deterministic desktop control socket paths", () => {
