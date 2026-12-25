@@ -1,7 +1,7 @@
 "use strict";
 
 // Names the two screen signals CardPace.swift (in the expo-widgets patch) follows, so the Live
-// Activity is drawn on the slow cores while the phone lies dark on its battery (#3725).
+// Activity is drawn on the slow cores while the phone lies dark on its battery.
 // Apple documents neither name and refuses apps that hold them: keep them out of store builds.
 
 const fs = require("fs");
@@ -30,7 +30,11 @@ module.exports = function withCardPaceSignals(config, { wanted }) {
   return withDangerousMod(config, [
     "ios",
     (cfg) => {
-      const plist = path.join(cfg.modRequest.platformProjectRoot, "ExpoWidgetsTarget", "Info.plist");
+      const plist = path.join(
+        cfg.modRequest.platformProjectRoot,
+        "ExpoWidgetsTarget",
+        "Info.plist",
+      );
       fs.writeFileSync(plist, nameSignals(fs.readFileSync(plist, "utf8"), wanted));
       return cfg;
     },

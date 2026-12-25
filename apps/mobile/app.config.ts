@@ -164,6 +164,12 @@ const mesloFonts = {
   bold: "./assets/fonts/MesloLGS-NF-Bold.ttf",
 } as const;
 
+const cardPacePlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
+  "./plugins/withCardPaceSignals.cjs",
+  // Apple does not document the signals, so a store build never names them.
+  { wanted: Boolean(ownTeamBundleIdentifier) },
+];
+
 const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
   "expo-widgets",
   {
@@ -523,12 +529,7 @@ const config: ExpoConfig = {
     ["expo-sensors", { motionPermission: false }],
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.
     ...(!isIosPersonalTeamBuild
-      ? [
-          "./plugins/withWidgetLogoAsset.cjs",
-          // Undocumented by Apple, so never in a store build.
-          ["./plugins/withCardPaceSignals.cjs", { wanted: Boolean(ownTeamBundleIdentifier) }],
-          widgetsPlugin,
-        ]
+      ? ["./plugins/withWidgetLogoAsset.cjs", cardPacePlugin, widgetsPlugin]
       : []),
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidOptionalHardwareFeatures.cjs",
