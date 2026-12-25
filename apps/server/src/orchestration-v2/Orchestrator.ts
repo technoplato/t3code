@@ -14411,6 +14411,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   linkedSender: {
                     environmentId: command.answeredBy.environmentId,
                     threadId: command.answeredBy.threadId,
+                    title: command.answeredBy.title ?? command.answeredBy.threadId,
                   },
                 }),
           ...(answerModel === undefined ? {} : { modelSelection: answerModel }),

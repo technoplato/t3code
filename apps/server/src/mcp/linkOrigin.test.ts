@@ -893,6 +893,19 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
   it.effect("withdraws a question for the thread that asked it, and sends nobody a message", () =>
     Effect.gen(function* () {
       const { projections, threadId, requestId } = yield* seedQuestion("own-question", "message");
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      // An agent acts only from a thread with an active run.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("start:own-question"),
+        threadId,
+        messageId: MessageId.make("message:own-question"),
+        text: "Carry on.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
       const args = { action: "withdraw", requestId };
       const refused = yield* call(trusted, "t3_pending_request", { ...args, threadId });
       assert.equal(failureCode(refused), "invalid_request");
@@ -904,11 +917,13 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       };
       const withdrawn = yield* call(asker, "t3_pending_request", args);
       assert.equal(withdrawn.isError, false, JSON.stringify(withdrawn.content));
-      const { messages, runtimeRequests, runs } = yield* projections.getThreadProjection(threadId);
+      const { messages, runtimeRequests } = yield* projections.getThreadProjection(threadId);
       assert.equal(runtimeRequests[0]?.status, "resolved");
       assert.equal(runtimeRequests[0]?.decision, "cancel");
-      assert.lengthOf(messages, 0);
-      assert.lengthOf(runs, 0);
+      assert.deepEqual(
+        messages.map((message) => message.text),
+        ["Carry on."],
+      );
     }),
   );
 });
