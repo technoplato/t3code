@@ -3,6 +3,7 @@ import type * as SecureStore from "expo-secure-store";
 const CONNECTION_CATALOG_KEY = "t3code.connection-catalog.v1";
 const LEGACY_CONNECTIONS_KEY = "t3code.connections";
 const DPOP_PROOF_KEY_STORAGE_KEY = "t3code.cloud.dpop-proof-key";
+const DPOP_PROOF_KEY_LEGACY_BACKUP_KEY = "t3code.cloud.dpop-proof-key.legacy-backup";
 const MANAGED_RELAY_TOKEN_CACHE_KEY = "t3code.cloud.relay-access-tokens";
 const PERMISSION_UPDATE_KEY = "t3code.permission-update.v1";
 const VOICE_GRANT_KEY = "t3code.voice.audio-grant.v1";
@@ -157,10 +158,15 @@ export function mergeConnectionCatalogJson(
     Array.isArray(legacy.profiles) ? legacy.profiles : [],
     (item) => String(item.connectionId ?? JSON.stringify(item)),
   );
-  const mergedTokens = mergeByKey(
-    Array.isArray(primary.remoteDpopTokens) ? primary.remoteDpopTokens : [],
-    Array.isArray(legacy.remoteDpopTokens) ? legacy.remoteDpopTokens : [],
-    (item) => String(item.connectionId ?? JSON.stringify(item)),
+  const primaryCredentials = Array.isArray(primary.credentials) ? primary.credentials : [];
+  const legacyCredentials = Array.isArray(legacy.credentials) ? legacy.credentials : [];
+  const mergedCredentials = mergeByKey(primaryCredentials, legacyCredentials, (item) =>
+    String(item.connectionId ?? item.environmentId ?? JSON.stringify(item)),
+  );
+  const primaryTokens = Array.isArray(primary.remoteDpopTokens) ? primary.remoteDpopTokens : [];
+  const legacyTokens = Array.isArray(legacy.remoteDpopTokens) ? legacy.remoteDpopTokens : [];
+  const mergedTokens = mergeByKey(primaryTokens, legacyTokens, (item) =>
+    String(item.connectionId ?? item.environmentId ?? JSON.stringify(item)),
   );
   const primaryPinned = Array.isArray(primary.pinnedEnvironmentIds)
     ? primary.pinnedEnvironmentIds
@@ -169,6 +175,30 @@ export function mergeConnectionCatalogJson(
     ? legacy.pinnedEnvironmentIds
     : [];
   const mergedPinned = [...new Set([...primaryPinned, ...legacyPinned])];
+  const mergedDisabled = [
+    ...new Set([
+      ...(Array.isArray(primary.disabledEnvironmentIds) ? primary.disabledEnvironmentIds : []),
+      ...(Array.isArray(legacy.disabledEnvironmentIds) ? legacy.disabledEnvironmentIds : []),
+    ]),
+  ];
+  const mergedRemoved =
+    Array.isArray(primary.removedEnvironmentIds) || Array.isArray(legacy.removedEnvironmentIds)
+      ? [
+          ...new Set([
+            ...(Array.isArray(primary.removedEnvironmentIds) ? primary.removedEnvironmentIds : []),
+            ...(Array.isArray(legacy.removedEnvironmentIds) ? legacy.removedEnvironmentIds : []),
+          ]),
+        ]
+      : undefined;
+  const mergedGithubRouting =
+    Array.isArray(primary.githubRoutingPermissions) ||
+    Array.isArray(legacy.githubRoutingPermissions)
+      ? mergeByKey(
+          Array.isArray(primary.githubRoutingPermissions) ? primary.githubRoutingPermissions : [],
+          Array.isArray(legacy.githubRoutingPermissions) ? legacy.githubRoutingPermissions : [],
+          (item) => String(item.environmentId ?? JSON.stringify(item)),
+        )
+      : undefined;
 
   const mergedLastRoutes =
     Array.isArray(primary.lastConnectedRoutes) || Array.isArray(legacy.lastConnectedRoutes)
@@ -184,12 +214,19 @@ export function mergeConnectionCatalogJson(
     ...primary,
     targets: mergedTargets,
     profiles: mergedProfiles,
+    credentials: mergedCredentials,
     remoteDpopTokens: mergedTokens,
+    disabledEnvironmentIds: mergedDisabled,
     pinnedEnvironmentIds: mergedPinned,
+    ...(mergedRemoved !== undefined ? { removedEnvironmentIds: mergedRemoved } : {}),
+    ...(mergedGithubRouting !== undefined ? { githubRoutingPermissions: mergedGithubRouting } : {}),
     ...(mergedLastRoutes !== undefined ? { lastConnectedRoutes: mergedLastRoutes } : {}),
   };
 
-  return { mergedJson: JSON.stringify(merged), tookLegacyAsBase: false };
+  // If primary had no DPoP tokens of its own (e.g. an unauthenticated target added before migration)
+  // while legacy supplied live DPoP tokens, keep the legacy DPoP signing key so those tokens work.
+  const tookLegacyAsBase = primaryTokens.length === 0 && legacyTokens.length > 0;
+  return { mergedJson: JSON.stringify(merged), tookLegacyAsBase };
 }
 
 export interface KeychainMigrationReport {
@@ -245,6 +282,8 @@ export async function migrateLegacyIosKeychainItems(
         await store.setItemAsync(DPOP_PROOF_KEY_STORAGE_KEY, legacyDpop, primaryOpts);
         migratedKeys.push(DPOP_PROOF_KEY_STORAGE_KEY);
       }
+    } else if (legacyDpop !== primaryDpop) {
+      await store.setItemAsync(DPOP_PROOF_KEY_LEGACY_BACKUP_KEY, legacyDpop, primaryOpts);
     }
     await store.deleteItemAsync(DPOP_PROOF_KEY_STORAGE_KEY, legacyOpts);
     cleanedLegacyKeys.push(DPOP_PROOF_KEY_STORAGE_KEY);

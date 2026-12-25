@@ -1416,6 +1416,7 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
             const pairScript = NodePath.join(repoRoot, "scripts", "pair-apple-device.mjs");
             const pairArgs = [pairScript, "--device", device.id];
             if (pendingPair.label) pairArgs.push("--label", String(pendingPair.label));
+            if (pendingPair.host) pairArgs.push("--host", String(pendingPair.host));
             if (pendingPair.tailscale) pairArgs.push("--tailscale");
             return NodeChildProcess.spawnSync(process.execPath, pairArgs, {
               cwd: repoRoot,

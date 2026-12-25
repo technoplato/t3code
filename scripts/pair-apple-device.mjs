@@ -9,6 +9,7 @@ import {
   buildDevicePairingUrl,
   findNewPairedSession,
   isCoreDeviceLockedError,
+  isCoreDeviceOfflineError,
   parseAuthSessionsJson,
   parsePairCliOutput,
   pickPreferredLanIpv4,
@@ -159,6 +160,25 @@ function probePhysicalDevice(udid) {
   return { ok: true, locked: false, detail: combined.trim() };
 }
 
+function resolveTailscaleServeBaseUrl(port) {
+  const candidates = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
+  for (const bin of candidates) {
+    const res = NodeChildProcess.spawnSync(bin, ["serve", "status"], { encoding: "utf8" });
+    if (res.status !== 0) continue;
+    const lines = String(res.stdout ?? "").split(/\r?\n/);
+    let currentHttps = null;
+    for (const line of lines) {
+      const urlMatch = line.match(/^(https:\/\/[^\s]+)/);
+      if (urlMatch) {
+        currentHttps = urlMatch[1];
+      } else if (currentHttps && line.includes(`127.0.0.1:${port}`)) {
+        return currentHttps.replace(/\/+$/, "");
+      }
+    }
+  }
+  return null;
+}
+
 function mintPairingToken({ customHome, label, ttl, tailscale }) {
   const t3Bin = NodePath.join(customHome, "bin", "t3");
   if (!NodeFS.existsSync(t3Bin)) {
@@ -257,9 +277,13 @@ async function main() {
     if (!probe.ok) {
       if (probe.locked) {
         if (options.queueIfLocked) {
+          const resolvedTailscaleUrl =
+            options.hostOverride.trim() ||
+            (options.tailscale ? resolveTailscaleServeBaseUrl(runtime.port) : null);
           queuePendingPair(customHome, target.id, {
             label: sessionLabel,
             tailscale: options.tailscale,
+            ...(resolvedTailscaleUrl ? { host: resolvedTailscaleUrl } : {}),
           });
           console.log(
             `[pair] ${target.label} is currently locked. Queued auto-pair in ~/.t3-custom/fleet/state.json — com.t3code.fleet-watch will automatically install & pair it within 60s of unlock (or run \`vp run pair:vision-pro\` once unlocked).`,
@@ -271,20 +295,36 @@ async function main() {
         );
         process.exit(2);
       }
+      if (options.queueIfLocked) {
+        const resolvedTailscaleUrl =
+          options.hostOverride.trim() ||
+          (options.tailscale ? resolveTailscaleServeBaseUrl(runtime.port) : null);
+        queuePendingPair(customHome, target.id, {
+          label: sessionLabel,
+          tailscale: options.tailscale,
+          ...(resolvedTailscaleUrl ? { host: resolvedTailscaleUrl } : {}),
+        });
+        console.log(
+          `[pair] ${target.label} is currently offline/unreachable. Queued auto-pair in ~/.t3-custom/fleet/state.json — com.t3code.fleet-watch will automatically install & pair it when it wakes.`,
+        );
+        return;
+      }
       console.error(`[pair] ${target.label} is not reachable via devicectl:\n${probe.detail}`);
       process.exit(1);
     }
   }
 
   const startedAtIso = new Date().toISOString();
+  let baseUrl = options.hostOverride.trim();
+  if (!baseUrl && options.tailscale) {
+    baseUrl = resolveTailscaleServeBaseUrl(runtime.port) ?? "";
+  }
   const minted = mintPairingToken({
     customHome,
     label: sessionLabel,
     ttl: options.ttl,
-    tailscale: options.tailscale,
+    tailscale: options.tailscale && !baseUrl,
   });
-
-  let baseUrl = options.hostOverride.trim();
   if (!baseUrl && !options.tailscale) {
     const lanIp = pickPreferredLanIpv4();
     if (lanIp) {
@@ -338,9 +378,22 @@ async function main() {
     );
     if (launch.status !== 0) {
       const combined = `${launch.stdout ?? ""}\n${launch.stderr ?? ""}`;
+      const lockedOrOffline =
+        isCoreDeviceLockedError(combined) || isCoreDeviceOfflineError(combined);
+      if (lockedOrOffline && options.queueIfLocked) {
+        queuePendingPair(customHome, target.id, {
+          label: sessionLabel,
+          tailscale: options.tailscale,
+          ...(baseUrl ? { host: baseUrl } : {}),
+        });
+        console.log(
+          `[pair] ${target.label} is currently ${isCoreDeviceLockedError(combined) ? "locked" : "offline"}. Queued auto-pair in ~/.t3-custom/fleet/state.json — com.t3code.fleet-watch will automatically pair it within 60s of unlock.`,
+        );
+        return;
+      }
       if (isCoreDeviceLockedError(combined)) {
         console.error(
-          `[pair] ${target.label} locked before launch. Unlock it and re-run \`vp run pair:vision-pro\`.`,
+          `[pair] ${target.label} locked before launch. Unlock it and re-run \`vp run pair:device -- --device ${target.id} --tailscale\`.`,
         );
         process.exit(2);
       }
