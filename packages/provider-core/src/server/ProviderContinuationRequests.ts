@@ -50,6 +50,10 @@ export class ProviderContinuationRequests extends Context.Reference<{
   readonly track?: (threadId: ThreadId) => () => void;
   /** Ends when the next run on its way for the thread settles. Undefined when there is none. */
   readonly settled?: (threadId: ThreadId) => Effect.Effect<void> | undefined;
+  /** Records which provider thread holds the output a wake message stands for. Call the result to forget it. */
+  readonly markBuffered?: (messageId: MessageId, providerThreadId: ProviderThreadId) => () => void;
+  /** The provider thread that holds the output of a wake message on its way. */
+  readonly bufferedIn?: (messageId: MessageId) => ProviderThreadId | undefined;
 }>("@t3tools/provider-core/server/ProviderContinuationRequests", {
   defaultValue: () => ({ offer: () => Effect.void, take: Effect.never }),
 }) {}
@@ -60,6 +64,8 @@ export const layer = Layer.effect(
     const quiescence = yield* Quiescence;
     const queue = yield* Queue.unbounded<TrackedProviderContinuationRequest>();
     const open = new Map<ThreadId, { count: number; next: Deferred.Deferred<void> }>();
+    // In memory like the buffers it points at: a restart loses both.
+    const buffered = new Map<MessageId, ProviderThreadId>();
     const track = (threadId: ThreadId) => {
       const entry = open.get(threadId) ?? { count: 0, next: Deferred.makeUnsafe<void>() };
       entry.count += 1;
@@ -96,6 +102,13 @@ export const layer = Layer.effect(
         const entry = open.get(threadId);
         return entry === undefined ? undefined : Deferred.await(entry.next);
       },
+      markBuffered: (messageId: MessageId, providerThreadId: ProviderThreadId) => {
+        buffered.set(messageId, providerThreadId);
+        return () => {
+          buffered.delete(messageId);
+        };
+      },
+      bufferedIn: (messageId: MessageId) => buffered.get(messageId),
     };
   }),
 );

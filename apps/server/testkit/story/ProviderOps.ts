@@ -42,6 +42,8 @@ interface ResumeTurnCallView extends CallViewBase {
 export interface StartTurnCallView extends CallViewBase {
   readonly runId: RunId;
   readonly messageId: MessageId;
+  /** "provider" tells the adapter to replay output it holds; any other value is a prompt. */
+  readonly creationSource: string;
   readonly text: string;
   readonly attachments: ReadonlyArray<string>;
   readonly model: string;

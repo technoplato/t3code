@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
@@ -130,6 +131,10 @@ const run = Effect.fn("Story.run")(function* (
   const recovery = Context.get(
     runtime,
     ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
+  );
+  const continuationRequests = Context.get(
+    runtime,
+    ProviderContinuationRequests.ProviderContinuationRequests,
   );
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
@@ -406,6 +411,24 @@ const run = Effect.fn("Story.run")(function* (
           });
         }
         return;
+      }
+      case "BufferedWake": {
+        const threadId = resolve(step.threadId);
+        touched.add(threadId);
+        const turn = turns.get(threadId);
+        if (turn === undefined) {
+          return yield* new StepFailed({ message: `no turn has started on ${threadId}` });
+        }
+        const drop = () => Effect.sync(step.onDropped);
+        yield* continuationRequests.offer({
+          threadId,
+          providerThreadId: turn.providerThreadId,
+          driver: turn.driver,
+          detail: step.text,
+          clearIfCurrent: drop,
+          onRunEndedWithoutStarting: drop,
+        });
+        return yield* settle;
       }
       case "ResumeQueuedRuns": {
         yield* orchestrator.resumeQueuedRuns.pipe(

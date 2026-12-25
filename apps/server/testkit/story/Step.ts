@@ -67,6 +67,12 @@ export type Step =
       readonly expected: boolean;
     }
   | { readonly _tag: "ResumeQueuedRuns" }
+  | {
+      readonly _tag: "BufferedWake";
+      readonly threadId: ThreadId;
+      readonly text: string;
+      readonly onDropped: () => void;
+    }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
@@ -162,6 +168,17 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
 });
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
+
+/**
+ * Background work of the session that ran the thread's last turn ended, and its adapter holds the
+ * output for a wake. `onDropped` runs when the server tells that adapter to let go of it.
+ */
+export const bufferedWake = (threadId: ThreadId, text: string, onDropped: () => void): Step => ({
+  _tag: "BufferedWake",
+  threadId,
+  text,
+  onDropped,
+});
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 
