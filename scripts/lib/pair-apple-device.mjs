@@ -75,9 +75,21 @@ export function pickPreferredLanIpv4(interfaces = NodeOS.networkInterfaces()) {
 export function isCoreDeviceLockedError(output) {
   return (
     /device was still locked/i.test(output) ||
+    /device was not, or could not be, unlocked/i.test(output) ||
+    /for reason:\s*Locked\b/i.test(output) ||
+    /BSErrorCodeDescription\s*=\s*Locked\b/i.test(output) ||
+    /FBSOpenApplicationErrorDomain error 7\b/i.test(output) ||
     /has not been unlocked recently/i.test(output) ||
     /CoreDeviceError error 10003/i.test(output) ||
     /RemotePairingError error 1016/i.test(output)
+  );
+}
+
+export function isCoreDeviceOfflineError(output) {
+  return (
+    /CoreDeviceError error 4016\b/i.test(output) ||
+    /remoteServiceDiscoveryTrustedConnectivityAvailable/i.test(output) ||
+    /tunnel=unavailable/i.test(output)
   );
 }
 

@@ -118,4 +118,45 @@ describe("ios keychain access-group migration", () => {
     expect(parsed.remoteDpopTokens).toHaveLength(2);
     expect(parsed.pinnedEnvironmentIds).toEqual(["env-new", "env-old"]);
   });
+
+  it("preserves legacy credentials and prefers legacy DPoP key when primary has only an unauthenticated target", async () => {
+    const primary = JSON.stringify({
+      schemaVersion: 1,
+      targets: [{ _tag: "Direct", environmentId: "env-partial", connectionId: "conn-partial" }],
+      profiles: [],
+      credentials: [],
+      remoteDpopTokens: [],
+      disabledEnvironmentIds: [],
+      pinnedEnvironmentIds: [],
+    });
+    const legacy = JSON.stringify({
+      schemaVersion: 1,
+      targets: [{ _tag: "Direct", environmentId: "env-m5", connectionId: "conn-m5" }],
+      profiles: [{ connectionId: "conn-m5", label: "M5 Mini" }],
+      credentials: [{ connectionId: "conn-m5", kind: "dpop" }],
+      remoteDpopTokens: [{ connectionId: "conn-m5", accessToken: "tok-m5" }],
+      disabledEnvironmentIds: [],
+      pinnedEnvironmentIds: ["env-m5"],
+    });
+    const { buckets, store } = makeGroupedStore({
+      [groups.primaryAccessGroup]: {
+        "t3code.connection-catalog.v1": primary,
+        "t3code.cloud.dpop-proof-key": JSON.stringify({ d: "unpaired-build63-key" }),
+      },
+      [groups.legacyAccessGroup]: {
+        "t3code.connection-catalog.v1": legacy,
+        "t3code.cloud.dpop-proof-key": JSON.stringify({ d: "paired-m5-key" }),
+      },
+    });
+
+    await migrateLegacyIosKeychainItems(store, groups);
+    const merged = JSON.parse(
+      buckets.get(groups.primaryAccessGroup)?.get("t3code.connection-catalog.v1") ?? "{}",
+    );
+    expect(merged.credentials).toEqual([{ connectionId: "conn-m5", kind: "dpop" }]);
+    expect(merged.remoteDpopTokens).toEqual([{ connectionId: "conn-m5", accessToken: "tok-m5" }]);
+    expect(buckets.get(groups.primaryAccessGroup)?.get("t3code.cloud.dpop-proof-key")).toBe(
+      JSON.stringify({ d: "paired-m5-key" }),
+    );
+  });
 });
