@@ -1,5 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -24,5 +25,31 @@ describe("the Live Activity's Swift copy", () => {
     expect(patch).toContain("+++ b/ios/Widgets/AgentActivityCard.swift");
     expect(patch).toContain("+    if let state = AgentActivityState.read(");
     expect(patch).toContain("+      ScriptedLiveActivityBannerView(context: context)");
+  });
+});
+
+describe("the slow cores for a phone that lies dark", () => {
+  const { nameSignals } = NodeModule.createRequire(import.meta.url)(
+    "../../plugins/withCardPaceSignals.cjs",
+  ) as { nameSignals: (source: string, wanted: boolean) => string };
+  const plist = "<plist>\n<dict>\n\t<key>A</key>\n\t<dict>\n\t</dict>\n</dict>\n</plist>";
+
+  it("names the signals once, however often the project is generated", () => {
+    const named = nameSignals(plist, true);
+    expect(named.match(/CardPaceSignals/g)).toHaveLength(1);
+    expect(named).toContain("com.apple.springboard.hasBlankedScreen");
+    expect(named).toMatch(/displayStatus<\/string>\n\t<\/dict>\n<\/dict>\n<\/plist>$/);
+    expect(nameSignals(named, true)).toBe(named);
+  });
+
+  it("leaves a store build without them, also after a build that had them", () => {
+    expect(nameSignals(nameSignals(plist, true), false)).toBe(plist);
+  });
+
+  it("is started by the Live Activity and names no signal itself", () => {
+    const patch = read("../../../../patches/expo-widgets@58.0.29.patch");
+    expect(patch).toContain("+    CardPace.followTheScreen()");
+    expect(patch).toContain("+++ b/ios/Widgets/CardPace.swift");
+    expect(patch).not.toContain("hasBlankedScreen");
   });
 });

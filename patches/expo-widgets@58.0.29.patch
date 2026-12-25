@@ -603,11 +603,169 @@ index 0000000000000000000000000000000000000000..0fc30b34ff2f8a57cd59bd38445eebac
 +    .link(card.link)
 +  }
 +}
+diff --git a/ios/Widgets/CardPace.swift b/ios/Widgets/CardPace.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..3e9ff729244f9a557f9ed41f208ba4b093663f04
+--- /dev/null
++++ b/ios/Widgets/CardPace.swift
+@@ -0,0 +1,152 @@
++#if os(iOS) || os(macOS)
++  import Dispatch
++  import Foundation
++  import notify
++  import os
++
++  #if os(iOS)
++    import UIKit
++  #endif
++
++  /// Which of the processor's cores the widget extension draws the Live Activity on: the slow ones while the phone lies
++  /// dark on its battery, the fast ones otherwise (#3725). Each update draws the card again for the phone, the Watch and a
++  /// Mac whether or not anybody can see it, and the slow cores do the same work for about a sixth of the energy.
++  ///
++  /// No drawing waits for this and none is left out: one takes longer in the dark, and a wake brings a drawing under way
++  /// back to full speed. Without the two signals in the extension's Info.plist (plugins/withCardPaceSignals.cjs) nothing moves.
++  ///
++  /// A copy of Scribe's CardPace.swift at c145fadbba, which holds its tests; change it there first.
++  struct CardPace: Equatable, Sendable {
++    enum Cores: Equatable, Sendable { case fast, slow }
++
++    /// 1 while the screen shows nothing.
++    var blanked: UInt64 = 0
++    /// 1 while the display has power, as an always-on display has while it is dimmed. At a wake it comes about 0.18 s before
++    /// the picture does.
++    var powered: UInt64 = 0
++    /// On a charger there is no battery to save, and a card in the car or on the desk is being looked at.
++    var isCharging = false
++    /// A new program's first drawing takes seconds on the fast cores already.
++    var isStarting = true
++    /// This drawing has had its time on the slow cores and is not done.
++    var isLate = false
++
++    var liesDark: Bool { blanked == 1 && powered == 0 && !isCharging && !isStarting }
++    var cores: Cores { liesDark && !isLate ? .slow : .fast }
++  }
++
++  extension CardPace {
++    /// What iOS posts as the screen changes. Apple documents neither name, so a copy that Apple reviews must name none:
++    /// it then stays on the fast cores.
++    struct Signals: Equatable, Sendable {
++      static let key = "CardPaceSignals"
++      var blanked: String
++      var powered: String
++
++      init(blanked: String, powered: String) {
++        self.blanked = blanked
++        self.powered = powered
++      }
++
++      init?(info: [String: Any]?) {
++        guard let names = info?[Self.key] as? [String: String], let blanked = names["blanked"], let powered = names["powered"]
++        else { return nil }
++        self.init(blanked: blanked, powered: powered)
++      }
++    }
++
++    #if os(iOS)
++      /// Moves the program this runs in as the screen goes dark and wakes, for as long as the program lives.
++      @MainActor static func followTheScreen() { _ = following }
++
++      @MainActor private static let following: Following? = {
++        guard moves(Bundle.main.bundleURL), let signals = Signals(info: Bundle.main.infoDictionary) else { return nil }
++        let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "", category: "card-pace")
++        let following = follow(signals, startLasts: 10, drawingLasts: 1.5) { pace in
++          // The program as a whole: a thread moved this way by itself loses its own priority for good.
++          let refused = setpriority(PRIO_DARWIN_PROCESS, 0, pace.cores == .slow ? PRIO_DARWIN_BG : 0) == 0 ? 0 : errno
++          log.notice(
++            """
++            #3725 cards on the \(pace.cores == .slow ? "slow" : "fast", privacy: .public) cores, error \(refused): \
++            blanked \(pace.blanked), powered \(pace.powered), charging \(pace.isCharging), late \(pace.isLate)
++            """
++          )
++        }
++        UIDevice.current.isBatteryMonitoringEnabled = true
++        let look = { @MainActor in following.charging([.charging, .full].contains(UIDevice.current.batteryState)) }
++        NotificationCenter.default.addObserver(
++          forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
++        ) { _ in MainActor.assumeIsolated(look) }
++        look()
++        return following
++      }()
++    #endif
++
++    /// Only an extension's program: in an app everything else it does would move to the slow cores too.
++    static func moves(_ bundle: URL) -> Bool { bundle.pathExtension == "appex" }
++
++    struct Following: Sendable {
++      /// Says whether the phone is on a charger.
++      let charging: @Sendable (Bool) -> Void
++      let stop: @Sendable () -> Void
++    }
++
++    /// Tells `move` each time the cores change, starting from the fast ones.
++    static func follow(
++      _ signals: Signals,
++      startLasts start: TimeInterval,
++      drawingLasts limit: TimeInterval,
++      move: @escaping @Sendable (CardPace) -> Void
++    ) -> Following {
++      // One queue, so that the moves come in the order of the signals.
++      let queue = DispatchQueue(label: "card-pace", qos: .userInteractive)
++      let pace = OSAllocatedUnfairLock(initialState: CardPace())
++      let round = DispatchSource.makeTimerSource(queue: queue)
++
++      @Sendable func change(_ body: @Sendable (inout CardPace) -> Void) {
++        let (before, after) = pace.withLock { pace in
++          let before = pace
++          body(&pace)
++          if !pace.liesDark { pace.isLate = false }
++          return (before, pace)
++        }
++        if after.liesDark != before.liesDark {
++          round.schedule(wallDeadline: after.liesDark ? .now() + limit : .distantFuture, repeating: limit)
++        }
++        if after.cores != before.cores { move(after) }
++      }
++
++      // iOS stops the program about 0.1 s after each drawing. A round that comes with others missed says that it slept: the
++      // last drawing was done in time, and the next begins now. One that comes alone found it awake all along.
++      round.setEventHandler {
++        let slept = round.data > 1
++        round.schedule(wallDeadline: .now() + limit, repeating: limit)
++        change { $0.isLate = !slept }
++      }
++      round.activate()
++
++      func hear(_ name: String, as signal: WritableKeyPath<CardPace, UInt64> & Sendable) -> Int32 {
++        let look = { @Sendable (token: Int32) in
++          var value: UInt64 = 0
++          notify_get_state(token, &value)
++          change { [value] in $0[keyPath: signal] = value }
++        }
++        var token = NOTIFY_TOKEN_INVALID
++        notify_register_dispatch(name, &token, queue, look)
++        // A program started in the dark hears of no change, so it looks once by itself.
++        queue.async { [token] in look(token) }
++        return token
++      }
++
++      let tokens = [hear(signals.blanked, as: \.blanked), hear(signals.powered, as: \.powered)]
++      queue.asyncAfter(wallDeadline: .now() + start) { change { $0.isStarting = false } }
++      return Following(
++        charging: { isCharging in queue.async { change { $0.isCharging = isCharging } } },
++        stop: {
++          round.cancel()
++          for token in tokens { notify_cancel(token) }
++        }
++      )
++    }
++  }
++#endif
 diff --git a/ios/Widgets/WidgetLiveActivity.swift b/ios/Widgets/WidgetLiveActivity.swift
-index 4d135c4e4eb1f846315654ed9d835a935d120d42..c9e24577b381da88649bd49e2e643132cc208ade 100644
+index 4d135c4e4eb1f846315654ed9d835a935d120d42..54d0614c45ec9ce3724c92c258ebb79382d91134 100644
 --- a/ios/Widgets/WidgetLiveActivity.swift
 +++ b/ios/Widgets/WidgetLiveActivity.swift
-@@ -19,53 +19,41 @@ struct LiveActivityAttributes: ActivityAttributes {
+@@ -19,53 +19,43 @@ struct LiveActivityAttributes: ActivityAttributes {
  }
  
  public struct WidgetLiveActivity: Widget {
@@ -615,7 +773,10 @@ index 4d135c4e4eb1f846315654ed9d835a935d120d42..c9e24577b381da88649bd49e2e643132
 -  
    let widgetContext: AppContext = AppContext()
  
-   public init() {}
+-  public init() {}
++  public init() {
++    CardPace.followTheScreen()
++  }
  
    public var body: some WidgetConfiguration {
      ActivityConfiguration(for: LiveActivityAttributes.self) { context in
@@ -669,7 +830,7 @@ index 4d135c4e4eb1f846315654ed9d835a935d120d42..c9e24577b381da88649bd49e2e643132
        }
        if let url = context.attributes.url.flatMap(URL.init(string:)) {
          return island.widgetURL(url)
-@@ -76,12 +64,71 @@ public struct WidgetLiveActivity: Widget {
+@@ -76,12 +66,71 @@ public struct WidgetLiveActivity: Widget {
    }
  }
  
@@ -677,8 +838,8 @@ index 4d135c4e4eb1f846315654ed9d835a935d120d42..c9e24577b381da88649bd49e2e643132
  private struct LiveActivitySectionView: View {
    let context: ActivityViewContext<LiveActivityAttributes>
 -  let nodes: [String: Any]
-   let sectionName: String
- 
++  let sectionName: String
++
 +  private var section: AgentActivityCard.Section? {
 +    switch sectionName {
 +    case "compactLeading": .compactLeading
@@ -690,7 +851,7 @@ index 4d135c4e4eb1f846315654ed9d835a935d120d42..c9e24577b381da88649bd49e2e643132
 +    }
 +  }
 +
-   var body: some View {
++  var body: some View {
 +    if let state = AgentActivityState.read(name: context.state.name, props: context.state.props) {
 +      if let section {
 +        AgentActivityCard(state: state, isStale: context.isStale, section: section)
@@ -731,9 +892,9 @@ index 4d135c4e4eb1f846315654ed9d835a935d120d42..c9e24577b381da88649bd49e2e643132
 +private struct ScriptedLiveActivitySectionView: View {
 +  @Environment(\.self) var env
 +  let context: ActivityViewContext<LiveActivityAttributes>
-+  let sectionName: String
-+
-+  var body: some View {
+   let sectionName: String
+ 
+   var body: some View {
 +    let nodes = getLiveActivityNodes(
 +      forName: context.state.name,
 +      props: context.state.props,
@@ -742,7 +903,7 @@ index 4d135c4e4eb1f846315654ed9d835a935d120d42..c9e24577b381da88649bd49e2e643132
      if let node = nodes[sectionName] as? [String: Any] {
        WidgetsDynamicView(name: context.activityID, kind: .liveActivity, node: node)
      } else {
-@@ -90,11 +137,18 @@ private struct LiveActivitySectionView: View {
+@@ -90,11 +139,18 @@ private struct LiveActivitySectionView: View {
    }
  }
  
