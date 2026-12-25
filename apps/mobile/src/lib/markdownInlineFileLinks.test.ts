@@ -52,11 +52,11 @@ describe("absolute paths in prose", () => {
 
 describe("inline code that names a file", () => {
   it("links standalone http(s) URLs inside inline code", () => {
-    expect(rewrite("Open `https://dispatch.pisspoursoftware.xyz` now")).toBe(
-      "Open [https://dispatch.pisspoursoftware.xyz](<https://dispatch.pisspoursoftware.xyz>) now",
+    expect(rewrite("Open `https://dispatch.example.com` now")).toBe(
+      "Open [https://dispatch.example.com](<https://dispatch.example.com>) now",
     );
-    expect(rewrite("Run `curl https://dispatch.pisspoursoftware.xyz` now")).toBe(
-      "Run `curl https://dispatch.pisspoursoftware.xyz` now",
+    expect(rewrite("Run `curl https://dispatch.example.com` now")).toBe(
+      "Run `curl https://dispatch.example.com` now",
     );
     expect(rewrite("[`https://example.com`](https://example.com)")).toBe(
       "[`https://example.com`](https://example.com)",

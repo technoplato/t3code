@@ -474,24 +474,24 @@ describe("absoluteFilePathMatches", () => {
 
 describe("inline code web URLs", () => {
   it("recognizes standalone http(s) URLs in inline code and rejects non-URLs", () => {
-    expect(parseInlineCodeWebUrl("https://dispatch.pisspoursoftware.xyz")).toBe(
-      "https://dispatch.pisspoursoftware.xyz",
+    expect(parseInlineCodeWebUrl("https://dispatch.example.com")).toBe(
+      "https://dispatch.example.com",
     );
     expect(parseInlineCodeWebUrl("  http://localhost:3773/path?a=1#hash  ")).toBe(
       "http://localhost:3773/path?a=1#hash",
     );
     expect(parseInlineCodeWebUrl("t3-thread://")).toBeNull();
-    expect(parseInlineCodeWebUrl("curl https://dispatch.pisspoursoftware.xyz")).toBeNull();
+    expect(parseInlineCodeWebUrl("curl https://dispatch.example.com")).toBeNull();
     expect(parseInlineCodeWebUrl("https://{host}/path")).toBeNull();
     expect(parseInlineCodeWebUrl("javascript:alert(1)")).toBeNull();
   });
 
   it("extracts web URLs at a click offset inside code lines", () => {
     const line =
-      'curl -s "https://dispatch.pisspoursoftware.xyz/api/v1?x=1", (https://en.wikipedia.org/wiki/Foo_(bar))';
+      'curl -s "https://dispatch.example.com/api/v1?x=1", (https://en.wikipedia.org/wiki/Foo_(bar))';
     const firstStart = line.indexOf("https://dispatch");
     expect(extractWebUrlAtOffset(line, firstStart + 10)).toBe(
-      "https://dispatch.pisspoursoftware.xyz/api/v1?x=1",
+      "https://dispatch.example.com/api/v1?x=1",
     );
     const secondStart = line.indexOf("https://en.wikipedia");
     expect(extractWebUrlAtOffset(line, secondStart + 12)).toBe(

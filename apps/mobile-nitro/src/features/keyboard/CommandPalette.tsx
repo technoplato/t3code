@@ -575,7 +575,7 @@ function OpenCommandPaletteContent() {
         label: nitroThemeDisplayName(option, m),
         searchTerms:
           option.id === "black-flag"
-            ? ["black-flag", "black flag", "silvia", "obsidian", "noir"]
+            ? ["black-flag", "black flag", "obsidian", "noir"]
             : option.id === "scribe"
               ? ["scribe", "gilded plum", "plum", "gold", "purple"]
               : [option.id],

@@ -1,8 +1,3 @@
-const CLIENT_PROJECT_PATTERNS = [
-  /(?:^|\/)Development\/(?:silvia|sylvia)(?:\/|$)/i,
-  /(?:^|\/)(?:silvia|sylvia)-client(?:\/|$)/i,
-] as const;
-
 const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // PEM private key blocks
   [
@@ -86,13 +81,62 @@ export function collectRuntimeEnvSecrets(
   return secrets;
 }
 
+/** Whose workspaces are a client's. Kept in a file on this machine: a client's name is private. */
+export interface ClientProjects {
+  /** A folder with this name, or this name and a suffix such as `-app`, is a client's. */
+  readonly names: ReadonlyArray<string>;
+  /** Absolute folders, or folders under `~/`, that are a client's with all they hold. */
+  readonly folders: ReadonlyArray<string>;
+}
+
+const isStringArray = (value: unknown): value is ReadonlyArray<string> =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string");
+
+const trimFolder = (folder: string) => folder.trim().replace(/\/+$/, "");
+
+/** Null when the list cannot be trusted, so the caller can refuse instead of finding no client. */
+export function parseClientProjects(raw: string, homeDirectory: string): ClientProjects | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const { names = [], folders = [] } = parsed as { names?: unknown; folders?: unknown };
+  if (!("names" in parsed || "folders" in parsed)) return null;
+  if (!isStringArray(names) || !isStringArray(folders)) return null;
+  return {
+    names: names.map((name) => name.trim().toLowerCase()).filter((name) => name !== ""),
+    folders: folders
+      .map((folder) => trimFolder(folder.trim().replace(/^~(?=\/)/, trimFolder(homeDirectory))))
+      .filter((folder) => folder !== "")
+      .map((folder) => folder.toLowerCase()),
+  };
+}
+
 /**
- * Standing safety rule: client workspaces (e.g. Silvia/Sylvia client codebases) refuse `public`
- * sharing outright and must stay `cloudflare_users` or `private`.
+ * Standing safety rule: client workspaces refuse `public` sharing outright and must stay
+ * `cloudflare_users` or `private`.
  */
-export function isClientProjectPath(workspacePath: string | null | undefined): boolean {
+export function isClientProjectPath(
+  workspacePath: string | null | undefined,
+  clients: ClientProjects,
+): boolean {
   if (!workspacePath) return false;
-  return CLIENT_PROJECT_PATTERNS.some((pattern) => pattern.test(workspacePath));
+  const path = trimFolder(workspacePath).toLowerCase();
+  return (
+    clients.folders.some((folder) => path === folder || path.startsWith(`${folder}/`)) ||
+    path
+      .split("/")
+      .some((segment) =>
+        clients.names.some(
+          (name) =>
+            segment === name ||
+            (segment.startsWith(name) && /^[-_. ]/.test(segment.slice(name.length))),
+        ),
+      )
+  );
 }
 
 function normalizeWhitespace(value: string): string {

@@ -32,9 +32,11 @@ import {
   type ThreadShareArtPalette,
 } from "@t3tools/shared/threadShareArt";
 import {
+  type ClientProjects,
   collectRuntimeEnvSecrets,
   deterministicShareEntityId,
   isClientProjectPath,
+  parseClientProjects,
   redactSharedText,
   verifyPullQuoteAgainstRedacted,
 } from "@t3tools/shared/threadShareRedact";
@@ -166,11 +168,11 @@ interface SummarizerBrief {
   readonly highlights: ReadonlyArray<ThreadShareHighlight>;
 }
 
-function resolveInstantConfigPath(path: Path.Path): string {
+function resolveShareStatePath(path: Path.Path, fileName: string): string {
   const dir =
     process.env.T3_THREADS_SHARE_STATE_DIR ||
     path.join(NodeOS.homedir(), ".t3-custom", "threads-share");
-  return path.join(dir, "instant.json");
+  return path.join(dir, fileName);
 }
 
 function parseInstantConfig(raw: string): InstantShareConfig | null {
@@ -471,7 +473,7 @@ const make = Effect.gen(function* () {
     );
 
   const loadConfigOpt = () =>
-    fileSystem.readFileString(resolveInstantConfigPath(path)).pipe(
+    fileSystem.readFileString(resolveShareStatePath(path, "instant.json")).pipe(
       Effect.map(parseInstantConfig),
       Effect.orElseSucceed(() => null),
     );
@@ -485,6 +487,22 @@ const make = Effect.gen(function* () {
             reason: "not_configured",
             detail:
               "Self-hosted InstantDB thread sharing is not configured (~/.t3-custom/threads-share/instant.json missing).",
+          }),
+      ),
+    );
+
+  // Read at each check, so a client added to the list counts without a restart.
+  const requireClientProjects = (): Effect.Effect<ClientProjects, ThreadShareError> =>
+    fileSystem.readFileString(resolveShareStatePath(path, "client-projects.json")).pipe(
+      Effect.map((raw) => parseClientProjects(raw, NodeOS.homedir())),
+      Effect.orElseSucceed(() => null),
+      Effect.filterOrFail(
+        (clients): clients is ClientProjects => clients !== null,
+        () =>
+          new ThreadShareError({
+            reason: "not_configured",
+            detail:
+              'Public sharing needs the list of client projects, and ~/.t3-custom/threads-share/client-projects.json is missing or unreadable. It holds {"names": [], "folders": []}. Use Cloudflare Access users or Private until then.',
           }),
       ),
     );
@@ -852,7 +870,10 @@ const make = Effect.gen(function* () {
       const visibility: ThreadShareVisibility =
         input.visibility ?? existingShare?.visibility ?? "public";
 
-      if (visibility === "public" && isClientProjectPath(workspacePath)) {
+      if (
+        visibility === "public" &&
+        isClientProjectPath(workspacePath, yield* requireClientProjects())
+      ) {
         return yield* new ThreadShareError({
           reason: "client_project_public_forbidden",
           detail:

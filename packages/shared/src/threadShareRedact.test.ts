@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   deterministicShareEntityId,
   isClientProjectPath,
+  parseClientProjects,
   redactSharedText,
   verifyPullQuoteAgainstRedacted,
 } from "./threadShareRedact.ts";
@@ -36,10 +37,38 @@ describe("threadShareRedact", () => {
     expect(scrubbed).not.toContain("super-secret-runtime-value-9999");
   });
 
-  it("refuses public sharing for client workspaces", () => {
-    expect(isClientProjectPath("/Users/blackflag/Development/silvia/app")).toBe(true);
-    expect(isClientProjectPath("/Users/blackflag/Development/sylvia")).toBe(true);
-    expect(isClientProjectPath("/Users/blackflag/Development/t3code")).toBe(false);
+  it("finds a client's workspace by the names and folders in the private list", () => {
+    const clients = parseClientProjects(
+      JSON.stringify({ names: ["Acme"], folders: ["~/Work/Northwind/"] }),
+      "/Users/dev",
+    );
+    if (clients === null) throw new Error("expected a client list");
+    for (const path of [
+      "/Users/dev/Development/acme",
+      "/Users/dev/Development/Acme/app/",
+      "/Users/dev/Development/acme-client",
+      "/Users/dev/worktrees/acme-app/web",
+      "/Users/dev/Work/Northwind",
+      "/Users/dev/Work/northwind/site",
+    ]) {
+      expect(isClientProjectPath(path, clients), path).toBe(true);
+    }
+    for (const path of [
+      "/Users/dev/Development/t3code",
+      "/Users/dev/Development/acmeology",
+      "/Users/dev/Work/Northwinds",
+      null,
+    ]) {
+      expect(isClientProjectPath(path, clients), String(path)).toBe(false);
+    }
+  });
+
+  it("does not read a broken client list as a list without clients", () => {
+    for (const raw of ["", "{", "[]", "{}", "null", '{"names":"acme"}', '{"folders":[1]}']) {
+      expect(parseClientProjects(raw, "/Users/dev"), raw).toBeNull();
+    }
+    const none = parseClientProjects('{"names":["", " "],"folders":[]}', "/Users/dev");
+    expect(none).toEqual({ names: [], folders: [] });
   });
 
   it("grounds pull quotes against redacted text and falls back cleanly", () => {

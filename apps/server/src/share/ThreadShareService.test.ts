@@ -7,8 +7,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as TestClock from "effect/testing/TestClock";
 import { describe, expect } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -157,6 +158,7 @@ describe("ThreadShareService", () => {
         const msg2 = MessageId.make("msg-2");
         const projectId = ProjectId.make("proj-1");
         let workspaceRoot = "/Users/blackflag/Development/t3code";
+        let clientProjects: string | null = JSON.stringify({ names: ["acme"], folders: [] });
 
         const nowUtc = DateTime.nowUnsafe();
         const sampleMessages: ReadonlyArray<OrchestrationV2ConversationMessage> = [
@@ -196,7 +198,9 @@ describe("ThreadShareService", () => {
                     ? Effect.succeed("env-test-1")
                     : filePath.endsWith("instant.json")
                       ? Effect.succeed(TEST_INSTANT_CONFIG_JSON)
-                      : Effect.fail("file-not-found"),
+                      : filePath.endsWith("client-projects.json") && clientProjects !== null
+                        ? Effect.succeed(clientProjects)
+                        : Effect.fail("file-not-found"),
               } as unknown as FileSystem.FileSystem),
               Layer.succeed(Orchestrator.OrchestratorV2, {
                 streamDomainEvents: Stream.empty,
@@ -281,9 +285,18 @@ describe("ThreadShareService", () => {
           expect(mockInstant.store.signedOut).toContain("bob@example.com");
 
           // 3. Enforce standing rule: client workspace refuses `public`
-          workspaceRoot = "/Users/blackflag/Development/silvia/app";
+          workspaceRoot = "/Users/blackflag/Development/acme/app";
           const blocked = yield* Effect.flip(svc.update({ threadId, visibility: "public" }));
           expect(blocked.reason).toBe("client_project_public_forbidden");
+
+          // Without the private list nobody can say whose project it is, so `public` is refused
+          workspaceRoot = "/Users/blackflag/Development/t3code";
+          clientProjects = null;
+          const unknown = yield* Effect.flip(svc.update({ threadId, visibility: "public" }));
+          expect(unknown.reason).toBe("not_configured");
+          clientProjects = JSON.stringify({ names: ["acme"], folders: [] });
+          const allowed = yield* svc.update({ threadId, visibility: "public" });
+          expect(allowed.share.visibility).toBe("public");
 
           // 4. Revoke deletes share row & tombstones OG cards
           const revoked = yield* svc.revoke({ threadId });
