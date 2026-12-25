@@ -217,7 +217,7 @@ function verifyBundleGate(appPath, previousAppPath, allDevices) {
   const profile = decodeEmbeddedProfile(appPath);
   const coverage = isProfileCoveringDevices(profile, {
     teamId: APPLE_SIGNING_CONFIG.teamId,
-    appId: `${APPLE_SIGNING_CONFIG.teamId}.${APPLE_SIGNING_CONFIG.bundleId}`,
+    appId: APPLE_SIGNING_CONFIG.bundleId,
     requiredUdids,
   });
   if (!coverage.ok) {
