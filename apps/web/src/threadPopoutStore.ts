@@ -2,6 +2,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { DesktopWindowChrome } from "@t3tools/contracts/ipc";
+import type { SidebarThreadDoubleClick } from "@t3tools/contracts/settings";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import type { ThemeAppearance, ThemeDefinition } from "@t3tools/shared/themePalettes";
 import { create } from "zustand";
@@ -67,6 +68,14 @@ export interface ThreadPopoutCitation {
 }
 
 export const threadPopoutsSupported = isElectron;
+
+/** The saved choice, or renaming where the choice is a window this app cannot make. */
+export function resolveSidebarThreadDoubleClick(
+  preference: SidebarThreadDoubleClick,
+  windowsSupported = threadPopoutsSupported,
+): SidebarThreadDoubleClick {
+  return preference === "window" && !windowsSupported ? "rename" : preference;
+}
 
 // `window.open` reuses a window that has the same name, and a closing window keeps its name for a
 // moment. A fresh name for each pop-out always makes a new window.
@@ -370,6 +379,24 @@ export async function openThreadPopout(
     opening.delete(key);
     cancelPendingOpens.delete(cancel);
   }
+}
+
+/**
+ * Reports how an open ended. A window closed while it was getting ready is no failure, but shows
+ * nothing either, so it reports neither.
+ */
+export function settleThreadPopout(
+  opening: Promise<boolean>,
+  report: {
+    readonly isShown: () => boolean;
+    readonly onOpened: (() => void) | undefined;
+    readonly onFailure: (error?: unknown) => void;
+  },
+): Promise<void> {
+  return opening.then((opened) => {
+    if (!opened) report.onFailure();
+    else if (report.isShown()) report.onOpened?.();
+  }, report.onFailure);
 }
 
 /** Closes every pop-out. Nothing draws into them once the part of the app that does is gone. */

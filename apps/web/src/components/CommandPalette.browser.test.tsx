@@ -1,6 +1,6 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -27,6 +27,16 @@ const entities = vi.hoisted(() => ({
   forkFromRun: vi.fn<(...args: ReadonlyArray<unknown>) => Promise<unknown>>(async () => null),
   waitForThreadShell: null as ((...args: ReadonlyArray<unknown>) => Promise<boolean>) | null,
   preloadThreadPullRequestsPanel: vi.fn(),
+  popOutThread: vi.fn(),
+}));
+// Only the desktop app has thread windows.
+vi.mock("../threadPopoutStore", async (original) => ({
+  ...(await original<typeof import("../threadPopoutStore")>()),
+  threadPopoutsSupported: true,
+}));
+vi.mock("../threadPopoutActions", async (original) => ({
+  ...(await original<typeof import("../threadPopoutActions")>()),
+  popOutThread: entities.popOutThread,
 }));
 vi.mock("./CommandPalette.logic", { spy: true });
 vi.mock("./chat/rightPanelSurfacePreload", async (original) => ({
@@ -122,6 +132,7 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.forkFromRun.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   entities.waitForThreadShell = state.waitForThreadShell ?? null;
   entities.preloadThreadPullRequestsPanel.mockClear();
+  entities.popOutThread.mockClear();
 }
 
 function setupThreadWithLinkedPullRequest() {
@@ -501,5 +512,38 @@ describe("CommandPalette open intents", () => {
 
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/alpha-17"));
+  });
+
+  it("opens the highlighted thread in a new window with the primary modifier and Enter", async () => {
+    setup({ threads: makeSearchableThreads(3) });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+    const pathname = screen.router?.state.location.pathname;
+
+    openCommandPalette({ query: "alpha" });
+    const row = page.getByRole("option", { name: /alpha 1/ });
+    await row.hover();
+    await expect.element(row).toHaveAttribute("data-active");
+    await expect.element(page.getByText("New window")).toBeVisible();
+    await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
+
+    await vi.waitFor(() => expect(entities.popOutThread).toHaveBeenCalledTimes(1));
+    expect(entities.popOutThread.mock.calls[0]?.[0]).toEqual({
+      environmentId: "local",
+      threadId: "alpha-1",
+    });
+    await expect.element(page.getByRole("option", { name: /alpha/ })).not.toBeInTheDocument();
+    // The main window stays on what it showed.
+    expect(screen.router?.state.location.pathname).toBe(pathname);
+  });
+
+  it("offers no new window for a row that is not a thread", async () => {
+    setup();
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ query: ">settings" });
+    await expect.element(page.getByRole("option", { name: /settings/i }).first()).toBeVisible();
+    await expect.element(page.getByText("New window")).not.toBeInTheDocument();
+    await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
+    expect(entities.popOutThread).not.toHaveBeenCalled();
   });
 });
