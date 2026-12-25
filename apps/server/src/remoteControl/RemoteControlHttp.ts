@@ -55,13 +55,13 @@ const DEFAULT_CUA_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 120_000;
 const HID_IDLE_GATE_SECONDS = 900;
 
-/** CUA tools that only read state or manage off-screen virtual displays (never hijack user HID). */
 const T3_READ_ONLY_COMMANDS: ReadonlySet<DesktopAppControlCommand> = new Set([
   "status",
   "list-threads",
   "read-latest",
 ]);
 
+/** CUA tools that only read state or manage off-screen virtual displays (never hijack user HID). */
 const CUA_READ_ONLY_OR_VIRTUAL_TOOLS: ReadonlySet<string> = new Set([
   "check_permissions",
   "get_screen_size",
@@ -137,7 +137,7 @@ export function checkHidIdleGate(input: {
 }
 
 const REMOTE_CONTROL_LOG_FILE = "remote-control-log.jsonl";
-const REMOTE_CONTROL_LOG_KEEP_MS = 7 * 24 * 60 * 60 * 1_000;
+const REMOTE_CONTROL_LOG_KEEP_DAYS = 7;
 
 export interface RemoteControlLogEntry {
   readonly at: string;
@@ -156,7 +156,9 @@ export interface RemoteControlLogEntry {
 export function appendRemoteControlLog(stateDir: string, entry: RemoteControlLogEntry): void {
   const path = NodePath.join(stateDir, REMOTE_CONTROL_LOG_FILE);
   try {
-    const cutoff = new Date(Date.parse(entry.at) - REMOTE_CONTROL_LOG_KEEP_MS).toISOString();
+    const cutoff = DateTime.formatIso(
+      DateTime.subtract(DateTime.makeUnsafe(entry.at), { days: REMOTE_CONTROL_LOG_KEEP_DAYS }),
+    );
     const lines = NodeFS.existsSync(path)
       ? NodeFS.readFileSync(path, "utf8").split("\n").filter(Boolean)
       : [];

@@ -55,7 +55,10 @@ describe("RemoteControlHttp", () => {
         appendRemoteControlLog(stateDir, { ...entry, at: `${day}T12:00:00.000Z` });
       }
       const log = NodeFS.readFileSync(NodePath.join(stateDir, "remote-control-log.jsonl"), "utf8");
-      const kept = log.trim().split("\n").map((line) => JSON.parse(line) as typeof entry);
+      const kept = log
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as typeof entry);
       expect(kept).toEqual(
         ["2026-12-07", "2026-12-08", "2026-12-14"].map((day) => ({
           ...entry,
