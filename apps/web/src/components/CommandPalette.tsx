@@ -291,7 +291,14 @@ import {
   useCommandPaletteThreadItems,
 } from "./CommandPaletteThreadItems";
 import { useCommandPaletteCurrentThreadItems } from "./CommandPaletteThreadActions";
-import { useCommandPaletteThemeItems } from "./CommandPaletteThemeItems";
+import {
+  parseProjectThemePreviewItemValue,
+  PROJECT_THEME_APP_OPTION_TOKEN,
+  PROJECT_THEME_OPTION_VALUE_PREFIX,
+  PROJECT_THEME_PICK_GROUP_PREFIX,
+  useCommandPaletteThemeItems,
+} from "./CommandPaletteThemeItems";
+import { clearProjectThemePreview, setProjectThemePreview } from "../windowTheme";
 import { useCommandPaletteSettingsItems } from "./CommandPaletteSettingsItems";
 import {
   PORT_FORWARD_GROUP_PREFIX,
@@ -700,7 +707,6 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadHasSubagents = useThreadHasSubagents(
     activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
   );
-  const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
   const [renameThreadFlow, setRenameThreadFlow] = useState<{
     readonly environmentId: EnvironmentId;
     readonly threadId: SidebarThreadSummary["id"];
@@ -868,6 +874,84 @@ function OpenCommandPaletteDialog(props: {
   const [isRemoteProjectCloning, setIsRemoteProjectCloning] = useState(false);
   const { environmentLabelById, projectEnvironmentLocationById } = useEnvironmentLookups();
   const projectGroups = useSortedProjectGroups(environmentLabelById);
+  const projectThemeSavingRef = useRef(false);
+  const projectThemePreviewStateRef = useRef({
+    projectDisplayNameByKey: new Map<string, string>(),
+    projectAssignedThemeByKey: new Map<string, string | null>(),
+  });
+  const {
+    changeThemeItem,
+    changeAppearanceItem,
+    themeEditorItem,
+    currentProjectThemeItem,
+    setThemeForProjectItem,
+    resetCurrentProjectThemeItem,
+    toggleProjectThemesItem,
+    resolveProjectThemeSubmenuGroups,
+    projectDisplayNameByKey,
+    projectAssignedThemeByKey,
+  } = useCommandPaletteThemeItems({
+    projectGroups,
+    onBeginProjectThemeSave: () => {
+      projectThemeSavingRef.current = true;
+    },
+    onEndProjectThemeSave: () => {
+      projectThemeSavingRef.current = false;
+    },
+  });
+  const activeProjectThemePickerKey = currentView?.groups[0]?.value.startsWith(
+    PROJECT_THEME_PICK_GROUP_PREFIX,
+  )
+    ? currentView.groups[0].value.slice(PROJECT_THEME_PICK_GROUP_PREFIX.length)
+    : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest project names and assignments readable from the highlight subscription
+  useEffect(() => {
+    projectThemePreviewStateRef.current = {
+      projectDisplayNameByKey,
+      projectAssignedThemeByKey,
+    };
+  }, [projectDisplayNameByKey, projectAssignedThemeByKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- live-previews highlighted themes in the project theme submenu and restores on exit
+  useEffect(() => {
+    if (activeProjectThemePickerKey === null) {
+      if (!projectThemeSavingRef.current) clearProjectThemePreview();
+      return;
+    }
+    const assigned =
+      projectThemePreviewStateRef.current.projectAssignedThemeByKey.get(
+        activeProjectThemePickerKey,
+      ) ?? null;
+    const initialValue = `${PROJECT_THEME_OPTION_VALUE_PREFIX}${activeProjectThemePickerKey}:${assigned ?? PROJECT_THEME_APP_OPTION_TOKEN}`;
+    highlight.setState({ value: initialValue });
+    let hasMoved = false;
+    const unsubscribe = highlight.subscribe((state, previousState) => {
+      if (state.value === previousState.value) return;
+      const parsed = parseProjectThemePreviewItemValue(state.value);
+      if (!parsed || parsed.projectKey !== activeProjectThemePickerKey) {
+        if (!projectThemeSavingRef.current) clearProjectThemePreview();
+        return;
+      }
+      if (!hasMoved && state.value === initialValue) return;
+      hasMoved = true;
+      setProjectThemePreview({
+        themeId: parsed.themeId,
+        projectName:
+          projectThemePreviewStateRef.current.projectDisplayNameByKey.get(parsed.projectKey) ??
+          null,
+      });
+    });
+    return () => {
+      unsubscribe();
+      if (!projectThemeSavingRef.current) clearProjectThemePreview();
+    };
+  }, [activeProjectThemePickerKey, highlight]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the window theme if the palette closes while previewing
+  useEffect(
+    () => () => {
+      if (!projectThemeSavingRef.current) clearProjectThemePreview();
+    },
+    [],
+  );
   const contextualProjectRef = resolveThreadActionProjectRef({
     activeDraftThread,
     activeThread: activeThread ?? undefined,
@@ -2294,6 +2378,10 @@ function OpenCommandPaletteDialog(props: {
 
   actionItems.push(changeThemeItem);
   actionItems.push(changeAppearanceItem);
+  if (currentProjectThemeItem) actionItems.push(currentProjectThemeItem);
+  if (setThemeForProjectItem) actionItems.push(setThemeForProjectItem);
+  if (resetCurrentProjectThemeItem) actionItems.push(resetCurrentProjectThemeItem);
+  actionItems.push(toggleProjectThemesItem);
 
   actionItems.push(themeEditorItem);
 
@@ -2520,7 +2608,8 @@ function OpenCommandPaletteDialog(props: {
               ? changeThemeItem.groups
               : currentView?.groups[0]?.value === "appearance"
                 ? changeAppearanceItem.groups
-                : (currentThreadPalette.resolveSubmenuGroups(currentView?.groups[0]?.value) ??
+                : (resolveProjectThemeSubmenuGroups(currentView?.groups[0]?.value) ??
+                  currentThreadPalette.resolveSubmenuGroups(currentView?.groups[0]?.value) ??
                   currentView?.groups ??
                   rootGroups);
 

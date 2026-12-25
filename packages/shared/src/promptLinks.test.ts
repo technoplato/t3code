@@ -177,6 +177,22 @@ describe("link round trips", () => {
     expect(promptLinkAppPath("https://app.t3.codes/threads/env-1/thread-1?prompt=go")).toBe(
       "/env-1/thread-1?prompt=go",
     );
+    expect(
+      promptLinkAppPath(
+        "t3-thread://v2/a0dbf765-2746-4963-b6a6-1b6d112c00ed/fcedc0d2-5dfe-42b2-8883-b51820d63e5b",
+      ),
+    ).toBe("/a0dbf765-2746-4963-b6a6-1b6d112c00ed/fcedc0d2-5dfe-42b2-8883-b51820d63e5b");
+    expect(
+      promptLinkAppPath(
+        "T3-THREAD://v2/env-1/thread:delegated-task:command%3Amcp%3A1/?prompt=go#top",
+      ),
+    ).toBe("/env-1/thread%3Adelegated-task%3Acommand%253Amcp%253A1?prompt=go");
+    expect(promptLinkAppPath("t3-thread://v2/env-1/thread-1?messageId=msg-42")).toBe(
+      "/env-1/thread-1?messageId=msg-42",
+    );
+    expect(promptLinkAppPath("t3-thread://")).toBeNull();
+    expect(promptLinkAppPath("t3-thread://v1/thread-1")).toBeNull();
+    expect(promptLinkAppPath("t3-thread://v2/env-only")).toBeNull();
     // The web app's own thread route, reloaded, is no link.
     expect(promptLinkAppPath("https://app.t3.codes/env-1/thread-1")).toBeNull();
     expect(promptLinkAppPath("https://app.t3.codes/threads/env-1")).toBeNull();

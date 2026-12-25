@@ -79,7 +79,9 @@ import { useControlTheme } from "./components/ui/useControlTheme";
 import { preloadWelcomeArt } from "./components/ui/WelcomeIntro";
 import {
   consumeInitialAppURL,
+  normalizeAppLinkUrl,
   restoreDraftLinkState,
+  rewriteThreadLinkPath,
   shouldHandleAppLink,
   takeCachedAndroidNotificationPath,
 } from "./lib/appLinking";
@@ -174,9 +176,10 @@ const linkingConfig = {
 } as const;
 
 function getAppStateFromPath(path: string, options: Parameters<typeof getStateFromPath>[1]) {
+  const normalizedPath = rewriteThreadLinkPath(path);
   return Function.pipe(
-    getStateFromPath(path, options),
-    (state) => restoreDraftLinkState(state, path),
+    getStateFromPath(normalizedPath, options),
+    (state) => restoreDraftLinkState(state, normalizedPath),
     (state) => restoreSettingsLinkState(state, settingsLinkPage()),
     takeThreadPromptLink,
     takeThreadMessageLink,
@@ -193,29 +196,33 @@ const appLinking = {
     "t3code://",
     "t3code-dev://",
     "t3code-preview://",
+    "t3-thread://",
     // iOS also registers the bundle identifier as a scheme; a fork's build is reached by it.
     ...(Application.applicationId ? [`${Application.applicationId}://`] : []),
     DEFAULT_HOSTED_APP_URL,
   ],
   config: { initialRouteName: "Home" },
   filter: (url: string) => shouldHandleAppLink(url, hasCloudPublicConfig()),
-  ...(Platform.OS === "android" && {
-    subscribe(listener: (url: string) => void) {
-      const subscription = Linking.addEventListener("url", ({ url }) => {
-        if (rootNavigationRef.isReady()) takeCachedAndroidNotificationPath(Linking, url);
-        listener(url);
-      });
-      return () => subscription.remove();
-    },
-  }),
-  getInitialURL: async () =>
-    (await consumeInitialAppURL({
+  subscribe(listener: (url: string) => void) {
+    const subscription = Linking.addEventListener("url", ({ url }) => {
+      if (Platform.OS === "android" && rootNavigationRef.isReady()) {
+        takeCachedAndroidNotificationPath(Linking, url);
+      }
+      listener(normalizeAppLinkUrl(url));
+    });
+    return () => subscription.remove();
+  },
+  getInitialURL: async () => {
+    const initial = await consumeInitialAppURL({
       getInitialURL: () => Linking.getInitialURL(),
       clearInitialURL: () => Linking.clearInitialURL(),
       consumeNativeLaunchIntent: () => consumeAndroidLaunchIntent("url"),
       cloudConfigured: hasCloudPublicConfig(),
       isAndroid: Platform.OS === "android",
-    })) ?? (await launchWorkspaceURL()),
+    });
+    if (initial) return normalizeAppLinkUrl(initial);
+    return await launchWorkspaceURL();
+  },
   getActionFromState: (
     state: Parameters<typeof getActionFromState>[0],
     options: Parameters<typeof getActionFromState>[1],
@@ -533,13 +540,15 @@ function AppContent(props: {
     if (isPrimaryScene) {
       return {
         ...appLinking,
-        getInitialURL: async () =>
-          initialUrl ?? (await Linking.getInitialURL()) ?? (await launchWorkspaceURL()),
+        getInitialURL: async () => {
+          const url = initialUrl ?? (await Linking.getInitialURL()) ?? (await launchWorkspaceURL());
+          return url ? normalizeAppLinkUrl(url) : null;
+        },
       };
     }
     return {
       ...appLinking,
-      getInitialURL: async () => initialUrl ?? null,
+      getInitialURL: async () => (initialUrl ? normalizeAppLinkUrl(initialUrl) : null),
       // Secondary scenes keep their own navigation; incoming OS links route to the primary scene.
       subscribe: () => () => {},
       getActionFromState: (

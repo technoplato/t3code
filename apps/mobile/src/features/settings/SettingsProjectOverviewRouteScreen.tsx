@@ -401,8 +401,8 @@ function ProjectOverviewContent(props: {
         <View className="border-t border-border-subtle">
           <SettingsActionRow
             icon="paintbrush"
-            label={gt`Name & icon`}
-            description={gt`Change this project's display name, emoji, icon, or monogram across all chats.`}
+            label={gt`Name, icon & theme`}
+            description={gt`Change this project's display name, icon, or window theme across all chats.`}
             onPress={openEditProject}
           />
         </View>

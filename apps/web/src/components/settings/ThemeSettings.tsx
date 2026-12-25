@@ -23,11 +23,13 @@ import {
   type ThemeAppearance,
   type ThemeDefinition,
   type ThemeHalves,
-  T3_CHAT_THEME,
+  BLACK_FLAG_THEME,
   EMBER_THEME,
   GROVE_THEME,
   IRIS_THEME,
   OCEAN_THEME,
+  SCRIBE_THEME,
+  T3_CHAT_THEME,
 } from "../../themePalette";
 import {
   AlertDialog,
@@ -62,6 +64,8 @@ const MAINTAINER_THEMES: ReadonlyArray<ThemeDefinition> = [
   OCEAN_THEME,
   EMBER_THEME,
   IRIS_THEME,
+  BLACK_FLAG_THEME,
+  SCRIBE_THEME,
 ];
 
 function collectionVariantLabels(themes: ReadonlyArray<ThemeDefinition>): ReadonlyArray<string> {

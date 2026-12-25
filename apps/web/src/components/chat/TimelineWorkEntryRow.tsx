@@ -1051,7 +1051,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               className="leading-6"
             />
           ) : null}
-          {isReasoning && expanded ? <ThinkingExpansionQuickActions /> : null}
+          {isReasoning && canExpandProjectedItem ? (
+            <ThinkingExpansionQuickActions currentlyExpanded={expanded} />
+          ) : null}
           {!isReasoning &&
           canExpandProjectedItem &&
           noticeMessage === null &&

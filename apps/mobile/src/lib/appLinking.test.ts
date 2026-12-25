@@ -7,26 +7,48 @@ import {
   FILE_PATH_LINK_PARAM,
   findLinkedRoute,
   findStackRoute,
+  normalizeAppLinkUrl,
   restoreDraftLinkState,
+  rewriteThreadLinkPath,
   shouldHandleAppLink,
   takeCachedAndroidNotificationPath,
   updateLinkedRoute,
 } from "./appLinking";
 
 describe("shouldHandleAppLink", () => {
-  it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
+  it.each(["t3code://", "t3-thread://"])("ignores scheme-only URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
   });
 
-  it.each(["t3code://threads/env-1/thread-1", "t3code://pair?pairingUrl=x"])(
-    "handles path-bearing URL %s",
-    (url) => {
-      expect(shouldHandleAppLink(url, true)).toBe(true);
-    },
-  );
+  it.each([
+    "t3code://threads/env-1/thread-1",
+    "t3code://pair?pairingUrl=x",
+    "t3-thread://v2/a0dbf765-2746-4963-b6a6-1b6d112c00ed/fcedc0d2-5dfe-42b2-8883-b51820d63e5b",
+  ])("handles path-bearing URL %s", (url) => {
+    expect(shouldHandleAppLink(url, true)).toBe(true);
+  });
 
   it.each(["t3code://expo-sharing/anything"])("ignores lifecycle URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
+  });
+});
+
+describe("t3-thread link normalization", () => {
+  it("rewrites t3-thread://v2 URLs and stripped v2 paths to threads/ routes", () => {
+    expect(
+      normalizeAppLinkUrl(
+        "t3-thread://v2/a0dbf765-2746-4963-b6a6-1b6d112c00ed/fcedc0d2-5dfe-42b2-8883-b51820d63e5b?messageId=m1",
+      ),
+    ).toBe(
+      "t3code://threads/a0dbf765-2746-4963-b6a6-1b6d112c00ed/fcedc0d2-5dfe-42b2-8883-b51820d63e5b?messageId=m1",
+    );
+    expect(normalizeAppLinkUrl("t3code://threads/env-1/thread-1")).toBe(
+      "t3code://threads/env-1/thread-1",
+    );
+    expect(rewriteThreadLinkPath("v2/env-1/thread:delegated%3A1?prompt=hi")).toBe(
+      "threads/env-1/thread%3Adelegated%253A1?prompt=hi",
+    );
+    expect(rewriteThreadLinkPath("threads/env-1/thread-1")).toBe("threads/env-1/thread-1");
   });
 });
 

@@ -174,6 +174,23 @@ describe("parseAppLink", () => {
       threadId: "thread-1",
       promptSearch: "prompt=Follow+up",
     });
+    expect(
+      parseAppLink(
+        "t3-thread://v2/a0dbf765-2746-4963-b6a6-1b6d112c00ed/fcedc0d2-5dfe-42b2-8883-b51820d63e5b",
+      ),
+    ).toEqual({
+      kind: "thread",
+      environmentId: "a0dbf765-2746-4963-b6a6-1b6d112c00ed",
+      threadId: "fcedc0d2-5dfe-42b2-8883-b51820d63e5b",
+    });
+    expect(parseAppLink("t3-thread://v2/env-1/thread-1?prompt=Follow+up")).toEqual({
+      kind: "thread",
+      environmentId: "env-1",
+      threadId: "thread-1",
+      promptSearch: "prompt=Follow+up",
+    });
+    expect(parseAppLink("t3-thread://")).toBeNull();
+    expect(parseAppLink("t3-thread://v1/thread-1")).toBeNull();
   });
 
   it("fills Add Environment from a pairing link without connecting", () => {

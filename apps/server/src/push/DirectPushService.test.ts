@@ -565,6 +565,19 @@ describe("DirectPushService", () => {
             const statusAfter410 = yield* service.getStatus;
             assert.strictEqual(statusAfter410.devices.length, 1);
             assert.strictEqual(statusAfter410.devices[0]?.hasLiveActivityToken, false);
+
+            const { stateDir } = yield* ServerConfig.ServerConfig;
+            // Every push that makes the phone draw its card again leaves one line; a skipped one leaves none.
+            const cards = readPushLog(stateDir).filter((line) => line.event === "card");
+            assert.deepStrictEqual(
+              cards.map((line) => [line.action, line.why, line.activeCount, line.ok]),
+              [
+                ["update", ["first"], 1, true],
+                ["end", ["count", "status"], 0, true],
+                ["update", ["first"], 1, false],
+              ],
+            );
+            assert.isFalse(JSON.stringify(cards).includes("Ship Live Activities"));
           }).pipe(Effect.provide(layer));
         } finally {
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });

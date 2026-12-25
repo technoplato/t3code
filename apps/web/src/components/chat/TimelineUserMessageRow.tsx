@@ -718,22 +718,25 @@ export function FoldedMessageHeader(props: {
   if (!props.onOpenLabel) return toggle;
   return (
     <div className="relative flex w-full min-w-0 items-center gap-1.5 pl-3 text-sm">
-      {icon}
       <SharedTooltipTrigger
         render={
           <button
             type="button"
-            onClick={props.onOpenLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onOpenLabel?.();
+            }}
             className={cn(
               labelClassName,
-              "relative z-1 cursor-pointer rounded-sm underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring",
+              "relative z-1 inline-flex cursor-pointer items-center gap-1.5 rounded-sm underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring",
             )}
             dir={labelDirection}
           />
         }
         label={gt`Open thread ${{ title: props.label }}`}
       >
-        {props.label}
+        {icon}
+        <span className="min-w-0 truncate">{props.label}</span>
       </SharedTooltipTrigger>
       {toggle}
     </div>

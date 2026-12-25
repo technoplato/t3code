@@ -1,10 +1,11 @@
-import { THEME_CSS_MAX_LENGTH } from "@t3tools/contracts/server";
+import { THEME_CSS_MAX_LENGTH, type EnvironmentTheme } from "@t3tools/contracts/server";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import {
   createVividThemeColors,
   getDefaultThemeColors,
+  getStandardThemeColors,
   localizedError,
   toCanonicalThemeColor,
 } from "./themeColors.ts";
@@ -292,4 +293,89 @@ export function renameTheme(
     },
     resolve,
   );
+}
+
+export function lenientThemeColorOverrides(
+  value: Readonly<Record<string, unknown>>,
+): Partial<Record<ThemeColorRole, string>> {
+  const overrides: Partial<Record<ThemeColorRole, string>> = {};
+  for (const [role, color] of Object.entries(value)) {
+    const normalized = toCanonicalThemeColor(color);
+    if (THEME_COLOR_ROLE_SET.has(role) && normalized) {
+      overrides[role as ThemeColorRole] = normalized;
+    }
+  }
+  return overrides;
+}
+
+function publishedEnvironmentThemeColors(
+  theme: EnvironmentTheme,
+  appearance: ThemeAppearance,
+  colors: Readonly<Record<string, string>> | undefined,
+  fallbackColors: (appearance: ThemeAppearance) => ThemeColors,
+): ThemeColors {
+  // A variant builds on that appearance's stock defaults: the generator follows
+  // the seed canvas's luminance, so dark seeds would give a light variant
+  // unreadable colors.
+  const base =
+    appearance === theme.appearance && theme.canvas !== undefined && theme.accent !== undefined
+      ? createVividThemeColors(appearance, theme.canvas, theme.accent)
+      : fallbackColors(appearance);
+  return { ...base, ...lenientThemeColorOverrides(colors ?? {}) };
+}
+
+function environmentThemeToDefinition(
+  theme: EnvironmentTheme,
+  fallbackColors: (appearance: ThemeAppearance) => ThemeColors,
+): ThemeDefinition {
+  const variants: Partial<Record<ThemeAppearance, ThemeColors>> = {};
+  for (const [variantAppearance, variantColors] of Object.entries(theme.variants ?? {})) {
+    if (variantAppearance === theme.appearance) continue;
+    variants[variantAppearance as ThemeAppearance] = publishedEnvironmentThemeColors(
+      theme,
+      variantAppearance as ThemeAppearance,
+      variantColors,
+      fallbackColors,
+    );
+  }
+
+  return {
+    id: theme.id,
+    label: theme.name,
+    appearance: theme.appearance,
+    colors: publishedEnvironmentThemeColors(theme, theme.appearance, theme.colors, fallbackColors),
+    ...(Object.keys(variants).length > 0 ? { variants } : {}),
+    // Only the pure seeded form is guided-generator output. An exported file,
+    // or seeds carrying explicit role overrides, must open Duplicate in the
+    // advanced editor -- the guided one regenerates from canvas and accent and
+    // would discard whatever the machine hand-tuned.
+    ...(theme.canvas !== undefined &&
+    theme.accent !== undefined &&
+    theme.colors === undefined &&
+    theme.variants === undefined
+      ? { managed: true }
+      : {}),
+    ...(theme.css ? { css: theme.css } : {}),
+  };
+}
+
+/**
+ * Published palettes a client can render. Reserved ids are dropped so a
+ * published file cannot shadow built-ins or capture stored preferences.
+ */
+export function publishedThemeDefinitions(
+  themes: ReadonlyArray<EnvironmentTheme>,
+  fallbackColors: (appearance: ThemeAppearance) => ThemeColors = getStandardThemeColors,
+): ReadonlyArray<ThemeDefinition> {
+  return themes
+    .filter((theme) => {
+      if (isReservedThemeId(theme.id)) return false;
+      if (theme.canvas !== undefined && theme.accent !== undefined) return true;
+      const otherAppearance = theme.appearance === "dark" ? "light" : "dark";
+      return [theme.colors, theme.variants?.[otherAppearance]].some(
+        (colors) =>
+          colors !== undefined && Object.keys(lenientThemeColorOverrides(colors)).length > 0,
+      );
+    })
+    .map((theme) => environmentThemeToDefinition(theme, fallbackColors));
 }

@@ -270,6 +270,7 @@ export const make = Effect.gen(function* () {
       threadStopSubtasks: true,
       hostPressure: true,
       environmentThemes: true,
+      projectThemes: true,
       usageLimitSources: true,
       providerWorkspaceSnapshotsOnDemand: true,
       modelCatalogRefresh: true,

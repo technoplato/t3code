@@ -2031,6 +2031,8 @@ function AgentMessageFoldHeader(props: {
   readonly senderThreadId?: ThreadId;
   /** A linked environment's sender title, for when this client cannot reach it. */
   readonly senderTitle?: string;
+  /** In a linked environment, open only when this client is connected to it. */
+  readonly linked?: boolean;
   readonly summary: string;
   readonly expanded: boolean;
   readonly onToggle: () => void;
@@ -2040,8 +2042,73 @@ function AgentMessageFoldHeader(props: {
     props.senderThreadId ? scopeThreadRef(props.environmentId, props.senderThreadId) : null,
     selectShellTitle,
   );
+  const openLinkedThread = useOpenLinkedThread();
+  const linkedEnvironment = useEnvironmentPresentation(props.linked ? props.environmentId : null);
   const gt = useGT();
   const label = senderShellTitle || props.senderTitle?.trim() || gt`Agent`;
+  const canOpenSender =
+    props.senderThreadId !== undefined &&
+    (!props.linked || linkedEnvironment.presentation !== null);
+  const handleToggle = () => {
+    void Haptics.selectionAsync();
+    props.onToggle();
+  };
+  if (canOpenSender) {
+    return (
+      <View className="min-h-10 flex-row items-center gap-1.5 px-3.5 py-2">
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={gt`Open thread ${{ title: label }}`}
+          hitSlop={6}
+          className="max-w-[55%] shrink-0 flex-row items-center gap-1.5"
+          onPress={() => {
+            void Haptics.selectionAsync();
+            openLinkedThread({
+              environmentId: String(props.environmentId),
+              threadId: String(props.senderThreadId!),
+            });
+          }}
+        >
+          <SymbolView
+            name="bubble.left.and.bubble.right"
+            size={14}
+            weight="medium"
+            tintColorClassName="accent-adaptive-indigo-600-300"
+            type="monochrome"
+          />
+          <Text
+            numberOfLines={1}
+            className="shrink font-t3-semibold text-sm text-adaptive-indigo-700-300"
+          >
+            {label}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`${{ label }}: ${{ summary: props.summary }}`}
+          accessibilityHint={
+            props.expanded
+              ? gt`Double tap to hide the message.`
+              : gt`Double tap to show the message.`
+          }
+          accessibilityState={{ expanded: props.expanded }}
+          hitSlop={4}
+          className="min-w-0 flex-1 flex-row items-center gap-1.5"
+          onPress={handleToggle}
+        >
+          <Text numberOfLines={1} className="min-w-0 flex-1 text-sm text-user-bubble-foreground">
+            {props.summary}
+          </Text>
+          <ThreadDisclosureChevron
+            expanded={props.expanded}
+            collapsedDirection="down"
+            size={11}
+            tintColor={props.iconSubtleColor}
+          />
+        </Pressable>
+      </View>
+    );
+  }
   return (
     <Pressable
       accessibilityRole="button"
@@ -2052,10 +2119,7 @@ function AgentMessageFoldHeader(props: {
       accessibilityState={{ expanded: props.expanded }}
       hitSlop={4}
       className="min-h-10 flex-row items-center gap-1.5 px-3.5 py-2"
-      onPress={() => {
-        void Haptics.selectionAsync();
-        props.onToggle();
-      }}
+      onPress={handleToggle}
     >
       <SymbolView
         name="bubble.left.and.bubble.right"
@@ -3221,6 +3285,7 @@ function renderFeedEntry(
                 <AgentMessageFoldHeader
                   environmentId={senderRef?.environmentId ?? props.environmentId}
                   senderThreadId={senderRef?.threadId}
+                  linked={message.linkedSender !== undefined}
                   {...(message.linkedSender ? { senderTitle: message.linkedSender.title } : {})}
                   summary={composerFileLinksToPlainText(
                     replaceComposerContextReferences(renderedText, (ref) => ref.label)

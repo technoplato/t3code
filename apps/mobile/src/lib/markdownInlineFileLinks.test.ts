@@ -51,6 +51,18 @@ describe("absolute paths in prose", () => {
 });
 
 describe("inline code that names a file", () => {
+  it("links standalone http(s) URLs inside inline code", () => {
+    expect(rewrite("Open `https://dispatch.example.com` now")).toBe(
+      "Open [https://dispatch.example.com](<https://dispatch.example.com>) now",
+    );
+    expect(rewrite("Run `curl https://dispatch.example.com` now")).toBe(
+      "Run `curl https://dispatch.example.com` now",
+    );
+    expect(rewrite("[`https://example.com`](https://example.com)")).toBe(
+      "[`https://example.com`](https://example.com)",
+    );
+  });
+
   it("leaves drive paths as code on a host that cannot open them", () => {
     const markdown = "See `C:\\repo\\a.ts`, `C:\\Program Files\\app\\a.exe` and `/home/a/b.ts`.";
     const linked = (windowsDrivePaths: boolean | undefined) =>
@@ -117,9 +129,9 @@ describe("inline code that names a file", () => {
     }
   });
 
-  it("keeps commands, identifiers and URLs as code", () => {
+  it("keeps commands, identifiers, and non-standalone URLs as code", () => {
     const markdown =
-      "Run `vp test run`, `/usr/bin/python3 -m venv .venv`, call `useMemo`, open `https://example.com/a.ts`.";
+      "Run `vp test run`, `/usr/bin/python3 -m venv .venv`, call `useMemo`, run `curl https://example.com/a.ts`.";
     expect(rewrite(markdown)).toBe(markdown);
   });
 

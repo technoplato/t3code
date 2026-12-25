@@ -371,6 +371,12 @@ const SETTINGS_SEARCH_ITEMS = [
     targetId: "appearance",
   },
   {
+    id: "project-themes",
+    title: msg("Project themes"),
+    to: "/settings/appearance",
+    searchTerms: [msg("project theme window theme match project automatic per-project colors")],
+  },
+  {
     // Prefixed because the slider control already owns the `appearance-contrast` id.
     id: "setting-appearance-contrast",
     title: msg("Contrast"),

@@ -7,6 +7,7 @@ import { themeCssValueFetches, themeCssWithoutDeclarations } from "@t3tools/shar
 
 let themeSheet: CSSStyleSheet | null = null;
 let appliedCss = "";
+const documentThemeSheets = new WeakMap<Document, { readonly sheet: CSSStyleSheet; css: string }>();
 
 type RuleParent = Pick<CSSStyleSheet, "cssRules" | "deleteRule">;
 
@@ -103,21 +104,6 @@ function stripFetches(parent: RuleParent): void {
   }
 }
 
-const themeCssListeners = new Set<() => void>();
-
-/**
- * The applied theme rules as text, after cleaning, and a way to hear when they change. A
- * constructed sheet belongs to one document, so a thread pop-out keeps its own copy.
- */
-export function readAppliedThemeCss(): string {
-  return themeSheet ? Array.from(themeSheet.cssRules, (rule) => rule.cssText).join("\n") : "";
-}
-
-export function subscribeThemeCss(listener: () => void): () => void {
-  themeCssListeners.add(listener);
-  return () => themeCssListeners.delete(listener);
-}
-
 export function applyThemeCss(css: string | undefined): void {
   if (typeof document === "undefined" || typeof CSSStyleSheet === "undefined") return;
   const next = css ?? "";
@@ -134,9 +120,40 @@ export function applyThemeCss(css: string | undefined): void {
     // A half-cleaned sheet can still fetch; leave none applied so the next call retries.
     themeSheet.replaceSync("");
     appliedCss = "";
-    for (const listener of themeCssListeners) listener();
     throw error;
   }
   appliedCss = next;
-  for (const listener of themeCssListeners) listener();
+}
+
+/** Applies sanitized theme CSS to an independent document (e.g. a thread pop-out window). */
+export function applyThemeCssToDocument(target: Document, css: string | undefined): void {
+  if (typeof document !== "undefined" && target === document) {
+    applyThemeCss(css);
+    return;
+  }
+  const view = target.defaultView;
+  const SheetCtor = view?.CSSStyleSheet;
+  if (!SheetCtor) return;
+  const next = css ?? "";
+  let entry = documentThemeSheets.get(target);
+  if (entry && entry.css === next) return;
+  if (!entry) {
+    const sheet = new SheetCtor();
+    target.adoptedStyleSheets = [...target.adoptedStyleSheets, sheet];
+    entry = { sheet, css: "" };
+    documentThemeSheets.set(target, entry);
+  }
+  try {
+    const cleaned = withoutFetchingShorthands(next);
+    // Clean on a temporary main-document sheet so CSSOM instanceof checks stay valid across realms.
+    const sanitizer = new CSSStyleSheet();
+    sanitizer.replaceSync(cleaned);
+    stripFetches(sanitizer);
+    const safeCss = Array.from(sanitizer.cssRules, (rule) => rule.cssText).join("\n");
+    entry.sheet.replaceSync(safeCss);
+    entry.css = next;
+  } catch {
+    entry.sheet.replaceSync("");
+    entry.css = "";
+  }
 }

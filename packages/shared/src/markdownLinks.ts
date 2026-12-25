@@ -1421,3 +1421,65 @@ export function absoluteFilePathMatches(
 
 // A drive path that has not reached whitespace yet: `C:`, `C:\Users\me`, `C:/work`.
 export const UNFINISHED_DRIVE_PATH = /(?:^|\W)[A-Za-z]:(?:[\\/]\S*)?$/;
+
+const INLINE_CODE_WEB_URL_PATTERN = /^https?:\/\/\S+$/i;
+
+/** ICU-compatible pattern matching an inline code span that is a standalone `http(s)://` URL. */
+export const INLINE_CODE_WEB_URL_REGEX_SOURCE = String.raw`^https?:\/\/[^\s\x60<>"'{}|\\^[\]]+$`;
+
+/** Returns the authored URL when an inline code span is a standalone `http://` or `https://` URL. */
+export function parseInlineCodeWebUrl(codeText: string): string | null {
+  const trimmed = codeText.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.includes("`") ||
+    /[<>]/.test(trimmed) ||
+    !INLINE_CODE_WEB_URL_PATTERN.test(trimmed)
+  ) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.hostname.length === 0 ||
+      /[{}]/.test(parsed.hostname)
+    ) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+const TEXT_WEB_URL_PATTERN = /https?:\/\/[^\s\x60<>"']+/gi;
+const TRAILING_URL_PUNCTUATION = /[.,;:!?*_~'"\]}>)]$/;
+
+function trimUrlTrailingPunctuation(raw: string): string {
+  let candidate = raw;
+  while (candidate.length > 0 && TRAILING_URL_PUNCTUATION.test(candidate)) {
+    const last = candidate.at(-1);
+    if (last === ")") {
+      const opens = (candidate.match(/\(/g) ?? []).length;
+      const closes = (candidate.match(/\)/g) ?? []).length;
+      if (opens >= closes) break;
+    }
+    candidate = candidate.slice(0, -1);
+  }
+  return candidate;
+}
+
+/** Extracts a valid `http(s)://` URL containing `offset` inside a line of code or text. */
+export function extractWebUrlAtOffset(text: string, offset: number): string | null {
+  if (offset < 0 || offset > text.length || !/https?:\/\//i.test(text)) return null;
+  for (const match of text.matchAll(TEXT_WEB_URL_PATTERN)) {
+    const start = match.index;
+    const url = trimUrlTrailingPunctuation(match[0]);
+    const end = start + url.length;
+    if (offset >= start && offset <= end) {
+      return parseInlineCodeWebUrl(url);
+    }
+  }
+  return null;
+}

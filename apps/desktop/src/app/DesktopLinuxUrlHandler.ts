@@ -8,6 +8,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
+import { THREAD_LINK_PROTOCOL } from "@t3tools/shared/threadLinks";
 import * as DesktopAssets from "./DesktopAssets.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
@@ -93,7 +94,7 @@ export function renderUrlHandlerDesktopEntry(input: {
     "Terminal=false",
     "NoDisplay=true",
     "StartupNotify=false",
-    `MimeType=x-scheme-handler/${input.scheme};`,
+    `MimeType=x-scheme-handler/${input.scheme};x-scheme-handler/${THREAD_LINK_PROTOCOL};`,
     "",
   ].join("\n");
 }
@@ -392,7 +393,12 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const command = ChildProcess.make(
         "xdg-mime",
-        ["default", environment.linuxDesktopEntryName, `x-scheme-handler/${scheme}`],
+        [
+          "default",
+          environment.linuxDesktopEntryName,
+          `x-scheme-handler/${scheme}`,
+          `x-scheme-handler/${THREAD_LINK_PROTOCOL}`,
+        ],
         {
           stdin: "ignore",
           stdout: "ignore",

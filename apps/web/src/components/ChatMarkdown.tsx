@@ -5,6 +5,7 @@ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { clientHostEnvironmentAtom } from "../state/clientHostEnvironment";
 import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@t3tools/shared/fileLinks";
 import {
+  extractWebUrlAtOffset,
   isMarkdownFileLinkLabel,
   isWindowsDrivePathHref,
   shouldRenderMarkdownImageAsFileLink,
@@ -12,6 +13,7 @@ import {
   encodeMarkdownLinkBoundaryWhitespace,
   extractMarkdownLinkHrefs,
   inlineCodeFilePathCandidate,
+  parseInlineCodeWebUrl,
   parseMarkdownFileLink,
   parseMarkdownSandboxFileLink,
   markdownImageSizeKey,
@@ -1448,7 +1450,58 @@ const CITATION_ENDS_BLOCK = new RegExp(
 // Native word selection stops at spaces, dots and hyphens, so a double-click takes the whole snippet.
 function selectInlineCode(event: ReactMouseEvent<HTMLElement>) {
   const code = (event.target as Element).closest("code[data-inline-code]");
-  if (code) event.currentTarget.ownerDocument.getSelection()?.selectAllChildren(code);
+  if (code && !code.closest("a")) {
+    event.currentTarget.ownerDocument.getSelection()?.selectAllChildren(code);
+  }
+}
+
+function textPointFromClick(
+  doc: Document,
+  clientX: number,
+  clientY: number,
+): { readonly node: Text; readonly offset: number } | null {
+  const docWithCaret = doc as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  if (typeof docWithCaret.caretPositionFromPoint === "function") {
+    const pos = docWithCaret.caretPositionFromPoint(clientX, clientY);
+    if (pos?.offsetNode.nodeType === Node.TEXT_NODE) {
+      return { node: pos.offsetNode as Text, offset: pos.offset };
+    }
+  }
+  if (typeof docWithCaret.caretRangeFromPoint === "function") {
+    const range = docWithCaret.caretRangeFromPoint(clientX, clientY);
+    if (range?.startContainer.nodeType === Node.TEXT_NODE) {
+      return { node: range.startContainer as Text, offset: range.startOffset };
+    }
+  }
+  return null;
+}
+
+function webUrlAtClickPoint(event: ReactMouseEvent<HTMLElement>): string | null {
+  const target = event.target;
+  if (!(target instanceof Node)) return null;
+  const targetElement = target instanceof Element ? target : target.parentElement;
+  if (!targetElement || targetElement.closest("a, button") !== null) return null;
+  const doc = event.currentTarget.ownerDocument;
+  const point = textPointFromClick(doc, event.clientX, event.clientY);
+  if (!point) return null;
+  const container = targetElement.closest(".line, code, pre, p, li, td, th") ?? event.currentTarget;
+  const walker = doc.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let fullText = "";
+  let clickedOffset = -1;
+  let current = walker.nextNode();
+  while (current !== null) {
+    const value = current.nodeValue ?? "";
+    if (current === point.node) {
+      clickedOffset = fullText.length + point.offset;
+    }
+    fullText += value;
+    current = walker.nextNode();
+  }
+  if (clickedOffset === -1) return null;
+  return extractWebUrlAtOffset(fullText, clickedOffset);
 }
 
 function markdownHeadingRenderer(level: 1 | 2 | 3 | 4 | 5 | 6) {
@@ -1474,15 +1527,25 @@ function MarkdownCode({
   ...props
 }: ComponentProps<"code"> & { node?: HastElement | undefined }) {
   const gt = useGT();
+  const m = useMessages();
+  const insideLink = use(MarkdownLinkContext);
   const {
+    canOperateHost,
+    canOperatePreview,
     cwd,
     environmentId,
     homeDirectory,
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
+    linkTargetPreference,
+    linkedThreadPullRequestFor,
+    openExternalLink,
+    openExternalLinkInPreview,
+    resolveThreadPullRequest,
     threadRef,
     fileLinkChip,
     sourceControlContent,
+    updateThreadPullRequestLink,
     windowsDrivePaths,
   } = use(ChatMarkdownRendererContext);
   if (!sourceControlContent && node?.properties?.dataInlineCode != null) {
@@ -1499,6 +1562,129 @@ function MarkdownCode({
       ) : (
         <span>{inlineThreadLink.label ?? gt`Thread`}</span>
       );
+    }
+    const inlineWebUrl = !insideLink ? parseInlineCodeWebUrl(codeText) : null;
+    if (inlineWebUrl) {
+      const canOpenInPreview =
+        canOperatePreview && Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
+      const inlineLink = (
+        <a
+          href={inlineWebUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-markdown-copy={`\`${codeText}\``}
+          className="no-underline"
+          onClick={(event) => {
+            if (event.metaKey || event.ctrlKey) {
+              event.preventDefault();
+              event.stopPropagation();
+              void openExternalLink(inlineWebUrl);
+              return;
+            }
+            if (
+              resolveLinkTarget({
+                url: inlineWebUrl,
+                event,
+                preference: linkTargetPreference,
+                canOpenInApp: canOpenInPreview,
+              }) !== "app"
+            ) {
+              if ((isElectron && event.altKey) || loopbackWebPort(inlineWebUrl) !== null) {
+                event.preventDefault();
+                event.stopPropagation();
+                void openExternalLink(inlineWebUrl);
+              }
+              return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            void openExternalLinkInPreview(inlineWebUrl).then((result) => {
+              if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+              reportMarkdownActionFailure(
+                { operation: "open-link-in-preview", target: inlineWebUrl },
+                result.cause,
+              );
+              if (isBrowserSettingsReadError(squashAtomCommandFailure(result))) return;
+              void openExternalLink(inlineWebUrl);
+            });
+          }}
+          onAuxClick={(event) => {
+            if (event.button !== 1 || loopbackWebPort(inlineWebUrl) === null) return;
+            event.preventDefault();
+            void openExternalLink(inlineWebUrl);
+          }}
+          onKeyDown={(event) => {
+            openContextMenuFromKeyboard(event);
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const api = readLocalApi();
+            if (!api) return;
+            const source = contextMenuSourceOf(event);
+            const threadLinkAction = !canOperateHost
+              ? undefined
+              : linkedThreadPullRequestFor(inlineWebUrl) !== null
+                ? "unlink-from-thread"
+                : resolveThreadPullRequest(inlineWebUrl) === null
+                  ? undefined
+                  : "link-to-thread";
+            void showExternalLinkContextMenu({
+              href: inlineWebUrl,
+              canOpenInPreview,
+              threadLinkAction,
+              position: { x: event.clientX, y: event.clientY },
+              showContextMenu: (items, position) => api.contextMenu.show(items, position, source),
+              openInPreview: async (target) => {
+                const result = await openExternalLinkInPreview(target);
+                if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                  reportMarkdownActionFailure(
+                    { operation: "open-link-in-preview", target },
+                    result.cause,
+                  );
+                }
+              },
+              openExternal: (target) => openExternalLink(target),
+              copyLink: (target) =>
+                writeTextToClipboard(target, {
+                  target: "link",
+                  unavailableMessage: msg("Clipboard API is unavailable while copying link."),
+                  failureMessage: msg("Failed to copy link to the clipboard."),
+                }),
+              updateThreadLink: updateThreadPullRequestLink,
+              reportFailure: (operation, cause) => {
+                reportMarkdownActionFailure({ operation, target: inlineWebUrl }, cause);
+                if (
+                  operation === "link-pull-request-to-thread" ||
+                  operation === "unlink-pull-request-from-thread"
+                ) {
+                  toastManager.add(
+                    stackedThreadToast({
+                      type: "error",
+                      title:
+                        operation === "link-pull-request-to-thread"
+                          ? gt`Unable to link pull request`
+                          : gt`Unable to unlink pull request`,
+                      description: thrownErrorMessage(cause, m) ?? gt`The request failed.`,
+                    }),
+                  );
+                }
+              },
+            });
+          }}
+        >
+          <code
+            {...props}
+            className={cn(
+              className,
+              "cursor-pointer underline decoration-current/40 underline-offset-2 transition-colors hover:decoration-current",
+            )}
+          >
+            {children}
+          </code>
+        </a>
+      );
+      return <SharedTooltipTrigger render={inlineLink} label={inlineWebUrl} />;
     }
     const fileLinkMeta =
       inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
@@ -2525,6 +2711,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
           const codeText = hastPlainTextDeep(node);
           return (
             parseInlineCodeThreadLink(codeText) !== null ||
+            parseInlineCodeWebUrl(codeText) !== null ||
             (inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
               resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd, homeDirectory)) !=
               null
@@ -2726,6 +2913,14 @@ function ChatMarkdown({
         componentState.isStreaming && (!remounted || text !== textAtMount) ? "" : undefined
       }
       onCopy={handleCopy}
+      onClick={(event) => {
+        if (!(event.metaKey || event.ctrlKey) || event.defaultPrevented) return;
+        const url = webUrlAtClickPoint(event);
+        if (!url) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void componentState.openExternalLink(url);
+      }}
       onDoubleClick={selectInlineCode}
     >
       <ChatMarkdownRendererContext value={componentState}>{sources}</ChatMarkdownRendererContext>

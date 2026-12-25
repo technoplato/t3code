@@ -3,12 +3,19 @@ import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import {
+  buildProjectGroups,
+  deriveProjectGroupLabel,
+  pickableProjectGroups,
+} from "@t3tools/client-runtime/state/project-grouping";
+import { projectGroupThemeState } from "@t3tools/client-runtime/state/project-theme";
+import {
   filterSearchableThreads,
   leadFor,
   nextShownOrder,
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts/keybindings";
 import {
   foldSearchQuery,
@@ -45,6 +52,7 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
+import { MOBILE_THEME_OPTIONS } from "../../lib/mobileTheme";
 import { deriveBottomControlInsets } from "../../lib/reserved-regions";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
@@ -59,7 +67,10 @@ import {
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { environmentPresentations } from "../../state/presentation";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
+import { projectEnvironment } from "../../state/projects";
 import { useThreadSearch } from "../../state/queries";
+import { readEnvironmentScope } from "../../state/session";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { useCanShareWithGuest } from "../threads/useCanShareWithGuest";
 import { useCanMoveThreads } from "../../state/threadHandoff";
@@ -75,7 +86,11 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { serverEnvironment } from "../../state/server";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import {
+  useAppearancePreferences,
+  usePublishedEnvironmentThemes,
+} from "../settings/appearance/AppearancePreferencesProvider";
+import { mobileThemeDisplayName } from "../settings/appearance/sections/ThemeAppearanceSection";
 import { ThreadSearchMatchExcerpt } from "../threads/thread-search-match";
 import { useStartTriage } from "../triage/useStartTriage";
 import { useActiveNewTaskEnvironmentId } from "../../state/active-new-task";
@@ -285,16 +300,21 @@ export function CommandPalette(props: {
 }) {
   const navigation = useNavigation();
   const gt = useGT();
+  const m = useMessages();
   const selectTab = useSelectWorkspaceTab();
-  const { themeVariables } = useAppearancePreferences();
+  const { projectThemesEnabled, setProjectThemesEnabled, themeVariables } =
+    useAppearancePreferences();
+  const publishedThemes = usePublishedEnvironmentThemes();
   const selectDetail = useSelectWorkspaceDetail();
   const runCommand = props.onCommand;
   const projects = useProjects();
+  const projectGroupingSettings = useMobileProjectGroupingSettings();
   const sidebarOrderedProjects = useProjectsInSidebarOrder(projects);
   const threads = usePaletteThreadShells();
   const activeThreadRef = parseActiveThreadPath(props.pathname);
   const activeThread = useQuietThreadShell(activeThreadRef);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const updateProject = useAtomCommand(projectEnvironment.update, { reportFailure: false });
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const boringSidebarEnabled = useAtomValue(mobilePreferencesAtom, (prefs) =>
     AsyncResult.isSuccess(prefs) ? prefs.value.boringSidebarEnabled === true : null,
@@ -505,6 +525,169 @@ export function CommandPalette(props: {
     const activeProject = activeThread
       ? projectByKey.get(scopedProjectKey(activeThread.environmentId, activeThread.projectId))
       : null;
+
+    const projectGroups = buildProjectGroups({ projects, settings: projectGroupingSettings }, m);
+    const pickableGroups = pickableProjectGroups(projectGroups);
+    const themeOptions: ReadonlyArray<{
+      readonly id: string;
+      readonly label: string;
+      readonly searchTerms: ReadonlyArray<string>;
+    }> = [
+      ...MOBILE_THEME_OPTIONS.filter((option) => option.id !== "material-you").map((option) => ({
+        id: option.id,
+        label: mobileThemeDisplayName(option, m),
+        searchTerms:
+          option.id === "black-flag"
+            ? ["black-flag", "black flag", "sylvan", "obsidian", "noir"]
+            : option.id === "scribe"
+              ? ["scribe", "gilded plum", "plum", "gold", "purple"]
+              : [option.id],
+      })),
+      ...publishedThemes.map((theme) => ({
+        id: theme.id,
+        label: theme.label,
+        searchTerms: [theme.id],
+      })),
+    ];
+    const applyGroupTheme = (
+      members: ReadonlyArray<(typeof projects)[number]>,
+      themeId: string | null,
+    ) => {
+      void (async () => {
+        for (const member of members) {
+          const result = await updateProject({
+            environmentId: member.environmentId,
+            input: { projectId: member.id, themeId },
+          });
+          if (result._tag === "Failure") return;
+        }
+      })();
+    };
+    const buildThemeChoicesForGroup = (
+      groupKey: string,
+      groupMembers: ReadonlyArray<(typeof projects)[number]>,
+      includeNestedTitle: boolean,
+    ): ReadonlyArray<CommandPaletteItem> => {
+      const state = projectGroupThemeState(groupMembers);
+      const currentThemeId = state.kind === "uniform" ? state.themeId : null;
+      return [
+        {
+          key: `projectTheme:${groupKey}:default`,
+          kind: "action",
+          icon: "paintbrush",
+          title: gt`App theme`,
+          ...(includeNestedTitle ? { nestedTitle: gt`Project theme: App theme` } : {}),
+          checked: state.kind === "default",
+          searchTerms: ["app default", "reset", "inherit", "clear", "none"],
+          run: () => applyGroupTheme(groupMembers, null),
+        },
+        ...themeOptions.map((option) => ({
+          key: `projectTheme:${groupKey}:${option.id}`,
+          kind: "action" as const,
+          icon: "paintbrush" as const,
+          title: option.label,
+          ...(includeNestedTitle
+            ? { nestedTitle: gt`Project theme: ${{ theme: option.label }}` }
+            : {}),
+          checked: currentThemeId === option.id,
+          searchTerms: option.searchTerms,
+          run: () => applyGroupTheme(groupMembers, option.id),
+        })),
+      ];
+    };
+    const canThemeMembers = (groupMembers: ReadonlyArray<(typeof projects)[number]>) =>
+      groupMembers.length > 0 &&
+      groupMembers.every(
+        (member) =>
+          serverConfigs.get(member.environmentId)?.environment.capabilities.projectThemes ===
+            true && readEnvironmentScope(member.environmentId, AuthOrchestrationOperateScope),
+      );
+    const activeProjectGroup = activeProject
+      ? (projectGroups.find((group) =>
+          group.members.some(
+            (member) =>
+              member.project.environmentId === activeProject.environmentId &&
+              member.project.id === activeProject.id,
+          ),
+        ) ?? null)
+      : null;
+    if (activeProject && activeProjectGroup) {
+      const activeMembers = activeProjectGroup.members.map((member) => member.project);
+      const activeLabel = deriveProjectGroupLabel({
+        groupKey: activeProjectGroup.key,
+        representative: activeProjectGroup.representative,
+        members: activeMembers,
+      });
+      if (canThemeMembers(activeMembers)) {
+        actions.push({
+          key: "projectThemeCurrent",
+          kind: "submenu",
+          icon: "paintbrush",
+          title: gt`Project theme: ${{ project: activeLabel }}`,
+          searchTerms: ["project theme", "window theme", "theme", "colors", activeLabel],
+          submenuItems: buildThemeChoicesForGroup(activeProjectGroup.key, activeMembers, true),
+          run: () => {},
+        });
+        const activeThemeState = projectGroupThemeState(activeMembers);
+        if (activeThemeState.kind !== "default") {
+          actions.push({
+            key: "projectThemeReset",
+            kind: "action",
+            icon: "arrow.uturn.backward",
+            title: gt`Reset ${{ project: activeLabel }} to app theme`,
+            searchTerms: ["reset project theme", "clear project theme", "app default", activeLabel],
+            run: () => applyGroupTheme(activeMembers, null),
+          });
+        }
+      }
+    }
+    const themeableGroups = pickableGroups.filter((group) =>
+      canThemeMembers(group.members.map((member) => member.project)),
+    );
+    if (themeableGroups.length > 0) {
+      actions.push({
+        key: "projectThemeAny",
+        kind: "submenu",
+        icon: "paintbrush",
+        title: gt`Set theme for a project…`,
+        searchTerms: ["project theme", "window theme", "theme", "colors", "configure"],
+        submenuItems: themeableGroups.map((group) => {
+          const groupMembers = group.members.map((member) => member.project);
+          const groupLabel = deriveProjectGroupLabel({
+            groupKey: group.key,
+            representative: group.representative,
+            members: groupMembers,
+          });
+          const state = projectGroupThemeState(groupMembers);
+          const currentLabel =
+            state.kind === "mixed"
+              ? gt`Mixed`
+              : state.kind === "default"
+                ? gt`App theme`
+                : (themeOptions.find((option) => option.id === state.themeId)?.label ??
+                  state.themeId);
+          return {
+            key: `projectThemePick:${group.key}`,
+            kind: "submenu" as const,
+            project: group.representative,
+            title: groupLabel,
+            detail: currentLabel,
+            searchTerms: [groupLabel, currentLabel],
+            submenuItems: buildThemeChoicesForGroup(group.key, groupMembers, false),
+            run: () => {},
+          };
+        }),
+        run: () => {},
+      });
+    }
+    actions.push({
+      key: "toggleProjectThemes",
+      kind: "action",
+      icon: "paintbrush",
+      title: projectThemesEnabled ? gt`Turn off project themes` : gt`Turn on project themes`,
+      searchTerms: ["project themes", "window themes", "toggle project themes", "theme"],
+      run: () => setProjectThemesEnabled(!projectThemesEnabled),
+    });
     if (activeProject) {
       actions.unshift({
         key: "newThread",
@@ -695,16 +878,23 @@ export function CommandPalette(props: {
     canMoveThreads,
     canMoveWorkspace,
     navigation,
+    projectGroupingSettings,
+    projectThemesEnabled,
     projects,
+    publishedThemes,
     sidebarOrderedProjects,
     runCommand,
     savePreferences,
     savedConnectionsById,
     selectDetail,
+    serverConfigs,
+    setProjectThemesEnabled,
     startTriage,
     threads,
     triageEnvironmentId,
+    updateProject,
     gt,
+    m,
   ]);
   const rankedMessageKeys = useMemo(() => {
     const subjectByKey = new Map(
@@ -742,9 +932,17 @@ export function CommandPalette(props: {
     [messageOrder.keys, messageOrder.shown],
   );
   const activeSubmenuEntry = submenuStack.at(-1) ?? null;
-  const activeSubmenuItem = activeSubmenuEntry
-    ? items.find((item) => item.key === activeSubmenuEntry.key && item.kind === "submenu")
-    : undefined;
+  const activeSubmenuItem = useMemo(() => {
+    if (submenuStack.length === 0) return undefined;
+    let level: ReadonlyArray<CommandPaletteItem> = items;
+    let found: CommandPaletteItem | undefined;
+    for (const entry of submenuStack) {
+      found = level.find((item) => item.key === entry.key && item.kind === "submenu");
+      if (!found?.submenuItems) return undefined;
+      level = found.submenuItems;
+    }
+    return found;
+  }, [items, submenuStack]);
   const results = useMemo(() => {
     if (activeSubmenuItem?.submenuItems) {
       return filterCommandPaletteSubmenuItems(activeSubmenuItem.submenuItems, query);

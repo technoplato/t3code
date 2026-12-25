@@ -6,8 +6,15 @@ import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { create } from "zustand";
 
 import { isElectron } from "./env";
-import { readAppliedThemeCss, subscribeThemeCss } from "./themeCss";
+import { clearSyncedWindowChrome, syncBrowserChromeTheme } from "./hooks/useTheme";
 import { trackPenPresses } from "./lib/pressPointer";
+import {
+  applyThemePalette,
+  resolveWindowChrome,
+  type ThemeAppearance,
+  type ThemeDefinition,
+} from "./themePalette";
+import { resolvePopoutWindowThemeSync } from "./windowTheme";
 
 export interface ThreadPopout {
   readonly key: string;
@@ -21,6 +28,12 @@ export interface ThreadPopout {
   readonly popups: HTMLElement;
   /** The chat, which `openThreadPopout` loads before it lists the window. */
   readonly ChatView: typeof import("./components/ChatView").default;
+  /** Repaints this pop-out's document with its own project or app theme. */
+  readonly applyTheme: (theme: {
+    readonly themeId: string;
+    readonly appearance: ThemeAppearance;
+    readonly definition?: ThemeDefinition | null;
+  }) => void;
   readonly stopMirroringStyles: () => void;
 }
 
@@ -149,12 +162,33 @@ function windowControlsOverlayOf(view: Window | null): WindowControlsOverlay | u
 }
 
 /**
- * Copies this page's styles and root attributes into `child`, and keeps them current. The `wco`
- * class is the child's own: each window reports whether its native buttons cover its page.
+ * Copies this page's styles and non-theme root attributes into `child`, and keeps them current.
+ * Theme variables, `data-theme-id`, `dark`, and theme CSS stay independent per pop-out window.
  */
-function mirrorDocumentStyles(child: Document): () => void {
+function mirrorDocumentStyles(
+  child: Document,
+  initialTheme: {
+    readonly themeId: string;
+    readonly appearance: ThemeAppearance;
+    readonly definition?: ThemeDefinition | null;
+  },
+): {
+  readonly applyTheme: (theme: {
+    readonly themeId: string;
+    readonly appearance: ThemeAppearance;
+    readonly definition?: ThemeDefinition | null;
+  }) => void;
+  readonly stop: () => void;
+} {
   const copies = new Map<Node, Node>();
   const overlay = windowControlsOverlayOf(child.defaultView);
+  let ownTheme = initialTheme;
+  const applyOwnTheme = () => {
+    const themePref = ownTheme.themeId === "t3-code" ? ownTheme.appearance : ownTheme.themeId;
+    applyThemePalette(themePref, ownTheme.appearance, child);
+    child.documentElement.classList.toggle("dark", ownTheme.appearance === "dark");
+    syncBrowserChromeTheme(child);
+  };
   const syncHead = () => {
     const sources = document.head.querySelectorAll('style, link[rel="stylesheet"]');
     const live = new Set<Node>(sources);
@@ -181,26 +215,25 @@ function mirrorDocumentStyles(child: Document): () => void {
       child.documentElement.setAttribute(name, source.getAttribute(name) ?? "");
     }
     child.documentElement.classList.toggle("wco", overlay?.visible === true);
+    applyOwnTheme();
   };
   syncHead();
   syncRoot();
-  // A theme's own CSS is a constructed sheet, which only the document that made it can use.
-  const view = child.defaultView;
-  const themeCopy = view ? new view.CSSStyleSheet() : null;
-  const syncThemeCss = () => themeCopy?.replaceSync(readAppliedThemeCss());
-  if (themeCopy) child.adoptedStyleSheets = [themeCopy];
-  syncThemeCss();
-  const stopThemeCss = subscribeThemeCss(syncThemeCss);
   const headObserver = new MutationObserver(syncHead);
   headObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
   const rootObserver = new MutationObserver(syncRoot);
   rootObserver.observe(document.documentElement, { attributes: true });
   overlay?.addEventListener("geometrychange", syncRoot);
-  return () => {
-    headObserver.disconnect();
-    rootObserver.disconnect();
-    overlay?.removeEventListener("geometrychange", syncRoot);
-    stopThemeCss();
+  return {
+    applyTheme: (nextTheme) => {
+      ownTheme = nextTheme;
+      applyOwnTheme();
+    },
+    stop: () => {
+      headObserver.disconnect();
+      rootObserver.disconnect();
+      overlay?.removeEventListener("geometrychange", syncRoot);
+    },
   };
 }
 
@@ -294,16 +327,22 @@ export async function openThreadPopout(
   try {
     openedPopouts += 1;
     const name = `t3-thread-popout:${openedPopouts}`;
+    const initialTheme = resolvePopoutWindowThemeSync(threadRef);
+    const initialChrome = resolveWindowChrome(
+      initialTheme.themeId === "t3-code" ? initialTheme.appearance : initialTheme.themeId,
+      initialTheme.appearance,
+    );
+    await window.desktopBridge?.setWindowChrome?.({ popout: name, chrome: initialChrome });
     await window.desktopBridge?.allowThreadPopout(name);
     if (cancelled) return true;
     const child = window.open("about:blank", name, "popup");
     if (child === null) return false;
     makeNodesWithThisDocument(child.document);
     trackPenPresses(child.document);
-    const stopMirroringDocument = mirrorDocumentStyles(child.document);
+    const styleMirror = mirrorDocumentStyles(child.document, initialTheme);
     const stopTrackingWindowButtons = trackWindowButtons(child.document, name);
     const stopMirroringStyles = () => {
-      stopMirroringDocument();
+      styleMirror.stop();
       stopTrackingWindowButtons();
     };
     pending = { window: child, stopMirroringStyles };
@@ -330,6 +369,7 @@ export async function openThreadPopout(
       chat: createPopoutContainer(child.document),
       popups: createPopoutContainer(child.document),
       ChatView: ready[0].ChatView,
+      applyTheme: styleMirror.applyTheme,
       stopMirroringStyles,
     };
     // The user closing the window returns the thread to the main window.
@@ -389,5 +429,6 @@ export function closeThreadPopout(threadRef: ScopedThreadRef): void {
     };
   });
   popout.stopMirroringStyles();
+  clearSyncedWindowChrome(popout.name);
   popout.window.close();
 }

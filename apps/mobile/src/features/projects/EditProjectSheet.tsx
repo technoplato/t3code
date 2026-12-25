@@ -3,6 +3,7 @@ import {
   buildProjectGroups,
   deriveProjectGroupLabel,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { projectGroupThemeState } from "@t3tools/client-runtime/state/project-theme";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -27,6 +28,7 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
+import { MOBILE_THEME_OPTIONS } from "../../lib/mobileTheme";
 import {
   firstProjectEmoji,
   isValidMobileProjectMonogram,
@@ -34,11 +36,19 @@ import {
   MOBILE_PROJECT_LUCIDE_ICON_OPTIONS,
   projectIconColorClassNames,
 } from "../../lib/projectIcon";
-import { useProjects } from "../../state/entities";
+import { useProjects, useServerConfigs } from "../../state/entities";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import { projectEnvironment } from "../../state/projects";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  useAppearancePreferences,
+  usePublishedEnvironmentThemes,
+} from "../settings/appearance/AppearancePreferencesProvider";
+import {
+  mobileThemeDisplayName,
+  PreviewOrb,
+} from "../settings/appearance/sections/ThemeAppearanceSection";
 
 export type EditProjectSheetParams = {
   readonly environmentId: string;
@@ -166,9 +176,20 @@ function EditProjectSheetBody(props: {
   const insets = useSafeAreaInsets();
   const barOverlap = useBarOverlap();
   const { representative, members, displayName } = props;
+  const { themeAppearance, themeId: appThemeId } = useAppearancePreferences();
+  const publishedThemes = usePublishedEnvironmentThemes();
+  const serverConfigs = useServerConfigs();
   const initialIcon = representative.projectIcon ?? null;
+  const initialThemeState = projectGroupThemeState(members);
+  const initialThemeId = initialThemeState.kind === "uniform" ? initialThemeState.themeId : null;
+  const canTheme = members.every(
+    (member) =>
+      serverConfigs.get(member.environmentId)?.environment.capabilities.projectThemes === true,
+  );
 
   const [draftName, setDraftName] = useState(displayName);
+  const [draftThemeId, setDraftThemeId] = useState<string | null>(initialThemeId);
+  const [themeDirty, setThemeDirty] = useState(false);
   const [activeTab, setActiveTab] = useState<IconEditorTab>(() => initialTabForIcon(initialIcon));
   const [draftIcon, setDraftIcon] = useState<ProjectIconOverride | null>(initialIcon);
   const [resetToAuto, setResetToAuto] = useState(false);
@@ -196,8 +217,19 @@ function EditProjectSheetBody(props: {
   const nameChanged = trimmedName.length > 0 && trimmedName !== displayName;
   const iconChanged =
     !iconsEqual(draftIcon, initialIcon) || (resetToAuto && representative.faviconPath != null);
+  const themeChanged =
+    canTheme && (initialThemeState.kind === "mixed" ? themeDirty : draftThemeId !== initialThemeId);
   const hasCustomIcon = draftIcon !== null || (!resetToAuto && representative.faviconPath != null);
-  const canSave = !isSaving && trimmedName.length > 0 && (nameChanged || iconChanged);
+  const canSave =
+    !isSaving && trimmedName.length > 0 && (nameChanged || iconChanged || themeChanged);
+
+  const themeOptions: ReadonlyArray<{ readonly id: string; readonly label: string }> = [
+    ...MOBILE_THEME_OPTIONS.filter((option) => option.id !== "material-you").map((option) => ({
+      id: option.id,
+      label: mobileThemeDisplayName(option, m),
+    })),
+    ...publishedThemes.map((theme) => ({ id: theme.id, label: theme.label })),
+  ];
 
   const selectEmoji = (emoji: string) => {
     void Haptics.selectionAsync();
@@ -258,6 +290,7 @@ function EditProjectSheetBody(props: {
                   ...(resetToAuto ? { faviconPath: null } : {}),
                 }
               : {}),
+            ...(themeChanged ? { themeId: draftThemeId } : {}),
           },
         });
         if (result._tag === "Failure") {
@@ -353,6 +386,101 @@ function EditProjectSheetBody(props: {
             returnKeyType="done"
             editable={!isSaving}
           />
+        </View>
+
+        {/* Project theme */}
+        <View className="gap-2.5">
+          <View className="flex-row items-center justify-between px-1">
+            <Text className="text-xs font-t3-semibold uppercase tracking-wide text-foreground-muted">
+              <T>Window theme</T>
+            </Text>
+            {canTheme &&
+            (draftThemeId !== null || (initialThemeState.kind === "mixed" && !themeDirty)) ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={isSaving}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setDraftThemeId(null);
+                  setThemeDirty(true);
+                }}
+                className="rounded-full px-2 py-1 active:opacity-60"
+              >
+                <Text className="text-xs font-t3-medium text-primary">
+                  <T>Use app theme</T>
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+          {!canTheme ? (
+            <Text className="px-1 text-xs text-foreground-muted">
+              <T>Update the connected server to set per-project themes.</T>
+            </Text>
+          ) : (
+            <View className="flex-row flex-wrap gap-2">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{
+                  selected:
+                    (initialThemeState.kind !== "mixed" || themeDirty) && draftThemeId === null,
+                  disabled: isSaving,
+                }}
+                disabled={isSaving}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setDraftThemeId(null);
+                  setThemeDirty(true);
+                }}
+                className={cn(
+                  "min-h-11 flex-row items-center gap-2 rounded-xl border px-3 py-2",
+                  (initialThemeState.kind !== "mixed" || themeDirty) && draftThemeId === null
+                    ? "border-primary bg-primary/15"
+                    : "border-border bg-card active:opacity-70",
+                )}
+              >
+                <PreviewOrb
+                  appearance={themeAppearance}
+                  small
+                  themeId={appThemeId}
+                  extraThemes={publishedThemes}
+                />
+                <Text className="text-sm font-t3-medium text-foreground">
+                  {initialThemeState.kind === "mixed" && !themeDirty ? gt`Mixed` : gt`App theme`}
+                </Text>
+              </Pressable>
+              {themeOptions.map((option) => {
+                const selected =
+                  (initialThemeState.kind !== "mixed" || themeDirty) && draftThemeId === option.id;
+                return (
+                  <Pressable
+                    key={option.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected, disabled: isSaving }}
+                    disabled={isSaving}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setDraftThemeId(option.id);
+                      setThemeDirty(true);
+                    }}
+                    className={cn(
+                      "min-h-11 flex-row items-center gap-2 rounded-xl border px-3 py-2",
+                      selected
+                        ? "border-primary bg-primary/15"
+                        : "border-border bg-card active:opacity-70",
+                    )}
+                  >
+                    <PreviewOrb
+                      appearance={themeAppearance}
+                      small
+                      themeId={option.id}
+                      extraThemes={publishedThemes}
+                    />
+                    <Text className="text-sm font-t3-medium text-foreground">{option.label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
         </View>
 
         {/* Project icon */}
