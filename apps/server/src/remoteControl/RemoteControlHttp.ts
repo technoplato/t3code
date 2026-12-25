@@ -11,6 +11,7 @@ import {
   DESKTOP_APP_ACTIVATION_PROTOCOL_VERSION,
   DesktopAppControlCommand,
 } from "@t3tools/contracts/desktopAppActivation";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -26,7 +27,7 @@ import {
   failEnvironmentInternal,
   failEnvironmentScopeRequired,
 } from "../auth/http.ts";
-import { isDirectRouteRequest } from "../auth/utils.ts";
+import { deriveAuthClientMetadata, isDirectRouteRequest } from "../auth/utils.ts";
 import * as ServerConfig from "../config.ts";
 
 const REMOTE_CONTROL_STATUS_PATH = "/api/remote-control/status";
@@ -55,6 +56,12 @@ const MAX_TIMEOUT_MS = 120_000;
 const HID_IDLE_GATE_SECONDS = 900;
 
 /** CUA tools that only read state or manage off-screen virtual displays (never hijack user HID). */
+const T3_READ_ONLY_COMMANDS: ReadonlySet<DesktopAppControlCommand> = new Set([
+  "status",
+  "list-threads",
+  "read-latest",
+]);
+
 const CUA_READ_ONLY_OR_VIRTUAL_TOOLS: ReadonlySet<string> = new Set([
   "check_permissions",
   "get_screen_size",
@@ -128,6 +135,65 @@ export function checkHidIdleGate(input: {
   }
   return { allowed: true };
 }
+
+const REMOTE_CONTROL_LOG_FILE = "remote-control-log.jsonl";
+const REMOTE_CONTROL_LOG_KEEP_MS = 7 * 24 * 60 * 60 * 1_000;
+
+export interface RemoteControlLogEntry {
+  readonly at: string;
+  readonly route: "t3" | "cua";
+  /** Name only: arguments can hold typed text. */
+  readonly command: string;
+  readonly allowed: boolean;
+  readonly idleSeconds: number | null;
+  readonly explicitUserRequest: boolean;
+  readonly callerAddress: string | null;
+  readonly callerAgent: string | null;
+  readonly sessionId: string;
+}
+
+/** One line per call that can change something, so input on this Mac has a caller for a week. */
+export function appendRemoteControlLog(stateDir: string, entry: RemoteControlLogEntry): void {
+  const path = NodePath.join(stateDir, REMOTE_CONTROL_LOG_FILE);
+  try {
+    const cutoff = new Date(Date.parse(entry.at) - REMOTE_CONTROL_LOG_KEEP_MS).toISOString();
+    const lines = NodeFS.existsSync(path)
+      ? NodeFS.readFileSync(path, "utf8").split("\n").filter(Boolean)
+      : [];
+    const isKept = (line: string) =>
+      ((tryParseJson(line) as { readonly at?: string } | null)?.at ?? "") >= cutoff;
+    const oldest = lines[0];
+    if (oldest !== undefined && !isKept(oldest)) {
+      const kept = lines.filter(isKept).map((line) => `${line}\n`);
+      NodeFS.writeFileSync(path, kept.join(""), { mode: 0o600 });
+    }
+    NodeFS.appendFileSync(path, `${encodeUnknownJson(entry)}\n`, { mode: 0o600 });
+  } catch {
+    // A full disk must not stop remote control.
+  }
+}
+
+const recordRemoteControlCall = Effect.fnUntraced(function* (
+  caller: {
+    readonly request: HttpServerRequest.HttpServerRequest;
+    readonly session: EnvironmentAuth.AuthenticatedSession;
+  },
+  call: Pick<
+    RemoteControlLogEntry,
+    "route" | "command" | "allowed" | "idleSeconds" | "explicitUserRequest"
+  >,
+) {
+  const config = yield* ServerConfig.ServerConfig;
+  const now = yield* DateTime.now;
+  const client = deriveAuthClientMetadata({ request: caller.request });
+  appendRemoteControlLog(config.stateDir, {
+    at: DateTime.formatIso(now),
+    ...call,
+    callerAddress: client.ipAddress ?? null,
+    callerAgent: client.userAgent ?? null,
+    sessionId: caller.session.sessionId,
+  });
+});
 
 function socketPathForTempDir(
   tempDir: string,
@@ -493,7 +559,8 @@ const layerT3ControlRoute = HttpRouter.add(
   REMOTE_CONTROL_T3_PATH,
   wrapAuthErrors(
     Effect.gen(function* () {
-      const { request } = yield* authenticateTailnetOperateRoute();
+      const caller = yield* authenticateTailnetOperateRoute();
+      const { request } = caller;
       if (!isDirectRouteRequest(request)) {
         return forbiddenNonDirectResponse();
       }
@@ -512,6 +579,15 @@ const layerT3ControlRoute = HttpRouter.add(
       }
 
       const body = decoded.success;
+      if (!T3_READ_ONLY_COMMANDS.has(body.command) || body.focusWindow === true) {
+        yield* recordRemoteControlCall(caller, {
+          route: "t3",
+          command: body.command,
+          allowed: true,
+          idleSeconds: readMacHidIdleSeconds(),
+          explicitUserRequest: false,
+        });
+      }
       const result = yield* Effect.tryPromise({
         try: () =>
           sendDesktopControlSocketCommand({
@@ -605,7 +681,8 @@ const layerCuaCallRoute = HttpRouter.add(
   REMOTE_CONTROL_CUA_CALL_PATH,
   wrapAuthErrors(
     Effect.gen(function* () {
-      const { request } = yield* authenticateTailnetOperateRoute();
+      const caller = yield* authenticateTailnetOperateRoute();
+      const { request } = caller;
       if (!isDirectRouteRequest(request)) {
         return forbiddenNonDirectResponse();
       }
@@ -638,6 +715,15 @@ const layerCuaCallRoute = HttpRouter.add(
           : { explicitUserRequest: body.explicitUserRequest }),
         idleSeconds,
       });
+      if (isCuaToolMutatingForeground(body.tool)) {
+        yield* recordRemoteControlCall(caller, {
+          route: "cua",
+          command: body.tool,
+          allowed: gate.allowed,
+          idleSeconds,
+          explicitUserRequest: body.explicitUserRequest === true,
+        });
+      }
       if (!gate.allowed) {
         return HttpServerResponse.jsonUnsafe(
           {
