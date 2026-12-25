@@ -414,6 +414,49 @@ function liveActivityAggregateSignature(aggregate: DirectLiveActivityAggregate):
   });
 }
 
+type LiveActivityChange = "first" | "count" | "rows" | "order" | "status" | "title" | "none";
+
+/** What the panel shows differently from the last update it was sent. */
+function liveActivityChanges(
+  previousSignature: string | null,
+  aggregate: DirectLiveActivityAggregate,
+): ReadonlyArray<LiveActivityChange> {
+  if (previousSignature === null) return ["first"];
+  let previous: { readonly activeCount: number; readonly activities: ReadonlyArray<Array<string>> };
+  try {
+    previous = JSON.parse(previousSignature);
+  } catch {
+    return ["first"];
+  }
+  const changes: Array<LiveActivityChange> = [];
+  if (previous.activeCount !== aggregate.activeCount) changes.push("count");
+  const before = new Map(previous.activities.map((row) => [row[0], row]));
+  const kept = aggregate.activities.filter((row) => before.has(row.threadId));
+  if (kept.length !== aggregate.activities.length || kept.length !== before.size) {
+    changes.push("rows");
+  }
+  const keptIds = new Set<string>(kept.map((row) => row.threadId));
+  const keptBefore = previous.activities.filter((row) => keptIds.has(row[0]!));
+  if (kept.some((row, index) => row.threadId !== keptBefore[index]?.[0])) changes.push("order");
+  if (
+    kept.some((row) => {
+      const old = before.get(row.threadId)!;
+      return old[1] !== row.phase || old[2] !== row.status;
+    })
+  ) {
+    changes.push("status");
+  }
+  if (
+    kept.some((row) => {
+      const old = before.get(row.threadId)!;
+      return old[3] !== row.threadTitle || old[4] !== row.projectTitle;
+    })
+  ) {
+    changes.push("title");
+  }
+  return changes.length === 0 ? ["none"] : changes;
+}
+
 function collectPendingSubagentRequestsByTopLevelThread(
   shells: ReadonlyArray<OrchestrationV2ThreadShell>,
 ): ReadonlyMap<ThreadId, SubagentRequestAwareness> {
@@ -596,12 +639,26 @@ interface DirectPushLogEntry {
   }>;
 }
 
+/** One line per Live Activity push: each one makes the phone draw its card again, which costs battery. */
+interface DirectPushCardLogEntry {
+  readonly event: "card";
+  readonly action: "update" | "end";
+  readonly why: ReadonlyArray<LiveActivityChange>;
+  readonly activeCount: number;
+  readonly rows: number;
+  readonly deviceId: string;
+  readonly label: string;
+  readonly ok: boolean;
+  readonly reason: string | null;
+  readonly sentAt: string;
+}
+
 const formatEpochMs = (epochMs: number) => DateTime.formatIso(DateTime.makeUnsafe(epochMs));
 
 const logDevices = (outcomes: ReadonlyArray<DirectPushDeliveryOutcome>) =>
   outcomes.map(({ deviceId, label, ok, reason }) => ({ deviceId, label, ok, reason }));
 
-function appendPushLog(logPath: string, entry: DirectPushLogEntry): void {
+function appendPushLog(logPath: string, entry: DirectPushLogEntry | DirectPushCardLogEntry): void {
   try {
     NodeFS.appendFileSync(logPath, `${JSON.stringify(entry)}\n`, {
       encoding: "utf8",
@@ -883,6 +940,13 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
         priority: "10",
         payload,
       });
+      logCard(
+        "end",
+        liveActivityChanges(input.device.liveActivityLastSignature, input.aggregate),
+        input.aggregate,
+        outcome,
+        input.nowMs,
+      );
       if (outcome.ok) {
         const current = state.devices[input.device.deviceId];
         if (current && current.liveActivityToken === token) {
@@ -905,6 +969,26 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       return outcome;
     },
   );
+
+  const logCard = (
+    action: DirectPushCardLogEntry["action"],
+    why: DirectPushCardLogEntry["why"],
+    aggregate: DirectLiveActivityAggregate,
+    outcome: DirectPushDeliveryOutcome,
+    nowMs: number,
+  ) =>
+    appendPushLog(logPath, {
+      event: "card",
+      action,
+      why,
+      activeCount: aggregate.activeCount,
+      rows: aggregate.activities.length,
+      deviceId: outcome.deviceId,
+      label: outcome.label,
+      ok: outcome.ok,
+      reason: outcome.reason,
+      sentAt: formatEpochMs(nowMs),
+    });
 
   const liveActivityThreads = threads.listActiveShellIndex().pipe(
     Effect.flatMap((index) =>
@@ -994,6 +1078,13 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
             payload,
           });
           outcomes.push(outcome);
+          logCard(
+            "update",
+            liveActivityChanges(device.liveActivityLastSignature, aggregate),
+            aggregate,
+            outcome,
+            nowMs,
+          );
           if (outcome.ok) {
             const current = state.devices[device.deviceId];
             if (current && current.liveActivityToken === liveToken) {

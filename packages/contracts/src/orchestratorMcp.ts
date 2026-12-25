@@ -369,6 +369,21 @@ export const OrchestratorMcpTaskCancelResult = Schema.Struct({
 });
 export type OrchestratorMcpTaskCancelResult = typeof OrchestratorMcpTaskCancelResult.Type;
 
+export const OrchestratorMcpTaskQuietInput = Schema.Struct({
+  taskId: Schema.optional(NodeId).annotate({
+    description: "A task you started. Omit it, as a delegate, for your own current turn.",
+  }),
+  quiet: Schema.Boolean,
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+});
+export type OrchestratorMcpTaskQuietInput = typeof OrchestratorMcpTaskQuietInput.Type;
+
+export const OrchestratorMcpTaskQuietResult = Schema.Struct({
+  quiet: Schema.Boolean,
+  reach: Schema.Literals(["this_turn", "every_later_turn"]),
+});
+export type OrchestratorMcpTaskQuietResult = typeof OrchestratorMcpTaskQuietResult.Type;
+
 export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
   prompt: Schema.optional(OrchestratorMcpPrompt),
   title: Schema.optional(OrchestratorMcpTitle),

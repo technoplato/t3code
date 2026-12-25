@@ -266,9 +266,9 @@ describe("UsageLimitsPooled account order", () => {
       windowOrder: { claudeAgent: ["weekly:seven_day", "session:five_hour"] },
     });
 
-    // Drag Cursor provider up onto Claude provider.
+    // Drag the Grok Build section (driver "cursor") up onto Claude provider.
     const cursorHandle = screen
-      .getByRole("button", { name: "Reorder Cursor" })
+      .getByRole("button", { name: "Reorder Grok Build" })
       .element() as HTMLElement;
     const claudeHandle = screen
       .getByRole("button", { name: "Reorder Claude" })

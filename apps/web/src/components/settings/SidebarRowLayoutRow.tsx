@@ -821,6 +821,7 @@ function PreviewSidebar(props: { layout: SidebarRowLayout }) {
                 onThreadClick={noop}
                 onThreadActivate={noop}
                 onStartRename={noop}
+                onThreadDoubleClick={noop}
                 onRenameTitleChange={noop}
                 onCommitRename={noop}
                 onCancelRename={noop}

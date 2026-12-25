@@ -78,6 +78,45 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
   });
 }
 
+describe("buildNestedSearchItems", () => {
+  // regression: "Hide thinking" lost its first letters to the submenu's prefix and read "ing"
+  it("gives a prefix only to titles that start with it", () => {
+    const child = (value: string, title: string, nestedTitle?: string) => ({
+      kind: "action" as const,
+      value,
+      title,
+      ...(nestedTitle === undefined ? {} : { nestedTitle }),
+      searchTerms: [title],
+      icon: null,
+      run: async () => undefined,
+    });
+    const items = buildNestedSearchItems(
+      [
+        {
+          kind: "submenu",
+          value: "thinking",
+          title: "Thinking",
+          searchTerms: [],
+          icon: null,
+          addonIcon: null,
+          groups: [
+            {
+              value: "thinking",
+              label: "Thinking",
+              items: [child("hidden", "Hidden", "Hide thinking"), child("other", "Other")],
+            },
+          ],
+        },
+      ],
+      "hide",
+    );
+    expect(items.map(({ title, titlePrefix }) => ({ title, titlePrefix }))).toEqual([
+      { title: "Hide thinking", titlePrefix: undefined },
+      { title: "Thinking: Other", titlePrefix: "Thinking: " },
+    ]);
+  });
+});
+
 describe("buildThreadActionItems", () => {
   it("keeps threads apart when two environments share a thread ID", async () => {
     const local = makeThread();
@@ -97,6 +136,22 @@ describe("buildThreadActionItems", () => {
     const remoteItem = items.find((item) => item.description === "Remote project · Current thread");
     await remoteItem?.run();
     expect(runThread).toHaveBeenCalledWith(remote);
+  });
+
+  it("opens a new window only where the caller can make one", () => {
+    const thread = makeThread();
+    const input = { threads: [thread], projectByKey: new Map(), icon: null };
+    const runThread = vi.fn(async () => {});
+    const runThreadInNewWindow = vi.fn();
+    const onOpened = vi.fn();
+
+    const [withoutWindows] = buildThreadActionItems({ ...input, runThread });
+    expect(withoutWindows?.runInNewWindow).toBeUndefined();
+
+    const [withWindows] = buildThreadActionItems({ ...input, runThread, runThreadInNewWindow });
+    withWindows?.runInNewWindow?.(onOpened);
+    expect(runThreadInNewWindow).toHaveBeenCalledWith(thread, onOpened);
+    expect(runThread).not.toHaveBeenCalled();
   });
 
   it("ranks thread title matches ahead of contextual project-name matches", () => {

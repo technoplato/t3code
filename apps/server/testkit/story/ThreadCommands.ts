@@ -580,6 +580,24 @@ export const Thread = {
       }),
     ),
 
+  /** `task` marks the child's newest task, as the child does itself; `child` every later one. */
+  quietDelegated: (
+    parentThreadId: ThreadId,
+    child: ThreadId,
+    input: { readonly quiet: boolean; readonly reach: "task" | "child" },
+  ): CommandBuilder =>
+    delegatedTaskCommand("quiet", parentThreadId, child, (ctx, projection, taskId) => {
+      const childThreadId = projection.subagents.find((task) => task.id === taskId)?.childThreadId;
+      const newest = projection.subagents.findLast((task) => task.childThreadId === childThreadId);
+      return Effect.succeed({
+        type: "delegated_task.quiet" as const,
+        commandId: ctx.nextCommandId("quiet-delegated"),
+        parentThreadId: projection.thread.id,
+        taskId: newest?.id ?? taskId,
+        ...input,
+      });
+    }),
+
   respond: (
     threadId: ThreadId,
     requestId: string,
@@ -847,7 +865,7 @@ export const Thread = {
 };
 
 function delegatedTaskCommand(
-  action: "acknowledge" | "dispose",
+  action: "acknowledge" | "dispose" | "quiet",
   parentThreadId: ThreadId,
   child: ThreadId | number,
   build: (

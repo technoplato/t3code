@@ -904,6 +904,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "delegated_task.remote.start":
     case "delegated_task.remote.stop":
     case "delegated_task.wake-policy":
+    case "delegated_task.quiet":
     case "delegated_task.completion-delivery.acknowledge":
     case "delegated_task.completion-delivery.dispose":
     case "thread.created.record":
@@ -2300,6 +2301,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.catchCause(() => Effect.succeed(true)),
     );
   });
+
+  // A job the agent detached, such as `nohup … &`, is in no roster, and closing the process ends
+  // it. Only a finished delegate's own releases wait on it; a Stop or a provider switch still
+  // closes. Callers hold thread locks, so a slow read counts as a job instead of being waited for.
+  const sessionHasJobEndingWithProcess = Effect.fn("Orchestrator.sessionHasJobEndingWithProcess")(
+    function* (providerSessionId: ProviderSessionId) {
+      const session = yield* providerSessions
+        .get(providerSessionId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      const probe = Option.getOrUndefined(session)?.hasJobsEndingWithProcess;
+      // A failed probe cannot confirm that the job ended.
+      return probe === undefined
+        ? false
+        : yield* probe.pipe(
+            Effect.timeoutOption("3 seconds"),
+            Effect.map(Option.getOrElse(() => true)),
+            Effect.catchCause(() => Effect.succeed(true)),
+          );
+    },
+  );
 
   // Runs in every command transaction; avoid reading thousands of finished leaf nodes.
   const readCommandProjection = (
@@ -7184,13 +7205,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         liveSessions,
         (session) =>
           Effect.gen(function* () {
-            // Delegates auto-settle as soon as the parent receives their result. Keep the
-            // copy available until idle expiry, just as when releasing the finished task.
+            // Delegates auto-settle as soon as the parent receives their result. Keep the copy
+            // and any job the agent detached until idle expiry, just as when releasing the
+            // finished task.
             if (
               origin === "auto-settle" &&
               isDelegatedAppThread(thread) &&
               !isProviderNativeSubagentThread(thread) &&
-              (yield* backgroundCompactions.forFollowUp(session.id, thread.activeProviderThreadId))
+              ((yield* backgroundCompactions.forFollowUp(
+                session.id,
+                thread.activeProviderThreadId,
+              )) ||
+                (yield* sessionHasJobEndingWithProcess(session.id)))
             )
               return;
             yield* emit(
@@ -12296,6 +12322,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: message.createdAt,
         payload: { ...run, delegatedTaskId: openFollowup.id },
       });
+      // The child called its last turn quiet; this one may have something to tell again.
+      if (openFollowup.quiet === true && original.quiet !== true) {
+        const { quiet: _quiet, ...task } = openFollowup;
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "subagent.updated",
+          threadId: parentThreadId,
+          ...(task.runId === null ? {} : { runId: task.runId }),
+          nodeId: task.id,
+          driver: task.driver,
+          occurredAt: message.createdAt,
+          payload: { ...task, updatedAt: message.createdAt },
+        });
+      }
       return;
     }
     const owner = followUpOwnerRun(parent.runs);
@@ -13218,6 +13260,64 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     return completionPlan.parentRun?.id;
   });
+
+  // Under the parent's lock like finalization, so a turn that ends now sees the mark or misses it whole.
+  const dispatchDelegatedTaskQuiet = Effect.fn("orchestrationV2.dispatch.delegatedTaskQuiet")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.quiet" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const { parentThreadId } = command;
+      const [named] = (yield* projectionStore
+        .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [command.taskId] })
+        .pipe(mapDispatchError(command))).subagents;
+      if (named === undefined || named.origin !== "app_owned" || named.childThreadId === null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Delegated task ${command.taskId} is not a task of thread ${parentThreadId} that runs here.`,
+        });
+      }
+      let tasks = [named];
+      if (command.reach === "child") {
+        const child = yield* projectionStore
+          .getThread(named.childThreadId)
+          .pipe(mapDispatchError(command));
+        const originalId = child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined;
+        // Follow-ups copy the original task; those still open were copied before this change.
+        tasks = (yield* projectionStore
+          .getThreadRecords(parentThreadId, ["subagents"], {
+            subagentChildThreadIds: [named.childThreadId],
+          })
+          .pipe(mapDispatchError(command))).subagents.filter(
+          (task) => task.origin === "app_owned" && (task.id === originalId || task.result === null),
+        );
+      }
+      const now = yield* DateTime.now;
+      const emitEvent = emit(events, command);
+      for (const { quiet: _quiet, ...task } of tasks) {
+        yield* emitEvent({
+          type: "subagent.updated",
+          threadId: parentThreadId,
+          ...(task.runId === null ? {} : { runId: task.runId }),
+          nodeId: task.id,
+          driver: task.driver,
+          providerInstanceId: task.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...task,
+            ...(command.quiet
+              ? { quiet: true as const }
+              : // A child started silent has no notes to bring back until its policy allows them.
+                task.completionWake === "never"
+                ? { completionWake: "always" as const }
+                : {}),
+            updatedAt: now,
+          },
+        });
+      }
+    },
+  );
 
   const dispatchCreatedThreadRecord = Effect.fn("orchestrationV2.dispatch.createdThreadRecord")(
     function* (
@@ -17995,7 +18095,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         offer: false,
       };
     }
-    if (input.task.completionWake === "never" || input.updatedTask.completionWake === "never") {
+    if (
+      input.task.completionWake === "never" ||
+      input.updatedTask.completionWake === "never" ||
+      (input.updatedTask.quiet === true && input.updatedTask.status === "completed")
+    ) {
       return {
         task: {
           ...input.updatedTask,
@@ -18201,6 +18305,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               })
             )
               continue;
+            // Nor is a job the agent detached; the idle timer releases the process once it exits.
+            if (yield* sessionHasJobEndingWithProcess(session.id)) continue;
             // A follow-up needs this process for its fork or installed summary. Idle expiry still applies.
             if (
               yield* backgroundCompactions.forFollowUp(
@@ -19832,6 +19938,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command,
           events,
         );
+        break;
+      case "delegated_task.quiet":
+        yield* dispatchDelegatedTaskQuiet(command, events);
         break;
       case "delegated_task.completion-delivery.acknowledge":
       case "delegated_task.completion-delivery.dispose":
