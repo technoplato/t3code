@@ -609,7 +609,7 @@ async function runLiveMobileWireProbe({
         NodeChildProcess.spawnSync(
           t3Bin,
           ["auth", "session", "revoke", "--base-dir", customHome, sessionId],
-          { encoding: "utf8", timeout: 15_000, env: { ...process.env, T3CODE_HOME: customHome } },
+          { encoding: "utf8", timeout: 30_000, env: { ...process.env, T3CODE_HOME: customHome } },
         );
       } catch {
         // best-effort cleanup
