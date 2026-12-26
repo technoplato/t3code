@@ -1,10 +1,14 @@
 export {
   T3UIKit,
+  type AttachmentCameraState,
   type AttachmentPickerOptions,
   type AttachmentPickResult,
   type ImageViewerItem,
   type PickedAttachment,
+  type RecentPhotoAsset,
 } from "./T3UIKit.nitro";
+export { CameraPreviewView } from "./CameraPreviewView.nitro";
+export { PhotoThumbnailView } from "./PhotoThumbnailView.nitro";
 export { ActivityIndicatorView } from "./ActivityIndicatorView.nitro";
 export { ShimmerView } from "./ShimmerView.nitro";
 export {

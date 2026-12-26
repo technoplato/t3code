@@ -341,6 +341,8 @@ const config: ExpoConfig = {
         "Allow T3 Code to connect to T3 Code servers on your local network or tailnet.",
       // Built with the iOS 27 SDK, only view controllers can hide or style the status bar.
       UIViewControllerBasedStatusBarAppearance: true,
+      NSPhotoLibraryUsageDescription:
+        "Allow T3 Code to show your recent photos so you can attach them quickly.",
       NSPhotoLibraryAddUsageDescription: "Allow T3 Code to save images to your photo library.",
       // System picture in picture needs background audio; silent read-cleanup pushes need remote-notification.
       UIBackgroundModes: ["audio", "remote-notification"],

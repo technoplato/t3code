@@ -463,9 +463,12 @@ async function loadImagePicker() {
   }
 }
 
+import type { PickedSheetItem } from "../features/attachments/attachmentSheetStore";
+
 export type ComposerMediaSource =
   | "library"
-  | { readonly captureMedia: (maxVideoBytes: number) => Promise<ImagePickerResult | null> };
+  | { readonly captureMedia: (maxVideoBytes: number) => Promise<ImagePickerResult | null> }
+  | { readonly sheetItems: ReadonlyArray<PickedSheetItem> };
 
 export async function removeTemporaryCapture(uri: string) {
   try {
@@ -514,6 +517,15 @@ export async function pickComposerMedia(input: {
   }
 
   const source = input.source ?? "library";
+  if (typeof source === "object" && "sheetItems" in source) {
+    return await prepareSheetAttachments(
+      source.sheetItems,
+      remainingSlots,
+      input.maxVideoBytes,
+      input.resizeImages,
+      input.acceptSelection,
+    );
+  }
   // Android pickers report background state; guard against deferred restarts mid-pick.
   const endHandoff = beginForegroundHandoff();
   let result: ImagePickerResult | null;
@@ -556,6 +568,118 @@ export async function pickComposerMedia(input: {
   } finally {
     if (source !== "library") {
       for (const asset of result.assets) await removeTemporaryCapture(asset.uri);
+    }
+  }
+}
+
+async function prepareSheetAttachments(
+  items: ReadonlyArray<PickedSheetItem>,
+  remainingSlots: number,
+  maxFileBytes: number | undefined,
+  resizeImages: boolean | undefined,
+  acceptSelection?: () => boolean,
+): Promise<{
+  readonly attachments: ReadonlyArray<DraftComposerAttachment>;
+  readonly error: string | null;
+}> {
+  const cleanupUris = items
+    .filter((item) => item.cleanupTemporary === true)
+    .map((item) => item.uri);
+  try {
+    if (acceptSelection?.() === false || items.length === 0) {
+      return { attachments: [], error: null };
+    }
+    const m = await getMessages();
+    const attachments: DraftComposerAttachment[] = [];
+    let error: string | null = null;
+    const mediaAssets: NonNullable<ImagePickerResult["assets"]> = [];
+    const documentItems: PickedSheetItem[] = [];
+
+    for (const item of items) {
+      if (item.kind === "document") {
+        documentItems.push(item);
+      } else {
+        mediaAssets.push({
+          uri: item.uri,
+          width: item.width ?? 0,
+          height: item.height ?? 0,
+          type: item.kind === "video" ? "video" : "image",
+          mimeType: item.mimeType,
+          fileName: item.name,
+          fileSize: item.size > 0 ? item.size : undefined,
+        });
+      }
+    }
+
+    if (mediaAssets.length > 0) {
+      const prepared = await prepareComposerMedia(
+        mediaAssets,
+        remainingSlots,
+        maxFileBytes,
+        resizeImages,
+      );
+      attachments.push(...prepared.attachments);
+      if (prepared.error) error = prepared.error;
+    }
+
+    if (documentItems.length > 0) {
+      const maxBytes =
+        maxFileBytes === undefined ? undefined : clampFileAttachmentUploadBytes(maxFileBytes);
+      for (const doc of documentItems) {
+        if (attachments.length >= remainingSlots) {
+          error = m(
+            msg`You can attach up to ${{ max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} attachments per message.`,
+          );
+          break;
+        }
+        const name = doc.name.trim().length > 0 ? doc.name : "file";
+        try {
+          const detectedImageMime = imageMimeType({ name, mimeType: doc.mimeType });
+          if (detectedImageMime !== null && doc.size <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+            const prepared = await prepareComposerMedia(
+              [
+                {
+                  uri: doc.uri,
+                  width: doc.width ?? 0,
+                  height: doc.height ?? 0,
+                  type: "image",
+                  mimeType: detectedImageMime,
+                  fileName: name,
+                  fileSize: doc.size > 0 ? doc.size : undefined,
+                },
+              ],
+              remainingSlots - attachments.length,
+              maxFileBytes,
+              resizeImages,
+            );
+            attachments.push(...prepared.attachments);
+            if (prepared.error) error = prepared.error;
+            continue;
+          }
+          if (maxBytes === undefined) {
+            error = m(msg("This server does not support file attachments."));
+            continue;
+          }
+          attachments.push(
+            await createComposerFileAttachment({
+              uri: doc.uri,
+              name,
+              mimeType: doc.mimeType || "application/octet-stream",
+              sizeBytes: doc.size > 0 ? doc.size : null,
+              maxBytes,
+            }),
+          );
+        } catch (cause) {
+          error = errorDisplayMessage(cause, m) ?? m(msg`Could not read '${{ name }}'.`);
+        }
+      }
+    }
+
+    return { attachments, error };
+  } finally {
+    await removeDocumentPickerCacheFiles(cleanupUris);
+    for (const uri of cleanupUris) {
+      await removeTemporaryCapture(uri);
     }
   }
 }

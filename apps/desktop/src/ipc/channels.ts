@@ -1,4 +1,6 @@
 export const PICK_FOLDER_CHANNEL = "desktop:pick-folder";
+export const LIST_RECENT_MEDIA_CHANNEL = "desktop:list-recent-media";
+export const READ_RECENT_MEDIA_FILE_CHANNEL = "desktop:read-recent-media-file";
 export const TO_LOCAL_BACKEND_PATH_CHANNEL = "desktop:to-local-backend-path";
 export const SET_NOTIFICATION_BADGE_CHANNEL = "desktop:set-notification-badge";
 export const PICK_PROJECT_FAVICON_CHANNEL = "desktop:pick-project-favicon";
