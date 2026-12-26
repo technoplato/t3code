@@ -1,14 +1,23 @@
 import type { MenuAction } from "@react-native-menu/menu";
+import { shouldOpenAttachmentDirectly } from "@t3tools/client-runtime/attachment-picker";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import { msg, useGT, useMessages } from "gt-react-native";
-import type { ReactNode } from "react";
-import { Pressable } from "react-native";
+import { type ReactNode, useSyncExternalStore } from "react";
+import { Pressable, View } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
 
-import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { HoverEffect } from "../../components/ui/HoverEffect";
 import { Menu } from "../../components/ui/Menu";
+import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import type { ComposerMediaSource } from "../../lib/composerImages";
 import { IS_RUNNING_ON_VISION } from "../../native/vision";
+import {
+  isAttachmentSheetAvailable,
+  openAttachmentSheet,
+  subscribeAttachmentSheet,
+  waitForAttachmentSheetDismissed,
+} from "../attachments/attachmentSheetStore";
 import { useComposerCamera } from "./ComposerCamera";
 
 const MEDIA_MENU_ACTIONS: MenuAction[] = [
@@ -33,6 +42,37 @@ export function ComposerAttachmentButton(props: {
   const { scale } = useAndroidControlSizing();
   const { camera, captureMedia } = useComposerCamera();
   const label = props.children ? gt`Add image` : gt`Add attachment`;
+  const attachmentSheetAvailable = useSyncExternalStore(
+    subscribeAttachmentSheet,
+    isAttachmentSheetAvailable,
+    () => false,
+  );
+  const directOpen = shouldOpenAttachmentDirectly({
+    attachmentSheetAvailable,
+    hasAnySource: true,
+  });
+
+  const handleOpenSheet = () => {
+    if (props.disabled) return;
+    void KeyboardController.dismiss();
+    const allowFiles = Boolean(props.supportsFiles && props.onPickFiles);
+    void openAttachmentSheet({
+      multiple: true,
+      maxFiles: PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+      allowFiles,
+      allowVideos: Boolean(props.supportsFiles),
+      allowSecret: Boolean(props.onAddSecret),
+    }).then(async (result) => {
+      if (result.items.length > 0) {
+        await props.onPickMedia({ sheetItems: result.items });
+      }
+      if (result.openSecretAfterDismiss && props.onAddSecret) {
+        await waitForAttachmentSheetDismissed();
+        props.onAddSecret();
+      }
+    });
+  };
+
   const button = props.children ?? (
     <Pressable
       accessibilityLabel={label}
@@ -44,6 +84,7 @@ export function ComposerAttachmentButton(props: {
           : "size-[44px] shrink-0 items-center justify-center rounded-full active:opacity-70 disabled:opacity-50"
       }
       disabled={props.disabled}
+      onPress={directOpen ? handleOpenSheet : undefined}
     >
       <HoverEffect
         shape="circle"
@@ -59,6 +100,17 @@ export function ComposerAttachmentButton(props: {
       />
     </Pressable>
   );
+
+  if (directOpen && !props.disabled) {
+    if (props.children) {
+      return (
+        <Pressable accessibilityLabel={label} accessibilityRole="button" onPress={handleOpenSheet}>
+          <View pointerEvents="none">{props.children}</View>
+        </Pressable>
+      );
+    }
+    return button;
+  }
 
   const actions = [
     ...MEDIA_MENU_ACTIONS,

@@ -1665,6 +1665,7 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
 
   // Step 3: Verify 3-device Apple profiles & build shared iOS/iPadOS/Vision Pro Release app.
   const appleTargets = selectedDevices.filter((d) => Boolean(d.udid));
+  let mobileArtifact = null;
   if (appleTargets.length > 0) {
     console.log(
       "[fleet] Step 3/4: Verifying 3-device Apple provisioning profiles & building mobile app...",
@@ -1672,7 +1673,6 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
     const profilesByBundleId = ensureThreeDeviceProfiles(allDevices, paths);
     const physicalMap = listPhysicalDevicesViaDevicectl();
 
-    let mobileArtifact;
     if (!opts.skipBuild && !opts.skipMobileBuild) {
       const currentVersions = [];
       for (const device of appleTargets) {
