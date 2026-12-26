@@ -102,7 +102,6 @@ import {
   attachmentSendBlockReason,
   type DraftAttachment,
   draftImportsPending,
-  pickDraftAttachments,
   previewDraftAttachments,
   readDraftAttachments,
   removeDraftAttachment,
@@ -167,6 +166,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
 import { openAttachment } from "../files/openAttachment.ts";
 import { AttachButton, AttachmentStrip, CompactAttachments } from "./AttachmentStrip.tsx";
+import { openAttachmentSheet } from "./AttachmentSheet.tsx";
 import { confirmSecurePaste, storePastedKeys } from "./composerSecret.ts";
 import { openComposerSecretSheet } from "./ComposerSecretSheet.tsx";
 import { fillPendingSecretRequest } from "./AgentRequestCards.tsx";
@@ -1751,14 +1751,13 @@ export const Composer = memo(function Composer(props: {
     <AttachButton
       size={BUTTON}
       enabled={editable}
-      supportsFiles={supportsFiles}
-      {...(canAddSecret ? { onAddSecret: addSecret } : {})}
-      onPick={(source) =>
-        void pickDraftAttachments({
-          key: draftKey,
+      onPress={() =>
+        openAttachmentSheet({
+          draftKey,
           environmentId,
-          source,
+          supportsFiles,
           readExistingCount: () => readQueuedEditAttachmentCount(props.threadRef, draftKey),
+          ...(canAddSecret ? { onAddSecret: addSecret } : {}),
         })
       }
     />

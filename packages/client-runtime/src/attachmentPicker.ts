@@ -1,0 +1,513 @@
+import { msg, part, plural, type M } from "gt-i18n";
+
+/** A tile that can be chosen: a library photo id, a captured photo id, or a desktop recent-media id. */
+export type SelectionId = string;
+
+export type CameraPosition = "back" | "front";
+
+/** `unavailable`: this device or build cannot read the library directly, so there is nothing to ask for. */
+export type PhotosAccess =
+  | "all"
+  | "limited"
+  | "denied"
+  | "restricted"
+  | "undetermined"
+  | "unavailable";
+
+export type CameraAccess = "granted" | "denied" | "restricted" | "undetermined" | "unavailable";
+
+export interface MediaAccess {
+  readonly photos: PhotosAccess;
+  readonly camera: CameraAccess;
+}
+
+export interface CameraState {
+  readonly status: "off" | "starting" | "running" | "paused" | "failed";
+  readonly position: CameraPosition;
+  readonly canFlip: boolean;
+  readonly reason: string | null;
+}
+
+export interface RecentPhoto {
+  readonly id: string;
+  /** Milliseconds since 1970; null when the library does not know. */
+  readonly createdAt: number | null;
+  readonly isScreenshot: boolean;
+}
+
+export interface PickedPhoto {
+  readonly uri: string;
+  readonly name: string;
+  readonly type: string;
+  readonly size: number;
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+}
+
+export interface CapturedPhotoEntry {
+  readonly id: string;
+  readonly createdAt: number;
+  /** Null while the camera is still finishing the capture. */
+  readonly image: PickedPhoto | null;
+  readonly capturing: boolean;
+  /** Optional PhotoKit asset identifier if saved to the library, used to deduplicate recents. */
+  readonly assetId?: string | null | undefined;
+}
+
+export interface FeedPhoto extends RecentPhoto {
+  /** Local file URI for a photo taken in this sheet; null while still capturing; undefined for library photos. */
+  readonly uri?: string | null | undefined;
+  /** True while the optimistic tile is waiting for the camera file. */
+  readonly capturing?: boolean | undefined;
+  readonly assetId?: string | null | undefined;
+}
+
+/**
+ * Algebraic model of what the app may read of the photo library.
+ * `systemOnly` marks platforms where photos come only through the system picker (e.g. Android).
+ */
+export type PhotoAccess =
+  | { readonly kind: "full" }
+  | { readonly kind: "limited" }
+  | { readonly kind: "none"; readonly reason: "denied" | "restricted" | "systemOnly" };
+
+/** Secondary screens or stacked modals the attachment sheet yields to while staying alive underneath. */
+export type ExternalSource = "scanner" | "files" | "library" | "secret" | "folder";
+
+/**
+ * Algebraic state machine for the unified attachment sheet.
+ * While `external` is active, the live camera stops so system screens (like the document scanner)
+ * can own hardware exclusively and any selected photos stay parked outside the mode.
+ */
+export type SheetMode =
+  | { readonly kind: "grid"; readonly selected: readonly SelectionId[] }
+  | {
+      readonly kind: "fullCamera";
+      readonly facing: CameraPosition;
+      readonly selected: readonly SelectionId[];
+    }
+  | {
+      readonly kind: "external";
+      readonly source: ExternalSource;
+      readonly selected: readonly SelectionId[];
+    };
+
+/** What the sheet can offer for photo access besides its own recents grid. */
+export type PhotoAccessAction = "library" | "manage" | "settings";
+
+/** Algebraic capability flags owned by state and composed into the attach surfaces. */
+export interface AttachmentCapabilities {
+  readonly supportsCamera: boolean;
+  readonly supportsFiles: boolean;
+  readonly supportsScan: boolean;
+  readonly supportsSecret: boolean;
+  readonly supportsFolder: boolean;
+  readonly supportsPhotoLibrary: boolean;
+}
+
+export const CAMERA_TILE = "camera";
+export const ACTIONS_TILE = "actions";
+export const SECRET_TILE = "secret";
+
+export type PhotoSheetLeadingTile = typeof CAMERA_TILE | typeof ACTIONS_TILE | typeof SECRET_TILE;
+
+export type PhotoSheetTile = PhotoSheetLeadingTile | FeedPhoto;
+
+export type SourceSheetRowTile = "camera" | "actions" | "photos";
+
+export interface SourceSheetLayout {
+  readonly rowTiles: readonly SourceSheetRowTile[];
+  readonly showSecretRow: boolean;
+}
+
+export type DesktopAttachTile = "files" | "folder" | "secret" | "camera";
+
+const DEFAULT_ATTACHMENT_SELECTION_LIMIT = 10;
+const LIMITED_CARD_MAX_ROWS = 2;
+
+export function photoAccessOf(photos: PhotosAccess): PhotoAccess | null {
+  switch (photos) {
+    case "all":
+      return { kind: "full" };
+    case "limited":
+      return { kind: "limited" };
+    case "denied":
+    case "restricted":
+      return { kind: "none", reason: photos };
+    case "unavailable":
+      return { kind: "none", reason: "systemOnly" };
+    case "undetermined":
+      return null;
+  }
+}
+
+export function showsRecents(access: PhotoAccess | null): boolean {
+  return access?.kind === "full" || access?.kind === "limited";
+}
+
+export function photoAccessActions(access: PhotoAccess | null): readonly PhotoAccessAction[] {
+  if (access?.kind === "limited") return ["library", "manage"];
+  if (access?.kind === "none" && access.reason === "denied") return ["library", "settings"];
+  return ["library"];
+}
+
+export function initialSheetMode(): SheetMode {
+  return { kind: "grid", selected: [] };
+}
+
+export function selectedIn(mode: SheetMode): readonly SelectionId[] {
+  return mode.selected;
+}
+
+/** The sheet's camera runs only while the grid or full camera is active, never under a system screen. */
+export function isCameraLive(mode: SheetMode): boolean {
+  return mode.kind !== "external";
+}
+
+export function withSelected(mode: SheetMode, selected: readonly SelectionId[]): SheetMode {
+  if (mode.selected === selected) return mode;
+  return { ...mode, selected };
+}
+
+export function enterFullCamera(mode: SheetMode, facing: CameraPosition = "back"): SheetMode {
+  if (mode.kind !== "grid") return mode;
+  return { kind: "fullCamera", facing, selected: mode.selected };
+}
+
+export function exitFullCamera(mode: SheetMode): SheetMode {
+  if (mode.kind !== "fullCamera") return mode;
+  return { kind: "grid", selected: mode.selected };
+}
+
+export function flipFacing(mode: SheetMode): SheetMode {
+  if (mode.kind !== "fullCamera") return mode;
+  return {
+    kind: "fullCamera",
+    facing: mode.facing === "back" ? "front" : "back",
+    selected: mode.selected,
+  };
+}
+
+export function beginExternal(mode: SheetMode, source: ExternalSource): SheetMode {
+  if (mode.kind === "external") return mode;
+  return { kind: "external", source, selected: mode.selected };
+}
+
+export function endExternal(mode: SheetMode): SheetMode {
+  if (mode.kind !== "external") return mode;
+  return { kind: "grid", selected: mode.selected };
+}
+
+/**
+ * Direct 1-tap open rule: tapping `+` opens the unified Attach sheet immediately when the sheet
+ * host is available and at least one source can be offered, eliminating intermediate popover menus.
+ */
+export function shouldOpenAttachmentDirectly(options: {
+  readonly attachmentSheetAvailable: boolean;
+  readonly hasAnySource: boolean;
+}): boolean {
+  return options.attachmentSheetAvailable && options.hasAnySource;
+}
+
+/**
+ * Keeps `+` enabled while a response streams whenever follow-up queuing is allowed.
+ */
+export function composerAttachmentButtonDisabled(options: {
+  readonly disabled: boolean;
+  readonly submitting?: boolean | undefined;
+  readonly allowQueueWhileSubmitting?: boolean | undefined;
+}): boolean {
+  return options.disabled || (Boolean(options.submitting) && !options.allowQueueWhileSubmitting);
+}
+
+/**
+ * Builds the flat tile list for the edge-to-edge photo sheet:
+ * Row 1 leads with Camera (cell 1), Scan/Files ActionTile when enabled (cell 2),
+ * and Secret tile when offered by the environment (cell 3), followed by recent photos.
+ */
+export function buildPhotoSheetTiles(
+  photos: readonly FeedPhoto[],
+  capabilities: {
+    readonly showCameraTile?: boolean | undefined;
+    readonly showActionsTile: boolean;
+    readonly showSecretTile: boolean;
+  },
+): readonly PhotoSheetTile[] {
+  const leading: PhotoSheetLeadingTile[] = [];
+  if (capabilities.showCameraTile !== false) leading.push(CAMERA_TILE);
+  if (capabilities.showActionsTile) leading.push(ACTIONS_TILE);
+  if (capabilities.showSecretTile) leading.push(SECRET_TILE);
+  return [...leading, ...photos];
+}
+
+/** Builds the card-row layout for platforms without direct photo-grid access (Android). */
+export function buildSourceSheetLayout(capabilities: {
+  readonly showCameraTile?: boolean | undefined;
+  readonly showActionsTile: boolean;
+  readonly showPhotoLibraryTile?: boolean | undefined;
+  readonly showSecretTile: boolean;
+}): SourceSheetLayout {
+  const rowTiles: SourceSheetRowTile[] = [];
+  if (capabilities.showCameraTile !== false) rowTiles.push("camera");
+  if (capabilities.showActionsTile) rowTiles.push("actions");
+  if (capabilities.showPhotoLibraryTile !== false) rowTiles.push("photos");
+  return {
+    rowTiles,
+    showSecretRow: capabilities.showSecretTile,
+  };
+}
+
+/** Builds the Row-1 square action tiles for Mac/Desktop/Web attach surfaces. */
+export function buildDesktopAttachTiles(capabilities: {
+  readonly supportsFiles: boolean;
+  readonly supportsFolder: boolean;
+  readonly supportsSecret: boolean;
+  readonly supportsCamera: boolean;
+}): readonly DesktopAttachTile[] {
+  const tiles: DesktopAttachTile[] = [];
+  if (capabilities.supportsFiles) tiles.push("files");
+  if (capabilities.supportsFolder) tiles.push("folder");
+  if (capabilities.supportsSecret) tiles.push("secret");
+  if (capabilities.supportsCamera) tiles.push("camera");
+  return tiles;
+}
+
+export function selectionLimit(options: {
+  readonly multiple?: boolean | undefined;
+  readonly maxFiles?: number | undefined;
+  readonly defaultLimit?: number | undefined;
+}): number {
+  if (options.multiple === false) return 1;
+  if (
+    options.maxFiles !== undefined &&
+    Number.isFinite(options.maxFiles) &&
+    options.maxFiles >= 1
+  ) {
+    return Math.floor(options.maxFiles);
+  }
+  return options.defaultLimit ?? DEFAULT_ATTACHMENT_SELECTION_LIMIT;
+}
+
+/**
+ * Taps a photo. A chosen one is dropped and the rest shift down; a new one goes last.
+ * At the limit, returns the exact same array reference.
+ */
+export function toggleSelection(
+  selection: readonly SelectionId[],
+  id: SelectionId,
+  limit: number,
+): readonly SelectionId[] {
+  if (selection.includes(id)) return selection.filter((chosen) => chosen !== id);
+  return selection.length >= limit ? selection : [...selection, id];
+}
+
+/** Drops photos that left the library, preserving reference equality when none were removed. */
+export function keepAvailable(
+  selection: readonly SelectionId[],
+  available: ReadonlySet<SelectionId>,
+): readonly SelectionId[] {
+  return selection.every((id) => available.has(id))
+    ? selection
+    : selection.filter((id) => available.has(id));
+}
+
+/** Places session-captured photos newest-first ahead of library recents, deduplicating by id/assetId. */
+export function mergeFeedPhotos(
+  captured: readonly CapturedPhotoEntry[],
+  recents: readonly RecentPhoto[],
+): readonly FeedPhoto[] {
+  if (captured.length === 0) return recents;
+  const seen = new Set<string>();
+  const head: FeedPhoto[] = [];
+  for (const entry of captured) {
+    seen.add(entry.id);
+    if (entry.assetId) seen.add(entry.assetId);
+    head.push({
+      id: entry.id,
+      createdAt: entry.createdAt,
+      isScreenshot: false,
+      uri: entry.image?.uri ?? null,
+      capturing: entry.capturing,
+      assetId: entry.assetId ?? null,
+    });
+  }
+  const tail = recents.filter((photo) => !seen.has(photo.id));
+  return [...head, ...tail];
+}
+
+export function selectCapturedPhoto(
+  selection: readonly SelectionId[],
+  id: SelectionId,
+  limit: number,
+): readonly SelectionId[] {
+  if (selection.includes(id)) return selection;
+  return selection.length >= limit ? selection : [...selection, id];
+}
+
+export function assembleSelectedImages<T>(
+  selection: readonly SelectionId[],
+  resolved: ReadonlyMap<SelectionId, T>,
+): { readonly images: readonly T[]; readonly failed: readonly SelectionId[] } {
+  const images: T[] = [];
+  const failed: SelectionId[] = [];
+  for (const id of selection) {
+    const image = resolved.get(id);
+    if (image !== undefined) images.push(image);
+    else failed.push(id);
+  }
+  return { images, failed };
+}
+
+export function gridForWidth(
+  width: number,
+  options?: {
+    readonly gap?: number | undefined;
+    readonly minTile?: number | undefined;
+    readonly minColumns?: number | undefined;
+  },
+): { readonly columns: number; readonly side: number } {
+  const gap = options?.gap ?? 2;
+  const minTile = options?.minTile ?? 110;
+  const minColumns = options?.minColumns ?? 3;
+  if (!(width > 0)) return { columns: minColumns, side: 0 };
+  const columns = Math.max(minColumns, Math.floor((width + gap) / (minTile + gap)));
+  return { columns, side: (width - gap * (columns - 1)) / columns };
+}
+
+export function initialGridFrame(
+  windowWidth: number,
+  headerHeight: number,
+  insets?: { readonly left: number; readonly right: number },
+): { readonly top: number; readonly width: number } {
+  const safeLeft = Math.max(0, insets?.left ?? 0);
+  const safeRight = Math.max(0, insets?.right ?? 0);
+  const innerWidth = windowWidth > 0 ? Math.max(0, windowWidth - safeLeft - safeRight) : 0;
+  return { top: headerHeight, width: innerWidth };
+}
+
+export function gridRowCount(tileCount: number, columns: number): number {
+  if (!(columns > 0) || !(tileCount > 0)) return 0;
+  return Math.ceil(tileCount / columns);
+}
+
+export interface LimitedAccessCardInput {
+  readonly hasManageAction: boolean;
+  readonly tileCount: number;
+  readonly columns: number;
+  readonly photosLoaded?: boolean | undefined;
+}
+
+/**
+ * True when the privacy card replaces the compact limited-access banner:
+ * limited access is active and the grid fills at most two rows.
+ */
+export function shouldShowLimitedAccessCard({
+  hasManageAction,
+  tileCount,
+  columns,
+  photosLoaded = true,
+}: LimitedAccessCardInput): boolean {
+  if (!hasManageAction || !photosLoaded || !(columns > 0)) return false;
+  return gridRowCount(tileCount, columns) <= LIMITED_CARD_MAX_ROWS;
+}
+
+export interface LimitedAccessCardCopy {
+  readonly title: string;
+  readonly body: string;
+  readonly action: string;
+  readonly actionHint: string;
+  readonly caption: string | null;
+}
+
+export function limitedAccessCardCopy(
+  options: { readonly hasLibrary: boolean },
+  resolve: M,
+): LimitedAccessCardCopy {
+  return {
+    title: resolve(msg("Only share what T3 Code needs")),
+    body: resolve(
+      msg(
+        "Your library stays private. T3 Code sees only the photos you choose and uploads only what you add to a message.",
+      ),
+    ),
+    action: resolve(msg("Choose more photos")),
+    actionHint: resolve(msg("Opens iOS to change which photos T3 Code can see")),
+    caption: options.hasLibrary
+      ? resolve(msg("Or use Library above to pick once without changing access."))
+      : null,
+  };
+}
+
+export function attachmentLimitedNote(resolve: M): string {
+  return resolve(msg("T3 Code sees only the photos you chose."));
+}
+
+export function attachmentDeniedNote(
+  options: { readonly canScan: boolean; readonly allowFiles: boolean },
+  resolve: M,
+): string {
+  if (options.canScan && options.allowFiles) {
+    return resolve(
+      msg("T3 Code can’t see your photos. Camera, Scan, Library, and Files still work."),
+    );
+  }
+  if (options.canScan) {
+    return resolve(msg("T3 Code can’t see your photos. Camera, Scan, and Library still work."));
+  }
+  if (options.allowFiles) {
+    return resolve(msg("T3 Code can’t see your photos. Camera, Library, and Files still work."));
+  }
+  return resolve(msg("T3 Code can’t see your photos. Camera and Library still work."));
+}
+
+export function attachmentAddLabel(chosen: number, others: number, resolve: M): string {
+  const count = chosen + others;
+  if (others > 0) {
+    return resolve(
+      msg`Add ${plural({ count }, { one: part`${{ count }} Item`, other: part`${{ count }} Items` })}`,
+    );
+  }
+  return resolve(
+    msg`Add ${plural({ count }, { one: part`${{ count }} Photo`, other: part`${{ count }} Photos` })}`,
+  );
+}
+
+export function attachmentAddingLabel(download: number | null, resolve: M): string {
+  if (download === null) return resolve(msg("Adding…"));
+  const percent = Math.max(0, Math.min(100, Math.floor(download * 100)));
+  return resolve(msg`Downloading from iCloud, ${{ percent }}%`);
+}
+
+export function attachmentFullNotice(limit: number, resolve: M): string {
+  return resolve(
+    msg`You can add up to ${plural({ count: limit }, { one: part`${{ count: limit }} photo`, other: part`${{ count: limit }} photos` })} at a time.`,
+  );
+}
+
+export function attachmentFailedNotice(failed: number, left: number, resolve: M): string {
+  if (left > 0) {
+    return resolve(
+      msg`${plural({ count: failed }, { one: "One photo couldn’t be loaded.", other: part`${{ count: failed }} photos couldn’t be loaded.` })} Check your connection and try again, or add the rest.`,
+    );
+  }
+  return resolve(
+    msg`${plural({ count: failed }, { one: "One photo couldn’t be loaded.", other: part`${{ count: failed }} photos couldn’t be loaded.` })} Check your connection and try again.`,
+  );
+}
+
+export function attachmentPhotoAccessibilityLabel(
+  photo: Pick<RecentPhoto, "createdAt" | "isScreenshot">,
+  locale: string | undefined,
+  resolve: M,
+): string {
+  if (photo.createdAt === null) {
+    return photo.isScreenshot ? resolve(msg("Screenshot")) : resolve(msg("Photo"));
+  }
+  const timestamp = new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(photo.createdAt);
+  return photo.isScreenshot
+    ? resolve(msg`Screenshot, ${{ timestamp }}`)
+    : resolve(msg`Photo, ${{ timestamp }}`);
+}

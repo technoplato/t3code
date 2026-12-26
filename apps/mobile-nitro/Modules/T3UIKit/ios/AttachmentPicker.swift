@@ -64,13 +64,13 @@ extension HybridT3UIKit {
 }
 
 /// A pick still in the picker's hands: copies it to `destination` while its file is readable.
-private struct PendingPick: Sendable {
+struct PendingPick: Sendable {
   let name: String
   var isDocument = false
   let copy: @Sendable (_ destination: URL) async throws -> Void
 }
 
-private enum AttachmentPicker {
+enum AttachmentPicker {
   /// Keeps the presented picker's delegate alive until it reports.
   @MainActor static var delegate: AnyObject?
 

@@ -5003,6 +5003,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     showComposerAttachAction && !speechInput.freezesEditor ? (
       <ComposerAttachButton
         onOpenPicker={() => composerAttachInputRef.current?.click()}
+        onPickFiles={addComposerAttachmentsAndFocus}
         onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
         onAddSecret={
           canStorePastedSecrets && !requiresSelections ? () => openAddSecret() : undefined
