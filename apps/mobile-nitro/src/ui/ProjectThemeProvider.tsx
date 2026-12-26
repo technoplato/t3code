@@ -60,7 +60,8 @@ export function ProjectThemeProvider(props: {
     return resolveProjectTheme(resolved.themeId, resolved.appearance, publishedThemes);
   }, [publishedThemes, resolved.appearance, resolved.source, resolved.themeId]);
 
-  if (overrideTheme === null) return props.children;
+  // Keep the provider mounted when overrideTheme is null so switching between themed and
+  // unthemed projects never unmounts draft or thread screens.
   return (
     <ProjectThemeContext.Provider value={overrideTheme}>
       {props.children}
