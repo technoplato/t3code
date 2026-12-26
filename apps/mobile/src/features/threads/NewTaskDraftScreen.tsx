@@ -483,6 +483,11 @@ export function NewTaskDraftScreen(props: {
           flow.draftKey !== null &&
           selectedProject?.environmentId === directProject.environmentId &&
           selectedProject.id === directProject.id;
+        // A flow already bound to another explicit project keeps the user's pick instead of reverting.
+        if (flow.draftKey !== null && hasExplicitProject && !showsDirectProject) {
+          appliedInitialProjectKeyRef.current = directProjectKey;
+          return;
+        }
         if (props.initialProjectRef?.branch) {
           if (!showsDirectProject || !flow.draftKey) {
             setProject(directProject);

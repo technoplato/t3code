@@ -486,12 +486,16 @@ export function ProjectThemeScope(props: {
     return { themeName, activeVariables, value };
   }, [base, publishedThemes, resolved.appearance, resolved.source, resolved.themeId]);
 
-  if (override === null) return props.children;
+  const baseThemeName = getMobileUniwindThemeName(base.themeId, base.themeAppearance);
 
+  // Keep the provider tree shape invariant across themed and unthemed projects so switching
+  // projects in a draft or toggling a project theme never unmounts children.
   return (
-    <AppearancePreferencesContext.Provider value={override.value}>
-      <ScopedTheme theme={override.themeName}>
-        <ScopedVariables variables={override.activeVariables}>{props.children}</ScopedVariables>
+    <AppearancePreferencesContext.Provider value={override?.value ?? base}>
+      <ScopedTheme theme={override?.themeName ?? baseThemeName}>
+        <ScopedVariables variables={override?.activeVariables ?? base.themeVariables}>
+          {props.children}
+        </ScopedVariables>
       </ScopedTheme>
     </AppearancePreferencesContext.Provider>
   );
