@@ -65,6 +65,8 @@ Every install of any change in this fork (`custom` branch) MUST install to **all
 
 - **Always run `vp run install:fleet`** (alias `vp run install:all`; `vp run install:mac` also delegates to `install:fleet` unless `--mac-only` is passed).
 - **Only an explicit command restarts the M5.** After `--no-m5-restart` the M5 build stays staged; `com.t3code.fleet-watch` (plain `--sync`) never applies it. Apply it with `node scripts/install-fleet.mjs --sync --swap-m5`, which interrupts every agent running on the M5.
+- **Warn before you restart the M5.** It cuts off every command agents are running there. First: `pgrep -x UserNotificationCenter` prints nothing (a T3 started behind a macOS question can hang), and every lead in `~/Development/tools/front-door/ROUTING.md` has one line from you, sent with mode `steer`, saying what restarts and when. Never write into a thread Michael is typing in.
+- **Install only what is committed on `custom`,** from a checkout nobody else is editing. The T3 Code lead (same file) keeps the installs in order: a fix that waits for the next install belongs on `custom`, not on a branch of its own.
 - **Never silently skip sleeping/offline devices.** Check the 7-row receipt summary and `~/.t3-custom/fleet/state.json` (`vp run install:fleet:status`). Any offline device is recorded `pending-offline` and reconciled automatically by `vp run install:fleet:sync` / `com.t3code.fleet-watch` as soon as it wakes.
 - **Signing coverage:** Mobile builds MUST embed manual profiles (`T3 Code Custom Dev {app,sharing,widgets}`) covering ALL 3 Apple UDIDs (iPhone, iPad, Vision Pro) under Team `4EC72DECN9`. `install-fleet.mjs` verifies and auto-refreshes via `asc` before building.
 
