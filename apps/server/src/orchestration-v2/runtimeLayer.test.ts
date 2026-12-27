@@ -6838,5 +6838,58 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
         assert.equal(after.runs.find((run) => run.id === queuedRun.id)?.status, "queued");
       }),
     );
+
+    it.effect(
+      "refuses interactionMode gold-standard while goldStandardEnabled is off: runs turn as default with a visible system_notice (#4313)",
+      () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const threadId = ThreadId.make("gold-standard-switch-off-thread");
+
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: queueResumeDisabledInstanceProjectId,
+            title: "Gold switch off turn",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "gold-standard",
+            branch: null,
+            worktreePath: null,
+            initialMessage: {
+              messageId: MessageId.make(`${threadId}:msg:1`),
+              text: "Try running in gold standard mode while the switch is off.",
+              attachments: [],
+            },
+          });
+
+          const created = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(created.thread.interactionMode, "default");
+          const notice = created.turnItems.find(
+            (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
+              item.type === "system_notice",
+          );
+          assert.isDefined(
+            notice,
+            "Expected a plain visible system_notice explaining Gold Standard mode is off",
+          );
+          assert.include(notice!.message.toLowerCase(), "gold standard");
+          assert.include(notice!.message.toLowerCase(), "default");
+
+          // Explicit thread.interaction-mode.set to gold-standard MUST be refused while switch is off.
+          const modeSetErr = yield* orchestrator
+            .dispatch({
+              type: "thread.interaction-mode.set",
+              commandId: CommandId.make(`${threadId}:set-gold`),
+              threadId,
+              interactionMode: "gold-standard",
+            })
+            .pipe(Effect.flip);
+          assert.instanceOf(modeSetErr, Orchestrator.OrchestratorDispatchError);
+        }),
+    );
   },
 );
