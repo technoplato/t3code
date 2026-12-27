@@ -1,7 +1,6 @@
 import * as NodeOS from "node:os";
 
 import { IsoDateTime, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type {
   ChildThreadActivityCheck,
   DecisionRouteVote,
@@ -20,6 +19,7 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { stripT3PromptInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
   auditPathsOverlap,
+  canonicalSha256,
   inferGoldStandardTier,
   inferModelFamily,
   normalizeAuditPath,
@@ -33,17 +33,17 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 
+import { resolveAttachmentPath } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 
 const CHILD_WAIT_TIMEOUT_MS = 45_000;
 const MAX_WAIT_SLICES = 3;
-const DEFAULT_MAX_SLICE_LINES = 80;
-const MAX_SLICE_LINES = 120;
+const MAX_SLICE_LINES = 5_000;
 
 const PREFERRED_SCOUT_MODELS = [
   "gemini-helium",
@@ -59,9 +59,9 @@ const PREFERRED_SCOUT_MODELS = [
 const PREFERRED_JUDGE_MODELS = [
   "claude-fable-5-2",
   "gemini-4-carbon",
-  "gemini-4-neon",
   "gpt-5.4",
   "claude-opus-5-6",
+  "gemini-4-neon",
   "claude-opus-5-5",
   "gpt-5.3-codex",
   "o3",
@@ -140,12 +140,15 @@ const VALID_CALIBRATION_CASES: ReadonlyArray<CalibrationCase> = [
 const pickRuntimeCalibrationPair = Effect.fnUntraced(function* (): Effect.fn.Return<
   readonly [CalibrationCase, CalibrationCase]
 > {
-  const r0 = yield* Random.nextInt;
-  const r1 = yield* Random.nextInt;
-  const r2 = yield* Random.nextInt;
-  const firstValid = (r0 & 1) === 1;
-  const defectIdx = Math.abs(r1) % DEFECTIVE_CALIBRATION_CASES.length;
-  const validIdx = Math.abs(r2) % VALID_CALIBRATION_CASES.length;
+  // F6: True WebCrypto CSPRNG so calibration order is never predictable from runId/cellId/attempt.
+  const buf = yield* Effect.sync(() => {
+    const out = new Uint32Array(3);
+    globalThis.crypto.getRandomValues(out);
+    return out;
+  });
+  const firstValid = (buf[0]! & 1) === 1;
+  const defectIdx = buf[1]! % DEFECTIVE_CALIBRATION_CASES.length;
+  const validIdx = buf[2]! % VALID_CALIBRATION_CASES.length;
   const defectCase = DEFECTIVE_CALIBRATION_CASES[defectIdx]!;
   const validCase = VALID_CALIBRATION_CASES[validIdx]!;
   return firstValid ? [validCase, defectCase] : [defectCase, validCase];
@@ -264,6 +267,7 @@ export interface GoldStandardChildAuditResult {
 
 export interface GoldStandardRunnerOptions {
   readonly scribeRecordingsDir?: string | undefined;
+  readonly attachmentsDir?: string | undefined;
 }
 
 export interface GoldStandardRunnerShape {
@@ -293,6 +297,9 @@ export interface GoldStandardRunnerShape {
     side1Inputs: ReadonlyArray<string>,
     side2Inputs: ReadonlyArray<string>,
   ) => Effect.Effect<GoldStandardChildAuditResult, OrchestratorMcpFailure>;
+  readonly verifyPersistedRunWitnesses?: (
+    run: GoldStandardRunState,
+  ) => Effect.Effect<{ readonly valid: boolean; readonly reasons: ReadonlyArray<string> }>;
 }
 
 export class GoldStandardRunner extends Context.Service<
@@ -408,9 +415,12 @@ export function selectLiveModelsFromCatalog(
   const requireCrossFamily = options?.requireCrossFamily === true;
   if (options?.preferLightweight) {
     const light = catalog.filter((entry) => isLightweightModel(entry.model));
-    if (light.length >= 2) {
+    const lightFamilies = new Set(light.map((e) => e.family).filter((f) => f !== "other"));
+    if (light.length >= 2 && (!requireCrossFamily || lightFamilies.size >= 2)) {
       return pickFromPool(light, count, requireCrossFamily);
     }
+    const ordered = [...light, ...catalog.filter((entry) => !isLightweightModel(entry.model))];
+    return pickFromPool(ordered, count, requireCrossFamily);
   }
   return pickFromPool(catalog, count, requireCrossFamily);
 }
@@ -463,81 +473,68 @@ function scanBalancedJsonObjects(text: string): ReadonlyArray<string> {
   return results;
 }
 
+function collectNestedJsonFingerprints(value: unknown, out: Set<string>): void {
+  if (Array.isArray(value)) {
+    for (const item of value) collectNestedJsonFingerprints(item, out);
+    return;
+  }
+  if (typeof value === "object" && value !== null) {
+    out.add(JSON.stringify(value));
+    for (const entry of Object.values(value)) {
+      collectNestedJsonFingerprints(entry, out);
+    }
+  }
+}
+
 function extractEmbeddedJsonFingerprints(texts: ReadonlyArray<string>): ReadonlySet<string> {
   const out = new Set<string>();
   for (const text of texts) {
     for (const candidate of scanBalancedJsonObjects(text)) {
       const parsed = tryParseJsonRecord(candidate);
       if (parsed !== null) {
-        out.add(JSON.stringify(parsed));
+        collectNestedJsonFingerprints(parsed, out);
       }
     }
   }
   return out;
 }
 
-const VERDICT_BOOLEAN_KEYS = [
-  "composite",
-  "constituentA",
-  "constituentB",
-  "calibrationItemValid",
-  "passed",
-] as const;
-
-function verdictSignature(value: unknown): string {
-  if (typeof value !== "object" || value === null) return "";
-  const rec = value as Record<string, unknown>;
-  return VERDICT_BOOLEAN_KEYS.map((key) => (key in rec ? `${key}=${String(rec[key])}` : "")).join(
-    ";",
-  );
-}
-
 /**
- * Extracts and strictly validates structured JSON from an assistant reply, ignoring any
- * JSON copied from untrusted prompt strings and failing closed if multiple verdicts conflict (T5/S8c).
+ * Strict fallback parser when a provider does not populate typed `t3_submit_output` (F4/F5).
+ * NEVER scrapes JSON out of surrounding prose: the ENTIRE trimmed assistant reply must be
+ * a single raw JSON object or a single fenced ```json ... ``` block with zero prose around it,
+ * and must not match any top-level or nested JSON object from untrusted prompt data.
  */
 function parseAssistantStructuredAnswer<T>(
   assistantText: string,
   decode: (input: unknown) => Option.Option<T>,
   forbiddenEmbeddedTexts: ReadonlyArray<string>,
 ): T | null {
+  const trimmed = assistantText.trim();
+  if (trimmed.length === 0) return null;
+
+  let jsonCandidate: string | null = null;
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    jsonCandidate = trimmed;
+  } else {
+    const wholeFence = /^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?```$/i.exec(trimmed);
+    if (wholeFence !== null) {
+      const inner = wholeFence[1]?.trim() ?? "";
+      if (inner.startsWith("{") && inner.endsWith("}") && !inner.includes("```")) {
+        jsonCandidate = inner;
+      }
+    }
+  }
+  if (jsonCandidate === null) return null;
+
+  const parsed = tryParseJsonRecord(jsonCandidate);
+  if (parsed === null) return null;
+
   const forbidden = extractEmbeddedJsonFingerprints(forbiddenEmbeddedTexts);
-  const candidates: Array<string> = [];
+  if (forbidden.has(JSON.stringify(parsed))) return null;
 
-  const fencedRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
-  let match: RegExpExecArray | null = fencedRegex.exec(assistantText);
-  while (match !== null) {
-    const block = match[1]?.trim();
-    if (block) candidates.push(block);
-    match = fencedRegex.exec(assistantText);
-  }
-  for (const obj of scanBalancedJsonObjects(assistantText)) {
-    candidates.push(obj);
-  }
-
-  const seenCanonical = new Set<string>();
-  const validDecoded: Array<T> = [];
-  for (const raw of candidates) {
-    const parsed = tryParseJsonRecord(raw);
-    if (parsed === null) continue;
-    const canonical = JSON.stringify(parsed);
-    if (forbidden.has(canonical) || seenCanonical.has(canonical)) continue;
-    seenCanonical.add(canonical);
-    const decoded = decode(parsed);
-    if (Option.isSome(decoded)) {
-      validDecoded.push(decoded.value);
-    }
-  }
-
-  if (validDecoded.length === 0) return null;
-  // If multiple non-forbidden schema-valid objects disagree on any verdict boolean, fail closed!
-  const firstSig = verdictSignature(validDecoded[0]);
-  for (let i = 1; i < validDecoded.length; i += 1) {
-    if (verdictSignature(validDecoded[i]) !== firstSig) {
-      return null;
-    }
-  }
-  return validDecoded[validDecoded.length - 1]!;
+  const decoded = decode(parsed);
+  return Option.isSome(decoded) ? decoded.value : null;
 }
 
 function escapeCandidateFence(text: string): string {
@@ -556,11 +553,15 @@ function formatSourceBlock(source: GoldStandardSourceSnapshot | null): string {
     (msg, index) => `[msg ${index + 1} · ${msg.createdAt}] ${msg.text}`,
   );
   const sliceLines = source.recordingSlices.map((slice) => {
-    const header = `[recording ${slice.recordingId}${
+    const rangeTag =
       slice.lineStart !== undefined
         ? ` #${slice.lineStart}-${slice.lineEnd ?? slice.lineStart}`
-        : ""
-    }]`;
+        : "";
+    const coverageTag =
+      slice.totalMichaelLines !== undefined
+        ? ` (${slice.lines.length} of ${slice.totalMichaelLines} Michael lines)`
+        : "";
+    const header = `[recording ${slice.recordingId}${rangeTag}${coverageTag}]`;
     const body =
       slice.lines.length > 0 ? slice.lines.join("\n") : "(no verified mirror lines loaded)";
     return `${header}\n${body}`;
@@ -704,6 +705,23 @@ function buildMetaAuditorPrompt(input: {
     coveredIdeaIds: cell.coveredIdeaIds,
     evidencePaths: cell.evidencePaths,
     attemptCount: cell.history.length,
+    history: cell.history.map((attempt) => ({
+      attemptNumber: attempt.attemptNumber,
+      summary: attempt.summary,
+      candidateSha256: attempt.candidateSha256,
+      verdict: attempt.verdict,
+      routes: attempt.routes.map((route) => ({
+        routeId: route.routeId,
+        model: route.model,
+        responded: route.responded,
+        constituentA: route.constituentA,
+        constituentB: route.constituentB,
+        composite: route.composite,
+        calibrationPassed: route.calibrationPassed,
+        evidence: route.evidence,
+      })),
+      recordedAt: attempt.recordedAt,
+    })),
     routes: cell.routes.map((route) => ({
       routeId: route.routeId,
       model: route.model,
@@ -741,6 +759,18 @@ function buildMetaAuditorPrompt(input: {
       JSON.stringify({
         rootSummary,
         readingsCount: input.run.readings.length,
+        readings: input.run.readings.map((reading) => ({
+          readingIndex: reading.readingIndex,
+          summary: reading.summary,
+          consensusQuestions: reading.consensusQuestions,
+          scouts: reading.scoutReports.map((scout) => ({
+            scoutId: scout.scoutId,
+            model: scout.model,
+            understood: scout.understood,
+            questions: scout.questions,
+          })),
+        })),
+        openQuestions: input.run.openQuestions ?? input.run.understanding?.consensusQuestions ?? [],
         priorAudits: input.run.metaAuditHistory.map((h) => ({
           passed: h.passed,
           violations: h.violations,
@@ -751,6 +781,8 @@ function buildMetaAuditorPrompt(input: {
           id: r.id,
           eventKind: r.eventKind,
           label: r.label,
+          pathOrUri: r.pathOrUri,
+          digest: r.digest,
           capturedAt: r.capturedAt,
           recordedAt: r.recordedAt,
           maxLagSeconds: r.maxLagSeconds,
@@ -769,6 +801,19 @@ function collectUntrustedMetaAuditStrings(run: GoldStandardRunState): ReadonlyAr
     if (cell.claim.trim()) strings.push(cell.claim);
     if (cell.summary.trim()) strings.push(cell.summary);
     for (const p of cell.evidencePaths) strings.push(p);
+    for (const attempt of cell.history) {
+      if (attempt.summary.trim()) strings.push(attempt.summary);
+      for (const route of attempt.routes) {
+        if (route.evidence.trim()) strings.push(route.evidence);
+      }
+    }
+  }
+  for (const reading of run.readings) {
+    if (reading.summary.trim()) strings.push(reading.summary);
+    for (const scout of reading.scoutReports) {
+      if (scout.understood.trim()) strings.push(scout.understood);
+      for (const q of scout.questions) strings.push(q.question, q.why);
+    }
   }
   for (const receipt of run.receipts) {
     if (receipt.label.trim()) strings.push(receipt.label);
@@ -818,10 +863,9 @@ function parseScribeTranscriptJsonl(
   raw: string,
   lineStart: number | undefined,
   lineEnd: number | undefined,
-): ReadonlyArray<string> {
+): { readonly lines: ReadonlyArray<string>; readonly totalMichaelLines: number } {
   const out: Array<string> = [];
-  const cap =
-    lineStart === undefined && lineEnd === undefined ? DEFAULT_MAX_SLICE_LINES : MAX_SLICE_LINES;
+  let totalMichaelLines = 0;
   for (const rawLine of raw.split("\n")) {
     const trimmed = rawLine.trim();
     if (trimmed.length === 0) continue;
@@ -830,34 +874,33 @@ function parseScribeTranscriptJsonl(
     const idx = typeof parsed.index === "number" ? parsed.index : null;
     const text = typeof parsed.text === "string" ? parsed.text.trim() : "";
     if (idx === null || text.length === 0) continue;
+    totalMichaelLines += 1;
     if (lineStart !== undefined && idx < lineStart) continue;
     if (lineEnd !== undefined && idx > lineEnd) continue;
     out.push(`#${idx} [${MICHAEL_SPEAKER_ICON}] ${text}`);
-    if (out.length >= cap) break;
   }
-  return out;
+  return { lines: out, totalMichaelLines };
 }
 
 function parseScribeTranscriptMarkdown(
   raw: string,
   lineStart: number | undefined,
   lineEnd: number | undefined,
-): ReadonlyArray<string> {
+): { readonly lines: ReadonlyArray<string>; readonly totalMichaelLines: number } {
   const out: Array<string> = [];
-  const cap =
-    lineStart === undefined && lineEnd === undefined ? DEFAULT_MAX_SLICE_LINES : MAX_SLICE_LINES;
+  let totalMichaelLines = 0;
   for (const rawLine of raw.split("\n")) {
     const match = /^\d{2}:\d{2}:\d{2}\s+\S+\s+#(\d+)\s+(.*)$/.exec(rawLine.trim());
     if (!match) continue;
     const idx = Number.parseInt(match[1]!, 10);
     const body = match[2]!.trim();
     if (!Number.isFinite(idx) || body.length === 0 || !isMichaelSpeakerMarkdown(body)) continue;
+    totalMichaelLines += 1;
     if (lineStart !== undefined && idx < lineStart) continue;
     if (lineEnd !== undefined && idx > lineEnd) continue;
     out.push(`#${idx} ${body}`);
-    if (out.length >= cap) break;
   }
-  return out;
+  return { lines: out, totalMichaelLines };
 }
 
 const STRICT_NUMERIC_RECORDING_ID = /^[Rr]?(\d+)$/;
@@ -871,6 +914,19 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const fsOption = yield* Effect.serviceOption(FileSystem.FileSystem);
   const pathOption = yield* Effect.serviceOption(Path.Path);
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const resolvedAttachmentsDir =
+    options?.attachmentsDir ?? Option.getOrUndefined(serverConfigOption)?.attachmentsDir;
+
+  const makeServerVerifierScope = (scope: McpInvocationScope): McpInvocationScope => ({
+    environmentId: scope.environmentId,
+    capabilities: new Set(["orchestration"]),
+    issuedAt: scope.issuedAt,
+    requestNamespace: "gold-standard-server",
+    interactionMode: "default",
+    thread: undefined,
+    client: undefined,
+  });
 
   const nowIso = Effect.map(DateTime.now, (dt) => IsoDateTime.make(DateTime.formatIso(dt)));
 
@@ -969,7 +1025,8 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
     const jsonlPath = path.join(recPath, "transcript.jsonl");
     const mdPath = path.join(recPath, "transcript.md");
 
-    let lines: ReadonlyArray<string> = [];
+    let parsedSlice: { readonly lines: ReadonlyArray<string>; readonly totalMichaelLines: number } =
+      { lines: [], totalMichaelLines: 0 };
     let resolvedFile = jsonlPath;
     const hasJsonl = yield* fs.exists(jsonlPath).pipe(Effect.orElseSucceed(() => false));
     if (hasJsonl) {
@@ -982,7 +1039,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
             }),
         ),
       );
-      lines = parseScribeTranscriptJsonl(raw, ref.lineStart, ref.lineEnd);
+      parsedSlice = parseScribeTranscriptJsonl(raw, ref.lineStart, ref.lineEnd);
     } else {
       resolvedFile = mdPath;
       const raw = yield* fs.readFileString(mdPath).pipe(
@@ -994,13 +1051,19 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
             }),
         ),
       );
-      lines = parseScribeTranscriptMarkdown(raw, ref.lineStart, ref.lineEnd);
+      parsedSlice = parseScribeTranscriptMarkdown(raw, ref.lineStart, ref.lineEnd);
     }
 
-    if (lines.length === 0) {
+    if (parsedSlice.lines.length === 0) {
       return yield* new OrchestratorMcpFailure({
         code: "invalid_request",
         message: `No Michael transcript lines matched recording "${canonicalRecordingId}" range #${ref.lineStart ?? 0}-${ref.lineEnd ?? "end"}.`,
+      });
+    }
+    if (parsedSlice.lines.length > MAX_SLICE_LINES) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Recording "${canonicalRecordingId}" matched ${parsedSlice.lines.length} Michael lines (limit ${MAX_SLICE_LINES}); split into explicit #lineStart-#lineEnd ranges so zero lines are silently dropped.`,
       });
     }
 
@@ -1009,15 +1072,17 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
       ...(ref.lineStart === undefined ? {} : { lineStart: ref.lineStart }),
       ...(ref.lineEnd === undefined ? {} : { lineEnd: ref.lineEnd }),
       path: resolvedFile,
-      lines: [...lines],
+      lines: [...parsedSlice.lines],
+      totalMichaelLines: parsedSlice.totalMichaelLines,
       verifiedFromMirror: true,
-      excerptDigest: canonicalJsonDigest(lines),
+      excerptDigest: canonicalSha256(parsedSlice.lines),
     };
   });
 
   const runChildStructuredPrompt = Effect.fn("GoldStandardRunner.runChildStructuredPrompt")(
     function* <T>(input: {
       readonly scope: McpInvocationScope;
+      readonly parentThreadId: ThreadId;
       readonly title: string;
       readonly task: string;
       readonly role: "research" | "review";
@@ -1026,10 +1091,12 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
       readonly decode: (value: unknown) => Option.Option<T>;
       readonly forbiddenEmbeddedTexts?: ReadonlyArray<string> | undefined;
     }) {
+      // F10: Never run scouts, judges, or meta-auditors inside the calling agent's thread scope.
+      const serverScope = makeServerVerifierScope(input.scope);
       const startedMs = yield* Clock.currentTimeMillis;
       const startedAt = yield* nowIso;
       const delegated = yield* orchestrator.delegateTask(
-        input.scope,
+        serverScope,
         {
           title: input.title,
           task: input.task,
@@ -1042,7 +1109,10 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
             model: input.target.model,
           },
         },
-        { outputSchema: input.outputSchema },
+        {
+          outputSchema: input.outputSchema,
+          sealedVerifierParentThreadId: input.parentThreadId,
+        },
       );
       const childThreadId = delegated.childThreadId;
       if (childThreadId === null) {
@@ -1057,12 +1127,16 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
         readonly output?: unknown;
       } | null = null;
       for (let slice = 0; slice < MAX_WAIT_SLICES; slice += 1) {
-        const waited = yield* orchestrator.waitForThread(input.scope, {
-          threadId: childThreadId,
-          ...(delegated.childRunId === null ? {} : { runId: delegated.childRunId }),
-          timeoutMs: CHILD_WAIT_TIMEOUT_MS,
-          untilOutput: true,
-        });
+        const waited = yield* orchestrator.waitForThread(
+          serverScope,
+          {
+            threadId: childThreadId,
+            ...(delegated.childRunId === null ? {} : { runId: delegated.childRunId }),
+            timeoutMs: CHILD_WAIT_TIMEOUT_MS,
+            untilOutput: true,
+          },
+          { allowSealedVerifier: true },
+        );
         lastWait = waited;
         if (!waited.timedOut) break;
       }
@@ -1125,12 +1199,16 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
       }
 
       // Priority 2: STRICTLY assistant_message items from THIS child thread (NEVER user_message).
-      const read = yield* orchestrator.readThread(input.scope, {
-        threadId: childThreadId,
-        view: "messages",
-        limit: 20,
-        maxCharsPerItem: 20_000,
-      });
+      const read = yield* orchestrator.readThread(
+        serverScope,
+        {
+          threadId: childThreadId,
+          view: "messages",
+          limit: 20,
+          maxCharsPerItem: 20_000,
+        },
+        { allowSealedVerifier: true },
+      );
       const actualModel = read.thread.model || input.target.model;
       const userItems = read.items.filter(
         (item) => item.type === "user_message" && item.sourceThreadId === childThreadId,
@@ -1209,27 +1287,59 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
           }),
       ),
     );
-    // Pin ONLY direct human-authored messages (never agent-sent, scheduled, or notifications).
-    const messages =
+    // Pin ONLY direct human-authored messages (never agent-sent, scheduled, or notifications)
+    // and inline pasted-text attachments so requirements pasted into attachments are never lost (F11e).
+    const directHumanMessages =
       projection === null
         ? []
-        : projection.messages
-            .filter(
-              (msg) =>
-                msg.role === "user" &&
-                msg.createdBy === "user" &&
-                msg.scheduledTaskId === undefined &&
-                msg.senderThreadId === undefined &&
-                msg.linkedSender === undefined &&
-                msg.notification === undefined,
-            )
-            .map((msg) => ({
-              messageId: msg.id,
-              role: "user" as const,
-              text: stripT3PromptInstructions(msg.text),
-              createdAt: IsoDateTime.make(DateTime.formatIso(msg.createdAt)),
-            }))
-            .filter((msg) => msg.text.trim().length > 0);
+        : projection.messages.filter(
+            (msg) =>
+              msg.role === "user" &&
+              msg.createdBy === "user" &&
+              msg.scheduledTaskId === undefined &&
+              msg.senderThreadId === undefined &&
+              msg.linkedSender === undefined &&
+              msg.notification === undefined,
+          );
+
+    const pinnedMessagesRaw = yield* Effect.forEach(directHumanMessages, (msg) =>
+      Effect.gen(function* () {
+        let text = stripT3PromptInstructions(msg.text);
+        for (const attachment of msg.attachments ?? []) {
+          if (
+            attachment.type === "file" &&
+            "source" in attachment &&
+            attachment.source?._tag === "pasted-text"
+          ) {
+            if (resolvedAttachmentsDir !== undefined && Option.isSome(fsOption)) {
+              const attPath = resolveAttachmentPath({
+                attachmentsDir: resolvedAttachmentsDir,
+                attachment,
+              });
+              if (attPath !== null) {
+                const pasted = yield* fsOption.value
+                  .readFileString(attPath)
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (pasted !== null && pasted.trim().length > 0) {
+                  text =
+                    `${text}\n[Pasted attachment "${attachment.name}"]:\n${pasted.trim()}`.trim();
+                  continue;
+                }
+              }
+            }
+          }
+          text =
+            `${text}\n[Attached ${attachment.type}: ${attachment.name} (${attachment.mimeType})]`.trim();
+        }
+        return {
+          messageId: msg.id,
+          role: "user" as const,
+          text,
+          createdAt: IsoDateTime.make(DateTime.formatIso(msg.createdAt)),
+        };
+      }),
+    );
+    const messages = pinnedMessagesRaw.filter((msg) => msg.text.trim().length > 0);
 
     const resolvedNewSlices = yield* Effect.forEach(recordingRefs ?? [], (ref) =>
       resolveRecordingSlice(ref),
@@ -1247,7 +1357,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
       mergedMap.set(sliceKey(fresh), fresh);
     }
     const slices = [...mergedMap.values()];
-    const sourceDigest = canonicalJsonDigest({ threadId, messages, slices });
+    const sourceDigest = canonicalSha256({ threadId, messages, slices });
     return {
       threadId,
       messages,
@@ -1260,15 +1370,16 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
   const runFastScouts: GoldStandardRunnerShape["runFastScouts"] = Effect.fn(
     "GoldStandardRunner.runFastScouts",
   )(function* (scope, run) {
-    const caps = yield* orchestrator.capabilities(scope, {});
+    const caps = yield* orchestrator.capabilities(makeServerVerifierScope(scope), {});
     const scoutModels = selectLiveModelsFromCatalog(caps.providers, PREFERRED_SCOUT_MODELS, 3, {
       requireCrossFamily: true,
       preferLightweight: true,
     });
-    if (scoutModels.length < 2) {
+    const scoutFamilies = new Set(scoutModels.map((m) => m.family).filter((f) => f !== "other"));
+    if (scoutModels.length < 2 || scoutFamilies.size < 2) {
       return yield* new OrchestratorMcpFailure({
         code: "orchestration_error",
-        message: `Fast understanding mode requires at least 2 runnable models in orchestrator_capabilities (found ${scoutModels.length}).`,
+        message: `Fast understanding mode requires at least 2 runnable cross-family models in orchestrator_capabilities (found ${scoutModels.length} models across ${scoutFamilies.size} families).`,
       });
     }
     const results = yield* Effect.forEach(
@@ -1278,6 +1389,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
           const scoutId = `scout-${index + 1}-${target.model}`;
           const res = yield* runChildStructuredPrompt({
             scope,
+            parentThreadId: run.threadId,
             title: `Gold Scout ${index + 1} (${target.model})`,
             task: buildScoutPrompt(scoutId, run),
             role: "research",
@@ -1330,7 +1442,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
   const runTriRouteJudges: GoldStandardRunnerShape["runTriRouteJudges"] = Effect.fn(
     "GoldStandardRunner.runTriRouteJudges",
   )(function* (scope, run, cell, candidateSummary, evidencePaths, candidateSha256) {
-    const caps = yield* orchestrator.capabilities(scope, {});
+    const caps = yield* orchestrator.capabilities(makeServerVerifierScope(scope), {});
     const judges = selectLiveModelsFromCatalog(caps.providers, PREFERRED_JUDGE_MODELS, 3, {
       requireCrossFamily: true,
     });
@@ -1355,6 +1467,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
             [
               runChildStructuredPrompt({
                 scope,
+                parentThreadId: run.threadId,
                 title: `Gold Judge ${index + 1}P (${cell.id})`,
                 task: buildBlindCompositePrompt({
                   routeId,
@@ -1372,6 +1485,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
               }),
               runChildStructuredPrompt({
                 scope,
+                parentThreadId: run.threadId,
                 title: `Gold Judge ${index + 1}AB (${cell.id})`,
                 task: buildConstituentsPrompt({
                   routeId,
@@ -1581,14 +1695,16 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
           }
         }
 
-        // Prefer a 4th distinct model outside Route 1's family (and outside all judge models if available).
+        // F9: Require a 4th distinct model outside Route 1's family AND distinct from ALL watched judges.
         const route1Model =
           run.cells[run.rootCellId]?.routes[0]?.model ??
           Object.values(run.cells).find((c) => c.routes.length > 0)?.routes[0]?.model;
         const route1Family = route1Model ? inferModelFamily(route1Model) : "other";
-        const caps = yield* orchestrator.capabilities(scope, {});
+        const caps = yield* orchestrator.capabilities(makeServerVerifierScope(scope), {});
         const excludedFamilies =
-          route1Family === "other" ? undefined : new Set<string>([route1Family]);
+          route1Family === "other"
+            ? new Set<string>(["other"])
+            : new Set<string>([route1Family, "other"]);
         const strictTargets = selectLiveModelsFromCatalog(
           caps.providers,
           PREFERRED_META_MODELS,
@@ -1598,23 +1714,17 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
             excludeModels: judgeModels.size > 0 ? judgeModels : undefined,
           },
         );
-        const fallbackTargets =
-          strictTargets.length > 0
-            ? strictTargets
-            : selectLiveModelsFromCatalog(caps.providers, PREFERRED_META_MODELS, 2, {
-                excludeFamilies: excludedFamilies,
-                excludeModels: route1Model ? new Set<string>([route1Model]) : undefined,
-              });
-        const metaTarget = fallbackTargets[0];
+        const metaTarget = strictTargets[0];
         if (!metaTarget) {
           return yield* new OrchestratorMcpFailure({
             code: "orchestration_error",
-            message: `No runnable cross-family model found in orchestrator_capabilities for independent meta-auditor (must differ from Route 1 family "${route1Family}").`,
+            message: `No distinct cross-family model found in orchestrator_capabilities for independent meta-auditor (must differ from Route 1 family "${route1Family}" and all watched judges).`,
           });
         }
 
         const metaRes = yield* runChildStructuredPrompt({
           scope,
+          parentThreadId: run.threadId,
           title: `Gold Meta-Auditor (${run.runId})`,
           task: buildMetaAuditorPrompt({ run, childChecks }),
           role: "review",
@@ -1689,11 +1799,83 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
       },
     );
 
+  /**
+   * Re-verifies every recorded scout, judge, and meta-auditor witness thread directly against
+   * T3's server ThreadManagementService so forged disk JSON cannot impersonate real runs (F1).
+   */
+  const verifyPersistedRunWitnesses: NonNullable<
+    GoldStandardRunnerShape["verifyPersistedRunWitnesses"]
+  > = Effect.fn("GoldStandardRunner.verifyPersistedRunWitnesses")(function* (run) {
+    const expectedWitnesses: Array<{
+      readonly threadId: ThreadId;
+      readonly expectedModel: string;
+      readonly role: string;
+    }> = [];
+    for (const reading of run.readings) {
+      for (const scout of reading.scoutReports) {
+        expectedWitnesses.push({
+          threadId: scout.witnessThreadId,
+          expectedModel: scout.model,
+          role: `scout:${scout.scoutId}`,
+        });
+      }
+    }
+    for (const cell of Object.values(run.cells)) {
+      for (const route of cell.routes) {
+        expectedWitnesses.push({
+          threadId: route.witnessThreadId,
+          expectedModel: route.model,
+          role: `judge:${cell.id}:${route.routeId}:AB`,
+        });
+        if (route.compositeWitnessThreadId !== undefined) {
+          expectedWitnesses.push({
+            threadId: route.compositeWitnessThreadId,
+            expectedModel: route.model,
+            role: `judge:${cell.id}:${route.routeId}:P`,
+          });
+        }
+      }
+    }
+    if (run.metaAuditor !== null) {
+      expectedWitnesses.push({
+        threadId: run.metaAuditor.witnessThreadId,
+        expectedModel: run.metaAuditor.model,
+        role: "meta_auditor",
+      });
+    }
+    if (expectedWitnesses.length === 0) {
+      return { valid: false, reasons: ["No witness threads recorded in persisted run."] };
+    }
+    const reasons: Array<string> = [];
+    yield* Effect.forEach(expectedWitnesses, (witness) =>
+      Effect.gen(function* () {
+        const proj = yield* threads
+          .getThreadProjection(witness.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (proj === null || proj.thread.deletedAt !== null) {
+          reasons.push(`Missing witness thread ${witness.threadId} (${witness.role}).`);
+          return;
+        }
+        const actualModel = proj.thread.modelSelection.model;
+        if (actualModel && actualModel !== witness.expectedModel) {
+          reasons.push(
+            `Witness thread ${witness.threadId} model mismatch (actual=${actualModel}, claimed=${witness.expectedModel}).`,
+          );
+        }
+        if (proj.messages.filter((m) => m.role === "user").length > 1) {
+          reasons.push(`Witness thread ${witness.threadId} had >1 user message (contaminated).`);
+        }
+      }),
+    );
+    return { valid: reasons.length === 0, reasons };
+  });
+
   return GoldStandardRunner.of({
     captureSource,
     runFastScouts,
     runTriRouteJudges,
     auditChildThreadsAndMetaJudge,
+    verifyPersistedRunWitnesses,
   });
 });
 

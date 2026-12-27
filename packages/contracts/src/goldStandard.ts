@@ -60,6 +60,7 @@ export const GoldStandardRecordingSlice = Schema.Struct({
   lineEnd: Schema.optional(NonNegativeInt),
   path: Schema.optional(TrimmedNonEmptyString),
   lines: Schema.Array(Schema.String),
+  totalMichaelLines: Schema.optional(NonNegativeInt),
   verifiedFromMirror: Schema.Boolean,
   excerptDigest: TrimmedNonEmptyString,
 });
@@ -149,6 +150,7 @@ export const TriRouteDecisionInput = Schema.Struct({
 export type TriRouteDecisionInput = typeof TriRouteDecisionInput.Type;
 
 export const MitosisReason = Schema.Literals([
+  "evaluation_interrupted",
   "judge_no_response",
   "judge_parse_error",
   "duplicate_route_ids",
@@ -340,6 +342,8 @@ export const GoldStandardRunState = Schema.Struct({
   receipts: Schema.Array(GoldStandardReceipt),
   readings: Schema.Array(UnderstandingReading),
   understanding: Schema.NullOr(UnderstandingReading),
+  openQuestions: Schema.optional(Schema.Array(ConsensusQuestion)),
+  openQuestionsSourceDigest: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   isolation: Schema.NullOr(IsolationCheck),
   canary: Schema.NullOr(CanaryCheck),
   metaAuditor: Schema.NullOr(MetaAuditorVerdict),

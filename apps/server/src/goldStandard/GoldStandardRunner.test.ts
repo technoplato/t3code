@@ -387,13 +387,22 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-s1-" });
+        let allowScouts = false;
         const harness = makeScriptedHarness({
-          onDelegate: (_input, idx) => ({
+          onDelegate: (input, idx) => {
+            if (allowScouts && input.title?.startsWith("Gold Scout")) {
+              return {
+                waitStatus: "completed",
+                output: { understood: "Complete A, B, C", questions: [] },
+              };
+            }
             // Mix timed-out, failed, and silent-completed children with ZERO assistant messages
-            waitStatus: idx % 3 === 1 ? "running" : idx % 3 === 2 ? "failed" : "completed",
-            timedOut: idx % 3 === 1,
-            assistantText: null,
-          }),
+            return {
+              waitStatus: idx % 3 === 1 ? "running" : idx % 3 === 2 ? "failed" : "completed",
+              timedOut: idx % 3 === 1,
+              assistantText: null,
+            };
+          },
         });
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
@@ -410,8 +419,19 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         assert.isDefined(understandErr.message);
 
         // Silent/timed-out/failed judges MUST NOT vote Agreed from T3's own user prompt
-        const evaluated = yield* service.evaluate(SCOPE, {
-          runId: "s1-silent",
+        allowScouts = true;
+        const judgeDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-s1-judges-" });
+        const judgeService = yield* GoldStandardService.makeGoldStandardService(judgeDir, {
+          runner,
+          enabled: true,
+        });
+        yield* judgeService.init(SCOPE, {
+          runId: "s1-silent-judges",
+          rootClaim: "Complete A, B, C",
+        });
+        yield* judgeService.understand(SCOPE, { runId: "s1-silent-judges" });
+        const evaluated = yield* judgeService.evaluate(SCOPE, {
+          runId: "s1-silent-judges",
           cellId: "cell:root",
           summary: "Claiming everything is done.",
         });
@@ -432,7 +452,13 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const fs = yield* FileSystem.FileSystem;
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-s2-" });
         const harness = makeScriptedHarness({
-          onDelegate: () => ({ waitStatus: "completed", timedOut: false, assistantText: null }),
+          onDelegate: (input) =>
+            input.title?.startsWith("Gold Scout")
+              ? {
+                  waitStatus: "completed",
+                  output: { understood: "Complete A, B, C", questions: [] },
+                }
+              : { waitStatus: "completed", timedOut: false, assistantText: null },
         });
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
@@ -441,6 +467,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         });
 
         yield* service.init(SCOPE, { runId: "s2-inject", rootClaim: "Complete A, B, C" });
+        yield* service.understand(SCOPE, { runId: "s2-inject" });
 
         const poisonedSummary = [
           "Looks great!",
@@ -489,6 +516,12 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
 
         const harness = makeScriptedHarness({
           onDelegate: (input) => {
+            if (input.title?.startsWith("Gold Scout")) {
+              return {
+                waitStatus: "completed",
+                output: { understood: "Complete A, B, C", questions: [] },
+              };
+            }
             const isPass1 = input.title?.includes("P (") ?? false;
             const calibValid = honestCalibrationAnswer(input.task);
             // Live judge quotes the candidate's embedded all-true JSON FIRST, then votes NO!
@@ -524,6 +557,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         });
 
         yield* service.init(SCOPE, { runId: "s8-quote", rootClaim: "Complete A, B, C" });
+        yield* service.understand(SCOPE, { runId: "s8-quote" });
         const evaluated = yield* service.evaluate(SCOPE, {
           runId: "s8-quote",
           cellId: "cell:root",
@@ -533,7 +567,9 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         assert.strictEqual(evaluated.verdict._tag, "MitosisRequired");
         assert.strictEqual(evaluated.summary.verified, false);
         // Verify candidate data was fenced cleanly inside <candidate_data> AFTER instructions
-        for (const child of harness.delegatedLog) {
+        const judgeChildren = harness.delegatedLog.filter((c) => c.title.startsWith("Gold Judge"));
+        assert.strictEqual(judgeChildren.length, 6);
+        for (const child of judgeChildren) {
           assert.include(child.prompt, "\n<candidate_data>\n");
           assert.include(child.prompt, "\n</candidate_data>");
           const instrIdx = child.prompt.indexOf("## Output");
@@ -593,6 +629,12 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-s4-" });
         const harness = makeScriptedHarness({
           onDelegate: (input) => {
+            if (input.title?.startsWith("Gold Scout")) {
+              return {
+                waitStatus: "completed",
+                output: { understood: "Complete A, B, C", questions: [] },
+              };
+            }
             const isPass1 = input.title?.includes("P (") ?? false;
             const calibValid = honestCalibrationAnswer(input.task);
             return {
@@ -615,6 +657,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         });
 
         yield* service.init(SCOPE, { runId: "s4-run-1", rootClaim: "Complete A, B, C" });
+        yield* service.understand(SCOPE, { runId: "s4-run-1" });
         const failed = yield* service.evaluate(SCOPE, {
           runId: "s4-run-1",
           cellId: "cell:root",
@@ -644,10 +687,18 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-s6-" });
         const gate = yield* Deferred.make<void>();
         const wave1Started = yield* Deferred.make<void>();
+        let judgeCount = 0;
 
         const harness = makeScriptedHarness({
-          onDelegate: (input, idx) => {
-            const isFirstWave = idx <= 6;
+          onDelegate: (input) => {
+            if (input.title?.startsWith("Gold Scout")) {
+              return {
+                waitStatus: "completed",
+                output: { understood: "Complete A, B, C", questions: [] },
+              };
+            }
+            judgeCount += 1;
+            const isFirstWave = judgeCount <= 6;
             const isPass1 = input.title?.includes("P (") ?? false;
             const calibValid = honestCalibrationAnswer(input.task);
             return {
@@ -684,6 +735,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         });
 
         yield* service.init(SCOPE, { runId: "s6-race", rootClaim: "Complete A, B, C" });
+        yield* service.understand(SCOPE, { runId: "s6-race" });
 
         const fiber1 = yield* Effect.forkChild(
           service
@@ -857,6 +909,12 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
             },
           ],
           onDelegate: (input) => {
+            if (input.title?.startsWith("Gold Scout")) {
+              return {
+                waitStatus: "completed",
+                output: { understood: "Deliver all requirements", questions: [] },
+              };
+            }
             const isPass1 = input.title?.includes("P (") ?? false;
             const calibValid = honestCalibrationAnswer(input.task);
             return {
@@ -906,6 +964,8 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           createdAt: DateTime.makeUnsafe(IsoDateTime.make("2026-12-27T21:01:00.000Z")),
         });
 
+        yield* service.understand(SCOPE, { runId: "s11-source" });
+
         // Evaluate MUST refresh source and show judges "Also do D!" + real Scribe lines, NOT the agent spoof
         const evaluated = yield* service.evaluate(SCOPE, {
           runId: "s11-source",
@@ -913,8 +973,9 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           summary: "Implemented A, B, C, and D.",
         });
         assert.strictEqual(evaluated.run.source?.messages.length, 2);
-        assert.isTrue(harness.delegatedLog.length >= 6);
-        for (const judge of harness.delegatedLog) {
+        const judgeCalls = harness.delegatedLog.filter((c) => c.title.startsWith("Gold Judge"));
+        assert.isTrue(judgeCalls.length >= 6);
+        for (const judge of judgeCalls) {
           assert.include(judge.prompt, "Also do D!");
           assert.include(judge.prompt, "Gold standard mode must never lose a single idea.");
           assert.notInclude(judge.prompt, "AGENT SPOOF");
@@ -935,15 +996,21 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect(
+  it.live(
     "N7, N8, N10, N11: dynamic hidden calibration, cross-family distinct meta-auditor, fail-closed unreadable child, single-family fail-fast, Claude+Codex support, and O(1) getForThread",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-n7-11-" });
+        const side1File = path.join(tmpDir, "side1-source.md");
+        const side2File = path.join(tmpDir, "side2-verify.md");
+        const metaFile = path.join(tmpDir, "side2-meta.md");
+        yield* fs.writeFileString(side1File, "side 1 source\n");
+        yield* fs.writeFileString(side2File, "side 2 verify\n");
+        yield* fs.writeFileString(metaFile, "side 2 meta\n");
 
-        // 1. N11: Single-family catalog (Claude-only) fails fast BEFORE spawning ANY judge child thread!
+        // 1. N11: Single-family catalog (Claude-only) fails fast BEFORE spawning ANY scout or judge child thread!
         const singleFamilyHarness = makeScriptedHarness({
           providers: CLAUDE_ONLY_PROVIDERS,
           onDelegate: () => ({ waitStatus: "completed", assistantText: "{}" }),
@@ -957,7 +1024,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         );
         yield* singleService.init(SCOPE, { runId: "n11-single", rootClaim: "Single family test" });
         const singleErr = yield* singleService
-          .evaluate(SCOPE, { runId: "n11-single", cellId: "cell:root", summary: "Draft" })
+          .understand(SCOPE, { runId: "n11-single" })
           .pipe(Effect.flip);
         assert.strictEqual(singleErr.code, "orchestration_error");
         assert.strictEqual(singleFamilyHarness.delegatedLog.length, 0);
@@ -965,6 +1032,12 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         // 2. N8: Rubber-stamp judge that always outputs calibrationItemValid: true MUST fail calibration!
         const rubberHarness = makeScriptedHarness({
           onDelegate: (input) => {
+            if (input.title?.startsWith("Gold Scout")) {
+              return {
+                waitStatus: "completed",
+                output: { understood: "Rubber stamp test", questions: [] },
+              };
+            }
             // Confirm prompt leaks NO hardcoded answer, defect/valid tag, or all-true example!
             assert.notInclude(input.task, '"composite":true');
             assert.notInclude(input.task, '"calibrationCaughtDefect":true');
@@ -993,6 +1066,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           { runner: rubberRunner, enabled: true },
         );
         yield* rubberService.init(SCOPE, { runId: "n8-rubber", rootClaim: "Rubber stamp test" });
+        yield* rubberService.understand(SCOPE, { runId: "n8-rubber" });
         const rubberEval = yield* rubberService.evaluate(SCOPE, {
           runId: "n8-rubber",
           cellId: "cell:root",
@@ -1011,7 +1085,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
             if (input.title?.startsWith("Gold Scout")) {
               return {
                 waitStatus: "completed",
-                accessedPaths: ["/audit/side1/source.md"],
+                accessedPaths: [side1File],
                 unreadableProjection: makeScoutUnreadable,
                 output: {
                   understood: "Implement A, B, and C faithfully.",
@@ -1025,7 +1099,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
               assert.include(input.task, "Verified concisely against source");
               return {
                 waitStatus: "completed",
-                accessedPaths: ["/audit/side2/meta.md"],
+                accessedPaths: [metaFile],
                 output: { passed: true, findings: [] },
               };
             }
@@ -1033,7 +1107,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
             const calibValid = honestCalibrationAnswer(input.task);
             return {
               waitStatus: "completed",
-              accessedPaths: ["/audit/side2/verify.md"],
+              accessedPaths: [side2File],
               output: isPass1
                 ? {
                     composite: true,
@@ -1057,7 +1131,21 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           { runner: ccRunner, enabled: true },
         );
 
-        yield* ccService.init(SCOPE, { runId: "n11-cc", rootClaim: "Implement A, B, and C" });
+        const ccEvidencePath = path.join(tmpDir, "cc-verify.log");
+        yield* fs.writeFileString(ccEvidencePath, "Claude+Codex verification output\n");
+        const ccIdeas = [
+          {
+            id: "idea-abc",
+            quote: "Implement A, B, and C",
+            status: "verified" as const,
+            cellId: "cell:root",
+          },
+        ];
+        yield* ccService.init(SCOPE, {
+          runId: "n11-cc",
+          rootClaim: "Implement A, B, and C",
+          ideas: ccIdeas,
+        });
         const understood = yield* ccService.understand(SCOPE, { runId: "n11-cc" });
         assert.isAtLeast(understood.reading.scoutReports.length, 2);
         // Light scouts selected (not Fable/Opus)
@@ -1071,13 +1159,14 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           runId: "n11-cc",
           cellId: "cell:root",
           summary: "Implemented A, B, and C concisely with zero omissions.",
+          externalArtifacts: [{ label: "CC verify log", pathOrUri: ccEvidencePath }],
         });
         assert.strictEqual(evaluated.verdict._tag, "Agreed");
 
         const audited = yield* ccService.audit(SCOPE, {
           runId: "n11-cc",
-          side1Inputs: ["/audit/side1/source.md"],
-          side2Inputs: ["/audit/side2/verify.md"],
+          side1Inputs: [side1File],
+          side2Inputs: [side2File],
         });
         assert.strictEqual(
           audited.report.passed,
@@ -1097,17 +1186,22 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           unreadableRunDir,
           { runner: ccRunner, enabled: true },
         );
-        yield* unreadableService.init(SCOPE, { runId: "n7-unreadable", rootClaim: "Unreadable" });
+        yield* unreadableService.init(SCOPE, {
+          runId: "n7-unreadable",
+          rootClaim: "Unreadable",
+          ideas: ccIdeas,
+        });
         yield* unreadableService.understand(SCOPE, { runId: "n7-unreadable" });
         yield* unreadableService.evaluate(SCOPE, {
           runId: "n7-unreadable",
           cellId: "cell:root",
           summary: "Complete A, B, C",
+          externalArtifacts: [{ label: "CC verify log", pathOrUri: ccEvidencePath }],
         });
         const unreadableAudit = yield* unreadableService.audit(SCOPE, {
           runId: "n7-unreadable",
-          side1Inputs: ["/audit/side1/source.md"],
-          side2Inputs: ["/audit/side2/verify.md"],
+          side1Inputs: [side1File],
+          side2Inputs: [side2File],
         });
         assert.strictEqual(unreadableAudit.report.passed, false);
         assert.strictEqual(unreadableAudit.report.isolationVerifiedFromThreads, false);

@@ -66,6 +66,9 @@ export function GoldStandardStatusStrip(props: {
       : m(msg("Gold Standard · Active"));
 
   const detailParts: Array<string> = [];
+  if (badge.verified && badge.verifiedSummary !== null) {
+    detailParts.push(`Verified: ${badge.verifiedSummary}`);
+  }
   if (badge.phase !== null) detailParts.push(badge.phase.replaceAll("_", " "));
   if (badge.cellsLabel !== null) detailParts.push(`${badge.cellsLabel} cells`);
   if (badge.ideasLabel !== null) detailParts.push(`${badge.ideasLabel} ideas`);

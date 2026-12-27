@@ -1262,6 +1262,7 @@ export function resolveWorkingStartedAt(
 
 export function resolveThreadStatusPill(input: {
   thread: ThreadStatusInput;
+  goldStandardEnabled?: boolean | undefined;
 }): ThreadStatusPill | null {
   const { thread } = input;
 
@@ -1363,6 +1364,21 @@ export function resolveThreadStatusPill(input: {
       label: msg("Plan Ready"),
       colorClass: "text-violet-600 dark:text-violet-300/90",
       dotClass: "bg-violet-500 dark:bg-violet-300/90",
+      pulse: false,
+    };
+  }
+
+  // Settled Gold Standard threads stay flagged in the sidebar rather than reading as plain Completed.
+  if (
+    input.goldStandardEnabled === true &&
+    !thread.hasPendingUserInput &&
+    thread.interactionMode === "gold-standard" &&
+    isLatestRunSettled(thread.latestRun, thread.runtime)
+  ) {
+    return {
+      label: msg("Gold Standard verification active"),
+      colorClass: "text-amber-600 dark:text-amber-300/90",
+      dotClass: "bg-amber-500 dark:bg-amber-300/90",
       pulse: false,
     };
   }

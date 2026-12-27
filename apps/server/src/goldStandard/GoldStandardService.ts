@@ -1,5 +1,4 @@
 import { IsoDateTime, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
   GOLD_STANDARD_DISABLED_NOTICE,
   GoldStandardError,
@@ -17,15 +16,17 @@ import {
 } from "@t3tools/contracts/goldStandard";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
+  beginCellEvaluationAttempt,
+  canonicalJsonString,
+  canonicalSha256,
   computeAuditTargetDigest,
   computeChildrenDigest,
   createGoldStandardRun,
   decomposeGoldStandardCell,
   DEFAULT_MAX_RECEIPT_LAG_SECONDS,
   deriveCanaryFromRun,
-  evaluateGoldStandardCell,
+  finalizeCellEvaluationAttempt,
   GOLD_STANDARD_TIER_LADDER,
-  recomposeGoldStandardCell,
   recordGoldStandardIdea,
   recordGoldStandardReceipt,
   recordUnderstandingReading,
@@ -55,22 +56,41 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GoldStandardRunner from "./GoldStandardRunner.ts";
 
-const decodeRunStateJson = Schema.decodeUnknownSync(Schema.fromJsonString(GoldStandardRunState));
-const decodeRunStateJsonOption = Schema.decodeUnknownOption(
-  Schema.fromJsonString(GoldStandardRunState),
-);
-const encodeRunStateJson = Schema.encodeSync(fromJsonStringPretty(GoldStandardRunState));
-const encodeReceiptLine = Schema.encodeSync(Schema.fromJsonString(GoldStandardReceipt));
+const SealedRunEnvelopeSchema = Schema.Struct({
+  schemaVersion: Schema.Literal(2),
+  state: GoldStandardRunState,
+  sealHmac: Schema.String,
+});
 
-/** Collision-free filename: human-readable slug paired with canonical digest of exact runId. */
+const decodeSealedEnvelope = Schema.decodeUnknownOption(
+  Schema.fromJsonString(SealedRunEnvelopeSchema),
+);
+const encodeSealedEnvelope = Schema.encodeSync(fromJsonStringPretty(SealedRunEnvelopeSchema));
+const encodeReceiptLine = Schema.encodeSync(Schema.fromJsonString(GoldStandardReceipt));
+const decodeReceiptLineOption = Schema.decodeUnknownOption(
+  Schema.fromJsonString(GoldStandardReceipt),
+);
+
+/** Collision-free filename: human-readable slug paired with SHA-256 prefix of exact runId. */
 export function safeRunBasename(runId: string): string {
   const slug = runId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 48) || "run";
-  const digest = canonicalJsonDigest(runId);
+  const digest = canonicalSha256(runId).slice(0, 16);
   return `${slug}-${digest}`;
 }
 
 function formatMutationError(error: GoldStandardMutationError): OrchestratorMcpFailure {
   switch (error._tag) {
+    case "UnderstandingRequired":
+      return new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message:
+          'Fast understanding scouts must run first (action "understand") before evaluating candidate work.',
+      });
+    case "OpenQuestionsPending":
+      return new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Open clarifying question(s) await user reply before evaluation: ${error.questions.join("; ")}`,
+      });
     case "CellNotFound":
       return new OrchestratorMcpFailure({
         code: "invalid_request",
@@ -105,6 +125,11 @@ function formatMutationError(error: GoldStandardMutationError): OrchestratorMcpF
       return new OrchestratorMcpFailure({
         code: "invalid_request",
         message: `Decomposing ${error.cellId} requires at least 2 child cells (received ${error.childCount}).`,
+      });
+    case "TrivialDecomposition":
+      return new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Trivial decomposition rejected for ${error.cellId}: ${error.detail}`,
       });
     case "DuplicateChildId":
       return new OrchestratorMcpFailure({
@@ -195,6 +220,7 @@ export interface GoldStandardServiceOptions {
   readonly maxReceiptLagSeconds?: number | undefined;
   /** Explicit override for unit tests; production derives exclusively from ServerSettings.goldStandardEnabled. */
   readonly enabled?: boolean | undefined;
+  readonly sealSecret?: string | undefined;
 }
 
 export interface GoldStandardServiceShape {
@@ -290,6 +316,28 @@ const sha256BytesHex = Effect.fnUntraced(function* (bytes: Uint8Array) {
   return Hex.encode(new Uint8Array(digest));
 });
 
+const hmacSha256Hex = Effect.fnUntraced(function* (secretHex: string, payload: string) {
+  const encoder = new TextEncoder();
+  const keyBytes = encoder.encode(secretHex);
+  const dataBytes = encoder.encode(payload);
+  const key = yield* Effect.promise(() =>
+    globalThis.crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, [
+      "sign",
+    ]),
+  );
+  const sig = yield* Effect.promise(() => globalThis.crypto.subtle.sign("HMAC", key, dataBytes));
+  return Hex.encode(new Uint8Array(sig));
+});
+
+function constantTimeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 function sanitizeReceiptLabel(raw: string): string {
   return raw
     .replace(/[\r\n]+/g, " ")
@@ -348,6 +396,121 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
   const filePathFor = (runId: string) => path.join(rootDir, `${safeRunBasename(runId)}.json`);
   const receiptLogPathFor = (runId: string) =>
     path.join(rootDir, `${safeRunBasename(runId)}.receipts.jsonl`);
+  const sealKeyPath = path.join(rootDir, ".gold-standard-seal.key");
+  let cachedSealSecret: string | null = options?.sealSecret ?? null;
+
+  /** Loads or creates the per-server 256-bit HMAC seal key (F1). */
+  const getSealSecret = Effect.fnUntraced(function* () {
+    if (cachedSealSecret !== null) return cachedSealSecret;
+    const existing = yield* fs.readFileString(sealKeyPath).pipe(Effect.orElseSucceed(() => null));
+    if (existing !== null && existing.trim().length >= 32) {
+      cachedSealSecret = existing.trim();
+      return cachedSealSecret;
+    }
+    const generated = yield* Effect.sync(() => {
+      const bytes = new Uint8Array(32);
+      globalThis.crypto.getRandomValues(bytes);
+      return Hex.encode(bytes);
+    });
+    yield* fs
+      .makeDirectory(rootDir, { recursive: true })
+      .pipe(
+        Effect.andThen(fs.writeFileString(sealKeyPath, `${generated}\n`, { mode: 0o600 })),
+        Effect.ignore,
+      );
+    cachedSealSecret = generated;
+    return generated;
+  });
+
+  const computeStateSeal = Effect.fnUntraced(function* (state: GoldStandardRunState) {
+    const secret = yield* getSealSecret();
+    return yield* hmacSha256Hex(secret, canonicalJsonString(state));
+  });
+
+  /**
+   * Re-verifies a persisted run claiming `verified` directly against `.receipts.jsonl`,
+   * structural `runAuditOfAuditing`, and live witness threads in ThreadManagementService (F1).
+   */
+  const reverifyPersistedRunState = Effect.fn("GoldStandardService.reverifyPersistedRunState")(
+    function* (state: GoldStandardRunState) {
+      if (state.phase !== "verified" && state.metaAudit?.passed !== true) {
+        return state;
+      }
+      const integrityViolations: Array<string> = [];
+
+      // 1. Check append-only .receipts.jsonl matches every receipt in state.
+      const receiptLogRaw = yield* fs
+        .readFileString(receiptLogPathFor(state.runId))
+        .pipe(Effect.orElseSucceed(() => null));
+      if (receiptLogRaw === null) {
+        integrityViolations.push("Missing append-only .receipts.jsonl ledger on disk.");
+      } else {
+        const loggedReceipts = new Map<string, string>();
+        for (const line of receiptLogRaw.split("\n")) {
+          const trimmed = line.trim();
+          if (trimmed.length === 0) continue;
+          const decoded = decodeReceiptLineOption(trimmed);
+          if (Option.isSome(decoded)) {
+            loggedReceipts.set(decoded.value.id, decoded.value.digest);
+          }
+        }
+        for (const rcpt of state.receipts) {
+          if (loggedReceipts.get(rcpt.id) !== rcpt.digest) {
+            integrityViolations.push(
+              `Receipt ${rcpt.id} does not match append-only .receipts.jsonl digest.`,
+            );
+          }
+        }
+      }
+
+      // 2. Recompute structural audit directly from recorded cells, routes, readings, and receipts.
+      const now = yield* nowIso;
+      const recomputed = runAuditOfAuditing(state, {
+        maxAllowedLagSeconds: maxReceiptLagSeconds,
+        now,
+      });
+      if (!recomputed.report.passed) {
+        integrityViolations.push(...recomputed.report.violations);
+      }
+
+      // 3. Re-verify every scout, judge, and meta-auditor witness thread against server store.
+      if (runner?.verifyPersistedRunWitnesses !== undefined) {
+        const witnessCheck = yield* runner.verifyPersistedRunWitnesses(state);
+        if (!witnessCheck.valid) {
+          integrityViolations.push(...witnessCheck.reasons);
+        }
+      }
+
+      if (integrityViolations.length === 0) {
+        return state;
+      }
+      const failedReport: MetaAuditReport = {
+        ...recomputed.report,
+        passed: false,
+        violations: [...new Set(integrityViolations)],
+      };
+      return {
+        ...state,
+        phase: "meta_auditing" as const,
+        metaAudit: failedReport,
+      };
+    },
+  );
+
+  const decodeAndVerifyEnvelope = Effect.fn("GoldStandardService.decodeAndVerifyEnvelope")(
+    function* (raw: string): Effect.fn.Return<GoldStandardRunState | null> {
+      const envelopeOption = decodeSealedEnvelope(raw);
+      if (Option.isNone(envelopeOption)) {
+        return null;
+      }
+      const envelope = envelopeOption.value;
+      const expectedSeal = yield* computeStateSeal(envelope.state);
+      if (!constantTimeHexEqual(envelope.sealHmac, expectedSeal)) {
+        return null;
+      }
+      return yield* reverifyPersistedRunState(envelope.state);
+    },
+  );
 
   const indexRunInMemory = (state: GoldStandardRunState) => {
     runs.set(state.runId, state);
@@ -359,7 +522,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     ids.add(state.runId);
   };
 
-  /** Loads all persisted runs ONCE per service boot so non-Gold threads pay O(1) lookup (N10). */
+  /** Loads all server-sealed runs ONCE per service boot so forged/tampered files are rejected (F1/N10). */
   const ensureDiskIndexLoaded = indexLock.withPermits(1)(
     Effect.gen(function* () {
       if (diskIndexLoaded) return;
@@ -377,9 +540,9 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           .readFileString(path.join(rootDir, entry))
           .pipe(Effect.orElseSucceed(() => null));
         if (raw === null) continue;
-        const decodedOption = decodeRunStateJsonOption(raw);
-        if (Option.isNone(decodedOption)) continue;
-        indexRunInMemory(decodedOption.value);
+        const verified = yield* decodeAndVerifyEnvelope(raw);
+        if (verified === null) continue;
+        indexRunInMemory(verified);
       }
       diskIndexLoaded = true;
     }),
@@ -453,7 +616,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
       });
     }
 
-    const digest = input.digestOverride ?? canonicalJsonDigest(input.payload);
+    const digest = input.digestOverride ?? canonicalSha256(input.payload);
     const receiptPath = input.pathOrUri ?? receiptLogPathFor(state.runId);
     const seq = state.receipts.length + 1;
     const receipt: GoldStandardReceipt = {
@@ -545,13 +708,15 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     },
   );
 
-  /** Writes atomically to disk FIRST; updates in-memory cache ONLY after rename succeeds (B17). */
+  /** Writes HMAC-signed envelope atomically to disk FIRST; updates cache ONLY after rename succeeds (F1/B17). */
   const persist = Effect.fn("GoldStandardService.persist")(function* (state: GoldStandardRunState) {
     const target = filePathFor(state.runId);
+    const sealHmac = yield* computeStateSeal(state);
+    const encoded = encodeSealedEnvelope({ schemaVersion: 2, state, sealHmac });
     writeSeq += 1;
     const tmp = `${target}.${writeSeq}.tmp`;
     yield* fs.makeDirectory(rootDir, { recursive: true }).pipe(
-      Effect.andThen(fs.writeFileString(tmp, `${encodeRunStateJson(state)}\n`)),
+      Effect.andThen(fs.writeFileString(tmp, `${encoded}\n`)),
       Effect.andThen(fs.rename(tmp, target)),
       Effect.mapError(
         (cause) =>
@@ -586,6 +751,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     state: GoldStandardRunState,
     recordingRefs?: ReadonlyArray<GoldStandardRecordingRef>,
   ) {
+    const captureStartedAt = yield* nowIso;
     const refreshed = yield* activeRunner.captureSource(
       state.threadId,
       recordingRefs,
@@ -598,7 +764,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     ) {
       return state;
     }
-    const reopened = reopenCellsForSourceChange(state, refreshed, refreshed.capturedAt);
+    const reopened = reopenCellsForSourceChange(state, refreshed, captureStartedAt);
     return yield* appendReceipt(reopened, {
       eventKind: "source_changed",
       label: `Source updated (${refreshed.messages.length} human msgs, ${refreshed.recordingSlices.length} slices)`,
@@ -606,7 +772,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
         previousDigest: state.source?.sourceDigest ?? null,
         nextDigest: refreshed.sourceDigest,
       },
-      capturedAt: refreshed.capturedAt,
+      capturedAt: captureStartedAt,
       enforceLagOnAppend: false,
     });
   });
@@ -678,18 +844,15 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           }),
       ),
     );
-    return yield* Effect.try({
-      try: () => {
-        const decoded = decodeRunStateJson(raw);
-        indexRunInMemory(decoded);
-        return decoded;
-      },
-      catch: (cause) =>
-        new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: `Could not decode Gold Standard run ${runId}: ${String(cause)}`,
-        }),
-    });
+    const verified = yield* decodeAndVerifyEnvelope(raw);
+    if (verified === null) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Gold Standard run "${runId}" failed server seal integrity verification (unsealed or modified outside T3).`,
+      });
+    }
+    indexRunInMemory(verified);
+    return verified;
   });
 
   const loadAuthorizedRun = Effect.fn("GoldStandardService.loadAuthorizedRun")(function* (
@@ -725,6 +888,34 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     return latestUnverified ?? latestVerified;
   };
 
+  /** Computes live summary, immediately marking unverified if newer human messages arrived (F3/T7). */
+  const summarizeWithLiveSourceCheck = Effect.fn(
+    "GoldStandardService.summarizeWithLiveSourceCheck",
+  )(function* (active: GoldStandardRunState): Effect.fn.Return<GoldStandardRunSummary> {
+    const summary = summarizeGoldStandardRun(active);
+    if (summary.verified && runner !== undefined) {
+      const liveSource = yield* runner
+        .captureSource(active.threadId, undefined, active.source?.recordingSlices)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (
+        liveSource !== null &&
+        active.source !== null &&
+        liveSource.sourceDigest !== active.source.sourceDigest
+      ) {
+        return {
+          ...summary,
+          phase: "executing" as const,
+          verified: false,
+          violations: [
+            "New user message arrived after verification; re-verification required.",
+            ...summary.violations,
+          ],
+        };
+      }
+    }
+    return summary;
+  });
+
   const getForThread: GoldStandardServiceShape["getForThread"] = Effect.fn(
     "GoldStandardService.getForThread",
   )(function* (threadId) {
@@ -734,32 +925,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     yield* ensureDiskIndexLoaded;
     const active = selectActiveRunForThread(threadId);
     if (active === null) return { threadId, status: "on" as const, summary: null };
-    const summary = summarizeGoldStandardRun(active);
-    // T7: If Michael sent a newer human message after verification, immediately mark unverified!
-    if (summary.verified && runner !== undefined) {
-      const liveSource = yield* runner
-        .captureSource(threadId, undefined, active.source?.recordingSlices)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (
-        liveSource !== null &&
-        active.source !== null &&
-        liveSource.sourceDigest !== active.source.sourceDigest
-      ) {
-        return {
-          threadId,
-          status: "on" as const,
-          summary: {
-            ...summary,
-            phase: "executing",
-            verified: false,
-            violations: [
-              "New user message arrived after verification; re-verification required.",
-              ...summary.violations,
-            ],
-          },
-        };
-      }
-    }
+    const summary = yield* summarizeWithLiveSourceCheck(active);
     return { threadId, status: "on" as const, summary };
   });
 
@@ -921,6 +1087,17 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           const existing = yield* loadAuthorizedRun(scope, input.runId);
           // Refresh source FIRST so newly arrived user messages unlock stale verified cells (T7).
           const refreshed = yield* refreshRunSource(activeRunner, existing);
+          // F12: Fast understanding scouts MUST run before evaluation, and open questions block evaluation.
+          if (refreshed.readings.length === 0) {
+            return yield* formatMutationError({ _tag: "UnderstandingRequired" });
+          }
+          const openQuestions = refreshed.openQuestions ?? [];
+          if (openQuestions.length > 0) {
+            return yield* formatMutationError({
+              _tag: "OpenQuestionsPending",
+              questions: openQuestions.map((q) => q.question),
+            });
+          }
           const cell = refreshed.cells[input.cellId];
           if (cell === undefined) {
             return yield* formatMutationError({ _tag: "CellNotFound", cellId: input.cellId });
@@ -945,10 +1122,21 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             });
           }
 
-          // Validate real external files on disk BEFORE sealing or spawning judges (N6).
+          // F8: Verify declared evidencePaths actually exist on disk.
+          for (const evPath of input.evidencePaths ?? []) {
+            const exists = yield* fs.exists(evPath).pipe(Effect.orElseSucceed(() => false));
+            if (!exists) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Declared evidence path does not exist on disk: ${evPath}`,
+              });
+            }
+          }
+
+          // Validate real external files on disk BEFORE sealing or spawning judges (N6/F8).
           const withArtifacts = yield* appendExternalArtifacts(refreshed, input.externalArtifacts);
 
-          const candidateSha256 = canonicalJsonDigest({
+          const candidateSha256 = canonicalSha256({
             cellId: input.cellId,
             summary: trimmedSummary,
             evidencePaths: input.evidencePaths ?? [],
@@ -960,22 +1148,38 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             capturedAt: stepStartedAt,
             enforceLagOnAppend: false,
           });
-          // T4c: Persist the seal BEFORE running judges so an aborted call leaves a record.
-          yield* persist(sealed);
+          // F7c (A17): Write-ahead mitosis attempt persisted BEFORE spawning judges so any
+          // interruption or crash leaves a recorded attempt and blocks direct retry.
+          const began = beginCellEvaluationAttempt(sealed, {
+            cellId: input.cellId,
+            summary: trimmedSummary,
+            candidateSha256,
+            evidencePaths: input.evidencePaths,
+            now: stepStartedAt,
+          });
+          if (!began.ok) {
+            return yield* formatMutationError(began.error);
+          }
+          yield* persist(began.value.state);
 
           const routes = yield* activeRunner.runTriRouteJudges(
             scope,
-            sealed,
+            began.value.state,
             cell,
             trimmedSummary,
             input.evidencePaths ?? [],
             candidateSha256,
           );
-          yield* verifyRouteWitnesses(sealed.threadId, routes, input.verifyWitnessThread);
+          yield* verifyRouteWitnesses(
+            began.value.state.threadId,
+            routes,
+            input.verifyWitnessThread,
+          );
           const now = yield* nowIso;
-          const prepared = applyIdeas(sealed, input.ideas, now);
-          const result = evaluateGoldStandardCell(prepared, {
+          const prepared = applyIdeas(began.value.state, input.ideas, now);
+          const result = finalizeCellEvaluationAttempt(prepared, {
             cellId: input.cellId,
+            attemptNumber: began.value.attemptNumber,
             summary: trimmedSummary,
             decisionInput: {
               predicateA: prepared.predicateA,
@@ -1094,7 +1298,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             });
           }
 
-          const candidateSha256 = canonicalJsonDigest({
+          const candidateSha256 = canonicalSha256({
             cellId: input.cellId,
             synthesizedSummary: trimmedSummary,
             evidencePaths: input.evidencePaths ?? [],
@@ -1113,6 +1317,16 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             });
           }
 
+          for (const evPath of input.evidencePaths ?? []) {
+            const exists = yield* fs.exists(evPath).pipe(Effect.orElseSucceed(() => false));
+            if (!exists) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Declared evidence path does not exist on disk: ${evPath}`,
+              });
+            }
+          }
+
           const withArtifacts = yield* appendExternalArtifacts(refreshed, input.externalArtifacts);
 
           const sealed = yield* appendReceipt(withArtifacts, {
@@ -1122,22 +1336,38 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             capturedAt: stepStartedAt,
             enforceLagOnAppend: false,
           });
-          yield* persist(sealed);
+          const began = beginCellEvaluationAttempt(sealed, {
+            cellId: input.cellId,
+            summary: trimmedSummary,
+            candidateSha256,
+            evidencePaths: input.evidencePaths,
+            lastRecomposeChildrenDigest: childrenDigest,
+            now: stepStartedAt,
+          });
+          if (!began.ok) {
+            return yield* formatMutationError(began.error);
+          }
+          yield* persist(began.value.state);
 
           const routes = yield* activeRunner.runTriRouteJudges(
             scope,
-            sealed,
+            began.value.state,
             parent,
             trimmedSummary,
             input.evidencePaths ?? [],
             candidateSha256,
           );
-          yield* verifyRouteWitnesses(sealed.threadId, routes, input.verifyWitnessThread);
+          yield* verifyRouteWitnesses(
+            began.value.state.threadId,
+            routes,
+            input.verifyWitnessThread,
+          );
           const now = yield* nowIso;
-          const prepared = applyIdeas(sealed, input.ideas, now);
-          const result = recomposeGoldStandardCell(prepared, {
+          const prepared = applyIdeas(began.value.state, input.ideas, now);
+          const result = finalizeCellEvaluationAttempt(prepared, {
             cellId: input.cellId,
-            synthesizedSummary: trimmedSummary,
+            attemptNumber: began.value.attemptNumber,
+            summary: trimmedSummary,
             decisionInput: {
               predicateA: prepared.predicateA,
               predicateB: prepared.predicateB,
@@ -1145,6 +1375,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
               routes,
             },
             evidencePaths: input.evidencePaths,
+            lastRecomposeChildrenDigest: childrenDigest,
             now,
           });
           if (!result.ok) {
@@ -1197,6 +1428,13 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           const side1Inputs = input.side1Inputs ?? [];
           const side2Inputs = input.side2Inputs ?? [];
 
+          // F8: Declared side1Inputs / side2Inputs cannot be invented nonexistent paths.
+          const missingSidePaths: Array<string> = [];
+          for (const declaredPath of [...side1Inputs, ...side2Inputs]) {
+            const exists = yield* fs.exists(declaredPath).pipe(Effect.orElseSucceed(() => false));
+            if (!exists) missingSidePaths.push(declaredPath);
+          }
+
           const runnerAudit = yield* activeRunner.auditChildThreadsAndMetaJudge(
             scope,
             prepared,
@@ -1210,7 +1448,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
               (check) => check.isolated && check.forbiddenHits.length === 0,
             );
 
-          const isolation = verifyAuditIsolation({
+          const rawIsolation = verifyAuditIsolation({
             side1Inputs,
             side2Inputs,
             side1Tiers: runnerAudit.side1Tiers,
@@ -1222,6 +1460,17 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             childChecks: runnerAudit.childChecks,
             verifiedFromChildThreads: hasRealChildVerification,
           });
+          const isolation =
+            missingSidePaths.length === 0
+              ? rawIsolation
+              : {
+                  ...rawIsolation,
+                  disjoint: false,
+                  overlappingInputs: [
+                    ...rawIsolation.overlappingInputs,
+                    ...missingSidePaths.map((p) => `missing_declared_path:${p}`),
+                  ],
+                };
 
           const outcome = runAuditOfAuditing(prepared, {
             isolation,
@@ -1239,6 +1488,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           });
           const finalized = {
             ...withReceipt,
+            phase: outcome.state.phase,
             metaAudit: outcome.report,
             metaAuditHistory: outcome.state.metaAuditHistory,
             lastFailedAuditTargetDigest: outcome.state.lastFailedAuditTargetDigest,
@@ -1256,7 +1506,8 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     status: Effect.fn("GoldStandardService.status")(function* (scope, input) {
       yield* requireGoldStandardEnabled;
       const run = yield* loadAuthorizedRun(scope, input.runId);
-      return { run, summary: summarizeGoldStandardRun(run), roster: GOLD_STANDARD_TIER_LADDER };
+      const summary = yield* summarizeWithLiveSourceCheck(run);
+      return { run, summary, roster: GOLD_STANDARD_TIER_LADDER };
     }),
 
     getForThread,

@@ -191,6 +191,32 @@ describe("resolveThreadStatusPill", () => {
     ).toMatchObject({ label: "Plan Ready", pulse: false });
   });
 
+  it("shows amber Gold Standard status instead of Completed on settled gold-standard threads when enabled, and hides it when off (F13c)", () => {
+    const settledGoldThread = {
+      ...baseThread,
+      interactionMode: "gold-standard" as const,
+      latestRun: makeLatestRun(),
+      lastVisitedAt: "2026-03-09T10:04:00.000Z",
+      runtime: {
+        ...baseThread.runtime,
+        status: "completed" as const,
+        activeRunId: null,
+      },
+    };
+    expect(
+      resolveThreadStatusPill({
+        thread: settledGoldThread,
+        goldStandardEnabled: true,
+      }),
+    ).toMatchObject({ label: "Gold Standard verification active", pulse: false });
+    expect(
+      resolveThreadStatusPill({
+        thread: settledGoldThread,
+        goldStandardEnabled: false,
+      }),
+    ).toMatchObject({ label: "Completed", pulse: false });
+  });
+
   it("shows completed when there is an unseen completion and no active blocker", () => {
     expect(
       resolveThreadStatusPill({

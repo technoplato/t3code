@@ -185,6 +185,63 @@ describe("interactionMode shared client-runtime logic", () => {
       }),
       true,
     );
+    // F13a: Even if runPhase is "verified", runVerified=false MUST still flag unproved!
+    assert.strictEqual(
+      isGoldStandardTurnUnproved({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        runPhase: "verified",
+        runVerified: false,
+        goldStandardEnabled: true,
+      }),
+      true,
+    );
+  });
+
+  it("exposes verifiedSummary when verified and flags unproved when verified is false (F13)", () => {
+    const baseRun = {
+      runId: "r1",
+      threadId: "thread:1" as never,
+      phase: "verified" as const,
+      verified: true,
+      rootClaim: "Deliver A, B, C",
+      rootSummary: "Delivered A, B, and C cleanly.",
+      totalCells: 1,
+      verifiedCells: 1,
+      mitosisCells: 0,
+      maxDepthReached: 0,
+      totalAttempts: 1,
+      failedAuditCount: 0,
+      readingCount: 1,
+      consensusQuestions: [],
+      ideasTotal: 1,
+      ideasHandled: 1,
+      receiptsCount: 4,
+      violations: [],
+      updatedAt: "2026-12-27T21:00:00.000Z" as never,
+    };
+    const verifiedBadge = buildGoldStandardStatusBadge({
+      interactionMode: "gold-standard",
+      isRunning: false,
+      hasAssistantReply: true,
+      run: baseRun,
+      goldStandardEnabled: true,
+    });
+    assert.strictEqual(verifiedBadge.verified, true);
+    assert.strictEqual(verifiedBadge.unproved, false);
+    assert.strictEqual(verifiedBadge.verifiedSummary, "Delivered A, B, and C cleanly.");
+
+    const voidedBadge = buildGoldStandardStatusBadge({
+      interactionMode: "gold-standard",
+      isRunning: false,
+      hasAssistantReply: true,
+      run: { ...baseRun, verified: false },
+      goldStandardEnabled: true,
+    });
+    assert.strictEqual(voidedBadge.verified, false);
+    assert.strictEqual(voidedBadge.unproved, true);
+    assert.strictEqual(voidedBadge.verifiedSummary, null);
   });
 
   it("shows a plain fallback notice only when opening a previously saved gold-standard thread while the switch is off (#4313)", () => {

@@ -1,5 +1,4 @@
 import type { IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type {
   CanaryCheck,
   CellEvaluationAttempt,
@@ -22,6 +21,140 @@ import type {
   TriRouteDecisionVerdict,
   UnderstandingReading,
 } from "@t3tools/contracts/goldStandard";
+
+const SHA256_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+] as const;
+
+function utf8Bytes(text: string): Uint8Array {
+  const bytes: Array<number> = [];
+  for (let i = 0; i < text.length; i += 1) {
+    let cp = text.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
+        i += 1;
+      }
+    }
+    if (cp < 0x80) {
+      bytes.push(cp);
+    } else if (cp < 0x800) {
+      bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );
+    }
+  }
+  return Uint8Array.from(bytes);
+}
+
+/** Pure synchronous FIPS 180-4 SHA-256 hex digest (Node, Web, and Hermes compatible). */
+export function sha256Hex(text: string): string {
+  const input = utf8Bytes(text);
+  const bitLen = input.length * 8;
+  const paddedLen = Math.ceil((input.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(input);
+  padded[input.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x1_0000_0000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr(w[i - 15]!, 7) ^ rotr(w[i - 15]!, 18) ^ (w[i - 15]! >>> 3);
+      const s1 = rotr(w[i - 2]!, 17) ^ rotr(w[i - 2]!, 19) ^ (w[i - 2]! >>> 10);
+      w[i] = (w[i - 16]! + s0 + w[i - 7]! + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i += 1) {
+      const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + s1 + ch + SHA256_K[i]! + w[i]!) >>> 0;
+      const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (s0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, "0")).join("");
+}
+
+/** Stable sorted-key canonical JSON stringification for cryptographic digests and seals. */
+export function canonicalJsonString(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJsonString(item)).join(",")}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJsonString(record[key])}`).join(",")}}`;
+}
+
+/** True 256-bit SHA-256 hex digest of canonical JSON (64 lowercase hex chars). */
+export function canonicalSha256(value: unknown): string {
+  return sha256Hex(canonicalJsonString(value));
+}
 
 export interface GoldStandardTierSpec {
   readonly tier: GoldStandardTier;
@@ -168,6 +301,8 @@ export function computeFractalBudget(input: {
 }
 
 export type GoldStandardMutationError =
+  | { readonly _tag: "UnderstandingRequired" }
+  | { readonly _tag: "OpenQuestionsPending"; readonly questions: ReadonlyArray<string> }
   | { readonly _tag: "CellNotFound"; readonly cellId: string }
   | { readonly _tag: "EmptySummary"; readonly cellId: string }
   | { readonly _tag: "CellAlreadyVerified"; readonly cellId: string }
@@ -175,6 +310,11 @@ export type GoldStandardMutationError =
   | { readonly _tag: "CellHasChildren"; readonly cellId: string }
   | { readonly _tag: "MaxDepthExceeded"; readonly cellId: string; readonly maxDepth: number }
   | { readonly _tag: "InsufficientSplit"; readonly cellId: string; readonly childCount: number }
+  | {
+      readonly _tag: "TrivialDecomposition";
+      readonly cellId: string;
+      readonly detail: string;
+    }
   | { readonly _tag: "DuplicateChildId"; readonly cellId: string; readonly duplicateId: string }
   | {
       readonly _tag: "UncoveredParentIdeas";
@@ -390,6 +530,8 @@ export function createGoldStandardRun(input: {
     receipts: [],
     readings: [],
     understanding: null,
+    openQuestions: [],
+    openQuestionsSourceDigest: null,
     isolation: null,
     canary: null,
     metaAuditor: null,
@@ -401,12 +543,16 @@ export function createGoldStandardRun(input: {
   };
 }
 
-/** Deterministic digest of a parent cell's verified children used to block recompose re-rolls. */
+function downgradeVerifiedPhase(phase: GoldStandardPhase): GoldStandardPhase {
+  return phase === "verified" ? "auditing" : phase;
+}
+
+/** Deterministic SHA-256 digest of a parent cell's verified children used to block recompose re-rolls. */
 export function computeChildrenDigest(
   state: GoldStandardRunState,
   parent: GoldStandardCell,
 ): string {
-  return canonicalJsonDigest(
+  return canonicalSha256(
     parent.childrenIds.map((id) => {
       const child = state.cells[id];
       return {
@@ -419,11 +565,17 @@ export function computeChildrenDigest(
   );
 }
 
-/** Deterministic digest of the run state subject to meta-audit so identical fails cannot re-roll. */
+/**
+ * Deterministic SHA-256 digest of the audited work product (cells + external artifacts + source).
+ * Intentionally excludes readingsCount so calling `understand` cannot re-roll a failed meta-audit (F7a).
+ */
 export function computeAuditTargetDigest(state: GoldStandardRunState): string {
-  return canonicalJsonDigest({
+  return canonicalSha256({
     sourceDigest: state.source?.sourceDigest ?? null,
-    readingsCount: state.readings.length,
+    externalReceiptDigests: state.receipts
+      .filter((r) => r.eventKind === "external")
+      .map((r) => r.digest)
+      .sort(),
     ideas: state.ideas,
     cells: Object.values(state.cells)
       .sort((a, b) => a.id.localeCompare(b.id))
@@ -432,6 +584,7 @@ export function computeAuditTargetDigest(state: GoldStandardRunState): string {
         status: cell.status,
         summary: cell.summary,
         childrenIds: cell.childrenIds,
+        evidencePaths: cell.evidencePaths,
         attempts: cell.history.length,
         evaluatedSourceDigest: cell.evaluatedSourceDigest ?? null,
       })),
@@ -440,7 +593,7 @@ export function computeAuditTargetDigest(state: GoldStandardRunState): string {
 
 /**
  * Re-opens previously verified cells when new human words arrive after verification
- * while preserving full append-only attempt history so the thread never deadlocks (T7).
+ * and clears previous open questions answered by the new human message so the thread never deadlocks (F3/F12).
  */
 export function reopenCellsForSourceChange(
   state: GoldStandardRunState,
@@ -466,6 +619,8 @@ export function reopenCellsForSourceChange(
     ...state,
     source: newSource,
     cells: nextCells,
+    openQuestions: [],
+    openQuestionsSourceDigest: null,
     phase: reopenedAny || state.phase === "verified" ? "executing" : state.phase,
     metaAudit: null,
     lastFailedAuditTargetDigest: null,
@@ -535,12 +690,34 @@ export function recordUnderstandingReading(
   const majority = sorted.filter((entry) => entry.scouts.size >= 2);
   const chosen = (majority.length > 0 ? majority : sorted).slice(0, 4);
 
-  const consensusQuestions: Array<ConsensusQuestion> = chosen.map((entry) => ({
+  const freshConsensusQuestions: Array<ConsensusQuestion> = chosen.map((entry) => ({
     question: entry.question,
     agreedByScouts: [...entry.scouts],
     why: entry.why,
     ...(entry.defaultAction ? { defaultAction: entry.defaultAction } : {}),
   }));
+
+  // F12: Re-rolling scouts on the SAME sourceDigest can NEVER drop open questions until the user replies!
+  const currentSourceDigest = state.source?.sourceDigest ?? null;
+  const priorOpen = state.openQuestions ?? [];
+  const sameSourceAsPriorOpen =
+    priorOpen.length > 0 &&
+    state.openQuestionsSourceDigest !== undefined &&
+    state.openQuestionsSourceDigest === currentSourceDigest;
+
+  const mergedQuestionsMap = new Map<string, ConsensusQuestion>();
+  if (sameSourceAsPriorOpen) {
+    for (const q of priorOpen) {
+      mergedQuestionsMap.set(normalizeQuestionKey(q.question), q);
+    }
+  }
+  for (const q of freshConsensusQuestions) {
+    const key = normalizeQuestionKey(q.question);
+    if (!mergedQuestionsMap.has(key)) {
+      mergedQuestionsMap.set(key, q);
+    }
+  }
+  const consensusQuestions: Array<ConsensusQuestion> = [...mergedQuestionsMap.values()].slice(0, 4);
 
   const elapsedMs = input.scoutReports.reduce((max, report) => Math.max(max, report.elapsedMs), 0);
   const previous = state.readings[state.readings.length - 1] ?? null;
@@ -581,15 +758,24 @@ export function recordUnderstandingReading(
     recordedAt: input.now,
   };
 
+  const nextPhase: GoldStandardPhase =
+    consensusQuestions.length > 0
+      ? "understanding"
+      : state.phase === "understanding"
+        ? "executing"
+        : downgradeVerifiedPhase(state.phase);
+
   return {
     ok: true,
     value: {
       reading,
       state: {
         ...state,
-        phase: state.phase === "understanding" ? "executing" : state.phase,
+        phase: nextPhase,
         readings: [...state.readings, reading],
         understanding: reading,
+        openQuestions: consensusQuestions,
+        openQuestionsSourceDigest: consensusQuestions.length > 0 ? currentSourceDigest : null,
         metaAudit: null,
         updatedAt: input.now,
       },
@@ -624,6 +810,7 @@ export function recordGoldStandardIdea(
   });
   return {
     ...state,
+    phase: downgradeVerifiedPhase(state.phase),
     cells: nextCells,
     ideas: nextIdeas,
     fractalBudget,
@@ -647,6 +834,7 @@ export function recordGoldStandardReceipt(
     ok: true,
     value: {
       ...state,
+      phase: downgradeVerifiedPhase(state.phase),
       receipts: [...state.receipts, receipt],
       metaAudit: null,
       updatedAt: now,
@@ -674,6 +862,137 @@ function nextPhaseAfterCellEvaluation(
   return hasParentReadyToRecompose ? "recomposing" : "executing";
 }
 
+/**
+ * Write-ahead attempt seal persisted BEFORE spawning judges (F7c):
+ * if the evaluation fiber is interrupted or killed mid-judge, disk already holds a
+ * permanent mitosis attempt so direct retry is impossible without decomposing.
+ */
+export function beginCellEvaluationAttempt(
+  state: GoldStandardRunState,
+  input: {
+    readonly cellId: string;
+    readonly summary: string;
+    readonly candidateSha256: string;
+    readonly evidencePaths?: ReadonlyArray<string> | undefined;
+    readonly lastRecomposeChildrenDigest?: string | undefined;
+    readonly now: IsoDateTime;
+  },
+): GoldStandardResult<{
+  readonly state: GoldStandardRunState;
+  readonly attemptNumber: number;
+}> {
+  const existing = state.cells[input.cellId];
+  if (existing === undefined) {
+    return { ok: false, error: { _tag: "CellNotFound", cellId: input.cellId } };
+  }
+  const attemptNumber = existing.history.length + 1;
+  const interruptedVerdict: TriRouteDecisionVerdict = {
+    _tag: "MitosisRequired",
+    reason: "evaluation_interrupted",
+    failingRoutes: [],
+    detail: "Evaluation was started and interrupted before all three routes completed.",
+  };
+  const attempt: CellEvaluationAttempt = {
+    attemptNumber,
+    summary: input.summary,
+    candidateSha256: input.candidateSha256,
+    verdict: interruptedVerdict,
+    routes: [],
+    recordedAt: input.now,
+  };
+  const nextCell: GoldStandardCell = {
+    ...existing,
+    summary: input.summary,
+    status: "mitosis",
+    decision: interruptedVerdict,
+    routes: [],
+    history: [...existing.history, attempt],
+    evidencePaths:
+      input.evidencePaths === undefined ? existing.evidencePaths : [...input.evidencePaths],
+    ...(input.lastRecomposeChildrenDigest === undefined
+      ? {}
+      : { lastRecomposeChildrenDigest: input.lastRecomposeChildrenDigest }),
+  };
+  return {
+    ok: true,
+    value: {
+      attemptNumber,
+      state: {
+        ...state,
+        phase: "decomposing",
+        cells: { ...state.cells, [input.cellId]: nextCell },
+        metaAudit: null,
+        updatedAt: input.now,
+      },
+    },
+  };
+}
+
+/** Finalizes a write-ahead sealed attempt once all three judge routes have returned (F7c). */
+export function finalizeCellEvaluationAttempt(
+  state: GoldStandardRunState,
+  input: {
+    readonly cellId: string;
+    readonly attemptNumber: number;
+    readonly summary: string;
+    readonly decisionInput: TriRouteDecisionInput;
+    readonly evidencePaths?: ReadonlyArray<string> | undefined;
+    readonly lastRecomposeChildrenDigest?: string | undefined;
+    readonly now: IsoDateTime;
+  },
+): GoldStandardResult<{
+  readonly state: GoldStandardRunState;
+  readonly verdict: TriRouteDecisionVerdict;
+}> {
+  const existing = state.cells[input.cellId];
+  if (existing === undefined) {
+    return { ok: false, error: { _tag: "CellNotFound", cellId: input.cellId } };
+  }
+  const verdict = evaluateTriRouteDecision(input.decisionInput);
+  const candidateSha256 =
+    input.decisionInput.routes[0]?.candidateSha256 ??
+    canonicalSha256({ cellId: input.cellId, summary: input.summary });
+  const completedAttempt: CellEvaluationAttempt = {
+    attemptNumber: input.attemptNumber,
+    summary: input.summary,
+    candidateSha256,
+    verdict,
+    routes: [...input.decisionInput.routes],
+    recordedAt: input.now,
+  };
+  const replacedHistory = existing.history.some((a) => a.attemptNumber === input.attemptNumber)
+    ? existing.history.map((a) => (a.attemptNumber === input.attemptNumber ? completedAttempt : a))
+    : [...existing.history, completedAttempt];
+  const nextCell: GoldStandardCell = {
+    ...existing,
+    summary: input.summary,
+    status: verdict._tag === "Agreed" ? "verified" : "mitosis",
+    decision: verdict,
+    routes: [...input.decisionInput.routes],
+    history: replacedHistory,
+    evidencePaths:
+      input.evidencePaths === undefined ? existing.evidencePaths : [...input.evidencePaths],
+    ...(state.source === null ? {} : { evaluatedSourceDigest: state.source.sourceDigest }),
+    ...(input.lastRecomposeChildrenDigest === undefined
+      ? {}
+      : { lastRecomposeChildrenDigest: input.lastRecomposeChildrenDigest }),
+  };
+  const nextCells = { ...state.cells, [input.cellId]: nextCell };
+  return {
+    ok: true,
+    value: {
+      verdict,
+      state: {
+        ...state,
+        phase: nextPhaseAfterCellEvaluation(nextCells, verdict),
+        cells: nextCells,
+        metaAudit: null,
+        updatedAt: input.now,
+      },
+    },
+  };
+}
+
 function applyCellEvaluation(
   state: GoldStandardRunState,
   existing: GoldStandardCell,
@@ -691,7 +1010,7 @@ function applyCellEvaluation(
   const verdict = evaluateTriRouteDecision(input.decisionInput);
   const candidateSha256 =
     input.decisionInput.routes[0]?.candidateSha256 ??
-    canonicalJsonDigest({ cellId: input.cellId, summary: input.summary });
+    canonicalSha256({ cellId: input.cellId, summary: input.summary });
   const attempt: CellEvaluationAttempt = {
     attemptNumber: existing.history.length + 1,
     summary: input.summary,
@@ -737,6 +1056,19 @@ export function evaluateGoldStandardCell(
   readonly state: GoldStandardRunState;
   readonly verdict: TriRouteDecisionVerdict;
 }> {
+  if (state.readings.length === 0) {
+    return { ok: false, error: { _tag: "UnderstandingRequired" } };
+  }
+  const openQuestions = state.openQuestions ?? [];
+  if (openQuestions.length > 0) {
+    return {
+      ok: false,
+      error: {
+        _tag: "OpenQuestionsPending",
+        questions: openQuestions.map((q) => q.question),
+      },
+    };
+  }
   const existing = state.cells[input.cellId];
   if (existing === undefined) {
     return { ok: false, error: { _tag: "CellNotFound", cellId: input.cellId } };
@@ -804,6 +1136,11 @@ export function decomposeGoldStandardCell(
     };
   }
 
+  const normalizeClaimKey = (claim: string) => claim.toLowerCase().replace(/\s+/g, " ").trim();
+  const parentClaimKey = normalizeClaimKey(parent.claim);
+  const seenChildClaims = new Set<string>(
+    parent.childrenIds.map((cid) => normalizeClaimKey(state.cells[cid]?.claim ?? "")),
+  );
   const seenNewIds = new Set<string>();
   const resolvedChildren: Array<{
     readonly childId: string;
@@ -820,6 +1157,38 @@ export function decomposeGoldStandardCell(
         error: { _tag: "DuplicateChildId", cellId: input.cellId, duplicateId: childId },
       };
     }
+    const claimKey = normalizeClaimKey(child.claim);
+    if (claimKey.length === 0) {
+      return {
+        ok: false,
+        error: {
+          _tag: "TrivialDecomposition",
+          cellId: input.cellId,
+          detail: "Child cell claim cannot be empty.",
+        },
+      };
+    }
+    if (claimKey === parentClaimKey) {
+      return {
+        ok: false,
+        error: {
+          _tag: "TrivialDecomposition",
+          cellId: input.cellId,
+          detail: `Child cell ${childId} duplicates parent claim; decompose into genuinely smaller sub-claims.`,
+        },
+      };
+    }
+    if (seenChildClaims.has(claimKey)) {
+      return {
+        ok: false,
+        error: {
+          _tag: "TrivialDecomposition",
+          cellId: input.cellId,
+          detail: `Child cell ${childId} duplicates another child's claim; each child must cover a distinct part.`,
+        },
+      };
+    }
+    seenChildClaims.add(claimKey);
     seenNewIds.add(childId);
     resolvedChildren.push({
       childId,
@@ -945,7 +1314,7 @@ export function recomposeGoldStandardCell(
   }
   const candidateSha256 =
     input.decisionInput.routes[0]?.candidateSha256 ??
-    canonicalJsonDigest({
+    canonicalSha256({
       cellId: input.cellId,
       synthesizedSummary: trimmedSummary,
       evidencePaths: input.evidencePaths ?? [],
@@ -1268,6 +1637,14 @@ export function runAuditOfAuditing(
     );
   }
 
+  // F12: Any open clarifying question blocks verification until the user replies.
+  const openQuestions = state.openQuestions ?? state.understanding?.consensusQuestions ?? [];
+  if (openQuestions.length > 0) {
+    violations.push(
+      `Open clarifying question(s) await user reply before verification: ${openQuestions.map((q) => q.question).join("; ")}`,
+    );
+  }
+
   const isolationDisjoint = isolation?.disjoint === true;
   if (!isolationDisjoint) {
     violations.push(
@@ -1308,11 +1685,18 @@ export function runAuditOfAuditing(
     );
   }
 
+  const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
   const receiptsCount = state.receipts.length;
-  let receiptsFresh = receiptsCount > 0;
+  const externalReceipts = state.receipts.filter((r) => r.eventKind === "external");
+  let receiptsFresh = receiptsCount > 0 && externalReceipts.length > 0;
   if (receiptsCount === 0) {
     violations.push(
       "At least one real-time server-stamped receipt is required before verification.",
+    );
+  }
+  if (externalReceipts.length === 0) {
+    violations.push(
+      "At least one fresh on-disk external evidence receipt is required before verification.",
     );
   }
   for (const receipt of state.receipts) {
@@ -1331,12 +1715,44 @@ export function runAuditOfAuditing(
         `Receipt ${receipt.id} failed real-time freshness window (maxLagSeconds=${effectiveMaxLagSeconds}).`,
       );
     }
+    if (receipt.eventKind === "external" && !SHA256_HEX_RE.test(receipt.digest)) {
+      receiptsFresh = false;
+      violations.push(`External receipt ${receipt.id} lacks a valid 64-hex SHA-256 digest.`);
+    }
   }
+
+  const normalizeQuoteForGrounding = (text: string) =>
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  const pinnedSourceCorpus = normalizeQuoteForGrounding(
+    [
+      ...(state.source?.messages.map((m) => m.text) ?? []),
+      ...(state.source?.recordingSlices.flatMap((s) => s.lines) ?? []),
+    ].join(" "),
+  );
 
   const CONCRETE_OWNER_REF = /^(?:#\d+|https?:\/\/\S+|t3-thread:\/\/\S+)$/i;
   const ideasTotal = state.ideas.length;
   let ideasHandled = 0;
+  if (ideasTotal === 0) {
+    violations.push(
+      "At least one requirement/idea grounded in the pinned user source must be tracked before verification.",
+    );
+  }
   for (const idea of state.ideas) {
+    const normalizedQuote = normalizeQuoteForGrounding(idea.quote);
+    if (
+      normalizedQuote.length < 3 ||
+      pinnedSourceCorpus.length === 0 ||
+      !pinnedSourceCorpus.includes(normalizedQuote)
+    ) {
+      violations.push(
+        `Idea ${idea.id} quote is not grounded in the pinned user source: "${idea.quote}".`,
+      );
+      continue;
+    }
     if (idea.status === "pending") {
       violations.push(`Captured idea ${idea.id} is still unhandled (status=pending).`);
     } else if (idea.status === "handed_off") {
@@ -1359,29 +1775,45 @@ export function runAuditOfAuditing(
     }
   }
 
+  const judgeModels = new Set<string>();
+  for (const cell of cells) {
+    for (const route of cell.routes) {
+      judgeModels.add(route.model);
+    }
+  }
   const route1Model =
     root?.routes[0]?.model ?? cells.find((c) => c.routes.length > 0)?.routes[0]?.model;
   const route1Family = route1Model ? inferModelFamily(route1Model) : "other";
   const metaFamily = metaAuditor ? inferModelFamily(metaAuditor.model) : "other";
+  // F9: Never skip family check on "other", and watcher must NEVER be one of the watched judges.
   const metaFamilyDistinct =
     metaAuditor !== null &&
-    (route1Family === "other" || (metaFamily !== "other" && metaFamily !== route1Family));
+    route1Family !== "other" &&
+    metaFamily !== "other" &&
+    metaFamily !== route1Family;
+  const metaNotAJudge = metaAuditor !== null && !judgeModels.has(metaAuditor.model);
 
   const metaAuditorDistinct =
     metaAuditor !== null &&
     metaAuditor.witnessThreadId !== state.threadId &&
     !routeWitnessThreads.has(metaAuditor.witnessThreadId);
   const metaAuditorPassed =
-    metaAuditor !== null && metaAuditor.passed && metaAuditorDistinct && metaFamilyDistinct;
+    metaAuditor !== null &&
+    metaAuditor.passed &&
+    metaAuditorDistinct &&
+    metaFamilyDistinct &&
+    metaNotAJudge;
   if (!metaAuditorPassed) {
     violations.push(
       metaAuditor === null
         ? "Missing independent blind meta-auditor verdict."
         : !metaAuditorDistinct
           ? "Meta-auditor must run in a fresh child thread distinct from the parent and route judges."
-          : !metaFamilyDistinct
-            ? `Independent meta-auditor (${metaAuditor.model}) must belong to a different model family than Route 1 (${route1Model}).`
-            : `Independent meta-auditor rejected the run: ${metaAuditor.findings.join("; ") || "failed audit"}.`,
+          : !metaNotAJudge
+            ? `Independent meta-auditor (${metaAuditor.model}) cannot be one of the watched judge models.`
+            : !metaFamilyDistinct
+              ? `Independent meta-auditor (${metaAuditor.model}) must belong to a known model family distinct from Route 1 (${route1Model}).`
+              : `Independent meta-auditor rejected the run: ${metaAuditor.findings.join("; ") || "failed audit"}.`,
     );
   }
 
@@ -1456,7 +1888,7 @@ export function summarizeGoldStandardRun(run: GoldStandardRunState): GoldStandar
     totalAttempts,
     failedAuditCount,
     readingCount: run.readings.length,
-    consensusQuestions: run.understanding?.consensusQuestions ?? [],
+    consensusQuestions: run.openQuestions ?? run.understanding?.consensusQuestions ?? [],
     ideasTotal: run.ideas.length,
     ideasHandled,
     receiptsCount: run.receipts.length,

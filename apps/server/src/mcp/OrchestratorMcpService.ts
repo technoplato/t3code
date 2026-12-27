@@ -247,6 +247,7 @@ export interface OrchestratorMcpServiceShape {
     input: OrchestratorMcpDelegateTaskInput,
     internalOptions?: {
       readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
+      readonly sealedVerifierParentThreadId?: ThreadId | undefined;
     },
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
   readonly taskStatus: (
@@ -293,6 +294,9 @@ export interface OrchestratorMcpServiceShape {
   readonly readThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadReadInput,
+    internalOptions?: {
+      readonly allowSealedVerifier?: boolean | undefined;
+    },
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
   readonly sendToThread: (
     scope: McpInvocationScope,
@@ -301,6 +305,9 @@ export interface OrchestratorMcpServiceShape {
   readonly waitForThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadWaitInput,
+    internalOptions?: {
+      readonly allowSealedVerifier?: boolean | undefined;
+    },
   ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
   readonly interruptThread: (
     scope: McpInvocationScope,
@@ -321,6 +328,38 @@ export const isThreadManagementError = Schema.is(ThreadManagementService.ThreadM
 
 function failure(code: OrchestratorMcpFailure["code"], message: string): OrchestratorMcpFailure {
   return new OrchestratorMcpFailure({ code, message });
+}
+
+/**
+ * True when a child thread was spawned directly by T3's server verifier (e.g., Gold Standard
+ * scouts, blind judges, or meta-auditors) so the agent under test cannot read, message, wait
+ * on, or interrupt its own verifiers (F10).
+ */
+export function isSealedVerifierThread(
+  target: Pick<OrchestrationV2ThreadShell, "createdBy" | "creationSource" | "lineage">,
+): boolean {
+  return (
+    target.createdBy === "system" &&
+    target.creationSource === "server" &&
+    target.lineage.relationshipToParent === "subagent"
+  );
+}
+
+/** Refuses agent-thread MCP operations targeting a server-sealed Gold Standard verifier thread (F10). */
+export function assertNotSealedVerifierThread(
+  scope: McpInvocationScope,
+  target: Pick<OrchestrationV2ThreadShell, "id" | "createdBy" | "creationSource" | "lineage">,
+  allowSealedVerifier = false,
+): Effect.Effect<void, OrchestratorMcpFailure> {
+  if (allowSealedVerifier || scope.thread === undefined || !isSealedVerifierThread(target)) {
+    return Effect.void;
+  }
+  return Effect.fail(
+    failure(
+      "capability_denied",
+      `Thread ${target.id} is a server-isolated Gold Standard verifier thread and cannot be read, messaged, waited on, or interrupted by an agent.`,
+    ),
+  );
 }
 
 export function threadManagementFailure(error: unknown): OrchestratorMcpFailure {
@@ -2395,6 +2434,7 @@ const make = Effect.gen(function* () {
     waitTimedOut = false,
     acknowledgeTerminal = false,
     acknowledgementOperation = "task-status-acknowledge",
+    allowSealedVerifier = false,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
     yield* requireCapability(scope);
     const task = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
@@ -2405,6 +2445,12 @@ const make = Effect.gen(function* () {
     );
     if (task === undefined || (task.childThreadId === null && task.remoteChild === undefined)) {
       return yield* taskNotFound(scope, taskId);
+    }
+    if (!allowSealedVerifier && task.createdBy === "system") {
+      return yield* failure(
+        "capability_denied",
+        `Delegated task ${taskId} belongs to a server-isolated Gold Standard verifier and cannot be inspected or cancelled by an agent.`,
+      );
     }
     if (task.childThreadId === null) {
       return yield* readRemoteTask(scope, task, waitTimedOut, acknowledgeTerminal);
@@ -3601,7 +3647,53 @@ const make = Effect.gen(function* () {
             ? awaitTask(scope, taskId, taskId, input.timeoutMs)
             : readTask(scope, taskId, false, true);
         }
-        const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+        const sealedParentThreadId = internalOptions?.sealedVerifierParentThreadId;
+        const isSealedVerifier = sealedParentThreadId !== undefined;
+        let scope: McpThreadInvocationScope;
+        let parent: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">;
+        let parentRun: OrchestrationV2Run;
+        let parentNodeId: NodeId;
+        if (isSealedVerifier) {
+          const loadedParent = yield* loadCallerRecords(sealedParentThreadId, ["runs"]);
+          const activeRun = ThreadManagementService.latestActiveRun(loadedParent);
+          if (activeRun === undefined || activeRun.rootNodeId === null) {
+            return yield* failure(
+              "parent_not_active",
+              "Server verifier delegation requires an active run on the parent thread.",
+            );
+          }
+          scope = {
+            ...callerScope,
+            capabilities: new Set(["orchestration"]),
+            thread: {
+              threadId: sealedParentThreadId,
+              providerSessionId: "gold-standard-server",
+              providerInstanceId: activeRun.providerInstanceId,
+            },
+          };
+          parent = loadedParent;
+          parentRun = activeRun;
+          parentNodeId = activeRun.rootNodeId;
+        } else {
+          const caller = yield* loadThreadCaller(callerScope, "delegate_task");
+          const activeRun =
+            ThreadManagementService.latestActiveRun(caller.parent) ??
+            (yield* backgroundSubagentRun(caller.scope, caller.parent.thread.id));
+          if (
+            activeRun === undefined ||
+            activeRun.rootNodeId === null ||
+            activeRun.providerInstanceId !== caller.scope.thread.providerInstanceId
+          ) {
+            return yield* failure(
+              "parent_not_active",
+              "Delegated tasks require an active run owned by this MCP provider session.",
+            );
+          }
+          scope = caller.scope;
+          parent = caller.parent;
+          parentRun = activeRun;
+          parentNodeId = activeRun.rootNodeId;
+        }
         if (
           input.target?.projectId !== undefined &&
           input.target.projectId !== parent.thread.projectId
@@ -3609,19 +3701,6 @@ const make = Effect.gen(function* () {
           return yield* failure(
             "invalid_request",
             "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
-          );
-        }
-        const parentRun =
-          ThreadManagementService.latestActiveRun(parent) ??
-          (yield* backgroundSubagentRun(scope, parent.thread.id));
-        if (
-          parentRun === undefined ||
-          parentRun.rootNodeId === null ||
-          parentRun.providerInstanceId !== scope.thread.providerInstanceId
-        ) {
-          return yield* failure(
-            "parent_not_active",
-            "Delegated tasks require an active run owned by this MCP provider session.",
           );
         }
         const providers = yield* loadProviders;
@@ -3733,7 +3812,6 @@ const make = Effect.gen(function* () {
             ...(parent.thread.worktreePath === null ? yield* childRepositories() : {}),
           };
         }
-        const parentNodeId = parentRun.rootNodeId;
         // The command commits the child's preparing run, which only this call
         // prepares, so a caller that goes away must not stop it in between.
         return yield* Effect.uninterruptibleMask((restore) =>
@@ -3744,8 +3822,8 @@ const make = Effect.gen(function* () {
             const result = yield* threadManagement
               .dispatch({
                 type: "delegated_task.request",
-                createdBy: "agent",
-                creationSource: "mcp",
+                createdBy: isSealedVerifier ? "system" : "agent",
+                creationSource: isSealedVerifier ? "server" : "mcp",
                 commandId,
                 parentThreadId: scope.thread.threadId,
                 parentRunId: parentRun.id,
@@ -3764,7 +3842,7 @@ const make = Effect.gen(function* () {
                 // gives up the wait (timeout, cancelled call) and upgrades the wake.
                 // Silent watchers never wake or notify the parent.
                 completionWake:
-                  input.silent === true
+                  isSealedVerifier || input.silent === true
                     ? "never"
                     : input.mode === "wait"
                       ? "settled_only"
@@ -3810,7 +3888,9 @@ const make = Effect.gen(function* () {
             }
             return yield* input.mode === "wait"
               ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
-              : restore(readTask(scope, taskId, false, true));
+              : restore(
+                  readTask(scope, taskId, false, true, "task-status-acknowledge", isSealedVerifier),
+                );
           }),
         );
       },
@@ -3850,6 +3930,12 @@ const make = Effect.gen(function* () {
           (candidate) => candidate.id === taskId && candidate.origin === "app_owned",
         );
         if (task === undefined) return yield* taskNotFound(scope, taskId);
+        if (task.createdBy === "system") {
+          return yield* failure(
+            "capability_denied",
+            `Delegated task ${taskId} belongs to a server-isolated Gold Standard verifier and cannot be modified by an agent.`,
+          );
+        }
         if (task.childThreadId === null) {
           return yield* failure(
             "invalid_request",
@@ -4486,200 +4572,211 @@ const make = Effect.gen(function* () {
         total,
       } satisfies OrchestratorMcpThreadListResult;
     }),
-    readThread: Effect.fn("OrchestratorMcpService.readThread")(function* (scope, input) {
-      const requestedRunLimit =
-        input.runLimit ??
-        (input.itemId !== undefined || input.afterPosition !== undefined
-          ? 0
-          : DEFAULT_THREAD_RUN_LIMIT);
-      const { parent, target, shell, runCount } = yield* loadReadableThread(
-        scope,
-        input.threadId,
-        requestedRunLimit,
-      );
-      const view = input.view ?? "messages";
-      const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
-      const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
-      const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
-      const visible = yield* threadManagement
-        .getTimelinePage(shell.id, {
-          ...(input.afterPosition === undefined ? {} : { afterPosition: input.afterPosition }),
-          ...(newestFirst
-            ? { beforePosition: input.beforePosition ?? Number.POSITIVE_INFINITY }
-            : {}),
-          limit,
-          view,
-          ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
-        })
-        .pipe(Effect.mapError(threadManagementFailure));
-      const { itemId } = input;
-      const exactActivity = view === "activity" && itemId !== undefined;
-      let timeline = visible;
-      if (
-        exactActivity &&
-        visible.items.length === 0 &&
-        sideChatContextThreadId(target.thread.lineage) !== null &&
-        target.thread.forkedFrom?.type === "run"
-      ) {
-        const { contextHandoffs } = yield* threadManagement
-          .getThreadRecords(shell.id, ["contextHandoffs"], { fullHandoffOmittingItemId: itemId })
+    readThread: Effect.fn("OrchestratorMcpService.readThread")(
+      function* (scope, input, internalOptions) {
+        const requestedRunLimit =
+          input.runLimit ??
+          (input.itemId !== undefined || input.afterPosition !== undefined
+            ? 0
+            : DEFAULT_THREAD_RUN_LIMIT);
+        const { parent, target, shell, runCount } = yield* loadReadableThread(
+          scope,
+          input.threadId,
+          requestedRunLimit,
+        );
+        yield* assertNotSealedVerifierThread(scope, shell, internalOptions?.allowSealedVerifier);
+        const view = input.view ?? "messages";
+        const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
+        const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
+        const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
+        const visible = yield* threadManagement
+          .getTimelinePage(shell.id, {
+            ...(input.afterPosition === undefined ? {} : { afterPosition: input.afterPosition }),
+            ...(newestFirst
+              ? { beforePosition: input.beforePosition ?? Number.POSITIVE_INFINITY }
+              : {}),
+            limit,
+            view,
+            ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
+          })
           .pipe(Effect.mapError(threadManagementFailure));
-        // The handoff records fork-time visibility. Live timelines hide side chat prefixes
-        // and runs the source later rewound, even when a descendant inherited them.
-        if (contextHandoffs.length > 0) {
-          const seen = new Set([shell.id]);
-          let current = target.thread;
-          while (current.forkedFrom?.type === "run" && !seen.has(current.forkedFrom.threadId)) {
-            const { threadId } = current.forkedFrom;
-            seen.add(threadId);
-            const source: Pick<OrchestrationV2ThreadProjection, "thread" | "turnItems"> | null =
-              yield* loadTargetThread(scope, threadId, itemId).pipe(
-                Effect.catchIf(
-                  (error) => error.code === "thread_not_found",
-                  () => Effect.succeed(null),
-                ),
-              );
-            if (source === null) break;
-            const item: OrchestrationV2TurnItem | undefined = source.turnItems[0];
-            if (item?.id === itemId) {
-              const row = {
-                sourceThreadId: threadId,
-                sourceItemId: itemId,
-                position: item.ordinal,
-                item,
-              };
-              timeline = { ...visible, items: [{ ...row, visibility: "inherited" }] };
-              break;
+        const { itemId } = input;
+        const exactActivity = view === "activity" && itemId !== undefined;
+        let timeline = visible;
+        if (
+          exactActivity &&
+          visible.items.length === 0 &&
+          sideChatContextThreadId(target.thread.lineage) !== null &&
+          target.thread.forkedFrom?.type === "run"
+        ) {
+          const { contextHandoffs } = yield* threadManagement
+            .getThreadRecords(shell.id, ["contextHandoffs"], { fullHandoffOmittingItemId: itemId })
+            .pipe(Effect.mapError(threadManagementFailure));
+          // The handoff records fork-time visibility. Live timelines hide side chat prefixes
+          // and runs the source later rewound, even when a descendant inherited them.
+          if (contextHandoffs.length > 0) {
+            const seen = new Set([shell.id]);
+            let current = target.thread;
+            while (current.forkedFrom?.type === "run" && !seen.has(current.forkedFrom.threadId)) {
+              const { threadId } = current.forkedFrom;
+              seen.add(threadId);
+              const source: Pick<OrchestrationV2ThreadProjection, "thread" | "turnItems"> | null =
+                yield* loadTargetThread(scope, threadId, itemId).pipe(
+                  Effect.catchIf(
+                    (error) => error.code === "thread_not_found",
+                    () => Effect.succeed(null),
+                  ),
+                );
+              if (source === null) break;
+              const item: OrchestrationV2TurnItem | undefined = source.turnItems[0];
+              if (item?.id === itemId) {
+                const row = {
+                  sourceThreadId: threadId,
+                  sourceItemId: itemId,
+                  position: item.ordinal,
+                  item,
+                };
+                timeline = { ...visible, items: [{ ...row, visibility: "inherited" }] };
+                break;
+              }
+              current = source.thread;
             }
-            current = source.thread;
           }
         }
-      }
-      const messageIdsByThread = new Map<ThreadId, Array<MessageId>>();
-      for (const row of timeline.items) {
-        if (row.item.type !== "user_message" && row.item.type !== "assistant_message") continue;
-        const ids = messageIdsByThread.get(row.sourceThreadId) ?? [];
-        ids.push(row.item.messageId);
-        messageIdsByThread.set(row.sourceThreadId, ids);
-      }
-      const sourceMessages = yield* Effect.forEach(
-        [...messageIdsByThread],
-        ([threadId, messageIds]) =>
-          threadManagement.getThreadRecords(threadId, ["messages"], { messageIds }).pipe(
-            Effect.map((records) => [threadId, records.messages] as const),
-            Effect.mapError(threadManagementFailure),
-          ),
-        { concurrency: 1 },
-      );
-      const messagesByThreadId = new Map(sourceMessages);
-      const firstPage =
-        input.afterPosition === undefined &&
-        input.itemId === undefined &&
-        (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
-      const thread = threadDetail(
-        scope,
-        target,
-        runCount,
-        timeline.totalItems,
-        shell,
-        yield* Clock.currentTimeMillis,
-        firstPage,
-      );
-      const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
-      const recentRuns =
-        effectiveRunLimit === 0
-          ? []
-          : target.runs
-              .toSorted((left, right) => right.ordinal - left.ordinal)
-              .slice(0, effectiveRunLimit)
-              .map((run) => threadRun(target, run));
-      const { items, start } = timelineItemsWithinBudget(
-        {
+        const messageIdsByThread = new Map<ThreadId, Array<MessageId>>();
+        for (const row of timeline.items) {
+          if (row.item.type !== "user_message" && row.item.type !== "assistant_message") continue;
+          const ids = messageIdsByThread.get(row.sourceThreadId) ?? [];
+          ids.push(row.item.messageId);
+          messageIdsByThread.set(row.sourceThreadId, ids);
+        }
+        const sourceMessages = yield* Effect.forEach(
+          [...messageIdsByThread],
+          ([threadId, messageIds]) =>
+            threadManagement.getThreadRecords(threadId, ["messages"], { messageIds }).pipe(
+              Effect.map((records) => [threadId, records.messages] as const),
+              Effect.mapError(threadManagementFailure),
+            ),
+          { concurrency: 1 },
+        );
+        const messagesByThreadId = new Map(sourceMessages);
+        const firstPage =
+          input.afterPosition === undefined &&
+          input.itemId === undefined &&
+          (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
+        const thread = threadDetail(
+          scope,
+          target,
+          runCount,
+          timeline.totalItems,
+          shell,
+          yield* Clock.currentTimeMillis,
+          firstPage,
+        );
+        const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
+        const recentRuns =
+          effectiveRunLimit === 0
+            ? []
+            : target.runs
+                .toSorted((left, right) => right.ordinal - left.ordinal)
+                .slice(0, effectiveRunLimit)
+                .map((run) => threadRun(target, run));
+        const { items, start } = timelineItemsWithinBudget(
+          {
+            thread,
+            recentRuns,
+            nextPosition: null,
+            hasMore: false,
+            ...(timeline.hasEarlier ? { earlierPosition: 0 } : {}),
+            note: THREAD_READ_TRUNCATED_NOTE,
+          },
+          timeline.items.map((row) => ({
+            row,
+            maxChars,
+            messagesByThreadId,
+            pastedTextSources:
+              exactActivity && row.item.type === "user_message"
+                ? ContextHandoffService.pastedTextSources(row.item, attachmentsDir)
+                : "",
+            ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
+          })),
+          newestFirst,
+        );
+        const page = timeline.items.slice(start, start + items.length);
+        const returnedRunIds = new Set(
+          page
+            .filter((row) => row.sourceThreadId === target.thread.id)
+            .map((row) => row.item.runId),
+        );
+        const tasks =
+          parent === undefined
+            ? []
+            : directAppOwnedChildTasks(
+                {
+                  thread: parent.thread,
+                  subagents: yield* loadTasks(
+                    parent.thread.id,
+                    directChildTaskIds(target, returnedRunIds),
+                  ),
+                },
+                target,
+                returnedRunIds,
+              );
+        // A read past the end of an item's text shows the agent nothing to acknowledge.
+        const readPastEnd = (input.textOffset ?? 0) > 0 && items.every((item) => !item.text);
+        if (
+          parent !== undefined &&
+          scope.thread !== undefined &&
+          tasks.length > 0 &&
+          !readPastEnd
+        ) {
+          for (const task of tasks) {
+            const transfer = taskResultTransfer(parent.thread.id, target, task);
+            const resultRunId = transfer?.sourcePoint.runId ?? delegatedTaskRun(target, task)?.id;
+            const resultRunIds = resultRunId === undefined ? [] : [resultRunId];
+            const resultRecords = yield* threadManagement
+              .getThreadRecords(target.thread.id, ["messages", "turnItems"], {
+                messageRoles: ["assistant"],
+                messageRunIds: resultRunIds,
+                turnItemRunIds: resultRunIds,
+                turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+              })
+              .pipe(Effect.mapError(threadManagementFailure));
+            if (
+              pageIncludesTerminalTaskResult({
+                parentThreadId: parent.thread.id,
+                items,
+                task,
+                target: { ...target, ...resultRecords },
+              })
+            ) {
+              yield* readTask(
+                scope as McpThreadInvocationScope,
+                task.id,
+                false,
+                true,
+                "thread-read-acknowledge",
+              );
+            }
+          }
+        }
+        const earlierPosition =
+          timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;
+        if (!readPastEnd) observe?.(view === "messages" ? "agentMessages" : "agentActivity", page);
+        return {
           thread,
           recentRuns,
-          nextPosition: null,
-          hasMore: false,
-          ...(timeline.hasEarlier ? { earlierPosition: 0 } : {}),
-          note: THREAD_READ_TRUNCATED_NOTE,
-        },
-        timeline.items.map((row) => ({
-          row,
-          maxChars,
-          messagesByThreadId,
-          pastedTextSources:
-            exactActivity && row.item.type === "user_message"
-              ? ContextHandoffService.pastedTextSources(row.item, attachmentsDir)
-              : "",
-          ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
-        })),
-        newestFirst,
-      );
-      const page = timeline.items.slice(start, start + items.length);
-      const returnedRunIds = new Set(
-        page.filter((row) => row.sourceThreadId === target.thread.id).map((row) => row.item.runId),
-      );
-      const tasks =
-        parent === undefined
-          ? []
-          : directAppOwnedChildTasks(
-              {
-                thread: parent.thread,
-                subagents: yield* loadTasks(
-                  parent.thread.id,
-                  directChildTaskIds(target, returnedRunIds),
-                ),
-              },
-              target,
-              returnedRunIds,
-            );
-      // A read past the end of an item's text shows the agent nothing to acknowledge.
-      const readPastEnd = (input.textOffset ?? 0) > 0 && items.every((item) => !item.text);
-      if (parent !== undefined && scope.thread !== undefined && tasks.length > 0 && !readPastEnd) {
-        for (const task of tasks) {
-          const transfer = taskResultTransfer(parent.thread.id, target, task);
-          const resultRunId = transfer?.sourcePoint.runId ?? delegatedTaskRun(target, task)?.id;
-          const resultRunIds = resultRunId === undefined ? [] : [resultRunId];
-          const resultRecords = yield* threadManagement
-            .getThreadRecords(target.thread.id, ["messages", "turnItems"], {
-              messageRoles: ["assistant"],
-              messageRunIds: resultRunIds,
-              turnItemRunIds: resultRunIds,
-              turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-            })
-            .pipe(Effect.mapError(threadManagementFailure));
-          if (
-            pageIncludesTerminalTaskResult({
-              parentThreadId: parent.thread.id,
-              items,
-              task,
-              target: { ...target, ...resultRecords },
-            })
-          ) {
-            yield* readTask(
-              scope as McpThreadInvocationScope,
-              task.id,
-              false,
-              true,
-              "thread-read-acknowledge",
-            );
-          }
-        }
-      }
-      const earlierPosition =
-        timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;
-      if (!readPastEnd) observe?.(view === "messages" ? "agentMessages" : "agentActivity", page);
-      return {
-        thread,
-        recentRuns,
-        items,
-        nextPosition: visible.items.length > 0 ? (items.at(-1)?.position ?? null) : null,
-        hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
-        ...(earlierPosition === null ? {} : { earlierPosition }),
-        ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
-      } satisfies OrchestratorMcpThreadReadResult;
-    }),
+          items,
+          nextPosition: visible.items.length > 0 ? (items.at(-1)?.position ?? null) : null,
+          hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
+          ...(earlierPosition === null ? {} : { earlierPosition }),
+          ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
+        } satisfies OrchestratorMcpThreadReadResult;
+      },
+    ),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
+      yield* assertNotSealedVerifierThread(scope, target.thread, false);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       yield* assertSendableThread(target.thread, parent?.thread.id);
@@ -4755,89 +4852,99 @@ const make = Effect.gen(function* () {
         ...(result.read === undefined ? {} : { read: result.read }),
       } satisfies OrchestratorMcpThreadSendResult;
     }),
-    waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
-      const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
-      // Older linked peers send 50 s wait slices and treat invalid_request as terminal.
-      const timeoutMs =
-        scope.client?.linked === true
-          ? Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS))
-          : yield* validateThreadWaitTimeoutMs(input.timeoutMs);
-      const result = yield* threadManagement
-        .waitForThread({
-          projectId: target.thread.projectId,
+    waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(
+      function* (scope, input, internalOptions) {
+        const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
+        yield* assertNotSealedVerifierThread(
+          scope,
+          target.thread,
+          internalOptions?.allowSealedVerifier,
+        );
+        // Older linked peers send 50 s wait slices and treat invalid_request as terminal.
+        const timeoutMs =
+          scope.client?.linked === true
+            ? Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS))
+            : yield* validateThreadWaitTimeoutMs(input.timeoutMs);
+        const result = yield* threadManagement
+          .waitForThread({
+            projectId: target.thread.projectId,
+            threadId: input.threadId,
+            ...(input.runId === undefined ? {} : { runId: input.runId }),
+            ...(scope.questionCursor !== undefined ? { questionCursor: scope.questionCursor } : {}),
+            timeoutMs,
+            ...(input.untilDelegatedWorkSettled === true
+              ? { untilDelegatedWorkSettled: true }
+              : {}),
+            ...(input.untilOutput === true ? { untilOutput: true } : {}),
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
+        const status = result.run === null ? "idle" : runOutcome(result.run);
+        const quotaExhausted =
+          result.run === null || status !== "failed"
+            ? null
+            : runQuotaExhausted(
+                result.run,
+                (yield* threadManagement
+                  .getThreadRecords(input.threadId, ["turnItems"], {
+                    turnItemRunIds: [result.run.id],
+                    turnItemTypes: ["error"],
+                  })
+                  .pipe(Effect.mapError(threadManagementFailure))).turnItems,
+              );
+        // A task's first run carries no task id; the child's untagged runs continue that task
+        // until it has a result.
+        const taskId =
+          result.run?.delegatedTaskId ??
+          (target.thread.forkedFrom?.type === "node" ? target.thread.forkedFrom.nodeId : undefined);
+        const ownedTask =
+          result.timedOut &&
+          status !== "waiting" &&
+          parent !== undefined &&
+          taskId !== undefined &&
+          (yield* loadTasks(parent.thread.id, [taskId])).some(
+            (task) =>
+              task.id === taskId &&
+              task.origin === "app_owned" &&
+              task.threadId === parent.thread.id &&
+              task.childThreadId === input.threadId &&
+              task.completionDelivery?.state !== "disposed" &&
+              (result.run?.delegatedTaskId !== undefined || task.result === null),
+          );
+        // A child waiting on a question or approval needs an answer, not a wake.
+        const childRequests = ownedTask
+          ? (yield* threadManagement
+              .getThreadRecords(input.threadId, ["runtimeRequests"], {
+                runtimeRequestStatuses: ["pending"],
+              })
+              .pipe(Effect.mapError(threadManagementFailure))).runtimeRequests
+          : [];
+        const wakesCaller =
+          ownedTask &&
+          !childRequests.some(
+            (request) => request.status === "pending" && request.responseCapability.type === "live",
+          );
+        return {
           threadId: input.threadId,
-          ...(input.runId === undefined ? {} : { runId: input.runId }),
-          ...(scope.questionCursor !== undefined ? { questionCursor: scope.questionCursor } : {}),
-          timeoutMs,
-          ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
-          ...(input.untilOutput === true ? { untilOutput: true } : {}),
-        })
-        .pipe(Effect.mapError(threadManagementFailure));
-      const status = result.run === null ? "idle" : runOutcome(result.run);
-      const quotaExhausted =
-        result.run === null || status !== "failed"
-          ? null
-          : runQuotaExhausted(
-              result.run,
-              (yield* threadManagement
-                .getThreadRecords(input.threadId, ["turnItems"], {
-                  turnItemRunIds: [result.run.id],
-                  turnItemTypes: ["error"],
-                })
-                .pipe(Effect.mapError(threadManagementFailure))).turnItems,
-            );
-      // A task's first run carries no task id; the child's untagged runs continue that task
-      // until it has a result.
-      const taskId =
-        result.run?.delegatedTaskId ??
-        (target.thread.forkedFrom?.type === "node" ? target.thread.forkedFrom.nodeId : undefined);
-      const ownedTask =
-        result.timedOut &&
-        status !== "waiting" &&
-        parent !== undefined &&
-        taskId !== undefined &&
-        (yield* loadTasks(parent.thread.id, [taskId])).some(
-          (task) =>
-            task.id === taskId &&
-            task.origin === "app_owned" &&
-            task.threadId === parent.thread.id &&
-            task.childThreadId === input.threadId &&
-            task.completionDelivery?.state !== "disposed" &&
-            (result.run?.delegatedTaskId !== undefined || task.result === null),
-        );
-      // A child waiting on a question or approval needs an answer, not a wake.
-      const childRequests = ownedTask
-        ? (yield* threadManagement
-            .getThreadRecords(input.threadId, ["runtimeRequests"], {
-              runtimeRequestStatuses: ["pending"],
-            })
-            .pipe(Effect.mapError(threadManagementFailure))).runtimeRequests
-        : [];
-      const wakesCaller =
-        ownedTask &&
-        !childRequests.some(
-          (request) => request.status === "pending" && request.responseCapability.type === "live",
-        );
-      return {
-        threadId: input.threadId,
-        runId: result.run?.id ?? null,
-        status,
-        ...(result.pendingQuestionRequestIds === undefined
-          ? {}
-          : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),
-        timedOut: result.timedOut,
-        ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
-        ...(result.resultRun === undefined
-          ? {}
-          : {
-              resultRun: { runId: result.resultRun.id, status: runOutcome(result.resultRun) },
-            }),
-        ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
-        ...(quotaExhausted === null ? {} : { quotaExhausted }),
-      } satisfies OrchestratorMcpThreadWaitResult;
-    }),
+          runId: result.run?.id ?? null,
+          status,
+          ...(result.pendingQuestionRequestIds === undefined
+            ? {}
+            : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),
+          timedOut: result.timedOut,
+          ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
+          ...(result.resultRun === undefined
+            ? {}
+            : {
+                resultRun: { runId: result.resultRun.id, status: runOutcome(result.resultRun) },
+              }),
+          ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
+          ...(quotaExhausted === null ? {} : { quotaExhausted }),
+        } satisfies OrchestratorMcpThreadWaitResult;
+      },
+    ),
     interruptThread: Effect.fn("OrchestratorMcpService.interruptThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
+      yield* assertNotSealedVerifierThread(scope, target.thread, false);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       const key = yield* requestKey(input.clientRequestId);

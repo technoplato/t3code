@@ -28,6 +28,9 @@ const SCOPE: McpInvocationScope = {
 
 function makeFakeRunner(options?: {
   readonly failFirstRoot?: boolean;
+  readonly sourceState?: { answered: boolean };
+  readonly side1Path?: string;
+  readonly side2Path?: string;
 }): GoldStandardRunner.GoldStandardRunnerShape {
   let evalCount = 0;
   return {
@@ -41,9 +44,21 @@ function makeFakeRunner(options?: {
             text: "Build Gold Standard Mode and verify every requirement.",
             createdAt: NOW,
           },
+          ...(options?.sourceState?.answered
+            ? [
+                {
+                  messageId: "msg:user:2",
+                  role: "user" as const,
+                  text: "Yes, defer fleet install.",
+                  createdAt: NOW,
+                },
+              ]
+            : []),
         ],
         recordingSlices: [...(existingSlices ?? [])],
-        sourceDigest: "sha:pinned-user-messages",
+        sourceDigest: options?.sourceState?.answered
+          ? "sha:pinned-user-messages-2"
+          : "sha:pinned-user-messages-1",
         capturedAt: NOW,
       }),
     runFastScouts: (_scope, run) => {
@@ -116,10 +131,10 @@ function makeFakeRunner(options?: {
           recordedAt: NOW,
         },
         {
-          routeId: "route-neon",
-          model: "gemini-4-neon",
-          witnessThreadId: ThreadId.make(`thread:j-neon-ab-${evalCount}`),
-          compositeWitnessThreadId: ThreadId.make(`thread:j-neon-p-${evalCount}`),
+          routeId: "route-opus",
+          model: "claude-opus-5-6",
+          witnessThreadId: ThreadId.make(`thread:j-opus-ab-${evalCount}`),
+          compositeWitnessThreadId: ThreadId.make(`thread:j-opus-p-${evalCount}`),
           responded: true,
           constituentA: true,
           constituentB: !shouldFail,
@@ -141,7 +156,7 @@ function makeFakeRunner(options?: {
             threadId: ThreadId.make("thread:scout-he-1"),
             role: "scout",
             model: "gemini-helium",
-            accessedPaths: ["/audit/side1/source.md"],
+            accessedPaths: [options?.side1Path ?? "/audit/side1/source.md"],
             forbiddenHits: [],
             isolated: true,
           },
@@ -149,17 +164,17 @@ function makeFakeRunner(options?: {
             threadId: ThreadId.make("thread:j-fable-ab-1"),
             role: "route_constituents",
             model: "claude-fable-5-2",
-            accessedPaths: ["/audit/side2/disk.md"],
+            accessedPaths: [options?.side2Path ?? "/audit/side2/disk.md"],
             forbiddenHits: [],
             isolated: true,
           },
         ],
         side1Tiers: ["He", "H", "Fable"],
-        side2Tiers: ["Fable", "C", "Ne"],
+        side2Tiers: ["Fable", "C", "Opus", "Ne"],
         side1Models: ["gemini-helium", "claude-haiku-5-5"],
-        side2Models: ["claude-fable-5-2", "gemini-4-carbon", "gemini-4-neon"],
-        childSide1Paths: ["/audit/side1/source.md"],
-        childSide2Paths: ["/audit/side2/disk.md"],
+        side2Models: ["claude-fable-5-2", "gemini-4-carbon", "claude-opus-5-6", "gemini-4-neon"],
+        childSide1Paths: [options?.side1Path ?? "/audit/side1/source.md"],
+        childSide2Paths: [options?.side2Path ?? "/audit/side2/disk.md"],
         metaAuditor: {
           witnessThreadId: ThreadId.make("thread:meta-auditor-1"),
           model: "gemini-4-neon",
@@ -168,41 +183,65 @@ function makeFakeRunner(options?: {
           auditedAt: NOW,
         },
       }),
+    verifyPersistedRunWitnesses: () => Effect.succeed({ valid: true, reasons: [] }),
   };
 }
 
 describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summaries)", () => {
-  it.effect(
+  it.live(
     "drives init -> understand (2 readings) -> fail -> decompose -> verify leaves -> recompose -> meta-audit -> verified via GoldStandardRunner",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-runner-" });
+        const side1File = path.join(tmpDir, "side1-source.md");
+        const side2File = path.join(tmpDir, "side2-disk.md");
+        const evidenceFile = path.join(tmpDir, "test-evidence.log");
+        yield* fs.writeFileString(side1File, "side 1 source\n");
+        yield* fs.writeFileString(side2File, "side 2 disk\n");
+        yield* fs.writeFileString(evidenceFile, "tests passed\n");
+        const sourceState = { answered: false };
+        const fakeRunner = makeFakeRunner({
+          failFirstRoot: true,
+          sourceState,
+          side1Path: side1File,
+          side2Path: side2File,
+        });
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
-          runner: makeFakeRunner({ failFirstRoot: true }),
+          runner: fakeRunner,
           enabled: true,
         });
 
         const init = yield* service.init(SCOPE, {
           runId: "gs-e2e",
           rootClaim: "Deliver Gold Standard Mode",
+          ideas: [
+            {
+              id: "idea-main",
+              quote: "Build Gold Standard Mode and verify every requirement.",
+              status: "verified",
+              cellId: "cell:root",
+            },
+          ],
         });
         assert.strictEqual(init.run.phase, "understanding");
         assert.strictEqual(init.run.source?.messages.length, 1);
         assert.strictEqual(init.run.receipts.length, 1);
 
-        // First understanding reading runs T3 fast scouts automatically
+        // First understanding reading runs T3 fast scouts automatically and stays in understanding with open question
         const reading1 = yield* service.understand(SCOPE, { runId: "gs-e2e" });
-        assert.strictEqual(reading1.run.phase, "executing");
+        assert.strictEqual(reading1.run.phase, "understanding");
         assert.strictEqual(reading1.reading.consensusQuestions.length, 1);
         assert.strictEqual(
           reading1.reading.consensusQuestions[0]?.question,
           "Defer fleet install?",
         );
 
-        // Second reading diffs against the first without overwriting it
+        // User answers the clarifying question; second reading diffs against the first and clears open questions
+        sourceState.answered = true;
         const reading2 = yield* service.understand(SCOPE, { runId: "gs-e2e" });
+        assert.strictEqual(reading2.run.phase, "executing");
         assert.strictEqual(reading2.run.readings.length, 2);
         assert.include(reading2.reading.diffFromPrevious ?? "", "dropped questions");
 
@@ -211,6 +250,7 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
           runId: "gs-e2e",
           cellId: "cell:root",
           summary: "Too broad initial draft",
+          externalArtifacts: [{ label: "Unit test evidence", pathOrUri: evidenceFile }],
         });
         assert.strictEqual(failRoot.verdict._tag, "MitosisRequired");
 
@@ -251,8 +291,8 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         // Final audit checks real child threads + derived calibration canary + blind meta-auditor -> verified
         const audited = yield* service.audit(SCOPE, {
           runId: "gs-e2e",
-          side1Inputs: ["/audit/side1/source.md"],
-          side2Inputs: ["/audit/side2/disk.md"],
+          side1Inputs: [side1File],
+          side2Inputs: [side2File],
         });
         assert.strictEqual(audited.report.passed, true);
         assert.strictEqual(audited.run.phase, "verified");
@@ -266,8 +306,9 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         const receiptLines = (yield* fs.readFileString(receiptLog)).trim().split("\n");
         assert.isAtLeast(receiptLines.length, 6);
 
-        // Fresh service reloads from disk AND serves getForThread for WS clients (A3)
+        // Fresh service reloads HMAC-sealed run from disk AND serves getForThread for WS clients (A3/F1)
         const reloaded = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          runner: fakeRunner,
           enabled: true,
         });
         const status = yield* reloaded.status(SCOPE, { runId: "gs-e2e" });

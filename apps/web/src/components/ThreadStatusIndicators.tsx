@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./pullRequest/changeRequestTerm";
 import {
   scopeProjectRef,
@@ -9,6 +10,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { readRightPanelSheetLayout } from "~/hooks/useRightPanelSheetLayout";
 
 import { pullRequestDetailToVcsStatus } from "@t3tools/client-runtime/state/pull-requests";
+import { serverEnvironment } from "~/state/server";
 import {
   findNamedThreadPullRequest,
   foldSearchQuery,
@@ -1290,11 +1292,15 @@ export function ThreadRowLeadingStatus({ thread }: { thread: SidebarThreadSummar
     linkedPullRequest?.sourceControlProvider ?? resolveDisplayedThreadPrProvider(displayedPrInput),
     m,
   );
+  const goldStandardEnabled = useAtomValue(
+    serverEnvironment.goldStandardEnabledAtom(thread.environmentId),
+  );
   const threadStatus = resolveThreadStatusPill({
     thread: {
       ...thread,
       lastVisitedAt,
     },
+    goldStandardEnabled,
   });
 
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);

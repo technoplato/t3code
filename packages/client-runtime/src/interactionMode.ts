@@ -141,23 +141,25 @@ export function resolveGoldStandardPromptSubmission(input: {
 /**
  * True when a Gold Standard turn finished responding without reaching `verified`
  * (or without creating a Gold Standard run at all), so clients never show an
- * unverified Gold Standard reply as complete (A3). Always false when the server switch is off.
+ * unverified Gold Standard reply as complete (A3, F13a). Always false when the server switch is off.
  */
 export function isGoldStandardTurnUnproved(input: {
   readonly interactionMode: ProviderInteractionMode | null | undefined;
   readonly isRunning: boolean;
   readonly hasAssistantReply: boolean;
   readonly runPhase: GoldStandardPhase | null | undefined;
+  readonly runVerified?: boolean | undefined;
   readonly goldStandardEnabled?: boolean | undefined;
 }): boolean {
   if (input.goldStandardEnabled !== true) return false;
-  const hasUnverifiedRun =
-    input.runPhase !== null && input.runPhase !== undefined && input.runPhase !== "verified";
+  const hasRun = input.runPhase !== null && input.runPhase !== undefined;
+  const isVerified =
+    input.runVerified !== undefined ? input.runVerified : input.runPhase === "verified";
   if (input.isRunning) return false;
-  if (hasUnverifiedRun) return true;
+  if (hasRun && !isVerified) return true;
   if (input.interactionMode !== GOLD_STANDARD_INTERACTION_MODE) return false;
   if (!input.hasAssistantReply) return false;
-  return input.runPhase !== "verified";
+  return !isVerified;
 }
 
 export interface GoldStandardStatusBadgeModel {
@@ -165,6 +167,8 @@ export interface GoldStandardStatusBadgeModel {
   readonly unproved: boolean;
   readonly verified: boolean;
   readonly phase: GoldStandardPhase | null;
+  readonly verifiedSummary: string | null;
+  readonly rootClaim: string | null;
   readonly cellsLabel: string | null;
   readonly ideasLabel: string | null;
   readonly questionsCount: number;
@@ -176,6 +180,8 @@ const HIDDEN_GOLD_STANDARD_BADGE: GoldStandardStatusBadgeModel = {
   unproved: false,
   verified: false,
   phase: null,
+  verifiedSummary: null,
+  rootClaim: null,
   cellsLabel: null,
   ideasLabel: null,
   questionsCount: 0,
@@ -208,13 +214,18 @@ export function buildGoldStandardStatusBadge(input: {
     isRunning: input.isRunning,
     hasAssistantReply: input.hasAssistantReply,
     runPhase: phase,
+    runVerified: run !== null ? verified : undefined,
     goldStandardEnabled: true,
   });
+  const trimmedSummary = run?.rootSummary.trim() ?? "";
+  const trimmedClaim = run?.rootClaim.trim() ?? "";
   return {
     visible,
     unproved,
     verified,
     phase,
+    verifiedSummary: verified && trimmedSummary.length > 0 ? trimmedSummary : null,
+    rootClaim: trimmedClaim.length > 0 ? trimmedClaim : null,
     cellsLabel: run ? `${run.verifiedCells}/${run.totalCells}` : null,
     ideasLabel: run && run.ideasTotal > 0 ? `${run.ideasHandled}/${run.ideasTotal}` : null,
     questionsCount: run?.consensusQuestions.length ?? 0,

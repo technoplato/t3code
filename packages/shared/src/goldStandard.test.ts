@@ -21,7 +21,9 @@ import {
   recordGoldStandardIdea,
   recordGoldStandardReceipt,
   recordUnderstandingReading,
+  reopenCellsForSourceChange,
   runAuditOfAuditing,
+  sha256Hex,
   summarizeGoldStandardRun,
   verifyAuditIsolation,
 } from "./goldStandard.ts";
@@ -36,12 +38,12 @@ const PINNED_SOURCE: GoldStandardSourceSnapshot = {
     {
       messageId: "msg:1",
       role: "user",
-      text: "Verify every requirement and lose zero ideas.",
+      text: "Build engine, verify economics, and verify every requirement losing zero ideas.",
       createdAt: NOW,
     },
   ],
   recordingSlices: [],
-  sourceDigest: "sha:source-1",
+  sourceDigest: sha256Hex("source-1"),
   capturedAt: NOW,
 };
 
@@ -116,10 +118,10 @@ function crossFamilyVotes(
       compositeWitnessThreadId: "thread:w:carbon-p",
       ...(candidateSha256 === undefined ? {} : { candidateSha256 }),
     }),
-    vote("route-neon", a, b, p, {
-      model: "gemini-4-neon",
-      witnessThreadId: "thread:w:neon-ab",
-      compositeWitnessThreadId: "thread:w:neon-p",
+    vote("route-opus", a, b, p, {
+      model: "claude-opus-5-6",
+      witnessThreadId: "thread:w:opus-ab",
+      compositeWitnessThreadId: "thread:w:opus-p",
       ...(candidateSha256 === undefined ? {} : { candidateSha256 }),
     }),
   ];
@@ -172,7 +174,7 @@ describe("Gold Standard Mode — 3-Route Blind Composite & Constituent Decision 
     }
 
     const singleFamily = evaluateTriRouteDecision(
-      decision([{ ...v1, model: "gemini-4-hydrogen" }, v2, v3]),
+      decision([{ ...v1, model: "gemini-4-hydrogen" }, v2, { ...v3, model: "gemini-4-neon" }]),
     );
     assert.strictEqual(singleFamily._tag, "MitosisRequired");
     if (singleFamily._tag === "MitosisRequired") {
@@ -270,10 +272,31 @@ describe("Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audi
     assert.strictEqual(reading1.ok, true);
     if (!reading1.ok) return;
     run = reading1.value.state;
-    assert.strictEqual(run.phase, "executing");
+    // F12: With an open clarifying question, phase stays in "understanding" until the user answers.
+    assert.strictEqual(run.phase, "understanding");
     assert.strictEqual(run.readings.length, 1);
     assert.strictEqual(run.understanding?.consensusQuestions.length, 1);
     assert.deepStrictEqual(run.understanding?.consensusQuestions[0]?.agreedByScouts, ["s1", "s2"]);
+
+    // Simulate user replying to the clarifying question, then Reading #2 confirms zero open questions.
+    run = reopenCellsForSourceChange(
+      run,
+      {
+        ...PINNED_SOURCE,
+        messages: [
+          ...PINNED_SOURCE.messages,
+          {
+            messageId: "msg:2",
+            role: "user",
+            text: "Yes, ship testnet only.",
+            createdAt: LATER,
+          },
+        ],
+        sourceDigest: sha256Hex("source-2"),
+        capturedAt: LATER,
+      },
+      LATER,
+    );
 
     const reading2 = recordUnderstandingReading(run, {
       scoutReports: [
@@ -285,6 +308,7 @@ describe("Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audi
     assert.strictEqual(reading2.ok, true);
     if (!reading2.ok) return;
     run = reading2.value.state;
+    assert.strictEqual(run.phase, "executing");
     assert.strictEqual(run.readings.length, 2);
     assert.isNotNull(run.readings[1]?.diffFromPrevious);
     assert.include(run.readings[1]?.diffFromPrevious ?? "", "dropped questions");
@@ -456,15 +480,15 @@ describe("Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audi
     assert.strictEqual(noReceipts.report.passed, false);
     assert.strictEqual(noReceipts.report.receiptsFresh, false);
 
-    // Add real-time receipt (append-only result)
+    // Add real-time external artifact receipt with true 64-hex SHA-256 digest (F8)
     const rcptRes = recordGoldStandardReceipt(
       run,
       {
         id: "rcpt-1",
-        eventKind: "recompose",
-        label: "Recomposed root",
-        pathOrUri: "/audit/receipts.jsonl",
-        digest: "sha:rcpt-1",
+        eventKind: "external",
+        label: "Recomposed root test evidence",
+        pathOrUri: "/audit/evidence.log",
+        digest: sha256Hex("rcpt-1"),
         capturedAt: NOW,
         recordedAt: LATER,
         maxLagSeconds: 60,
@@ -521,7 +545,15 @@ describe("Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audi
     assert.strictEqual(summary.readingCount, 2);
   });
 
-  it("declares the tier ladder and computes 5-ary 125-Whys fractal budgets", () => {
+  it("declares the tier ladder, computes 5-ary 125-Whys fractal budgets, and produces NIST FIPS 180-4 SHA-256 digests", () => {
+    assert.strictEqual(
+      sha256Hex(""),
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    );
+    assert.strictEqual(
+      sha256Hex("abc"),
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
     assert.deepStrictEqual(
       GOLD_STANDARD_TIER_LADDER.map((entry) => entry.tier),
       ["H", "He", "C", "Ne", "Fable", "Opus"],

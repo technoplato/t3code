@@ -58,6 +58,9 @@ function formatGoldDetails(
   run: GoldStandardRunSummary | null,
 ): string {
   const parts: Array<string> = [];
+  if (badge.verified && badge.verifiedSummary !== null) {
+    parts.push(`Verified: ${badge.verifiedSummary}`);
+  }
   if (badge.phase !== null) {
     parts.push(`Phase: ${badge.phase.replaceAll("_", " ")}`);
   }
