@@ -31,7 +31,7 @@ function makeFakeRunner(options?: {
 }): GoldStandardRunner.GoldStandardRunnerShape {
   let evalCount = 0;
   return {
-    captureSource: (threadId, recordingSlices) =>
+    captureSource: (threadId, _recordingRefs, existingSlices) =>
       Effect.succeed({
         threadId,
         messages: [
@@ -42,7 +42,7 @@ function makeFakeRunner(options?: {
             createdAt: NOW,
           },
         ],
-        recordingSlices: [...(recordingSlices ?? [])],
+        recordingSlices: [...(existingSlices ?? [])],
         sourceDigest: "sha:pinned-user-messages",
         capturedAt: NOW,
       }),
@@ -88,11 +88,13 @@ function makeFakeRunner(options?: {
           model: "claude-fable-5-2",
           witnessThreadId: ThreadId.make(`thread:j-fable-ab-${evalCount}`),
           compositeWitnessThreadId: ThreadId.make(`thread:j-fable-p-${evalCount}`),
+          responded: true,
           constituentA: true,
           constituentB: !shouldFail,
           composite: !shouldFail,
           compositeAskedBlind: true,
           calibrationPassed: true,
+          calibrationTestedDefect: true,
           evidence: "Checked against pinned source.",
           candidateSha256,
           recordedAt: NOW,
@@ -102,11 +104,13 @@ function makeFakeRunner(options?: {
           model: "gemini-4-carbon",
           witnessThreadId: ThreadId.make(`thread:j-carbon-ab-${evalCount}`),
           compositeWitnessThreadId: ThreadId.make(`thread:j-carbon-p-${evalCount}`),
+          responded: true,
           constituentA: true,
           constituentB: true,
           composite: true,
           compositeAskedBlind: true,
           calibrationPassed: true,
+          calibrationTestedDefect: true,
           evidence: "Checked against pinned source.",
           candidateSha256,
           recordedAt: NOW,
@@ -116,11 +120,13 @@ function makeFakeRunner(options?: {
           model: "gemini-4-neon",
           witnessThreadId: ThreadId.make(`thread:j-neon-ab-${evalCount}`),
           compositeWitnessThreadId: ThreadId.make(`thread:j-neon-p-${evalCount}`),
+          responded: true,
           constituentA: true,
           constituentB: !shouldFail,
           composite: !shouldFail,
           compositeAskedBlind: true,
           calibrationPassed: true,
+          calibrationTestedDefect: true,
           evidence: "Checked against pinned source.",
           candidateSha256,
           recordedAt: NOW,
@@ -150,9 +156,11 @@ function makeFakeRunner(options?: {
         ],
         side1Tiers: ["He", "H", "Fable"],
         side2Tiers: ["Fable", "C", "Ne"],
+        side1Models: ["gemini-helium", "gemini-4-hydrogen", "claude-fable-5-2"],
+        side2Models: ["claude-fable-5-2", "gemini-4-carbon", "gemini-4-neon"],
         metaAuditor: {
           witnessThreadId: ThreadId.make("thread:meta-auditor-1"),
-          model: "claude-opus-5-6",
+          model: "gemini-4-neon",
           passed: true,
           findings: [],
           auditedAt: NOW,
@@ -237,16 +245,11 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         });
         assert.strictEqual(recomposed.verdict._tag, "Agreed");
 
-        // Final audit checks real child threads + blind meta-auditor -> verified
+        // Final audit checks real child threads + derived calibration canary + blind meta-auditor -> verified
         const audited = yield* service.audit(SCOPE, {
           runId: "gs-e2e",
           side1Inputs: ["/audit/side1/source.md"],
           side2Inputs: ["/audit/side2/disk.md"],
-          canary: {
-            description: "Planted defect caught on every judge route",
-            detectedBy: ["route-fable", "route-carbon", "route-neon"],
-            passed: true,
-          },
         });
         assert.strictEqual(audited.report.passed, true);
         assert.strictEqual(audited.run.phase, "verified");
@@ -288,22 +291,22 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         };
 
         yield* service.init(SCOPE, { runId: "x:y", rootClaim: "Colon run" });
-        yield* service.init(SCOPE, { runId: "x_y", rootClaim: "Underscore run" });
+        yield* service.init(otherScope, { runId: "x_y", rootClaim: "Underscore run" });
 
-        // Duplicate init without reset must fail
+        // Duplicate init on same runId MUST fail (append-only, no reset)
         const dupError = yield* service
           .init(SCOPE, { runId: "x:y", rootClaim: "Accidental overwrite" })
           .pipe(Effect.flip);
         assert.strictEqual(dupError.code, "invalid_request");
 
-        // Thread B must be denied reading, mutating, or resetting Thread A's run (B5)
+        // Thread B must be denied reading or mutating Thread A's run (B5)
         const readDenied = yield* service.status(otherScope, { runId: "x:y" }).pipe(Effect.flip);
         assert.strictEqual(readDenied.code, "capability_denied");
 
-        const resetDenied = yield* service
-          .init(otherScope, { runId: "x:y", rootClaim: "Hijacked", reset: true })
+        const reinitDenied = yield* service
+          .init(otherScope, { runId: "x:y", rootClaim: "Hijacked" })
           .pipe(Effect.flip);
-        assert.strictEqual(resetDenied.code, "capability_denied");
+        assert.strictEqual(reinitDenied.code, "capability_denied");
 
         // Thread B cannot forge Thread A's threadId on init
         const forgeDenied = yield* service
@@ -318,7 +321,7 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         // Fresh instance reloads x:y and x_y without filename collision (B13)
         const reloaded = yield* GoldStandardService.makeGoldStandardService(tmpDir);
         const colon = yield* reloaded.status(SCOPE, { runId: "x:y" });
-        const underscore = yield* reloaded.status(SCOPE, { runId: "x_y" });
+        const underscore = yield* reloaded.status(otherScope, { runId: "x_y" });
         assert.strictEqual(colon.run.cells["cell:root"]?.claim, "Colon run");
         assert.strictEqual(underscore.run.cells["cell:root"]?.claim, "Underscore run");
 

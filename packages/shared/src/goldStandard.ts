@@ -91,6 +91,7 @@ export const DEFAULT_GOLD_STANDARD_COMPOSITE =
 
 export const FIVE_WHYS_BRANCHING = 5;
 export const FIVE_WHYS_DEPTH = 3;
+export const DEFAULT_MAX_RECEIPT_LAG_SECONDS = 300;
 
 export function inferModelFamily(modelId: string): "google" | "anthropic" | "openai" | "other" {
   const lower = modelId.trim().toLowerCase();
@@ -186,7 +187,8 @@ export type GoldStandardMutationError =
       readonly cellId: string;
       readonly unverifiedChildren: ReadonlyArray<string>;
     }
-  | { readonly _tag: "NoChildrenToRecompose"; readonly cellId: string };
+  | { readonly _tag: "NoChildrenToRecompose"; readonly cellId: string }
+  | { readonly _tag: "DuplicateReceiptId"; readonly receiptId: string };
 
 export type GoldStandardResult<A> =
   | { readonly ok: true; readonly value: A }
@@ -200,6 +202,18 @@ export type GoldStandardResult<A> =
 export function evaluateTriRouteDecision(input: TriRouteDecisionInput): TriRouteDecisionVerdict {
   const [r1, r2, r3] = input.routes;
   const routeIds = [r1.routeId, r2.routeId, r3.routeId] as const;
+
+  const unresponsiveRoutes = input.routes
+    .filter((route) => !route.responded)
+    .map((route) => route.routeId);
+  if (unresponsiveRoutes.length > 0) {
+    return {
+      _tag: "MitosisRequired",
+      reason: "judge_no_response",
+      failingRoutes: unresponsiveRoutes,
+      detail: `Judge route(s) did not return a valid structured verdict: ${unresponsiveRoutes.join(", ")}.`,
+    };
+  }
 
   if (new Set(routeIds).size !== 3) {
     return {
@@ -236,7 +250,9 @@ export function evaluateTriRouteDecision(input: TriRouteDecisionInput): TriRoute
     };
   }
 
-  const families = new Set(input.routes.map((route) => inferModelFamily(route.model)));
+  const families = new Set(
+    input.routes.map((route) => inferModelFamily(route.model)).filter((family) => family !== "other"),
+  );
   if (families.size < 2) {
     return {
       _tag: "MitosisRequired",
@@ -545,15 +561,21 @@ export function recordGoldStandardReceipt(
   state: GoldStandardRunState,
   receipt: GoldStandardReceipt,
   now: IsoDateTime,
-): GoldStandardRunState {
-  const nextReceipts = state.receipts.some((entry) => entry.id === receipt.id)
-    ? state.receipts.map((entry) => (entry.id === receipt.id ? receipt : entry))
-    : [...state.receipts, receipt];
+): GoldStandardResult<GoldStandardRunState> {
+  if (state.receipts.some((entry) => entry.id === receipt.id)) {
+    return {
+      ok: false,
+      error: { _tag: "DuplicateReceiptId", receiptId: receipt.id },
+    };
+  }
   return {
-    ...state,
-    receipts: nextReceipts,
-    metaAudit: null,
-    updatedAt: now,
+    ok: true,
+    value: {
+      ...state,
+      receipts: [...state.receipts, receipt],
+      metaAudit: null,
+      updatedAt: now,
+    },
   };
 }
 
@@ -612,6 +634,7 @@ function applyCellEvaluation(
     history: [...existing.history, attempt],
     evidencePaths:
       input.evidencePaths === undefined ? existing.evidencePaths : [...input.evidencePaths],
+    ...(state.source === null ? {} : { evaluatedSourceDigest: state.source.sourceDigest }),
   };
   const nextCells = { ...state.cells, [input.cellId]: nextCell };
   return {
@@ -881,6 +904,47 @@ export function hasCrossFamilyTiers(tiers: ReadonlyArray<GoldStandardTier>): boo
   return hasGoogle && hasAnthropic;
 }
 
+/** Requires at least two distinct known model families (e.g. Anthropic+Google, Anthropic+OpenAI, Google+OpenAI). */
+export function hasCrossFamilyModels(models: ReadonlyArray<string>): boolean {
+  const families = new Set(models.map(inferModelFamily).filter((family) => family !== "other"));
+  return families.size >= 2;
+}
+
+/** Derives a non-forgeable canary report directly from recorded route calibration checks. */
+export function deriveCanaryFromRun(state: GoldStandardRunState): CanaryCheck | null {
+  const cells = Object.values(state.cells);
+  if (cells.length === 0) return null;
+  const detectedBy = new Set<string>();
+  let allPassed = true;
+  let totalRoutes = 0;
+  let testedDefect = false;
+
+  for (const cell of cells) {
+    if (cell.routes.length < 3) {
+      allPassed = false;
+      continue;
+    }
+    for (const route of cell.routes) {
+      totalRoutes += 1;
+      if (route.calibrationTestedDefect !== false) {
+        testedDefect = true;
+      }
+      if (route.responded && route.calibrationPassed) {
+        detectedBy.add(route.routeId);
+      } else {
+        allPassed = false;
+      }
+    }
+  }
+  if (totalRoutes === 0) return null;
+  return {
+    description:
+      "Dynamic hidden-answer calibration (defective + valid controls) verified on live judge routes",
+    detectedBy: [...detectedBy],
+    passed: allPassed && testedDefect && detectedBy.size >= 3,
+  };
+}
+
 /**
  * Checks Side 1 vs Side 2 path disjointness (including POSIX `..` normalization
  * and bidirectional directory containment) alongside real child-thread activity checks.
@@ -890,6 +954,8 @@ export function verifyAuditIsolation(input: {
   readonly side2Inputs: ReadonlyArray<string>;
   readonly side1Tiers: ReadonlyArray<GoldStandardTier>;
   readonly side2Tiers: ReadonlyArray<GoldStandardTier>;
+  readonly side1Models?: ReadonlyArray<string> | undefined;
+  readonly side2Models?: ReadonlyArray<string> | undefined;
   readonly childChecks?: ReadonlyArray<ChildThreadActivityCheck> | undefined;
   readonly verifiedFromChildThreads?: boolean | undefined;
 }): IsolationCheck {
@@ -910,6 +976,8 @@ export function verifyAuditIsolation(input: {
       side1.length > 0 && side2.length > 0 && overlapping.length === 0 && allChildrenIsolated,
     side1Tiers: [...input.side1Tiers],
     side2Tiers: [...input.side2Tiers],
+    ...(input.side1Models === undefined ? {} : { side1Models: [...input.side1Models] }),
+    ...(input.side2Models === undefined ? {} : { side2Models: [...input.side2Models] }),
     verifiedFromChildThreads,
     childChecks,
   };
@@ -925,22 +993,36 @@ export function runAuditOfAuditing(
     readonly isolation?: IsolationCheck | undefined;
     readonly canary?: CanaryCheck | undefined;
     readonly metaAuditor?: MetaAuditorVerdict | undefined;
+    readonly maxAllowedLagSeconds?: number | undefined;
     readonly now: IsoDateTime;
   },
 ): { readonly state: GoldStandardRunState; readonly report: MetaAuditReport } {
   const isolation = input.isolation ?? state.isolation;
-  const canary = input.canary ?? state.canary;
+  const canary = input.canary ?? state.canary ?? deriveCanaryFromRun(state);
   const metaAuditor = input.metaAuditor ?? state.metaAuditor;
+  const maxAllowedLagSeconds = Math.max(
+    1,
+    input.maxAllowedLagSeconds ?? DEFAULT_MAX_RECEIPT_LAG_SECONDS,
+  );
   const cells = Object.values(state.cells);
   const violations: Array<string> = [];
 
+  const verifiedSlices = (state.source?.recordingSlices ?? []).filter(
+    (slice) => slice.verifiedFromMirror && slice.lines.length > 0,
+  );
   const sourceCaptured =
-    state.source !== null &&
-    (state.source.messages.length > 0 || state.source.recordingSlices.length > 0);
+    state.source !== null && (state.source.messages.length > 0 || verifiedSlices.length > 0);
   if (!sourceCaptured) {
     violations.push(
-      "Missing pinned user messages or recording slice in source snapshot (Question B needs ground truth).",
+      "Missing pinned human user messages or server-verified recording slice in source snapshot (Question B needs ground truth).",
     );
+  }
+  for (const slice of state.source?.recordingSlices ?? []) {
+    if (!slice.verifiedFromMirror || slice.lines.length === 0) {
+      violations.push(
+        `Recording slice ${slice.recordingId} was not loaded and verified from the Scribe mirror.`,
+      );
+    }
   }
 
   let verifiedCells = 0;
@@ -973,6 +1055,15 @@ export function runAuditOfAuditing(
     }
     if (cell.status === "verified" && cell.decision?._tag === "Agreed") {
       verifiedCells += 1;
+      if (
+        state.source !== null &&
+        cell.evaluatedSourceDigest !== undefined &&
+        cell.evaluatedSourceDigest !== state.source.sourceDigest
+      ) {
+        violations.push(
+          `User source changed after cell ${cell.id} was verified; re-evaluate against the latest user words.`,
+        );
+      }
     } else {
       violations.push(`Cell ${cell.id} is not verified (status=${cell.status}).`);
     }
@@ -995,7 +1086,7 @@ export function runAuditOfAuditing(
         if (route.compositeWitnessThreadId !== undefined) {
           routeWitnessThreads.add(route.compositeWitnessThreadId);
         }
-        if (!route.compositeAskedBlind || !route.calibrationPassed) {
+        if (!route.responded || !route.compositeAskedBlind || !route.calibrationPassed) {
           allRoutesBlindAndCalibrated = false;
         }
       }
@@ -1045,13 +1136,18 @@ export function runAuditOfAuditing(
     );
   }
 
-  const crossFamilyVerified =
+  const side1CrossFamily =
     isolation !== null &&
-    hasCrossFamilyTiers(isolation.side1Tiers) &&
-    hasCrossFamilyTiers(isolation.side2Tiers);
+    (hasCrossFamilyModels(isolation.side1Models ?? []) ||
+      hasCrossFamilyTiers(isolation.side1Tiers));
+  const side2CrossFamily =
+    isolation !== null &&
+    (hasCrossFamilyModels(isolation.side2Models ?? []) ||
+      hasCrossFamilyTiers(isolation.side2Tiers));
+  const crossFamilyVerified = side1CrossFamily && side2CrossFamily;
   if (!crossFamilyVerified) {
     violations.push(
-      "Both Side 1 and Side 2 require cross-family verification (Google periodic tier + Anthropic Fable/Opus).",
+      "Both Side 1 and Side 2 require at least two distinct model families (e.g. Anthropic + Google or Anthropic + OpenAI).",
     );
   }
 
@@ -1075,15 +1171,16 @@ export function runAuditOfAuditing(
     const capturedMs = Date.parse(receipt.capturedAt);
     const recordedMs = Date.parse(receipt.recordedAt);
     const lagMs = recordedMs - capturedMs;
+    const effectiveMaxLagSeconds = Math.min(receipt.maxLagSeconds, maxAllowedLagSeconds);
     if (
       !Number.isFinite(capturedMs) ||
       !Number.isFinite(recordedMs) ||
       lagMs < 0 ||
-      lagMs > receipt.maxLagSeconds * 1000
+      lagMs > effectiveMaxLagSeconds * 1000
     ) {
       receiptsFresh = false;
       violations.push(
-        `Receipt ${receipt.id} failed real-time freshness window (maxLagSeconds=${receipt.maxLagSeconds}).`,
+        `Receipt ${receipt.id} failed real-time freshness window (maxLagSeconds=${effectiveMaxLagSeconds}).`,
       );
     }
   }
@@ -1093,29 +1190,47 @@ export function runAuditOfAuditing(
   for (const idea of state.ideas) {
     if (idea.status === "pending") {
       violations.push(`Captured idea ${idea.id} is still unhandled (status=pending).`);
-    } else if (idea.status === "verified" && idea.cellId !== undefined) {
-      if (state.cells[idea.cellId]?.status !== "verified") {
+    } else if (idea.status === "handed_off") {
+      if (!idea.ownerRef || idea.ownerRef.trim().length === 0) {
+        violations.push(
+          `Handed-off idea ${idea.id} is missing a concrete ownerRef (issue or thread link).`,
+        );
+      } else {
+        ideasHandled += 1;
+      }
+    } else if (idea.status === "verified") {
+      if (idea.cellId === undefined) {
+        violations.push(`Verified idea ${idea.id} must reference a verified cellId.`);
+      } else if (state.cells[idea.cellId]?.status !== "verified") {
         violations.push(`Idea ${idea.id} points to unverified cell ${idea.cellId}.`);
       } else {
         ideasHandled += 1;
       }
-    } else {
-      ideasHandled += 1;
     }
   }
+
+  const route1Model = root?.routes[0]?.model ?? cells.find((c) => c.routes.length > 0)?.routes[0]?.model;
+  const route1Family = route1Model ? inferModelFamily(route1Model) : "other";
+  const metaFamily = metaAuditor ? inferModelFamily(metaAuditor.model) : "other";
+  const metaFamilyDistinct =
+    metaAuditor !== null &&
+    (route1Family === "other" || (metaFamily !== "other" && metaFamily !== route1Family));
 
   const metaAuditorDistinct =
     metaAuditor !== null &&
     metaAuditor.witnessThreadId !== state.threadId &&
     !routeWitnessThreads.has(metaAuditor.witnessThreadId);
-  const metaAuditorPassed = metaAuditor !== null && metaAuditor.passed && metaAuditorDistinct;
+  const metaAuditorPassed =
+    metaAuditor !== null && metaAuditor.passed && metaAuditorDistinct && metaFamilyDistinct;
   if (!metaAuditorPassed) {
     violations.push(
       metaAuditor === null
         ? "Missing independent blind meta-auditor verdict."
         : !metaAuditorDistinct
           ? "Meta-auditor must run in a fresh child thread distinct from the parent and route judges."
-          : `Independent meta-auditor rejected the run: ${metaAuditor.findings.join("; ") || "failed audit"}.`,
+          : !metaFamilyDistinct
+            ? `Independent meta-auditor (${metaAuditor.model}) must belong to a different model family than Route 1 (${route1Model}).`
+            : `Independent meta-auditor rejected the run: ${metaAuditor.findings.join("; ") || "failed audit"}.`,
     );
   }
 

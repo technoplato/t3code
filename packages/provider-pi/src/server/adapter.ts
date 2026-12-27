@@ -711,6 +711,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       // Pi reloads extensions (resetting the tier) on paths the adapter cannot see, so a chosen tier
       // is resent every turn; Standard sends a clear only when an earlier tier may still be set.
       let serviceTierMayBeSet = false;
+      let interactionModeMayBeNonDefault = input.runtimePolicy.interactionMode !== "default";
       let appliedSessionName: string | null = null;
       const outOfTurnExtensionErrors: Array<PiRpcRecord> = [];
       let lastKnownLeaf: string | null = null;
@@ -4356,10 +4357,21 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               turnInput.message.creationSource === "provider";
             if (!continuation) yield* applySelection(turnInput.modelSelection);
             if (!continuation) {
-              yield* request({
-                type: "prompt",
-                message: `/${PI_T3_INTERACTION_MODE_COMMAND} ${turnInput.runtimePolicy.interactionMode}`,
-              }).pipe(Effect.ignore);
+              const requestedInteractionMode = turnInput.runtimePolicy.interactionMode;
+              if (requestedInteractionMode !== "default" || interactionModeMayBeNonDefault) {
+                interactionModeMayBeNonDefault = true;
+                const modeResult = yield* request({
+                  type: "prompt",
+                  message: `/${PI_T3_INTERACTION_MODE_COMMAND} ${requestedInteractionMode}`,
+                });
+                const disposition = recordString(modeResult, "disposition");
+                if (disposition !== undefined && disposition !== "handled") {
+                  return yield* protocolError(
+                    "T3 Code's Pi extension did not apply the interaction mode",
+                  );
+                }
+                interactionModeMayBeNonDefault = requestedInteractionMode !== "default";
+              }
             }
             yield* syncBackgroundCompaction(continuation);
             if (turnInput.appThread.title !== appliedSessionName) {

@@ -97,6 +97,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     selections,
     targets,
     sendSnapshot,
+    interactionModeOverride,
     createdAt,
     attachmentsPromise,
     usesAttachmentUploads,
@@ -111,6 +112,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     readonly selections: ReadonlyArray<ModelSelection>;
     readonly targets: ReadonlyArray<MultipleModelTarget>;
     readonly sendSnapshot: ComposerSendSnapshot;
+    readonly interactionModeOverride?: ProviderInteractionMode | undefined;
     readonly createdAt: string;
     readonly attachmentsPromise: ReturnType<typeof prepareTurnAttachments>;
     readonly usesAttachmentUploads: boolean;
@@ -194,14 +196,18 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   modelSelection: target.selection,
                   titleSeed: title,
                   runtimeMode,
-                  interactionMode: resolveUserSendInteractionMode(interactionMode),
+                  interactionMode: resolveUserSendInteractionMode(
+                    interactionModeOverride ?? interactionMode,
+                  ),
                   bootstrap: {
                     createThread: {
                       projectId: project.id,
                       title,
                       modelSelection: target.selection,
                       runtimeMode,
-                      interactionMode: resolveUserSendInteractionMode(interactionMode),
+                      interactionMode: resolveUserSendInteractionMode(
+                        interactionModeOverride ?? interactionMode,
+                      ),
                       branch,
                       worktreePath: null,
                       createdAt: createdAt,

@@ -1831,10 +1831,19 @@ const isToolRegistrationEnabled = (
   return enabledWhen(client?.initializePayload ?? enabledWhenFallbackClient);
 };
 
-const layerToolExposure = Layer.effect(
+const layerToolExposure = Layer.scoped(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+    const announceListChanged = () => server.notifications["notifications/tools/list_changed"]({});
+    if (Option.isSome(threads)) {
+      yield* Stream.runForEach(threads.value.streamDomainEvents, (event) =>
+        event.type === "thread.interaction-mode-updated"
+          ? announceListChanged().pipe(Effect.ignore)
+          : Effect.void,
+      ).pipe(Effect.ignore, Effect.forkScoped);
+    }
     return McpToolExposure.make(
       () =>
         server.tools.map(({ tool, annotations }) => ({
@@ -1843,7 +1852,7 @@ const layerToolExposure = Layer.effect(
           inputSchema: tool.inputSchema,
           isEnabled: () => isToolRegistrationEnabled(annotations),
         })),
-      () => server.notifications["notifications/tools/list_changed"]({}),
+      announceListChanged,
     );
   }),
 );

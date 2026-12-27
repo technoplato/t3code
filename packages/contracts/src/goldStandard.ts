@@ -40,16 +40,36 @@ export const GoldStandardSourceMessage = Schema.Struct({
 });
 export type GoldStandardSourceMessage = typeof GoldStandardSourceMessage.Type;
 
-/** Optional pinned Scribe recording slice referenced as ground-truth source. */
+/** Caller reference requesting server-verified lines from Scribe's recording mirror. */
+export const GoldStandardRecordingRef = Schema.Struct({
+  recordingId: TrimmedNonEmptyString,
+  label: Schema.optional(TrimmedNonEmptyString),
+  lineStart: Schema.optional(NonNegativeInt),
+  lineEnd: Schema.optional(NonNegativeInt),
+});
+export type GoldStandardRecordingRef = typeof GoldStandardRecordingRef.Type;
+
+/** Server-verified Scribe recording slice loaded directly from the mirror on disk. */
 export const GoldStandardRecordingSlice = Schema.Struct({
   recordingId: TrimmedNonEmptyString,
   label: Schema.optional(TrimmedNonEmptyString),
   lineStart: Schema.optional(NonNegativeInt),
   lineEnd: Schema.optional(NonNegativeInt),
   path: Schema.optional(TrimmedNonEmptyString),
+  lines: Schema.Array(Schema.String),
+  verifiedFromMirror: Schema.Boolean,
   excerptDigest: TrimmedNonEmptyString,
 });
 export type GoldStandardRecordingSlice = typeof GoldStandardRecordingSlice.Type;
+
+/** Caller-submitted external artifact pointer; T3 stamps id, server clock recordedAt, and maxLagSeconds. */
+export const GoldStandardExternalArtifactInput = Schema.Struct({
+  label: TrimmedNonEmptyString,
+  pathOrUri: TrimmedNonEmptyString,
+  digest: Schema.optional(TrimmedNonEmptyString),
+  capturedAt: IsoDateTime,
+});
+export type GoldStandardExternalArtifactInput = typeof GoldStandardExternalArtifactInput.Type;
 
 /** Pinned source truth captured by T3 itself so Question B has real authority to compare against. */
 export const GoldStandardSourceSnapshot = Schema.Struct({
@@ -106,11 +126,13 @@ export const DecisionRouteVote = Schema.Struct({
   model: TrimmedNonEmptyString,
   witnessThreadId: ThreadId,
   compositeWitnessThreadId: Schema.optional(ThreadId),
+  responded: Schema.Boolean,
   constituentA: Schema.Boolean,
   constituentB: Schema.Boolean,
   composite: Schema.Boolean,
   compositeAskedBlind: Schema.Boolean,
   calibrationPassed: Schema.Boolean,
+  calibrationTestedDefect: Schema.optional(Schema.Boolean),
   evidence: TrimmedNonEmptyString,
   candidateSha256: TrimmedNonEmptyString,
   recordedAt: IsoDateTime,
@@ -126,6 +148,8 @@ export const TriRouteDecisionInput = Schema.Struct({
 export type TriRouteDecisionInput = typeof TriRouteDecisionInput.Type;
 
 export const MitosisReason = Schema.Literals([
+  "judge_no_response",
+  "judge_parse_error",
   "duplicate_route_ids",
   "duplicate_witness_threads",
   "single_family_routes",
@@ -185,6 +209,7 @@ export const GoldStandardCell = Schema.Struct({
   childrenIds: Schema.Array(TrimmedNonEmptyString),
   coveredIdeaIds: Schema.Array(TrimmedNonEmptyString),
   evidencePaths: Schema.Array(TrimmedNonEmptyString),
+  evaluatedSourceDigest: Schema.optional(TrimmedNonEmptyString),
 });
 export type GoldStandardCell = typeof GoldStandardCell.Type;
 
@@ -215,6 +240,8 @@ export const IsolationCheck = Schema.Struct({
   disjoint: Schema.Boolean,
   side1Tiers: Schema.Array(GoldStandardTier),
   side2Tiers: Schema.Array(GoldStandardTier),
+  side1Models: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  side2Models: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   verifiedFromChildThreads: Schema.Boolean,
   childChecks: Schema.Array(ChildThreadActivityCheck),
 });

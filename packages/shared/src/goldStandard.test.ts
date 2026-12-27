@@ -83,11 +83,13 @@ function vote(
     ...(options?.compositeWitnessThreadId === undefined
       ? {}
       : { compositeWitnessThreadId: ThreadId.make(options.compositeWitnessThreadId) }),
+    responded: true,
     constituentA,
     constituentB,
     composite,
     compositeAskedBlind: options?.compositeAskedBlind ?? true,
     calibrationPassed: options?.calibrationPassed ?? true,
+    calibrationTestedDefect: true,
     evidence: `evidence-${routeId}`,
     candidateSha256: "sha:candidate-1",
     recordedAt: NOW,
@@ -131,7 +133,7 @@ function decision(
 
 const PASSING_META_AUDITOR: MetaAuditorVerdict = {
   witnessThreadId: ThreadId.make("thread:meta-auditor-fresh"),
-  model: "claude-opus-5-6",
+  model: "gemini-4-neon",
   passed: true,
   findings: [],
   auditedAt: LATER,
@@ -449,8 +451,8 @@ describe("Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audi
     assert.strictEqual(noReceipts.report.passed, false);
     assert.strictEqual(noReceipts.report.receiptsFresh, false);
 
-    // Add real-time receipt
-    run = recordGoldStandardReceipt(
+    // Add real-time receipt (append-only result)
+    const rcptRes = recordGoldStandardReceipt(
       run,
       {
         id: "rcpt-1",
@@ -464,6 +466,9 @@ describe("Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audi
       },
       LATER,
     );
+    assert.strictEqual(rcptRes.ok, true);
+    if (!rcptRes.ok) return;
+    run = rcptRes.value;
 
     // B9 / A7: Self-reported isolation without child-thread verification or missing meta-auditor MUST fail
     const selfReportedIso = verifyAuditIsolation({

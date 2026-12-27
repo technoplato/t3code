@@ -47,12 +47,16 @@ export function GoldStandardStatusStrip(props: {
   if (badge.phase !== null) detailParts.push(badge.phase.replaceAll("_", " "));
   if (badge.cellsLabel !== null) detailParts.push(`${badge.cellsLabel} cells`);
   if (badge.ideasLabel !== null) detailParts.push(`${badge.ideasLabel} ideas`);
-  if (run?.consensusQuestions[0]?.question) {
-    detailParts.push(`Q: ${run.consensusQuestions[0].question}`);
+  if (run?.violations[0]) {
+    detailParts.push(
+      run.violations.length > 1
+        ? `${run.violations[0]} (+${run.violations.length - 1})`
+        : run.violations[0],
+    );
   } else if (badge.unproved && run === null) {
     detailParts.push(m(msg("Turn ended without a verified Gold Standard run")));
-  } else if (run?.violations[0]) {
-    detailParts.push(run.violations[0]);
+  } else if (run?.consensusQuestions[0]?.question) {
+    detailParts.push(`Q: ${run.consensusQuestions[0].question}`);
   }
 
   return (

@@ -126,5 +126,15 @@ describe("interactionMode shared client-runtime logic", () => {
       }),
       false,
     );
+    // Turning Gold mode off must NOT hide an existing unverified run warning (A3)
+    assert.strictEqual(
+      isGoldStandardTurnUnproved({
+        interactionMode: "default",
+        isRunning: false,
+        hasAssistantReply: true,
+        runPhase: "decomposing",
+      }),
+      true,
+    );
   });
 });

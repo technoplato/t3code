@@ -55,14 +55,24 @@ function formatGoldDetails(
   if (run !== null && run.receiptsCount > 0) {
     parts.push(`Receipts: ${run.receiptsCount}`);
   }
-  if (badge.questionsCount > 0 && run !== null) {
-    const firstQ = run.consensusQuestions[0]?.question;
-    parts.push(firstQ ? `Open question: ${firstQ}` : `Questions: ${badge.questionsCount}`);
-  }
   if (badge.violationsCount > 0 && run !== null) {
     const firstViolation = run.violations[0];
     parts.push(
-      firstViolation ? `Blocking: ${firstViolation}` : `Violations: ${badge.violationsCount}`,
+      firstViolation
+        ? run.violations.length > 1
+          ? `Blocking (${run.violations.length}): ${firstViolation}`
+          : `Blocking: ${firstViolation}`
+        : `Violations: ${badge.violationsCount}`,
+    );
+  }
+  if (badge.questionsCount > 0 && run !== null) {
+    const firstQ = run.consensusQuestions[0]?.question;
+    parts.push(
+      firstQ
+        ? run.consensusQuestions.length > 1
+          ? `Open question (${run.consensusQuestions.length}): ${firstQ}`
+          : `Open question: ${firstQ}`
+        : `Questions: ${badge.questionsCount}`,
     );
   }
   return parts.join(" · ");

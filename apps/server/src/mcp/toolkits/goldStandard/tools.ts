@@ -1,15 +1,12 @@
 import { PositiveInt, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
-  CanaryCheck,
-  DecisionRouteVote,
+  GoldStandardExternalArtifactInput,
   GoldStandardIdea,
-  GoldStandardReceipt,
-  GoldStandardRecordingSlice,
+  GoldStandardRecordingRef,
   GoldStandardRunState,
   GoldStandardRunSummary,
   GoldStandardTier,
   MetaAuditReport,
-  ScoutReport,
   TriRouteDecisionVerdict,
   UnderstandingReading,
 } from "@t3tools/contracts/goldStandard";
@@ -50,7 +47,7 @@ const GoldStandardChildSpec = Schema.Struct({
 
 const GoldStandardTool = Tool.make("t3_gold_standard", {
   description:
-    "Gold Standard Mode engine: init (pins user source), understand (runs fast live scouts & consensus), evaluate/recompose (seals & runs 3-route blind P vs A/B cross-family judges with calibration), decompose (recursive mitosis), audit (child-thread isolation + blind meta-auditor), status.",
+    "Gold Standard Mode engine: init (pins human user messages & server-verified Scribe recording refs), understand (runs live light scouts & consensus), evaluate/recompose (seals & runs T3-driven 3-route blind P vs A/B cross-family judges with dynamic hidden calibration), decompose (recursive mitosis), audit (child-thread isolation + independent cross-family meta-auditor), status.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "init",
@@ -69,24 +66,16 @@ const GoldStandardTool = Tool.make("t3_gold_standard", {
     predicateB: Schema.optional(TrimmedNonEmptyString),
     compositePredicate: Schema.optional(TrimmedNonEmptyString),
     maxDepth: Schema.optional(Schema.NullOr(PositiveInt)),
-    recordingSlices: Schema.optional(Schema.Array(GoldStandardRecordingSlice)),
+    recordingRefs: Schema.optional(Schema.Array(GoldStandardRecordingRef)),
     cellId: Schema.optional(TrimmedNonEmptyString),
     summary: Schema.optional(TrimmedNonEmptyString),
     synthesizedSummary: Schema.optional(TrimmedNonEmptyString),
-    scoutReports: Schema.optional(Schema.Array(ScoutReport)),
-    routes: Schema.optional(
-      Schema.Tuple([DecisionRouteVote, DecisionRouteVote, DecisionRouteVote]),
-    ),
     children: Schema.optional(Schema.Array(GoldStandardChildSpec)),
     evidencePaths: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     side1Inputs: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     side2Inputs: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
-    side1Tiers: Schema.optional(Schema.Array(GoldStandardTier)),
-    side2Tiers: Schema.optional(Schema.Array(GoldStandardTier)),
-    canary: Schema.optional(CanaryCheck),
     ideas: Schema.optional(Schema.Array(GoldStandardIdea)),
-    receipts: Schema.optional(Schema.Array(GoldStandardReceipt)),
-    reset: Schema.optional(Schema.Boolean),
+    externalArtifacts: Schema.optional(Schema.Array(GoldStandardExternalArtifactInput)),
   }),
   success: GoldStandardOutputSchema,
   failure: OrchestratorMcpFailure,

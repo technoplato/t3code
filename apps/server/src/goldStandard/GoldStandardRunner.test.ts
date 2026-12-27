@@ -27,6 +27,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -625,19 +626,20 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const fs = yield* FileSystem.FileSystem;
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-s6-" });
         const gate = yield* Deferred.make<void>();
-        let callWave = 0;
+        const wave1Started = yield* Deferred.make<void>();
 
         const harness = makeScriptedHarness({
           onDelegate: (input, idx) => {
             const isFirstWave = idx <= 6;
             const isPass1 = input.title?.includes("P (") ?? false;
             const calibValid = honestCalibrationAnswer(input.task);
-            if (isFirstWave && idx === 1) {
-              callWave = 1;
-            }
             return {
               waitStatus: "completed",
-              beforeWait: isFirstWave ? Deferred.await(gate) : undefined,
+              beforeWait: isFirstWave
+                ? Deferred.succeed(wave1Started, undefined).pipe(
+                    Effect.andThen(Deferred.await(gate)),
+                  )
+                : undefined,
               output: isFirstWave
                 ? isPass1
                   ? { composite: false, calibrationItemValid: calibValid, evidence: "Wave 1 NO" }
@@ -666,25 +668,27 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const fiber1 = yield* Effect.forkChild(
           service
             .evaluate(SCOPE, { runId: "s6-race", cellId: "cell:root", summary: "Wave 1 draft" })
-            .pipe(Effect.either),
+            .pipe(Effect.result),
         );
+        yield* Deferred.await(wave1Started);
         const fiber2 = yield* Effect.forkChild(
           service
             .evaluate(SCOPE, { runId: "s6-race", cellId: "cell:root", summary: "Wave 2 overwrite" })
-            .pipe(Effect.either),
+            .pipe(Effect.result),
         );
-        // Release the gate once wave 1 has started (or immediately if serialized cleanly)
+        yield* Effect.yieldNow;
+        // Release the gate once wave 1 has acquired the per-thread lock and wave 2 is queued behind it
         yield* Deferred.succeed(gate, undefined);
-        const [r1, r2] = yield* Effect.all([fiber1.await, fiber2.await]);
-        void callWave;
+        const r1 = yield* Fiber.join(fiber1);
+        const r2 = yield* Fiber.join(fiber2);
 
         // One call transitions cell:root to mitosis; the second MUST fail with CellRequiresDecomposition!
         const finalStatus = yield* service.status(SCOPE, { runId: "s6-race" });
         assert.strictEqual(finalStatus.run.cells["cell:root"]?.status, "mitosis");
         assert.strictEqual(finalStatus.summary.verified, false);
         assert.isTrue(
-          (r1._tag === "Success" && r1.value._tag === "Right" && r2._tag === "Success" && r2.value._tag === "Left") ||
-            (r2._tag === "Success" && r2.value._tag === "Right" && r1._tag === "Success" && r1.value._tag === "Left"),
+          (r1._tag === "Success" && r2._tag === "Failure") ||
+            (r2._tag === "Success" && r1._tag === "Failure"),
         );
       }).pipe(Effect.provide(NodeServices.layer)),
   );

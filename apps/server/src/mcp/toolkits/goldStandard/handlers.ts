@@ -57,17 +57,16 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             predicateB: input.predicateB,
             compositePredicate: input.compositePredicate,
             maxDepth: input.maxDepth,
-            recordingSlices: input.recordingSlices,
+            recordingRefs: input.recordingRefs,
             ideas: input.ideas,
-            reset: input.reset,
           });
         }
         case "understand": {
           const runId = yield* requireField(input.runId, "runId", "understand");
           return yield* service.understand(scope, {
             runId,
-            scoutReports: input.scoutReports,
             summary: input.summary,
+            recordingRefs: input.recordingRefs,
             ideas: input.ideas,
           });
         }
@@ -79,10 +78,9 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             runId,
             cellId,
             summary,
-            routes: input.routes,
             evidencePaths: input.evidencePaths,
             ideas: input.ideas,
-            receipts: input.receipts,
+            externalArtifacts: input.externalArtifacts,
             verifyWitnessThread,
           });
         }
@@ -104,10 +102,9 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             runId,
             cellId,
             synthesizedSummary,
-            routes: input.routes,
             evidencePaths: input.evidencePaths,
             ideas: input.ideas,
-            receipts: input.receipts,
+            externalArtifacts: input.externalArtifacts,
             verifyWitnessThread,
           });
         }
@@ -117,11 +114,8 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             runId,
             side1Inputs: input.side1Inputs,
             side2Inputs: input.side2Inputs,
-            side1Tiers: input.side1Tiers,
-            side2Tiers: input.side2Tiers,
-            canary: input.canary,
             ideas: input.ideas,
-            receipts: input.receipts,
+            externalArtifacts: input.externalArtifacts,
           });
         }
         case "status": {
