@@ -25,7 +25,7 @@ export function runtimeModeRank(mode: RuntimeMode): number {
   }
 }
 
-/** How much an interaction mode allows: plan, then default. */
+/** How much an interaction mode allows: plan, then default / gold-standard. */
 export function interactionModeRank(mode: ProviderInteractionMode): number {
   return mode === "plan" ? 0 : 1;
 }

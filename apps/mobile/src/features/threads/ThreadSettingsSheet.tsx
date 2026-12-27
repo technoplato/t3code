@@ -11,7 +11,8 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/base
 import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { isGoldStandardInteractionMode } from "@t3tools/client-runtime/interaction-mode";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import {
   modelFavoriteChanges,
@@ -357,6 +358,8 @@ type ThreadSettingsSessionProps = {
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
   readonly runtimeMode: RuntimeMode;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly interactionMode?: ProviderInteractionMode;
+  readonly onUpdateInteractionMode?: (mode: ProviderInteractionMode) => void;
 };
 
 /** The composer draft the sheet edits: the thread's own, or a queued message being edited. */
@@ -385,6 +388,8 @@ type ThreadSettingsSessionValue = {
   readonly runtimeMode: RuntimeMode;
   readonly runtimeModeChoices: ReadonlyArray<RuntimeModeChoice>;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly onUpdateInteractionMode?: (mode: ProviderInteractionMode) => void;
   readonly displayedDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly promptTraits: ReturnType<typeof getPromptControlledTraits>;
   readonly displayedModelSelection: ModelSelection | null;
@@ -730,6 +735,10 @@ function ThreadSettingsSessionProvider(
     runtimeMode: compatibleRuntimeMode,
     runtimeModeChoices,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+    interactionMode: props.interactionMode ?? "default",
+    ...(props.onUpdateInteractionMode
+      ? { onUpdateInteractionMode: props.onUpdateInteractionMode }
+      : {}),
     displayedDescriptors,
     promptTraits,
     displayedModelSelection: props.selectedModel,
@@ -1147,7 +1156,7 @@ function ThreadSettingsOptionsItem(props: {
         })}
         <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
           <OptionMenu
-            isLast
+            isLast={!session.onUpdateInteractionMode}
             label={gt({ context: "agent permission mode setting" })`Runtime`}
             value={(() => {
               const label = session.runtimeModeChoices.find(
@@ -1165,6 +1174,17 @@ function ThreadSettingsOptionsItem(props: {
             }))}
           />
         </Animated.View>
+        {session.onUpdateInteractionMode ? (
+          <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
+            <SwitchRow
+              label={gt`Gold Standard`}
+              value={isGoldStandardInteractionMode(session.interactionMode)}
+              onValueChange={(value) =>
+                session.onUpdateInteractionMode?.(value ? "gold-standard" : "default")
+              }
+            />
+          </Animated.View>
+        ) : null}
       </Animated.View>
     </View>
   );
@@ -1708,6 +1728,10 @@ export function ExistingThreadSettingsRouteScreen({
       }}
       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
+      interactionMode={threadDraftSettings.interactionMode ?? selectedThread.interactionMode}
+      onUpdateInteractionMode={(interactionMode) =>
+        updateComposerDraftSettings(threadKey, { interactionMode })
+      }
       onClose={() => navigation.goBack()}
     />
   );
@@ -1731,6 +1755,8 @@ export function NewTaskThreadSettingsRouteScreen() {
       onUpdateOptionSelections={flow.setSelectedModelOptions}
       runtimeMode={flow.runtimeMode}
       onUpdateRuntimeMode={flow.setRuntimeMode}
+      interactionMode={flow.interactionMode}
+      onUpdateInteractionMode={flow.setInteractionMode}
       onClose={() => navigation.goBack()}
     />
   );

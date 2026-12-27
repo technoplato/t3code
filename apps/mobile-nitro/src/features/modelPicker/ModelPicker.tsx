@@ -10,7 +10,8 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/base
 import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { isGoldStandardInteractionMode } from "@t3tools/client-runtime/interaction-mode";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
   getProviderOptionCurrentLabel,
@@ -61,6 +62,7 @@ import {
   environmentProjects,
   environmentThreadShells,
   selectThreadModel,
+  setComposerInteractionMode,
   setComposerRuntimeMode,
 } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
@@ -87,8 +89,10 @@ export type DraftModelPickerTarget = {
   readonly projectId: ProjectId | null;
   readonly selection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
+  readonly interactionMode?: ProviderInteractionMode;
   readonly onSelectModel: (selection: ModelSelection) => void;
   readonly onUpdateRuntimeMode: (runtimeMode: RuntimeMode) => void;
+  readonly onUpdateInteractionMode?: (interactionMode: ProviderInteractionMode) => void;
 };
 type PickerTarget = ThreadRef | DraftModelPickerTarget;
 type Rail = "favorites" | string;
@@ -150,6 +154,7 @@ export function useThreadPicks(ref: ThreadRef | null) {
       settings.runtimeMode ??
       shell?.runtimeMode ??
       (draftProjectId ? defaultNewThreadRuntimeMode(config, project) : "full-access"),
+    interactionMode: settings.interactionMode ?? shell?.interactionMode ?? "default",
   };
 }
 const NO_SHELL = Atom.make(null);
@@ -211,6 +216,7 @@ type PickerActions = {
   readonly toggleFavorite: (option: ModelOption) => void;
   readonly setOption: (id: string, value: string | boolean) => void;
   readonly setRuntimeMode: (mode: RuntimeMode) => void;
+  readonly setInteractionMode: (mode: ProviderInteractionMode) => void;
 };
 
 type OptionsState = {
@@ -218,6 +224,8 @@ type OptionsState = {
   readonly selection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
   readonly runtimeModes: ReadonlyArray<{ readonly mode: RuntimeMode; readonly label: string }>;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly showInteractionMode: boolean;
   readonly currentModelLabel: string | null;
   readonly showModelSubtitle: boolean;
 };
@@ -590,6 +598,20 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
       />
     ),
   });
+  if (state.showInteractionMode) {
+    rows.push({
+      key: "gold-standard",
+      node: (
+        <OptionToggleRow
+          label={m(msg("Gold Standard"))}
+          value={isGoldStandardInteractionMode(state.interactionMode)}
+          onChange={(enabled) =>
+            actions?.current.setInteractionMode(enabled ? "gold-standard" : "default")
+          }
+        />
+      ),
+    });
+  }
 
   return (
     <View
@@ -687,6 +709,10 @@ function ModelPickerContent() {
   const selection = draftTarget ? draftTarget.selection : threadPicks.selection;
   const current = draftTarget ? draftCurrent : threadPicks.current;
   const runtimeMode = draftTarget ? draftTarget.runtimeMode : threadPicks.runtimeMode;
+  const interactionMode: ProviderInteractionMode = draftTarget
+    ? (draftTarget.interactionMode ?? "default")
+    : threadPicks.interactionMode;
+  const showInteractionMode = !draftTarget || draftTarget.onUpdateInteractionMode !== undefined;
 
   const favorites = resolveModelPreferences(config?.settings ?? DEFAULT_SERVER_SETTINGS).favorites;
   const providers = config?.providers ?? [];
@@ -751,6 +777,7 @@ function ModelPickerContent() {
     toggleFavorite: () => {},
     setOption: () => {},
     setRuntimeMode: () => {},
+    setInteractionMode: () => {},
   });
   useLayoutEffect(() => {
     const applySelection = (next: ModelSelection) => {
@@ -806,6 +833,15 @@ function ModelPickerContent() {
         }
         setComposerRuntimeMode(target, mode);
       },
+      setInteractionMode: (mode) => {
+        if (target === null) return;
+        if (isDraftTarget(target)) {
+          appAtomRegistry.set(targetAtom, { ...target, interactionMode: mode });
+          target.onUpdateInteractionMode?.(mode);
+          return;
+        }
+        setComposerInteractionMode(target, mode);
+      },
     };
   });
 
@@ -860,6 +896,8 @@ function ModelPickerContent() {
     current?.key ?? "",
     currentInVisibleRail ? "1" : "0",
     runtimeMode,
+    interactionMode,
+    showInteractionMode ? "1" : "0",
     runtimeModes.map((choice) => choice.mode).join(","),
     descriptors
       .map((item) => `${item.id}=${String(getProviderOptionCurrentValue(item, selection) ?? "")}`)
@@ -873,6 +911,8 @@ function ModelPickerContent() {
     selection,
     runtimeMode,
     runtimeModes,
+    interactionMode,
+    showInteractionMode,
     currentModelLabel: current?.shortName ?? selection?.model ?? null,
     showModelSubtitle: !currentInVisibleRail,
   };

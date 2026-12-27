@@ -1,4 +1,4 @@
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { useGT } from "gt-react";
 import { memo, useRef } from "react";
 import { EllipsisIcon } from "lucide-react";
@@ -11,11 +11,13 @@ import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFo
 export const CompactComposerControlsMenu = memo(function CompactComposerControlsMenu(props: {
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
+  interactionMode?: ProviderInteractionMode;
   showPermissions: boolean;
   size?: "sm" | "xs";
   /** Close the portaled popup when its trigger hides. */
   hidden?: boolean;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
+  onInteractionModeChange?: (mode: ProviderInteractionMode) => void;
 }) {
   const gt = useGT();
   const composerFloatingLayerProps = useComposerMenuProps();
@@ -48,6 +50,12 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
             runtimeMode={props.runtimeMode}
             runtimeModeOptions={props.runtimeModeOptions}
             onRuntimeModeChange={props.onRuntimeModeChange}
+            {...(props.interactionMode !== undefined
+              ? { interactionMode: props.interactionMode }
+              : {})}
+            {...(props.onInteractionModeChange !== undefined
+              ? { onInteractionModeChange: props.onInteractionModeChange }
+              : {})}
           />
         ) : null}
       </MenuPopup>

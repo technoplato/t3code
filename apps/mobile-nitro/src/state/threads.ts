@@ -3,6 +3,10 @@ import {
   resolveComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import {
+  parseGoldStandardSlashCommand,
+  toggleGoldStandardInteractionMode,
+} from "@t3tools/client-runtime/interaction-mode";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
 import {
@@ -32,7 +36,7 @@ import {
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { draftModelPickMatchesThread, modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Option from "effect/Option";
@@ -272,6 +276,7 @@ type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: Thr
 export type ComposerSettings = {
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
+  readonly interactionMode?: ProviderInteractionMode;
 };
 
 const composerSettingsFamily = Atom.family((_key: string) =>
@@ -352,6 +357,13 @@ export function setComposerRuntimeMode(ref: ThreadRef, runtimeMode: RuntimeMode)
   updateComposerSettings(ref, (current) => ({ ...current, runtimeMode }));
 }
 
+export function setComposerInteractionMode(
+  ref: ThreadRef,
+  interactionMode: ProviderInteractionMode,
+) {
+  updateComposerSettings(ref, (current) => ({ ...current, interactionMode }));
+}
+
 const BUSY_THREAD_STATUSES: ReadonlySet<string> = new Set([
   "preparing",
   "queued",
@@ -403,7 +415,24 @@ export function sendMessage(
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
-  const interactionMode = thread.projection.thread.interactionMode;
+  const currentInteractionMode =
+    settings.interactionMode ?? thread.projection.thread.interactionMode;
+  const goldCommand = parseGoldStandardSlashCommand(input.text);
+  if (
+    goldCommand !== null &&
+    goldCommand.prompt.length === 0 &&
+    (input.attachments ?? []).length === 0 &&
+    input.context === undefined
+  ) {
+    setComposerInteractionMode(input, toggleGoldStandardInteractionMode(currentInteractionMode));
+    input.onSent?.();
+    return Promise.resolve(null);
+  }
+  const effectiveText = goldCommand !== null ? goldCommand.prompt : input.text;
+  const interactionMode = goldCommand !== null ? "gold-standard" : currentInteractionMode;
+  if (goldCommand !== null) {
+    setComposerInteractionMode(input, "gold-standard");
+  }
   const compaction = input.compactFirst
     ? runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
         environmentId: input.environmentId,
@@ -433,7 +462,7 @@ export function sendMessage(
           messageId: MessageId.make(randomUUID()),
           role: "user",
           text: restoreAttachmentOnlyBootstrapPrompt(
-            input.text,
+            effectiveText,
             (input.attachments ?? []).length > 0,
           ),
           attachments: input.attachments ?? [],

@@ -6,7 +6,7 @@ import {
   serviceTierSpeed,
 } from "@t3tools/client-runtime/model-traits";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { getProviderOptionCurrentLabel } from "@t3tools/shared/model";
 import { mSource, msg, T, useGT, useMessages } from "gt-react";
@@ -696,6 +696,8 @@ function PermissionsMenu(props: {
   runtimeMode: RuntimeMode;
   options: ReadonlyArray<RuntimeModeOption>;
   onChange: (mode: RuntimeMode) => void;
+  interactionMode?: ProviderInteractionMode;
+  onInteractionModeChange?: (mode: ProviderInteractionMode) => void;
 }) {
   const gt = useGT();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -753,6 +755,12 @@ function PermissionsMenu(props: {
           runtimeMode={props.runtimeMode}
           runtimeModeOptions={props.options}
           onRuntimeModeChange={props.onChange}
+          {...(props.interactionMode !== undefined
+            ? { interactionMode: props.interactionMode }
+            : {})}
+          {...(props.onInteractionModeChange !== undefined
+            ? { onInteractionModeChange: props.onInteractionModeChange }
+            : {})}
         />
       </MenuPopup>
     </Menu>
@@ -765,6 +773,8 @@ export function ComposerPickerFooter(props: {
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
+  interactionMode?: ProviderInteractionMode;
+  onInteractionModeChange?: (mode: ProviderInteractionMode) => void;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-border/70 bg-muted/40 px-3 py-2">
@@ -774,6 +784,10 @@ export function ComposerPickerFooter(props: {
         runtimeMode={props.runtimeMode}
         options={props.runtimeModeOptions}
         onChange={props.onRuntimeModeChange}
+        {...(props.interactionMode !== undefined ? { interactionMode: props.interactionMode } : {})}
+        {...(props.onInteractionModeChange !== undefined
+          ? { onInteractionModeChange: props.onInteractionModeChange }
+          : {})}
       />
     </div>
   );

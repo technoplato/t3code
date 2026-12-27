@@ -12,10 +12,7 @@ import {
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import {
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  type RuntimeMode,
-} from "@t3tools/contracts/providerPolicy";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { readEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
 import { compactBeforeSendTokens } from "@t3tools/client-runtime/state/context-window";
@@ -107,9 +104,14 @@ import {
   scheduleUnusedComposerAttachmentCleanup,
   setComposerDraftText,
   setFreshSessionPending,
+  updateComposerDraftSettings,
   useComposerDraft,
   useComposerDraftSettings,
 } from "./use-composer-drafts";
+import {
+  parseGoldStandardSlashCommand,
+  toggleGoldStandardInteractionMode,
+} from "@t3tools/client-runtime/interaction-mode";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
@@ -403,8 +405,8 @@ export function useThreadComposerState(input: {
   );
   const pendingHandoff = useThreadStructureValue(selectedThreadDetailRef, selectPendingHandoff);
   const runtimeMode = threadDraftSettings.runtimeMode ?? selectedThread?.runtimeMode ?? null;
-  // Plan mode is not offered to users; every send runs in build mode.
-  const interactionMode = selectedThread ? DEFAULT_PROVIDER_INTERACTION_MODE : null;
+  const interactionMode =
+    threadDraftSettings.interactionMode ?? selectedThread?.interactionMode ?? null;
   const canSwitchThreadProvider = threadAllowsProviderSwitch({
     thread: selectedThreadShell,
     projection: selectedThreadProjection?.projection,
@@ -781,6 +783,28 @@ export function useThreadComposerState(input: {
       return null;
     }
 
+    const goldCommand = beforeDispatch === undefined ? parseGoldStandardSlashCommand(text) : null;
+    if (
+      goldCommand !== null &&
+      goldCommand.prompt.length === 0 &&
+      attachments.length === 0 &&
+      draft.context === undefined
+    ) {
+      updateComposerDraftSettings(threadKey, {
+        interactionMode: toggleGoldStandardInteractionMode(
+          draft.interactionMode ?? thread.interactionMode,
+        ),
+      });
+      clearComposerDraftContent(threadKey);
+      return null;
+    }
+    const effectiveText = goldCommand !== null ? goldCommand.prompt : text;
+    const effectiveInteractionMode =
+      goldCommand !== null ? "gold-standard" : (draft.interactionMode ?? thread.interactionMode);
+    if (goldCommand !== null) {
+      updateComposerDraftSettings(threadKey, { interactionMode: "gold-standard" });
+    }
+
     // A redirect's text answers its approval, so `/side` there is that text, not the command.
     const sideChatCommand = beforeDispatch === undefined ? parseSideChatCommand(text) : null;
     if (sideChatCommand) {
@@ -996,12 +1020,12 @@ export function useThreadComposerState(input: {
       threadId: selectedThreadShell.id,
       messageId,
       commandId: CommandId.make(metadata.commandId),
-      text,
+      text: effectiveText,
       attachments,
       context: draft.context,
       modelSelection,
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      interactionMode: effectiveInteractionMode,
       ...(compactBeforeSend
         ? { compactBeforeSend, dispatchMode: "queue" as const }
         : followUpDispatchMode === null
@@ -1106,7 +1130,7 @@ export function useThreadComposerState(input: {
       attachments: [],
       modelSelection,
       runtimeMode: thread.runtimeMode,
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      interactionMode: thread.interactionMode,
       createdAt: metadata.createdAt,
     });
     return messageId;

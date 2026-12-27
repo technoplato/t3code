@@ -1,6 +1,8 @@
+import { isGoldStandardInteractionMode } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { BadgeCheckIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { use } from "react";
 import { T, useGT, useMessages } from "gt-react";
@@ -30,11 +32,13 @@ import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 export function ComposerContextPermissions(props: {
   environmentId: EnvironmentId | null;
   runtimeMode: RuntimeMode;
+  interactionMode?: ProviderInteractionMode;
   supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
   /** The one provider this draft sends to and its folder; undefined for a multi-model send. */
   instanceId: ProviderInstanceId | undefined;
   cwd: string | null;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
+  onInteractionModeChange?: (mode: ProviderInteractionMode) => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -81,6 +85,9 @@ export function ComposerContextPermissions(props: {
       >
         <Icon aria-hidden="true" className="size-3" />
         <ComposerContextLabel>{label}</ComposerContextLabel>
+        {isGoldStandardInteractionMode(props.interactionMode) ? (
+          <BadgeCheckIcon aria-hidden="true" className="size-3 text-warning" />
+        ) : null}
       </SharedTooltipTrigger>
       <MenuPopup side="top" align="end" {...composerMenuProps}>
         <RuntimeModeLimitsTargetContext value={limitsFor}>
@@ -88,6 +95,12 @@ export function ComposerContextPermissions(props: {
             runtimeMode={mode}
             runtimeModeOptions={options}
             onRuntimeModeChange={props.onRuntimeModeChange}
+            {...(props.interactionMode !== undefined
+              ? { interactionMode: props.interactionMode }
+              : {})}
+            {...(props.onInteractionModeChange !== undefined
+              ? { onInteractionModeChange: props.onInteractionModeChange }
+              : {})}
           />
         </RuntimeModeLimitsTargetContext>
       </MenuPopup>

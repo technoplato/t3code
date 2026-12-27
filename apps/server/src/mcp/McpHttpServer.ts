@@ -107,6 +107,9 @@ import * as ShareHandlers from "./toolkits/share/handlers.ts";
 import { ScribeTailToolkit } from "./toolkits/scribeTail/tools.ts";
 import * as ScribeTailHandlers from "./toolkits/scribeTail/handlers.ts";
 import * as ScribeTailService from "../scribe/ScribeTailService.ts";
+import { GoldStandardToolkit } from "./toolkits/goldStandard/tools.ts";
+import * as GoldStandardHandlers from "./toolkits/goldStandard/handlers.ts";
+import * as GoldStandardService from "../goldStandard/GoldStandardService.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
@@ -1667,6 +1670,11 @@ const layerScribeTailToolkit = toolkitRegistration(
   ScribeTailHandlers.layer,
 ).pipe(Layer.provide(ScribeTailService.layer.pipe(Layer.provide(OrchestratorMcpService.layer))));
 
+const layerGoldStandardToolkit = toolkitRegistration(
+  GoldStandardToolkit,
+  GoldStandardHandlers.layer,
+).pipe(Layer.provide(GoldStandardService.layer));
+
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
@@ -1780,6 +1788,7 @@ export const layerTools = Layer.mergeAll(
   layerWorkflowToolkit,
   layerShareToolkit,
   layerScribeTailToolkit,
+  layerGoldStandardToolkit,
   layerAttachmentToolkit,
   layerProjectRegistration,
   layerFeedbackToolkit,

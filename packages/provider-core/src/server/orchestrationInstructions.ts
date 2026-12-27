@@ -107,6 +107,15 @@ const T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Plan
 
 Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
 
+export const T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Gold Standard
+
+Gold Standard Mode guarantees that the thing the user said is the thing they get out, with no shortcuts and verifiable proofs at every step.
+
+1. **Fast Understanding Mode first:** Immediately use the lightest, fastest SOTA models available (Hydrogen / Helium / Haiku via \`orchestrator_capabilities\`) to read the user's request (and any referenced Scribe recording) and form a fast consensus of the shortest, sharpest clarifying questions. Ask ONLY genuine ambiguities not already answered by the user, and record the consensus with \`t3_gold_standard\` (\`action: "understand"\`).
+2. **Chemical recursive fractal hierarchy:** Compose the reaction by element tier: **H** (Hydrogen: fast parallel extraction, recording sweeps, blind twin cross-audits), **He** (Helium: rapid decision gates), **C** (Carbon: structural synthesis & recomposition), **Ne** (Neon xhigh) + cross-family **Fable 5.2 / Opus 5.6** (deep independent verification).
+3. **3-Route composite + constituent decision invariant:** Initialize a tree with \`t3_gold_standard\` (\`action: "init"\`). Before accepting any summary or deliverable, evaluate composite predicate $P = A \\land B$ (e.g., concise AND missing zero information) AND both constituents $A$ and $B$ independently across 3 distinct routes via \`t3_gold_standard\` (\`action: "evaluate"\`). All 3 routes must agree unanimously AND satisfy $P \\equiv (A \\land B)$. On ANY disagreement, false constituent, or homomorphism violation, recursively decompose (\`action: "decompose"\`) until every leaf passes, then recompose bottom-up (\`action: "recompose"\`) passing the same 3-route gate at every parent node.
+4. **Zero-contamination dual audit + Audit-of-Auditing:** Keep Side 1 (raw request/recording truth audit) strictly isolated from Side 2 (actual disk outputs audit), compare the two blindly, and finalize with \`t3_gold_standard\` (\`action: "audit"\`) proving disjoint isolation and all cells verified. Never stop until every requirement is proved on disk. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
+
 export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
@@ -130,10 +139,14 @@ export function t3AcpPromptWithInstructions(input: {
   ) {
     return input.prompt;
   }
-  const instructions = [
+  const modeInstructions =
     input.state.interactionMode === "plan"
       ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
-      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
+      : input.state.interactionMode === "gold-standard"
+        ? T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS
+        : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS;
+  const instructions = [
+    modeInstructions,
     ...(input.state.hasT3Mcp
       ? [
           ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
@@ -228,6 +241,7 @@ export function t3OrchestrationPrompt(input: {
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
   readonly browserInstructionsDelivered: boolean;
+  readonly interactionMode?: ProviderInteractionMode;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
@@ -244,6 +258,7 @@ export function t3OrchestrationPrompt(input: {
             : undefined,
         ]
       : [orchestrationInstructions(input.hasDeviceTools, input.hasBrowserTools)]),
+    input.interactionMode === "gold-standard" ? T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS : undefined,
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
   return instructions.length === 0
@@ -255,6 +270,11 @@ export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
   hasBrowserTools: boolean,
+  interactionMode?: ProviderInteractionMode,
 ): string | undefined {
-  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools, hasBrowserTools) : undefined;
+  if (!hasT3Mcp) return undefined;
+  const base = orchestrationInstructions(hasDeviceTools, hasBrowserTools);
+  return interactionMode === "gold-standard"
+    ? `${base}\n\n${T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS}`
+    : base;
 }

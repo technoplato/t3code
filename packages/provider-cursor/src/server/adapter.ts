@@ -3096,6 +3096,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             orchestrationDelivered: delivered.orchestration,
             deviceInstructionsDelivered: delivered.device,
             browserInstructionsDelivered: delivered.browser,
+            interactionMode: turnInput.runtimePolicy.interactionMode,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
           });

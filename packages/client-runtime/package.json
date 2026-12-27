@@ -61,6 +61,7 @@
     "./image-attachment-size": "./src/imageAttachmentSize.ts",
     "./diff-file-order": "./src/diffFileOrder.ts",
     "./handoff": "./src/handoff.ts",
+    "./interaction-mode": "./src/interactionMode.ts",
     "./device/stream": "./src/device/stream.ts",
     "./device/hub-access": "./src/device/hubAccess.ts",
     "./preview/epub-location": "./src/preview/epubLocation.ts",

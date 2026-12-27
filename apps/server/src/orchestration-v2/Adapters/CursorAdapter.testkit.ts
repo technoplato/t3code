@@ -4,6 +4,7 @@ import type { InteractionUpdate, RunResult, SteerAckOutcome } from "@cursor/sdk"
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import {
   ProviderReplayEntry,
   type ProviderReplayTranscript,
@@ -651,7 +652,7 @@ function serializeCursorRecordingError(cause: unknown): unknown {
 
 function recordingRuntimePolicy(input: {
   readonly cwd: string;
-  readonly interactionMode: "default" | "plan";
+  readonly interactionMode: ProviderInteractionMode;
   readonly override?: Pick<RuntimePolicyV2Override, "approvalPolicy" | "sandboxPolicy">;
 }): ProviderAdapter.ProviderAdapterRuntimePolicy {
   return {
@@ -685,7 +686,7 @@ interface CursorReplayRecordingInput {
   readonly modelSelection: ModelSelection;
   readonly cwd: string;
   readonly transcriptCwd?: string;
-  readonly interactionMode?: "default" | "plan";
+  readonly interactionMode?: ProviderInteractionMode;
   readonly runtimePolicyOverride?: Pick<
     RuntimePolicyV2Override,
     "approvalPolicy" | "sandboxPolicy"

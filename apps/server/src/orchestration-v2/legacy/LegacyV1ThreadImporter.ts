@@ -189,7 +189,8 @@ function runtimeModeFor(value: string): OrchestrationV2AppThread["runtimeMode"] 
 }
 
 function interactionModeFor(value: string): OrchestrationV2AppThread["interactionMode"] {
-  return value === "plan" ? "plan" : "default";
+  if (value === "plan" || value === "gold-standard") return value;
+  return "default";
 }
 
 function settledOverrideFor(value: string | null): OrchestrationV2AppThread["settledOverride"] {

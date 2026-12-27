@@ -11,10 +11,11 @@ import {
   ComposerModelPicker,
   type RuntimeModeOption,
 } from "./ComposerFooterControls";
+import { isGoldStandardInteractionMode } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { cn } from "~/lib/utils";
@@ -58,6 +59,8 @@ export function ComposerControlsBar(props: {
   defaultRuntimeMode: RuntimeMode | undefined;
   compatibleRuntimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
+  interactionMode?: ProviderInteractionMode;
+  handleInteractionModeChange?: (mode: ProviderInteractionMode) => void;
   composerControlsCollapsed: boolean;
   composerControlsHidden: boolean;
   restingHiddenBlockCount: number;
@@ -103,6 +106,8 @@ export function ComposerControlsBar(props: {
     defaultRuntimeMode,
     compatibleRuntimeModeOptions,
     handleRuntimeModeChange,
+    interactionMode,
+    handleInteractionModeChange,
     composerControlsCollapsed,
     composerControlsHidden,
     restingHiddenBlockCount: measuredHiddenBlockCount,
@@ -131,7 +136,8 @@ export function ComposerControlsBar(props: {
     modelPickerIconClassName,
     getModelDisabledReason,
   } = props;
-  const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
+  const accessMatchesDefault =
+    compatibleRuntimeMode === defaultRuntimeMode && !isGoldStandardInteractionMode(interactionMode);
   const {
     accessDisplay,
     showModeBlock,
@@ -172,11 +178,15 @@ export function ComposerControlsBar(props: {
             <ComposerFooterModeControls
               runtimeMode={compatibleRuntimeMode}
               runtimeModeOptions={compatibleRuntimeModeOptions}
+              {...(interactionMode !== undefined ? { interactionMode } : {})}
               size={controlSize}
               hidden={composerControlsHidden || restingHiddenBlockCount > 0}
               accessDisplay={accessDisplay}
               emphasized={!accessMatchesDefault}
               onRuntimeModeChange={handleRuntimeModeChange}
+              {...(handleInteractionModeChange !== undefined
+                ? { onInteractionModeChange: handleInteractionModeChange }
+                : {})}
             />
           ),
         },
@@ -230,6 +240,10 @@ export function ComposerControlsBar(props: {
           runtimeMode={compatibleRuntimeMode}
           runtimeModeOptions={compatibleRuntimeModeOptions}
           onRuntimeModeChange={handleRuntimeModeChange}
+          {...(interactionMode !== undefined ? { interactionMode } : {})}
+          {...(handleInteractionModeChange !== undefined
+            ? { onInteractionModeChange: handleInteractionModeChange }
+            : {})}
         />
       }
       terminalOpen={terminalOpen}
@@ -302,11 +316,15 @@ export function ComposerControlsBar(props: {
           <CompactComposerControlsMenu
             runtimeMode={compatibleRuntimeMode}
             runtimeModeOptions={compatibleRuntimeModeOptions}
+            {...(interactionMode !== undefined ? { interactionMode } : {})}
             size={controlSize}
             hidden={composerControlsHidden || hiddenRestingBlockIds.length === 0}
             // Permissions join the overflow only when their normal home is in it.
             showPermissions={overflowShowsPermissions}
             onRuntimeModeChange={handleRuntimeModeChange}
+            {...(handleInteractionModeChange !== undefined
+              ? { onInteractionModeChange: handleInteractionModeChange }
+              : {})}
           />
         </div>
       </>

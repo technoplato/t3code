@@ -4,6 +4,7 @@ import {
   stripT3PromptInstructions,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
+  T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
@@ -192,5 +193,30 @@ describe("T3 device instructions", () => {
 
     const prose = "Why does <t3_code_instructions> show up in chat?";
     assert.equal(stripT3PromptInstructions(prose), prose);
+  });
+
+  it("injects Gold Standard instructions on gold-standard turns and strips cleanly", () => {
+    const wrapped = t3AcpPromptWithInstructions({
+      prompt: "Build this provably right.",
+      state: {
+        interactionMode: "gold-standard",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+      },
+    });
+    assert.include(wrapped, T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS);
+    assert.equal(stripT3PromptInstructions(wrapped), "Build this provably right.");
+
+    const defaultWrapped = t3AcpPromptWithInstructions({
+      prompt: "Regular turn.",
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+      },
+    });
+    assert.notInclude(defaultWrapped, "## T3 Code interaction mode: Gold Standard");
   });
 });

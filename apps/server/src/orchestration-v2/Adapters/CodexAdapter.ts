@@ -174,6 +174,7 @@ import {
   isCodexAudio,
 } from "../../provider/CodexAudio.ts";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
+import { T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
   describeMcpElicitation,
   persistableCodexMcpTool,
@@ -1068,12 +1069,22 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
       workspaceInstructions === ""
         ? undefined
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
+    const goldStandardContext =
+      input.runtimePolicy.interactionMode === "gold-standard"
+        ? {
+            t3_code_gold_standard: {
+              kind: "application" as const,
+              value: T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS,
+            },
+          }
+        : undefined;
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&
+      goldStandardContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+        : { ...t3Context, ...workspaceContext, ...goldStandardContext, ...appContext };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -1091,9 +1102,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
       ...(serviceTier === undefined ? {} : { serviceTier }),
       // Codex keeps no per-thread choice for this, so every turn must carry it.
       ...(cyberAccessProgram === undefined ? {} : { cyberAccessProgram }),
-      // Codex supplies its own mode instructions; send both modes to clear Plan on exit.
+      // Codex supplies its own mode instructions; map T3-native gold-standard to default execution.
       collaborationMode: {
-        mode: input.runtimePolicy.interactionMode,
+        mode: input.runtimePolicy.interactionMode === "plan" ? "plan" : "default",
         settings: {
           model: input.modelSelection.model,
           ...(effort === undefined ? {} : { reasoning_effort: effort }),

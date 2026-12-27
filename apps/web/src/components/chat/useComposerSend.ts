@@ -1,6 +1,10 @@
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  parseGoldStandardSlashCommand,
+  toggleGoldStandardInteractionMode,
+} from "@t3tools/client-runtime/interaction-mode";
 
 import {
   isClearComposerCommand,
@@ -66,7 +70,7 @@ import {
   type ComposerSubmissionIntent,
   collapseExpandedComposerCursor,
 } from "../../composer-logic";
-import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
+import { type ChatMessage } from "../../types";
 import { recordPromptSent } from "../GitHubStarPrompt";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
@@ -255,6 +259,8 @@ interface ComposerSendInput {
   readonly knownIsGitRepo: boolean | undefined;
   readonly phase: SessionPhase;
   readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly onInteractionModeChange?: ((mode: ProviderInteractionMode) => void) | undefined;
   readonly sendEnvMode: DraftThreadEnvMode;
   /** Tracked repositories a new worktree takes; undefined leaves the choice to the server. */
   readonly worktreeRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
@@ -361,6 +367,8 @@ export function useComposerSend(input: ComposerSendInput) {
     knownIsGitRepo,
     phase,
     runtimeMode,
+    interactionMode,
+    onInteractionModeChange,
     sendEnvMode,
     worktreeRepositories,
     startFromOrigin,
@@ -963,6 +971,32 @@ export function useComposerSend(input: ComposerSendInput) {
         composerThreadContexts.length +
         composerEnvironmentContexts.length,
     });
+    const goldCommand = parseGoldStandardSlashCommand(trimmed);
+    if (
+      goldCommand !== null &&
+      goldCommand.prompt.length === 0 &&
+      multipleModelSelections === null
+    ) {
+      const nextMode = toggleGoldStandardInteractionMode(interactionMode);
+      onInteractionModeChange?.(nextMode);
+      clearComposerDraftContent(composerDraftTarget);
+      writeToEditor("");
+      toastManager.add(
+        stackedThreadToast({
+          type: "info",
+          title:
+            nextMode === "gold-standard"
+              ? m(msg("Gold Standard mode enabled"))
+              : m(msg("Gold Standard mode turned off")),
+        }),
+      );
+      return;
+    }
+    const effectiveInteractionMode: ProviderInteractionMode =
+      goldCommand !== null ? "gold-standard" : interactionMode;
+    if (goldCommand !== null && interactionMode !== "gold-standard") {
+      onInteractionModeChange?.("gold-standard");
+    }
     const feedbackCommand =
       ctxSelectedProvider === "codex" &&
       composerImages.length === 0 &&
@@ -1624,7 +1658,7 @@ export function useComposerSend(input: ComposerSendInput) {
           ? { branch: localCheckoutBranchMismatch.currentBranch }
           : {}),
         runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
+        interactionMode: effectiveInteractionMode,
       });
       if (settingsResult._tag === "Failure") {
         failure = settingsResult;
@@ -1663,7 +1697,7 @@ export function useComposerSend(input: ComposerSendInput) {
           },
           modelSelection: ctxSelectedModelSelection,
           runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
+          interactionMode: effectiveInteractionMode,
           waitForSession: true,
         },
       });
@@ -1686,7 +1720,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       title,
                       modelSelection: threadCreateModelSelection,
                       runtimeMode,
-                      interactionMode: DEFAULT_INTERACTION_MODE,
+                      interactionMode: effectiveInteractionMode,
                       branch: activeThreadBranch,
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
@@ -1748,7 +1782,7 @@ export function useComposerSend(input: ComposerSendInput) {
           modelSelection: ctxSelectedModelSelection,
           titleSeed: title,
           runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
+          interactionMode: effectiveInteractionMode,
           dispatchMode: turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
