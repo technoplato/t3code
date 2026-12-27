@@ -429,6 +429,7 @@ export function sendMessage(
       goldSubmission.nextMode === "gold-standard"
         ? m(msg("Gold Standard mode enabled"))
         : m(msg("Gold Standard mode turned off")),
+      "",
     );
     return Promise.resolve(null);
   }

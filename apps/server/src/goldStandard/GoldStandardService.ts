@@ -835,11 +835,13 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
         label: `Meta-audit ${outcome.report.passed ? "PASSED" : "FAILED"} (${outcome.report.violations.length} violations)`,
         payload: outcome.report,
       });
-      yield* persist(withReceipt);
+      // Recording the audit's own receipt preserves the metaAudit report it documents.
+      const finalized = { ...withReceipt, metaAudit: outcome.report };
+      yield* persist(finalized);
       return {
-        run: withReceipt,
+        run: finalized,
         report: outcome.report,
-        summary: summarizeGoldStandardRun(withReceipt),
+        summary: summarizeGoldStandardRun(finalized),
       };
     }),
 
