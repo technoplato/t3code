@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
@@ -7,6 +8,10 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+
+/** Plain user-visible reason shown when a turn asks for gold-standard while the server switch is off. */
+export const GOLD_STANDARD_DISABLED_NOTICE =
+  "Gold Standard mode is off on this server; running this turn in default mode.";
 
 /** Periodic-table Google tiers (H -> He -> C -> Ne). */
 export const PeriodicTier = Schema.Literals(["H", "He", "C", "Ne"]);
@@ -375,8 +380,14 @@ export const GoldStandardThreadQueryInput = Schema.Struct({
 });
 export type GoldStandardThreadQueryInput = typeof GoldStandardThreadQueryInput.Type;
 
+export const GoldStandardThreadRunStatus = Schema.Literals(["off", "on"]);
+export type GoldStandardThreadRunStatus = typeof GoldStandardThreadRunStatus.Type;
+
 export const GoldStandardThreadRunResult = Schema.Struct({
   threadId: ThreadId,
+  status: GoldStandardThreadRunStatus.pipe(
+    Schema.withDecodingDefault(Effect.succeed("on" as const)),
+  ),
   summary: Schema.NullOr(GoldStandardRunSummary),
 });
 export type GoldStandardThreadRunResult = typeof GoldStandardThreadRunResult.Type;

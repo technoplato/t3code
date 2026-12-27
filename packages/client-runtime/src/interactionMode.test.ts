@@ -1,6 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  buildGoldStandardStatusBadge,
+  goldStandardDisabledFallbackNotice,
+  isGoldStandardFeatureEnabled,
   isGoldStandardInteractionMode,
   isGoldStandardTurnUnproved,
   parseGoldStandardSlashCommand,
@@ -19,10 +22,18 @@ describe("interactionMode shared client-runtime logic", () => {
     assert.strictEqual(parseProviderInteractionMode(null), null);
   });
 
-  it("toggles cleanly between default and gold-standard", () => {
-    assert.strictEqual(toggleGoldStandardInteractionMode("default"), "gold-standard");
-    assert.strictEqual(toggleGoldStandardInteractionMode(null), "gold-standard");
-    assert.strictEqual(toggleGoldStandardInteractionMode("gold-standard"), "default");
+  it("derives Gold Standard availability from server settings (off by default)", () => {
+    assert.strictEqual(isGoldStandardFeatureEnabled(null), false);
+    assert.strictEqual(isGoldStandardFeatureEnabled({ goldStandardEnabled: false }), false);
+    assert.strictEqual(isGoldStandardFeatureEnabled({ goldStandardEnabled: true }), true);
+    assert.strictEqual(toggleGoldStandardInteractionMode("default", false), "default");
+    assert.strictEqual(toggleGoldStandardInteractionMode("gold-standard", false), "default");
+  });
+
+  it("toggles cleanly between default and gold-standard when enabled", () => {
+    assert.strictEqual(toggleGoldStandardInteractionMode("default", true), "gold-standard");
+    assert.strictEqual(toggleGoldStandardInteractionMode(null, true), "gold-standard");
+    assert.strictEqual(toggleGoldStandardInteractionMode("gold-standard", true), "default");
     assert.strictEqual(isGoldStandardInteractionMode("gold-standard"), true);
     assert.strictEqual(isGoldStandardInteractionMode("default"), false);
   });
@@ -36,12 +47,21 @@ describe("interactionMode shared client-runtime logic", () => {
     assert.strictEqual(parseGoldStandardSlashCommand("hello /gold"), null);
   });
 
-  it("resolves /gold submissions identically for web, mobile, and mobile-nitro", () => {
+  it("never toggles /gold when disabled and resolves cleanly when enabled", () => {
     assert.deepStrictEqual(
       resolveGoldStandardPromptSubmission({
         text: "/gold",
         currentMode: "default",
         hasAttachmentsOrContext: false,
+      }),
+      { kind: "send", text: "/gold", interactionMode: "default", modeChanged: false },
+    );
+    assert.deepStrictEqual(
+      resolveGoldStandardPromptSubmission({
+        text: "/gold",
+        currentMode: "default",
+        hasAttachmentsOrContext: false,
+        goldStandardEnabled: true,
       }),
       { kind: "toggle-only", nextMode: "gold-standard" },
     );
@@ -50,6 +70,7 @@ describe("interactionMode shared client-runtime logic", () => {
         text: "  /gold   verify all verifiers  ",
         currentMode: "default",
         hasAttachmentsOrContext: false,
+        goldStandardEnabled: true,
       }),
       {
         kind: "send",
@@ -63,6 +84,7 @@ describe("interactionMode shared client-runtime logic", () => {
         text: "plain message",
         currentMode: "gold-standard",
         hasAttachmentsOrContext: false,
+        goldStandardEnabled: true,
       }),
       {
         kind: "send",
@@ -73,20 +95,42 @@ describe("interactionMode shared client-runtime logic", () => {
     );
   });
 
-  it("maps Plan threads back to default on user sends while preserving gold-standard (B12)", () => {
-    assert.strictEqual(resolveUserSendInteractionMode("plan"), "default");
-    assert.strictEqual(resolveUserSendInteractionMode("default"), "default");
-    assert.strictEqual(resolveUserSendInteractionMode(null), "default");
-    assert.strictEqual(resolveUserSendInteractionMode("gold-standard"), "gold-standard");
+  it("maps Plan threads back to default on user sends while preserving gold-standard only when enabled (B12)", () => {
+    assert.strictEqual(resolveUserSendInteractionMode("plan", true), "default");
+    assert.strictEqual(resolveUserSendInteractionMode("default", true), "default");
+    assert.strictEqual(resolveUserSendInteractionMode(null, true), "default");
+    assert.strictEqual(resolveUserSendInteractionMode("gold-standard", true), "gold-standard");
+    assert.strictEqual(resolveUserSendInteractionMode("gold-standard", false), "default");
   });
 
-  it("flags finished Gold Standard turns as unproved when no verified run exists (A3)", () => {
+  it("flags finished Gold Standard turns as unproved only when enabled and hides badge when off (A3, #4313)", () => {
     assert.strictEqual(
       isGoldStandardTurnUnproved({
         interactionMode: "gold-standard",
         isRunning: false,
         hasAssistantReply: true,
         runPhase: null,
+        goldStandardEnabled: false,
+      }),
+      false,
+    );
+    assert.strictEqual(
+      buildGoldStandardStatusBadge({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        run: null,
+        goldStandardEnabled: false,
+      }).visible,
+      false,
+    );
+    assert.strictEqual(
+      isGoldStandardTurnUnproved({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        runPhase: null,
+        goldStandardEnabled: true,
       }),
       true,
     );
@@ -96,6 +140,7 @@ describe("interactionMode shared client-runtime logic", () => {
         isRunning: false,
         hasAssistantReply: true,
         runPhase: "decomposing",
+        goldStandardEnabled: true,
       }),
       true,
     );
@@ -105,6 +150,7 @@ describe("interactionMode shared client-runtime logic", () => {
         isRunning: false,
         hasAssistantReply: true,
         runPhase: "verified",
+        goldStandardEnabled: true,
       }),
       false,
     );
@@ -114,6 +160,7 @@ describe("interactionMode shared client-runtime logic", () => {
         isRunning: true,
         hasAssistantReply: true,
         runPhase: "decomposing",
+        goldStandardEnabled: true,
       }),
       false,
     );
@@ -123,18 +170,42 @@ describe("interactionMode shared client-runtime logic", () => {
         isRunning: false,
         hasAssistantReply: true,
         runPhase: null,
+        goldStandardEnabled: true,
       }),
       false,
     );
-    // Turning Gold mode off must NOT hide an existing unverified run warning (A3)
+    // Turning Gold mode off on a thread while the server switch is on must NOT hide an existing unverified run warning (A3)
     assert.strictEqual(
       isGoldStandardTurnUnproved({
         interactionMode: "default",
         isRunning: false,
         hasAssistantReply: true,
         runPhase: "decomposing",
+        goldStandardEnabled: true,
       }),
       true,
+    );
+  });
+
+  it("shows a plain fallback notice only when opening a previously saved gold-standard thread while the switch is off (#4313)", () => {
+    const notice = goldStandardDisabledFallbackNotice({
+      storedInteractionMode: "gold-standard",
+      goldStandardEnabled: false,
+    });
+    assert.isString(notice);
+    assert.include(notice!.toLowerCase(), "gold standard");
+    assert.include(notice!.toLowerCase(), "default");
+    assert.isNull(
+      goldStandardDisabledFallbackNotice({
+        storedInteractionMode: "default",
+        goldStandardEnabled: false,
+      }),
+    );
+    assert.isNull(
+      goldStandardDisabledFallbackNotice({
+        storedInteractionMode: "gold-standard",
+        goldStandardEnabled: true,
+      }),
     );
   });
 });

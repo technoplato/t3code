@@ -84,6 +84,11 @@ export function makeSubagentChildThread(input: {
     historyOrigin: undefined,
     providerInstanceId: input.providerInstanceId,
     modelSelection: input.modelSelection,
+    // Subagents never inherit top-level Gold Standard mode.
+    interactionMode:
+      input.parentThread.interactionMode === "gold-standard"
+        ? "default"
+        : input.parentThread.interactionMode,
     activeProviderThreadId: input.activeProviderThreadId,
     lineage: {
       parentThreadId: input.parentThread.id,

@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { buildGoldStandardStatusBadge } from "@t3tools/client-runtime/interaction-mode";
+import {
+  buildGoldStandardStatusBadge,
+  goldStandardDisabledFallbackNotice,
+} from "@t3tools/client-runtime/interaction-mode";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -21,6 +24,9 @@ export function GoldStandardStatusCard(props: {
 }) {
   const m = useMessages();
   const theme = useTheme();
+  const goldStandardEnabled = useAtomValue(
+    serverEnvironment.goldStandardEnabledAtom(props.threadRef.environmentId),
+  );
   const draftMode = useAtomValue(composerSettingsAtom(props.threadRef)).interactionMode;
   const interactionMode = draftMode ?? props.shellInteractionMode;
   const result = useAtomValue(
@@ -29,14 +35,30 @@ export function GoldStandardStatusCard(props: {
       input: { threadId: props.threadRef.threadId },
     }),
   );
-  const run = AsyncResult.getOrElse(result, () => null)?.summary ?? null;
+  const runResult = AsyncResult.getOrElse(result, () => null);
+  const run = runResult?.summary ?? null;
   const badge = buildGoldStandardStatusBadge({
     interactionMode,
     isRunning: props.isRunning,
     hasAssistantReply: props.hasAssistantReply,
     run,
+    runStatus: runResult?.status,
+    goldStandardEnabled,
   });
-  if (!badge.visible) return null;
+  if (!badge.visible) {
+    const disabledNotice = goldStandardDisabledFallbackNotice({
+      storedInteractionMode: props.shellInteractionMode,
+      goldStandardEnabled,
+    });
+    if (disabledNotice === null) return null;
+    return (
+      <View layout={{ paddingHorizontal: 4, paddingVertical: 2 }}>
+        <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
+          {disabledNotice}
+        </Text>
+      </View>
+    );
+  }
 
   const title = badge.unproved
     ? m(msg("Gold Standard · Unproved"))

@@ -7,6 +7,7 @@ import {
   type RunId,
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import { GOLD_STANDARD_DISABLED_NOTICE } from "@t3tools/contracts/goldStandard";
 import {
   managedPolicyDeniedMessage,
   managedRuntimeModeDenial,
@@ -76,6 +77,7 @@ import {
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -592,6 +594,13 @@ export const layer = Layer.effect(
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const isGoldStandardEnabled = Option.isSome(serverSettings)
+      ? serverSettings.value.getSettings.pipe(
+          Effect.map((settings) => settings.goldStandardEnabled === true),
+          Effect.orElseSucceed(() => false),
+        )
+      : Effect.succeed(false);
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.
@@ -1728,6 +1737,10 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+        const effectiveInteractionMode =
+          active.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
+            ? ("default" as const)
+            : active.interactionMode;
         const dispatch =
           boundThreadId === null
             ? yield* Effect.exit(
@@ -1740,7 +1753,7 @@ export const layer = Layer.effect(
                       titleRenamed: true,
                       modelSelection: active.modelSelection,
                       runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
+                      interactionMode: effectiveInteractionMode,
                       workspaceStrategy,
                       initialMessage: {
                         messageId,
@@ -2353,6 +2366,9 @@ export const layer = Layer.effect(
           ? managedRuntimeModeDenial(managedPolicy.summary, input.runtimeMode)
           : undefined;
       if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
+      if (input.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)) {
+        return yield* taskError(GOLD_STANDARD_DISABLED_NOTICE, { taskId: id });
+      }
       // Keep the existing next_run_at when the schedule itself is untouched:
       // editing a title or prompt must not postpone (or resurrect) a due
       // run — only schedule/enabled changes restart the clock.

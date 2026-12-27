@@ -417,10 +417,14 @@ export function sendMessage(
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
   const currentInteractionMode =
     settings.interactionMode ?? thread.projection.thread.interactionMode;
+  const goldStandardEnabled = appAtomRegistry.get(
+    serverEnvironment.goldStandardEnabledAtom(input.environmentId),
+  );
   const goldSubmission = resolveGoldStandardPromptSubmission({
     text: input.text,
     currentMode: currentInteractionMode,
     hasAttachmentsOrContext: (input.attachments ?? []).length > 0 || input.context !== undefined,
+    goldStandardEnabled,
   });
   if (goldSubmission.kind === "toggle-only") {
     setComposerInteractionMode(input, goldSubmission.nextMode);

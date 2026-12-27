@@ -3155,6 +3155,14 @@ export const layer: Layer.Layer<
         status: "running",
         startedAt: run.startedAt ?? now,
       };
+      const goldStandardEnabled = yield* serverSettings.getSettings.pipe(
+        Effect.map((settings) => settings.goldStandardEnabled === true),
+        Effect.orElseSucceed(() => false),
+      );
+      const effectiveInteractionMode =
+        projection.thread.interactionMode === "gold-standard" && !goldStandardEnabled
+          ? ("default" as const)
+          : projection.thread.interactionMode;
       const runningAttempt: OrchestrationV2RunAttempt = {
         ...attempt,
         ...(runningProviderThread.nativeThreadRef?.nativeId == null
@@ -3164,7 +3172,7 @@ export const layer: Layer.Layer<
         startedAt: now,
         startedModes: {
           runtimeMode: projection.thread.runtimeMode,
-          interactionMode: projection.thread.interactionMode,
+          interactionMode: effectiveInteractionMode,
         },
       };
       const runningRootNode: OrchestrationV2ExecutionNode = {

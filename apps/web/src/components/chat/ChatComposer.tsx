@@ -2718,13 +2718,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         return;
       }
       if (item.command === "gold") {
+        if (props.handleInteractionModeChange === undefined) return;
         const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
           expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
         });
         if (applied) {
           setComposerHighlightedItemId(null);
           const nextMode = props.interactionMode === "gold-standard" ? "default" : "gold-standard";
-          props.handleInteractionModeChange?.(nextMode);
+          props.handleInteractionModeChange(nextMode);
         }
         return;
       }

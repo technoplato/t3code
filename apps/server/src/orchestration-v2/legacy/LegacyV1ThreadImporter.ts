@@ -37,6 +37,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as EventSink from "../EventSink.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 
 const IMPORT_EVENT_PREFIX = "migration:v1";
@@ -188,8 +189,12 @@ function runtimeModeFor(value: string): OrchestrationV2AppThread["runtimeMode"] 
     : "full-access";
 }
 
-function interactionModeFor(value: string): OrchestrationV2AppThread["interactionMode"] {
-  if (value === "plan" || value === "gold-standard") return value;
+function interactionModeFor(
+  value: string,
+  goldStandardEnabled = false,
+): OrchestrationV2AppThread["interactionMode"] {
+  if (value === "plan") return value;
+  if (value === "gold-standard" && goldStandardEnabled) return value;
   return "default";
 }
 
@@ -207,7 +212,11 @@ function nullableDateTime(value: string | null, fallback: DateTime.Utc): DateTim
   return value === null ? null : dateTimeOr(value, fallback);
 }
 
-function importedThread(row: LegacyThreadRow, importedAt: DateTime.Utc): OrchestrationV2AppThread {
+function importedThread(
+  row: LegacyThreadRow,
+  importedAt: DateTime.Utc,
+  goldStandardEnabled = false,
+): OrchestrationV2AppThread {
   const createdAt = dateTimeOr(row.created_at, dateTimeOr(row.updated_at, importedAt));
   const updatedAt = dateTimeOr(row.updated_at, createdAt);
   const threadId = ThreadId.make(row.thread_id);
@@ -234,7 +243,7 @@ function importedThread(row: LegacyThreadRow, importedAt: DateTime.Utc): Orchest
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: runtimeModeFor(row.runtime_mode),
-    interactionMode: interactionModeFor(row.interaction_mode),
+    interactionMode: interactionModeFor(row.interaction_mode, goldStandardEnabled),
     branch,
     worktreePath,
     linkedPullRequest,
@@ -348,6 +357,13 @@ function messageEvents(
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const eventSink = yield* EventSink.EventSinkV2;
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const isGoldStandardEnabled = Option.isSome(serverSettings)
+    ? serverSettings.value.getSettings.pipe(
+        Effect.map((settings) => settings.goldStandardEnabled === true),
+        Effect.orElseSucceed(() => false),
+      )
+    : Effect.succeed(false);
   const transcriptImports = yield* KeyedLock.make<ThreadId>();
 
   // The sink commits the message and turn item together. A reservation can survive a
@@ -499,11 +515,12 @@ const make = Effect.gen(function* () {
       ORDER BY thread.created_at ASC, thread.thread_id ASC
     `.pipe(NodeSqliteClient.readOnly);
     let repairedThreadCount = 0;
+    const goldStandardEnabled = yield* isGoldStandardEnabled;
     for (const row of repairRows) {
       const decoded = decodeStoredThread(row.payload_json);
       if (Option.isNone(decoded)) continue;
       const current = decoded.value;
-      const legacy = importedThread(row, now);
+      const legacy = importedThread(row, now, goldStandardEnabled);
       const legacyPullRequests = legacy.pullRequests ?? [];
       const repaired: OrchestrationV2AppThread = {
         ...current,
@@ -603,7 +620,7 @@ const make = Effect.gen(function* () {
     let importedThreadCount = repairedThreadCount;
     let importedMessageCount = 0;
     for (const row of rows) {
-      const thread = importedThread(row, now);
+      const thread = importedThread(row, now, goldStandardEnabled);
       const previews = yield* listShellMessages(thread.id);
       const events: Array<OrchestrationV2DomainEvent> = [
         {

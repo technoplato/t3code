@@ -1229,6 +1229,12 @@ export function createServerEnvironmentAtoms<R, E>(
       Atom.withLabel(`environment-data:server:thread-groups-enabled:${environmentId}`),
     ),
   );
+  /** Whether the environment's server-only Gold Standard switch is on. Off until its config loads. */
+  const goldStandardEnabledAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(settingsValueAtom(environmentId))?.goldStandardEnabled === true).pipe(
+      Atom.withLabel(`environment-data:server:gold-standard-enabled:${environmentId}`),
+    ),
+  );
   const usagePricesAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       const overrides = get(settingsValueAtom(environmentId))?.usagePriceOverrides ?? {};
@@ -1575,6 +1581,7 @@ export function createServerEnvironmentAtoms<R, E>(
     settingsValueAtom,
     hiddenThreadTagsAtom,
     threadGroupsEnabledAtom,
+    goldStandardEnabledAtom,
     usageModelFilterAtom,
     providersValueAtom,
     /** A thread's MCP servers and skills; `enabled` reads its overrides as of the last fetch. */

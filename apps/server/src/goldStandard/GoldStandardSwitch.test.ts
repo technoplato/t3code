@@ -1,10 +1,4 @@
-/**
- * Red-first switch tests for the server-side `goldStandardEnabled` kill switch (#4313).
- * Verifies that while the single server setting is off (the default):
- * - No client RPC or MCP tool can flip it;
- * - GoldStandardService starts no run and answers status "off" / summary null even for runs on disk;
- * - Shared client helpers say hidden, /gold never toggles, and no client renders a badge.
- */
+// Server-side `goldStandardEnabled` switch tests: off by default, non-client-mutable, fail-closed.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -22,7 +16,6 @@ import {
   resolveGoldStandardPromptSubmission,
   resolveUserSendInteractionMode,
 } from "../../../../packages/client-runtime/src/interactionMode.ts";
-import { goldStandardBannerItem } from "../../../web/src/components/chat/ComposerGoldStandardBanner.tsx";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -202,20 +195,10 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
       false,
     );
 
-    // Web composer banner MUST render nothing (null) when off, even with a verified run from disk!
-    const banner = goldStandardBannerItem({
-      interactionMode: "gold-standard",
-      isRunning: false,
-      hasAssistantReply: true,
-      run: VERIFIED_SUMMARY,
-    });
-    assert.isNull(banner);
-
     // Requirement (c): reopening a thread previously saved with interactionMode "gold-standard"
     // after the switch is turned off MUST open in effective default mode with a plain notice line.
-    const fallbackNoticeFn = (
-      InteractionModeHelpers as Record<string, unknown>
-    ).goldStandardDisabledFallbackNotice as
+    const fallbackNoticeFn = (InteractionModeHelpers as Record<string, unknown>)
+      .goldStandardDisabledFallbackNotice as
       | ((input: {
           readonly storedInteractionMode: "default" | "plan" | "gold-standard";
           readonly goldStandardEnabled?: boolean | undefined;

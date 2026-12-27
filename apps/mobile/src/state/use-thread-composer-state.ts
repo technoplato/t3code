@@ -85,6 +85,7 @@ import {
 import { selectPendingAcknowledgedMessages } from "../features/threads/pending-thread-feed";
 import { threadAllowsProviderSwitch } from "./thread-provider-switching";
 import { appAtomRegistry } from "./atom-registry";
+import { serverEnvironment } from "./server";
 import type { SideChatMessage } from "../features/threads/useStartSideChat";
 import {
   composerAttachmentUploadBlockReason,
@@ -783,12 +784,16 @@ export function useThreadComposerState(input: {
       return null;
     }
 
+    const goldStandardEnabled = appAtomRegistry.get(
+      serverEnvironment.goldStandardEnabledAtom(thread.environmentId),
+    );
     const goldSubmission =
       beforeDispatch === undefined
         ? resolveGoldStandardPromptSubmission({
             text,
             currentMode: draft.interactionMode ?? thread.interactionMode,
             hasAttachmentsOrContext: attachments.length > 0 || draft.context !== undefined,
+            goldStandardEnabled,
           })
         : null;
     if (goldSubmission !== null && goldSubmission.kind === "toggle-only") {
@@ -808,7 +813,10 @@ export function useThreadComposerState(input: {
     const effectiveInteractionMode =
       goldSubmission !== null && goldSubmission.kind === "send"
         ? goldSubmission.interactionMode
-        : resolveUserSendInteractionMode(draft.interactionMode ?? thread.interactionMode);
+        : resolveUserSendInteractionMode(
+            draft.interactionMode ?? thread.interactionMode,
+            goldStandardEnabled,
+          );
     if (goldSubmission !== null && goldSubmission.kind === "send" && goldSubmission.modeChanged) {
       updateComposerDraftSettings(threadKey, { interactionMode: effectiveInteractionMode });
     }

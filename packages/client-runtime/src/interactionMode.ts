@@ -1,13 +1,41 @@
-import type { GoldStandardPhase, GoldStandardRunSummary } from "@t3tools/contracts/goldStandard";
+import {
+  GOLD_STANDARD_DISABLED_NOTICE,
+  type GoldStandardPhase,
+  type GoldStandardRunSummary,
+  type GoldStandardThreadRunStatus,
+} from "@t3tools/contracts/goldStandard";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 
 export const GOLD_STANDARD_INTERACTION_MODE: ProviderInteractionMode = "gold-standard";
 export const GOLD_STANDARD_SLASH_COMMAND = "/gold";
+
+/** Single client-side derivation from the server-only `goldStandardEnabled` setting (default off). */
+export function isGoldStandardFeatureEnabled(
+  settings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined,
+): boolean {
+  return settings?.goldStandardEnabled === true;
+}
 
 export function isGoldStandardInteractionMode(
   mode: ProviderInteractionMode | null | undefined,
 ): boolean {
   return mode === GOLD_STANDARD_INTERACTION_MODE;
+}
+
+/**
+ * Plain notice line when a thread previously saved with `interactionMode: "gold-standard"`
+ * is opened while the server-side `goldStandardEnabled` switch is off.
+ * Never renders for default/plan threads or when Gold Standard is enabled.
+ */
+export function goldStandardDisabledFallbackNotice(input: {
+  readonly storedInteractionMode: ProviderInteractionMode | null | undefined;
+  readonly goldStandardEnabled?: boolean | undefined;
+}): string | null {
+  if (input.goldStandardEnabled === true) return null;
+  return input.storedInteractionMode === GOLD_STANDARD_INTERACTION_MODE
+    ? GOLD_STANDARD_DISABLED_NOTICE
+    : null;
 }
 
 export function parseProviderInteractionMode(value: unknown): ProviderInteractionMode | null {
@@ -17,17 +45,22 @@ export function parseProviderInteractionMode(value: unknown): ProviderInteractio
 /**
  * Normalizes a thread's interaction mode for user-initiated turns: Plan mode is
  * read-only for agent children, so a user reply returns a Plan thread to default
- * execution while Gold Standard stays active until explicitly toggled off (B12).
+ * execution while Gold Standard stays active only while the server switch is on.
  */
 export function resolveUserSendInteractionMode(
   mode: ProviderInteractionMode | null | undefined,
+  goldStandardEnabled = false,
 ): ProviderInteractionMode {
-  return mode === GOLD_STANDARD_INTERACTION_MODE ? GOLD_STANDARD_INTERACTION_MODE : "default";
+  return goldStandardEnabled && mode === GOLD_STANDARD_INTERACTION_MODE
+    ? GOLD_STANDARD_INTERACTION_MODE
+    : "default";
 }
 
 export function toggleGoldStandardInteractionMode(
   mode: ProviderInteractionMode | null | undefined,
+  goldStandardEnabled = false,
 ): ProviderInteractionMode {
+  if (!goldStandardEnabled) return "default";
   return mode === "gold-standard" ? "default" : "gold-standard";
 }
 
@@ -64,15 +97,25 @@ export type GoldStandardPromptSubmission =
 
 /**
  * Resolves a composer submission across web, desktop, mobile, and mobile-nitro so
- * `/gold` toggles cleanly and `/gold <prompt>` strips the command prefix before send.
+ * `/gold` toggles cleanly when the server switch is on and is a plain send when off.
  */
 export function resolveGoldStandardPromptSubmission(input: {
   readonly text: string;
   readonly currentMode: ProviderInteractionMode;
   readonly hasAttachmentsOrContext: boolean;
+  readonly goldStandardEnabled?: boolean | undefined;
 }): GoldStandardPromptSubmission {
+  const enabled = input.goldStandardEnabled === true;
+  const sendMode = resolveUserSendInteractionMode(input.currentMode, enabled);
+  if (!enabled) {
+    return {
+      kind: "send",
+      text: input.text,
+      interactionMode: sendMode,
+      modeChanged: false,
+    };
+  }
   const parsed = parseGoldStandardSlashCommand(input.text);
-  const sendMode = resolveUserSendInteractionMode(input.currentMode);
   if (parsed === null) {
     return {
       kind: "send",
@@ -84,7 +127,7 @@ export function resolveGoldStandardPromptSubmission(input: {
   if (parsed.prompt.length === 0 && !input.hasAttachmentsOrContext) {
     return {
       kind: "toggle-only",
-      nextMode: toggleGoldStandardInteractionMode(input.currentMode),
+      nextMode: toggleGoldStandardInteractionMode(input.currentMode, enabled),
     };
   }
   return {
@@ -98,14 +141,16 @@ export function resolveGoldStandardPromptSubmission(input: {
 /**
  * True when a Gold Standard turn finished responding without reaching `verified`
  * (or without creating a Gold Standard run at all), so clients never show an
- * unverified Gold Standard reply as complete (A3).
+ * unverified Gold Standard reply as complete (A3). Always false when the server switch is off.
  */
 export function isGoldStandardTurnUnproved(input: {
   readonly interactionMode: ProviderInteractionMode | null | undefined;
   readonly isRunning: boolean;
   readonly hasAssistantReply: boolean;
   readonly runPhase: GoldStandardPhase | null | undefined;
+  readonly goldStandardEnabled?: boolean | undefined;
 }): boolean {
+  if (input.goldStandardEnabled !== true) return false;
   const hasUnverifiedRun =
     input.runPhase !== null && input.runPhase !== undefined && input.runPhase !== "verified";
   if (input.isRunning) return false;
@@ -126,13 +171,33 @@ export interface GoldStandardStatusBadgeModel {
   readonly violationsCount: number;
 }
 
-/** Shared cross-client presenter for Web, Desktop, Mobile, and Mobile-Nitro (A3, B15). */
+const HIDDEN_GOLD_STANDARD_BADGE: GoldStandardStatusBadgeModel = {
+  visible: false,
+  unproved: false,
+  verified: false,
+  phase: null,
+  cellsLabel: null,
+  ideasLabel: null,
+  questionsCount: 0,
+  violationsCount: 0,
+};
+
+/**
+ * Shared cross-client presenter for Web, Desktop, Mobile, and Mobile-Nitro.
+ * Stays hidden — never rendering verified or unproved — whenever the server switch is off,
+ * even for runs already on disk.
+ */
 export function buildGoldStandardStatusBadge(input: {
   readonly interactionMode: ProviderInteractionMode | null | undefined;
   readonly isRunning: boolean;
   readonly hasAssistantReply: boolean;
   readonly run: GoldStandardRunSummary | null | undefined;
+  readonly runStatus?: GoldStandardThreadRunStatus | undefined;
+  readonly goldStandardEnabled?: boolean | undefined;
 }): GoldStandardStatusBadgeModel {
+  if (input.goldStandardEnabled !== true || input.runStatus === "off") {
+    return HIDDEN_GOLD_STANDARD_BADGE;
+  }
   const isGold = input.interactionMode === GOLD_STANDARD_INTERACTION_MODE;
   const run = input.run ?? null;
   const visible = isGold || run !== null;
@@ -143,6 +208,7 @@ export function buildGoldStandardStatusBadge(input: {
     isRunning: input.isRunning,
     hasAssistantReply: input.hasAssistantReply,
     runPhase: phase,
+    goldStandardEnabled: true,
   });
   return {
     visible,

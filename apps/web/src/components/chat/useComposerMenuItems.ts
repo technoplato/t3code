@@ -42,6 +42,7 @@ import {
   type EnvironmentQueryTarget,
 } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
 import { useComposerPathSearch, useDebouncedValue, useThreadSearch } from "~/state/queries";
 import { rankPullRequestMatches } from "../pullRequest/pullRequestList.logic";
 import type { ComposerCommandItem } from "./ComposerCommandMenu";
@@ -149,6 +150,9 @@ export function useComposerMenuItems({
   const environmentIdentities = useEnvironmentIdentities();
   const environmentMachines = useEnvironmentMachines();
   const offersMachines = useAtomValue(offersLinkedEnvironmentsAtom(environmentId));
+  const goldStandardEnabled = useAtomValue(
+    serverEnvironment.goldStandardEnabledAtom(environmentId),
+  );
   const workspaceEntries = useComposerPathSearch(
     {
       environmentId,
@@ -336,13 +340,17 @@ export function useComposerMenuItems({
               },
             ] as const)
           : []),
-        {
-          id: "slash:gold",
-          type: "slash-command",
-          command: "gold",
-          label: "/gold",
-          description: messages(GOLD_COMMAND_DESCRIPTION),
-        },
+        ...(goldStandardEnabled
+          ? ([
+              {
+                id: "slash:gold",
+                type: "slash-command",
+                command: "gold",
+                label: "/gold",
+                description: messages(GOLD_COMMAND_DESCRIPTION),
+              },
+            ] as const)
+          : []),
       ] satisfies ReadonlyArray<Extract<ComposerCommandItem, { type: "slash-command" }>>;
       const slashMenuSkills = getProviderSkillsForSlashMenu(
         selectedProviderSkills,

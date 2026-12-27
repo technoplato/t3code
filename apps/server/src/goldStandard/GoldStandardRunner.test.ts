@@ -396,7 +396,10 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           }),
         });
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
-        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, { runner });
+        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          runner,
+          enabled: true,
+        });
 
         yield* service.init(SCOPE, { runId: "s1-silent", rootClaim: "Complete A, B, C" });
 
@@ -432,7 +435,10 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           onDelegate: () => ({ waitStatus: "completed", timedOut: false, assistantText: null }),
         });
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
-        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, { runner });
+        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          runner,
+          enabled: true,
+        });
 
         yield* service.init(SCOPE, { runId: "s2-inject", rootClaim: "Complete A, B, C" });
 
@@ -512,7 +518,10 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           },
         });
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
-        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, { runner });
+        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          runner,
+          enabled: true,
+        });
 
         yield* service.init(SCOPE, { runId: "s8-quote", rootClaim: "Complete A, B, C" });
         const evaluated = yield* service.evaluate(SCOPE, {
@@ -554,7 +563,9 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         assert.notInclude(toolFields, "receipts");
 
         // Without a live T3 runner, service refuses understand, evaluate, and audit (no self-certification)
-        const serviceNoRunner = yield* GoldStandardService.makeGoldStandardService(tmpDir);
+        const serviceNoRunner = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          enabled: true,
+        });
         yield* serviceNoRunner.init(SCOPE, { runId: "s3-norunner", rootClaim: "Test" });
 
         const uErr = yield* serviceNoRunner
@@ -598,7 +609,10 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           },
         });
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
-        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, { runner });
+        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          runner,
+          enabled: true,
+        });
 
         yield* service.init(SCOPE, { runId: "s4-run-1", rootClaim: "Complete A, B, C" });
         const failed = yield* service.evaluate(SCOPE, {
@@ -664,7 +678,10 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           },
         });
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
-        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, { runner });
+        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          runner,
+          enabled: true,
+        });
 
         yield* service.init(SCOPE, { runId: "s6-race", rootClaim: "Complete A, B, C" });
 
@@ -706,7 +723,10 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           onDelegate: () => ({ waitStatus: "completed", assistantText: null }),
         });
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
-        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, { runner });
+        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          runner,
+          enabled: true,
+        });
 
         const init = yield* service.init(SCOPE, { runId: "s7-rcpt", rootClaim: "Receipts test" });
         const serverRcpt = init.run.receipts[0]!;
@@ -858,7 +878,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         );
         const service = yield* GoldStandardService.makeGoldStandardService(
           path.join(tmpDir, "runs"),
-          { runner },
+          { runner, enabled: true },
         );
 
         const init = yield* service.init(SCOPE, {
@@ -933,7 +953,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         );
         const singleService = yield* GoldStandardService.makeGoldStandardService(
           path.join(tmpDir, "single"),
-          { runner: singleRunner },
+          { runner: singleRunner, enabled: true },
         );
         yield* singleService.init(SCOPE, { runId: "n11-single", rootClaim: "Single family test" });
         const singleErr = yield* singleService
@@ -970,7 +990,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         );
         const rubberService = yield* GoldStandardService.makeGoldStandardService(
           path.join(tmpDir, "rubber"),
-          { runner: rubberRunner },
+          { runner: rubberRunner, enabled: true },
         );
         yield* rubberService.init(SCOPE, { runId: "n8-rubber", rootClaim: "Rubber stamp test" });
         const rubberEval = yield* rubberService.evaluate(SCOPE, {
@@ -1034,7 +1054,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         );
         const ccService = yield* GoldStandardService.makeGoldStandardService(
           path.join(tmpDir, "claude-codex"),
-          { runner: ccRunner },
+          { runner: ccRunner, enabled: true },
         );
 
         yield* ccService.init(SCOPE, { runId: "n11-cc", rootClaim: "Implement A, B, and C" });
@@ -1075,7 +1095,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const unreadableRunDir = path.join(tmpDir, "unreadable");
         const unreadableService = yield* GoldStandardService.makeGoldStandardService(
           unreadableRunDir,
-          { runner: ccRunner },
+          { runner: ccRunner, enabled: true },
         );
         yield* unreadableService.init(SCOPE, { runId: "n7-unreadable", rootClaim: "Unreadable" });
         yield* unreadableService.understand(SCOPE, { runId: "n7-unreadable" });
@@ -1108,6 +1128,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         });
         const cachedService = yield* GoldStandardService.makeGoldStandardService(
           path.join(tmpDir, "claude-codex"),
+          { enabled: true },
         ).pipe(Effect.provide(countingFsLayer));
         for (let i = 0; i < 5; i += 1) {
           const miss = yield* cachedService.getForThread(ThreadId.make(`thread:never-gold-${i}`));

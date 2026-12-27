@@ -46,7 +46,7 @@ import {
 import { projectCloneAtom } from "../../state/projectClones.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { useEnvironmentScope } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
 import {
   type ComposerSettings,
@@ -336,6 +336,9 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         text,
         currentMode: settings.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
         hasAttachmentsOrContext: attachments.length > 0 || (mentions?.records.length ?? 0) > 0,
+        goldStandardEnabled: appAtomRegistry.get(
+          serverEnvironment.goldStandardEnabledAtom(threadRef.environmentId),
+        ),
       });
       if (goldSubmission.kind === "toggle-only") {
         setComposerInteractionMode(threadRef, goldSubmission.nextMode);

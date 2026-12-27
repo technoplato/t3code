@@ -178,9 +178,17 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        const goldStandardEnabled = yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) => settings.goldStandardEnabled === true),
+          Effect.orElseSucceed(() => false),
+        );
+        const effectiveInteractionMode =
+          input.thread.interactionMode === "gold-standard" && !goldStandardEnabled
+            ? ("default" as const)
+            : input.thread.interactionMode;
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
-          interactionMode: input.thread.interactionMode,
+          interactionMode: effectiveInteractionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
         };

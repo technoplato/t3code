@@ -41,6 +41,7 @@ import {
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import { useAtomValue } from "@effect/atom-react";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { serverEnvironment } from "../../state/server";
 import { projectEnvironment } from "../../state/projects";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useEnvironmentQuery } from "../../state/query";
@@ -827,10 +828,14 @@ export function NewTaskFlowProvider(
     }
     const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
     const mode = workspaceSelection.mode;
+    const goldStandardEnabled = appAtomRegistry.get(
+      serverEnvironment.goldStandardEnabledAtom(selectedProject.environmentId),
+    );
     const goldSubmission = resolveGoldStandardPromptSubmission({
       text,
       currentMode: draft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
       hasAttachmentsOrContext: draft.attachments.length > 0 || draft.context !== undefined,
+      goldStandardEnabled,
     });
     if (goldSubmission.kind === "toggle-only") {
       updateComposerDraftSettings(selectedProjectDraftKey, {

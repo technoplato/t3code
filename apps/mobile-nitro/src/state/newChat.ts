@@ -1,4 +1,7 @@
-import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
+import {
+  isGoldStandardFeatureEnabled,
+  resolveGoldStandardPromptSubmission,
+} from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
@@ -382,6 +385,7 @@ export async function startNewChat(input: {
     currentMode: settings.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
     hasAttachmentsOrContext:
       input.attachments.length > 0 || (input.mentions?.records.length ?? 0) > 0,
+    goldStandardEnabled: isGoldStandardFeatureEnabled(config?.settings),
   });
   const effectiveText = goldSubmission.kind === "send" ? goldSubmission.text : "";
   const effectiveInteractionMode =
