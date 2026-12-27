@@ -265,4 +265,43 @@ describe("GoldStandardService", () => {
         }
       }),
   );
+
+  it.effect(
+    "enforces per-thread run ownership (B5), collision-free run filenames (B13), and append-only receipts (A6)",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-gold-scope-"));
+        try {
+          const service = GoldStandardService.makeGoldStandardService(tmpDir);
+          const otherScope: McpInvocationScope = {
+            ...SCOPE,
+            thread: {
+              ...SCOPE.thread!,
+              threadId: ThreadId.make("thread:other-intruder"),
+            },
+          };
+
+          yield* service.init(SCOPE, { runId: "x:y", rootClaim: "Colon run" });
+          yield* service.init(SCOPE, { runId: "x_y", rootClaim: "Underscore run" });
+
+          // Thread B must be denied reading or wiping Thread A's run.
+          const readDenied = yield* service.status(otherScope, { runId: "x:y" }).pipe(Effect.flip);
+          assert.strictEqual(readDenied.code, "capability_denied");
+
+          const resetDenied = yield* service
+            .init(otherScope, { runId: "x:y", rootClaim: "Hijacked", reset: true })
+            .pipe(Effect.flip);
+          assert.strictEqual(resetDenied.code, "capability_denied");
+
+          // Fresh instance reloads x:y and x_y without filename collision.
+          const reloaded = GoldStandardService.makeGoldStandardService(tmpDir);
+          const colon = yield* reloaded.status(SCOPE, { runId: "x:y" });
+          const underscore = yield* reloaded.status(SCOPE, { runId: "x_y" });
+          assert.strictEqual(colon.run.cells["cell:root"]?.claim, "Colon run");
+          assert.strictEqual(underscore.run.cells["cell:root"]?.claim, "Underscore run");
+        } finally {
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
 });

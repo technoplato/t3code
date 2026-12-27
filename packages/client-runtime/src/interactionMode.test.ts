@@ -2,9 +2,11 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   isGoldStandardInteractionMode,
+  isGoldStandardTurnUnproved,
   parseGoldStandardSlashCommand,
   parseProviderInteractionMode,
   resolveGoldStandardPromptSubmission,
+  resolveUserSendInteractionMode,
   toggleGoldStandardInteractionMode,
 } from "./interactionMode.ts";
 
@@ -68,6 +70,61 @@ describe("interactionMode shared client-runtime logic", () => {
         interactionMode: "gold-standard",
         modeChanged: false,
       },
+    );
+  });
+
+  it("maps Plan threads back to default on user sends while preserving gold-standard (B12)", () => {
+    assert.strictEqual(resolveUserSendInteractionMode("plan"), "default");
+    assert.strictEqual(resolveUserSendInteractionMode("default"), "default");
+    assert.strictEqual(resolveUserSendInteractionMode(null), "default");
+    assert.strictEqual(resolveUserSendInteractionMode("gold-standard"), "gold-standard");
+  });
+
+  it("flags finished Gold Standard turns as unproved when no verified run exists (A3)", () => {
+    assert.strictEqual(
+      isGoldStandardTurnUnproved({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        runPhase: null,
+      }),
+      true,
+    );
+    assert.strictEqual(
+      isGoldStandardTurnUnproved({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        runPhase: "decomposing",
+      }),
+      true,
+    );
+    assert.strictEqual(
+      isGoldStandardTurnUnproved({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        runPhase: "verified",
+      }),
+      false,
+    );
+    assert.strictEqual(
+      isGoldStandardTurnUnproved({
+        interactionMode: "gold-standard",
+        isRunning: true,
+        hasAssistantReply: true,
+        runPhase: "decomposing",
+      }),
+      false,
+    );
+    assert.strictEqual(
+      isGoldStandardTurnUnproved({
+        interactionMode: "default",
+        isRunning: false,
+        hasAssistantReply: true,
+        runPhase: null,
+      }),
+      false,
     );
   });
 });

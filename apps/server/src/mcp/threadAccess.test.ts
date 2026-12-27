@@ -17,6 +17,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import { resolveInteractionMode } from "./delegatedTaskModes.ts";
 import {
   assertBroadestAccess,
   assertFullAccess,
@@ -182,5 +183,11 @@ it.effect(
           undefined,
         ),
       ).toBe("agent-below-full-access");
+
+      // B6: delegated children of a gold-standard parent default to "default" unless explicitly opted in.
+      expect(yield* resolveInteractionMode("gold-standard", undefined)).toBe("default");
+      expect(yield* resolveInteractionMode("gold-standard", "inherit")).toBe("default");
+      expect(yield* resolveInteractionMode("gold-standard", "gold-standard")).toBe("gold-standard");
+      expect(yield* resolveInteractionMode("plan", undefined)).toBe("plan");
     }),
 );

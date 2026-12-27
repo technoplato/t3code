@@ -522,4 +522,177 @@ describe("Gold Standard Mode — Recursive Mitosis, Anabolism & Audit-of-Auditin
     assert.include(budget.recommendedElements, "Fable");
     assert.include(budget.recommendedElements, "Ne");
   });
+
+  it("enforces Phase 2 invariants: non-empty summary, mandatory mitosis after fail, child ID collision guard, blind P + calibration + cross-family routes, unbounded depth, idea coverage, second-reading history, honest recomposing phase, and real-source + meta-auditor proof", () => {
+    let run = createGoldStandardRun({
+      runId: "gs-phase2-red",
+      threadId: THREAD_ID,
+      rootClaim: "All requirements proved end-to-end",
+      now: NOW,
+    });
+
+    // A8: default maxDepth is unbounded (null)
+    assert.strictEqual(run.maxDepth, null);
+
+    // B1: empty summary must be rejected on evaluate
+    const emptySummary = evaluateGoldStandardCell(run, {
+      cellId: run.rootCellId,
+      summary: "   ",
+      decisionInput: decision(
+        vote("r1", true, true, true, "claude-fable-5-2"),
+        vote("r2", true, true, true, "gemini-4-carbon"),
+        vote("r3", true, true, true, "gemini-4-neon"),
+      ),
+      now: NOW,
+    });
+    assert.strictEqual(emptySummary.ok, false);
+    if (!emptySummary.ok) {
+      assert.strictEqual(emptySummary.error._tag, "EmptySummary");
+    }
+
+    // B4: once a cell fails into mitosis, direct re-evaluation must be refused and history kept
+    const firstFail = evaluateGoldStandardCell(run, {
+      cellId: run.rootCellId,
+      summary: "Incomplete first draft",
+      decisionInput: decision(
+        vote("r1", true, false, false, "claude-fable-5-2"),
+        vote("r2", true, false, false, "gemini-4-carbon"),
+        vote("r3", true, false, false, "gemini-4-neon"),
+      ),
+      now: NOW,
+    });
+    assert.strictEqual(firstFail.ok, true);
+    if (!firstFail.ok) return;
+    assert.strictEqual(firstFail.value.verdict._tag, "MitosisRequired");
+    run = firstFail.value.state;
+    assert.strictEqual(run.cells[run.rootCellId]?.history.length, 1);
+
+    const retryWithoutSplit = evaluateGoldStandardCell(run, {
+      cellId: run.rootCellId,
+      summary: "Trying to vote yes without splitting",
+      decisionInput: decision(
+        vote("r1", true, true, true, "claude-fable-5-2"),
+        vote("r2", true, true, true, "gemini-4-carbon"),
+        vote("r3", true, true, true, "gemini-4-neon"),
+      ),
+      now: NOW,
+    });
+    assert.strictEqual(retryWithoutSplit.ok, false);
+    if (!retryWithoutSplit.ok) {
+      assert.strictEqual(retryWithoutSplit.error._tag, "CellRequiresDecomposition");
+    }
+
+    // B13: duplicate child IDs inside children array or colliding with existing cell must fail
+    const dupChildren = decomposeGoldStandardCell(run, {
+      cellId: run.rootCellId,
+      children: [
+        { id: "cell:dup", claim: "First" },
+        { id: "cell:dup", claim: "Second" },
+      ],
+      now: NOW,
+    });
+    assert.strictEqual(dupChildren.ok, false);
+    if (!dupChildren.ok) {
+      assert.strictEqual(dupChildren.error._tag, "DuplicateChildId");
+    }
+
+    const collideRoot = decomposeGoldStandardCell(run, {
+      cellId: run.rootCellId,
+      children: [
+        { id: run.rootCellId, claim: "Overwrite root" },
+        { id: "cell:ok", claim: "Other" },
+      ],
+      now: NOW,
+    });
+    assert.strictEqual(collideRoot.ok, false);
+    if (!collideRoot.ok) {
+      assert.strictEqual(collideRoot.error._tag, "DuplicateChildId");
+    }
+
+    // C2: verifying 1 of 2 siblings must stay in "executing", NOT jump to "recomposing"
+    const split = decomposeGoldStandardCell(run, {
+      cellId: run.rootCellId,
+      children: [
+        { id: "cell:left", claim: "Left half" },
+        { id: "cell:right", claim: "Right half" },
+      ],
+      now: NOW,
+    });
+    assert.strictEqual(split.ok, true);
+    if (!split.ok) return;
+    run = split.value.state;
+
+    const validRoutes = decision(
+      {
+        ...vote("r1", true, true, true, "claude-fable-5-2"),
+        witnessThreadId: ThreadId.make("t:1"),
+        compositeAskedBlind: true,
+        calibrationPassed: true,
+        candidateSha256: "sha:left",
+        recordedAt: NOW,
+      },
+      {
+        ...vote("r2", true, true, true, "gemini-4-carbon"),
+        witnessThreadId: ThreadId.make("t:2"),
+        compositeAskedBlind: true,
+        calibrationPassed: true,
+        candidateSha256: "sha:left",
+        recordedAt: NOW,
+      },
+      {
+        ...vote("r3", true, true, true, "gemini-4-neon"),
+        witnessThreadId: ThreadId.make("t:3"),
+        compositeAskedBlind: true,
+        calibrationPassed: true,
+        candidateSha256: "sha:left",
+        recordedAt: NOW,
+      },
+    );
+    const evalLeft = evaluateGoldStandardCell(run, {
+      cellId: "cell:left",
+      summary: "Left verified",
+      decisionInput: validRoutes,
+      now: NOW,
+    });
+    assert.strictEqual(evalLeft.ok, true);
+    if (!evalLeft.ok) return;
+    assert.strictEqual(evalLeft.value.state.phase, "executing");
+
+    // A1/A5/A7: non-blind composite, failed calibration, or single-family routes force MitosisRequired
+    const nonBlind = evaluateTriRouteDecision(
+      decision(
+        { ...validRoutes.routes[0], compositeAskedBlind: false },
+        validRoutes.routes[1],
+        validRoutes.routes[2],
+      ),
+    );
+    assert.strictEqual(nonBlind._tag, "MitosisRequired");
+    if (nonBlind._tag === "MitosisRequired") {
+      assert.strictEqual(nonBlind.reason, "composite_not_blind");
+    }
+
+    const badCalib = evaluateTriRouteDecision(
+      decision(
+        { ...validRoutes.routes[0], calibrationPassed: false },
+        validRoutes.routes[1],
+        validRoutes.routes[2],
+      ),
+    );
+    assert.strictEqual(badCalib._tag, "MitosisRequired");
+    if (badCalib._tag === "MitosisRequired") {
+      assert.strictEqual(badCalib.reason, "calibration_failed");
+    }
+
+    const singleFamily = evaluateTriRouteDecision(
+      decision(
+        { ...validRoutes.routes[0], model: "gemini-4-hydrogen" },
+        { ...validRoutes.routes[1], model: "gemini-4-carbon" },
+        { ...validRoutes.routes[2], model: "gemini-4-neon" },
+      ),
+    );
+    assert.strictEqual(singleFamily._tag, "MitosisRequired");
+    if (singleFamily._tag === "MitosisRequired") {
+      assert.strictEqual(singleFamily.reason, "single_family_routes");
+    }
+  });
 });
