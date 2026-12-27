@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+import * as InteractionModeHelpers from "../../../../packages/client-runtime/src/interactionMode.ts";
 import {
   buildGoldStandardStatusBadge,
   isGoldStandardTurnUnproved,
@@ -209,5 +210,30 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
       run: VERIFIED_SUMMARY,
     });
     assert.isNull(banner);
+
+    // Requirement (c): reopening a thread previously saved with interactionMode "gold-standard"
+    // after the switch is turned off MUST open in effective default mode with a plain notice line.
+    const fallbackNoticeFn = (
+      InteractionModeHelpers as Record<string, unknown>
+    ).goldStandardDisabledFallbackNotice as
+      | ((input: {
+          readonly storedInteractionMode: "default" | "plan" | "gold-standard";
+          readonly goldStandardEnabled?: boolean | undefined;
+        }) => string | null)
+      | undefined;
+    assert.strictEqual(typeof fallbackNoticeFn, "function");
+    const savedGoldNotice = fallbackNoticeFn!({
+      storedInteractionMode: "gold-standard",
+      goldStandardEnabled: false,
+    });
+    assert.isString(savedGoldNotice);
+    assert.include(savedGoldNotice!.toLowerCase(), "gold standard");
+    assert.include(savedGoldNotice!.toLowerCase(), "default");
+    assert.isNull(
+      fallbackNoticeFn!({ storedInteractionMode: "default", goldStandardEnabled: false }),
+    );
+    assert.isNull(
+      fallbackNoticeFn!({ storedInteractionMode: "gold-standard", goldStandardEnabled: true }),
+    );
   });
 });

@@ -754,4 +754,38 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
       assert.deepStrictEqual(eventsAfterRestart, eventsBeforeRetry);
     }),
   );
+
+  it.effect(
+    "downgrades legacy V1 interaction_mode gold-standard to default while goldStandardEnabled is off (#4313)",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("thread:legacy-gold-off");
+
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id, title, workspace_root, scripts_json, created_at, updated_at
+          ) VALUES (
+            'project:legacy-gold', 'Legacy gold project', '/tmp/legacy-gold', '[]',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id, project_id, title, model_selection_json, runtime_mode,
+            interaction_mode, created_at, updated_at
+          ) VALUES (
+            ${threadId}, 'project:legacy-gold', 'Legacy gold thread',
+            '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'gold-standard',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+
+        yield* importer.reconcileShells;
+        const imported = yield* projections.getThreadProjection(threadId);
+        assert.equal(imported.thread.interactionMode, "default");
+      }),
+  );
 });
