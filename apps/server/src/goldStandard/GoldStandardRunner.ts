@@ -25,6 +25,7 @@ import {
   normalizeAuditPath,
 } from "@t3tools/shared/goldStandard";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -766,17 +767,21 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
     }
     const fs = fsOption.value;
     const path = pathOption.value;
+    const envDir = yield* Config.String("SCRIBE_RECORDINGS_DIR").pipe(
+      Config.option,
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
     const recordingsDir =
       options?.scribeRecordingsDir ??
-      process.env.SCRIBE_RECORDINGS_DIR ??
+      Option.getOrUndefined(envDir) ??
       path.join(NodeOS.homedir(), "Scribe", "recordings");
 
     const entries = yield* fs.readDirectory(recordingsDir).pipe(
       Effect.mapError(
-        () =>
+        (cause) =>
           new OrchestratorMcpFailure({
             code: "invalid_request",
-            message: `Scribe recordings directory not found at ${recordingsDir}.`,
+            message: `Scribe recordings directory not found at ${recordingsDir}: ${String(cause)}`,
           }),
       ),
     );
@@ -784,12 +789,14 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
     const numericMatch = /^[Rr]?(\d+)$/.exec(cleaned);
     const numericPrefix = numericMatch?.[1];
     const uuidPrefix = cleaned.toLowerCase().slice(0, 8);
+    const dirSeparator = ` ${String.fromCharCode(0x2014)} `;
 
     const matchedDir = entries.find((entry) => {
       if (entry === cleaned) return true;
       if (
         numericPrefix !== undefined &&
-        (entry.startsWith(`${numericPrefix} — `) || entry.startsWith(`${numericPrefix} - `))
+        (entry.startsWith(`${numericPrefix}${dirSeparator}`) ||
+          entry.startsWith(`${numericPrefix} - `))
       ) {
         return true;
       }
@@ -1029,10 +1036,9 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
             }))
             .filter((msg) => msg.text.trim().length > 0);
 
-    const resolvedNewSlices: Array<GoldStandardRecordingSlice> = [];
-    for (const ref of recordingRefs ?? []) {
-      resolvedNewSlices.push(yield* resolveRecordingSlice(ref));
-    }
+    const resolvedNewSlices = yield* Effect.forEach(recordingRefs ?? [], (ref) =>
+      resolveRecordingSlice(ref),
+    );
 
     const sliceKey = (slice: GoldStandardRecordingSlice) =>
       `${slice.recordingId}:${slice.lineStart ?? ""}:${slice.lineEnd ?? ""}`;
@@ -1099,7 +1105,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
               ...(defaultAction.length > 0 ? { defaultAction } : {}),
             });
           }
-          return {
+          const report: ScoutReport = {
             scoutId,
             model: res.model,
             witnessThreadId: res.childThreadId,
@@ -1108,12 +1114,13 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
             startedAt: res.startedAt,
             completedAt: res.completedAt,
             elapsedMs: res.elapsedMs,
-          } satisfies ScoutReport;
+          };
+          return report;
         }),
       { concurrency: "unbounded" },
     );
 
-    const validReports = results.filter((report): report is ScoutReport => report !== null);
+    const validReports: ReadonlyArray<ScoutReport> = results.filter((report) => report !== null);
     if (validReports.length < 2) {
       return yield* new OrchestratorMcpFailure({
         code: "orchestration_error",

@@ -331,18 +331,17 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     }),
   );
 
-  const withThreadLock = <A, E, R>(
+  const withThreadLock = Effect.fnUntraced(function* <A, E, R>(
     threadId: ThreadId,
     effect: Effect.Effect<A, E, R>,
-  ): Effect.Effect<A, E, R> =>
-    Effect.gen(function* () {
-      let sem = threadLocks.get(threadId);
-      if (sem === undefined) {
-        sem = yield* Semaphore.make(1);
-        threadLocks.set(threadId, sem);
-      }
-      return yield* sem.withPermits(1)(effect);
-    });
+  ) {
+    let sem = threadLocks.get(threadId);
+    if (sem === undefined) {
+      sem = yield* Semaphore.make(1);
+      threadLocks.set(threadId, sem);
+    }
+    return yield* sem.withPermits(1)(effect);
+  });
 
   const requireRunner = (
     action: string,

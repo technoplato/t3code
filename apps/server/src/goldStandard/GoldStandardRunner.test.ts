@@ -974,11 +974,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           assert.strictEqual(rubberEval.verdict.reason, "calibration_failed");
         }
 
-        // 3. N7 + N11 (Claude + Codex full honest E2E):
-        //    - Scouts pick light models (claude-haiku-5-5, gpt-5.4-mini)
-        //    - Judges run across Anthropic + OpenAI
-        //    - Meta-auditor picks DIFFERENT family from Route 1 and receives full route votes
-        //    - Reaches verified: true cleanly!
+        // 3. N7 + N11 (Claude + Codex full E2E: light scouts, cross-family judges, distinct meta-auditor)
         let makeScoutUnreadable = false;
         const claudeCodexHarness = makeScriptedHarness({
           providers: CLAUDE_PLUS_CODEX_PROVIDERS,
