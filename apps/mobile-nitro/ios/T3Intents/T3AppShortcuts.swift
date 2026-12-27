@@ -5,6 +5,15 @@ import AppIntents
 struct T3AppShortcuts: AppShortcutsProvider {
   static var appShortcuts: [AppShortcut] {
     AppShortcut(
+      intent: OpenNewThreadIntent(),
+      phrases: [
+        "New thread in \(.applicationName)",
+        "Start a new thread in \(.applicationName)",
+      ],
+      shortTitle: "New Thread",
+      systemImageName: "square.and.pencil"
+    )
+    AppShortcut(
       intent: SendMessageIntent(),
       phrases: [
         "Message my agent in \(.applicationName)",

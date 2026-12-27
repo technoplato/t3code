@@ -67,6 +67,7 @@ it("builds the whole app under another paid team and bundle identifier", async (
   const plugins = JSON.stringify(config.plugins);
   expect(plugins).toContain("com.example.t3code.widgets");
   expect(plugins).toContain("group.com.example.t3code");
+  expect(plugins).toContain('["./plugins/withNewThreadControl.cjs",{"includeWidgetControl":true}]');
   expect(plugins).not.toContain("withoutIosPersonalTeamCapabilities");
   // Android keeps the variant's package.
   expect(config.android?.package).toBe("com.t3tools.t3code");

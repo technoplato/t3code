@@ -544,7 +544,8 @@ const config: ExpoConfig = {
     "./plugins/withThreadLinkScheme.cjs",
     // Compile out the unused pedometer to avoid an iOS motion purpose string.
     ["expo-sensors", { motionPermission: false }],
-    // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.
+    // Mods run in reverse order; expo-widgets must create and wipe the target before assets and controls are added.
+    ["./plugins/withNewThreadControl.cjs", { includeWidgetControl: !isIosPersonalTeamBuild }],
     ...(!isIosPersonalTeamBuild
       ? ["./plugins/withWidgetLogoAsset.cjs", cardPacePlugin, widgetsPlugin]
       : []),

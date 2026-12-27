@@ -20,7 +20,7 @@ public final class T3NativeControlsModule: Module {
   private var bootstrapPairingConsumed = false
 
   public func definition() -> ModuleDefinition {
-    Events("videoPlaybackChange")
+    Events("videoPlaybackChange", "appIntentNavigate")
     Constants {
       let sceneManifest =
         Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
@@ -217,12 +217,25 @@ public final class T3NativeControlsModule: Module {
       }
     }
 
+    Function("consumePendingAppIntentHrefs") { () -> [String] in
+      T3AppIntentNavigationStore.shared.startListening(owner: self) { [weak self] href in
+        DispatchQueue.main.async {
+          self?.sendEvent("appIntentNavigate", ["href": href])
+        }
+      }
+    }
+
+    Function("stopAppIntentNavigation") { () in
+      T3AppIntentNavigationStore.shared.stopListening(owner: self)
+    }
+
     // A nil URL marks the item as one that could not be resolved.
     AsyncFunction("updateFile") { (identifier: String, index: Int, url: URL?) in
       if self.imageViewer?.identifier == identifier { self.imageViewer?.update(index: index, url: url) }
     }.runOnQueue(.main)
 
     OnDestroy {
+      T3AppIntentNavigationStore.shared.stopListening(owner: self)
       let presentation = self.videoPresentation
       let file = self.filePresentation
       let images = self.imageViewer

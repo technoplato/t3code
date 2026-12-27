@@ -18,6 +18,30 @@ const quickActionsState = vi.hoisted(() => ({
   navigationReady: false,
   unreadCount: 0,
   unreadSubscribers: [] as Array<(count: number) => void>,
+  pendingAppIntentHrefs: [] as string[],
+  appIntentListeners: [] as Array<(event: { href?: string }) => void>,
+  stopAppIntentNavigation: vi.fn<() => void>(),
+}));
+
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: (name: string) =>
+    name === "T3NativeControls"
+      ? {
+          consumePendingAppIntentHrefs: () => quickActionsState.pendingAppIntentHrefs.splice(0),
+          stopAppIntentNavigation: () => quickActionsState.stopAppIntentNavigation(),
+          addListener: (event: string, listener: (payload: { href?: string }) => void) => {
+            if (event === "appIntentNavigate") {
+              quickActionsState.appIntentListeners.push(listener);
+            }
+            return {
+              remove: () => {
+                const index = quickActionsState.appIntentListeners.indexOf(listener);
+                if (index !== -1) quickActionsState.appIntentListeners.splice(index, 1);
+              },
+            };
+          },
+        }
+      : null,
 }));
 
 vi.mock("expo-quick-actions", () => ({
@@ -105,6 +129,9 @@ describe("installAppShortcuts", () => {
     quickActionsState.navigationReady = false;
     quickActionsState.unreadCount = 0;
     quickActionsState.unreadSubscribers.length = 0;
+    quickActionsState.pendingAppIntentHrefs.length = 0;
+    quickActionsState.appIntentListeners.length = 0;
+    quickActionsState.stopAppIntentNavigation.mockReset();
   });
 
   it("publishes all four iOS actions, updates when unread count changes, and republishes on language change", async () => {
@@ -355,5 +382,29 @@ describe("installAppShortcuts", () => {
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(navigate).toHaveBeenLastCalledWith("/settings/usage?tab=limits");
     disposeInvalid();
+  });
+
+  it("handles cold-start and live iOS App Intent navigation with allowlist enforcement", async () => {
+    quickActionsState.os = "ios";
+    quickActionsState.pendingAppIntentHrefs.push("/settings/labs", "/new");
+    const navigate = vi.fn();
+
+    const dispose = installAppShortcuts(navigate);
+    expect(navigate).not.toHaveBeenCalled();
+
+    await flushReady();
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenLastCalledWith("/new");
+
+    for (const listener of quickActionsState.appIntentListeners) {
+      listener({ href: "https://evil.example" });
+      listener({ href: "/new" });
+    }
+    expect(navigate).toHaveBeenCalledTimes(2);
+    expect(navigate).toHaveBeenLastCalledWith("/new");
+
+    dispose();
+    expect(quickActionsState.stopAppIntentNavigation).toHaveBeenCalledTimes(1);
+    expect(quickActionsState.appIntentListeners).toHaveLength(0);
   });
 });

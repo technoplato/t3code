@@ -55,6 +55,9 @@ const catalogSourceAtom = Atom.make((get): IntentCatalogSource => {
 
 const IntentRequest = Schema.Union([
   Schema.Struct({
+    action: Schema.Literal("openNewThread"),
+  }),
+  Schema.Struct({
     action: Schema.Literal("openThread"),
     environmentId: EnvironmentId,
     threadId: ThreadId,
@@ -124,6 +127,10 @@ const expiredReply = (): Reply => ({
 async function perform(request: IntentRequest, expiresAt: number | undefined): Promise<Reply> {
   const expired = () => expiresAt !== undefined && Date.now() >= expiresAt;
   switch (request.action) {
+    case "openNewThread": {
+      openAppLink({ kind: "new-chat" });
+      return { ok: true };
+    }
     case "openThread": {
       openAppLink({ kind: "thread", ...request });
       return { ok: true };

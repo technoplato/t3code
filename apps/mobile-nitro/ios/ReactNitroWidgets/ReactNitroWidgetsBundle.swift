@@ -7,6 +7,9 @@ struct ReactNitroWidgetsBundle: WidgetBundle {
     AgentActivityWidget()
     SubscriptionUsageWidget()
     HomeWidget()
+    if #available(iOS 18.0, *) {
+      NewThreadControlWidget()
+    }
     AgentActivityLiveActivity()
   }
 }

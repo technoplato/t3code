@@ -19,9 +19,8 @@ const SHORTCUT_ICON = "shortcut_icon";
 
 const THREAD_SHORTCUT_HREF_PATTERN = /^\/threads\/[^/?#]+\/[^/?#]+$/;
 
-/** Launcher shortcuts survive updates; allowlist destinations so malformed or stale paths cannot navigate. */
-export function shortcutHref(action: Action): string | null {
-  const href = action.params?.href;
+/** Allowlist shortcut and App Intent destinations so stale or malformed paths cannot navigate. */
+export function allowedShortcutHref(href: unknown): string | null {
   if (typeof href !== "string") {
     return null;
   }
@@ -35,6 +34,11 @@ export function shortcutHref(action: Action): string | null {
     THREAD_SHORTCUT_HREF_PATTERN.test(href)
     ? href
     : null;
+}
+
+/** Launcher shortcuts survive updates; allowlist destinations so malformed or stale paths cannot navigate. */
+export function shortcutHref(action: Action): string | null {
+  return allowedShortcutHref(action.params?.href);
 }
 
 /**

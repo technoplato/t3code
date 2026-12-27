@@ -1,3 +1,4 @@
+import { requireOptionalNativeModule } from "expo";
 import { getMessages, mSource } from "gt-react-native";
 import * as QuickActions from "expo-quick-actions";
 import { Platform } from "react-native";
@@ -6,7 +7,16 @@ import { whenRootNavigationReady } from "../../lib/rootNavigation";
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { unreadNotificationCountAtom } from "../agent-awareness/unreadNotifications";
-import { buildQuickActions, shortcutHref } from "./appShortcuts";
+import { allowedShortcutHref, buildQuickActions, shortcutHref } from "./appShortcuts";
+
+interface AppIntentNavigationModule {
+  consumePendingAppIntentHrefs?(): ReadonlyArray<string>;
+  stopAppIntentNavigation?(): void;
+  addListener?(
+    event: "appIntentNavigate",
+    listener: (event: { readonly href?: string }) => void,
+  ): { remove(): void };
+}
 
 let installedRepublish: (() => void) | null = null;
 
@@ -15,9 +25,9 @@ export function republishAppShortcuts(): void {
 }
 
 /**
- * App-lifetime quick actions. `navigate` must queue until navigation is ready:
- * a cold-start shortcut arrives as the launch action, and pushing it over the
- * initial Home route makes back return home instead of exiting the app.
+ * App-lifetime quick actions and iOS App Intents / Control Center controls. `navigate` must queue
+ * until navigation is ready: a cold-start shortcut arrives as the launch action, and pushing it
+ * over the initial Home route makes back return home instead of exiting the app.
  */
 export function installAppShortcuts(navigate: (href: string) => void): () => void {
   let disposed = false;
@@ -43,9 +53,36 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     const href = shortcutHref(action);
     if (href !== null) {
       initialNavigationSuperseded = true;
+      pendingAppIntentSuperseded = true;
       navigate(href);
     }
   });
+
+  let pendingAppIntentSuperseded = false;
+  let appIntentSubscription: { remove(): void } | null = null;
+  let appIntentModule: AppIntentNavigationModule | null = null;
+  if (Platform.OS === "ios") {
+    appIntentModule = requireOptionalNativeModule<AppIntentNavigationModule>("T3NativeControls");
+    appIntentSubscription =
+      appIntentModule?.addListener?.("appIntentNavigate", (event) => {
+        const href = allowedShortcutHref(event?.href);
+        if (href !== null) {
+          initialNavigationSuperseded = true;
+          pendingAppIntentSuperseded = true;
+          navigate(href);
+        }
+      }) ?? null;
+    const pendingHrefs = appIntentModule?.consumePendingAppIntentHrefs?.() ?? [];
+    const latestPendingHref = pendingHrefs
+      .map((candidate) => allowedShortcutHref(candidate))
+      .findLast((candidate): candidate is string => candidate !== null);
+    if (latestPendingHref !== undefined) {
+      initialNavigationSuperseded = true;
+      whenRootNavigationReady(() => {
+        if (!disposed && !pendingAppIntentSuperseded) navigate(latestPendingHref);
+      });
+    }
+  }
 
   if (Platform.OS !== "ios" && Platform.OS !== "android") {
     return () => {
@@ -93,6 +130,8 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     disposed = true;
     if (installedRepublish === republish) installedRepublish = null;
     subscription.remove();
+    appIntentSubscription?.remove();
+    appIntentModule?.stopAppIntentNavigation?.();
     unsubscribeUnread();
   };
 }

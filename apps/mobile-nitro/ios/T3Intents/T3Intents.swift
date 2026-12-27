@@ -3,6 +3,56 @@ import Foundation
 
 // Intents that act on an environment open the app: only its JS runtime holds the connection.
 
+nonisolated enum T3ControlDestination: String, AppEnum {
+  case newThread
+
+  static let typeDisplayRepresentation: TypeDisplayRepresentation = "Destination"
+  static let caseDisplayRepresentations: [T3ControlDestination: DisplayRepresentation] = [
+    .newThread: "New Thread"
+  ]
+}
+
+/// Control Center, Lock Screen, and Action Button control intent.
+/// Conforms to `OpenIntent` and compiles into both app and widget extension targets so iOS opens
+/// the containing app when the control is tapped.
+struct OpenNewThreadControlIntent: OpenIntent {
+  static let title: LocalizedStringResource = "New Thread"
+  static let description = IntentDescription("Opens T3 Code straight to a new thread.")
+  static let isDiscoverable = false
+
+  @Parameter(title: "Destination", default: .newThread)
+  var target: T3ControlDestination
+
+  init() {}
+
+  func perform() async throws -> some IntentResult {
+    _ = try await T3IntentDispatch.perform(["action": "openNewThread"])
+    return .result()
+  }
+}
+
+/// Parameter-free action for Shortcuts (including Add to Home Screen), Siri, Spotlight, and the
+/// Action Button.
+struct OpenNewThreadIntent: AppIntent {
+  static let title: LocalizedStringResource = "New Thread"
+  static let description = IntentDescription(
+    "Opens T3 Code straight to a new thread.",
+    categoryName: "Threads",
+    searchKeywords: ["T3", "T3 Code", "new thread", "new chat", "compose", "agent"]
+  )
+
+  @available(iOS, introduced: 16.0, deprecated: 26.0)
+  static var openAppWhenRun: Bool { true }
+
+  @available(iOS 26.0, *)
+  static var supportedModes: IntentModes { .foreground(.immediate) }
+
+  func perform() async throws -> some IntentResult {
+    _ = try await T3IntentDispatch.perform(["action": "openNewThread"])
+    return .result()
+  }
+}
+
 struct OpenThreadIntent: OpenIntent {
   static let title: LocalizedStringResource = "Open Thread"
   static let openAppWhenRun = true
