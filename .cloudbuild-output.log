@@ -1,0 +1,133 @@
+note: You are running `vp check` as a Vite+ built-in command. If you meant to run the check npm script, use `vpr check` instead.
+pass: All 42 files are correctly formatted (233ms, 4 threads)
+error: Lint or type issues found
+x t3code(no-low-value-comments): Drop the PR or issue number; git history records it. Keep the reason.
+   ,-[apps/server/src/goldStandard/GoldStandardSwitch.test.ts:1:1]
+ 1 | ,-> /**
+ 2 | |    * Red-first switch tests for the server-side `goldStandardEnabled` kill switch (#4313).
+ 3 | |    * Verifies that while the single server setting is off (the default):
+ 4 | |    * - No client RPC or MCP tool can flip it;
+ 5 | |    * - GoldStandardService starts no run and answers status "off" / summary null even for runs on disk;
+ 6 | |    * - Shared client helpers say hidden, /gold never toggles, and no client renders a badge.
+ 7 | `->  */
+ 8 |     import * as NodeServices from "@effect/platform-node/NodeServices";
+   `----
+
+  x t3code(no-low-value-comments): Drop the PR or issue number; git history records it. Keep the reason.
+    ,-[packages/client-runtime/src/interactionMode.ts:26:1]
+ 25 |     
+ 26 | ,-> /**
+ 27 | |    * Plain notice line when a thread previously saved with `interactionMode: "gold-standard"`
+ 28 | |    * is opened while the server-side `goldStandardEnabled` switch is off (#4313).
+ 29 | |    * Never renders for default/plan threads or when Gold Standard is enabled.
+ 30 | `->  */
+ 31 |     export function goldStandardDisabledFallbackNotice(input: {
+    `----
+
+  x t3code(no-low-value-comments): Drop the PR or issue number; git history records it. Keep the reason.
+    ,-[packages/client-runtime/src/interactionMode.ts:45:1]
+ 44 |     
+ 45 | ,-> /**
+ 46 | |    * Normalizes a thread's interaction mode for user-initiated turns: Plan mode is
+ 47 | |    * read-only for agent children, so a user reply returns a Plan thread to default
+ 48 | |    * execution while Gold Standard stays active only while the server switch is on (B12, #4313).
+ 49 | `->  */
+ 50 |     export function resolveUserSendInteractionMode(
+    `----
+
+  x t3code(no-low-value-comments): Drop the PR or issue number; git history records it. Keep the reason.
+     ,-[packages/client-runtime/src/interactionMode.ts:98:1]
+  97 |     
+  98 | ,-> /**
+  99 | |    * Resolves a composer submission across web, desktop, mobile, and mobile-nitro so
+ 100 | |    * `/gold` toggles cleanly when the server switch is on and is a plain send when off (#4313).
+ 101 | `->  */
+ 102 |     export function resolveGoldStandardPromptSubmission(input: {
+     `----
+
+  x t3code(no-low-value-comments): Drop the PR or issue number; git history records it. Keep the reason.
+     ,-[packages/client-runtime/src/interactionMode.ts:185:1]
+ 184 |     
+ 185 | ,-> /**
+ 186 | |    * Shared cross-client presenter for Web, Desktop, Mobile, and Mobile-Nitro (A3, B15, #4313).
+ 187 | |    * Stays hidden — never rendering verified or unproved — whenever the server switch is off,
+ 188 | |    * even for runs already on disk.
+ 189 | `->  */
+ 190 |     export function buildGoldStandardStatusBadge(input: {
+     `----
+
+  x t3code(no-low-value-comments): Drop the PR or issue number; git history records it. Keep the reason.
+      ,-[packages/contracts/src/settings.ts:1812:3]
+ 1811 |       ),
+ 1812 | ,->   /**
+ 1813 | |      * Server-only switch for Gold Standard Mode (#4313). Off by default; omitted from client RPC
+ 1814 | |      * patches and MCP tools so only editing the server settings file can enable it.
+ 1815 | `->    */
+ 1816 |       goldStandardEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+      `----
+
+  x t3code(no-low-value-comments): Drop the PR or issue number; git history records it. Keep the reason.
+      ,-[apps/server/src/orchestration-v2/Orchestrator.ts:5109:5]
+ 5108 |       command.group !== undefined && settings.threadGroupsEnabled ? command.group : undefined;
+ 5109 |     // Never persist "gold-standard" while the server switch is off (#4313).
+      :     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ 5110 |     const goldStandardDowngraded =
+      `----
+
+  x t3code(no-low-value-comments): Drop the PR or issue number; git history records it. Keep the reason.
+      ,-[apps/server/src/orchestration-v2/Orchestrator.ts:7634:5]
+ 7633 |       .pipe(mapDispatchError(command));
+ 7634 |     // Never write "gold-standard" onto a forked thread while the server switch is off (#4313).
+      :     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ 7635 |     const targetThread: OrchestrationV2AppThread =
+      `----
+
+  x t3code(no-low-value-comments): Drop the PR or issue number; git history records it. Keep the reason.
+    ,-[packages/provider-core/src/server/subagentProjection.ts:87:5]
+ 86 |     modelSelection: input.modelSelection,
+ 87 |     // Subagents never inherit top-level Gold Standard mode (#4313).
+    :     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ 88 |     interactionMode:
+    `----
+
+  x t3code(no-low-value-comments): Drop the PR or issue number; git history records it. Keep the reason.
+      ,-[apps/server/src/mcp/McpHttpServer.ts:1687:1]
+ 1686 | 
+ 1687 | // Server-only kill switch (#4313): register ZERO Gold Standard MCP tools while goldStandardEnabled is off.
+      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ 1688 | const layerGoldStandardToolkit = Layer.unwrap(
+      `----
+
+  x typescript(TS6142): Module '../../../web/src/components/chat/ComposerGoldStandardBanner.tsx' was resolved to '/home/user/t3code/apps/web/src/components/chat/ComposerGoldStandardBanner.tsx', but '--jsx' is not set.
+    ,-[apps/server/src/goldStandard/GoldStandardSwitch.test.ts:25:40]
+ 24 | } from "../../../../packages/client-runtime/src/interactionMode.ts";
+ 25 | import { goldStandardBannerItem } from "../../../web/src/components/chat/ComposerGoldStandardBanner.tsx";
+    :                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ 26 | import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+    `----
+
+  x typescript(TS2375): Type '{ canOperateThread: boolean; reportedModelSelection: { readonly instanceId: string & Brand<"ProviderInstanceId">; readonly model: string; readonly options?: readonly { readonly id: string; readonly value: string | boolean; }[]; } | null; ... 102 more ...; onMoveEditingQueuedMessageToStash: ...; }' is not assignable to type 'ChatComposerProps' with
+  | 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  |   Types of property 'handleInteractionModeChange' are incompatible.
+  |     Type '((mode: "default" | "gold-standard" | "plan") => void) | undefined' is not assignable to type '(mode: "default" | "gold-standard" | "plan") => void'.
+  |       Type 'undefined' is not assignable to type '(mode: "default" | "gold-standard" | "plan") => void'.
+      ,-[apps/web/src/components/ChatView.tsx:4996:32]
+ 4995 |                             {!composerMounted ? null : (
+ 4996 |                               <ChatComposer
+      :                                ^^^^^^^^^^^^
+ 4997 |                                 canOperateThread={canOperateThread}
+      `----
+
+  x typescript(TS2375): Type '{ environmentId: string & Brand<"EnvironmentId">; runtimeMode: "approval-required" | "auto" | "auto-accept-edits" | "full-access"; interactionMode: "default" | "gold-standard" | "plan"; ... 4 more ...; onInteractionModeChange: ... | undefined; }' is not assignable to type '{ environmentId: (string & Brand<"EnvironmentId">) | null; runtimeMode: "approval-required" |
+  | "auto" | "auto-accept-edits" | "full-access"; interactionMode?: "default" | "gold-standard" | "plan"; ... 4 more ...; onInteractionModeChange?: ...; }' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  |   Types of property 'onInteractionModeChange' are incompatible.
+  |     Type '((mode: "default" | "gold-standard" | "plan") => void) | undefined' is not assignable to type '(mode: "default" | "gold-standard" | "plan") => void'.
+  |       Type 'undefined' is not assignable to type '(mode: "default" | "gold-standard" | "plan") => void'.
+      ,-[apps/web/src/components/ChatView.tsx:5229:44]
+ 5228 |                                         trailing: (
+ 5229 |                                           <ComposerContextPermissions
+      :                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+ 5230 |                                             environmentId={environmentId}
+      `----
+
+Found 13 errors and 0 warnings in 42 files (26.1s, 4 threads)
