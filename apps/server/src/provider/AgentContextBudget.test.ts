@@ -410,3 +410,57 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     }),
   );
 });
+
+// sr4313 review attack (scratch branch only): call the Gold Standard MCP tool by its name while off.
+it.layer(layerAdvertisedTools)("sr4313 attack: t3_gold_standard by name", (it) => {
+  it.effect("a direct tools/call for t3_gold_standard is not served while the switch is off", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpServer.McpServer;
+      const exit = yield* mcp
+        .callTool({
+          name: "t3_gold_standard",
+          arguments: { action: "init", rootClaim: "Start a run while off" },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId: "env:sr4313" as never,
+            requestNamespace: "sr4313",
+            thread: {
+              threadId: "thread:sr4313-mcp" as never,
+              providerSessionId: "session:sr4313",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]) as never,
+            issuedAt: 1,
+            interactionMode: "gold-standard",
+            // The caller claims the switch is on; only the server may say so.
+            goldStandard: true,
+          }),
+          Effect.provideService(
+            McpSchema.McpServerClient,
+            McpSchema.McpServerClient.of({
+              clientId: 1,
+              clientCapabilities: {},
+              clientInfo: { name: "sr4313", version: "1.0.0" },
+              protocolVersion: "2025-06-18",
+              initializePayload: {
+                protocolVersion: "2025-06-18",
+                capabilities: {},
+                clientInfo: { name: "sr4313", version: "1.0.0" },
+              },
+              getClient: Effect.die("unused"),
+            }),
+          ),
+          Effect.exit,
+        );
+      const text = JSON.stringify(exit).slice(0, 500);
+      console.log("SR4313 mcp-call-by-name:", text);
+      const served = exit._tag === "Success" && exit.value.isError !== true;
+      expect(served).toBe(false);
+      const listed = mcp.tools.map(({ tool }) => tool.name).filter((name) => /gold/i.test(name));
+      console.log("SR4313 mcp-listed-gold-tools:", JSON.stringify(listed));
+      expect(listed).toEqual([]);
+    }),
+  );
+});

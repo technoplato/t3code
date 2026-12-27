@@ -7036,3 +7036,166 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
     );
   },
 );
+
+// sr4313 review attacks (scratch branch only, never merged).
+it.layer(layerTest)("sr4313 attacks: orchestrator write paths", (it) => {
+  const create = (name: string, interactionMode: "default" | "plan" | "gold-standard") =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make(name);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${name}-create`),
+        threadId,
+        projectId: ProjectId.make(`${name}-project`),
+        title: "sr4313 attack",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode,
+        branch: null,
+        worktreePath: `/tmp/t3-${name}`,
+      });
+      return threadId;
+    });
+  const send = (threadId: ThreadId, key: string) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}-${key}`),
+        threadId,
+        messageId: MessageId.make(`${threadId}-${key}`),
+        text: "Carry on.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+    });
+  const mode = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      return (yield* orchestrator.getThreadProjection(threadId)).thread.interactionMode;
+    });
+
+  it.effect("sr4313: thread.create naming gold-standard, no first message, switch off", () =>
+    Effect.gen(function* () {
+      const threadId = yield* create("sr4313-create-no-message", "gold-standard");
+      const stored = yield* mode(threadId);
+      console.log("SR4313 orch create-no-message stored:", stored);
+      assert.equal(stored, "default");
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("sr4313: on, set gold, off, send, on again", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const threadId = yield* create("sr4313-toggle", "default");
+      const refusedWhileOff = yield* orchestrator
+        .dispatch({
+          type: "thread.interaction-mode.set",
+          commandId: CommandId.make("sr4313-toggle-set-off"),
+          threadId,
+          interactionMode: "gold-standard",
+        })
+        .pipe(Effect.exit);
+      yield* settings.updateSettings({ goldStandardEnabled: true });
+      yield* orchestrator.dispatch({
+        type: "thread.interaction-mode.set",
+        commandId: CommandId.make("sr4313-toggle-set-on"),
+        threadId,
+        interactionMode: "gold-standard",
+      });
+      const whileOn = yield* mode(threadId);
+      yield* settings.updateSettings({ goldStandardEnabled: false });
+      const storedAfterOff = yield* mode(threadId);
+      // Never sent to: on and off once more, the stored value is still what the server hands out.
+      yield* settings.updateSettings({ goldStandardEnabled: true });
+      const onAgainUnsent = yield* mode(threadId);
+      yield* settings.updateSettings({ goldStandardEnabled: false });
+      yield* send(threadId, "after-off");
+      const afterSend = yield* mode(threadId);
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const notices = projection.turnItems
+        .filter((item) => item.type === "system_notice")
+        .map((item) => (item as { readonly message?: string }).message);
+      yield* settings.updateSettings({ goldStandardEnabled: true });
+      const afterOnAgain = yield* mode(threadId);
+      yield* settings.updateSettings({ goldStandardEnabled: false });
+      console.log(
+        "SR4313 orch toggle:",
+        JSON.stringify({
+          refusedWhileOff: refusedWhileOff._tag,
+          whileOn,
+          storedAfterOff,
+          onAgainUnsent,
+          afterSend,
+          afterOnAgain,
+          notices,
+        }),
+      );
+      assert.equal(refusedWhileOff._tag, "Failure");
+      assert.equal(whileOn, "gold-standard");
+      assert.equal(afterSend, "default");
+      assert.equal(afterOnAgain, "default");
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("sr4313: ordinary modes still work while the switch is off", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* create("sr4313-plan", "default");
+      const results: Array<string> = [];
+      for (const next of ["plan", "default"] as const) {
+        const exit = yield* orchestrator
+          .dispatch({
+            type: "thread.interaction-mode.set",
+            commandId: CommandId.make(`sr4313-plan-${next}`),
+            threadId,
+            interactionMode: next,
+          })
+          .pipe(Effect.exit);
+        results.push(`${next}:${exit._tag}:${yield* mode(threadId)}`);
+      }
+      console.log("SR4313 orch ordinary-modes:", results.join(" "));
+      assert.deepEqual(results, ["plan:Success:plan", "default:Success:default"]);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("sr4313: what a turn records as its started mode on a thread stored gold", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const threadId = yield* create("sr4313-started-modes", "default");
+      yield* settings.updateSettings({ goldStandardEnabled: true });
+      yield* orchestrator.dispatch({
+        type: "thread.interaction-mode.set",
+        commandId: CommandId.make("sr4313-started-modes-set"),
+        threadId,
+        interactionMode: "gold-standard",
+      });
+      yield* settings.updateSettings({ goldStandardEnabled: false });
+      yield* send(threadId, "turn");
+      const drained = yield* Effect.gen(function* () {
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* worker.drain();
+      }).pipe(Effect.exit);
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const attempts = (
+        projection as unknown as {
+          readonly attempts?: ReadonlyArray<{ readonly startedModes?: unknown }>;
+        }
+      ).attempts;
+      const started = (attempts ?? []).map((attempt) => attempt.startedModes ?? null);
+      console.log(
+        "SR4313 orch started-modes:",
+        JSON.stringify({ drained: drained._tag, attempts: attempts?.length, started }),
+      );
+      assert.isFalse(JSON.stringify(started).includes("gold-standard"));
+      assert.equal(projection.thread.interactionMode, "default");
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+});

@@ -361,3 +361,30 @@ it.layer(
     }),
   );
 });
+
+// sr4313 review attacks (scratch branch only): what a provider is told for a thread stored in Gold Standard.
+it.effect("sr4313: a thread stored gold-standard resolves to default while the switch is off", () =>
+  Effect.gen(function* () {
+    const policy = yield* RuntimePolicy.RuntimePolicyV2;
+    const thread = {
+      ...makeThread({ now: yield* DateTime.now, worktreePath: null }),
+      interactionMode: "gold-standard" as const,
+    };
+    const resolved = yield* policy.resolve({ thread, modelSelection, includeWorkspace: false });
+    console.log("SR4313 runtime-policy off:", resolved.interactionMode);
+    assert.equal(resolved.interactionMode, "default");
+  }).pipe(Effect.provide(layerWithPolicy())),
+);
+
+it.effect("sr4313: the same thread resolves to gold-standard only with the switch on", () =>
+  Effect.gen(function* () {
+    const policy = yield* RuntimePolicy.RuntimePolicyV2;
+    const thread = {
+      ...makeThread({ now: yield* DateTime.now, worktreePath: null }),
+      interactionMode: "gold-standard" as const,
+    };
+    const resolved = yield* policy.resolve({ thread, modelSelection, includeWorkspace: false });
+    console.log("SR4313 runtime-policy on:", resolved.interactionMode);
+    assert.equal(resolved.interactionMode, "gold-standard");
+  }).pipe(Effect.provide(layerWithPolicy(undefined, { settings: { goldStandardEnabled: true } }))),
+);
