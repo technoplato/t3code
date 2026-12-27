@@ -1,9 +1,10 @@
 import { useMessages, msg, plural, part } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
+import { resolveUserSendInteractionMode } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -24,7 +25,6 @@ import { threadEnvironment } from "../../state/threads";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { DEFAULT_INTERACTION_MODE } from "../../types";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   boundAttachmentIds,
@@ -52,6 +52,7 @@ interface MultipleModelSendInput {
   readonly composerRef: ComposerHandleRef;
   readonly promptRef: { current: string };
   readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
   readonly startFromOrigin: boolean;
   readonly worktreeRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
   readonly resetLocalDispatch: ReturnType<typeof useLocalDispatchState>["resetLocalDispatch"];
@@ -74,6 +75,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     composerRef,
     promptRef,
     runtimeMode,
+    interactionMode,
     startFromOrigin,
     worktreeRepositories,
     resetLocalDispatch,
@@ -192,14 +194,14 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   modelSelection: target.selection,
                   titleSeed: title,
                   runtimeMode,
-                  interactionMode: DEFAULT_INTERACTION_MODE,
+                  interactionMode: resolveUserSendInteractionMode(interactionMode),
                   bootstrap: {
                     createThread: {
                       projectId: project.id,
                       title,
                       modelSelection: target.selection,
                       runtimeMode,
-                      interactionMode: DEFAULT_INTERACTION_MODE,
+                      interactionMode: resolveUserSendInteractionMode(interactionMode),
                       branch,
                       worktreePath: null,
                       createdAt: createdAt,

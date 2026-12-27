@@ -138,8 +138,8 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
         </TooltipTrigger>
         <TooltipPopup side="top">
           <T>
-            Gold Standard mode: fast clarifying questions, chemical multi-model audits, and 3-route
-            recursive verification. Click to turn off.
+            Gold Standard mode: fast clarifying questions, blind multi-model verification, and
+            3-route recursive decomposition. Click to turn off.
           </T>
         </TooltipPopup>
       </Tooltip>
@@ -274,7 +274,7 @@ export function ComposerPermissionsSection(props: {
                 <T>Gold Standard</T>
               </span>
               <span className="text-muted-foreground text-xs leading-4">
-                <T>Fast clarifying questions + 3-route chemical audit until proved.</T>
+                <T>Fast clarifying questions + 3-route blind verification.</T>
               </span>
             </div>
             <span

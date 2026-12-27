@@ -397,6 +397,14 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     },
   });
 
+  let interactionMode: string = env(piMcpConfig.INTERACTION_MODE_ENV) || "default";
+  pi.registerCommand(piMcpConfig.INTERACTION_MODE_COMMAND, {
+    description: "Set the interaction mode T3 Code uses for this Pi session",
+    handler: async (args) => {
+      interactionMode = args.trim() || "default";
+    },
+  });
+
   // Off until T3 asks, so the status exists only while background compaction is on.
   let reportsCompactionPoint = false;
   const reportCompactionPoint = (
@@ -847,7 +855,10 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       orchestration +
       "\n\n" +
       piMcpConfig.PULL_REQUEST_LINKING_INSTRUCTIONS +
-      (env(piMcpConfig.BROWSER_TOOLS_ENV) === "1" ? "\n\n" + piMcpConfig.BROWSER_INSTRUCTIONS : "");
+      (env(piMcpConfig.BROWSER_TOOLS_ENV) === "1"
+        ? "\n\n" + piMcpConfig.BROWSER_INSTRUCTIONS
+        : "") +
+      (interactionMode === "gold-standard" ? "\n\n" + piMcpConfig.GOLD_STANDARD_INSTRUCTIONS : "");
     const sections = event.systemPromptOptions?.sections;
     if (
       sections &&

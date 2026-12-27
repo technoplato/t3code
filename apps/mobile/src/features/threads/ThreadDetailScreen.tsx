@@ -276,6 +276,7 @@ import {
 } from "./pending-thread-feed";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
+import { GoldStandardStatusStrip } from "./GoldStandardStatusStrip";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
@@ -2540,6 +2541,24 @@ function ThreadDetailBody(
                     {freshSessionAvailable ? (
                       <FreshSessionNotice threadKey={selectedThreadKey} />
                     ) : null}
+                    <GoldStandardStatusStrip
+                      environmentId={props.environmentId}
+                      threadId={props.selectedThread.id}
+                      threadKey={selectedThreadKey}
+                      threadInteractionMode={props.selectedThread.interactionMode}
+                      isRunning={
+                        props.selectedThread.latestRun?.status === "running" ||
+                        props.selectedThread.latestRun?.status === "starting" ||
+                        props.selectedThread.latestRun?.status === "preparing"
+                      }
+                      hasAssistantReply={
+                        (props.selectedThreadFeed?.some(
+                          (entry) => entry.type === "message" && entry.message.role === "assistant",
+                        ) ??
+                          false) ||
+                        props.selectedThread.latestRun?.status === "completed"
+                      }
+                    />
                     {props.canOperateThread ? (
                       <ManagedRuntimeModeNotice
                         threadKey={selectedThreadKey}

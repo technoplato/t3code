@@ -1,0 +1,96 @@
+import { useAtomValue } from "@effect/atom-react";
+import { buildGoldStandardStatusBadge } from "@t3tools/client-runtime/interaction-mode";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { msg } from "gt-i18n";
+import { Text, View } from "nitro-ui-renderer";
+
+import { useMessages } from "../../i18n/messages.ts";
+import { serverEnvironment } from "../../state/server.ts";
+import { composerSettingsAtom } from "../../state/threads.ts";
+import { Icon } from "../../ui/Icon.tsx";
+import { useTheme } from "../../ui/theme.ts";
+
+/** Compact Gold Standard mode & live verification status strip above the Nitro composer (A3, B15). */
+export function GoldStandardStatusCard(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly shellInteractionMode: ProviderInteractionMode;
+  readonly isRunning: boolean;
+  readonly hasAssistantReply: boolean;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const draftMode = useAtomValue(composerSettingsAtom(props.threadRef)).interactionMode;
+  const interactionMode = draftMode ?? props.shellInteractionMode;
+  const result = useAtomValue(
+    serverEnvironment.goldStandardThreadRun({
+      environmentId: props.threadRef.environmentId,
+      input: { threadId: props.threadRef.threadId },
+    }),
+  );
+  const run = AsyncResult.getOrElse(result, () => null)?.summary ?? null;
+  const badge = buildGoldStandardStatusBadge({
+    interactionMode,
+    isRunning: props.isRunning,
+    hasAssistantReply: props.hasAssistantReply,
+    run,
+  });
+  if (!badge.visible) return null;
+
+  const title = badge.unproved
+    ? m(msg("Gold Standard · Unproved"))
+    : badge.verified
+      ? m(msg("Gold Standard · Verified"))
+      : m(msg("Gold Standard · Active"));
+
+  const detailParts: Array<string> = [];
+  if (badge.phase !== null) detailParts.push(badge.phase.replaceAll("_", " "));
+  if (badge.cellsLabel !== null) detailParts.push(`${badge.cellsLabel} cells`);
+  if (badge.ideasLabel !== null) detailParts.push(`${badge.ideasLabel} ideas`);
+  if (run?.consensusQuestions[0]?.question) {
+    detailParts.push(`Q: ${run.consensusQuestions[0].question}`);
+  } else if (badge.unproved && run === null) {
+    detailParts.push(m(msg("Turn ended without a verified Gold Standard run")));
+  } else if (run?.violations[0]) {
+    detailParts.push(run.violations[0]);
+  }
+
+  return (
+    <View
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderWidth: 1,
+      }}
+      style={{
+        background: theme.cardAlt,
+        borderColor: badge.unproved ? theme.warning : theme.border,
+        cornerRadius: 12,
+      }}
+    >
+      <Icon
+        name={badge.unproved ? "exclamationmark.triangle" : "checkmark.seal"}
+        size={14}
+        color={badge.unproved ? theme.warning : theme.foreground}
+      />
+      <View layout={{ flex: 1, gap: 2 }}>
+        <Text
+          fontSize={12}
+          color={badge.unproved ? theme.warning : theme.foreground}
+          numberOfLines={1}
+        >
+          {title}
+        </Text>
+        {detailParts.length > 0 ? (
+          <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
+            {detailParts.join(" · ")}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}

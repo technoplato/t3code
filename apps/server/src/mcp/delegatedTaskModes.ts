@@ -77,12 +77,22 @@ export function resolveRuntimeMode(
   );
 }
 
-/** The same, for interaction modes. */
+/**
+ * The same, for interaction modes.
+ * Delegated children of a `gold-standard` parent default to `"default"` unless
+ * `"gold-standard"` is explicitly requested, so scouts and route judges do not
+ * recursively inherit Gold Standard Mode (B6).
+ */
 export function resolveInteractionMode(
   parentMode: ProviderInteractionMode,
   requested: OrchestratorMcpInteractionMode | undefined,
 ): Effect.Effect<ProviderInteractionMode, OrchestratorMcpFailure> {
-  const resolved = requested === undefined || requested === "inherit" ? parentMode : requested;
+  const resolved =
+    requested === undefined || requested === "inherit"
+      ? parentMode === "gold-standard"
+        ? "default"
+        : parentMode
+      : requested;
   return interactionModeRank(resolved) > interactionModeRank(parentMode)
     ? Effect.fail(
         new OrchestratorMcpFailure({

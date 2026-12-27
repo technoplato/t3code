@@ -2717,6 +2717,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return;
       }
+      if (item.command === "gold") {
+        const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
+          expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+        });
+        if (applied) {
+          setComposerHighlightedItemId(null);
+          const nextMode = props.interactionMode === "gold-standard" ? "default" : "gold-standard";
+          props.onInteractionModeChange?.(nextMode);
+        }
+        return;
+      }
       if (item.command === "clear" || item.command === "fork") {
         const clearCommand = () => {
           if (

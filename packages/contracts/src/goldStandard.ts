@@ -8,13 +8,17 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 
-/**
- * Chemical hierarchy for Gold Standard Mode: Google's periodic-table tiers
- * (H -> He -> C -> Ne) paired with cross-family catalysts (Fable / Opus) so
- * single-family blind spots cannot pass unchallenged.
- */
-export const ChemicalElement = Schema.Literals(["H", "He", "C", "Ne", "Fable", "Opus"]);
-export type ChemicalElement = typeof ChemicalElement.Type;
+/** Periodic-table Google tiers (H -> He -> C -> Ne). */
+export const PeriodicTier = Schema.Literals(["H", "He", "C", "Ne"]);
+export type PeriodicTier = typeof PeriodicTier.Type;
+
+/** Cross-family Anthropic catalyst models paired against Google tiers. */
+export const CatalystFamily = Schema.Literals(["Fable", "Opus"]);
+export type CatalystFamily = typeof CatalystFamily.Type;
+
+/** Combined orchestration tier identifier across Google and Anthropic families. */
+export const GoldStandardTier = Schema.Literals(["H", "He", "C", "Ne", "Fable", "Opus"]);
+export type GoldStandardTier = typeof GoldStandardTier.Type;
 
 export const GoldStandardPhase = Schema.Literals([
   "understanding",
@@ -23,19 +27,93 @@ export const GoldStandardPhase = Schema.Literals([
   "auditing",
   "recomposing",
   "meta_auditing",
-  "proved",
+  "verified",
 ]);
 export type GoldStandardPhase = typeof GoldStandardPhase.Type;
+
+/** Ground-truth user message captured directly from the thread projection. */
+export const GoldStandardSourceMessage = Schema.Struct({
+  messageId: TrimmedNonEmptyString,
+  role: Schema.Literal("user"),
+  text: Schema.String,
+  createdAt: IsoDateTime,
+});
+export type GoldStandardSourceMessage = typeof GoldStandardSourceMessage.Type;
+
+/** Optional pinned Scribe recording slice referenced as ground-truth source. */
+export const GoldStandardRecordingSlice = Schema.Struct({
+  recordingId: TrimmedNonEmptyString,
+  label: Schema.optional(TrimmedNonEmptyString),
+  lineStart: Schema.optional(NonNegativeInt),
+  lineEnd: Schema.optional(NonNegativeInt),
+  path: Schema.optional(TrimmedNonEmptyString),
+  excerptDigest: TrimmedNonEmptyString,
+});
+export type GoldStandardRecordingSlice = typeof GoldStandardRecordingSlice.Type;
+
+/** Pinned source truth captured by T3 itself so Question B has real authority to compare against. */
+export const GoldStandardSourceSnapshot = Schema.Struct({
+  threadId: ThreadId,
+  messages: Schema.Array(GoldStandardSourceMessage),
+  recordingSlices: Schema.Array(GoldStandardRecordingSlice),
+  sourceDigest: TrimmedNonEmptyString,
+  capturedAt: IsoDateTime,
+});
+export type GoldStandardSourceSnapshot = typeof GoldStandardSourceSnapshot.Type;
+
+export const ScoutQuestion = Schema.Struct({
+  question: TrimmedNonEmptyString,
+  why: TrimmedNonEmptyString,
+  sourceRef: Schema.optional(TrimmedNonEmptyString),
+  defaultAction: Schema.optional(TrimmedNonEmptyString),
+});
+export type ScoutQuestion = typeof ScoutQuestion.Type;
+
+export const ScoutReport = Schema.Struct({
+  scoutId: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+  witnessThreadId: ThreadId,
+  understood: TrimmedNonEmptyString,
+  questions: Schema.Array(ScoutQuestion),
+  startedAt: IsoDateTime,
+  completedAt: IsoDateTime,
+  elapsedMs: NonNegativeInt,
+});
+export type ScoutReport = typeof ScoutReport.Type;
+
+export const ConsensusQuestion = Schema.Struct({
+  question: TrimmedNonEmptyString,
+  agreedByScouts: Schema.Array(TrimmedNonEmptyString),
+  why: TrimmedNonEmptyString,
+  defaultAction: Schema.optional(TrimmedNonEmptyString),
+});
+export type ConsensusQuestion = typeof ConsensusQuestion.Type;
+
+/** Append-only understanding reading so second readings compare against earlier ones without loss. */
+export const UnderstandingReading = Schema.Struct({
+  readingIndex: PositiveInt,
+  scoutReports: Schema.Array(ScoutReport),
+  consensusQuestions: Schema.Array(ConsensusQuestion),
+  summary: TrimmedNonEmptyString,
+  diffFromPrevious: Schema.NullOr(TrimmedNonEmptyString),
+  elapsedMs: NonNegativeInt,
+  recordedAt: IsoDateTime,
+});
+export type UnderstandingReading = typeof UnderstandingReading.Type;
 
 export const DecisionRouteVote = Schema.Struct({
   routeId: TrimmedNonEmptyString,
   model: TrimmedNonEmptyString,
+  witnessThreadId: ThreadId,
+  compositeWitnessThreadId: Schema.optional(ThreadId),
   constituentA: Schema.Boolean,
   constituentB: Schema.Boolean,
   composite: Schema.Boolean,
+  compositeAskedBlind: Schema.Boolean,
+  calibrationPassed: Schema.Boolean,
   evidence: TrimmedNonEmptyString,
-  witnessThreadId: Schema.optional(ThreadId),
-  recordedAt: Schema.optional(IsoDateTime),
+  candidateSha256: TrimmedNonEmptyString,
+  recordedAt: IsoDateTime,
 });
 export type DecisionRouteVote = typeof DecisionRouteVote.Type;
 
@@ -50,7 +128,10 @@ export type TriRouteDecisionInput = typeof TriRouteDecisionInput.Type;
 export const MitosisReason = Schema.Literals([
   "duplicate_route_ids",
   "duplicate_witness_threads",
-  "homomorphism_violation",
+  "single_family_routes",
+  "composite_not_blind",
+  "calibration_failed",
+  "composite_mismatch",
   "route_disagreement",
   "constituent_false",
 ]);
@@ -60,7 +141,7 @@ export const TriRouteDecisionAgreed = Schema.TaggedStruct("Agreed", {
   unanimousA: Schema.Literal(true),
   unanimousB: Schema.Literal(true),
   unanimousComposite: Schema.Literal(true),
-  homomorphismHolds: Schema.Literal(true),
+  compositeConsistent: Schema.Literal(true),
   routeIds: Schema.Tuple([TrimmedNonEmptyString, TrimmedNonEmptyString, TrimmedNonEmptyString]),
 });
 export type TriRouteDecisionAgreed = typeof TriRouteDecisionAgreed.Type;
@@ -78,6 +159,16 @@ export const TriRouteDecisionVerdict = Schema.Union([
 ]);
 export type TriRouteDecisionVerdict = typeof TriRouteDecisionVerdict.Type;
 
+export const CellEvaluationAttempt = Schema.Struct({
+  attemptNumber: PositiveInt,
+  summary: TrimmedNonEmptyString,
+  candidateSha256: TrimmedNonEmptyString,
+  verdict: TriRouteDecisionVerdict,
+  routes: Schema.Array(DecisionRouteVote),
+  recordedAt: IsoDateTime,
+});
+export type CellEvaluationAttempt = typeof CellEvaluationAttempt.Type;
+
 export const GoldStandardCellStatus = Schema.Literals(["pending", "mitosis", "verified"]);
 export type GoldStandardCellStatus = typeof GoldStandardCellStatus.Type;
 
@@ -90,28 +181,44 @@ export const GoldStandardCell = Schema.Struct({
   status: GoldStandardCellStatus,
   decision: Schema.NullOr(TriRouteDecisionVerdict),
   routes: Schema.Array(DecisionRouteVote),
+  history: Schema.Array(CellEvaluationAttempt),
   childrenIds: Schema.Array(TrimmedNonEmptyString),
+  coveredIdeaIds: Schema.Array(TrimmedNonEmptyString),
   evidencePaths: Schema.Array(TrimmedNonEmptyString),
 });
 export type GoldStandardCell = typeof GoldStandardCell.Type;
 
-export const UnderstandingConsensus = Schema.Struct({
-  scoutModels: Schema.Array(TrimmedNonEmptyString),
-  questions: Schema.Array(TrimmedNonEmptyString),
-  summary: TrimmedNonEmptyString,
-  recordedAt: IsoDateTime,
+export const GoldStandardFractalBudget = Schema.Struct({
+  branching: PositiveInt,
+  depth: NonNegativeInt,
+  totalNodes: PositiveInt,
+  leafCount: PositiveInt,
+  informationDensityPerMinute: Schema.Finite,
+  recommendedTiers: Schema.Array(GoldStandardTier),
 });
-export type UnderstandingConsensus = typeof UnderstandingConsensus.Type;
+export type GoldStandardFractalBudget = typeof GoldStandardFractalBudget.Type;
 
-export const IsolationAttestation = Schema.Struct({
+export const ChildThreadActivityCheck = Schema.Struct({
+  threadId: ThreadId,
+  role: Schema.Literals(["scout", "route_composite", "route_constituents", "meta_auditor"]),
+  model: TrimmedNonEmptyString,
+  accessedPaths: Schema.Array(TrimmedNonEmptyString),
+  forbiddenHits: Schema.Array(TrimmedNonEmptyString),
+  isolated: Schema.Boolean,
+});
+export type ChildThreadActivityCheck = typeof ChildThreadActivityCheck.Type;
+
+export const IsolationCheck = Schema.Struct({
   side1Inputs: Schema.Array(TrimmedNonEmptyString),
   side2Inputs: Schema.Array(TrimmedNonEmptyString),
   overlappingInputs: Schema.Array(TrimmedNonEmptyString),
   disjoint: Schema.Boolean,
-  side1Elements: Schema.Array(ChemicalElement),
-  side2Elements: Schema.Array(ChemicalElement),
+  side1Tiers: Schema.Array(GoldStandardTier),
+  side2Tiers: Schema.Array(GoldStandardTier),
+  verifiedFromChildThreads: Schema.Boolean,
+  childChecks: Schema.Array(ChildThreadActivityCheck),
 });
-export type IsolationAttestation = typeof IsolationAttestation.Type;
+export type IsolationCheck = typeof IsolationCheck.Type;
 
 export const CanaryCheck = Schema.Struct({
   description: TrimmedNonEmptyString,
@@ -135,25 +242,52 @@ export type GoldStandardIdea = typeof GoldStandardIdea.Type;
 
 export const GoldStandardReceipt = Schema.Struct({
   id: TrimmedNonEmptyString,
+  eventKind: Schema.Literals([
+    "init",
+    "understand",
+    "seal",
+    "evaluate",
+    "decompose",
+    "recompose",
+    "audit",
+    "external",
+  ]),
   label: TrimmedNonEmptyString,
   pathOrUri: TrimmedNonEmptyString,
-  sha256: Schema.optional(TrimmedNonEmptyString),
+  digest: TrimmedNonEmptyString,
   capturedAt: IsoDateTime,
-  uploadedAt: IsoDateTime,
+  recordedAt: IsoDateTime,
   maxLagSeconds: PositiveInt,
 });
 export type GoldStandardReceipt = typeof GoldStandardReceipt.Type;
 
+export const MetaAuditorVerdict = Schema.Struct({
+  witnessThreadId: ThreadId,
+  model: TrimmedNonEmptyString,
+  passed: Schema.Boolean,
+  findings: Schema.Array(TrimmedNonEmptyString),
+  auditedAt: IsoDateTime,
+});
+export type MetaAuditorVerdict = typeof MetaAuditorVerdict.Type;
+
 export const MetaAuditReport = Schema.Struct({
   passed: Schema.Boolean,
+  sourceCaptured: Schema.Boolean,
   totalCells: NonNegativeInt,
   verifiedCells: NonNegativeInt,
   maxDepthReached: NonNegativeInt,
-  isolationDisjoint: Schema.Boolean,
   understandingComplete: Schema.Boolean,
+  readingCount: NonNegativeInt,
+  allRoutesBlindAndCalibrated: Schema.Boolean,
+  isolationDisjoint: Schema.Boolean,
+  isolationVerifiedFromThreads: Schema.Boolean,
   crossFamilyVerified: Schema.Boolean,
+  receiptsCount: NonNegativeInt,
   receiptsFresh: Schema.Boolean,
-  canaryPassed: Schema.NullOr(Schema.Boolean),
+  ideasTotal: NonNegativeInt,
+  ideasHandled: NonNegativeInt,
+  canaryPassed: Schema.Boolean,
+  metaAuditorPassed: Schema.Boolean,
   violations: Schema.Array(TrimmedNonEmptyString),
   auditedAt: IsoDateTime,
 });
@@ -167,15 +301,60 @@ export const GoldStandardRunState = Schema.Struct({
   predicateA: TrimmedNonEmptyString,
   predicateB: TrimmedNonEmptyString,
   compositePredicate: TrimmedNonEmptyString,
-  maxDepth: PositiveInt,
+  /** Null means unbounded recursive decomposition until routes agree. */
+  maxDepth: Schema.NullOr(PositiveInt),
+  source: Schema.NullOr(GoldStandardSourceSnapshot),
+  fractalBudget: Schema.NullOr(GoldStandardFractalBudget),
   cells: Schema.Record(Schema.String, GoldStandardCell),
-  ideas: Schema.optional(Schema.Array(GoldStandardIdea)),
-  receipts: Schema.optional(Schema.Array(GoldStandardReceipt)),
-  understanding: Schema.NullOr(UnderstandingConsensus),
-  isolation: Schema.NullOr(IsolationAttestation),
+  ideas: Schema.Array(GoldStandardIdea),
+  receipts: Schema.Array(GoldStandardReceipt),
+  readings: Schema.Array(UnderstandingReading),
+  understanding: Schema.NullOr(UnderstandingReading),
+  isolation: Schema.NullOr(IsolationCheck),
   canary: Schema.NullOr(CanaryCheck),
+  metaAuditor: Schema.NullOr(MetaAuditorVerdict),
   metaAudit: Schema.NullOr(MetaAuditReport),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
 export type GoldStandardRunState = typeof GoldStandardRunState.Type;
+
+/** Compact wire summary streamed to Web, Desktop, Mobile, and Mobile-Nitro clients. */
+export const GoldStandardRunSummary = Schema.Struct({
+  runId: TrimmedNonEmptyString,
+  threadId: ThreadId,
+  phase: GoldStandardPhase,
+  verified: Schema.Boolean,
+  rootClaim: TrimmedNonEmptyString,
+  rootSummary: Schema.String,
+  totalCells: NonNegativeInt,
+  verifiedCells: NonNegativeInt,
+  mitosisCells: NonNegativeInt,
+  maxDepthReached: NonNegativeInt,
+  readingCount: NonNegativeInt,
+  consensusQuestions: Schema.Array(ConsensusQuestion),
+  ideasTotal: NonNegativeInt,
+  ideasHandled: NonNegativeInt,
+  receiptsCount: NonNegativeInt,
+  violations: Schema.Array(TrimmedNonEmptyString),
+  updatedAt: IsoDateTime,
+});
+export type GoldStandardRunSummary = typeof GoldStandardRunSummary.Type;
+
+export const GoldStandardThreadQueryInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type GoldStandardThreadQueryInput = typeof GoldStandardThreadQueryInput.Type;
+
+export const GoldStandardThreadRunResult = Schema.Struct({
+  threadId: ThreadId,
+  summary: Schema.NullOr(GoldStandardRunSummary),
+});
+export type GoldStandardThreadRunResult = typeof GoldStandardThreadRunResult.Type;
+
+export class GoldStandardError extends Schema.TaggedError<GoldStandardError>()(
+  "GoldStandardError",
+  {
+    message: Schema.String,
+  },
+) {}

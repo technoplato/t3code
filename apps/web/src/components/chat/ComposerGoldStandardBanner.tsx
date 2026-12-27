@@ -1,0 +1,112 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  buildGoldStandardStatusBadge,
+  type GoldStandardStatusBadgeModel,
+} from "@t3tools/client-runtime/interaction-mode";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { GoldStandardRunSummary } from "@t3tools/contracts/goldStandard";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { mSource, msg } from "gt-react";
+import { AlertTriangleIcon, BadgeCheckIcon } from "lucide-react";
+
+import type { MessageResolver } from "../../i18n/messages";
+import { serverEnvironment } from "../../state/server";
+
+import type { ComposerBannerStackItem } from "./ComposerBannerStack";
+
+const NO_GOLD_RUN_ATOM = Atom.make<
+  AsyncResult.AsyncResult<{ readonly summary: GoldStandardRunSummary | null }, unknown>
+>(AsyncResult.initial()).pipe(Atom.withLabel("web-gold-standard-run:empty"));
+
+export function useGoldStandardThreadRunSummary(
+  environmentId: EnvironmentId,
+  threadId: ThreadId | null,
+): GoldStandardRunSummary | null {
+  const result = useAtomValue(
+    threadId === null
+      ? NO_GOLD_RUN_ATOM
+      : serverEnvironment.goldStandardThreadRun({
+          environmentId,
+          input: { threadId },
+        }),
+  );
+  return AsyncResult.getOrElse(result, () => null)?.summary ?? null;
+}
+
+function formatGoldDetails(
+  badge: GoldStandardStatusBadgeModel,
+  run: GoldStandardRunSummary | null,
+): string {
+  const parts: Array<string> = [];
+  if (badge.phase !== null) {
+    parts.push(`Phase: ${badge.phase.replaceAll("_", " ")}`);
+  }
+  if (badge.cellsLabel !== null) {
+    parts.push(`Cells: ${badge.cellsLabel}`);
+  }
+  if (badge.ideasLabel !== null) {
+    parts.push(`Ideas: ${badge.ideasLabel}`);
+  }
+  if (run !== null && run.receiptsCount > 0) {
+    parts.push(`Receipts: ${run.receiptsCount}`);
+  }
+  if (badge.questionsCount > 0 && run !== null) {
+    const firstQ = run.consensusQuestions[0]?.question;
+    parts.push(firstQ ? `Open question: ${firstQ}` : `Questions: ${badge.questionsCount}`);
+  }
+  if (badge.violationsCount > 0 && run !== null) {
+    const firstViolation = run.violations[0];
+    parts.push(
+      firstViolation ? `Blocking: ${firstViolation}` : `Violations: ${badge.violationsCount}`,
+    );
+  }
+  return parts.join(" · ");
+}
+
+/**
+ * Surfaces live Gold Standard phase, cells, ideas, consensus questions, and an
+ * unmistakable warning whenever a Gold Standard turn ended without verification (A3).
+ */
+export function goldStandardBannerItem(
+  input: {
+    readonly interactionMode: ProviderInteractionMode;
+    readonly isRunning: boolean;
+    readonly hasAssistantReply: boolean;
+    readonly run: GoldStandardRunSummary | null;
+  },
+  resolve: MessageResolver = mSource,
+): ComposerBannerStackItem | null {
+  const badge = buildGoldStandardStatusBadge(input);
+  if (!badge.visible) return null;
+  // Don't clutter an untouched draft before the first Gold run starts unless a run exists or turn ended unproved.
+  if (input.run === null && !badge.unproved) return null;
+
+  if (badge.unproved) {
+    return {
+      id: "gold-standard-status",
+      variant: "warning",
+      icon: <AlertTriangleIcon />,
+      title: resolve(msg("Gold Standard run not yet verified")),
+      description:
+        input.run === null
+          ? resolve(
+              msg(
+                "This turn finished without a Gold Standard run. Continue or run t3_gold_standard to verify before trusting the result.",
+              ),
+            )
+          : formatGoldDetails(badge, input.run),
+    };
+  }
+
+  return {
+    id: "gold-standard-status",
+    variant: "info",
+    icon: <BadgeCheckIcon />,
+    title: badge.verified
+      ? resolve(msg("Gold Standard verified"))
+      : resolve(msg("Gold Standard verification active")),
+    description: formatGoldDetails(badge, input.run),
+  };
+}

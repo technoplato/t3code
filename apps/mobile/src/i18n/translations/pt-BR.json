@@ -698,7 +698,7 @@
   "7c8d8879807f87f4": "Mostrar menos",
   "31339673e5f0d894": "Mostrar mais",
   "9102cb0042528fe0": "Runtime",
-  "25723d8b2c2af9ca": "Gold Standard",
+  "25723d8b2c2af9ca": "Padrão Ouro",
   "7ea4418c69b344ce": "Opções",
   "3affeaee1763fbcb": "Favoritos",
   "64f1aeaf473ec492": "Nenhum modelo correspondente",
@@ -8641,5 +8641,11 @@
   "2e1f219f89af6dcc": "Expandir na conversa",
   "173977c2919a9f16": "Recolher na conversa",
   "dd7607c79b903343": "Oculte os traços de pensamento, mostre prévias recolhidas de uma linha ou abra-os automaticamente. Também pode ser substituído por conversa no menu do título.",
-  "611434a264b1ce8a": "Controla a altura das caixas de rolagem de raciocínio e ferramentas. Escolha Completo para ler tudo diretamente sem uma caixa de rolagem interna."
+  "611434a264b1ce8a": "Controla a altura das caixas de rolagem de raciocínio e ferramentas. Escolha Completo para ler tudo diretamente sem uma caixa de rolagem interna.",
+  "c171edb0636c5ca6": "Modo Padrão Ouro ativado",
+  "f7f7f68318a9a228": "Modo Padrão Ouro desativado",
+  "5db3a727b29bcb8d": "Padrão Ouro · Não verificado",
+  "0321d4553e2560af": "Padrão Ouro · Verificado",
+  "2bad02b5dd4c3cb1": "Padrão Ouro · Ativo",
+  "897366a7cbed6a3a": "O turno terminou sem uma execução Padrão Ouro verificada"
 }

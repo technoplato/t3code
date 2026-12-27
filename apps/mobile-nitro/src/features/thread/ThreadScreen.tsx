@@ -151,6 +151,7 @@ import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
+import { GoldStandardStatusCard } from "./GoldStandardStatusCard.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
@@ -1273,6 +1274,16 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
       <>
         {shell && missingWorkspace ? (
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
+        ) : null}
+        {shell ? (
+          <GoldStandardStatusCard
+            threadRef={threadRef}
+            shellInteractionMode={shell.interactionMode}
+            isRunning={runControls.running}
+            hasAssistantReply={
+              projection?.messages.some((message) => message.role === "assistant") ?? false
+            }
+          />
         ) : null}
         {shell ? <ThreadHandoffCard thread={shell} /> : null}
         {shell ? (

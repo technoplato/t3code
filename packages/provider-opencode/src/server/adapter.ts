@@ -1335,12 +1335,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
 
         const mcpSession = yield* mcpSessions.read(input.threadId);
         const hasT3Mcp = mcpSession !== undefined && !connection.external;
-        const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(
-          hasT3Mcp,
-          mcpSession?.capabilities?.has("device") === true,
-          mcpSession?.capabilities?.has("preview") === true,
-          input.runtimePolicy.interactionMode,
-        );
+        const hasDeviceTools = mcpSession?.capabilities?.has("device") === true;
+        const hasBrowserTools = mcpSession?.capabilities?.has("preview") === true;
         if (hasT3Mcp) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({
@@ -4060,10 +4056,15 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             ...(variant === undefined ? {} : { variant }),
           };
         };
-        // Built from the variant actually sent, which drops one the catalog does not list.
+        // Built per turn from the live variant and interactionMode so warm gold-standard toggles reach OpenCode (B2).
         const turnSystemPrompt = (turn: ActiveOpenCodeTurn, variant: string | undefined) =>
           [
-            orchestrationSystemPrompt,
+            t3OrchestrationSystemPrompt(
+              hasT3Mcp,
+              hasDeviceTools,
+              hasBrowserTools,
+              turn.runtimePolicy.interactionMode,
+            ),
             buildRuntimeInstructions({
               harness: "OpenCode",
               model: turn.modelSelection.model,

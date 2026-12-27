@@ -63,6 +63,7 @@ import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   AppWindowIcon,
   ArrowLeftIcon,
+  BadgeCheckIcon,
   BotIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
@@ -2153,6 +2154,16 @@ function OpenCommandPaletteDialog(props: {
       shortcutCommand: "terminal.toggle",
       run: async () => {
         getDesktopChatControl()?.toggleTerminal();
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:toggle-gold-standard",
+      searchTerms: ["gold standard", "gold", "verify", "audit", "interaction mode", "toggle"],
+      title: gt`Toggle Gold Standard mode`,
+      icon: <BadgeCheckIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        getDesktopChatControl()?.toggleGoldStandard?.();
       },
     });
     actionItems.push({

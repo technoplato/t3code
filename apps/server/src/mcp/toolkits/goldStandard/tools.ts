@@ -1,13 +1,17 @@
 import { PositiveInt, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   CanaryCheck,
-  ChemicalElement,
   DecisionRouteVote,
   GoldStandardIdea,
   GoldStandardReceipt,
+  GoldStandardRecordingSlice,
   GoldStandardRunState,
+  GoldStandardRunSummary,
+  GoldStandardTier,
   MetaAuditReport,
+  ScoutReport,
   TriRouteDecisionVerdict,
+  UnderstandingReading,
 } from "@t3tools/contracts/goldStandard";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
@@ -19,8 +23,9 @@ import * as GoldStandardService from "../../../goldStandard/GoldStandardService.
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-const ChemicalRoleSchema = Schema.Struct({
-  element: ChemicalElement,
+const TierSpecSchema = Schema.Struct({
+  tier: GoldStandardTier,
+  family: Schema.Literals(["google", "anthropic"]),
   atomicNumber: Schema.NullOr(Schema.Number),
   role: Schema.String,
   preferredModels: Schema.Array(Schema.String),
@@ -28,21 +33,24 @@ const ChemicalRoleSchema = Schema.Struct({
 
 const GoldStandardOutputSchema = Schema.Struct({
   run: GoldStandardRunState,
+  summary: GoldStandardRunSummary,
+  reading: Schema.optional(UnderstandingReading),
   verdict: Schema.optional(TriRouteDecisionVerdict),
   childIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   report: Schema.optional(MetaAuditReport),
-  roster: Schema.optional(Schema.Array(ChemicalRoleSchema)),
+  roster: Schema.optional(Schema.Array(TierSpecSchema)),
 });
 
 const GoldStandardChildSpec = Schema.Struct({
   id: Schema.optional(TrimmedNonEmptyString),
   claim: TrimmedNonEmptyString,
   summary: Schema.optional(Schema.String),
+  coveredIdeaIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });
 
 const GoldStandardTool = Tool.make("t3_gold_standard", {
   description:
-    "Gold Standard Mode engine: init, understand, evaluate (3-route A/B/P homomorphism), decompose (mitosis), recompose (anabolism), audit (isolation + meta-proof), status.",
+    "Gold Standard Mode engine: init (pins user source), understand (runs fast live scouts & consensus), evaluate/recompose (seals & runs 3-route blind P vs A/B cross-family judges with calibration), decompose (recursive mitosis), audit (child-thread isolation + blind meta-auditor), status.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "init",
@@ -60,12 +68,12 @@ const GoldStandardTool = Tool.make("t3_gold_standard", {
     predicateA: Schema.optional(TrimmedNonEmptyString),
     predicateB: Schema.optional(TrimmedNonEmptyString),
     compositePredicate: Schema.optional(TrimmedNonEmptyString),
-    maxDepth: Schema.optional(PositiveInt),
+    maxDepth: Schema.optional(Schema.NullOr(PositiveInt)),
+    recordingSlices: Schema.optional(Schema.Array(GoldStandardRecordingSlice)),
     cellId: Schema.optional(TrimmedNonEmptyString),
-    summary: Schema.optional(Schema.String),
-    synthesizedSummary: Schema.optional(Schema.String),
-    scoutModels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
-    questions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    summary: Schema.optional(TrimmedNonEmptyString),
+    synthesizedSummary: Schema.optional(TrimmedNonEmptyString),
+    scoutReports: Schema.optional(Schema.Array(ScoutReport)),
     routes: Schema.optional(
       Schema.Tuple([DecisionRouteVote, DecisionRouteVote, DecisionRouteVote]),
     ),
@@ -73,8 +81,8 @@ const GoldStandardTool = Tool.make("t3_gold_standard", {
     evidencePaths: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     side1Inputs: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     side2Inputs: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
-    side1Elements: Schema.optional(Schema.Array(ChemicalElement)),
-    side2Elements: Schema.optional(Schema.Array(ChemicalElement)),
+    side1Tiers: Schema.optional(Schema.Array(GoldStandardTier)),
+    side2Tiers: Schema.optional(Schema.Array(GoldStandardTier)),
     canary: Schema.optional(CanaryCheck),
     ideas: Schema.optional(Schema.Array(GoldStandardIdea)),
     receipts: Schema.optional(Schema.Array(GoldStandardReceipt)),
@@ -89,8 +97,8 @@ const GoldStandardTool = Tool.make("t3_gold_standard", {
     GoldStandardService.GoldStandardService,
   ],
 })
-  .annotate(Tool.Title, "Gold Standard verification reaction")
+  .annotate(Tool.Title, "Gold Standard verification engine")
   .annotate(Tool.Strict, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.goldStandardThreadsOnly);
 
 export const GoldStandardToolkit = Toolkit.make(GoldStandardTool);

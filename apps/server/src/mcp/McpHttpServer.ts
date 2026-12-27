@@ -488,6 +488,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     const forge =
       limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
+    const interactionMode =
+      limited.thread === undefined || Option.isNone(projections)
+        ? undefined
+        : yield* projections.value.getThreadShell(limited.thread.threadId).pipe(
+            Effect.map((shell) => shell?.interactionMode),
+            Effect.orElseSucceed(() => undefined),
+          );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
@@ -501,6 +508,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       threadGroups,
       origin,
       ...(forge === undefined ? {} : { forge }),
+      ...(interactionMode === undefined ? {} : { interactionMode }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
     };
   });
@@ -1673,7 +1681,7 @@ const layerScribeTailToolkit = toolkitRegistration(
 const layerGoldStandardToolkit = toolkitRegistration(
   GoldStandardToolkit,
   GoldStandardHandlers.layer,
-).pipe(Layer.provide(GoldStandardService.layer));
+);
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 

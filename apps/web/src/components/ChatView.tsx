@@ -43,6 +43,14 @@ import { useTimelineRewind } from "./chat/useTimelineRewind";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
+import {
+  resolveUserSendInteractionMode,
+  toggleGoldStandardInteractionMode,
+} from "@t3tools/client-runtime/interaction-mode";
+import {
+  goldStandardBannerItem,
+  useGoldStandardThreadRunSummary,
+} from "./chat/ComposerGoldStandardBanner";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
@@ -2386,7 +2394,7 @@ export default function ChatView(props: ChatViewProps) {
         threadId: activeThreadId,
         message: { messageId: newMessageId(), role: "user", text, attachments: [] },
         runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
+        interactionMode: resolveUserSendInteractionMode(interactionMode),
         dispatchMode: "queue",
       },
     });
@@ -3200,6 +3208,7 @@ export default function ChatView(props: ChatViewProps) {
     activeProjectCwd,
     serverConfig,
     runtimeMode,
+    interactionMode,
     isWorking,
     // A waiting run is checkpoint drain; Stop there reaches its background work.
     runIsLive: (isWorking && activeRuntime?.status !== "waiting") || phase === "connecting",
@@ -3427,8 +3436,24 @@ export default function ChatView(props: ChatViewProps) {
       : null,
     messages,
   );
+  const goldStandardRunSummary = useGoldStandardThreadRunSummary(
+    environmentId,
+    isServerThread ? activeThreadId : null,
+  );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const composerBannerItems = (() => {
+    const hasAssistantReply =
+      serverProjection?.messages.some((message) => message.role === "assistant") ?? false;
+    const goldStandardBanner = goldStandardBannerItem(
+      {
+        interactionMode,
+        isRunning: isWorking,
+        hasAssistantReply,
+        run: goldStandardRunSummary,
+      },
+      messages,
+    );
+    const goldStandardItems = goldStandardBanner === null ? [] : [goldStandardBanner];
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3500,6 +3525,7 @@ export default function ChatView(props: ChatViewProps) {
       : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
+        ...goldStandardItems,
         ...feedbackBannerItems,
         ...fallbackItems,
         ...limitRecoveryItems,
@@ -3513,6 +3539,7 @@ export default function ChatView(props: ChatViewProps) {
       ];
     }
     return [
+      ...goldStandardItems,
       ...feedbackBannerItems,
       ...fallbackItems,
       ...limitRecoveryItems,
@@ -3883,6 +3910,7 @@ export default function ChatView(props: ChatViewProps) {
     threadDetailLoading,
     activeEnvironmentUnavailable,
     runtimeMode,
+    interactionMode,
     localCheckoutBranchMismatch,
     composerRef,
     persistThreadSettingsForNextTurn,
@@ -4059,6 +4087,10 @@ export default function ChatView(props: ChatViewProps) {
     toggleTerminalVisibilityStable();
     return true;
   });
+  const desktopToggleGoldStandardStable = useStableCallback(() => {
+    handleInteractionModeChangeStable(toggleGoldStandardInteractionMode(interactionMode));
+    return true;
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the active ChatView imperative controls with the desktop control socket bridge
   useEffect(() => {
@@ -4072,6 +4104,7 @@ export default function ChatView(props: ChatViewProps) {
       toggleRightPanel: desktopToggleRightPanelStable,
       toggleThreadPanel: desktopToggleThreadPanelStable,
       toggleTerminal: desktopToggleTerminalStable,
+      toggleGoldStandard: desktopToggleGoldStandardStable,
     });
   }, [
     embedded,
@@ -4084,6 +4117,7 @@ export default function ChatView(props: ChatViewProps) {
     desktopToggleRightPanelStable,
     desktopToggleThreadPanelStable,
     desktopToggleTerminalStable,
+    desktopToggleGoldStandardStable,
   ]);
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,

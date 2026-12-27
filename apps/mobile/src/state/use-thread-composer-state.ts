@@ -108,7 +108,10 @@ import {
   useComposerDraft,
   useComposerDraftSettings,
 } from "./use-composer-drafts";
-import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
+import {
+  resolveGoldStandardPromptSubmission,
+  resolveUserSendInteractionMode,
+} from "@t3tools/client-runtime/interaction-mode";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
@@ -793,6 +796,11 @@ export function useThreadComposerState(input: {
         interactionMode: goldSubmission.nextMode,
       });
       clearComposerDraftContent(threadKey);
+      Dialog.alert(
+        goldSubmission.nextMode === "gold-standard"
+          ? resolve(msg("Gold Standard mode enabled"))
+          : resolve(msg("Gold Standard mode turned off")),
+      );
       return null;
     }
     const effectiveText =
@@ -800,7 +808,7 @@ export function useThreadComposerState(input: {
     const effectiveInteractionMode =
       goldSubmission !== null && goldSubmission.kind === "send"
         ? goldSubmission.interactionMode
-        : (draft.interactionMode ?? thread.interactionMode);
+        : resolveUserSendInteractionMode(draft.interactionMode ?? thread.interactionMode);
     if (goldSubmission !== null && goldSubmission.kind === "send" && goldSubmission.modeChanged) {
       updateComposerDraftSettings(threadKey, { interactionMode: effectiveInteractionMode });
     }

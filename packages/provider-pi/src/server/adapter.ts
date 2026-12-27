@@ -103,8 +103,10 @@ import {
   T3_PI_CACHE_SESSION_ID_ENV,
   PI_T3_COMPACTION_POINT_COMMAND,
   PI_T3_COMPACTION_POINT_STATUS,
+  PI_T3_INTERACTION_MODE_COMMAND,
   PI_T3_PREPARED_COMPACTION_COMMAND,
   PI_T3_SERVICE_TIER_COMMAND,
+  T3_PI_INTERACTION_MODE_ENV,
 } from "./mcpExtensionSource.ts";
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
 
@@ -520,6 +522,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             environment: {
               ...options.environment,
               ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+              [T3_PI_INTERACTION_MODE_ENV]: input.runtimePolicy.interactionMode,
               T3CODE_THREAD_ID: input.threadId,
             },
             mcpSession,
@@ -4352,6 +4355,12 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               turnInput.message.createdBy === "agent" &&
               turnInput.message.creationSource === "provider";
             if (!continuation) yield* applySelection(turnInput.modelSelection);
+            if (!continuation) {
+              yield* request({
+                type: "prompt",
+                message: `/${PI_T3_INTERACTION_MODE_COMMAND} ${turnInput.runtimePolicy.interactionMode}`,
+              }).pipe(Effect.ignore);
+            }
             yield* syncBackgroundCompaction(continuation);
             if (turnInput.appThread.title !== appliedSessionName) {
               yield* request({

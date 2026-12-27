@@ -1,65 +1,84 @@
 import type { IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type {
   CanaryCheck,
-  ChemicalElement,
+  CellEvaluationAttempt,
+  ChildThreadActivityCheck,
+  ConsensusQuestion,
+  DecisionRouteVote,
   GoldStandardCell,
+  GoldStandardFractalBudget,
   GoldStandardIdea,
+  GoldStandardPhase,
   GoldStandardReceipt,
   GoldStandardRunState,
-  IsolationAttestation,
+  GoldStandardRunSummary,
+  GoldStandardSourceSnapshot,
+  GoldStandardTier,
+  IsolationCheck,
+  MetaAuditorVerdict,
   MetaAuditReport,
+  ScoutReport,
   TriRouteDecisionInput,
   TriRouteDecisionVerdict,
-  UnderstandingConsensus,
+  UnderstandingReading,
 } from "@t3tools/contracts/goldStandard";
 
-export interface ChemicalRoleSpec {
-  readonly element: ChemicalElement;
+export interface GoldStandardTierSpec {
+  readonly tier: GoldStandardTier;
+  readonly family: "google" | "anthropic";
   readonly atomicNumber: number | null;
   readonly role: string;
   readonly preferredModels: ReadonlyArray<string>;
 }
 
 /**
- * Periodic-table orchestration ladder for Gold Standard Mode:
- * H (lightest scouts) -> He (fast consensus gate) -> C (structural synthesis)
- * -> Ne (deep verifier) + cross-family Fable / Opus catalysts.
+ * Orchestration ladder for Gold Standard Mode:
+ * Google periodic tiers (H -> He -> C -> Ne) paired with Anthropic catalysts
+ * (Fable / Opus) so single-family blind spots cannot pass unchallenged.
+ * Live execution always resolves against `orchestrator_capabilities`.
  */
-export const GOLD_STANDARD_CHEMICAL_ROSTER: ReadonlyArray<ChemicalRoleSpec> = [
+export const GOLD_STANDARD_TIER_LADDER: ReadonlyArray<GoldStandardTierSpec> = [
   {
-    element: "H",
+    tier: "H",
+    family: "google",
     atomicNumber: 1,
     role: "Fast parallel extraction, recording sweeps, blind twin cross-audits, immediate clarifying questions",
     preferredModels: ["gemini-4-hydrogen"],
   },
   {
-    element: "He",
+    tier: "He",
+    family: "google",
     atomicNumber: 2,
-    role: "Low-latency noble decision gate for fast understanding-mode question consensus and 3-route checks",
+    role: "Low-latency decision gate for fast understanding-mode question consensus and rapid route checks",
     preferredModels: ["gemini-helium", "claude-haiku-5-5"],
   },
   {
-    element: "C",
+    tier: "C",
+    family: "google",
     atomicNumber: 6,
     role: "Structural backbone, schema/spec verification, and bottom-up recomposition review",
     preferredModels: ["gemini-4-carbon"],
   },
   {
-    element: "Ne",
+    tier: "Ne",
+    family: "google",
     atomicNumber: 10,
     role: "Deep independent verification, supervisor steering, and meta-audit adjudication",
     preferredModels: ["gemini-4-neon"],
   },
   {
-    element: "Fable",
+    tier: "Fable",
+    family: "anthropic",
     atomicNumber: null,
-    role: "Cross-family adversarial reasoning and zero-contamination blind ledger audit",
+    role: "Cross-family adversarial reasoning and blind ledger verification",
     preferredModels: ["claude-fable-5-2"],
   },
   {
-    element: "Opus",
+    tier: "Opus",
+    family: "anthropic",
     atomicNumber: null,
-    role: "Cross-family architecture, formal proof, and deep implementation review",
+    role: "Cross-family architecture, deep verification, and code review",
     preferredModels: ["claude-opus-5-6", "claude-opus-5-5"],
   },
 ];
@@ -74,13 +93,40 @@ export const DEFAULT_GOLD_STANDARD_COMPOSITE =
 export const FIVE_WHYS_BRANCHING = 5;
 export const FIVE_WHYS_DEPTH = 3;
 
-export interface FractalBudget {
-  readonly branching: number;
-  readonly depth: number;
-  readonly totalNodes: number;
-  readonly leafCount: number;
-  readonly informationDensityPerMinute: number;
-  readonly recommendedElements: ReadonlyArray<ChemicalElement>;
+export function inferModelFamily(modelId: string): "google" | "anthropic" | "openai" | "other" {
+  const lower = modelId.trim().toLowerCase();
+  if (lower.includes("gemini") || lower.includes("helium") || lower.includes("hydrogen")) {
+    return "google";
+  }
+  if (
+    lower.includes("claude") ||
+    lower.includes("fable") ||
+    lower.includes("opus") ||
+    lower.includes("sonnet") ||
+    lower.includes("haiku")
+  ) {
+    return "anthropic";
+  }
+  if (
+    lower.includes("gpt") ||
+    lower.includes("codex") ||
+    lower.startsWith("o1") ||
+    lower.startsWith("o3")
+  ) {
+    return "openai";
+  }
+  return "other";
+}
+
+export function inferGoldStandardTier(modelId: string): GoldStandardTier | null {
+  const lower = modelId.trim().toLowerCase();
+  if (lower.includes("hydrogen")) return "H";
+  if (lower.includes("helium") || lower.includes("haiku")) return "He";
+  if (lower.includes("carbon")) return "C";
+  if (lower.includes("neon")) return "Ne";
+  if (lower.includes("fable")) return "Fable";
+  if (lower.includes("opus")) return "Opus";
+  return null;
 }
 
 /**
@@ -92,7 +138,7 @@ export function computeFractalBudget(input: {
   readonly windowMinutes: number;
   readonly branching?: number | undefined;
   readonly depth?: number | undefined;
-}): FractalBudget {
+}): GoldStandardFractalBudget {
   const branching = Math.max(1, Math.floor(input.branching ?? FIVE_WHYS_BRANCHING));
   const depth = Math.max(0, Math.floor(input.depth ?? FIVE_WHYS_DEPTH));
   let totalNodes = 0;
@@ -105,7 +151,7 @@ export function computeFractalBudget(input: {
   const minutes = Math.max(0.1, input.windowMinutes);
   const informationDensityPerMinute =
     Math.round((Math.max(0, input.uniqueIdeas) / minutes) * 100) / 100;
-  const recommendedElements: ReadonlyArray<ChemicalElement> =
+  const recommendedTiers: ReadonlyArray<GoldStandardTier> =
     informationDensityPerMinute >= 1.0
       ? ["H", "He", "C", "Ne", "Fable", "Opus"]
       : informationDensityPerMinute >= 0.4
@@ -117,16 +163,25 @@ export function computeFractalBudget(input: {
     totalNodes,
     leafCount,
     informationDensityPerMinute,
-    recommendedElements,
+    recommendedTiers,
   };
 }
 
 export type GoldStandardMutationError =
   | { readonly _tag: "CellNotFound"; readonly cellId: string }
+  | { readonly _tag: "EmptySummary"; readonly cellId: string }
   | { readonly _tag: "CellAlreadyVerified"; readonly cellId: string }
+  | { readonly _tag: "CellRequiresDecomposition"; readonly cellId: string }
   | { readonly _tag: "CellHasChildren"; readonly cellId: string }
   | { readonly _tag: "MaxDepthExceeded"; readonly cellId: string; readonly maxDepth: number }
   | { readonly _tag: "InsufficientSplit"; readonly cellId: string; readonly childCount: number }
+  | { readonly _tag: "DuplicateChildId"; readonly cellId: string; readonly duplicateId: string }
+  | {
+      readonly _tag: "UncoveredParentIdeas";
+      readonly cellId: string;
+      readonly missingIdeaIds: ReadonlyArray<string>;
+    }
+  | { readonly _tag: "InsufficientScouts"; readonly scoutCount: number }
   | {
       readonly _tag: "ChildrenNotVerified";
       readonly cellId: string;
@@ -139,8 +194,9 @@ export type GoldStandardResult<A> =
   | { readonly ok: false; readonly error: GoldStandardMutationError };
 
 /**
- * Enforces distinct routes, distinct witness threads (when supplied), P === (A && B)
- * homomorphism, and unanimous true; any violation returns MitosisRequired.
+ * Enforces distinct routeIds, distinct witness threads, cross-family routes,
+ * blind composite P evaluation, passing calibration on every route,
+ * P === (A && B) consistency, and unanimous agreement across all three routes.
  */
 export function evaluateTriRouteDecision(input: TriRouteDecisionInput): TriRouteDecisionVerdict {
   const [r1, r2, r3] = input.routes;
@@ -155,28 +211,75 @@ export function evaluateTriRouteDecision(input: TriRouteDecisionInput): TriRoute
     };
   }
 
-  const witnessIds = input.routes
-    .map((route) => route.witnessThreadId)
-    .filter((id): id is ThreadId => id !== undefined);
-  if (witnessIds.length > 0 && new Set(witnessIds).size !== witnessIds.length) {
+  const witnessIds = input.routes.map((route) => route.witnessThreadId);
+  if (new Set(witnessIds).size !== 3) {
     return {
       _tag: "MitosisRequired",
       reason: "duplicate_witness_threads",
       failingRoutes: [...routeIds],
-      detail: "Each decision route must be witnessed by a distinct thread.",
+      detail: "Each decision route must be witnessed by a distinct T3 child thread.",
     };
   }
 
-  const homomorphismViolations = input.routes
-    .filter((route) => route.composite !== (route.constituentA && route.constituentB))
-    .map((route) => route.routeId);
-
-  if (homomorphismViolations.length > 0) {
+  const compositeWitnessIds = input.routes
+    .map((route) => route.compositeWitnessThreadId)
+    .filter((id): id is ThreadId => id !== undefined);
+  if (
+    compositeWitnessIds.length > 0 &&
+    (new Set(compositeWitnessIds).size !== compositeWitnessIds.length ||
+      compositeWitnessIds.some((id) => witnessIds.includes(id)))
+  ) {
     return {
       _tag: "MitosisRequired",
-      reason: "homomorphism_violation",
-      failingRoutes: homomorphismViolations,
-      detail: `Composite verdict disagreed with (A && B) on route(s): ${homomorphismViolations.join(", ")}.`,
+      reason: "duplicate_witness_threads",
+      failingRoutes: [...routeIds],
+      detail: "Blind composite judgment threads must be distinct from constituent judge threads.",
+    };
+  }
+
+  const families = new Set(input.routes.map((route) => inferModelFamily(route.model)));
+  if (families.size < 2) {
+    return {
+      _tag: "MitosisRequired",
+      reason: "single_family_routes",
+      failingRoutes: [...routeIds],
+      detail: "Tri-route verification requires at least two distinct model families.",
+    };
+  }
+
+  const nonBlindRoutes = input.routes
+    .filter((route) => !route.compositeAskedBlind)
+    .map((route) => route.routeId);
+  if (nonBlindRoutes.length > 0) {
+    return {
+      _tag: "MitosisRequired",
+      reason: "composite_not_blind",
+      failingRoutes: nonBlindRoutes,
+      detail: `Composite predicate P must be evaluated blind to A and B on route(s): ${nonBlindRoutes.join(", ")}.`,
+    };
+  }
+
+  const uncalibratedRoutes = input.routes
+    .filter((route) => !route.calibrationPassed)
+    .map((route) => route.routeId);
+  if (uncalibratedRoutes.length > 0) {
+    return {
+      _tag: "MitosisRequired",
+      reason: "calibration_failed",
+      failingRoutes: uncalibratedRoutes,
+      detail: `Calibration check failed on route(s): ${uncalibratedRoutes.join(", ")}; judge verdict disqualified.`,
+    };
+  }
+
+  const consistencyViolations = input.routes
+    .filter((route) => route.composite !== (route.constituentA && route.constituentB))
+    .map((route) => route.routeId);
+  if (consistencyViolations.length > 0) {
+    return {
+      _tag: "MitosisRequired",
+      reason: "composite_mismatch",
+      failingRoutes: consistencyViolations,
+      detail: `Blind composite P disagreed with (A && B) on route(s): ${consistencyViolations.join(", ")}.`,
     };
   }
 
@@ -215,7 +318,7 @@ export function evaluateTriRouteDecision(input: TriRouteDecisionInput): TriRoute
     unanimousA: true,
     unanimousB: true,
     unanimousComposite: true,
-    homomorphismHolds: true,
+    compositeConsistent: true,
     routeIds: [r1.routeId, r2.routeId, r3.routeId],
   };
 }
@@ -228,10 +331,14 @@ export function createGoldStandardRun(input: {
   readonly predicateA?: string | undefined;
   readonly predicateB?: string | undefined;
   readonly compositePredicate?: string | undefined;
-  readonly maxDepth?: number | undefined;
+  readonly maxDepth?: number | null | undefined;
+  readonly source?: GoldStandardSourceSnapshot | null | undefined;
+  readonly ideas?: ReadonlyArray<GoldStandardIdea> | undefined;
+  readonly windowMinutes?: number | undefined;
   readonly now: IsoDateTime;
 }): GoldStandardRunState {
   const rootCellId = "cell:root";
+  const ideas = [...(input.ideas ?? [])];
   const rootCell: GoldStandardCell = {
     id: rootCellId,
     parentId: null,
@@ -241,9 +348,15 @@ export function createGoldStandardRun(input: {
     status: "pending",
     decision: null,
     routes: [],
+    history: [],
     childrenIds: [],
+    coveredIdeaIds: ideas.map((idea) => idea.id),
     evidencePaths: [],
   };
+  const fractalBudget = computeFractalBudget({
+    uniqueIdeas: Math.max(ideas.length, input.source?.messages.length ?? 1),
+    windowMinutes: input.windowMinutes ?? 10,
+  });
   return {
     runId: input.runId,
     threadId: input.threadId,
@@ -252,27 +365,145 @@ export function createGoldStandardRun(input: {
     predicateA: input.predicateA ?? DEFAULT_GOLD_STANDARD_PREDICATE_A,
     predicateB: input.predicateB ?? DEFAULT_GOLD_STANDARD_PREDICATE_B,
     compositePredicate: input.compositePredicate ?? DEFAULT_GOLD_STANDARD_COMPOSITE,
-    maxDepth: Math.max(1, input.maxDepth ?? 6),
+    maxDepth:
+      input.maxDepth === undefined || input.maxDepth === null ? null : Math.max(1, input.maxDepth),
+    source: input.source ?? null,
+    fractalBudget,
     cells: { [rootCellId]: rootCell },
+    ideas,
+    receipts: [],
+    readings: [],
     understanding: null,
     isolation: null,
     canary: null,
+    metaAuditor: null,
     metaAudit: null,
     createdAt: input.now,
     updatedAt: input.now,
   };
 }
 
-export function recordUnderstandingConsensus(
+function normalizeQuestionKey(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Distills fast consensus questions across >= 2 independent scout reports,
+ * preserves reading history, and diffs reading #N against reading #(N-1).
+ */
+export function recordUnderstandingReading(
   state: GoldStandardRunState,
-  understanding: UnderstandingConsensus,
-  now: IsoDateTime,
-): GoldStandardRunState {
+  input: {
+    readonly scoutReports: ReadonlyArray<ScoutReport>;
+    readonly summary?: string | undefined;
+    readonly now: IsoDateTime;
+  },
+): GoldStandardResult<{
+  readonly state: GoldStandardRunState;
+  readonly reading: UnderstandingReading;
+}> {
+  if (input.scoutReports.length < 2) {
+    return {
+      ok: false,
+      error: { _tag: "InsufficientScouts", scoutCount: input.scoutReports.length },
+    };
+  }
+
+  const buckets = new Map<
+    string,
+    {
+      question: string;
+      why: string;
+      defaultAction?: string | undefined;
+      scouts: Set<string>;
+    }
+  >();
+
+  for (const report of input.scoutReports) {
+    for (const q of report.questions) {
+      const key = normalizeQuestionKey(q.question);
+      if (key.length === 0) continue;
+      const existing = buckets.get(key);
+      if (existing) {
+        existing.scouts.add(report.scoutId);
+      } else {
+        buckets.set(key, {
+          question: q.question.trim(),
+          why: q.why.trim(),
+          defaultAction: q.defaultAction?.trim(),
+          scouts: new Set([report.scoutId]),
+        });
+      }
+    }
+  }
+
+  const sorted = [...buckets.values()].sort((a, b) => b.scouts.size - a.scouts.size);
+  const majority = sorted.filter((entry) => entry.scouts.size >= 2);
+  const chosen = (majority.length > 0 ? majority : sorted).slice(0, 4);
+
+  const consensusQuestions: Array<ConsensusQuestion> = chosen.map((entry) => ({
+    question: entry.question,
+    agreedByScouts: [...entry.scouts],
+    why: entry.why,
+    ...(entry.defaultAction ? { defaultAction: entry.defaultAction } : {}),
+  }));
+
+  const elapsedMs = input.scoutReports.reduce((max, report) => Math.max(max, report.elapsedMs), 0);
+  const previous = state.readings[state.readings.length - 1] ?? null;
+  const readingIndex = state.readings.length + 1;
+  const summary =
+    input.summary?.trim() ||
+    input.scoutReports.map((report) => `${report.scoutId}: ${report.understood}`).join(" | ");
+
+  let diffFromPrevious: string | null = null;
+  if (previous !== null) {
+    const prevKeys = new Set(
+      previous.consensusQuestions.map((q) => normalizeQuestionKey(q.question)),
+    );
+    const nextKeys = new Set(consensusQuestions.map((q) => normalizeQuestionKey(q.question)));
+    const added = consensusQuestions
+      .filter((q) => !prevKeys.has(normalizeQuestionKey(q.question)))
+      .map((q) => q.question);
+    const resolved = previous.consensusQuestions
+      .filter((q) => !nextKeys.has(normalizeQuestionKey(q.question)))
+      .map((q) => q.question);
+    const summaryChanged = previous.summary.trim() !== summary.trim();
+    const parts = [
+      ...(added.length > 0 ? [`added questions: ${added.join("; ")}`] : []),
+      ...(resolved.length > 0 ? [`dropped questions: ${resolved.join("; ")}`] : []),
+      ...(summaryChanged ? ["updated synthesis after second reading"] : []),
+    ];
+    diffFromPrevious =
+      parts.length > 0 ? parts.join(" | ") : "confirmed previous reading unchanged";
+  }
+
+  const reading: UnderstandingReading = {
+    readingIndex,
+    scoutReports: [...input.scoutReports],
+    consensusQuestions,
+    summary,
+    diffFromPrevious,
+    elapsedMs,
+    recordedAt: input.now,
+  };
+
   return {
-    ...state,
-    phase: state.phase === "understanding" ? "executing" : state.phase,
-    understanding,
-    updatedAt: now,
+    ok: true,
+    value: {
+      reading,
+      state: {
+        ...state,
+        phase: state.phase === "understanding" ? "executing" : state.phase,
+        readings: [...state.readings, reading],
+        understanding: reading,
+        metaAudit: null,
+        updatedAt: input.now,
+      },
+    },
   };
 }
 
@@ -281,13 +512,31 @@ export function recordGoldStandardIdea(
   idea: GoldStandardIdea,
   now: IsoDateTime,
 ): GoldStandardRunState {
-  const existing = state.ideas ?? [];
-  const nextIdeas = existing.some((entry) => entry.id === idea.id)
-    ? existing.map((entry) => (entry.id === idea.id ? idea : entry))
-    : [...existing, idea];
+  const nextIdeas = state.ideas.some((entry) => entry.id === idea.id)
+    ? state.ideas.map((entry) => (entry.id === idea.id ? idea : entry))
+    : [...state.ideas, idea];
+  const root = state.cells[state.rootCellId];
+  const nextCells =
+    root && !root.coveredIdeaIds.includes(idea.id)
+      ? {
+          ...state.cells,
+          [state.rootCellId]: {
+            ...root,
+            coveredIdeaIds: [...root.coveredIdeaIds, idea.id],
+          },
+        }
+      : state.cells;
+  const fractalBudget = computeFractalBudget({
+    uniqueIdeas: Math.max(nextIdeas.length, state.source?.messages.length ?? 1),
+    windowMinutes: 10,
+    branching: state.fractalBudget?.branching,
+    depth: state.fractalBudget?.depth,
+  });
   return {
     ...state,
+    cells: nextCells,
     ideas: nextIdeas,
+    fractalBudget,
     metaAudit: null,
     updatedAt: now,
   };
@@ -298,16 +547,35 @@ export function recordGoldStandardReceipt(
   receipt: GoldStandardReceipt,
   now: IsoDateTime,
 ): GoldStandardRunState {
-  const existing = state.receipts ?? [];
-  const nextReceipts = existing.some((entry) => entry.id === receipt.id)
-    ? existing.map((entry) => (entry.id === receipt.id ? receipt : entry))
-    : [...existing, receipt];
+  const nextReceipts = state.receipts.some((entry) => entry.id === receipt.id)
+    ? state.receipts.map((entry) => (entry.id === receipt.id ? receipt : entry))
+    : [...state.receipts, receipt];
   return {
     ...state,
     receipts: nextReceipts,
     metaAudit: null,
     updatedAt: now,
   };
+}
+
+function nextPhaseAfterCellEvaluation(
+  cells: Readonly<Record<string, GoldStandardCell>>,
+  verdict: TriRouteDecisionVerdict,
+): GoldStandardPhase {
+  if (verdict._tag === "MitosisRequired") {
+    return "decomposing";
+  }
+  const allCells = Object.values(cells);
+  if (allCells.every((cell) => cell.status === "verified")) {
+    return "auditing";
+  }
+  const hasParentReadyToRecompose = allCells.some(
+    (cell) =>
+      cell.status !== "verified" &&
+      cell.childrenIds.length > 0 &&
+      cell.childrenIds.every((childId) => cells[childId]?.status === "verified"),
+  );
+  return hasParentReadyToRecompose ? "recomposing" : "executing";
 }
 
 function applyCellEvaluation(
@@ -325,27 +593,33 @@ function applyCellEvaluation(
   readonly verdict: TriRouteDecisionVerdict;
 } {
   const verdict = evaluateTriRouteDecision(input.decisionInput);
+  const candidateSha256 =
+    input.decisionInput.routes[0]?.candidateSha256 ??
+    canonicalJsonDigest({ cellId: input.cellId, summary: input.summary });
+  const attempt: CellEvaluationAttempt = {
+    attemptNumber: existing.history.length + 1,
+    summary: input.summary,
+    candidateSha256,
+    verdict,
+    routes: [...input.decisionInput.routes],
+    recordedAt: input.now,
+  };
   const nextCell: GoldStandardCell = {
     ...existing,
     summary: input.summary,
     status: verdict._tag === "Agreed" ? "verified" : "mitosis",
     decision: verdict,
     routes: [...input.decisionInput.routes],
+    history: [...existing.history, attempt],
     evidencePaths:
       input.evidencePaths === undefined ? existing.evidencePaths : [...input.evidencePaths],
   };
   const nextCells = { ...state.cells, [input.cellId]: nextCell };
-  const allVerified = Object.values(nextCells).every((cell) => cell.status === "verified");
   return {
     verdict,
     state: {
       ...state,
-      phase:
-        verdict._tag === "MitosisRequired"
-          ? "decomposing"
-          : allVerified
-            ? "auditing"
-            : "recomposing",
+      phase: nextPhaseAfterCellEvaluation(nextCells, verdict),
       cells: nextCells,
       metaAudit: null,
       updatedAt: input.now,
@@ -370,10 +644,23 @@ export function evaluateGoldStandardCell(
   if (existing === undefined) {
     return { ok: false, error: { _tag: "CellNotFound", cellId: input.cellId } };
   }
+  const trimmedSummary = input.summary.trim();
+  if (trimmedSummary.length === 0) {
+    return { ok: false, error: { _tag: "EmptySummary", cellId: input.cellId } };
+  }
+  if (existing.status === "verified") {
+    return { ok: false, error: { _tag: "CellAlreadyVerified", cellId: input.cellId } };
+  }
   if (existing.childrenIds.length > 0) {
     return { ok: false, error: { _tag: "CellHasChildren", cellId: input.cellId } };
   }
-  return { ok: true, value: applyCellEvaluation(state, existing, input) };
+  if (existing.status === "mitosis") {
+    return { ok: false, error: { _tag: "CellRequiresDecomposition", cellId: input.cellId } };
+  }
+  return {
+    ok: true,
+    value: applyCellEvaluation(state, existing, { ...input, summary: trimmedSummary }),
+  };
 }
 
 /**
@@ -388,6 +675,7 @@ export function decomposeGoldStandardCell(
       readonly id?: string | undefined;
       readonly claim: string;
       readonly summary?: string | undefined;
+      readonly coveredIdeaIds?: ReadonlyArray<string> | undefined;
     }>;
     readonly now: IsoDateTime;
   },
@@ -402,7 +690,7 @@ export function decomposeGoldStandardCell(
   if (parent.status === "verified") {
     return { ok: false, error: { _tag: "CellAlreadyVerified", cellId: input.cellId } };
   }
-  if (parent.depth >= state.maxDepth) {
+  if (state.maxDepth !== null && parent.depth >= state.maxDepth) {
     return {
       ok: false,
       error: { _tag: "MaxDepthExceeded", cellId: input.cellId, maxDepth: state.maxDepth },
@@ -419,21 +707,64 @@ export function decomposeGoldStandardCell(
     };
   }
 
+  const seenNewIds = new Set<string>();
+  const resolvedChildren: Array<{
+    readonly childId: string;
+    readonly claim: string;
+    readonly summary: string;
+    readonly coveredIdeaIds: ReadonlyArray<string>;
+  }> = [];
+
+  for (const [index, child] of input.children.entries()) {
+    const childId = child.id?.trim() || `${input.cellId}.${parent.childrenIds.length + index + 1}`;
+    if (state.cells[childId] !== undefined || seenNewIds.has(childId)) {
+      return {
+        ok: false,
+        error: { _tag: "DuplicateChildId", cellId: input.cellId, duplicateId: childId },
+      };
+    }
+    seenNewIds.add(childId);
+    resolvedChildren.push({
+      childId,
+      claim: child.claim,
+      summary: child.summary ?? "",
+      coveredIdeaIds: [...(child.coveredIdeaIds ?? [])],
+    });
+  }
+
+  if (parent.coveredIdeaIds.length > 0) {
+    const anyChildDeclaresIdeas = resolvedChildren.some((c) => c.coveredIdeaIds.length > 0);
+    if (anyChildDeclaresIdeas) {
+      const coveredByChildren = new Set([
+        ...parent.childrenIds.flatMap((cid) => state.cells[cid]?.coveredIdeaIds ?? []),
+        ...resolvedChildren.flatMap((c) => c.coveredIdeaIds),
+      ]);
+      const missingIdeaIds = parent.coveredIdeaIds.filter((id) => !coveredByChildren.has(id));
+      if (missingIdeaIds.length > 0) {
+        return {
+          ok: false,
+          error: { _tag: "UncoveredParentIdeas", cellId: input.cellId, missingIdeaIds },
+        };
+      }
+    }
+  }
+
   const nextCells: Record<string, GoldStandardCell> = { ...state.cells };
   const childIds: Array<string> = [];
-  for (const [index, child] of input.children.entries()) {
-    const childId = child.id ?? `${input.cellId}.${parent.childrenIds.length + index + 1}`;
-    childIds.push(childId);
-    nextCells[childId] = {
-      id: childId,
+  for (const child of resolvedChildren) {
+    childIds.push(child.childId);
+    nextCells[child.childId] = {
+      id: child.childId,
       parentId: input.cellId,
       depth: parent.depth + 1,
       claim: child.claim,
-      summary: child.summary ?? "",
+      summary: child.summary,
       status: "pending",
       decision: null,
       routes: [],
+      history: [],
       childrenIds: [],
+      coveredIdeaIds: child.coveredIdeaIds,
       evidencePaths: [],
     };
   }
@@ -460,9 +791,8 @@ export function decomposeGoldStandardCell(
 }
 
 /**
- * Bottom-up biological anabolism: recomposes a parent cell ONLY once EVERY
- * child cell is verified, and requires the recomposed synthesis to pass the
- * exact same 3-route composite + constituent homomorphism invariant.
+ * Bottom-up recomposition: synthesizes a parent cell ONLY once EVERY child cell
+ * is verified, and subjects the synthesis to the same blind 3-route decision gate.
  */
 export function recomposeGoldStandardCell(
   state: GoldStandardRunState,
@@ -480,6 +810,10 @@ export function recomposeGoldStandardCell(
   const parent = state.cells[input.cellId];
   if (parent === undefined) {
     return { ok: false, error: { _tag: "CellNotFound", cellId: input.cellId } };
+  }
+  const trimmedSummary = input.synthesizedSummary.trim();
+  if (trimmedSummary.length === 0) {
+    return { ok: false, error: { _tag: "EmptySummary", cellId: input.cellId } };
   }
   if (parent.childrenIds.length === 0) {
     return { ok: false, error: { _tag: "NoChildrenToRecompose", cellId: input.cellId } };
@@ -501,7 +835,7 @@ export function recomposeGoldStandardCell(
     ok: true,
     value: applyCellEvaluation(state, parent, {
       cellId: input.cellId,
-      summary: input.synthesizedSummary,
+      summary: trimmedSummary,
       decisionInput: input.decisionInput,
       evidencePaths: input.evidencePaths,
       now: input.now,
@@ -509,7 +843,7 @@ export function recomposeGoldStandardCell(
   };
 }
 
-function normalizeAuditPath(raw: string): string {
+export function normalizeAuditPath(raw: string): string {
   const trimmed = raw.trim().replaceAll("\\", "/");
   if (trimmed.length === 0) return "";
   const absolute = trimmed.startsWith("/");
@@ -532,69 +866,92 @@ function normalizeAuditPath(raw: string): string {
   return resolved.join("/");
 }
 
-function pathsOverlap(left: string, right: string): boolean {
+export function auditPathsOverlap(left: string, right: string): boolean {
   if (left === right) return true;
   if (left === "/" || right === "/") return left.startsWith("/") && right.startsWith("/");
   return left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
 }
 
-const GOOGLE_CHEMICAL_ELEMENTS: ReadonlySet<ChemicalElement> = new Set(["H", "He", "C", "Ne"]);
-const ANTHROPIC_CATALYST_ELEMENTS: ReadonlySet<ChemicalElement> = new Set(["Fable", "Opus"]);
+const GOOGLE_TIERS: ReadonlySet<GoldStandardTier> = new Set(["H", "He", "C", "Ne"]);
+const ANTHROPIC_CATALYSTS: ReadonlySet<GoldStandardTier> = new Set(["Fable", "Opus"]);
 
-/** Requires both periodic-table Google elements and cross-family Anthropic catalysts. */
-export function hasCrossFamilyElements(elements: ReadonlyArray<ChemicalElement>): boolean {
-  const hasGoogle = elements.some((element) => GOOGLE_CHEMICAL_ELEMENTS.has(element));
-  const hasAnthropic = elements.some((element) => ANTHROPIC_CATALYST_ELEMENTS.has(element));
+/** Requires both periodic-table Google tiers and cross-family Anthropic catalysts. */
+export function hasCrossFamilyTiers(tiers: ReadonlyArray<GoldStandardTier>): boolean {
+  const hasGoogle = tiers.some((tier) => GOOGLE_TIERS.has(tier));
+  const hasAnthropic = tiers.some((tier) => ANTHROPIC_CATALYSTS.has(tier));
   return hasGoogle && hasAnthropic;
 }
 
 /**
- * Proves zero-contamination isolation between Audit Side 1 (raw recording /
- * user prompt truth) and Audit Side 2 (worker output / disk verification),
- * including POSIX `..` normalization and bidirectional directory containment.
+ * Checks Side 1 vs Side 2 path disjointness (including POSIX `..` normalization
+ * and bidirectional directory containment) alongside real child-thread activity checks.
  */
 export function verifyAuditIsolation(input: {
   readonly side1Inputs: ReadonlyArray<string>;
   readonly side2Inputs: ReadonlyArray<string>;
-  readonly side1Elements: ReadonlyArray<ChemicalElement>;
-  readonly side2Elements: ReadonlyArray<ChemicalElement>;
-}): IsolationAttestation {
+  readonly side1Tiers: ReadonlyArray<GoldStandardTier>;
+  readonly side2Tiers: ReadonlyArray<GoldStandardTier>;
+  readonly childChecks?: ReadonlyArray<ChildThreadActivityCheck> | undefined;
+  readonly verifiedFromChildThreads?: boolean | undefined;
+}): IsolationCheck {
   const side1 = input.side1Inputs.map(normalizeAuditPath).filter((p) => p.length > 0);
   const side2 = input.side2Inputs.map(normalizeAuditPath).filter((p) => p.length > 0);
-  const overlapping = side2.filter((s2) => side1.some((s1) => pathsOverlap(s1, s2)));
+  const overlapping = side2.filter((s2) => side1.some((s1) => auditPathsOverlap(s1, s2)));
+  const childChecks = [...(input.childChecks ?? [])];
+  const allChildrenIsolated = childChecks.every(
+    (check) => check.isolated && check.forbiddenHits.length === 0,
+  );
+  const verifiedFromChildThreads =
+    input.verifiedFromChildThreads === true && childChecks.length > 0 && allChildrenIsolated;
   return {
     side1Inputs: side1,
     side2Inputs: side2,
     overlappingInputs: overlapping,
-    disjoint: side1.length > 0 && side2.length > 0 && overlapping.length === 0,
-    side1Elements: [...input.side1Elements],
-    side2Elements: [...input.side2Elements],
+    disjoint:
+      side1.length > 0 && side2.length > 0 && overlapping.length === 0 && allChildrenIsolated,
+    side1Tiers: [...input.side1Tiers],
+    side2Tiers: [...input.side2Tiers],
+    verifiedFromChildThreads,
+    childChecks,
   };
 }
 
 /**
- * Immune-system Audit-of-Auditing: verifies structural completeness of the
- * decomposition/recomposition tree, fast understanding consensus, cross-family
- * zero-contamination isolation, mandatory canary, real-time receipts, and
- * zero lost ideas before marking a run `proved`.
+ * Audit-of-Auditing: verifies pinned ground-truth source capture, fast
+ * understanding consensus, complete decomposition/recomposition tree, blind
+ * calibrated cross-family votes, real child-thread isolation, non-empty
+ * real-time receipts, zero pending ideas, canary detection, and an independent
+ * blind meta-auditor verdict before marking a run `verified`.
  */
 export function runAuditOfAuditing(
   state: GoldStandardRunState,
   input: {
-    readonly isolation?: IsolationAttestation | undefined;
+    readonly isolation?: IsolationCheck | undefined;
     readonly canary?: CanaryCheck | undefined;
+    readonly metaAuditor?: MetaAuditorVerdict | undefined;
     readonly now: IsoDateTime;
   },
 ): { readonly state: GoldStandardRunState; readonly report: MetaAuditReport } {
   const isolation = input.isolation ?? state.isolation;
   const canary = input.canary ?? state.canary;
+  const metaAuditor = input.metaAuditor ?? state.metaAuditor;
   const cells = Object.values(state.cells);
   const violations: Array<string> = [];
 
+  const sourceCaptured =
+    state.source !== null &&
+    (state.source.messages.length > 0 || state.source.recordingSlices.length > 0);
+  if (!sourceCaptured) {
+    violations.push(
+      "Missing pinned user messages or recording slice in source snapshot (Question B needs ground truth).",
+    );
+  }
+
   let verifiedCells = 0;
   let maxDepthReached = 0;
+  let allRoutesBlindAndCalibrated = cells.length > 0;
+  const routeWitnessThreads = new Set<ThreadId>();
 
-  // Reachability walk from root prevents orphaned cells.
   const reachable = new Set<string>();
   const stack: Array<string> = [state.rootCellId];
   while (stack.length > 0) {
@@ -615,6 +972,9 @@ export function runAuditOfAuditing(
     if (cell.depth > maxDepthReached) {
       maxDepthReached = cell.depth;
     }
+    if (cell.summary.trim().length === 0) {
+      violations.push(`Cell ${cell.id} has an empty summary.`);
+    }
     if (cell.status === "verified" && cell.decision?._tag === "Agreed") {
       verifiedCells += 1;
     } else {
@@ -634,6 +994,15 @@ export function runAuditOfAuditing(
       }
     }
     if (cell.routes.length === 3) {
+      for (const route of cell.routes) {
+        routeWitnessThreads.add(route.witnessThreadId);
+        if (route.compositeWitnessThreadId !== undefined) {
+          routeWitnessThreads.add(route.compositeWitnessThreadId);
+        }
+        if (!route.compositeAskedBlind || !route.calibrationPassed) {
+          allRoutesBlindAndCalibrated = false;
+        }
+      }
       const recheck = evaluateTriRouteDecision({
         predicateA: state.predicateA,
         predicateB: state.predicateB,
@@ -641,9 +1010,11 @@ export function runAuditOfAuditing(
         routes: [cell.routes[0]!, cell.routes[1]!, cell.routes[2]!],
       });
       if (recheck._tag !== "Agreed") {
+        allRoutesBlindAndCalibrated = false;
         violations.push(`Cell ${cell.id} failed tri-route re-verification (${recheck.reason}).`);
       }
     } else {
+      allRoutesBlindAndCalibrated = false;
       violations.push(`Cell ${cell.id} is missing 3 recorded route votes.`);
     }
   }
@@ -654,10 +1025,11 @@ export function runAuditOfAuditing(
   }
 
   const understandingComplete =
-    state.understanding !== null && state.understanding.scoutModels.length >= 2;
+    state.readings.length >= 1 &&
+    state.readings.every((reading) => reading.scoutReports.length >= 2);
   if (!understandingComplete) {
     violations.push(
-      "Fast understanding-mode consensus with at least 2 scout models is required before proof.",
+      "Fast understanding-mode consensus with at least 2 witnessed scouts is required before verification.",
     );
   }
 
@@ -665,38 +1037,51 @@ export function runAuditOfAuditing(
   if (!isolationDisjoint) {
     violations.push(
       isolation === null
-        ? "Missing Side-1 vs Side-2 zero-contamination isolation attestation."
-        : `Side-1 and Side-2 shared inputs: ${isolation.overlappingInputs.join(", ") || "empty input set"}.`,
+        ? "Missing Side-1 vs Side-2 isolation check."
+        : `Side-1 and Side-2 isolation failed: ${isolation.overlappingInputs.join(", ") || "empty inputs or contaminated child thread"}.`,
+    );
+  }
+
+  const isolationVerifiedFromThreads = isolation?.verifiedFromChildThreads === true;
+  if (!isolationVerifiedFromThreads) {
+    violations.push(
+      "Isolation must be verified from actual child-thread tool/file activity, not self-reported strings alone.",
     );
   }
 
   const crossFamilyVerified =
     isolation !== null &&
-    hasCrossFamilyElements(isolation.side1Elements) &&
-    hasCrossFamilyElements(isolation.side2Elements);
+    hasCrossFamilyTiers(isolation.side1Tiers) &&
+    hasCrossFamilyTiers(isolation.side2Tiers);
   if (!crossFamilyVerified) {
     violations.push(
       "Both Side 1 and Side 2 require cross-family verification (Google periodic tier + Anthropic Fable/Opus).",
     );
   }
 
-  const canaryPassed = canary !== null && canary.passed;
+  const canaryPassed = canary !== null && canary.passed && canary.detectedBy.length >= 1;
   if (!canaryPassed) {
     violations.push(
       canary === null
-        ? "Missing required canary audit check."
-        : `Canary audit check failed: ${canary.description}`,
+        ? "Missing required calibration/canary audit check."
+        : `Canary audit check failed or lacked detectors: ${canary.description}`,
     );
   }
 
-  let receiptsFresh = true;
-  for (const receipt of state.receipts ?? []) {
+  const receiptsCount = state.receipts.length;
+  let receiptsFresh = receiptsCount > 0;
+  if (receiptsCount === 0) {
+    violations.push(
+      "At least one real-time server-stamped receipt is required before verification.",
+    );
+  }
+  for (const receipt of state.receipts) {
     const capturedMs = Date.parse(receipt.capturedAt);
-    const uploadedMs = Date.parse(receipt.uploadedAt);
-    const lagMs = uploadedMs - capturedMs;
+    const recordedMs = Date.parse(receipt.recordedAt);
+    const lagMs = recordedMs - capturedMs;
     if (
       !Number.isFinite(capturedMs) ||
-      !Number.isFinite(uploadedMs) ||
+      !Number.isFinite(recordedMs) ||
       lagMs < 0 ||
       lagMs > receipt.maxLagSeconds * 1000
     ) {
@@ -707,27 +1092,56 @@ export function runAuditOfAuditing(
     }
   }
 
-  for (const idea of state.ideas ?? []) {
+  const ideasTotal = state.ideas.length;
+  let ideasHandled = 0;
+  for (const idea of state.ideas) {
     if (idea.status === "pending") {
       violations.push(`Captured idea ${idea.id} is still unhandled (status=pending).`);
     } else if (idea.status === "verified" && idea.cellId !== undefined) {
       if (state.cells[idea.cellId]?.status !== "verified") {
         violations.push(`Idea ${idea.id} points to unverified cell ${idea.cellId}.`);
+      } else {
+        ideasHandled += 1;
       }
+    } else {
+      ideasHandled += 1;
     }
+  }
+
+  const metaAuditorDistinct =
+    metaAuditor !== null &&
+    metaAuditor.witnessThreadId !== state.threadId &&
+    !routeWitnessThreads.has(metaAuditor.witnessThreadId);
+  const metaAuditorPassed = metaAuditor !== null && metaAuditor.passed && metaAuditorDistinct;
+  if (!metaAuditorPassed) {
+    violations.push(
+      metaAuditor === null
+        ? "Missing independent blind meta-auditor verdict."
+        : !metaAuditorDistinct
+          ? "Meta-auditor must run in a fresh child thread distinct from the parent and route judges."
+          : `Independent meta-auditor rejected the run: ${metaAuditor.findings.join("; ") || "failed audit"}.`,
+    );
   }
 
   const passed = violations.length === 0;
   const report: MetaAuditReport = {
     passed,
+    sourceCaptured,
     totalCells: cells.length,
     verifiedCells,
     maxDepthReached,
-    isolationDisjoint,
     understandingComplete,
+    readingCount: state.readings.length,
+    allRoutesBlindAndCalibrated,
+    isolationDisjoint,
+    isolationVerifiedFromThreads,
     crossFamilyVerified,
+    receiptsCount,
     receiptsFresh,
+    ideasTotal,
+    ideasHandled,
     canaryPassed,
+    metaAuditorPassed,
     violations,
     auditedAt: input.now,
   };
@@ -736,11 +1150,46 @@ export function runAuditOfAuditing(
     report,
     state: {
       ...state,
-      phase: passed ? "proved" : "meta_auditing",
+      phase: passed ? "verified" : "meta_auditing",
       isolation,
       canary,
+      metaAuditor,
       metaAudit: report,
       updatedAt: input.now,
     },
+  };
+}
+
+/** Projects a run state into the compact wire summary streamed to all T3 clients. */
+export function summarizeGoldStandardRun(run: GoldStandardRunState): GoldStandardRunSummary {
+  const cells = Object.values(run.cells);
+  const root = run.cells[run.rootCellId];
+  let verifiedCells = 0;
+  let mitosisCells = 0;
+  let maxDepthReached = 0;
+  for (const cell of cells) {
+    if (cell.status === "verified") verifiedCells += 1;
+    if (cell.status === "mitosis") mitosisCells += 1;
+    if (cell.depth > maxDepthReached) maxDepthReached = cell.depth;
+  }
+  const ideasHandled = run.ideas.filter((idea) => idea.status !== "pending").length;
+  return {
+    runId: run.runId,
+    threadId: run.threadId,
+    phase: run.phase,
+    verified: run.phase === "verified" && run.metaAudit?.passed === true,
+    rootClaim: root?.claim ?? "",
+    rootSummary: root?.summary ?? "",
+    totalCells: cells.length,
+    verifiedCells,
+    mitosisCells,
+    maxDepthReached,
+    readingCount: run.readings.length,
+    consensusQuestions: run.understanding?.consensusQuestions ?? [],
+    ideasTotal: run.ideas.length,
+    ideasHandled,
+    receiptsCount: run.receipts.length,
+    violations: run.metaAudit?.violations ?? [],
+    updatedAt: run.updatedAt,
   };
 }

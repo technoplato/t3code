@@ -57,18 +57,17 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             predicateB: input.predicateB,
             compositePredicate: input.compositePredicate,
             maxDepth: input.maxDepth,
+            recordingSlices: input.recordingSlices,
             ideas: input.ideas,
             reset: input.reset,
           });
         }
         case "understand": {
           const runId = yield* requireField(input.runId, "runId", "understand");
-          const summary = yield* requireField(input.summary, "summary", "understand");
           return yield* service.understand(scope, {
             runId,
-            scoutModels: input.scoutModels ?? [],
-            questions: input.questions ?? [],
-            summary,
+            scoutReports: input.scoutReports,
+            summary: input.summary,
             ideas: input.ideas,
           });
         }
@@ -76,12 +75,11 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
           const runId = yield* requireField(input.runId, "runId", "evaluate");
           const cellId = yield* requireField(input.cellId, "cellId", "evaluate");
           const summary = yield* requireField(input.summary, "summary", "evaluate");
-          const routes = yield* requireField(input.routes, "routes", "evaluate");
           return yield* service.evaluate(scope, {
             runId,
             cellId,
             summary,
-            routes,
+            routes: input.routes,
             evidencePaths: input.evidencePaths,
             ideas: input.ideas,
             receipts: input.receipts,
@@ -102,12 +100,11 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             "synthesizedSummary",
             "recompose",
           );
-          const routes = yield* requireField(input.routes, "routes", "recompose");
           return yield* service.recompose(scope, {
             runId,
             cellId,
             synthesizedSummary,
-            routes,
+            routes: input.routes,
             evidencePaths: input.evidencePaths,
             ideas: input.ideas,
             receipts: input.receipts,
@@ -120,8 +117,8 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             runId,
             side1Inputs: input.side1Inputs,
             side2Inputs: input.side2Inputs,
-            side1Elements: input.side1Elements,
-            side2Elements: input.side2Elements,
+            side1Tiers: input.side1Tiers,
+            side2Tiers: input.side2Tiers,
             canary: input.canary,
             ideas: input.ideas,
             receipts: input.receipts,

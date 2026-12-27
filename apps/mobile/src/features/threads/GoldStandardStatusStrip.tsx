@@ -1,0 +1,82 @@
+import { useAtomValue } from "@effect/atom-react";
+import { buildGoldStandardStatusBadge } from "@t3tools/client-runtime/interaction-mode";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { msg, useMessages } from "gt-react-native";
+import { View } from "react-native";
+
+import { AppText } from "../../components/ui/AppText";
+import { serverEnvironment } from "../../state/server";
+import { useComposerDraftSettings } from "../../state/use-composer-drafts";
+
+/** Compact Gold Standard mode & live verification status strip above the Mobile composer (A3, B15). */
+export function GoldStandardStatusStrip(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly threadKey: string;
+  readonly threadInteractionMode: ProviderInteractionMode;
+  readonly isRunning: boolean;
+  readonly hasAssistantReply: boolean;
+}) {
+  const m = useMessages();
+  const draftSettings = useComposerDraftSettings(props.threadKey);
+  const interactionMode = draftSettings.interactionMode ?? props.threadInteractionMode;
+  const result = useAtomValue(
+    serverEnvironment.goldStandardThreadRun({
+      environmentId: props.environmentId,
+      input: { threadId: props.threadId },
+    }),
+  );
+  const run = AsyncResult.getOrElse(result, () => null)?.summary ?? null;
+  const badge = buildGoldStandardStatusBadge({
+    interactionMode,
+    isRunning: props.isRunning,
+    hasAssistantReply: props.hasAssistantReply,
+    run,
+  });
+  if (!badge.visible) return null;
+
+  const title = badge.unproved
+    ? m(msg("Gold Standard · Unproved"))
+    : badge.verified
+      ? m(msg("Gold Standard · Verified"))
+      : m(msg("Gold Standard · Active"));
+
+  const detailParts: Array<string> = [];
+  if (badge.phase !== null) detailParts.push(badge.phase.replaceAll("_", " "));
+  if (badge.cellsLabel !== null) detailParts.push(`${badge.cellsLabel} cells`);
+  if (badge.ideasLabel !== null) detailParts.push(`${badge.ideasLabel} ideas`);
+  if (run?.consensusQuestions[0]?.question) {
+    detailParts.push(`Q: ${run.consensusQuestions[0].question}`);
+  } else if (badge.unproved && run === null) {
+    detailParts.push(m(msg("Turn ended without a verified Gold Standard run")));
+  } else if (run?.violations[0]) {
+    detailParts.push(run.violations[0]);
+  }
+
+  return (
+    <View
+      className={
+        badge.unproved
+          ? "mx-4 mb-2 rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-2"
+          : "mx-4 mb-2 rounded-xl border border-border bg-surface-elevated px-3 py-2"
+      }
+    >
+      <AppText
+        textRole="caption1"
+        className={
+          badge.unproved ? "font-semibold text-amber-600" : "font-semibold text-foreground"
+        }
+        numberOfLines={1}
+      >
+        {title}
+      </AppText>
+      {detailParts.length > 0 ? (
+        <AppText textRole="caption2" className="mt-0.5 text-foreground-muted" numberOfLines={2}>
+          {detailParts.join(" · ")}
+        </AppText>
+      ) : null}
+    </View>
+  );
+}

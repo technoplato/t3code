@@ -451,6 +451,7 @@ export function useComposerSend(input: ComposerSendInput) {
     composerRef,
     promptRef,
     runtimeMode,
+    interactionMode,
     startFromOrigin,
     worktreeRepositories,
     resetLocalDispatch,
@@ -980,7 +981,7 @@ export function useComposerSend(input: ComposerSendInput) {
         composerThreadContexts.length > 0 ||
         composerEnvironmentContexts.length > 0,
     });
-    if (goldSubmission.kind === "toggle-only" && multipleModelSelections === null) {
+    if (goldSubmission.kind === "toggle-only") {
       const nextMode = goldSubmission.nextMode;
       onInteractionModeChange?.(nextMode);
       clearComposerDraftContent(composerDraftTarget);

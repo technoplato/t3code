@@ -3,6 +3,9 @@ import {
   resolveComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { showAlert } from "../platform/native.ts";
+import { m } from "../i18n/messages.ts";
+import { msg } from "gt-i18n";
 import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
@@ -422,6 +425,11 @@ export function sendMessage(
   if (goldSubmission.kind === "toggle-only") {
     setComposerInteractionMode(input, goldSubmission.nextMode);
     input.onSent?.();
+    void showAlert(
+      goldSubmission.nextMode === "gold-standard"
+        ? m(msg("Gold Standard mode enabled"))
+        : m(msg("Gold Standard mode turned off")),
+    );
     return Promise.resolve(null);
   }
   const effectiveText = goldSubmission.text;
