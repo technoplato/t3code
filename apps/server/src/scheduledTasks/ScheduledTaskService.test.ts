@@ -1847,3 +1847,73 @@ it.effect(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect(
+  "refuses saving a scheduled task with interactionMode gold-standard while goldStandardEnabled is off, and downgrades preexisting gold-standard tasks on run (#4313)",
+  () =>
+    Effect.gen(function* () {
+      const launchedModes = yield* Ref.make<Array<string>>([]);
+      const sql = yield* SqlClient.SqlClient;
+      const layer = makeScheduledTaskServiceLayer({
+        sql,
+        scheduler: { register: () => Effect.void },
+        decorateLaunch: (real) => ({
+          ...real,
+          launch: (input) =>
+            Ref.update(launchedModes, (all) => [...all, input.interactionMode]).pipe(
+              Effect.as(makeStubLaunchResult(ThreadId.make("thread:gold-sched-run"), input)),
+            ),
+        }),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const refused = yield* service
+          .upsert({
+            id: ScheduledTaskId.make("task:gold-blocked"),
+            title: "Blocked gold schedule",
+            prompt: "Should not be saved with gold-standard.",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60_000 },
+            projectId: ProjectId.make("project:gold-sched"),
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "gold-standard",
+          })
+          .pipe(Effect.flip);
+        assert.isTrue(isScheduledTaskError(refused));
+        assert.include(refused.message.toLowerCase(), "gold standard");
+        const savedRows = yield* sql<{ readonly task_id: string }>`
+          SELECT task_id FROM scheduled_tasks WHERE interaction_mode = 'gold-standard'
+        `;
+        assert.deepEqual(savedRows, []);
+
+        // Preexisting task saved while switch was on MUST launch with "default" once switch is off.
+        const now = "2026-12-27T00:00:00.000Z";
+        yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+          task_id: "task:gold-preexisting",
+          title: "Preexisting gold task",
+          prompt: "Run downgraded",
+          enabled: 1,
+          schedule_json: '{"type":"interval","everyMs":60000}',
+          project_id: "project:gold-sched",
+          thread_id: null,
+          workspace_strategy_json: '{"type":"root"}',
+          model_selection_json: '{"instanceId":"codex","model":"gpt-5.4"}',
+          runtime_mode: "full-access",
+          interaction_mode: "gold-standard",
+          created_by: "user",
+          creation_source: "web",
+          created_at: now,
+          updated_at: now,
+          next_run_at: null,
+          last_run_at: null,
+          last_run_status: "never",
+          last_run_error: null,
+          run_count: 0,
+        })}`;
+        yield* service.runNow({ id: ScheduledTaskId.make("task:gold-preexisting") });
+        assert.deepEqual(yield* Ref.get(launchedModes), ["default"]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

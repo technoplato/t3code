@@ -133,6 +133,26 @@ it("starts a subagent child with none of the parent's issue links", () => {
   assert.deepStrictEqual(child.issues ?? [], []);
 });
 
+it("never copies parent interactionMode gold-standard onto a subagent child thread (#4313)", () => {
+  const parent: OrchestrationV2AppThread = {
+    ...makeParentThread(),
+    interactionMode: "gold-standard",
+  };
+  const child = makeSubagentChildThread({
+    parentThread: parent,
+    childThreadId: ThreadId.make("thread:subagent-child-gold"),
+    parentNodeId: NodeId.make("node:delegated-task-gold"),
+    activeProviderThreadId: null,
+    providerInstanceId: parentProviderInstanceId,
+    modelSelection: parentModelSelection,
+    title: "Child of gold parent",
+    now: childCreatedAt,
+    createdBy: "agent",
+    creationSource: "mcp",
+  });
+  assert.strictEqual(child.interactionMode, "default");
+});
+
 it("truncates long subagent titles at a grapheme boundary", () => {
   const title = subagentThreadTitle({
     parentTitle: "Parent",
