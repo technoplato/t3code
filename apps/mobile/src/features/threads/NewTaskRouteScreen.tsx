@@ -46,6 +46,7 @@ import { useWorkspaceState } from "../../state/workspace";
 
 import { useIncomingShare } from "../sharing/IncomingShareProvider";
 import { useNewTaskFlow } from "./new-task-flow-provider";
+import { pickedProjectThread, startsFresh } from "./new-thread-chooser";
 import {
   filterProjectScopes,
   getProjectScopeSelectionTarget,
@@ -194,10 +195,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const routeDraftId = Array.isArray(route.params?.draftId)
     ? route.params.draftId[0]
     : route.params?.draftId;
-  const rawStartFresh = Array.isArray(route.params?.startFresh)
-    ? route.params.startFresh[0]
-    : route.params?.startFresh;
-  const startFresh = rawStartFresh === true || rawStartFresh === "1";
+  const startFresh = startsFresh(route.params?.startFresh);
   const incomingShareSubtitle = incomingShare
     ? incomingShare.attachments.length === 0
       ? gt`Choose a project for what you shared`
@@ -304,18 +302,15 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       return;
     }
     const draftId = retargeted ? routeDraftId : undefined;
-    selectDetail({
-      name: "Thread",
-      params: {
-        draft: {
-          ...(startFresh ? { requestId: uuidv4() } : {}),
-          environmentId: String(project.environmentId),
-          projectId: String(project.id),
-          draftId,
-          incomingShareId: incomingShare?.id,
-        },
-      },
-    });
+    selectDetail(
+      pickedProjectThread({
+        project,
+        startFresh,
+        newRequestId: uuidv4,
+        draftId,
+        incomingShareId: incomingShare?.id,
+      }),
+    );
   }
 
   function chooseProject(project: EnvironmentProject): void {

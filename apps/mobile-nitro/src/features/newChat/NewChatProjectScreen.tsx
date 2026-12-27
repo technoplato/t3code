@@ -26,7 +26,12 @@ import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { type NewChatDraft, newChatDraftAtom, updateNewChat } from "../../state/newChat.ts";
+import {
+  type NewChatDraft,
+  newChatDraftAtom,
+  selectNewChatProject,
+  updateNewChat,
+} from "../../state/newChat.ts";
 import { readNewThreadProject } from "../../state/newThreadProject.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { projectEnvironment } from "../../state/projects.ts";
@@ -202,12 +207,7 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
     pendingScratchRef.current?.abort();
     pendingScratchRef.current = null;
     dismissKeyboard();
-    updateNewChat({
-      environmentId: project.environmentId,
-      projectId: project.id,
-      baseBranch: null,
-      repositories: null,
-    });
+    selectNewChatProject(project.environmentId, project.id);
     finishPicking();
   };
   const startScratch = async () => {

@@ -27,6 +27,7 @@ import {
   environmentThreadShells,
   sendMessage,
 } from "../../state/threads.ts";
+import { NEW_CHAT_FROM_OUTSIDE } from "../shortcuts/appShortcuts.ts";
 import { buildIntentCatalog, type IntentCatalogSource } from "./intentCatalog.ts";
 
 const CATALOG_PUBLISH_DELAY_MS = 1_000;
@@ -128,7 +129,7 @@ async function perform(request: IntentRequest, expiresAt: number | undefined): P
   const expired = () => expiresAt !== undefined && Date.now() >= expiresAt;
   switch (request.action) {
     case "openNewThread": {
-      openAppLink({ kind: "new-chat", chooseProject: true });
+      openAppLink(NEW_CHAT_FROM_OUTSIDE);
       return { ok: true };
     }
     case "openThread": {

@@ -1,9 +1,8 @@
-import { parseAppLink } from "../../navigation/appLinks.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { unreadNotificationCountAtom } from "../../state/unreadNotifications.ts";
-import { buildAppShortcutItems, NEW_CHAT_SHORTCUT_HREF, shortcutHref } from "./appShortcuts.ts";
+import { buildAppShortcutItems, shortcutLink } from "./appShortcuts.ts";
 
 const INITIAL_SHORTCUT_SYNC_DELAY_MS = 800;
 
@@ -22,12 +21,7 @@ export function installAppShortcuts(): () => void {
   const platform = t3Platform();
   try {
     platform.setAppShortcutListener((rawHref) => {
-      const href = shortcutHref(rawHref);
-      if (href === null) return;
-      const link =
-        href === NEW_CHAT_SHORTCUT_HREF
-          ? ({ kind: "new-chat", chooseProject: true } as const)
-          : parseAppLink(href);
+      const link = shortcutLink(rawHref);
       if (link !== null) openAppLink(link);
     });
   } catch {}

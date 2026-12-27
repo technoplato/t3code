@@ -2,9 +2,10 @@ import type { AppShortcutItem } from "app-t3platform";
 import { msg } from "gt-i18n";
 
 import { m, type MessageResolver } from "../../i18n/messages.ts";
+import { parseAppLink, type AppLink } from "../../navigation/appLinks.ts";
 
 const NEW_CHAT_SHORTCUT_ID = "new-task";
-export const NEW_CHAT_SHORTCUT_HREF = "/new";
+const NEW_CHAT_SHORTCUT_HREF = "/new";
 const QUOTA_SHORTCUT_ID = "usage";
 const QUOTA_SHORTCUT_HREF = "/settings/usage?tab=limits";
 const LEGACY_USAGE_SHORTCUT_HREF = "/settings/usage";
@@ -28,6 +29,19 @@ export function shortcutHref(href: string | null | undefined): string | null {
     THREAD_SHORTCUT_HREF_PATTERN.test(trimmed)
     ? trimmed
     : null;
+}
+
+/** New chat from outside the app (icon, shortcut, control): the project chooser comes first. */
+export const NEW_CHAT_FROM_OUTSIDE = {
+  kind: "new-chat",
+  chooseProject: true,
+} as const satisfies AppLink;
+
+/** Where a quick action goes, or null for a path the app icon may not open. */
+export function shortcutLink(rawHref: string | null | undefined): AppLink | null {
+  const href = shortcutHref(rawHref);
+  if (href === null) return null;
+  return href === NEW_CHAT_SHORTCUT_HREF ? NEW_CHAT_FROM_OUTSIDE : parseAppLink(href);
 }
 
 /**
