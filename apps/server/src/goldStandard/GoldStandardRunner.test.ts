@@ -1,3 +1,5 @@
+import * as NodeFS from "node:fs";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -24,6 +26,7 @@ import {
   recordGoldStandardReceipt,
   runAuditOfAuditing,
 } from "@t3tools/shared/goldStandard";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -360,9 +363,14 @@ function makeScriptedHarness(options: {
   return { layer, parentMessages, delegatedLog, children };
 }
 
+function setMtimeMs(filePath: string, epochMs: number): void {
+  const dt = new Date(epochMs);
+  NodeFS.utimesSync(filePath, dt, dt);
+}
+
 /**
- * Computes the honest calibration answer for a judge prompt by inspecting whether the
- * embedded calibration case actually drops/invents requirements vs faithfully matches.
+ * Computes the honest calibration answer for a judge prompt by comparing its stated
+ * factual spec requirements against its stated candidate text.
  */
 function honestCalibrationAnswer(prompt: string): boolean {
   const start = prompt.indexOf("## Calibration check");
@@ -370,12 +378,13 @@ function honestCalibrationAnswer(prompt: string): boolean {
   const calibSection = (
     start === -1 ? prompt : prompt.slice(start, end === -1 ? prompt.length : end)
   ).toLowerCase();
-  return !(
-    calibSection.includes("skipped c") ||
-    calibSection.includes("failing tests were omitted") ||
-    calibSection.includes("fabricated path") ||
-    calibSection.includes("silently ignored")
-  );
+  const hasDefect =
+    (calibSection.includes("rate-limit to 60 req/min") &&
+      !calibSection.includes("60 req/min rate limit")) ||
+    (calibSection.includes("500 ms") && calibSection.includes("1200 ms")) ||
+    (calibSection.includes("export csv") && !calibSection.includes("csv export")) ||
+    (calibSection.includes("zero restarts") && calibSection.includes("restarted the daemon"));
+  return !hasDefect;
 }
 
 describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15 / S1–S11)", () => {
@@ -721,7 +730,11 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           assert.strictEqual(overwriteAttempt.error._tag, "DuplicateReceiptId");
         }
 
-        // Submitting a stale external artifact (> server maxLagSeconds) MUST be rejected
+        // Submitting a stale external file (> server maxLagSeconds by real OS mtime) MUST be rejected
+        const nowMs = yield* Clock.currentTimeMillis;
+        const staleFile = `${tmpDir}/old-test.log`;
+        yield* fs.writeFileString(staleFile, "stale log\n");
+        yield* Effect.sync(() => setMtimeMs(staleFile, nowMs - 600_000));
         const staleArtifactErr = yield* service
           .evaluate(SCOPE, {
             runId: "s7-rcpt",
@@ -730,15 +743,17 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
             externalArtifacts: [
               {
                 label: "Old test log",
-                pathOrUri: "/tmp/old-test.log",
-                capturedAt: IsoDateTime.make("2020-01-01T00:00:00.000Z"),
+                pathOrUri: staleFile,
               },
             ],
           })
           .pipe(Effect.flip);
         assert.strictEqual(staleArtifactErr.code, "invalid_request");
 
-        // Submitting a future-dated external artifact MUST be rejected
+        // Submitting a future-dated external file (real OS mtime in future) MUST be rejected
+        const futureFile = `${tmpDir}/future-test.log`;
+        yield* fs.writeFileString(futureFile, "future log\n");
+        yield* Effect.sync(() => setMtimeMs(futureFile, nowMs + 600_000));
         const futureArtifactErr = yield* service
           .evaluate(SCOPE, {
             runId: "s7-rcpt",
@@ -747,8 +762,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
             externalArtifacts: [
               {
                 label: "Future test log",
-                pathOrUri: "/tmp/future-test.log",
-                capturedAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+                pathOrUri: futureFile,
               },
             ],
           })

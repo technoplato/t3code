@@ -64,7 +64,7 @@ function makeFakeRunner(options?: {
         },
         {
           scoutId: `scout-2-r${idx}`,
-          model: "gemini-4-hydrogen",
+          model: "claude-haiku-5-5",
           witnessThreadId: ThreadId.make(`thread:scout-h-${idx}`),
           understood: "Build real T3-driven Gold Standard Mode.",
           questions:
@@ -156,8 +156,10 @@ function makeFakeRunner(options?: {
         ],
         side1Tiers: ["He", "H", "Fable"],
         side2Tiers: ["Fable", "C", "Ne"],
-        side1Models: ["gemini-helium", "gemini-4-hydrogen", "claude-fable-5-2"],
+        side1Models: ["gemini-helium", "claude-haiku-5-5"],
         side2Models: ["claude-fable-5-2", "gemini-4-carbon", "gemini-4-neon"],
+        childSide1Paths: ["/audit/side1/source.md"],
+        childSide2Paths: ["/audit/side2/disk.md"],
         metaAuditor: {
           witnessThreadId: ThreadId.make("thread:meta-auditor-1"),
           model: "gemini-4-neon",

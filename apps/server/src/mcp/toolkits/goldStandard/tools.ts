@@ -22,7 +22,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const TierSpecSchema = Schema.Struct({
   tier: GoldStandardTier,
-  family: Schema.Literals(["google", "anthropic"]),
+  family: Schema.Literals(["google", "anthropic", "openai"]),
   atomicNumber: Schema.NullOr(Schema.Number),
   role: Schema.String,
   preferredModels: Schema.Array(Schema.String),
@@ -47,7 +47,7 @@ const GoldStandardChildSpec = Schema.Struct({
 
 const GoldStandardTool = Tool.make("t3_gold_standard", {
   description:
-    "Gold Standard Mode engine: init (pins human user messages & server-verified Scribe recording refs), understand (runs live light scouts & consensus), evaluate/recompose (seals & runs T3-driven 3-route blind P vs A/B cross-family judges with dynamic hidden calibration), decompose (recursive mitosis), audit (child-thread isolation + independent cross-family meta-auditor), status.",
+    "Gold Standard Mode engine: init (pins human user messages & server-verified Scribe recording refs), understand (runs live cross-family light scouts), evaluate/recompose (seals & runs T3-driven 3-route blind P vs A/B cross-family judges with typed outputSchema & runtime calibration), decompose (recursive mitosis), audit (child-thread isolation + independent cross-family meta-auditor), status.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "init",
@@ -62,9 +62,6 @@ const GoldStandardTool = Tool.make("t3_gold_standard", {
     threadId: Schema.optional(ThreadId),
     rootClaim: Schema.optional(TrimmedNonEmptyString),
     rootSummary: Schema.optional(Schema.String),
-    predicateA: Schema.optional(TrimmedNonEmptyString),
-    predicateB: Schema.optional(TrimmedNonEmptyString),
-    compositePredicate: Schema.optional(TrimmedNonEmptyString),
     maxDepth: Schema.optional(Schema.NullOr(PositiveInt)),
     recordingRefs: Schema.optional(Schema.Array(GoldStandardRecordingRef)),
     cellId: Schema.optional(TrimmedNonEmptyString),

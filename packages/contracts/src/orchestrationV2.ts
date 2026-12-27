@@ -4193,6 +4193,8 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    /** Asks the delegated child run for a result as data matching this JSON Schema. */
+    outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
     // Defaults to settled_only; fire-and-forget wakes require always, silent watchers use never.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "never"])),
     createdAt: Schema.optional(Schema.DateTimeUtc),

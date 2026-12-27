@@ -188,7 +188,9 @@ export type GoldStandardMutationError =
       readonly unverifiedChildren: ReadonlyArray<string>;
     }
   | { readonly _tag: "NoChildrenToRecompose"; readonly cellId: string }
-  | { readonly _tag: "DuplicateReceiptId"; readonly receiptId: string };
+  | { readonly _tag: "DuplicateReceiptId"; readonly receiptId: string }
+  | { readonly _tag: "DuplicateCandidateSummary"; readonly cellId: string }
+  | { readonly _tag: "RecomposeRequiresDecomposition"; readonly cellId: string };
 
 export type GoldStandardResult<A> =
   | { readonly ok: true; readonly value: A }
@@ -345,9 +347,6 @@ export function createGoldStandardRun(input: {
   readonly threadId: ThreadId;
   readonly rootClaim: string;
   readonly rootSummary?: string | undefined;
-  readonly predicateA?: string | undefined;
-  readonly predicateB?: string | undefined;
-  readonly compositePredicate?: string | undefined;
   readonly maxDepth?: number | null | undefined;
   readonly source?: GoldStandardSourceSnapshot | null | undefined;
   readonly ideas?: ReadonlyArray<GoldStandardIdea> | undefined;
@@ -379,9 +378,9 @@ export function createGoldStandardRun(input: {
     threadId: input.threadId,
     rootCellId,
     phase: "understanding",
-    predicateA: input.predicateA ?? DEFAULT_GOLD_STANDARD_PREDICATE_A,
-    predicateB: input.predicateB ?? DEFAULT_GOLD_STANDARD_PREDICATE_B,
-    compositePredicate: input.compositePredicate ?? DEFAULT_GOLD_STANDARD_COMPOSITE,
+    predicateA: DEFAULT_GOLD_STANDARD_PREDICATE_A,
+    predicateB: DEFAULT_GOLD_STANDARD_PREDICATE_B,
+    compositePredicate: DEFAULT_GOLD_STANDARD_COMPOSITE,
     maxDepth:
       input.maxDepth === undefined || input.maxDepth === null ? null : Math.max(1, input.maxDepth),
     source: input.source ?? null,
@@ -395,8 +394,82 @@ export function createGoldStandardRun(input: {
     canary: null,
     metaAuditor: null,
     metaAudit: null,
+    metaAuditHistory: [],
+    lastFailedAuditTargetDigest: null,
     createdAt: input.now,
     updatedAt: input.now,
+  };
+}
+
+/** Deterministic digest of a parent cell's verified children used to block recompose re-rolls. */
+export function computeChildrenDigest(
+  state: GoldStandardRunState,
+  parent: GoldStandardCell,
+): string {
+  return canonicalJsonDigest(
+    parent.childrenIds.map((id) => {
+      const child = state.cells[id];
+      return {
+        id,
+        status: child?.status ?? "missing",
+        summary: child?.summary ?? "",
+        attempts: child?.history.length ?? 0,
+      };
+    }),
+  );
+}
+
+/** Deterministic digest of the run state subject to meta-audit so identical fails cannot re-roll. */
+export function computeAuditTargetDigest(state: GoldStandardRunState): string {
+  return canonicalJsonDigest({
+    sourceDigest: state.source?.sourceDigest ?? null,
+    readingsCount: state.readings.length,
+    ideas: state.ideas,
+    cells: Object.values(state.cells)
+      .toSorted((a, b) => a.id.localeCompare(b.id))
+      .map((cell) => ({
+        id: cell.id,
+        status: cell.status,
+        summary: cell.summary,
+        childrenIds: cell.childrenIds,
+        attempts: cell.history.length,
+        evaluatedSourceDigest: cell.evaluatedSourceDigest ?? null,
+      })),
+  });
+}
+
+/**
+ * Re-opens previously verified cells when new human words arrive after verification
+ * while preserving full append-only attempt history so the thread never deadlocks (T7).
+ */
+export function reopenCellsForSourceChange(
+  state: GoldStandardRunState,
+  newSource: GoldStandardSourceSnapshot,
+  now: IsoDateTime,
+): GoldStandardRunState {
+  const nextCells: Record<string, GoldStandardCell> = {};
+  let reopenedAny = false;
+  for (const [id, cell] of Object.entries(state.cells)) {
+    if (cell.status === "verified" && cell.evaluatedSourceDigest !== newSource.sourceDigest) {
+      reopenedAny = true;
+      nextCells[id] = {
+        ...cell,
+        status: "pending",
+        decision: null,
+        routes: [],
+      };
+    } else {
+      nextCells[id] = cell;
+    }
+  }
+  return {
+    ...state,
+    source: newSource,
+    cells: nextCells,
+    phase: reopenedAny || state.phase === "verified" ? "executing" : state.phase,
+    metaAudit: null,
+    lastFailedAuditTargetDigest: null,
+    updatedAt: now,
   };
 }
 
@@ -839,6 +912,9 @@ export function recomposeGoldStandardCell(
   if (trimmedSummary.length === 0) {
     return { ok: false, error: { _tag: "EmptySummary", cellId: input.cellId } };
   }
+  if (parent.status === "verified") {
+    return { ok: false, error: { _tag: "CellAlreadyVerified", cellId: input.cellId } };
+  }
   if (parent.childrenIds.length === 0) {
     return { ok: false, error: { _tag: "NoChildrenToRecompose", cellId: input.cellId } };
   }
@@ -855,15 +931,60 @@ export function recomposeGoldStandardCell(
       },
     };
   }
+  const childrenDigest = computeChildrenDigest(state, parent);
+  // T4b: A failed recompose cannot be re-rolled until new child decomposition/verification occurs.
+  if (
+    parent.status === "mitosis" &&
+    parent.lastRecomposeChildrenDigest !== undefined &&
+    parent.lastRecomposeChildrenDigest === childrenDigest
+  ) {
+    return {
+      ok: false,
+      error: { _tag: "RecomposeRequiresDecomposition", cellId: input.cellId },
+    };
+  }
+  const candidateSha256 =
+    input.decisionInput.routes[0]?.candidateSha256 ??
+    canonicalJsonDigest({
+      cellId: input.cellId,
+      synthesizedSummary: trimmedSummary,
+      evidencePaths: input.evidencePaths ?? [],
+    });
+  if (
+    parent.history.some(
+      (attempt) =>
+        attempt.verdict._tag === "MitosisRequired" &&
+        (attempt.candidateSha256 === candidateSha256 || attempt.summary.trim() === trimmedSummary),
+    )
+  ) {
+    return {
+      ok: false,
+      error: { _tag: "DuplicateCandidateSummary", cellId: input.cellId },
+    };
+  }
+  const applied = applyCellEvaluation(state, parent, {
+    cellId: input.cellId,
+    summary: trimmedSummary,
+    decisionInput: input.decisionInput,
+    evidencePaths: input.evidencePaths,
+    now: input.now,
+  });
+  const updatedParent = applied.state.cells[input.cellId]!;
   return {
     ok: true,
-    value: applyCellEvaluation(state, parent, {
-      cellId: input.cellId,
-      summary: trimmedSummary,
-      decisionInput: input.decisionInput,
-      evidencePaths: input.evidencePaths,
-      now: input.now,
-    }),
+    value: {
+      verdict: applied.verdict,
+      state: {
+        ...applied.state,
+        cells: {
+          ...applied.state.cells,
+          [input.cellId]: {
+            ...updatedParent,
+            lastRecomposeChildrenDigest: childrenDigest,
+          },
+        },
+      },
+    },
   };
 }
 
@@ -958,24 +1079,41 @@ export function verifyAuditIsolation(input: {
   readonly side2Tiers: ReadonlyArray<GoldStandardTier>;
   readonly side1Models?: ReadonlyArray<string> | undefined;
   readonly side2Models?: ReadonlyArray<string> | undefined;
+  readonly childSide1Paths?: ReadonlyArray<string> | undefined;
+  readonly childSide2Paths?: ReadonlyArray<string> | undefined;
   readonly childChecks?: ReadonlyArray<ChildThreadActivityCheck> | undefined;
   readonly verifiedFromChildThreads?: boolean | undefined;
 }): IsolationCheck {
   const side1 = input.side1Inputs.map(normalizeAuditPath).filter((p) => p.length > 0);
   const side2 = input.side2Inputs.map(normalizeAuditPath).filter((p) => p.length > 0);
-  const overlapping = side2.filter((s2) => side1.some((s1) => auditPathsOverlap(s1, s2)));
+  const childSide1 = (input.childSide1Paths ?? [])
+    .map(normalizeAuditPath)
+    .filter((p) => p.length > 0);
+  const childSide2 = (input.childSide2Paths ?? [])
+    .map(normalizeAuditPath)
+    .filter((p) => p.length > 0);
+
+  const declaredOverlap = side2.filter((s2) => side1.some((s1) => auditPathsOverlap(s1, s2)));
+  const childOverlap = childSide2.filter((s2) =>
+    childSide1.some((s1) => auditPathsOverlap(s1.toLowerCase(), s2.toLowerCase())),
+  );
+  const overlapping = [...new Set([...declaredOverlap, ...childOverlap])];
+
   const childChecks = [...(input.childChecks ?? [])];
   const allChildrenIsolated = childChecks.every(
     (check) => check.isolated && check.forbiddenHits.length === 0,
   );
   const verifiedFromChildThreads =
-    input.verifiedFromChildThreads === true && childChecks.length > 0 && allChildrenIsolated;
+    input.verifiedFromChildThreads === true &&
+    childChecks.length > 0 &&
+    allChildrenIsolated &&
+    childOverlap.length === 0;
+  const hasRealEvidence = childChecks.length > 0 || (side1.length > 0 && side2.length > 0);
   return {
     side1Inputs: side1,
     side2Inputs: side2,
     overlappingInputs: overlapping,
-    disjoint:
-      side1.length > 0 && side2.length > 0 && overlapping.length === 0 && allChildrenIsolated,
+    disjoint: hasRealEvidence && overlapping.length === 0 && allChildrenIsolated,
     side1Tiers: [...input.side1Tiers],
     side2Tiers: [...input.side2Tiers],
     ...(input.side1Models === undefined ? {} : { side1Models: [...input.side1Models] }),
@@ -1009,14 +1147,22 @@ export function runAuditOfAuditing(
   const cells = Object.values(state.cells);
   const violations: Array<string> = [];
 
-  const verifiedSlices = (state.source?.recordingSlices ?? []).filter(
-    (slice) => slice.verifiedFromMirror && slice.lines.length > 0,
-  );
-  const sourceCaptured =
-    state.source !== null && (state.source.messages.length > 0 || verifiedSlices.length > 0);
+  // T1: Decision predicates are owned by T3 and cannot be swapped for trivial questions.
+  if (
+    state.predicateA !== DEFAULT_GOLD_STANDARD_PREDICATE_A ||
+    state.predicateB !== DEFAULT_GOLD_STANDARD_PREDICATE_B ||
+    state.compositePredicate !== DEFAULT_GOLD_STANDARD_COMPOSITE
+  ) {
+    violations.push(
+      "Non-canonical decision predicates detected; Gold Standard predicates are owned by T3.",
+    );
+  }
+
+  // T3: Real human messages on this thread are required ground truth (never recording-only cherry-pick).
+  const sourceCaptured = state.source !== null && state.source.messages.length > 0;
   if (!sourceCaptured) {
     violations.push(
-      "Missing pinned human user messages or server-verified recording slice in source snapshot (Question B needs ground truth).",
+      "Missing pinned human user messages on this thread (Question B requires Michael's own words).",
     );
   }
   for (const slice of state.source?.recordingSlices ?? []) {
@@ -1187,15 +1333,17 @@ export function runAuditOfAuditing(
     }
   }
 
+  const CONCRETE_OWNER_REF = /^(?:#\d+|https?:\/\/\S+|t3-thread:\/\/\S+)$/i;
   const ideasTotal = state.ideas.length;
   let ideasHandled = 0;
   for (const idea of state.ideas) {
     if (idea.status === "pending") {
       violations.push(`Captured idea ${idea.id} is still unhandled (status=pending).`);
     } else if (idea.status === "handed_off") {
-      if (!idea.ownerRef || idea.ownerRef.trim().length === 0) {
+      const ref = idea.ownerRef?.trim() ?? "";
+      if (ref.length === 0 || !CONCRETE_OWNER_REF.test(ref)) {
         violations.push(
-          `Handed-off idea ${idea.id} is missing a concrete ownerRef (issue or thread link).`,
+          `Handed-off idea ${idea.id} requires a concrete ownerRef (#issue, https://, or t3-thread:// link).`,
         );
       } else {
         ideasHandled += 1;
@@ -1260,6 +1408,8 @@ export function runAuditOfAuditing(
     auditedAt: input.now,
   };
 
+  const auditTargetDigest = computeAuditTargetDigest(state);
+
   return {
     report,
     state: {
@@ -1269,6 +1419,8 @@ export function runAuditOfAuditing(
       canary,
       metaAuditor,
       metaAudit: report,
+      metaAuditHistory: [...state.metaAuditHistory, report],
+      lastFailedAuditTargetDigest: passed ? null : auditTargetDigest,
       updatedAt: input.now,
     },
   };
@@ -1281,12 +1433,15 @@ export function summarizeGoldStandardRun(run: GoldStandardRunState): GoldStandar
   let verifiedCells = 0;
   let mitosisCells = 0;
   let maxDepthReached = 0;
+  let totalAttempts = 0;
   for (const cell of cells) {
     if (cell.status === "verified") verifiedCells += 1;
     if (cell.status === "mitosis") mitosisCells += 1;
     if (cell.depth > maxDepthReached) maxDepthReached = cell.depth;
+    totalAttempts += cell.history.length;
   }
   const ideasHandled = run.ideas.filter((idea) => idea.status !== "pending").length;
+  const failedAuditCount = run.metaAuditHistory.filter((entry) => !entry.passed).length;
   return {
     runId: run.runId,
     threadId: run.threadId,
@@ -1298,6 +1453,8 @@ export function summarizeGoldStandardRun(run: GoldStandardRunState): GoldStandar
     verifiedCells,
     mitosisCells,
     maxDepthReached,
+    totalAttempts,
+    failedAuditCount,
     readingCount: run.readings.length,
     consensusQuestions: run.understanding?.consensusQuestions ?? [],
     ideasTotal: run.ideas.length,

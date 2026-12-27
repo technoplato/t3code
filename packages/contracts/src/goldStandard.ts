@@ -43,7 +43,6 @@ export type GoldStandardSourceMessage = typeof GoldStandardSourceMessage.Type;
 /** Caller reference requesting server-verified lines from Scribe's recording mirror. */
 export const GoldStandardRecordingRef = Schema.Struct({
   recordingId: TrimmedNonEmptyString,
-  label: Schema.optional(TrimmedNonEmptyString),
   lineStart: Schema.optional(NonNegativeInt),
   lineEnd: Schema.optional(NonNegativeInt),
 });
@@ -52,7 +51,6 @@ export type GoldStandardRecordingRef = typeof GoldStandardRecordingRef.Type;
 /** Server-verified Scribe recording slice loaded directly from the mirror on disk. */
 export const GoldStandardRecordingSlice = Schema.Struct({
   recordingId: TrimmedNonEmptyString,
-  label: Schema.optional(TrimmedNonEmptyString),
   lineStart: Schema.optional(NonNegativeInt),
   lineEnd: Schema.optional(NonNegativeInt),
   path: Schema.optional(TrimmedNonEmptyString),
@@ -62,12 +60,10 @@ export const GoldStandardRecordingSlice = Schema.Struct({
 });
 export type GoldStandardRecordingSlice = typeof GoldStandardRecordingSlice.Type;
 
-/** Caller-submitted external artifact pointer; T3 stamps id, server clock recordedAt, and maxLagSeconds. */
+/** Caller-submitted file artifact pointer; T3 reads real OS mtime and SHA-256 bytes from disk. */
 export const GoldStandardExternalArtifactInput = Schema.Struct({
   label: TrimmedNonEmptyString,
   pathOrUri: TrimmedNonEmptyString,
-  digest: Schema.optional(TrimmedNonEmptyString),
-  capturedAt: IsoDateTime,
 });
 export type GoldStandardExternalArtifactInput = typeof GoldStandardExternalArtifactInput.Type;
 
@@ -210,6 +206,7 @@ export const GoldStandardCell = Schema.Struct({
   coveredIdeaIds: Schema.Array(TrimmedNonEmptyString),
   evidencePaths: Schema.Array(TrimmedNonEmptyString),
   evaluatedSourceDigest: Schema.optional(TrimmedNonEmptyString),
+  lastRecomposeChildrenDigest: Schema.optional(TrimmedNonEmptyString),
 });
 export type GoldStandardCell = typeof GoldStandardCell.Type;
 
@@ -272,6 +269,7 @@ export const GoldStandardReceipt = Schema.Struct({
   eventKind: Schema.Literals([
     "init",
     "understand",
+    "source_changed",
     "seal",
     "evaluate",
     "decompose",
@@ -341,6 +339,8 @@ export const GoldStandardRunState = Schema.Struct({
   canary: Schema.NullOr(CanaryCheck),
   metaAuditor: Schema.NullOr(MetaAuditorVerdict),
   metaAudit: Schema.NullOr(MetaAuditReport),
+  metaAuditHistory: Schema.Array(MetaAuditReport),
+  lastFailedAuditTargetDigest: Schema.NullOr(TrimmedNonEmptyString),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -358,6 +358,8 @@ export const GoldStandardRunSummary = Schema.Struct({
   verifiedCells: NonNegativeInt,
   mitosisCells: NonNegativeInt,
   maxDepthReached: NonNegativeInt,
+  totalAttempts: NonNegativeInt,
+  failedAuditCount: NonNegativeInt,
   readingCount: NonNegativeInt,
   consensusQuestions: Schema.Array(ConsensusQuestion),
   ideasTotal: NonNegativeInt,
