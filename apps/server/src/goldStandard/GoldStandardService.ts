@@ -2,11 +2,11 @@ import { IsoDateTime, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
   GoldStandardError,
+  GoldStandardReceipt,
   GoldStandardRunState,
   type CanaryCheck,
   type DecisionRouteVote,
   type GoldStandardIdea,
-  type GoldStandardReceipt,
   type GoldStandardRecordingSlice,
   type GoldStandardRunSummary,
   type GoldStandardThreadRunResult,
@@ -49,6 +49,9 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as GoldStandardRunner from "./GoldStandardRunner.ts";
 
 const decodeRunStateJson = Schema.decodeUnknownSync(Schema.fromJsonString(GoldStandardRunState));
+const decodeRunStateJsonOption = Schema.decodeUnknownOption(
+  Schema.fromJsonString(GoldStandardRunState),
+);
 const encodeRunStateJson = Schema.encodeSync(fromJsonStringPretty(GoldStandardRunState));
 const encodeReceiptLine = Schema.encodeSync(Schema.fromJsonString(GoldStandardReceipt));
 
@@ -500,16 +503,14 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
         .readFileString(path.join(rootDir, entry))
         .pipe(Effect.orElseSucceed(() => null));
       if (raw === null) continue;
-      try {
-        const decoded = decodeRunStateJson(raw);
-        runs.set(decoded.runId, decoded);
-        if (decoded.threadId === threadId) {
-          if (latest === null || decoded.updatedAt > latest.updatedAt) {
-            latest = decoded;
-          }
+      const decodedOption = decodeRunStateJsonOption(raw);
+      if (Option.isNone(decodedOption)) continue;
+      const decoded = decodedOption.value;
+      runs.set(decoded.runId, decoded);
+      if (decoded.threadId === threadId) {
+        if (latest === null || decoded.updatedAt > latest.updatedAt) {
+          latest = decoded;
         }
-      } catch {
-        // Ignore unrelated or corrupt files during scan
       }
     }
     if (latest !== null) {

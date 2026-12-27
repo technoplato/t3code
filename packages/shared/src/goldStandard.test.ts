@@ -354,7 +354,9 @@ describe("Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audi
     assert.strictEqual(droppedIdeaSplit.ok, false);
     if (!droppedIdeaSplit.ok) {
       assert.strictEqual(droppedIdeaSplit.error._tag, "UncoveredParentIdeas");
-      assert.deepStrictEqual(droppedIdeaSplit.error.missingIdeaIds, ["idea-2"]);
+      if (droppedIdeaSplit.error._tag === "UncoveredParentIdeas") {
+        assert.deepStrictEqual(droppedIdeaSplit.error.missingIdeaIds, ["idea-2"]);
+      }
     }
 
     // Valid decomposition covering both parent ideas

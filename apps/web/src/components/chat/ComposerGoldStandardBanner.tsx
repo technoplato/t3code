@@ -4,7 +4,10 @@ import {
   type GoldStandardStatusBadgeModel,
 } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { GoldStandardRunSummary } from "@t3tools/contracts/goldStandard";
+import type {
+  GoldStandardRunSummary,
+  GoldStandardThreadRunResult,
+} from "@t3tools/contracts/goldStandard";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -16,9 +19,9 @@ import { serverEnvironment } from "../../state/server";
 
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
-const NO_GOLD_RUN_ATOM = Atom.make<
-  AsyncResult.AsyncResult<{ readonly summary: GoldStandardRunSummary | null }, unknown>
->(AsyncResult.initial()).pipe(Atom.withLabel("web-gold-standard-run:empty"));
+const NO_GOLD_RUN_ATOM = Atom.make<AsyncResult.AsyncResult<GoldStandardThreadRunResult, unknown>>(
+  AsyncResult.initial(),
+).pipe(Atom.withLabel("web-gold-standard-run:empty"));
 
 export function useGoldStandardThreadRunSummary(
   environmentId: EnvironmentId,
@@ -27,10 +30,10 @@ export function useGoldStandardThreadRunSummary(
   const result = useAtomValue(
     threadId === null
       ? NO_GOLD_RUN_ATOM
-      : serverEnvironment.goldStandardThreadRun({
+      : (serverEnvironment.goldStandardThreadRun({
           environmentId,
           input: { threadId },
-        }),
+        }) as Atom.Atom<AsyncResult.AsyncResult<GoldStandardThreadRunResult, unknown>>),
   );
   return AsyncResult.getOrElse(result, () => null)?.summary ?? null;
 }

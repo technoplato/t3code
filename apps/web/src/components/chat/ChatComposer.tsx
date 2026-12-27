@@ -2724,7 +2724,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (applied) {
           setComposerHighlightedItemId(null);
           const nextMode = props.interactionMode === "gold-standard" ? "default" : "gold-standard";
-          props.onInteractionModeChange?.(nextMode);
+          props.handleInteractionModeChange?.(nextMode);
         }
         return;
       }

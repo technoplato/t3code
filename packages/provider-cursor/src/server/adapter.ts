@@ -33,6 +33,7 @@ import {
   defaultInstanceIdForDriver,
   type ProviderInstanceId,
 } from "@t3tools/contracts/providerInstance";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import * as Cache from "effect/Cache";
 import * as DateTime from "effect/DateTime";

@@ -5,7 +5,6 @@ import type {
   CellEvaluationAttempt,
   ChildThreadActivityCheck,
   ConsensusQuestion,
-  DecisionRouteVote,
   GoldStandardCell,
   GoldStandardFractalBudget,
   GoldStandardIdea,
@@ -917,11 +916,8 @@ export function verifyAuditIsolation(input: {
 }
 
 /**
- * Audit-of-Auditing: verifies pinned ground-truth source capture, fast
- * understanding consensus, complete decomposition/recomposition tree, blind
- * calibrated cross-family votes, real child-thread isolation, non-empty
- * real-time receipts, zero pending ideas, canary detection, and an independent
- * blind meta-auditor verdict before marking a run `verified`.
+ * Audit-of-Auditing: checks source capture, understanding scouts, blind
+ * calibrated routes, child-thread isolation, receipts, ideas, and meta-auditor.
  */
 export function runAuditOfAuditing(
   state: GoldStandardRunState,

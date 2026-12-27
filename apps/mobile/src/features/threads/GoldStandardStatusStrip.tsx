@@ -64,7 +64,7 @@ export function GoldStandardStatusStrip(props: {
       }
     >
       <AppText
-        textRole="caption1"
+        textRole="caption"
         className={
           badge.unproved ? "font-semibold text-amber-600" : "font-semibold text-foreground"
         }
@@ -73,7 +73,7 @@ export function GoldStandardStatusStrip(props: {
         {title}
       </AppText>
       {detailParts.length > 0 ? (
-        <AppText textRole="caption2" className="mt-0.5 text-foreground-muted" numberOfLines={2}>
+        <AppText textRole="footnote" className="mt-0.5 text-foreground-muted" numberOfLines={2}>
           {detailParts.join(" · ")}
         </AppText>
       ) : null}

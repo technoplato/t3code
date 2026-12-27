@@ -1279,7 +1279,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           <GoldStandardStatusCard
             threadRef={threadRef}
             shellInteractionMode={shell.interactionMode}
-            isRunning={runControls.running}
+            isRunning={runControls.busy}
             hasAssistantReply={
               projection?.messages.some((message) => message.role === "assistant") ?? false
             }
@@ -1341,7 +1341,9 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
       hideAccessory,
       missingWorkspace,
       openThreadReview,
+      runControls.busy,
       runControls.queuedCount,
+      projection?.messages,
       shell,
       sideChatsShown,
       threadRef,

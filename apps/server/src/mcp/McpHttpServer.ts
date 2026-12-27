@@ -109,7 +109,6 @@ import * as ScribeTailHandlers from "./toolkits/scribeTail/handlers.ts";
 import * as ScribeTailService from "../scribe/ScribeTailService.ts";
 import { GoldStandardToolkit } from "./toolkits/goldStandard/tools.ts";
 import * as GoldStandardHandlers from "./toolkits/goldStandard/handlers.ts";
-import * as GoldStandardService from "../goldStandard/GoldStandardService.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";

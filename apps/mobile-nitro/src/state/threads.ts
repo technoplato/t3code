@@ -3,7 +3,7 @@ import {
   resolveComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
-import { showAlert } from "../platform/native.ts";
+import { showAlert } from "../ui/uikit.ts";
 import { m } from "../i18n/messages.ts";
 import { msg } from "gt-i18n";
 import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
