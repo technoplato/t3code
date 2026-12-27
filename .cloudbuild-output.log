@@ -1,0 +1,33 @@
+~/apps/marketing$ astro check
+▶ Astro collects anonymous usage data.
+  This information helps us improve Astro.
+  Run "astro telemetry disable" to opt-out.
+  https://astro.build/telemetry
+
+00:37:32 [types] Generated 116ms
+00:37:32 [check] Getting diagnostics for Astro files in /home/user/t3code/apps/marketing...
+Result (62 files): 
+- 0 errors
+- 0 warnings
+- 0 hints
+
+
+$ effect-tsgo vp check packages/client-runtime/src/state/unreadNotifications.ts packages/client-runtime/src/state/unreadNotifications.test.ts apps/mobile/src/features/agent-awareness/unreadNotifications.ts apps/mobile/src/features/agent-awareness/directPush.logic.ts apps/mobile/src/features/shortcuts/appShortcuts.ts apps/mobile/src/features/shortcuts/appShortcutsRuntime.ts apps/mobile/src/features/shortcuts/appShortcuts.test.ts apps/mobile/src/features/shortcuts/appShortcutsRuntime.test.ts apps/mobile/src/features/settings/SettingsUnreadNotificationsRouteScreen.tsx apps/mobile/src/features/settings/SettingsRouteScreen.tsx apps/mobile/src/features/settings/SettingsNotificationsRouteScreen.tsx apps/mobile-nitro/src/state/unreadNotifications.ts apps/mobile-nitro/src/features/shortcuts/appShortcuts.ts apps/mobile-nitro/src/features/shortcuts/appShortcutsRuntime.ts apps/mobile-nitro/src/features/shortcuts/appShortcuts.test.ts apps/mobile-nitro/src/features/settings/UnreadNotificationsScreen.tsx apps/mobile-nitro/src/features/settings/SettingsTab.tsx apps/mobile-nitro/src/features/settings/SettingsScreen.tsx apps/mobile-nitro/src/features/settings/NotificationsScreen.tsx apps/mobile-nitro/src/navigation/appLinks.ts apps/mobile-nitro/src/navigation/appLinks.test.ts apps/mobile-nitro/src/routes.ts ⊘ cache disabled
+pass: All 22 files are correctly formatted (165ms, 4 threads)
+pass: Found no warnings, lint errors, or type errors in 22 files (3.6s, 4 threads)
+
+---
+vp run: 0/1 cache hit (0%), 2/2 successful. (Run `vp run --last-details` for full details)
+[2026-12-27 00:37:43] INFO: ╭─ Generating source templates...
+[2026-12-27 00:37:48] INFO: Translation files are up to date.
+[2026-12-27 00:37:48] INFO: ╰─ Done!
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/t3code
+
+
+ Test Files  7 passed (7)
+      Tests  27 passed (27)
+   Start at  00:37:48
+   Duration  2.32s (import 45%, transform 39%, setup 12%, tests 4%, worker 1%)
+
