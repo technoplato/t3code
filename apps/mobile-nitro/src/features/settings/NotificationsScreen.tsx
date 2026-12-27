@@ -3,6 +3,8 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-i18n";
 import { useEffect, useRef, useState } from "react";
 import { Platform } from "nitro-ui-core";
+import { useNavigation } from "nitro-ui-navigation";
+import type { StackNavigationProp } from "nitro-ui-navigation";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
@@ -15,7 +17,9 @@ import {
   savePreferences,
 } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { GroupedSection } from "../../ui/Grouped.tsx";
+import { unreadNotificationCountAtom } from "../../state/unreadNotifications.ts";
+import type { SettingsRoutes } from "../../routes.ts";
+import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { showAlert } from "../../ui/uikit.ts";
 import {
   applyLiveActivityUpdatesPreference,
@@ -54,6 +58,8 @@ function isAndroidLiveUpdateSettingsSupported(): boolean {
 /** Settings → Notifications: Device Notifications and iOS Live Activities / Android Live Updates. */
 export function NotificationsScreen() {
   const m = useMessages();
+  const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
+  const unreadCount = useAtomValue(unreadNotificationCountAtom);
   const account = useAtomValue(cloudAccountAtom);
   const accountLoaded = useAtomValue(cloudAccountLoadedAtom);
   const registration = useAtomValue(pushRegistrationAtom);
@@ -292,6 +298,13 @@ export function NotificationsScreen() {
   return (
     <SettingsPage>
       <GroupedSection title={m(msg("Agent activity"))}>
+        <GroupedRow
+          icon="bell.badge"
+          title={m(msg("Unread notifications"))}
+          detail={unreadCount > 0 ? String(unreadCount) : m(msg("None"))}
+          chevron
+          onPress={() => navigation.navigate("UnreadNotifications")}
+        />
         <ToggleRow
           title={m(msg("Device Notifications"))}
           description={m(

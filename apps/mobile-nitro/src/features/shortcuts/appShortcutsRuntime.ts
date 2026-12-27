@@ -1,10 +1,8 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import * as Schema from "effect/Schema";
-import * as Atom from "effect/reactivity/Atom";
-
 import { parseAppLink } from "../../navigation/appLinks.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { t3Platform } from "../../platform/native.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
+import { unreadNotificationCountAtom } from "../../state/unreadNotifications.ts";
 import { buildAppShortcutItems, shortcutHref } from "./appShortcuts.ts";
 
 const INITIAL_SHORTCUT_SYNC_DELAY_MS = 800;
@@ -31,19 +29,41 @@ export function installAppShortcuts(): () => void {
     });
   } catch {}
 
-  const publish = () => {
+  let disposed = false;
+  let lastPublishedCount: number | null = null;
+  let unsubscribeUnread: (() => void) | null = null;
+
+  const publish = (unreadCount: number, force = false) => {
+    if (disposed) return;
+    const normalizedCount = Math.max(0, Math.floor(unreadCount));
+    if (!force && lastPublishedCount === normalizedCount) return;
+    lastPublishedCount = normalizedCount;
     try {
-      platform.setAppShortcuts(buildAppShortcutItems());
+      platform.setAppShortcuts(buildAppShortcutItems(undefined, normalizedCount));
     } catch {}
   };
-  installedRepublish = publish;
+
+  const republish = () => {
+    publish(appAtomRegistry.get(unreadNotificationCountAtom), true);
+  };
+  installedRepublish = republish;
 
   // Defer publishing shortcuts past cold launch.
-  const initTimer = setTimeout(publish, INITIAL_SHORTCUT_SYNC_DELAY_MS);
+  const initTimer = setTimeout(() => {
+    if (disposed) return;
+    unsubscribeUnread = appAtomRegistry.subscribe(
+      unreadNotificationCountAtom,
+      (count) => publish(count),
+      { immediate: true },
+    );
+  }, INITIAL_SHORTCUT_SYNC_DELAY_MS);
 
   return () => {
+    disposed = true;
     clearTimeout(initTimer);
-    if (installedRepublish === publish) installedRepublish = null;
+    unsubscribeUnread?.();
+    unsubscribeUnread = null;
+    if (installedRepublish === republish) installedRepublish = null;
     try {
       platform.setAppShortcutListener(undefined);
     } catch {}

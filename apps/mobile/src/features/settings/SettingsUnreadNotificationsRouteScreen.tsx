@@ -17,13 +17,13 @@ import { useUnreadNotifications } from "../agent-awareness/unreadNotifications";
 import type {
   UnreadNotificationItem,
   UnreadNotificationKind,
-} from "../agent-awareness/unreadNotifications.logic";
+} from "@t3tools/client-runtime/state/unread-notifications";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 
-function currentVisitedTimestamp(): string {
-  return new Date().toISOString();
+function visitedTimestampFor(itemTimestampMs: number): string {
+  return new Date(Math.max(Date.now(), itemTimestampMs)).toISOString();
 }
 
 function kindIcon(kind: UnreadNotificationKind): AppSymbolName {
@@ -157,13 +157,12 @@ export function SettingsUnreadNotificationsRouteScreen() {
   const handleMarkAllRead = async () => {
     if (markingAllRead || completedItems.length === 0) return;
     setMarkingAllRead(true);
-    const visitedAt = currentVisitedTimestamp();
     await Promise.allSettled(
       completedItems.map(async (item) => {
         void clearAppleThreadNotifications(item.environmentId, item.threadId);
         await visitThread({
           environmentId: item.environmentId,
-          input: { threadId: item.threadId, visitedAt },
+          input: { threadId: item.threadId, visitedAt: visitedTimestampFor(item.timestampMs) },
         });
       }),
     );

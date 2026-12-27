@@ -41,6 +41,7 @@ import { AddUsageSourceScreen, UsageSourceScreen } from "./UsageSourceScreens.ts
 import { McpServerScreen, McpServerVariableScreen } from "./McpServerScreen.tsx";
 import { NavigationTabsScreen } from "./NavigationTabsScreen.tsx";
 import { NotificationsScreen } from "./NotificationsScreen.tsx";
+import { UnreadNotificationsScreen } from "./UnreadNotificationsScreen.tsx";
 import { PairingLinkScreen } from "./PairingLinkScreen.tsx";
 import { ChatScreen, GeneralScreen, KeyboardScreen, LanguageScreen } from "./PreferencePages.tsx";
 import { ProjectScreen, ProjectsScreen } from "./ProjectsScreen.tsx";
@@ -99,6 +100,7 @@ function standardSettings<P extends object>(Component: ComponentType<P>): Compon
 
 const StandardEnvironmentScreen = standardSettings(EnvironmentScreen);
 const StandardNotificationsScreen = standardSettings(NotificationsScreen);
+const StandardUnreadNotificationsScreen = standardSettings(UnreadNotificationsScreen);
 const StandardGeneralScreen = standardSettings(GeneralScreen);
 const StandardLanguageScreen = standardSettings(LanguageScreen);
 const StandardAppearanceScreen = standardSettings(AppearanceScreen);
@@ -180,6 +182,12 @@ export function SettingsTab() {
         component={StandardNotificationsScreen}
         getId={() => "Notifications"}
         options={{ title: m(msg("Notifications")) }}
+      />
+      <SettingsStack.Screen
+        name="UnreadNotifications"
+        component={StandardUnreadNotificationsScreen}
+        getId={() => "UnreadNotifications"}
+        options={{ title: m(msg("Unread notifications")) }}
       />
       <SettingsStack.Screen
         name="General"

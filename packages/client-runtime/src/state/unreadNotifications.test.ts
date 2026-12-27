@@ -6,7 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   deriveUnreadNotificationFromShell,
   sortUnreadNotifications,
-} from "./unreadNotifications.logic";
+} from "./unreadNotifications.ts";
 
 const ENV_1 = EnvironmentId.make("env-1");
 const T1 = DateTime.makeUnsafe("2026-12-05T12:00:00.000Z");
@@ -68,7 +68,7 @@ function makeShell(
 }
 
 describe("deriveUnreadNotificationFromShell", () => {
-  it("returns unread completions with normalized preview and deep link, and omits read/archived/settled/subagent threads", () => {
+  it("returns unread completions with normalized preview and deep link, and omits read/archived/settled/unlisted threads", () => {
     const unread = deriveUnreadNotificationFromShell({
       environmentId: ENV_1,
       shell: makeShell(),
@@ -88,10 +88,32 @@ describe("deriveUnreadNotificationFromShell", () => {
       canMarkRead: true,
     });
 
+    // Never-visited threads with completed runs are unread too (not just recently visited ones).
+    expect(
+      deriveUnreadNotificationFromShell({
+        environmentId: ENV_1,
+        shell: makeShell({ lastVisitedAt: null }),
+      })?.kind,
+    ).toBe("completion");
+
     expect(
       deriveUnreadNotificationFromShell({
         environmentId: ENV_1,
         shell: makeShell({ lastVisitedAt: T2 }),
+      }),
+    ).toBeNull();
+
+    expect(
+      deriveUnreadNotificationFromShell({
+        environmentId: ENV_1,
+        shell: makeShell({ latestRunQuiet: true }),
+      }),
+    ).toBeNull();
+
+    expect(
+      deriveUnreadNotificationFromShell({
+        environmentId: ENV_1,
+        shell: makeShell({ latestRunStopRequested: true }),
       }),
     ).toBeNull();
 
@@ -121,9 +143,23 @@ describe("deriveUnreadNotificationFromShell", () => {
         }),
       }),
     ).toBeNull();
+
+    expect(
+      deriveUnreadNotificationFromShell({
+        environmentId: ENV_1,
+        shell: makeShell({
+          lineage: {
+            rootThreadId: ThreadId.make("parent"),
+            parentThreadId: ThreadId.make("parent"),
+            relationshipToParent: null,
+            sideChat: true,
+          },
+        }),
+      }),
+    ).toBeNull();
   });
 
-  it("classifies pending approvals, input prompts, proposed plans, and failures accurately", () => {
+  it("classifies pending approvals, input prompts, subagent waits, proposed plans, and failures accurately", () => {
     const approval = deriveUnreadNotificationFromShell({
       environmentId: ENV_1,
       shell: makeShell({
@@ -144,6 +180,25 @@ describe("deriveUnreadNotificationFromShell", () => {
     expect(inputPrompt?.kind).toBe("input");
     expect(inputPrompt?.canMarkRead).toBe(false);
 
+    // auth_refresh is handled silently and is not a user approval notification.
+    expect(
+      deriveUnreadNotificationFromShell({
+        environmentId: ENV_1,
+        shell: makeShell({
+          status: "running",
+          pendingRuntimeRequest: { id: "req-auth" as never, kind: "auth_refresh", createdAt: T3 },
+        }),
+      }),
+    ).toBeNull();
+
+    const subagentWait = deriveUnreadNotificationFromShell({
+      environmentId: ENV_1,
+      shell: makeShell({ status: "running" }),
+      pendingSubagentRequest: "user_input",
+    });
+    expect(subagentWait?.kind).toBe("input");
+    expect(subagentWait?.canMarkRead).toBe(false);
+
     const plan = deriveUnreadNotificationFromShell({
       environmentId: ENV_1,
       shell: makeShell({
@@ -161,6 +216,32 @@ describe("deriveUnreadNotificationFromShell", () => {
     });
     expect(failed?.kind).toBe("failure");
     expect(failed?.canMarkRead).toBe(true);
+  });
+
+  it("hides snoozed completions while snoozed, but surfaces fresh failures after snoozedAt", () => {
+    const snoozedCompletion = deriveUnreadNotificationFromShell({
+      environmentId: ENV_1,
+      shell: makeShell({
+        status: "completed",
+        latestRunCompletedAt: T2,
+        snoozedAt: T1,
+        snoozedUntil: T3,
+      }),
+      nowMs: DateTime.toEpochMillis(T2),
+    });
+    expect(snoozedCompletion).toBeNull();
+
+    const freshFailure = deriveUnreadNotificationFromShell({
+      environmentId: ENV_1,
+      shell: makeShell({
+        status: "failed",
+        latestRunCompletedAt: T2,
+        snoozedAt: T1,
+        snoozedUntil: T3,
+      }),
+      nowMs: DateTime.toEpochMillis(T2),
+    });
+    expect(freshFailure?.kind).toBe("failure");
   });
 
   it("sorts pending attention items before completions and newest first within each group", () => {

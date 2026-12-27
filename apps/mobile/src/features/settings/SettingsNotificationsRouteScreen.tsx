@@ -271,14 +271,12 @@ function DirectPushSettingsNotificationsRouteScreen() {
         }}
       >
         <SettingsSection title={gt`Agent activity`}>
-          {Platform.OS === "ios" ? (
-            <SettingsRow
-              icon="bell.badge"
-              label={gt`Unread notifications`}
-              value={unreadCount > 0 ? String(unreadCount) : gt`None`}
-              target="SettingsUnreadNotifications"
-            />
-          ) : null}
+          <SettingsRow
+            icon="bell.badge"
+            label={gt`Unread notifications`}
+            value={unreadCount > 0 ? String(unreadCount) : gt`None`}
+            target="SettingsUnreadNotifications"
+          />
           <SettingsSwitchRow
             icon="bell.badge"
             label={gt`Device Notifications`}
@@ -697,14 +695,12 @@ function ConfiguredSettingsNotificationsRouteScreen() {
         }}
       >
         <SettingsSection title={gt`Agent activity`}>
-          {Platform.OS === "ios" ? (
-            <SettingsRow
-              icon="bell.badge"
-              label={gt`Unread notifications`}
-              value={unreadCount > 0 ? String(unreadCount) : gt`None`}
-              target="SettingsUnreadNotifications"
-            />
-          ) : null}
+          <SettingsRow
+            icon="bell.badge"
+            label={gt`Unread notifications`}
+            value={unreadCount > 0 ? String(unreadCount) : gt`None`}
+            target="SettingsUnreadNotifications"
+          />
           <SettingsSwitchRow
             icon="bell.badge"
             label={gt`Device Notifications`}

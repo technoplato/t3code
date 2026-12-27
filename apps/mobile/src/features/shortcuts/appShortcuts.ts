@@ -1,9 +1,5 @@
 import type { Action } from "expo-quick-actions";
-import { type M, msg } from "gt-react-native";
-import type { NavigationState } from "@react-navigation/native";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { mSource } from "gt-react-native";
+import { type M, mSource, msg } from "gt-react-native";
 
 export const NEW_CHAT_SHORTCUT_ID = "new-task";
 export const NEW_CHAT_SHORTCUT_HREF = "/new";
@@ -16,6 +12,7 @@ export const RECENTS_SHORTCUT_ID = "recents";
 export const RECENTS_SHORTCUT_HREF = "/history";
 const RECENTS_SHORTCUT_ALIAS_HREF = "/recents";
 
+export const UNREAD_NOTIFICATIONS_SHORTCUT_ID = "unread-notifications";
 export const UNREAD_NOTIFICATIONS_SHORTCUT_HREF = "/settings/unread-notifications";
 
 const SHORTCUT_ICON = "shortcut_icon";
@@ -43,10 +40,16 @@ export function shortcutHref(action: Action): string | null {
 /**
  * App-icon Quick Actions shown on long-press (iOS/iPadOS Home Screen & Dock, Android Launcher).
  * iOS renders index 0 closest to the icon (very bottom when in the Dock/bottom rows, top when near
- * the top edge): 1st New chat, 2nd Show quota, 3rd Show recents.
+ * the top edge): 1st New chat, 2nd Show quota, 3rd Show recents, 4th Unread notifications.
  */
-export function buildQuickActions(platform: "ios" | "android", m: M = mSource): Action[] {
+export function buildQuickActions(
+  platform: "ios" | "android",
+  m: M = mSource,
+  unreadCount = 0,
+): Action[] {
   const ios = platform === "ios";
+  const count = Math.max(0, Math.floor(unreadCount));
+  const unreadSubtitle = count > 0 ? m(msg`${{ count }} unread`) : m(msg("All caught up"));
   return [
     {
       id: NEW_CHAT_SHORTCUT_ID,
@@ -65,6 +68,13 @@ export function buildQuickActions(platform: "ios" | "android", m: M = mSource): 
       title: m(msg("Show recents")),
       icon: ios ? "symbol:clock.arrow.circlepath" : SHORTCUT_ICON,
       params: { href: RECENTS_SHORTCUT_HREF },
+    },
+    {
+      id: UNREAD_NOTIFICATIONS_SHORTCUT_ID,
+      title: m(msg("Unread notifications")),
+      ...(ios ? { subtitle: unreadSubtitle } : {}),
+      icon: ios ? "symbol:bell.badge" : SHORTCUT_ICON,
+      params: { href: UNREAD_NOTIFICATIONS_SHORTCUT_HREF },
     },
   ];
 }

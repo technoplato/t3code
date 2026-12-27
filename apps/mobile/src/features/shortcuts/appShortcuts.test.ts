@@ -45,8 +45,8 @@ describe("shortcutHref", () => {
 });
 
 describe("buildQuickActions", () => {
-  it("orders iOS actions for closest-to-icon priority: New chat, Show quota, Show recents", () => {
-    const actions = buildQuickActions("ios");
+  it("orders iOS actions for closest-to-icon priority: New chat, Show quota, Show recents, Unread notifications", () => {
+    const actions = buildQuickActions("ios", undefined, 3);
     expect(actions).toEqual([
       {
         id: "new-task",
@@ -66,14 +66,24 @@ describe("buildQuickActions", () => {
         icon: "symbol:clock.arrow.circlepath",
         params: { href: "/history" },
       },
+      {
+        id: "unread-notifications",
+        title: "Unread notifications",
+        subtitle: "3 unread",
+        icon: "symbol:bell.badge",
+        params: { href: "/settings/unread-notifications" },
+      },
     ]);
     for (const action of actions) {
       expect(shortcutHref(action)).toBe(action.params?.href);
     }
+
+    const caughtUp = buildQuickActions("ios", undefined, 0);
+    expect(caughtUp[3]?.subtitle).toBe("All caught up");
   });
 
-  it("uses the Android launcher icon and keeps the same three options without hardcoded threads", () => {
-    const actions = buildQuickActions("android");
+  it("uses the Android launcher icon and keeps the same four options", () => {
+    const actions = buildQuickActions("android", undefined, 2);
     expect(actions).toEqual([
       {
         id: "new-task",
@@ -92,6 +102,12 @@ describe("buildQuickActions", () => {
         title: "Show recents",
         icon: "shortcut_icon",
         params: { href: "/history" },
+      },
+      {
+        id: "unread-notifications",
+        title: "Unread notifications",
+        icon: "shortcut_icon",
+        params: { href: "/settings/unread-notifications" },
       },
     ]);
   });

@@ -1,12 +1,11 @@
 import { getMessages, mSource } from "gt-react-native";
 import * as QuickActions from "expo-quick-actions";
 import { Platform } from "react-native";
-import type { NavigationState } from "@react-navigation/native";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import * as Atom from "effect/reactivity/Atom";
 
 import { whenRootNavigationReady } from "../../lib/rootNavigation";
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { unreadNotificationCountAtom } from "../agent-awareness/unreadNotifications";
 import { buildQuickActions, shortcutHref } from "./appShortcuts";
 
 let installedRepublish: (() => void) | null = null;
@@ -56,23 +55,44 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
   }
 
   const platform = Platform.OS;
-  const publish = () => {
+  let lastPublishedCount: number | null = null;
+  let publishGeneration = 0;
+
+  const publish = (unreadCount: number, force = false) => {
+    const normalizedCount = Math.max(0, Math.floor(unreadCount));
+    if (!force && lastPublishedCount === normalizedCount) return;
+    lastPublishedCount = normalizedCount;
+    const generation = ++publishGeneration;
     void getMessages()
       .catch(() => mSource)
       .then((messages) => {
-        if (disposed) return;
-        return QuickActions.setItems(buildQuickActions(platform, messages));
+        if (disposed || generation !== publishGeneration) return;
+        return QuickActions.setItems(buildQuickActions(platform, messages, normalizedCount));
       })
       .catch((error: unknown) => {
         console.warn("[app-shortcuts] failed to update quick actions", error);
       });
   };
-  installedRepublish = publish;
-  publish();
+
+  const republish = () => {
+    publish(appAtomRegistry.get(unreadNotificationCountAtom), true);
+  };
+  installedRepublish = republish;
+
+  const unsubscribeUnread =
+    platform === "ios"
+      ? appAtomRegistry.subscribe(unreadNotificationCountAtom, (count) => publish(count), {
+          immediate: true,
+        })
+      : (() => {
+          publish(0);
+          return () => {};
+        })();
 
   return () => {
     disposed = true;
-    if (installedRepublish === publish) installedRepublish = null;
+    if (installedRepublish === republish) installedRepublish = null;
     subscription.remove();
+    unsubscribeUnread();
   };
 }

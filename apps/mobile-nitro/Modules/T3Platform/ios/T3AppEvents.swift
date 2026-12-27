@@ -54,6 +54,8 @@ public final class T3AppEvents: NSObject, UNUserNotificationCenterDelegate, @unc
       href = "/settings/usage?tab=limits"
     } else if shortcutItem.type == "recents" {
       href = "/history"
+    } else if shortcutItem.type == "unread-notifications" {
+      href = "/settings/unread-notifications"
     } else if shortcutItem.type.hasPrefix("thread:") {
       href = String(shortcutItem.type.dropFirst("thread:".count))
     } else {

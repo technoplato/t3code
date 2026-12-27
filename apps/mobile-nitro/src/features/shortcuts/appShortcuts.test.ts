@@ -8,6 +8,7 @@ describe("appShortcuts", () => {
     expect(shortcutHref("/settings/usage")).toBe("/settings/usage");
     expect(shortcutHref("/history")).toBe("/history");
     expect(shortcutHref("/recents")).toBe("/recents");
+    expect(shortcutHref("/settings/unread-notifications")).toBe("/settings/unread-notifications");
     expect(shortcutHref("/threads/env-1/thread-1")).toBe("/threads/env-1/thread-1");
     expect(shortcutHref("/threads/env-1/thread-1?prompt=bad")).toBeNull();
     expect(shortcutHref("/settings/labs")).toBeNull();
@@ -15,8 +16,8 @@ describe("appShortcuts", () => {
     expect(shortcutHref(null)).toBeNull();
   });
 
-  it("builds New chat, Show quota, and Show recents without hardcoded threads", () => {
-    expect(buildAppShortcutItems()).toEqual([
+  it("builds New chat, Show quota, Show recents, and Unread notifications with live subtitle", () => {
+    expect(buildAppShortcutItems(undefined, 4)).toEqual([
       {
         id: "new-task",
         title: "New chat",
@@ -38,6 +39,15 @@ describe("appShortcuts", () => {
         href: "/history",
         icon: "clock.arrow.circlepath",
       },
+      {
+        id: "unread-notifications",
+        title: "Unread notifications",
+        subtitle: "4 unread",
+        href: "/settings/unread-notifications",
+        icon: "bell.badge",
+      },
     ]);
+
+    expect(buildAppShortcutItems(undefined, 0)[3]?.subtitle).toBe("All caught up");
   });
 });

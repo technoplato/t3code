@@ -1,4 +1,3 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { AppShortcutItem } from "app-t3platform";
 import { msg } from "gt-i18n";
 
@@ -12,6 +11,8 @@ const LEGACY_USAGE_SHORTCUT_HREF = "/settings/usage";
 const RECENTS_SHORTCUT_ID = "recents";
 const RECENTS_SHORTCUT_HREF = "/history";
 const RECENTS_SHORTCUT_ALIAS_HREF = "/recents";
+const UNREAD_NOTIFICATIONS_SHORTCUT_ID = "unread-notifications";
+const UNREAD_NOTIFICATIONS_SHORTCUT_HREF = "/settings/unread-notifications";
 const THREAD_SHORTCUT_HREF_PATTERN = /^\/threads\/[^/?#]+\/[^/?#]+$/;
 
 /** Launcher shortcuts survive updates; allowlist destinations so malformed or stale paths cannot navigate. */
@@ -23,6 +24,7 @@ export function shortcutHref(href: string | null | undefined): string | null {
     trimmed === LEGACY_USAGE_SHORTCUT_HREF ||
     trimmed === RECENTS_SHORTCUT_HREF ||
     trimmed === RECENTS_SHORTCUT_ALIAS_HREF ||
+    trimmed === UNREAD_NOTIFICATIONS_SHORTCUT_HREF ||
     THREAD_SHORTCUT_HREF_PATTERN.test(trimmed)
     ? trimmed
     : null;
@@ -30,9 +32,15 @@ export function shortcutHref(href: string | null | undefined): string | null {
 
 /**
  * App-icon Quick Actions ordered for closest-to-icon priority on iOS (very bottom when in the
- * Dock/bottom rows): 1st New chat, 2nd Show quota, 3rd Show recents.
+ * Dock/bottom rows): 1st New chat, 2nd Show quota, 3rd Show recents, 4th Unread notifications.
  */
-export function buildAppShortcutItems(resolve: MessageResolver = m): AppShortcutItem[] {
+export function buildAppShortcutItems(
+  resolve: MessageResolver = m,
+  unreadCount = 0,
+): AppShortcutItem[] {
+  const count = Math.max(0, Math.floor(unreadCount));
+  const unreadSubtitle =
+    count > 0 ? resolve(msg`${{ count }} unread`) : resolve(msg("All caught up"));
   return [
     {
       id: NEW_CHAT_SHORTCUT_ID,
@@ -54,6 +62,13 @@ export function buildAppShortcutItems(resolve: MessageResolver = m): AppShortcut
       subtitle: "",
       href: RECENTS_SHORTCUT_HREF,
       icon: "clock.arrow.circlepath",
+    },
+    {
+      id: UNREAD_NOTIFICATIONS_SHORTCUT_ID,
+      title: resolve(msg("Unread notifications")),
+      subtitle: unreadSubtitle,
+      href: UNREAD_NOTIFICATIONS_SHORTCUT_HREF,
+      icon: "bell.badge",
     },
   ];
 }

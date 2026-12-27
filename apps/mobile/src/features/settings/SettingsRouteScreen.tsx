@@ -143,17 +143,13 @@ function ConfiguredSettingsRouteScreen() {
           label: gt`Notifications`,
           target: "SettingsNotifications",
         },
-        ...(Platform.OS === "ios"
-          ? [
-              {
-                id: "SettingsUnreadNotifications",
-                icon: "bell.badge" as const,
-                label: gt`Unread notifications`,
-                value: unreadCount > 0 ? String(unreadCount) : undefined,
-                target: "SettingsUnreadNotifications" as const,
-              },
-            ]
-          : []),
+        {
+          id: "SettingsUnreadNotifications",
+          icon: "bell.badge" as const,
+          label: gt`Unread notifications`,
+          value: unreadCount > 0 ? String(unreadCount) : undefined,
+          target: "SettingsUnreadNotifications" as const,
+        },
       ]}
     />
   );
@@ -176,15 +172,15 @@ function LocalSettingsRouteScreen() {
                 label: gt`Notifications`,
                 target: "SettingsNotifications" as const,
               },
-              {
-                id: "SettingsUnreadNotifications",
-                icon: "bell.badge" as const,
-                label: gt`Unread notifications`,
-                value: unreadCount > 0 ? String(unreadCount) : undefined,
-                target: "SettingsUnreadNotifications" as const,
-              },
             ]
           : []),
+        {
+          id: "SettingsUnreadNotifications",
+          icon: "bell.badge" as const,
+          label: gt`Unread notifications`,
+          value: unreadCount > 0 ? String(unreadCount) : undefined,
+          target: "SettingsUnreadNotifications" as const,
+        },
       ]}
     />
   );

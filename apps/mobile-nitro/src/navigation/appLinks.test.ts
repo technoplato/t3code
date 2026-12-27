@@ -157,6 +157,10 @@ describe("parseAppLink", () => {
     expect(parseAppLink("/history")).toEqual({ kind: "chats" });
     expect(parseAppLink("/recents")).toEqual({ kind: "chats" });
     expect(parseAppLink("/settings/usage?tab=limits")).toEqual({ kind: "usage" });
+    expect(parseAppLink("/settings/unread-notifications")).toEqual({
+      kind: "settings",
+      screen: { name: "UnreadNotifications" },
+    });
   });
 
   it("extracts prompt-prefill query params for /new and /threads/:env/:id", () => {

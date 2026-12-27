@@ -1,21 +1,19 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
-
-import { connectedEnvironmentIdsAtom } from "../../state/presentation";
-import { environmentProjects } from "../../state/projects";
-import { environmentShell } from "../../state/shell";
-import { savedConnectionsByIdAtom } from "../../state/use-remote-environment-registry";
 import {
   deriveUnreadNotificationFromShell,
   sortUnreadNotifications,
   type UnreadNotificationItem,
-} from "./unreadNotifications.logic";
+} from "@t3tools/client-runtime/state/unread-notifications";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
+
+import { environmentProjects } from "../../state/projects";
+import { environmentThreadShells } from "../../state/threads";
+import { savedConnectionsByIdAtom } from "../../state/use-remote-environment-registry";
 
 export const unreadNotificationsAtom = Atom.make((get): ReadonlyArray<UnreadNotificationItem> => {
-  const connectedIds = get(connectedEnvironmentIdsAtom);
-  if (connectedIds.length === 0) return [];
+  const threads = get(environmentThreadShells.quietThreadShellsAtom);
+  if (threads.length === 0) return [];
 
   const savedById = get(savedConnectionsByIdAtom);
   const projects = get(environmentProjects.projectsAtom);
@@ -24,52 +22,31 @@ export const unreadNotificationsAtom = Atom.make((get): ReadonlyArray<UnreadNoti
     projectTitleByKey.set(`${project.environmentId}:${project.id}`, project.title);
   }
 
+  const nowMs = Date.now();
   const items: Array<UnreadNotificationItem> = [];
-  for (const environmentId of connectedIds) {
-    const shellState = get(environmentShell.stateValueAtom(environmentId));
-    if (Option.isNone(shellState.snapshot)) continue;
-    const environmentLabel = savedById[environmentId]?.environmentLabel ?? null;
-    for (const thread of shellState.snapshot.value.threads) {
-      const item = deriveUnreadNotificationFromShell({
-        environmentId,
-        shell: thread,
-        projectTitle: projectTitleByKey.get(`${environmentId}:${thread.projectId as ProjectId}`),
-        environmentLabel,
-      });
-      if (item !== null) {
-        items.push(item);
-      }
+  for (const thread of threads) {
+    const item = deriveUnreadNotificationFromShell({
+      environmentId: thread.environmentId,
+      shell: thread.source,
+      pendingSubagentRequest: thread.pendingSubagentRequest,
+      projectTitle: projectTitleByKey.get(
+        `${thread.environmentId}:${thread.projectId as ProjectId}`,
+      ),
+      environmentLabel: savedById[thread.environmentId]?.environmentLabel ?? null,
+      nowMs,
+    });
+    if (item !== null) {
+      items.push(item);
     }
   }
   return sortUnreadNotifications(items);
 }).pipe(Atom.withLabel("mobile:unread-notifications"));
 
+export const unreadNotificationCountAtom = Atom.map(
+  unreadNotificationsAtom,
+  (items) => items.length,
+).pipe(Atom.withLabel("mobile:unread-notification-count"));
+
 export function useUnreadNotifications(): ReadonlyArray<UnreadNotificationItem> {
   return useAtomValue(unreadNotificationsAtom);
-}
-
-export function groupUnreadNotificationsByEnvironment(
-  items: ReadonlyArray<UnreadNotificationItem>,
-): ReadonlyArray<{
-  readonly environmentId: EnvironmentId;
-  readonly label: string | null;
-  readonly items: ReadonlyArray<UnreadNotificationItem>;
-}> {
-  const groups = new Map<
-    EnvironmentId,
-    { label: string | null; items: Array<UnreadNotificationItem> }
-  >();
-  for (const item of items) {
-    const existing = groups.get(item.environmentId);
-    if (existing) {
-      existing.items.push(item);
-    } else {
-      groups.set(item.environmentId, { label: item.environmentLabel, items: [item] });
-    }
-  }
-  return [...groups.entries()].map(([environmentId, group]) => ({
-    environmentId,
-    label: group.label,
-    items: group.items,
-  }));
 }

@@ -26,6 +26,7 @@ import type { SettingsRoutes } from "../../routes.ts";
 import { cloudAccountAtom, cloudAccountLoadedAtom } from "../../state/cloud.ts";
 import { environmentCatalog } from "../../state/environments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
+import { unreadNotificationCountAtom } from "../../state/unreadNotifications.ts";
 import { useIOSChromePosture } from "../../ui/chromePosture.ts";
 import { GroupedRow, GroupedSection, SidebarList } from "../../ui/Grouped.tsx";
 import { rem } from "../../ui/typography.ts";
@@ -91,6 +92,8 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
       return "access";
     case "Notifications":
       return "notifications";
+    case "UnreadNotifications":
+      return "unread-notifications";
     case "General":
     case "Language":
       return "general";
@@ -187,6 +190,7 @@ const OVERFLOW_ROUTE: Readonly<
 function settingsSections(input: {
   readonly overflowTabs: ReadonlyArray<NavigationTab>;
   readonly environmentCount: number;
+  readonly unreadCount: number;
   readonly accountLabel: string;
   readonly accountLoaded: boolean;
   readonly noServerTargets: boolean;
@@ -266,10 +270,24 @@ function settingsSections(input: {
           terms: [
             msg({ context: "settings search keyword" })`push`,
             msg({ context: "settings search keyword" })`alerts`,
+            msg({ context: "settings search keyword" })`unread`,
             msg({ context: "settings search keyword" })`live activity`,
             msg({ context: "settings search keyword" })`agent activity`,
           ],
           open: openPage("Notifications"),
+        },
+        {
+          id: "unread-notifications",
+          icon: "bell.badge",
+          title: m(msg("Unread notifications")),
+          ...(input.unreadCount > 0 ? { detail: String(input.unreadCount) } : {}),
+          terms: [
+            msg({ context: "settings search keyword" })`unread`,
+            msg({ context: "settings search keyword" })`notifications`,
+            msg({ context: "settings search keyword" })`alerts`,
+            msg({ context: "settings search keyword" })`inbox`,
+          ],
+          open: openPage("UnreadNotifications"),
         },
       ],
     },
@@ -643,12 +661,14 @@ export function SettingsScreen() {
       ? m(msg("Sign in"))
       : (account.email ?? m(msg("Signed in")));
   const environmentCount = catalog.entries.size;
+  const unreadCount = useAtomValue(unreadNotificationCountAtom);
   const { noServerTargets, hasAgentFeedback } = environmentMenu;
   const allSections = useMemo(
     () =>
       settingsSections({
         overflowTabs,
         environmentCount,
+        unreadCount,
         accountLabel,
         accountLoaded,
         noServerTargets,
@@ -658,6 +678,7 @@ export function SettingsScreen() {
     [
       overflowTabs,
       environmentCount,
+      unreadCount,
       accountLabel,
       accountLoaded,
       noServerTargets,

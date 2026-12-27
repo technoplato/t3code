@@ -1,6 +1,10 @@
+import { deriveUnreadNotificationFromShell } from "@t3tools/client-runtime/state/unread-notifications";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DirectPushPlatform } from "@t3tools/contracts/directPush";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
+
+const BADGE_ENVIRONMENT_ID = EnvironmentId.make("badge");
 
 function toEpochMs(value: DateTime.Utc | null | undefined): number | null {
   return value == null ? null : DateTime.toEpochMillis(value);
@@ -11,26 +15,7 @@ function toEpochMs(value: DateTime.Utc | null | undefined): number | null {
  * used to reconcile the Apple icon badge count across all connected environments.
  */
 export function isThreadUnreadForBadge(shell: OrchestrationV2ThreadShell): boolean {
-  if (
-    shell.archivedAt !== null ||
-    shell.deletedAt !== null ||
-    shell.settledOverride === "settled" ||
-    shell.lineage.relationshipToParent === "subagent"
-  ) {
-    return false;
-  }
-  if (shell.pendingRuntimeRequest !== null) return true;
-  if (shell.hasActionableProposedPlan && shell.status !== "running") return true;
-  if (
-    (shell.status === "completed" || shell.status === "failed") &&
-    shell.latestRunStopRequested !== true
-  ) {
-    const completedAtMs = toEpochMs(shell.latestRunCompletedAt);
-    if (completedAtMs === null) return false;
-    const lastVisitedAtMs = toEpochMs(shell.lastVisitedAt);
-    return lastVisitedAtMs === null || lastVisitedAtMs < completedAtMs;
-  }
-  return false;
+  return deriveUnreadNotificationFromShell({ environmentId: BADGE_ENVIRONMENT_ID, shell }) !== null;
 }
 
 /**
