@@ -310,7 +310,7 @@ export function assertLiveCaller({ caller, scope }: Caller) {
       );
 }
 
-export const assertFullAccess = (context: Caller, message: string) =>
+export const assertFullAccess = (context: Pick<Caller, "limits">, message: string) =>
   context.limits.runtimeMode === "full-access" &&
   isExecutableInteractionMode(context.limits.interactionMode)
     ? Effect.void
@@ -320,7 +320,7 @@ export const assertFullAccess = (context: Caller, message: string) =>
  * For work whose definition picks its own modes: the caller must hold the broadest modes a
  * thread may run in here, full access or an administrator's ceiling below it.
  */
-export const assertBroadestAccess = (context: Caller, what: string) => {
+export const assertBroadestAccess = (context: Pick<Caller, "scope" | "limits">, what: string) => {
   const broadest = context.scope.runtimeModeCeiling ?? "full-access";
   return !isRuntimeModeAbove(broadest, context.limits.runtimeMode) &&
     isExecutableInteractionMode(context.limits.interactionMode)

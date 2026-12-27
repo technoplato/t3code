@@ -213,6 +213,7 @@ export function makeGoldStandardService(
   options?: GoldStandardServiceOptions,
 ): GoldStandardServiceShape {
   const runs = new Map<string, GoldStandardRunState>();
+  let writeSeq = 0;
 
   const nowIso = Effect.map(DateTime.now, (dt) => IsoDateTime.make(DateTime.formatIso(dt)));
 
@@ -223,7 +224,8 @@ export function makeGoldStandardService(
       runs.set(state.runId, state);
       NodeFS.mkdirSync(rootDir, { recursive: true });
       const target = filePathFor(state.runId);
-      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+      writeSeq += 1;
+      const tmp = `${target}.${process.pid}.${writeSeq}.tmp`;
       NodeFS.writeFileSync(tmp, `${encodeRunStateJson(state)}\n`, "utf8");
       NodeFS.renameSync(tmp, target);
     });
