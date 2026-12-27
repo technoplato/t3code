@@ -33,7 +33,9 @@ export const DecisionRouteVote = Schema.Struct({
   constituentA: Schema.Boolean,
   constituentB: Schema.Boolean,
   composite: Schema.Boolean,
-  evidence: Schema.String,
+  evidence: TrimmedNonEmptyString,
+  witnessThreadId: Schema.optional(ThreadId),
+  recordedAt: Schema.optional(IsoDateTime),
 });
 export type DecisionRouteVote = typeof DecisionRouteVote.Type;
 
@@ -47,6 +49,7 @@ export type TriRouteDecisionInput = typeof TriRouteDecisionInput.Type;
 
 export const MitosisReason = Schema.Literals([
   "duplicate_route_ids",
+  "duplicate_witness_threads",
   "homomorphism_violation",
   "route_disagreement",
   "constituent_false",
@@ -117,12 +120,39 @@ export const CanaryCheck = Schema.Struct({
 });
 export type CanaryCheck = typeof CanaryCheck.Type;
 
+export const GoldStandardIdeaStatus = Schema.Literals(["pending", "verified", "handed_off"]);
+export type GoldStandardIdeaStatus = typeof GoldStandardIdeaStatus.Type;
+
+export const GoldStandardIdea = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  quote: TrimmedNonEmptyString,
+  sourceLink: Schema.optional(TrimmedNonEmptyString),
+  cellId: Schema.optional(TrimmedNonEmptyString),
+  ownerRef: Schema.optional(TrimmedNonEmptyString),
+  status: GoldStandardIdeaStatus,
+});
+export type GoldStandardIdea = typeof GoldStandardIdea.Type;
+
+export const GoldStandardReceipt = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  pathOrUri: TrimmedNonEmptyString,
+  sha256: Schema.optional(TrimmedNonEmptyString),
+  capturedAt: IsoDateTime,
+  uploadedAt: IsoDateTime,
+  maxLagSeconds: PositiveInt,
+});
+export type GoldStandardReceipt = typeof GoldStandardReceipt.Type;
+
 export const MetaAuditReport = Schema.Struct({
   passed: Schema.Boolean,
   totalCells: NonNegativeInt,
   verifiedCells: NonNegativeInt,
   maxDepthReached: NonNegativeInt,
   isolationDisjoint: Schema.Boolean,
+  understandingComplete: Schema.Boolean,
+  crossFamilyVerified: Schema.Boolean,
+  receiptsFresh: Schema.Boolean,
   canaryPassed: Schema.NullOr(Schema.Boolean),
   violations: Schema.Array(TrimmedNonEmptyString),
   auditedAt: IsoDateTime,
@@ -139,6 +169,8 @@ export const GoldStandardRunState = Schema.Struct({
   compositePredicate: TrimmedNonEmptyString,
   maxDepth: PositiveInt,
   cells: Schema.Record(Schema.String, GoldStandardCell),
+  ideas: Schema.optional(Schema.Array(GoldStandardIdea)),
+  receipts: Schema.optional(Schema.Array(GoldStandardReceipt)),
   understanding: Schema.NullOr(UnderstandingConsensus),
   isolation: Schema.NullOr(IsolationAttestation),
   canary: Schema.NullOr(CanaryCheck),

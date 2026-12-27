@@ -1,6 +1,7 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import {
+  interactionModeRank,
   isRuntimeModeAbove,
   type ProviderInteractionMode,
   type RuntimeMode,
@@ -28,19 +29,13 @@ export const DispatchModeLimit = Context.Reference<DispatchModeLimitValue | unde
   { defaultValue: () => undefined },
 );
 
-const interactionModeRank: Record<ProviderInteractionMode, number> = {
-  plan: 0,
-  default: 1,
-  "gold-standard": 1,
-};
-
 export const exceededDispatchModeLimit = (
   limit: DispatchModes,
   modes: DispatchModes,
 ): "runtime" | "interaction" | undefined =>
   isRuntimeModeAbove(modes.runtimeMode, limit.runtimeMode)
     ? "runtime"
-    : interactionModeRank[modes.interactionMode] > interactionModeRank[limit.interactionMode]
+    : interactionModeRank(modes.interactionMode) > interactionModeRank(limit.interactionMode)
       ? "interaction"
       : undefined;
 

@@ -1,3 +1,4 @@
+import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
@@ -376,14 +377,26 @@ export async function startNewChat(input: {
     input.isGitRepo !== false &&
     (draft.startFromOrigin ?? projectSettingsOf(config, project).newWorktreesStartFromOrigin);
   // Context chips added to the draft, such as the pull request it starts from.
+  const goldSubmission = resolveGoldStandardPromptSubmission({
+    text,
+    currentMode: settings.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+    hasAttachmentsOrContext:
+      input.attachments.length > 0 || (input.mentions?.records.length ?? 0) > 0,
+  });
+  const effectiveText = goldSubmission.kind === "send" ? goldSubmission.text : "";
+  const effectiveInteractionMode =
+    goldSubmission.kind === "send" ? goldSubmission.interactionMode : goldSubmission.nextMode;
+  if (goldSubmission.kind === "toggle-only") {
+    return { failure: null, queued: false };
+  }
   const chips = takeReviewComments(
     { environmentId, threadId: draft.threadId },
-    text,
+    effectiveText,
     undefined,
     input.mentions?.records.length,
   );
   const records = [...(input.mentions?.records ?? []), ...(chips.context?.records ?? [])];
-  const title = newChatTitle(text, input.attachments);
+  const title = newChatTitle(effectiveText, input.attachments);
   const outcome = await enqueueNewChat({
     environmentId,
     threadId: draft.threadId,
@@ -398,7 +411,7 @@ export async function startNewChat(input: {
     title,
     modelSelection,
     runtimeMode,
-    interactionMode: settings.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+    interactionMode: effectiveInteractionMode,
     projectId: project.id,
     projectTitle: project.title,
     projectCwd: project.workspaceRoot,

@@ -14,6 +14,7 @@ import { type EnvironmentId, CommandId, MessageId, ThreadId } from "@t3tools/con
 import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import type { ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
 import {
   type ProviderInteractionMode,
   type RuntimeMode,
@@ -826,12 +827,23 @@ export function NewTaskFlowProvider(
     }
     const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
     const mode = workspaceSelection.mode;
+    const goldSubmission = resolveGoldStandardPromptSubmission({
+      text,
+      currentMode: draft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+      hasAttachmentsOrContext: draft.attachments.length > 0 || draft.context !== undefined,
+    });
+    if (goldSubmission.kind === "toggle-only") {
+      updateComposerDraftSettings(selectedProjectDraftKey, {
+        interactionMode: goldSubmission.nextMode,
+      });
+      return null;
+    }
     return {
       environmentId: selectedProject.environmentId,
       threadId: ThreadId.make(metadata.threadId),
       messageId: MessageId.make(metadata.messageId),
       commandId: CommandId.make(metadata.commandId),
-      text,
+      text: goldSubmission.text,
       attachments: draft.attachments,
       context: draft.context,
       modelSelection: draftModelSelection,
@@ -840,7 +852,7 @@ export function NewTaskFlowProvider(
         defaultRuntimeMode,
         managedPolicy,
       ),
-      interactionMode: draft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+      interactionMode: goldSubmission.interactionMode,
       creation: {
         projectId: selectedProject.id,
         projectTitle: selectedProject.title,

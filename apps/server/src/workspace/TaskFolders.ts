@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import {
+  isExecutableInteractionMode,
   isRuntimeModeAbove,
   type ProviderInteractionMode,
   type RuntimeMode,
@@ -348,7 +349,7 @@ export const projectCommandsForAgent = (
   if (link !== "permitted") return link;
   return modes.runtimeMode === "full-access" &&
     !isRuntimeModeAbove(modes.runtimeMode, maxRuntimeMode) &&
-    modes.interactionMode === "default"
+    isExecutableInteractionMode(modes.interactionMode)
     ? "permitted"
     : "agent-below-full-access";
 };

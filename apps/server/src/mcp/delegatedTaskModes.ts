@@ -6,7 +6,11 @@ import {
   type OrchestratorMcpInteractionMode,
   type OrchestratorMcpRuntimeMode,
 } from "@t3tools/contracts/orchestratorMcp";
-import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
+  interactionModeRank as contractInteractionModeRank,
+  type ProviderInteractionMode,
+  type RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
 import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/sessionConfig";
 import { SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
@@ -27,7 +31,7 @@ export function runtimeModeRank(mode: RuntimeMode): number {
 
 /** How much an interaction mode allows: plan, then default / gold-standard. */
 export function interactionModeRank(mode: ProviderInteractionMode): number {
-  return mode === "plan" ? 0 : 1;
+  return contractInteractionModeRank(mode);
 }
 
 /**

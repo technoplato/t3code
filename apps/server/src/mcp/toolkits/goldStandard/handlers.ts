@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
 import * as GoldStandardService from "../../../goldStandard/GoldStandardService.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { GoldStandardToolkit } from "./tools.ts";
@@ -26,6 +27,23 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
     Effect.gen(function* () {
       const service = yield* GoldStandardService.GoldStandardService;
       const scope = yield* McpInvocationContext.McpInvocationContext;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+
+      const verifyWitnessThread: GoldStandardService.WitnessThreadLookup = (threadId) =>
+        threads.getThreadShell(threadId).pipe(
+          Effect.map((shell) =>
+            shell === null || shell.deletedAt !== null
+              ? null
+              : { threadId: shell.id, model: shell.modelSelection.model },
+          ),
+          Effect.mapError(
+            (cause) =>
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Could not verify witness thread ${threadId}: ${String(cause)}`,
+              }),
+          ),
+        );
 
       switch (input.action) {
         case "init": {
@@ -39,6 +57,8 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             predicateB: input.predicateB,
             compositePredicate: input.compositePredicate,
             maxDepth: input.maxDepth,
+            ideas: input.ideas,
+            reset: input.reset,
           });
         }
         case "understand": {
@@ -49,6 +69,7 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             scoutModels: input.scoutModels ?? [],
             questions: input.questions ?? [],
             summary,
+            ideas: input.ideas,
           });
         }
         case "evaluate": {
@@ -62,6 +83,9 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             summary,
             routes,
             evidencePaths: input.evidencePaths,
+            ideas: input.ideas,
+            receipts: input.receipts,
+            verifyWitnessThread,
           });
         }
         case "decompose": {
@@ -85,6 +109,9 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             synthesizedSummary,
             routes,
             evidencePaths: input.evidencePaths,
+            ideas: input.ideas,
+            receipts: input.receipts,
+            verifyWitnessThread,
           });
         }
         case "audit": {
@@ -96,6 +123,8 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             side1Elements: input.side1Elements,
             side2Elements: input.side2Elements,
             canary: input.canary,
+            ideas: input.ideas,
+            receipts: input.receipts,
           });
         }
         case "status": {

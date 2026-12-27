@@ -1,3 +1,4 @@
+import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -46,7 +47,12 @@ import { projectCloneAtom } from "../../state/projectClones.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
-import { type ComposerSettings, composerSettingsAtom } from "../../state/threads.ts";
+import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
+import {
+  type ComposerSettings,
+  composerSettingsAtom,
+  setComposerInteractionMode,
+} from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
@@ -324,6 +330,19 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   ) => {
     if (submitting) return m(msg("Starting the thread…"));
     if (cloning) return m(msg("Wait for the project clone to finish."));
+    let effectiveTitleText = text;
+    if (threadRef !== null) {
+      const goldSubmission = resolveGoldStandardPromptSubmission({
+        text,
+        currentMode: settings.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+        hasAttachmentsOrContext: attachments.length > 0 || (mentions?.records.length ?? 0) > 0,
+      });
+      if (goldSubmission.kind === "toggle-only") {
+        setComposerInteractionMode(threadRef, goldSubmission.nextMode);
+        return null;
+      }
+      effectiveTitleText = goldSubmission.text;
+    }
     const ready = environmentId !== null && readEnvironmentReady(environmentId);
     if (ready && branchesResult._tag === "Initial" && project !== null && !isScratchDraft)
       return m(msg("Still reading the project's branches."));
@@ -355,7 +374,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         navigation.replace("Thread", {
           environmentId,
           threadId: draft.threadId,
-          title: truncate(text.split("\n")[0]!, 60) || mNow(msg("New thread")),
+          title: truncate(effectiveTitleText.split("\n")[0]!, 60) || mNow(msg("New thread")),
           subtitle: isScratchDraft ? mNow(msg("No project")) : (project?.title ?? ""),
         });
       }

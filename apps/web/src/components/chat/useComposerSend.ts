@@ -1,10 +1,7 @@
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  parseGoldStandardSlashCommand,
-  toggleGoldStandardInteractionMode,
-} from "@t3tools/client-runtime/interaction-mode";
+import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
 
 import {
   isClearComposerCommand,
@@ -971,13 +968,20 @@ export function useComposerSend(input: ComposerSendInput) {
         composerThreadContexts.length +
         composerEnvironmentContexts.length,
     });
-    const goldCommand = parseGoldStandardSlashCommand(trimmed);
-    if (
-      goldCommand !== null &&
-      goldCommand.prompt.length === 0 &&
-      multipleModelSelections === null
-    ) {
-      const nextMode = toggleGoldStandardInteractionMode(interactionMode);
+    const goldSubmission = resolveGoldStandardPromptSubmission({
+      text: draftPrompt,
+      currentMode: interactionMode,
+      hasAttachmentsOrContext:
+        composerImages.length > 0 ||
+        composerFiles.length > 0 ||
+        composerTerminalContexts.length > 0 ||
+        composerPreviewAnnotations.length > 0 ||
+        composerReviewComments.length > 0 ||
+        composerThreadContexts.length > 0 ||
+        composerEnvironmentContexts.length > 0,
+    });
+    if (goldSubmission.kind === "toggle-only" && multipleModelSelections === null) {
+      const nextMode = goldSubmission.nextMode;
       onInteractionModeChange?.(nextMode);
       clearComposerDraftContent(composerDraftTarget);
       writeToEditor("");
@@ -993,10 +997,14 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     const effectiveInteractionMode: ProviderInteractionMode =
-      goldCommand !== null ? "gold-standard" : interactionMode;
-    if (goldCommand !== null && interactionMode !== "gold-standard") {
-      onInteractionModeChange?.("gold-standard");
+      goldSubmission.kind === "send" ? goldSubmission.interactionMode : interactionMode;
+    if (goldSubmission.kind === "send" && goldSubmission.modeChanged) {
+      onInteractionModeChange?.(effectiveInteractionMode);
     }
+    const effectivePromptForSend =
+      goldSubmission.kind === "send" && goldSubmission.text !== draftPrompt
+        ? withReplyReference(goldSubmission.text, replyTo)
+        : promptForSend;
     const feedbackCommand =
       ctxSelectedProvider === "codex" &&
       composerImages.length === 0 &&
@@ -1106,7 +1114,7 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     const threadIdForSend = activeThread.id;
     const sendSnapshot = snapshotComposerSend({
-      prompt: promptForSend,
+      prompt: effectivePromptForSend,
       images: composerImages,
       files: composerFiles,
       terminalContexts: composerTerminalContexts,

@@ -3,10 +3,7 @@ import {
   resolveComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
-import {
-  parseGoldStandardSlashCommand,
-  toggleGoldStandardInteractionMode,
-} from "@t3tools/client-runtime/interaction-mode";
+import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
 import {
@@ -417,21 +414,20 @@ export function sendMessage(
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
   const currentInteractionMode =
     settings.interactionMode ?? thread.projection.thread.interactionMode;
-  const goldCommand = parseGoldStandardSlashCommand(input.text);
-  if (
-    goldCommand !== null &&
-    goldCommand.prompt.length === 0 &&
-    (input.attachments ?? []).length === 0 &&
-    input.context === undefined
-  ) {
-    setComposerInteractionMode(input, toggleGoldStandardInteractionMode(currentInteractionMode));
+  const goldSubmission = resolveGoldStandardPromptSubmission({
+    text: input.text,
+    currentMode: currentInteractionMode,
+    hasAttachmentsOrContext: (input.attachments ?? []).length > 0 || input.context !== undefined,
+  });
+  if (goldSubmission.kind === "toggle-only") {
+    setComposerInteractionMode(input, goldSubmission.nextMode);
     input.onSent?.();
     return Promise.resolve(null);
   }
-  const effectiveText = goldCommand !== null ? goldCommand.prompt : input.text;
-  const interactionMode = goldCommand !== null ? "gold-standard" : currentInteractionMode;
-  if (goldCommand !== null) {
-    setComposerInteractionMode(input, "gold-standard");
+  const effectiveText = goldSubmission.text;
+  const interactionMode = goldSubmission.interactionMode;
+  if (goldSubmission.modeChanged) {
+    setComposerInteractionMode(input, interactionMode);
   }
   const compaction = input.compactFirst
     ? runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {

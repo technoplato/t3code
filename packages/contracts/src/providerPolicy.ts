@@ -46,6 +46,20 @@ export const ProviderInteractionMode = Schema.Literals(["default", "plan", "gold
 export type ProviderInteractionMode = typeof ProviderInteractionMode.Type;
 export const DEFAULT_PROVIDER_INTERACTION_MODE: ProviderInteractionMode = "default";
 
+const INTERACTION_MODE_RANK: Record<ProviderInteractionMode, number> = {
+  plan: 0,
+  default: 1,
+  "gold-standard": 1,
+};
+
+/** How much an interaction mode permits: read-only plan (0), full execution default / gold-standard (1). */
+export const interactionModeRank = (mode: ProviderInteractionMode): number =>
+  INTERACTION_MODE_RANK[mode];
+
+/** Whether `mode` allows full execution (everything except read-only `plan` mode). */
+export const isExecutableInteractionMode = (mode: ProviderInteractionMode): boolean =>
+  INTERACTION_MODE_RANK[mode] >= INTERACTION_MODE_RANK.default;
+
 export const ProviderRequestKind = Schema.Literals([
   "command",
   "file-read",

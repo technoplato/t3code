@@ -10,7 +10,11 @@ import {
   PreviewAutomationUnavailableError,
 } from "@t3tools/contracts/previewAutomation";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
+  interactionModeRank,
+  type ProviderInteractionMode,
+  type RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
@@ -102,11 +106,6 @@ const runtimeModeRank: Record<RuntimeMode, number> = {
   auto: 2,
   "full-access": 3,
 };
-const interactionModeRank: Record<ProviderInteractionMode, number> = {
-  plan: 0,
-  default: 1,
-  "gold-standard": 1,
-};
 
 /**
  * The modes a client caller's writes are capped at: what it was approved
@@ -128,7 +127,7 @@ export const clientModeCeiling = (client: McpClientCaller | undefined): ClientMo
         ? asked.runtimeMode
         : approved.runtimeMode,
     interactionMode:
-      interactionModeRank[asked.interactionMode] < interactionModeRank[approved.interactionMode]
+      interactionModeRank(asked.interactionMode) < interactionModeRank(approved.interactionMode)
         ? asked.interactionMode
         : approved.interactionMode,
   };

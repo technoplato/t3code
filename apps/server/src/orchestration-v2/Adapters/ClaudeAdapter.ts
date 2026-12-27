@@ -4428,6 +4428,7 @@ export interface ClaudeRuntimeQueryPolicy {
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: true;
+  readonly goldStandard?: true;
   readonly installPermissionCallback: boolean;
 }
 
@@ -4480,6 +4481,7 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
     ...(readOnlyTools === undefined ? {} : { tools: readOnlyTools }),
     ...(allowedTools === undefined ? {} : { allowedTools }),
     ...(permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
+    ...(runtimePolicy.interactionMode === "gold-standard" ? { goldStandard: true } : {}),
     installPermissionCallback,
   };
 }
@@ -4641,6 +4643,7 @@ function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
     tools: policy.tools,
     allowedTools: policy.allowedTools,
     allowDangerouslySkipPermissions: policy.allowDangerouslySkipPermissions,
+    goldStandard: policy.goldStandard,
     installPermissionCallback: policy.installPermissionCallback,
   });
 }

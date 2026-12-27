@@ -108,10 +108,7 @@ import {
   useComposerDraft,
   useComposerDraftSettings,
 } from "./use-composer-drafts";
-import {
-  parseGoldStandardSlashCommand,
-  toggleGoldStandardInteractionMode,
-} from "@t3tools/client-runtime/interaction-mode";
+import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
@@ -783,26 +780,29 @@ export function useThreadComposerState(input: {
       return null;
     }
 
-    const goldCommand = beforeDispatch === undefined ? parseGoldStandardSlashCommand(text) : null;
-    if (
-      goldCommand !== null &&
-      goldCommand.prompt.length === 0 &&
-      attachments.length === 0 &&
-      draft.context === undefined
-    ) {
+    const goldSubmission =
+      beforeDispatch === undefined
+        ? resolveGoldStandardPromptSubmission({
+            text,
+            currentMode: draft.interactionMode ?? thread.interactionMode,
+            hasAttachmentsOrContext: attachments.length > 0 || draft.context !== undefined,
+          })
+        : null;
+    if (goldSubmission !== null && goldSubmission.kind === "toggle-only") {
       updateComposerDraftSettings(threadKey, {
-        interactionMode: toggleGoldStandardInteractionMode(
-          draft.interactionMode ?? thread.interactionMode,
-        ),
+        interactionMode: goldSubmission.nextMode,
       });
       clearComposerDraftContent(threadKey);
       return null;
     }
-    const effectiveText = goldCommand !== null ? goldCommand.prompt : text;
+    const effectiveText =
+      goldSubmission !== null && goldSubmission.kind === "send" ? goldSubmission.text : text;
     const effectiveInteractionMode =
-      goldCommand !== null ? "gold-standard" : (draft.interactionMode ?? thread.interactionMode);
-    if (goldCommand !== null) {
-      updateComposerDraftSettings(threadKey, { interactionMode: "gold-standard" });
+      goldSubmission !== null && goldSubmission.kind === "send"
+        ? goldSubmission.interactionMode
+        : (draft.interactionMode ?? thread.interactionMode);
+    if (goldSubmission !== null && goldSubmission.kind === "send" && goldSubmission.modeChanged) {
+      updateComposerDraftSettings(threadKey, { interactionMode: effectiveInteractionMode });
     }
 
     // A redirect's text answers its approval, so `/side` there is that text, not the command.
