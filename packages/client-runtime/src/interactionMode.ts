@@ -106,7 +106,8 @@ export function isGoldStandardTurnUnproved(input: {
   readonly hasAssistantReply: boolean;
   readonly runPhase: GoldStandardPhase | null | undefined;
 }): boolean {
-  const hasUnverifiedRun = input.runPhase !== null && input.runPhase !== undefined && input.runPhase !== "verified";
+  const hasUnverifiedRun =
+    input.runPhase !== null && input.runPhase !== undefined && input.runPhase !== "verified";
   if (input.isRunning) return false;
   if (hasUnverifiedRun) return true;
   if (input.interactionMode !== GOLD_STANDARD_INTERACTION_MODE) return false;

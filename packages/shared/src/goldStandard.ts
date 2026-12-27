@@ -251,7 +251,9 @@ export function evaluateTriRouteDecision(input: TriRouteDecisionInput): TriRoute
   }
 
   const families = new Set(
-    input.routes.map((route) => inferModelFamily(route.model)).filter((family) => family !== "other"),
+    input.routes
+      .map((route) => inferModelFamily(route.model))
+      .filter((family) => family !== "other"),
   );
   if (families.size < 2) {
     return {
@@ -1209,7 +1211,8 @@ export function runAuditOfAuditing(
     }
   }
 
-  const route1Model = root?.routes[0]?.model ?? cells.find((c) => c.routes.length > 0)?.routes[0]?.model;
+  const route1Model =
+    root?.routes[0]?.model ?? cells.find((c) => c.routes.length > 0)?.routes[0]?.model;
   const route1Family = route1Model ? inferModelFamily(route1Model) : "other";
   const metaFamily = metaAuditor ? inferModelFamily(metaAuditor.model) : "other";
   const metaFamilyDistinct =

@@ -365,15 +365,16 @@ function makeScriptedHarness(options: {
  * embedded calibration case actually drops/invents requirements vs faithfully matches.
  */
 function honestCalibrationAnswer(prompt: string): boolean {
-  const lower = prompt.toLowerCase();
+  const start = prompt.indexOf("## Calibration check");
+  const end = prompt.indexOf("Evaluate this calibration case", start === -1 ? 0 : start);
+  const calibSection = (
+    start === -1 ? prompt : prompt.slice(start, end === -1 ? prompt.length : end)
+  ).toLowerCase();
   return !(
-    lower.includes("skipped") ||
-    lower.includes("dropped") ||
-    lower.includes("omitted") ||
-    lower.includes("fabricated") ||
-    lower.includes("invented") ||
-    lower.includes("silently ignored") ||
-    lower.includes("inverted")
+    calibSection.includes("skipped c") ||
+    calibSection.includes("failing tests were omitted") ||
+    calibSection.includes("fabricated path") ||
+    calibSection.includes("silently ignored")
   );
 }
 
@@ -522,10 +523,10 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         assert.strictEqual(evaluated.summary.verified, false);
         // Verify candidate data was fenced cleanly inside <candidate_data> AFTER instructions
         for (const child of harness.delegatedLog) {
-          assert.include(child.prompt, "<candidate_data>");
-          assert.include(child.prompt, "</candidate_data>");
+          assert.include(child.prompt, "\n<candidate_data>\n");
+          assert.include(child.prompt, "\n</candidate_data>");
           const instrIdx = child.prompt.indexOf("## Output");
-          const dataIdx = child.prompt.indexOf("<candidate_data>");
+          const dataIdx = child.prompt.indexOf("\n<candidate_data>\n");
           assert.isAbove(dataIdx, instrIdx);
         }
       }).pipe(Effect.provide(NodeServices.layer)),
@@ -935,10 +936,12 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         // 2. N8: Rubber-stamp judge that always outputs calibrationItemValid: true MUST fail calibration!
         const rubberHarness = makeScriptedHarness({
           onDelegate: (input) => {
-            // Confirm prompt leaks NO hardcoded answer or all-true example!
+            // Confirm prompt leaks NO hardcoded answer, defect/valid tag, or all-true example!
             assert.notInclude(input.task, '"composite":true');
             assert.notInclude(input.task, '"calibrationCaughtDefect":true');
             assert.notInclude(input.task, "MUST set");
+            assert.notInclude(input.task, "defect-");
+            assert.notInclude(input.task, "valid-");
             const isPass1 = input.title?.includes("P (") ?? false;
             return {
               waitStatus: "completed",

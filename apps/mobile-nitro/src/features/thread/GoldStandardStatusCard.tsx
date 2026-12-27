@@ -78,11 +78,7 @@ export function GoldStandardStatusCard(props: {
     >
       <Icon
         name={
-          badge.unproved
-            ? "exclamationmark.triangle"
-            : badge.verified
-              ? "checkmark.seal"
-              : "clock"
+          badge.unproved ? "exclamationmark.triangle" : badge.verified ? "checkmark.seal" : "clock"
         }
         size={14}
         color={badge.unproved ? theme.warning : theme.foreground}
