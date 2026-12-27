@@ -1,0 +1,72 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/t3code
+
+ ❯ |root| packages/shared/src/goldStandard.test.ts (6 tests | 1 failed) 13ms
+   ❯ Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audit-of-Auditing (2)
+     × runs complete lifecycle: pinned source -> 2 readings -> fail -> mandatory decompose -> verify leaves -> recompose -> meta-audit verified 8ms
+stdout | src/goldStandard/GoldStandardPass3Exploits.test.ts > GoldStandard Pass 3 Exploit Regression Suite (T1–T7, T9, N6, N7, N8) > N6 (outside artifact): externalArtifacts disallows caller-typed capturedAt/digest, rejects missing or stale files, and hashes real bytes on disk
+[21:59:14.174] ERROR (#307): OrchestratorMcpFailure: Receipt "Fresh log" rejected as stale or future-dated (capturedAt=2026-12-27T21:59:14.165Z, recordedAt=1970-01-01T00:00:00.000Z, maxLagSeconds=300).
+    at /home/user/t3code/apps/server/src/goldStandard/GoldStandardService.ts:419:21
+    at GoldStandardService.appendReceipt (/home/user/t3code/apps/server/src/goldStandard/GoldStandardService.ts:503:23)
+    at GoldStandardService.appendReceipt (definition) (/home/user/t3code/apps/server/src/goldStandard/GoldStandardService.ts:396:32)
+    at GoldStandardService.appendExternalArtifacts (/home/user/t3code/apps/server/src/goldStandard/GoldStandardService.ts:905:40)
+    at GoldStandardService.appendExternalArtifacts (definition) (/home/user/t3code/apps/server/src/goldStandard/GoldStandardService.ts:463:42)
+    at GoldStandardService.evaluate (/home/user/t3code/apps/server/src/goldStandard/GoldStandardPass3Exploits.test.ts:952:42)
+    at GoldStandardService.evaluate (definition) (/home/user/t3code/apps/server/src/goldStandard/GoldStandardService.ts:870:22) {
+  _tag: 'OrchestratorMcpFailure',
+  code: 'invalid_request',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/goldStandard/GoldStandardPass3Exploits.test.ts (9 tests | 1 failed) 159ms
+   ❯ GoldStandard Pass 3 Exploit Regression Suite (T1–T7, T9, N6, N7, N8) (9)
+     × N6 (outside artifact): externalArtifacts disallows caller-typed capturedAt/digest, rejects missing or stale files, and hashes real bytes on disk 13ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |t3| src/goldStandard/GoldStandardPass3Exploits.test.ts > GoldStandard Pass 3 Exploit Regression Suite (T1–T7, T9, N6, N7, N8) > N6 (outside artifact): externalArtifacts disallows caller-typed capturedAt/digest, rejects missing or stale files, and hashes real bytes on disk
+OrchestratorMcpFailure: Receipt "Fresh log" rejected as stale or future-dated (capturedAt=2026-12-27T21:59:14.165Z, recordedAt=1970-01-01T00:00:00.000Z, maxLagSeconds=300).
+ ❯ src/goldStandard/GoldStandardService.ts:419:21
+    417|         lagMs > maxReceiptLagSeconds * 1000)
+    418|     ) {
+    419|       return yield* new OrchestratorMcpFailure({
+       |                     ^
+    420|         code: "invalid_request",
+    421|         message: `Receipt "${input.label}" rejected as stale or future…
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ FiberImpl.succeedWith ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:802:30
+ ❯ ContImpl.mapCont [as ~effect/Effect/successCont] ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1692:16
+ ❯ FiberImpl.succeedWith ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:802:30
+ ❯ ContImpl.mapCont [as ~effect/Effect/successCont] ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1692:16
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1103:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  |root| packages/shared/src/goldStandard.test.ts > Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audit-of-Auditing > runs complete lifecycle: pinned source -> 2 readings -> fail -> mandatory decompose -> verify leaves -> recompose -> meta-audit verified
+AssertionError: expected false to equal true
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ packages/shared/src/goldStandard.test.ts:408:12
+    406|       now: NOW,
+    407|     });
+    408|     assert.strictEqual(recompose.ok, true);
+       |            ^
+    409|     if (!recompose.ok) return;
+    410|     assert.strictEqual(recompose.value.verdict._tag, "Agreed");
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  2 failed | 9 passed (11)
+      Tests  2 failed | 167 passed (169)
+   Start at  21:58:51
+   Duration  37.35s (tests 43%, import 28%, transform 27%, setup 2%)
+
