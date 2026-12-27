@@ -14,9 +14,15 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
-import { assertTargetWithinLimits, readThread } from "./threadAccess.ts";
+import {
+  assertBroadestAccess,
+  assertFullAccess,
+  assertTargetWithinLimits,
+  readThread,
+} from "./threadAccess.ts";
 
 const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
 const claudeCode: McpInvocationContext.McpClientCaller = {
@@ -133,5 +139,46 @@ it.effect("tells callers when an environmentId was passed as threadId", () =>
     expect(error.message).toContain("this environment's id, not a thread id");
     expect(error.message).toContain("t3-thread://v2/<environmentId>/<threadId>");
     expect(error.message).not.toContain("t3_environment_links");
+  }),
+);
+
+it.effect("grants full-access and project commands to gold-standard mode while still denying plan mode", () =>
+  Effect.gen(function* () {
+    const goldCaller = {
+      scope: client,
+      caller: liveThreadShell(bareId, {
+        runtimeMode: "full-access",
+        interactionMode: "gold-standard",
+      }),
+      limits: { runtimeMode: "full-access" as const, interactionMode: "gold-standard" as const },
+    };
+    const planCaller = {
+      scope: client,
+      caller: liveThreadShell(bareId, {
+        runtimeMode: "full-access",
+        interactionMode: "plan",
+      }),
+      limits: { runtimeMode: "full-access" as const, interactionMode: "plan" as const },
+    };
+
+    yield* assertFullAccess(goldCaller, "gold must have full access");
+    yield* assertBroadestAccess(goldCaller, "run gold-standard workflows");
+    expect(
+      TaskFolders.projectCommandsForAgent(
+        undefined,
+        { runtimeMode: "full-access", interactionMode: "gold-standard" },
+        undefined,
+      ),
+    ).toBe("permitted");
+
+    const planErr = yield* assertFullAccess(planCaller, "plan denied").pipe(Effect.flip);
+    expect(planErr.code).toBe("capability_denied");
+    expect(
+      TaskFolders.projectCommandsForAgent(
+        undefined,
+        { runtimeMode: "full-access", interactionMode: "plan" },
+        undefined,
+      ),
+    ).toBe("agent-below-full-access");
   }),
 );

@@ -4,6 +4,7 @@ import {
   isGoldStandardInteractionMode,
   parseGoldStandardSlashCommand,
   parseProviderInteractionMode,
+  resolveGoldStandardPromptSubmission,
   toggleGoldStandardInteractionMode,
 } from "./interactionMode.ts";
 
@@ -31,5 +32,42 @@ describe("interactionMode shared client-runtime logic", () => {
     });
     assert.strictEqual(parseGoldStandardSlashCommand("/golden rule"), null);
     assert.strictEqual(parseGoldStandardSlashCommand("hello /gold"), null);
+  });
+
+  it("resolves /gold submissions identically for web, mobile, and mobile-nitro", () => {
+    assert.deepStrictEqual(
+      resolveGoldStandardPromptSubmission({
+        text: "/gold",
+        currentMode: "default",
+        hasAttachmentsOrContext: false,
+      }),
+      { kind: "toggle-only", nextMode: "gold-standard" },
+    );
+    assert.deepStrictEqual(
+      resolveGoldStandardPromptSubmission({
+        text: "  /gold   verify all verifiers  ",
+        currentMode: "default",
+        hasAttachmentsOrContext: false,
+      }),
+      {
+        kind: "send",
+        text: "verify all verifiers",
+        interactionMode: "gold-standard",
+        modeChanged: true,
+      },
+    );
+    assert.deepStrictEqual(
+      resolveGoldStandardPromptSubmission({
+        text: "plain message",
+        currentMode: "gold-standard",
+        hasAttachmentsOrContext: false,
+      }),
+      {
+        kind: "send",
+        text: "plain message",
+        interactionMode: "gold-standard",
+        modeChanged: false,
+      },
+    );
   });
 });

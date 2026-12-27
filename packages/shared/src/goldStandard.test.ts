@@ -3,12 +3,17 @@ import { IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DecisionRouteVote, TriRouteDecisionInput } from "@t3tools/contracts/goldStandard";
 
 import {
+  computeFractalBudget,
   createGoldStandardRun,
   decomposeGoldStandardCell,
   evaluateGoldStandardCell,
   evaluateTriRouteDecision,
+  FIVE_WHYS_BRANCHING,
+  FIVE_WHYS_DEPTH,
   GOLD_STANDARD_CHEMICAL_ROSTER,
   recomposeGoldStandardCell,
+  recordGoldStandardIdea,
+  recordGoldStandardReceipt,
   recordUnderstandingConsensus,
   runAuditOfAuditing,
   verifyAuditIsolation,
@@ -280,5 +285,232 @@ describe("Gold Standard Mode — Recursive Mitosis, Anabolism & Audit-of-Auditin
       GOLD_STANDARD_CHEMICAL_ROSTER.map((entry) => entry.element),
       ["H", "He", "C", "Ne", "Fable", "Opus"],
     );
+    const helium = GOLD_STANDARD_CHEMICAL_ROSTER.find((entry) => entry.element === "He");
+    assert.strictEqual(helium?.preferredModels[0], "gemini-helium");
+  });
+
+  it("blocks verifier loopholes: direct parent evaluate, path containment, missing understanding/canary, single-family audit, stale receipts, and unhandled ideas", () => {
+    let run = createGoldStandardRun({
+      runId: "gs-verify-verifiers",
+      threadId: THREAD_ID,
+      rootClaim: "All ideas verified with zero loopholes",
+      now: NOW,
+    });
+
+    // Decompose root into two children
+    const split = decomposeGoldStandardCell(run, {
+      cellId: run.rootCellId,
+      children: [
+        { id: "cell:a", claim: "Idea A" },
+        { id: "cell:b", claim: "Idea B" },
+      ],
+      now: NOW,
+    });
+    assert.strictEqual(split.ok, true);
+    if (!split.ok) return;
+    run = split.value.state;
+
+    // 1. Direct evaluate on decomposed parent MUST fail with CellHasChildren
+    const unanimous = decision(
+      { ...vote("r1", true, true, true, "claude-fable-5-2"), witnessThreadId: ThreadId.make("t:1") },
+      { ...vote("r2", true, true, true, "gemini-4-carbon"), witnessThreadId: ThreadId.make("t:2") },
+      { ...vote("r3", true, true, true, "gemini-4-neon"), witnessThreadId: ThreadId.make("t:3") },
+    );
+    const bypass = evaluateGoldStandardCell(run, {
+      cellId: run.rootCellId,
+      summary: "Attempting to skip children",
+      decisionInput: unanimous,
+      now: NOW,
+    });
+    assert.strictEqual(bypass.ok, false);
+    if (!bypass.ok) {
+      assert.strictEqual(bypass.error._tag, "CellHasChildren");
+    }
+
+    // 2. Duplicate witnessThreadId across routes MUST force MitosisRequired
+    const dupWitnessVerdict = evaluateTriRouteDecision(
+      decision(
+        { ...vote("r1", true, true, true, "claude-fable-5-2"), witnessThreadId: ThreadId.make("t:same") },
+        { ...vote("r2", true, true, true, "gemini-4-carbon"), witnessThreadId: ThreadId.make("t:same") },
+        { ...vote("r3", true, true, true, "gemini-4-neon"), witnessThreadId: ThreadId.make("t:3") },
+      ),
+    );
+    assert.strictEqual(dupWitnessVerdict._tag, "MitosisRequired");
+    if (dupWitnessVerdict._tag === "MitosisRequired") {
+      assert.strictEqual(dupWitnessVerdict.reason, "duplicate_witness_threads");
+    }
+
+    // 3. Path containment & .. traversal MUST fail isolation
+    const contained = verifyAuditIsolation({
+      side1Inputs: ["/audit/raw/r623.md"],
+      side2Inputs: ["/audit/raw"],
+      side1Elements: ["Fable", "Ne"],
+      side2Elements: ["Fable", "C"],
+    });
+    assert.strictEqual(contained.disjoint, false);
+
+    const traversed = verifyAuditIsolation({
+      side1Inputs: ["/audit/a/../raw.md"],
+      side2Inputs: ["/audit/raw.md"],
+      side1Elements: ["Fable", "Ne"],
+      side2Elements: ["Fable", "C"],
+    });
+    assert.strictEqual(traversed.disjoint, false);
+
+    // Complete leaves and recompose root cleanly
+    const evalA = evaluateGoldStandardCell(run, {
+      cellId: "cell:a",
+      summary: "Verified A",
+      decisionInput: unanimous,
+      now: NOW,
+    });
+    assert.strictEqual(evalA.ok, true);
+    if (!evalA.ok) return;
+    run = evalA.value.state;
+
+    const evalB = evaluateGoldStandardCell(run, {
+      cellId: "cell:b",
+      summary: "Verified B",
+      decisionInput: unanimous,
+      now: NOW,
+    });
+    assert.strictEqual(evalB.ok, true);
+    if (!evalB.ok) return;
+    run = evalB.value.state;
+
+    const rec = recomposeGoldStandardCell(run, {
+      cellId: run.rootCellId,
+      synthesizedSummary: "Clean root synthesis",
+      decisionInput: unanimous,
+      now: NOW,
+    });
+    assert.strictEqual(rec.ok, true);
+    if (!rec.ok) return;
+    run = rec.value.state;
+
+    const cleanIso = verifyAuditIsolation({
+      side1Inputs: ["/audit/side1/r623.md"],
+      side2Inputs: ["/audit/side2/disk.md"],
+      side1Elements: ["Fable", "Ne"],
+      side2Elements: ["Fable", "C"],
+    });
+
+    // 4. Missing understanding consensus + missing canary MUST fail meta-audit
+    const noUnderstandOrCanary = runAuditOfAuditing(run, { isolation: cleanIso, now: NOW });
+    assert.strictEqual(noUnderstandOrCanary.report.passed, false);
+    assert.strictEqual(noUnderstandOrCanary.report.understandingComplete, false);
+    assert.strictEqual(noUnderstandOrCanary.report.canaryPassed, false);
+
+    // Record fast understanding consensus
+    run = recordUnderstandingConsensus(
+      run,
+      {
+        scoutModels: ["gemini-4-hydrogen", "gemini-helium"],
+        questions: [],
+        summary: "Zero open ambiguities",
+        recordedAt: NOW,
+      },
+      NOW,
+    );
+
+    // 5. Single-family audit (no Anthropic catalyst) MUST fail crossFamilyVerified
+    const singleFamilyIso = verifyAuditIsolation({
+      side1Inputs: ["/audit/side1/r623.md"],
+      side2Inputs: ["/audit/side2/disk.md"],
+      side1Elements: ["H", "C", "Ne"],
+      side2Elements: ["C", "Ne"],
+    });
+    const singleFamilyMeta = runAuditOfAuditing(run, {
+      isolation: singleFamilyIso,
+      canary: { description: "Canary caught", detectedBy: ["r1"], passed: true },
+      now: NOW,
+    });
+    assert.strictEqual(singleFamilyMeta.report.passed, false);
+    assert.strictEqual(singleFamilyMeta.report.crossFamilyVerified, false);
+
+    // 6. Stale receipt uploaded after maxLagSeconds MUST fail receiptsFresh
+    const staleRun = recordGoldStandardReceipt(
+      run,
+      {
+        id: "rcpt-stale",
+        label: "Late receipt",
+        pathOrUri: "/audit/receipt.json",
+        capturedAt: IsoDateTime.make("2026-12-27T19:00:00.000Z"),
+        uploadedAt: IsoDateTime.make("2026-12-27T19:20:00.000Z"),
+        maxLagSeconds: 60,
+      },
+      NOW,
+    );
+    const staleMeta = runAuditOfAuditing(staleRun, {
+      isolation: cleanIso,
+      canary: { description: "Canary caught", detectedBy: ["r1"], passed: true },
+      now: NOW,
+    });
+    assert.strictEqual(staleMeta.report.passed, false);
+    assert.strictEqual(staleMeta.report.receiptsFresh, false);
+
+    // 7. Unhandled idea in no-lost-ideas ledger MUST block proof
+    const withPendingIdea = recordGoldStandardIdea(
+      run,
+      {
+        id: "idea-1",
+        quote: "Don't lose crazy ideas",
+        sourceLink: "https://og.pisspoursoftware.xyz/recording/test#2039",
+        status: "pending",
+      },
+      NOW,
+    );
+    const pendingIdeaMeta = runAuditOfAuditing(withPendingIdea, {
+      isolation: cleanIso,
+      canary: { description: "Canary caught", detectedBy: ["r1"], passed: true },
+      now: NOW,
+    });
+    assert.strictEqual(pendingIdeaMeta.report.passed, false);
+
+    // 8. Fresh receipt + handled idea + cross-family isolation + canary + understanding => PROVED
+    let completeRun = recordGoldStandardIdea(
+      run,
+      {
+        id: "idea-1",
+        quote: "Don't lose crazy ideas",
+        sourceLink: "https://og.pisspoursoftware.xyz/recording/test#2039",
+        cellId: "cell:a",
+        status: "verified",
+      },
+      NOW,
+    );
+    completeRun = recordGoldStandardReceipt(
+      completeRun,
+      {
+        id: "rcpt-fresh",
+        label: "Real-time receipt",
+        pathOrUri: "/audit/receipt.json",
+        capturedAt: IsoDateTime.make("2026-12-27T19:00:00.000Z"),
+        uploadedAt: IsoDateTime.make("2026-12-27T19:00:12.000Z"),
+        maxLagSeconds: 60,
+      },
+      NOW,
+    );
+    const provedMeta = runAuditOfAuditing(completeRun, {
+      isolation: cleanIso,
+      canary: { description: "Canary caught", detectedBy: ["r1"], passed: true },
+      now: NOW,
+    });
+    assert.strictEqual(provedMeta.report.passed, true);
+    assert.strictEqual(provedMeta.report.understandingComplete, true);
+    assert.strictEqual(provedMeta.report.crossFamilyVerified, true);
+    assert.strictEqual(provedMeta.report.receiptsFresh, true);
+    assert.strictEqual(provedMeta.state.phase, "proved");
+  });
+
+  it("computes 5-ary exponential 125-Whys tree and biological density sizing", () => {
+    assert.strictEqual(FIVE_WHYS_BRANCHING, 5);
+    assert.strictEqual(FIVE_WHYS_DEPTH, 3);
+    const budget = computeFractalBudget({ uniqueIdeas: 12, windowMinutes: 10 });
+    assert.strictEqual(budget.totalNodes, 156); // 1 + 5 + 25 + 125
+    assert.strictEqual(budget.leafCount, 125);
+    assert.strictEqual(budget.informationDensityPerMinute, 1.2);
+    assert.include(budget.recommendedElements, "Fable");
+    assert.include(budget.recommendedElements, "Ne");
   });
 });

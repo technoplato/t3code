@@ -139,4 +139,130 @@ describe("GoldStandardService", () => {
         }
       }),
   );
+
+  it.effect(
+    "refuses silent run overwrite on duplicate init unless reset is true, and verifies witness threads + receipts",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-gold-verify-"));
+        try {
+          const witnessModels = new Map<string, string>([
+            ["thread:w-fable", "claude-fable-5-2"],
+            ["thread:w-carbon", "gemini-4-carbon"],
+            ["thread:w-neon", "gemini-4-neon"],
+          ]);
+          const service = GoldStandardService.makeGoldStandardService(tmpDir, {
+            verifyWitnessThread: (threadId) =>
+              Effect.succeed(
+                witnessModels.has(threadId)
+                  ? { threadId, model: witnessModels.get(threadId)! }
+                  : null,
+              ),
+          });
+
+          yield* service.init(SCOPE, {
+            runId: "gs-no-overwrite",
+            rootClaim: "Verify verifiers",
+          });
+
+          // Duplicate init without reset must fail rather than wipe state.
+          const dupError = yield* service
+            .init(SCOPE, {
+              runId: "gs-no-overwrite",
+              rootClaim: "Accidental wipe",
+            })
+            .pipe(Effect.flip);
+          assert.strictEqual(dupError.code, "invalid_request");
+
+          // Self-witnessing (pointing a route at the run's own thread) must fail.
+          const selfWitnessError = yield* service
+            .evaluate(SCOPE, {
+              runId: "gs-no-overwrite",
+              cellId: "cell:root",
+              summary: "Self-stamped",
+              routes: [
+                {
+                  ...makeVote("r1", true, true, true),
+                  model: "claude-fable-5-2",
+                  witnessThreadId: SCOPE.thread!.threadId,
+                },
+                {
+                  ...makeVote("r2", true, true, true),
+                  model: "gemini-4-carbon",
+                  witnessThreadId: ThreadId.make("thread:w-carbon"),
+                },
+                {
+                  ...makeVote("r3", true, true, true),
+                  model: "gemini-4-neon",
+                  witnessThreadId: ThreadId.make("thread:w-neon"),
+                },
+              ],
+            })
+            .pipe(Effect.flip);
+          assert.strictEqual(selfWitnessError.code, "invalid_request");
+
+          // Model mismatch between vote and real witness thread must fail.
+          const mismatchError = yield* service
+            .evaluate(SCOPE, {
+              runId: "gs-no-overwrite",
+              cellId: "cell:root",
+              summary: "Spoofed model",
+              routes: [
+                {
+                  ...makeVote("r1", true, true, true),
+                  model: "claude-opus-5-6",
+                  witnessThreadId: ThreadId.make("thread:w-fable"),
+                },
+                {
+                  ...makeVote("r2", true, true, true),
+                  model: "gemini-4-carbon",
+                  witnessThreadId: ThreadId.make("thread:w-carbon"),
+                },
+                {
+                  ...makeVote("r3", true, true, true),
+                  model: "gemini-4-neon",
+                  witnessThreadId: ThreadId.make("thread:w-neon"),
+                },
+              ],
+            })
+            .pipe(Effect.flip);
+          assert.strictEqual(mismatchError.code, "invalid_request");
+
+          // Three distinct real witness threads with matching models succeed.
+          const verified = yield* service.evaluate(SCOPE, {
+            runId: "gs-no-overwrite",
+            cellId: "cell:root",
+            summary: "Witnessed",
+            routes: [
+              {
+                ...makeVote("r1", true, true, true),
+                model: "claude-fable-5-2",
+                witnessThreadId: ThreadId.make("thread:w-fable"),
+              },
+              {
+                ...makeVote("r2", true, true, true),
+                model: "gemini-4-carbon",
+                witnessThreadId: ThreadId.make("thread:w-carbon"),
+              },
+              {
+                ...makeVote("r3", true, true, true),
+                model: "gemini-4-neon",
+                witnessThreadId: ThreadId.make("thread:w-neon"),
+              },
+            ],
+          });
+          assert.strictEqual(verified.verdict._tag, "Agreed");
+
+          // Explicit reset succeeds cleanly.
+          const resetRun = yield* service.init(SCOPE, {
+            runId: "gs-no-overwrite",
+            rootClaim: "Fresh run",
+            reset: true,
+          });
+          assert.strictEqual(resetRun.run.cells["cell:root"]?.claim, "Fresh run");
+        } finally {
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
 });

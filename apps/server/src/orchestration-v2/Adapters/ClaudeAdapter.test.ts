@@ -963,6 +963,16 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.notEqual(keyFor("/repos/api"), initialKey);
     assert.notEqual(keyFor("/repos/api"), keyFor("/repos/api-moved"));
     assert.equal(keyFor("/repos/api"), keyFor("/repos/api"));
+
+    const goldPolicy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy(
+      ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+        runtimeMode: "approval-required",
+        interactionMode: "gold-standard",
+        cwd: "/workspace",
+      }),
+    );
+    const goldKey = ClaudeAdapter.claudeEffectiveQueryPolicyKey(goldPolicy, overrides);
+    assert.notEqual(goldKey, initialKey);
   });
 
   it("adds user servers and skill switches next to t3-code, and reopens when they change", () => {
