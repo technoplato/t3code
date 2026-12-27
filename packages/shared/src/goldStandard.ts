@@ -103,7 +103,8 @@ export function computeFractalBudget(input: {
   }
   const leafCount = branching ** depth;
   const minutes = Math.max(0.1, input.windowMinutes);
-  const informationDensityPerMinute = Math.round((Math.max(0, input.uniqueIdeas) / minutes) * 100) / 100;
+  const informationDensityPerMinute =
+    Math.round((Math.max(0, input.uniqueIdeas) / minutes) * 100) / 100;
   const recommendedElements: ReadonlyArray<ChemicalElement> =
     informationDensityPerMinute >= 1.0
       ? ["H", "He", "C", "Ne", "Fable", "Opus"]

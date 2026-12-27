@@ -312,7 +312,10 @@ describe("Gold Standard Mode — Recursive Mitosis, Anabolism & Audit-of-Auditin
 
     // 1. Direct evaluate on decomposed parent MUST fail with CellHasChildren
     const unanimous = decision(
-      { ...vote("r1", true, true, true, "claude-fable-5-2"), witnessThreadId: ThreadId.make("t:1") },
+      {
+        ...vote("r1", true, true, true, "claude-fable-5-2"),
+        witnessThreadId: ThreadId.make("t:1"),
+      },
       { ...vote("r2", true, true, true, "gemini-4-carbon"), witnessThreadId: ThreadId.make("t:2") },
       { ...vote("r3", true, true, true, "gemini-4-neon"), witnessThreadId: ThreadId.make("t:3") },
     );
@@ -330,8 +333,14 @@ describe("Gold Standard Mode — Recursive Mitosis, Anabolism & Audit-of-Auditin
     // 2. Duplicate witnessThreadId across routes MUST force MitosisRequired
     const dupWitnessVerdict = evaluateTriRouteDecision(
       decision(
-        { ...vote("r1", true, true, true, "claude-fable-5-2"), witnessThreadId: ThreadId.make("t:same") },
-        { ...vote("r2", true, true, true, "gemini-4-carbon"), witnessThreadId: ThreadId.make("t:same") },
+        {
+          ...vote("r1", true, true, true, "claude-fable-5-2"),
+          witnessThreadId: ThreadId.make("t:same"),
+        },
+        {
+          ...vote("r2", true, true, true, "gemini-4-carbon"),
+          witnessThreadId: ThreadId.make("t:same"),
+        },
         { ...vote("r3", true, true, true, "gemini-4-neon"), witnessThreadId: ThreadId.make("t:3") },
       ),
     );

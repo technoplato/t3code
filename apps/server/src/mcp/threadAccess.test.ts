@@ -142,43 +142,45 @@ it.effect("tells callers when an environmentId was passed as threadId", () =>
   }),
 );
 
-it.effect("grants full-access and project commands to gold-standard mode while still denying plan mode", () =>
-  Effect.gen(function* () {
-    const goldCaller = {
-      scope: client,
-      caller: liveThreadShell(bareId, {
-        runtimeMode: "full-access",
-        interactionMode: "gold-standard",
-      }),
-      limits: { runtimeMode: "full-access" as const, interactionMode: "gold-standard" as const },
-    };
-    const planCaller = {
-      scope: client,
-      caller: liveThreadShell(bareId, {
-        runtimeMode: "full-access",
-        interactionMode: "plan",
-      }),
-      limits: { runtimeMode: "full-access" as const, interactionMode: "plan" as const },
-    };
+it.effect(
+  "grants full-access and project commands to gold-standard mode while still denying plan mode",
+  () =>
+    Effect.gen(function* () {
+      const goldCaller = {
+        scope: client,
+        caller: liveThreadShell(bareId, {
+          runtimeMode: "full-access",
+          interactionMode: "gold-standard",
+        }),
+        limits: { runtimeMode: "full-access" as const, interactionMode: "gold-standard" as const },
+      };
+      const planCaller = {
+        scope: client,
+        caller: liveThreadShell(bareId, {
+          runtimeMode: "full-access",
+          interactionMode: "plan",
+        }),
+        limits: { runtimeMode: "full-access" as const, interactionMode: "plan" as const },
+      };
 
-    yield* assertFullAccess(goldCaller, "gold must have full access");
-    yield* assertBroadestAccess(goldCaller, "run gold-standard workflows");
-    expect(
-      TaskFolders.projectCommandsForAgent(
-        undefined,
-        { runtimeMode: "full-access", interactionMode: "gold-standard" },
-        undefined,
-      ),
-    ).toBe("permitted");
+      yield* assertFullAccess(goldCaller, "gold must have full access");
+      yield* assertBroadestAccess(goldCaller, "run gold-standard workflows");
+      expect(
+        TaskFolders.projectCommandsForAgent(
+          undefined,
+          { runtimeMode: "full-access", interactionMode: "gold-standard" },
+          undefined,
+        ),
+      ).toBe("permitted");
 
-    const planErr = yield* assertFullAccess(planCaller, "plan denied").pipe(Effect.flip);
-    expect(planErr.code).toBe("capability_denied");
-    expect(
-      TaskFolders.projectCommandsForAgent(
-        undefined,
-        { runtimeMode: "full-access", interactionMode: "plan" },
-        undefined,
-      ),
-    ).toBe("agent-below-full-access");
-  }),
+      const planErr = yield* assertFullAccess(planCaller, "plan denied").pipe(Effect.flip);
+      expect(planErr.code).toBe("capability_denied");
+      expect(
+        TaskFolders.projectCommandsForAgent(
+          undefined,
+          { runtimeMode: "full-access", interactionMode: "plan" },
+          undefined,
+        ),
+      ).toBe("agent-below-full-access");
+    }),
 );
