@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { buildGoldStandardStatusBadge } from "@t3tools/client-runtime/interaction-mode";
+import {
+  buildGoldStandardStatusBadge,
+  goldStandardDisabledFallbackNotice,
+} from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -20,6 +23,9 @@ export function GoldStandardStatusStrip(props: {
   readonly hasAssistantReply: boolean;
 }) {
   const m = useMessages();
+  const goldStandardEnabled = useAtomValue(
+    serverEnvironment.goldStandardEnabledAtom(props.environmentId),
+  );
   const draftSettings = useComposerDraftSettings(props.threadKey);
   const interactionMode = draftSettings.interactionMode ?? props.threadInteractionMode;
   const result = useAtomValue(
@@ -28,14 +34,30 @@ export function GoldStandardStatusStrip(props: {
       input: { threadId: props.threadId },
     }),
   );
-  const run = AsyncResult.getOrElse(result, () => null)?.summary ?? null;
+  const runResult = AsyncResult.getOrElse(result, () => null);
+  const run = runResult?.summary ?? null;
   const badge = buildGoldStandardStatusBadge({
     interactionMode,
     isRunning: props.isRunning,
     hasAssistantReply: props.hasAssistantReply,
     run,
+    runStatus: runResult?.status,
+    goldStandardEnabled,
   });
-  if (!badge.visible) return null;
+  if (!badge.visible) {
+    const disabledNotice = goldStandardDisabledFallbackNotice({
+      storedInteractionMode: props.threadInteractionMode,
+      goldStandardEnabled,
+    });
+    if (disabledNotice === null) return null;
+    return (
+      <View className="mx-4 mb-2 px-1">
+        <AppText textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
+          {disabledNotice}
+        </AppText>
+      </View>
+    );
+  }
 
   const title = badge.unproved
     ? m(msg("Gold Standard · Unproved"))

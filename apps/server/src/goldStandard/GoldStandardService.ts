@@ -1,6 +1,7 @@
 import { IsoDateTime, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
+  GOLD_STANDARD_DISABLED_NOTICE,
   GoldStandardError,
   GoldStandardReceipt,
   GoldStandardRunState,
@@ -51,6 +52,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as GoldStandardRunner from "./GoldStandardRunner.ts";
 
 const decodeRunStateJson = Schema.decodeUnknownSync(Schema.fromJsonString(GoldStandardRunState));
@@ -191,6 +193,8 @@ export interface GoldStandardServiceOptions {
   readonly verifyWitnessThread?: WitnessThreadLookup | undefined;
   readonly runner?: GoldStandardRunner.GoldStandardRunnerShape | undefined;
   readonly maxReceiptLagSeconds?: number | undefined;
+  /** Explicit override for unit tests; production derives exclusively from ServerSettings.goldStandardEnabled. */
+  readonly enabled?: boolean | undefined;
 }
 
 export interface GoldStandardServiceShape {
@@ -300,10 +304,35 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const runnerOption = yield* Effect.serviceOption(GoldStandardRunner.GoldStandardRunner);
+  const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const runner = options?.runner ?? Option.getOrUndefined(runnerOption);
   const maxReceiptLagSeconds = Math.max(
     1,
     options?.maxReceiptLagSeconds ?? DEFAULT_MAX_RECEIPT_LAG_SECONDS,
+  );
+
+  // Fail closed: off by default unless server setting `goldStandardEnabled` is explicitly true.
+  const isGoldStandardEnabled =
+    options?.enabled !== undefined
+      ? Effect.succeed(options.enabled)
+      : Option.isSome(settingsOption)
+        ? settingsOption.value.getSettings.pipe(
+            Effect.map((settings) => settings.goldStandardEnabled === true),
+            Effect.orElseSucceed(() => false),
+          )
+        : Effect.succeed(false);
+
+  const requireGoldStandardEnabled: Effect.Effect<void, OrchestratorMcpFailure> = Effect.flatMap(
+    isGoldStandardEnabled,
+    (enabled) =>
+      enabled
+        ? Effect.void
+        : Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: GOLD_STANDARD_DISABLED_NOTICE,
+            }),
+          ),
   );
 
   const runs = new Map<string, GoldStandardRunState>();
@@ -699,9 +728,12 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
   const getForThread: GoldStandardServiceShape["getForThread"] = Effect.fn(
     "GoldStandardService.getForThread",
   )(function* (threadId) {
+    if (!(yield* isGoldStandardEnabled)) {
+      return { threadId, status: "off" as const, summary: null };
+    }
     yield* ensureDiskIndexLoaded;
     const active = selectActiveRunForThread(threadId);
-    if (active === null) return { threadId, summary: null };
+    if (active === null) return { threadId, status: "on" as const, summary: null };
     const summary = summarizeGoldStandardRun(active);
     // T7: If Michael sent a newer human message after verification, immediately mark unverified!
     if (summary.verified && runner !== undefined) {
@@ -715,6 +747,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
       ) {
         return {
           threadId,
+          status: "on" as const,
           summary: {
             ...summary,
             phase: "executing",
@@ -727,17 +760,23 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
         };
       }
     }
-    return { threadId, summary };
+    return { threadId, status: "on" as const, summary };
   });
 
   const subscribeForThread: GoldStandardServiceShape["subscribeForThread"] = (threadId) =>
     Stream.unwrap(
       Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(changes);
+        const runUpdates = Stream.fromSubscription(subscription).pipe(
+          Stream.filter((changedThreadId) => changedThreadId === threadId),
+          Stream.as(undefined),
+        );
+        const settingUpdates = Option.isSome(settingsOption)
+          ? settingsOption.value.streamChanges.pipe(Stream.as(undefined))
+          : Stream.empty;
         return Stream.concat(
           Stream.fromEffect(getForThread(threadId)),
-          Stream.fromSubscription(subscription).pipe(
-            Stream.filter((changedThreadId) => changedThreadId === threadId),
+          Stream.merge(runUpdates, settingUpdates).pipe(
             Stream.mapEffect(() => getForThread(threadId)),
           ),
         );
@@ -746,6 +785,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
 
   return GoldStandardService.of({
     init: Effect.fn("GoldStandardService.init")(function* (scope, input) {
+      yield* requireGoldStandardEnabled;
       if (
         scope.thread !== undefined &&
         input.threadId !== undefined &&
@@ -832,6 +872,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     }),
 
     understand: Effect.fn("GoldStandardService.understand")(function* (scope, input) {
+      yield* requireGoldStandardEnabled;
       const initial = yield* loadAuthorizedRun(scope, input.runId);
       return yield* withThreadLock(
         initial.threadId,
@@ -870,6 +911,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     }),
 
     evaluate: Effect.fn("GoldStandardService.evaluate")(function* (scope, input) {
+      yield* requireGoldStandardEnabled;
       const initial = yield* loadAuthorizedRun(scope, input.runId);
       return yield* withThreadLock(
         initial.threadId,
@@ -965,6 +1007,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     }),
 
     decompose: Effect.fn("GoldStandardService.decompose")(function* (scope, input) {
+      yield* requireGoldStandardEnabled;
       const initial = yield* loadAuthorizedRun(scope, input.runId);
       return yield* withThreadLock(
         initial.threadId,
@@ -1000,6 +1043,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     }),
 
     recompose: Effect.fn("GoldStandardService.recompose")(function* (scope, input) {
+      yield* requireGoldStandardEnabled;
       const initial = yield* loadAuthorizedRun(scope, input.runId);
       return yield* withThreadLock(
         initial.threadId,
@@ -1124,6 +1168,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     }),
 
     audit: Effect.fn("GoldStandardService.audit")(function* (scope, input) {
+      yield* requireGoldStandardEnabled;
       const initial = yield* loadAuthorizedRun(scope, input.runId);
       return yield* withThreadLock(
         initial.threadId,
@@ -1209,6 +1254,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     }),
 
     status: Effect.fn("GoldStandardService.status")(function* (scope, input) {
+      yield* requireGoldStandardEnabled;
       const run = yield* loadAuthorizedRun(scope, input.runId);
       return { run, summary: summarizeGoldStandardRun(run), roster: GOLD_STANDARD_TIER_LADDER };
     }),

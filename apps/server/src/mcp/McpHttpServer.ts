@@ -351,11 +351,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback: settings.agentFeedback.mode,
       workflows: settings.workflowsEnabled,
       threadGroups: settings.threadGroupsEnabled,
+      goldStandard: settings.goldStandardEnabled,
     })),
     Effect.orElseSucceed(() => ({
       agentFeedback: "off" as const,
       workflows: false,
       threadGroups: false,
+      goldStandard: false,
     })),
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
@@ -480,7 +482,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
+    const { agentFeedback, workflows, threadGroups, goldStandard } = yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
     }
@@ -491,7 +493,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread === undefined || Option.isNone(projections)
         ? undefined
         : yield* projections.value.getThreadShell(limited.thread.threadId).pipe(
-            Effect.map((shell) => shell?.interactionMode),
+            Effect.map((shell) =>
+              shell?.interactionMode === "gold-standard" && !goldStandard
+                ? ("default" as const)
+                : shell?.interactionMode,
+            ),
             Effect.orElseSucceed(() => undefined),
           );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
@@ -505,6 +511,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback,
       workflows,
       threadGroups,
+      goldStandard,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(interactionMode === undefined ? {} : { interactionMode }),
@@ -1677,9 +1684,20 @@ const layerScribeTailToolkit = toolkitRegistration(
   ScribeTailHandlers.layer,
 ).pipe(Layer.provide(ScribeTailService.layer.pipe(Layer.provide(OrchestratorMcpService.layer))));
 
-const layerGoldStandardToolkit = toolkitRegistration(
-  GoldStandardToolkit,
-  GoldStandardHandlers.layer,
+// Server-only kill switch (#4313): register ZERO Gold Standard MCP tools while goldStandardEnabled is off.
+const layerGoldStandardToolkit = Layer.unwrap(
+  Effect.gen(function* () {
+    const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const enabled = Option.isSome(settings)
+      ? yield* settings.value.getSettings.pipe(
+          Effect.map((current) => current.goldStandardEnabled === true),
+          Effect.orElseSucceed(() => false),
+        )
+      : false;
+    return enabled
+      ? toolkitRegistration(GoldStandardToolkit, GoldStandardHandlers.layer)
+      : Layer.empty;
+  }),
 );
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);

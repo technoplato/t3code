@@ -257,6 +257,7 @@ interface ComposerSendInput {
   readonly phase: SessionPhase;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly goldStandardEnabled?: boolean | undefined;
   readonly onInteractionModeChange?: ((mode: ProviderInteractionMode) => void) | undefined;
   readonly sendEnvMode: DraftThreadEnvMode;
   /** Tracked repositories a new worktree takes; undefined leaves the choice to the server. */
@@ -365,6 +366,7 @@ export function useComposerSend(input: ComposerSendInput) {
     phase,
     runtimeMode,
     interactionMode,
+    goldStandardEnabled,
     onInteractionModeChange,
     sendEnvMode,
     worktreeRepositories,
@@ -972,6 +974,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const goldSubmission = resolveGoldStandardPromptSubmission({
       text: draftPrompt,
       currentMode: interactionMode,
+      goldStandardEnabled,
       hasAttachmentsOrContext:
         composerImages.length > 0 ||
         composerFiles.length > 0 ||

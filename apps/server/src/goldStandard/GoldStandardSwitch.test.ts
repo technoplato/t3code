@@ -213,9 +213,8 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
 
     // Requirement (c): reopening a thread previously saved with interactionMode "gold-standard"
     // after the switch is turned off MUST open in effective default mode with a plain notice line.
-    const fallbackNoticeFn = (
-      InteractionModeHelpers as Record<string, unknown>
-    ).goldStandardDisabledFallbackNotice as
+    const fallbackNoticeFn = (InteractionModeHelpers as Record<string, unknown>)
+      .goldStandardDisabledFallbackNotice as
       | ((input: {
           readonly storedInteractionMode: "default" | "plan" | "gold-standard";
           readonly goldStandardEnabled?: boolean | undefined;

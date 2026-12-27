@@ -2156,16 +2156,18 @@ function OpenCommandPaletteDialog(props: {
         getDesktopChatControl()?.toggleTerminal();
       },
     });
-    actionItems.push({
-      kind: "action",
-      value: "action:toggle-gold-standard",
-      searchTerms: ["gold standard", "gold", "verify", "audit", "interaction mode", "toggle"],
-      title: gt`Toggle Gold Standard mode`,
-      icon: <BadgeCheckIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        getDesktopChatControl()?.toggleGoldStandard?.();
-      },
-    });
+    if (getDesktopChatControl()?.toggleGoldStandard !== undefined) {
+      actionItems.push({
+        kind: "action",
+        value: "action:toggle-gold-standard",
+        searchTerms: ["gold standard", "gold", "verify", "audit", "interaction mode", "toggle"],
+        title: gt`Toggle Gold Standard mode`,
+        icon: <BadgeCheckIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          getDesktopChatControl()?.toggleGoldStandard?.();
+        },
+      });
+    }
     actionItems.push({
       kind: "action",
       value: "action:open-thread-diff",

@@ -4221,12 +4221,14 @@ const layerWsRpc = (
             ),
           [WS_METHODS.goldStandardGetForThread]: (input) =>
             Option.match(goldStandard, {
-              onNone: () => Effect.succeed({ threadId: input.threadId, summary: null }),
+              onNone: () =>
+                Effect.succeed({ threadId: input.threadId, status: "off" as const, summary: null }),
               onSome: (service) => service.getForThread(input.threadId),
             }),
           [WS_METHODS.goldStandardSubscribeForThread]: (input) =>
             Option.match(goldStandard, {
-              onNone: () => Stream.make({ threadId: input.threadId, summary: null }),
+              onNone: () =>
+                Stream.make({ threadId: input.threadId, status: "off" as const, summary: null }),
               onSome: (service) => service.subscribeForThread(input.threadId),
             }),
           [WS_METHODS.scheduledTasksDelete]: (input) =>

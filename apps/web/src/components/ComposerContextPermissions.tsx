@@ -85,7 +85,8 @@ export function ComposerContextPermissions(props: {
       >
         <Icon aria-hidden="true" className="size-3" />
         <ComposerContextLabel>{label}</ComposerContextLabel>
-        {isGoldStandardInteractionMode(props.interactionMode) ? (
+        {isGoldStandardInteractionMode(props.interactionMode) &&
+        props.onInteractionModeChange !== undefined ? (
           <BadgeCheckIcon aria-hidden="true" className="size-3 text-warning" />
         ) : null}
       </SharedTooltipTrigger>

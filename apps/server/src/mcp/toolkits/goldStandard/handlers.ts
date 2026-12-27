@@ -1,3 +1,4 @@
+import { GOLD_STANDARD_DISABLED_NOTICE } from "@t3tools/contracts/goldStandard";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
@@ -27,6 +28,12 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
     Effect.gen(function* () {
       const service = yield* GoldStandardService.GoldStandardService;
       const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (scope.goldStandard !== true) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: GOLD_STANDARD_DISABLED_NOTICE,
+        });
+      }
       const threads = yield* ThreadManagementService.ThreadManagementService;
 
       const verifyWitnessThread: GoldStandardService.WitnessThreadLookup = (threadId) =>

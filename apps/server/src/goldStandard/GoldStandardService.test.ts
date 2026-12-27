@@ -181,6 +181,7 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-runner-" });
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
           runner: makeFakeRunner({ failFirstRoot: true }),
+          enabled: true,
         });
 
         const init = yield* service.init(SCOPE, {
@@ -266,7 +267,9 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         assert.isAtLeast(receiptLines.length, 6);
 
         // Fresh service reloads from disk AND serves getForThread for WS clients (A3)
-        const reloaded = yield* GoldStandardService.makeGoldStandardService(tmpDir);
+        const reloaded = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          enabled: true,
+        });
         const status = yield* reloaded.status(SCOPE, { runId: "gs-e2e" });
         assert.strictEqual(status.run.phase, "verified");
         const wsSummary = yield* reloaded.getForThread(SCOPE.thread!.threadId);
@@ -283,6 +286,7 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-scope-" });
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
           runner: makeFakeRunner(),
+          enabled: true,
         });
         const otherScope: McpInvocationScope = {
           ...SCOPE,
@@ -321,7 +325,9 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         assert.strictEqual(forgeDenied.code, "capability_denied");
 
         // Fresh instance reloads x:y and x_y without filename collision (B13)
-        const reloaded = yield* GoldStandardService.makeGoldStandardService(tmpDir);
+        const reloaded = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          enabled: true,
+        });
         const colon = yield* reloaded.status(SCOPE, { runId: "x:y" });
         const underscore = yield* reloaded.status(otherScope, { runId: "x_y" });
         assert.strictEqual(colon.run.cells["cell:root"]?.claim, "Colon run");

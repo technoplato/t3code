@@ -19,6 +19,7 @@ import {
   type ChatAttachment,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
 } from "@t3tools/contracts/chatAttachment";
+import { GOLD_STANDARD_DISABLED_NOTICE } from "@t3tools/contracts/goldStandard";
 import { threadIssueKeysEqual } from "@t3tools/contracts/issue";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -5101,12 +5102,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
     // Clients hide groups while the setting is off. A thread one still asks to group starts ungrouped.
     const group =
-      command.group !== undefined &&
-      (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
-        ? command.group
-        : undefined;
+      command.group !== undefined && settings.threadGroupsEnabled ? command.group : undefined;
+    // Never persist "gold-standard" while the server switch is off (#4313).
+    const goldStandardDowngraded =
+      !settings.goldStandardEnabled && command.interactionMode === "gold-standard";
+    const effectiveInteractionMode = goldStandardDowngraded ? "default" : command.interactionMode;
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -5117,7 +5120,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       providerInstanceId: command.modelSelection.instanceId,
       modelSelection: command.modelSelection,
       runtimeMode: command.runtimeMode,
-      interactionMode: command.interactionMode,
+      interactionMode: effectiveInteractionMode,
       branch: command.branch,
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
@@ -5211,6 +5214,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
     }
+    return { goldStandardDowngraded };
   });
 
   const dispatchThreadVisit = Effect.fn("orchestrationV2.dispatch.threadVisit")(function* (
@@ -6275,6 +6279,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
+    }
+    if (
+      command.type === "thread.interaction-mode.set" &&
+      command.interactionMode === "gold-standard" &&
+      !(yield* serverSettings.getSettings.pipe(Effect.orDie)).goldStandardEnabled
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: GOLD_STANDARD_DISABLED_NOTICE,
+      });
     }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
@@ -7583,16 +7598,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A fork the user sees as its own thread stays with its source's group, and an ungrouped
     // source joins a new one with it. A side chat does not, nor does a fork of a thread that is
     // deleted or listed under another, whose group may be stale. The source's lock is held here.
+    const forkSettings = yield* serverSettings.getSettings.pipe(Effect.orDie);
     const groupsFork =
       command.sideChat !== true &&
       !sourceDeleted &&
       canShareGroup(sourceProjection.thread) &&
-      (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled;
+      forkSettings.threadGroupsEnabled;
     const sourceGroup = sourceProjection.thread.group ?? undefined;
     const madeGroup =
       groupsFork && sourceGroup === undefined ? newGroupFor(sourceProjection.thread) : undefined;
     const group = groupsFork ? (sourceGroup ?? madeGroup) : undefined;
-    const { targetThread, transfer } = yield* threadForkService
+    const { targetThread: plannedTargetThread, transfer } = yield* threadForkService
       .plan({
         sourceProjection,
         sourceRun,
@@ -7615,6 +7631,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         createdAt: now,
       })
       .pipe(mapDispatchError(command));
+    // Never write "gold-standard" onto a forked thread while the server switch is off (#4313).
+    const targetThread: OrchestrationV2AppThread =
+      !forkSettings.goldStandardEnabled && plannedTargetThread.interactionMode === "gold-standard"
+        ? { ...plannedTargetThread, interactionMode: "default" }
+        : plannedTargetThread;
 
     yield* emitEvent({
       type: "thread.created",
@@ -8816,8 +8837,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: {
-      readonly preserveQueueHold: boolean;
+      readonly preserveQueueHold?: boolean | undefined;
       readonly askingProviderThreadId?: ProviderThreadId | undefined;
+      readonly goldStandardDowngraded?: boolean | undefined;
     },
   ) {
     yield* ensureWithinTurnInputLimit(command, command.text);
@@ -8844,6 +8866,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    const dispatchGoldStandardEnabled =
+      (yield* serverSettings.getSettings.pipe(Effect.orDie)).goldStandardEnabled === true;
+    const goldStandardDowngraded =
+      !dispatchGoldStandardEnabled &&
+      (projection.thread.interactionMode === "gold-standard" ||
+        options?.goldStandardDowngraded === true);
+    if (!dispatchGoldStandardEnabled && projection.thread.interactionMode === "gold-standard") {
+      const downgradeAt = yield* DateTime.now;
+      const downgradedThread: OrchestrationV2AppThread = {
+        ...projection.thread,
+        interactionMode: "default",
+        updatedAt: downgradeAt,
+      };
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.interaction-mode-updated",
+        threadId: command.threadId,
+        providerInstanceId: downgradedThread.providerInstanceId,
+        occurredAt: downgradeAt,
+        payload: downgradedThread,
+      });
+      projection = { ...projection, thread: downgradedThread };
+    }
     // An answer declined as a steer comes back as a follow-up of its stored message.
     const askedOn =
       options?.askingProviderThreadId ??
@@ -10279,6 +10326,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         });
       }
+      if (goldStandardDowngraded) {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId,
+          nodeId: rootNodeId,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: {
+            id: idAllocator.derive.runSignalTurnItem({
+              runId,
+              signal: "gold-standard-disabled",
+            }),
+            threadId: command.threadId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId: queuedProviderThread.id,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: (existingItem?.ordinal ?? (yield* nextTurnItemOrdinal(projection))) + 1,
+            type: "system_notice" as const,
+            status: "completed" as const,
+            title: "Gold Standard mode is off",
+            message: GOLD_STANDARD_DISABLED_NOTICE,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        });
+      }
       if (queuedRunStop !== undefined) {
         return yield* stopRunForQueuedCommand({
           command,
@@ -10759,6 +10837,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerInstanceId: modelSelection.instanceId,
           occurredAt: now,
           payload: preparationTurnItem,
+        });
+      }
+      if (goldStandardDowngraded) {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId,
+          nodeId: rootNodeId,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: {
+            id: idAllocator.derive.runSignalTurnItem({
+              runId,
+              signal: "gold-standard-disabled",
+            }),
+            threadId: command.threadId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: (preparationTurnItem?.ordinal ?? turnItem.ordinal) + 1,
+            type: "system_notice" as const,
+            status: "completed" as const,
+            title: "Gold Standard mode is off",
+            message: GOLD_STANDARD_DISABLED_NOTICE,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
         });
       }
       for (const session of sessionsToDetach) {
@@ -12012,6 +12121,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.title === undefined ? {} : { title: command.title }),
         ordinal: (yield* subagentCount(command.parentThreadId)) + 1,
       });
+      const delegateGoldEnabled =
+        (yield* serverSettings.getSettings.pipe(Effect.orDie)).goldStandardEnabled === true;
       const childThread: OrchestrationV2AppThread = {
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,
@@ -12026,7 +12137,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           creationSource: command.creationSource,
         }),
         runtimeMode: command.runtimeMode,
-        interactionMode: command.interactionMode,
+        interactionMode:
+          !delegateGoldEnabled && command.interactionMode === "gold-standard"
+            ? "default"
+            : command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
       const task: OrchestrationV2Subagent = {
@@ -19326,13 +19440,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
     switch (command.type) {
       case "thread.create": {
-        yield* dispatchThreadCreate(command, events);
+        const { goldStandardDowngraded } = yield* dispatchThreadCreate(command, events);
         const initialMessage = threadCreateInitialMessage(command);
         if (initialMessage !== undefined) {
           cancelUnsettledEffects = yield* dispatchMessage(
             withoutGuestAttribution(initialMessage),
             events,
             effects,
+            goldStandardDowngraded ? { goldStandardDowngraded: true } : undefined,
           );
         }
         break;

@@ -11,7 +11,10 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/base
 import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { isGoldStandardInteractionMode } from "@t3tools/client-runtime/interaction-mode";
+import {
+  isGoldStandardFeatureEnabled,
+  isGoldStandardInteractionMode,
+} from "@t3tools/client-runtime/interaction-mode";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import {
@@ -721,6 +724,7 @@ function ThreadSettingsSessionProvider(
   const workspaceScan =
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
+  const goldStandardEnabled = isGoldStandardFeatureEnabled(settings);
   const value = {
     environmentId,
     ...(providerInstanceId ? { providerInstanceId } : {}),
@@ -735,8 +739,8 @@ function ThreadSettingsSessionProvider(
     runtimeMode: compatibleRuntimeMode,
     runtimeModeChoices,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
-    interactionMode: props.interactionMode ?? "default",
-    ...(props.onUpdateInteractionMode
+    interactionMode: goldStandardEnabled ? (props.interactionMode ?? "default") : "default",
+    ...(goldStandardEnabled && props.onUpdateInteractionMode
       ? { onUpdateInteractionMode: props.onUpdateInteractionMode }
       : {}),
     displayedDescriptors,
