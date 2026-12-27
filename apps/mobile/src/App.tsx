@@ -146,6 +146,7 @@ import { startOpeningDetail } from "./features/layout/workspace/useSelectWorkspa
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 import { clearSceneSplashScreens } from "./native/multiWindow";
 import { workspaceRoutesOf } from "./features/layout/workspace-overlay-routes";
+import { newThreadChooserStep } from "./features/threads/new-thread-chooser";
 import {
   attachRootNavigation,
   flushRootNavigationQueue,
@@ -262,42 +263,19 @@ function linkToAppPath(href: string): void {
   if (href === "/new") {
     whenRootNavigationReady(() => {
       const current = rootNavigationRef.getRootState();
-      if (current) {
-        const { workspace, overlays } = workspaceRoutesOf(
-          current.routes.slice(0, current.index + 1),
-        );
-        const topOverlay = overlays.at(-1);
-        const topParams = topOverlay?.params as
-          | {
-              readonly incomingShareId?: unknown;
-              readonly draftId?: unknown;
-              readonly startFresh?: unknown;
-            }
-          | undefined;
-        if (
-          topOverlay?.name === "NewTaskProject" &&
-          topParams?.incomingShareId === undefined &&
-          topParams?.draftId === undefined &&
-          (topParams?.startFresh === true || topParams?.startFresh === "1")
-        ) {
-          return;
-        }
-        if (overlays.length > 0) {
-          const routes = [
-            ...workspace,
-            { name: "NewTaskProject" as const, params: { startFresh: true } },
-          ];
-          rootNavigationRef.dispatch({
-            type: "RESET",
-            target: current.key,
-            payload: { ...current, index: routes.length - 1, routes },
-          });
-          return;
-        }
+      const step = newThreadChooserStep(current?.routes.slice(0, current.index + 1) ?? []);
+      if (step.kind === "stay") return;
+      if (step.kind === "reset") {
+        rootNavigationRef.dispatch({
+          type: "RESET",
+          target: current?.key,
+          payload: { ...current, index: step.routes.length - 1, routes: step.routes },
+        });
+        return;
       }
       rootNavigationRef.dispatch({
-        target: rootNavigationRef.getRootState()?.key,
-        ...CommonActions.navigate("NewTaskProject", { startFresh: true }),
+        target: current?.key,
+        ...CommonActions.navigate(step.route.name, step.route.params),
       });
     });
     return;

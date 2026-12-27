@@ -167,6 +167,11 @@ it("reopens only the unsent draft and leaves its content on its environment when
   updateNewChat({ environmentId: other, projectId: null });
   expect(drafts.readComposerDraft("env:unsent").text).toBe("Check the build");
   selectNewChatProject(other, ProjectId.make("next"));
+  expect(appAtomRegistry.get(newChatDraftAtom)).toMatchObject({
+    environmentId: "other",
+    projectId: "next",
+    baseBranch: null,
+  });
   expect(drafts.readComposerDraft("other:unsent")).toEqual({ text: "", records: [] });
   expect(pending()).toMatchObject([
     { title: "Check the build", draftKey: "env:unsent", draft: saved },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { buildAppShortcutItems, shortcutHref } from "./appShortcuts.ts";
+import { buildAppShortcutItems, shortcutHref, shortcutLink } from "./appShortcuts.ts";
 
 describe("appShortcuts", () => {
   it("allowlists quick-action destinations and legacy thread shortcuts", () => {
@@ -14,6 +14,17 @@ describe("appShortcuts", () => {
     expect(shortcutHref("/settings/labs")).toBeNull();
     expect(shortcutHref("https://evil.example")).toBeNull();
     expect(shortcutHref(null)).toBeNull();
+  });
+
+  it("asks for the project first when New chat is started from the app icon", () => {
+    const newChat = buildAppShortcutItems()[0];
+    expect(shortcutLink(newChat?.href)).toEqual({ kind: "new-chat", chooseProject: true });
+    expect(shortcutLink("/threads/env-1/thread-1")).toEqual({
+      kind: "thread",
+      environmentId: "env-1",
+      threadId: "thread-1",
+    });
+    expect(shortcutLink("/settings/labs")).toBeNull();
   });
 
   it("builds New chat, Show quota, Show recents, and Unread notifications with live subtitle", () => {
