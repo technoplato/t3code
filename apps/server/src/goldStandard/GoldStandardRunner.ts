@@ -1,4 +1,3 @@
-import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 
 import { IsoDateTime, type ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -34,6 +33,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
@@ -137,15 +137,19 @@ const VALID_CALIBRATION_CASES: ReadonlyArray<CalibrationCase> = [
   },
 ];
 
-function pickRuntimeCalibrationPair(): readonly [CalibrationCase, CalibrationCase] {
-  const bytes = NodeCrypto.randomBytes(4);
-  const firstValid = (bytes[0]! & 1) === 1;
-  const defectIdx = bytes[1]! % DEFECTIVE_CALIBRATION_CASES.length;
-  const validIdx = bytes[2]! % VALID_CALIBRATION_CASES.length;
+const pickRuntimeCalibrationPair = Effect.fnUntraced(function* (): Effect.fn.Return<
+  readonly [CalibrationCase, CalibrationCase]
+> {
+  const r0 = yield* Random.nextInt;
+  const r1 = yield* Random.nextInt;
+  const r2 = yield* Random.nextInt;
+  const firstValid = (r0 & 1) === 1;
+  const defectIdx = Math.abs(r1) % DEFECTIVE_CALIBRATION_CASES.length;
+  const validIdx = Math.abs(r2) % VALID_CALIBRATION_CASES.length;
   const defectCase = DEFECTIVE_CALIBRATION_CASES[defectIdx]!;
   const validCase = VALID_CALIBRATION_CASES[validIdx]!;
   return firstValid ? [validCase, defectCase] : [defectCase, validCase];
-}
+});
 
 const SCOUT_OUTPUT_JSON_SCHEMA: Readonly<Record<string, Schema.Json>> = {
   type: "object",
@@ -1346,7 +1350,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
       (target, index) =>
         Effect.gen(function* () {
           const routeId = `route-${index + 1}-${target.model}`;
-          const [calib1, calib2] = yield* Effect.sync(pickRuntimeCalibrationPair);
+          const [calib1, calib2] = yield* pickRuntimeCalibrationPair();
           const [pass1, pass2] = yield* Effect.all(
             [
               runChildStructuredPrompt({

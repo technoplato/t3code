@@ -1,5 +1,3 @@
-import * as NodeFS from "node:fs";
-
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -363,11 +361,6 @@ function makeScriptedHarness(options: {
   return { layer, parentMessages, delegatedLog, children };
 }
 
-function setMtimeMs(filePath: string, epochMs: number): void {
-  const dt = new Date(epochMs);
-  NodeFS.utimesSync(filePath, dt, dt);
-}
-
 /**
  * Computes the honest calibration answer for a judge prompt by comparing its stated
  * factual spec requirements against its stated candidate text.
@@ -703,7 +696,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect(
+  it.live(
     "S7 (N6): receipts enforce server clock, server-owned max lag cap, and append-only IDs",
     () =>
       Effect.gen(function* () {
@@ -734,7 +727,8 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const nowMs = yield* Clock.currentTimeMillis;
         const staleFile = `${tmpDir}/old-test.log`;
         yield* fs.writeFileString(staleFile, "stale log\n");
-        yield* Effect.sync(() => setMtimeMs(staleFile, nowMs - 600_000));
+        const staleDate = DateTime.toDateUtc(DateTime.makeUnsafe(nowMs - 600_000));
+        yield* fs.utimes(staleFile, staleDate, staleDate);
         const staleArtifactErr = yield* service
           .evaluate(SCOPE, {
             runId: "s7-rcpt",
@@ -753,7 +747,8 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         // Submitting a future-dated external file (real OS mtime in future) MUST be rejected
         const futureFile = `${tmpDir}/future-test.log`;
         yield* fs.writeFileString(futureFile, "future log\n");
-        yield* Effect.sync(() => setMtimeMs(futureFile, nowMs + 600_000));
+        const futureDate = DateTime.toDateUtc(DateTime.makeUnsafe(nowMs + 600_000));
+        yield* fs.utimes(futureFile, futureDate, futureDate);
         const futureArtifactErr = yield* service
           .evaluate(SCOPE, {
             runId: "s7-rcpt",

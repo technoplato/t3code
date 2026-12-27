@@ -74,6 +74,7 @@ function vote(
     readonly compositeWitnessThreadId?: string;
     readonly compositeAskedBlind?: boolean;
     readonly calibrationPassed?: boolean;
+    readonly candidateSha256?: string;
   },
 ): DecisionRouteVote {
   return {
@@ -91,7 +92,7 @@ function vote(
     calibrationPassed: options?.calibrationPassed ?? true,
     calibrationTestedDefect: true,
     evidence: `evidence-${routeId}`,
-    candidateSha256: "sha:candidate-1",
+    candidateSha256: options?.candidateSha256 ?? "sha:candidate-1",
     recordedAt: NOW,
   };
 }
@@ -100,22 +101,26 @@ function crossFamilyVotes(
   a: boolean,
   b: boolean,
   p: boolean,
+  candidateSha256?: string,
 ): readonly [DecisionRouteVote, DecisionRouteVote, DecisionRouteVote] {
   return [
     vote("route-fable", a, b, p, {
       model: "claude-fable-5-2",
       witnessThreadId: "thread:w:fable-ab",
       compositeWitnessThreadId: "thread:w:fable-p",
+      ...(candidateSha256 === undefined ? {} : { candidateSha256 }),
     }),
     vote("route-carbon", a, b, p, {
       model: "gemini-4-carbon",
       witnessThreadId: "thread:w:carbon-ab",
       compositeWitnessThreadId: "thread:w:carbon-p",
+      ...(candidateSha256 === undefined ? {} : { candidateSha256 }),
     }),
     vote("route-neon", a, b, p, {
       model: "gemini-4-neon",
       witnessThreadId: "thread:w:neon-ab",
       compositeWitnessThreadId: "thread:w:neon-p",
+      ...(candidateSha256 === undefined ? {} : { candidateSha256 }),
     }),
   ];
 }
@@ -402,7 +407,7 @@ describe("Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audi
     const recompose = recomposeGoldStandardCell(run, {
       cellId: run.rootCellId,
       synthesizedSummary: "Concise, lossless root synthesis",
-      decisionInput: decision(crossFamilyVotes(true, true, true)),
+      decisionInput: decision(crossFamilyVotes(true, true, true, "sha:recomposed-root")),
       now: NOW,
     });
     assert.strictEqual(recompose.ok, true);

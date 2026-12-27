@@ -425,8 +425,8 @@ export function computeAuditTargetDigest(state: GoldStandardRunState): string {
     sourceDigest: state.source?.sourceDigest ?? null,
     readingsCount: state.readings.length,
     ideas: state.ideas,
-    cells: Object.values(state.cells)
-      .toSorted((a, b) => a.id.localeCompare(b.id))
+    cells: [...Object.values(state.cells)]
+      .sort((a, b) => a.id.localeCompare(b.id))
       .map((cell) => ({
         id: cell.id,
         status: cell.status,

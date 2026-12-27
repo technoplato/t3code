@@ -1,5 +1,3 @@
-import * as NodeCrypto from "node:crypto";
-
 import { IsoDateTime, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
@@ -41,6 +39,7 @@ import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -280,9 +279,12 @@ export class GoldStandardService extends Context.Service<
   GoldStandardServiceShape
 >()("t3/goldStandard/GoldStandardService") {}
 
-function sha256BytesHex(bytes: Uint8Array): string {
-  return NodeCrypto.createHash("sha256").update(bytes).digest("hex");
-}
+const sha256BytesHex = Effect.fnUntraced(function* (bytes: Uint8Array) {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = yield* Effect.promise(() => globalThis.crypto.subtle.digest("SHA-256", copy));
+  return Hex.encode(new Uint8Array(digest));
+});
 
 function sanitizeReceiptLabel(raw: string): string {
   return raw
@@ -498,7 +500,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
               }),
           ),
         );
-        const digest = sha256BytesHex(bytes);
+        const digest = yield* sha256BytesHex(bytes);
         const capturedAt = IsoDateTime.make(mtime.toISOString());
         next = yield* appendReceipt(next, {
           eventKind: "external",
