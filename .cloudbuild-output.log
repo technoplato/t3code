@@ -1,0 +1,8 @@
+note: You are running `vp check` as a Vite+ built-in command. If you meant to run the check npm script, use `vpr check` instead.
+error: Formatting issues found
+apps/mobile-nitro/src/features/thread/GoldStandardStatusCard.tsx (0ms)
+apps/server/src/goldStandard/GoldStandardRunner.ts (2ms)
+packages/client-runtime/src/interactionMode.ts (0ms)
+packages/shared/src/goldStandard.ts (1ms)
+
+Found formatting issues in 4 files (193ms, 4 threads). Run `vp check --fix` to fix them.

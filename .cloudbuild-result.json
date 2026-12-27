@@ -1,0 +1,25 @@
+{
+ "schema_version": 1,
+ "run_id": "cb-20261227-211423-335095",
+ "thread_id": "mcp:37b1f767-f729-4e53-a26a-724e95bd0db4",
+ "event": "finished",
+ "status": "failed",
+ "ok": false,
+ "repo": "technoplato/t3code",
+ "branch": "feat/gold-standard-hardening-4313",
+ "commit": "1bde06fb688df4db1119e12a70477ad95b307174",
+ "command": "pnpm exec effect-tsgo vp check packages/contracts/src/goldStandard.ts packages/shared/src/goldStandard.ts packages/shared/src/goldStandard.test.ts packages/client-runtime/src/interactionMode.ts packages/client-runtime/src/interactionMode.test.ts apps/server/src/goldStandard/GoldStandardRunner.ts apps/server/src/goldStandard/GoldStandardRunner.test.ts apps/server/src/goldStandard/GoldStandardService.ts apps/server/src/goldStandard/GoldStandardService.test.ts apps/server/src/mcp/toolkits/goldStandard/tools.ts apps/server/src/mcp/toolkits/goldStandard/handlers.ts apps/server/src/mcp/McpHttpServer.ts apps/mobile/src/features/threads/GoldStandardStatusStrip.tsx apps/mobile-nitro/src/features/thread/GoldStandardStatusCard.tsx apps/web/src/components/chat/ComposerGoldStandardBanner.tsx apps/web/src/components/chat/useComposerSend.ts apps/web/src/components/chat/useMultipleModelSend.ts packages/provider-pi/src/server/adapter.ts",
+ "exit_code": 1,
+ "duration_s": 1.26,
+ "summary": "vp check failed: formatting issues in 4 files (GoldStandardStatusCard.tsx, GoldStandardRunner.ts, interactionMode.ts, packages/shared goldStandard.ts). Output has no lint/type results, so those are unverified; `vp check --fix` fixes formatting.",
+ "tail_lines": [
+  "note: You are running `vp check` as a Vite+ built-in command. If you meant to run the check npm script, use `vpr check` instead.",
+  "error: Formatting issues found",
+  "apps/mobile-nitro/src/features/thread/GoldStandardStatusCard.tsx (0ms)",
+  "apps/server/src/goldStandard/GoldStandardRunner.ts (2ms)",
+  "packages/client-runtime/src/interactionMode.ts (0ms)",
+  "packages/shared/src/goldStandard.ts (1ms)",
+  "Found formatting issues in 4 files (193ms, 4 threads). Run `vp check --fix` to fix them."
+ ],
+ "timestamp": "2026-12-27T21:16:32Z"
+}
