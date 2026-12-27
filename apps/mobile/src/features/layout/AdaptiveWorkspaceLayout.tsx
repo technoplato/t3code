@@ -63,10 +63,7 @@ import {
   isWorkspaceListPath,
   nativeInspectorColumnWidth,
 } from "../../lib/layout";
-import {
-  attachRootNewTaskLauncher,
-  attachRootWorkspaceDetailSelector,
-} from "../../lib/rootNavigation";
+import { attachRootWorkspaceDetailSelector } from "../../lib/rootNavigation";
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjects } from "../../state/entities";
@@ -997,17 +994,13 @@ function AdaptiveWorkspaceLayoutContent(
     setNativeInspectorWidth: (width: number) =>
       setNativeInspectorWidthFraction(inspectorWidthFor(width / viewportWidth) / viewportWidth),
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- exposes mounted workspace detail and new-task launchers so notification taps and Quick Actions match sidebar and Compose behavior
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- exposes mounted workspace detail selector so notification taps and Quick Actions match sidebar row taps
   useEffect(() => {
     const detachDetail = actions.selectDetail
       ? attachRootWorkspaceDetailSelector(actions.selectDetail)
       : undefined;
-    const detachNewTask = actions.startNewTask
-      ? attachRootNewTaskLauncher(actions.startNewTask)
-      : undefined;
     return () => {
       detachDetail?.();
-      detachNewTask?.();
     };
   }, [actions]);
   const contextValue = useMemo(

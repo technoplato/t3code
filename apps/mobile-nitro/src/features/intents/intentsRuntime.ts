@@ -128,7 +128,7 @@ async function perform(request: IntentRequest, expiresAt: number | undefined): P
   const expired = () => expiresAt !== undefined && Date.now() >= expiresAt;
   switch (request.action) {
     case "openNewThread": {
-      openAppLink({ kind: "new-chat" });
+      openAppLink({ kind: "new-chat", chooseProject: true });
       return { ok: true };
     }
     case "openThread": {

@@ -4,7 +4,7 @@ import { msg } from "gt-i18n";
 import { m, type MessageResolver } from "../../i18n/messages.ts";
 
 const NEW_CHAT_SHORTCUT_ID = "new-task";
-const NEW_CHAT_SHORTCUT_HREF = "/new";
+export const NEW_CHAT_SHORTCUT_HREF = "/new";
 const QUOTA_SHORTCUT_ID = "usage";
 const QUOTA_SHORTCUT_HREF = "/settings/usage?tab=limits";
 const LEGACY_USAGE_SHORTCUT_HREF = "/settings/usage";

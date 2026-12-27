@@ -240,6 +240,18 @@ export function openNewChatWithDraft(): void {
   showDetailInTab(targetTab, { name: "NewChat" }, [], (route) => route.name === "NewChat");
 }
 
+/** Navigates to the project chooser over NewChat using the already-prepared `newChatDraftAtom`. */
+export function openNewChatWithProjectPicker(): void {
+  if (container === null || !container.isReady()) return;
+  const targetTab: keyof TabRoutes = hasTab("Chats") ? "Chats" : "SettingsTab";
+  showDetailInTab(
+    targetTab,
+    { name: "NewChat" },
+    [{ name: "NewChatProject" }],
+    (route) => route.name === "NewChatProject",
+  );
+}
+
 /** Opens a scheduled task in Settings, with the ScheduledTasks list underneath it. */
 export function openScheduledTask(environmentId: EnvironmentId, taskId: ScheduledTaskId): void {
   if (container === null || !container.isReady()) return;
@@ -448,7 +460,11 @@ export function openAppLink(link: AppLink): void {
       if (link.promptSearch) {
         takeNewTaskPromptLink(link.promptSearch);
       }
-      openNewChatWithDraft();
+      if (link.chooseProject && !link.promptSearch) {
+        openNewChatWithProjectPicker();
+      } else {
+        openNewChatWithDraft();
+      }
       if (link.promptSearch) {
         resolvePendingNewTaskPromptLink(promptLinkNav);
       }

@@ -189,6 +189,14 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
     dismissKeyboard();
     navigation.push("AddProject", environmentId === null ? undefined : { environmentId });
   };
+  const finishPicking = () => {
+    const routes = navigation.getState().routes;
+    if (routes.at(-2)?.name === "NewChat") {
+      navigation.goBack();
+    } else {
+      navigation.replace("NewChat");
+    }
+  };
   const choose = (picked: EnvironmentProject) => {
     const project = readNewThreadProject(picked);
     pendingScratchRef.current?.abort();
@@ -200,7 +208,7 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
       baseBranch: null,
       repositories: null,
     });
-    navigation.goBack();
+    finishPicking();
   };
   const startScratch = async () => {
     if (
@@ -240,7 +248,7 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
       baseBranch: null,
       repositories: null,
     });
-    navigation.goBack();
+    finishPicking();
   };
 
   return (

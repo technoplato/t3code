@@ -13,7 +13,11 @@ export type AppLink =
   | { readonly kind: "usage" }
   | { readonly kind: "workflows" }
   | { readonly kind: "workflow-run"; readonly environmentId: string; readonly runId: string }
-  | { readonly kind: "new-chat"; readonly promptSearch?: string }
+  | {
+      readonly kind: "new-chat";
+      readonly promptSearch?: string;
+      readonly chooseProject?: true;
+    }
   | {
       readonly kind: "thread";
       readonly environmentId: string;

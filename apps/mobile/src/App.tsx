@@ -149,7 +149,6 @@ import { workspaceRoutesOf } from "./features/layout/workspace-overlay-routes";
 import {
   attachRootNavigation,
   flushRootNavigationQueue,
-  launchRootNewTask,
   linkToRootPath,
   rootNavigationRef,
   selectRootWorkspaceDetail,
@@ -261,11 +260,44 @@ function linkToAppPath(href: string): void {
     return;
   }
   if (href === "/new") {
-    launchRootNewTask(() => {
-      const action = appLinkAction(href);
+    whenRootNavigationReady(() => {
+      const current = rootNavigationRef.getRootState();
+      if (current) {
+        const { workspace, overlays } = workspaceRoutesOf(
+          current.routes.slice(0, current.index + 1),
+        );
+        const topOverlay = overlays.at(-1);
+        const topParams = topOverlay?.params as
+          | {
+              readonly incomingShareId?: unknown;
+              readonly draftId?: unknown;
+              readonly startFresh?: unknown;
+            }
+          | undefined;
+        if (
+          topOverlay?.name === "NewTaskProject" &&
+          topParams?.incomingShareId === undefined &&
+          topParams?.draftId === undefined &&
+          (topParams?.startFresh === true || topParams?.startFresh === "1")
+        ) {
+          return;
+        }
+        if (overlays.length > 0) {
+          const routes = [
+            ...workspace,
+            { name: "NewTaskProject" as const, params: { startFresh: true } },
+          ];
+          rootNavigationRef.dispatch({
+            type: "RESET",
+            target: current.key,
+            payload: { ...current, index: routes.length - 1, routes },
+          });
+          return;
+        }
+      }
       rootNavigationRef.dispatch({
         target: rootNavigationRef.getRootState()?.key,
-        ...action,
+        ...CommonActions.navigate("NewTaskProject", { startFresh: true }),
       });
     });
     return;
