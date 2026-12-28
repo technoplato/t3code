@@ -1,0 +1,19 @@
+install-exit=0
+BASELINE exit=0 total=9 failing=0 :: GoldStandardSwitch.test.ts
+    Tests  9 passed (9)
+MUT L09 RED exit=1 newly-failing=1 :: gate taken out: FLIP 2: a file that ships provides the test layer :: apps/server/src/goldStandard/shipsGoldStandardOn.ts
+    Tests  1 failed | 8 passed (9)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) no non-test source file under apps/ or packages/ references GoldStandardBuildGate
+MUT L10 GREEN exit=0 newly-failing=0 :: gate taken out: a file that ships passes its own 'on' answer (no layer named) :: apps/server/src/goldStandard/shipsOwnAnswer.ts
+    Tests  9 passed (9)
+MUT L11 GREEN exit=0 newly-failing=0 :: gate taken out: the gate file itself exports an 'on' layer :: apps/server/src/goldStandard/GoldStandardGate.ts
+    Tests  9 passed (9)
+MUT L12 RED exit=1 newly-failing=1 :: gate taken out: FLIP 2 in a client package: packages/shared file names the gate :: packages/shared/src/shipsGoldStandardOn.ts
+    Tests  1 failed | 8 passed (9)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) no non-test source file under apps/ or packages/ references GoldStandardBuildGate
+BASELINE exit=0 total=177 failing=0 :: GoldStandardSwitch.test.ts runtimeLayer.test.ts AgentContextBudget.test.ts ScheduledTaskService.test.ts ThreadImportService.test.ts LegacyV1ThreadImporter.test.ts SubagentProjection.test.ts GoldStandardService.test.ts GoldStandardRunner.test.ts GoldStandardPass3Exploits.test.ts RuntimePolicy.test.ts
+    Tests  177 passed (177)
+MUT M35 GREEN exit=0 newly-failing=0 :: gate taken out: gate is on when it cannot read settings (moved into GoldStandardGate.ts) :: apps/server/src/goldStandard/GoldStandardGate.ts
+    Tests  177 passed (177)
+RESTORED
+DONE (red lines above are the expected result of taking a gate out)
