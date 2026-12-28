@@ -1,0 +1,230 @@
+[WARN] Unsupported engine for /home/user/t3code: wanted: {"node":"26.15.1"} (current: {"node":"22.24.0"})
+Packages are hard linked from the content-addressable store to the virtual store.
+  Content-addressable store is at: /root/.local/share/pnpm/store/v11
+  Virtual store is at:             node_modules/.pnpm
+Downloading expo-modules-macros@0.33.0: 6.40 MB/6.40 MB, done
+Downloading @oxlint/binding-linux-x64-gnu@1.96.0: 6.95 MB/6.95 MB, done
+Downloading @rolldown/binding-linux-x64-gnu@1.2.19: 8.83 MB/8.83 MB, done
+Downloading node-pty@1.2.0-beta.15: 7.15 MB/7.15 MB, done
+Downloading @distilled.cloud/cloudflare@1.0.0-rc.23: 6.49 MB/6.49 MB, done
+Downloading @cursor/sdk@1.7.0: 6.20 MB/6.20 MB, done
+Downloading @voidzero-dev/vite-plus-linux-x64-gnu@1.9.0: 16.01 MB/16.01 MB, done
+Downloading expo-image-manipulator@58.0.16: 12.44 MB/12.44 MB, done
+Downloading electron-winstaller@5.4.0: 9.14 MB/9.14 MB, done
+Downloading pdfjs-dist@6.4.299: 8.53 MB/8.53 MB, done
+Downloading react-native-pdf-jsi@6.1.0: 13.29 MB/13.29 MB, done
+Downloading heic-to@1.5.2: 5.89 MB/5.89 MB, done
+Downloading nitro-networking@0.6.1: 9.93 MB/9.93 MB, done
+Downloading @electric-sql/pglite@0.3.15: 7.96 MB/7.96 MB, done
+Downloading @cursor/sdk-linux-x64@1.7.0: 6.11 MB/6.11 MB, done
+Downloading three@0.180.0: 7.75 MB/7.75 MB, done
+Downloading @img/sharp-libvips-linux-x64@1.3.4: 8.21 MB/8.21 MB, done
+Downloading simple-icons@16.39.0: 6.52 MB/6.52 MB, done
+Downloading @tsrs/linux-x64-gnu@7.1.0-beta.tsrs7: 15.86 MB/15.86 MB, done
+Downloading effect@4.2.0: 15.50 MB/15.50 MB, done
+Downloading react-native-worklets@0.14.0: 7.50 MB/7.50 MB, done
+Downloading @transcribe-cpp/linux-x64-cpu-vulkan@0.6.0: 22.88 MB/22.88 MB, done
+Downloading cytoscape-fcose@2.2.0: 7.60 MB/7.60 MB, done
+Downloading @betteroffice/xlsx@0.7.1: 5.73 MB/5.73 MB, done
+Downloading @betteroffice/docx@0.7.1: 14.92 MB/14.92 MB, done
+Downloading @alchemy.run/aws@2.0.0-beta.88: 10.82 MB/10.82 MB, done
+Downloading @napi-rs/canvas-linux-x64-gnu@1.0.13: 15.16 MB/15.16 MB, done
+Downloading @napi-rs/image-linux-x64-gnu@1.16.0: 8.66 MB/8.66 MB, done
+Downloading sql.js@1.15.0: 13.63 MB/13.63 MB, done
+Downloading expo-file-system@58.0.14: 8.70 MB/8.70 MB, done
+Downloading @betteroffice/pptx@0.7.1: 6.07 MB/6.07 MB, done
+Downloading drizzle-kit@1.0.0-rc.5: 23.12 MB/23.12 MB, done
+Downloading emojibase-data@18.0.0: 7.44 MB/7.44 MB, done
+Downloading @rolldown/binding-linux-x64-gnu@1.3.4: 9.44 MB/9.44 MB, done
+Downloading nitro-hermes@0.6.1: 15.57 MB/15.57 MB, done
+Downloading @pagefind/linux-x64@1.6.0: 7.54 MB/7.54 MB, done
+Downloading expo-modules-core@58.1.0: 35.54 MB/35.54 MB, done
+Downloading expo-video@58.0.14: 11.76 MB/11.76 MB, done
+Downloading @cloudflare/workerd-linux-64@1.20261117.1: 46.70 MB/46.70 MB, done
+Downloading expo-sqlite@58.0.18: 10.77 MB/10.77 MB, done
+Downloading expo-camera@58.0.14: 15.61 MB/15.61 MB, done
+Downloading onnxruntime-node@1.31.1: 115.39 MB/115.39 MB, done
+Downloading @formatjs/intl-displaynames@6.8.13: 6.08 MB/6.08 MB, done
+Downloading @rolldown/binding-linux-x64-gnu@1.2.16: 8.82 MB/8.82 MB, done
+Downloading @expo/modules-macros-linux-x64@0.33.0: 9.09 MB/9.09 MB, done
+Downloading @earendil-works/pi-coding-agent@1.10.0: 8.13 MB/8.13 MB, done
+Downloading mermaid@12.4.1: 28.06 MB/28.06 MB, done
+Downloading hermes-compiler@260318099.0.5: 19.35 MB/19.35 MB, done
+Downloading expo-image@58.0.18: 50.66 MB/50.66 MB, done
+Downloading @distilled.cloud/aws@1.0.0-rc.23: 20.06 MB/20.06 MB, done
+Downloading @betteroffice/fonts-cjk@0.6.0: 57.52 MB/57.52 MB, done
+Progress: resolved 2169, reused 0, downloaded 1665, added 1671
+Progress: resolved 2169, reused 0, downloaded 1869, added 1875
+Downloading @effect/tsgo-linux-x64@0.76.2: 140.92 MB/140.92 MB, done
+Progress: resolved 2169, reused 0, downloaded 2156, added 2162
+Progress: resolved 2169, reused 0, downloaded 2162, added 2169, done
+Packages: +2169 (100% downloaded)
+↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓
+.../node_modules/node-pty install$ node scripts/prebuild.js || node-gyp rebuild
+.../node_modules/node-pty install: > Checking prebuilds...
+.../node_modules/node-pty postinstall$ node scripts/post-install.js
+.../node_modules/node-pty postinstall: > Cleaning release folder...
+.../node_modules/node-pty postinstall: > Moving conpty.dll...
+.../node_modules/node-pty postinstall:   SKIPPED (not Windows)
+.../react-native-enriched-markdown postinstall$ node postinstall.mjs
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] restoring vendored native assets ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] fetching runtime v0.26.3 from https://github.com/tree-sitter/tree-sitter/archive/refs/tags/v0.26.3.tar.gz
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] runtime -> react-native-enriched-markdown/cpp/highlight/vendor/tree-sitter/src
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-json@0.24.8 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-html@0.23.2 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-css@0.23.2 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading @tree-sitter-grammars/tree-sitter-markdown@0.3.2 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading @tree-sitter-grammars/tree-sitter-yaml@0.7.1 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-go@0.23.4 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-java@0.23.5 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-javascript@0.23.1 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-python@0.23.6 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-c@0.23.5 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-rust@0.23.2 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-bash@0.23.3 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-typescript@0.23.2 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-cpp@0.23.4 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-swift@0.7.0 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-php@0.24.2 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-ruby@0.23.1 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] downloading tree-sitter-c-sharp@0.23.1 ...
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] json -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/json
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] html -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/html
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] css -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/css
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] markdown -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/markdown
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] yaml -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/yaml
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] go -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/go
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] java -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/java
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] javascript -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/javascript
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] python -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/python
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] c -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/c
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] rust -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/rust
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] bash -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/bash
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] typescript -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/typescript
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] tsx -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/tsx
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] cpp -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/cpp
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] swift -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/swift
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] php -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/php
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] ruby -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/ruby
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] c-sharp -> react-native-enriched-markdown/cpp/highlight/vendor/grammars/c-sharp
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] grammar sources ready.
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] done.
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] fetching xcframework from https://github.com/erweixin/RaTeX/releases/download/v0.1.15/RaTeX.xcframework.zip
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] fetching source from https://github.com/erweixin/RaTeX/archive/refs/tags/v0.1.15.tar.gz
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] RaTeX v0.1.15 -> /home/user/t3code/node_modules/.pnpm/react-native-enriched-markdown@file+apps+mobile+deps+react-native-enriched-markdown-1.2_9885d55b7e8bb69f028fdb36e2a429aa/node_modules/react-native-enriched-markdown/ios/vendor
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] done.
+.../react-native-enriched-markdown postinstall: [react-native-enriched-markdown] postinstall complete.
+
+✓ Lockfile passes supply-chain policies
+✓ 1 project script ran: . prepare
+✓ 3 dependencies were built: esbuild@0.28.2, node-pty@1.2.0-beta.15 and react-native-enriched-markdown@file:apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.21-cc403e25.tgz
+· Lockfile is up to date, resolution step is skipped
+
+Packages awaiting approval:
+  blume  skills
+  e2e  skills
+
+Run "pnpm approve" to review the packages awaiting approval.
+Done in 16.2s using pnpm v12.26.0
+install exit 0
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/t3code
+
+
+ Test Files  2 passed (2)
+      Tests  11 passed (11)
+   Start at  01:01:54
+   Duration  278ms (transform 56%, setup 36%, tests 4%, import 3%, worker 1%)
+
+tests exit 0
+note: You are running `vp check` as a Vite+ built-in command. If you meant to run the check npm script, use `vpr check` instead.
+pass: All 5 files are correctly formatted (129ms, 4 threads)
+pass: Found no warnings, lint errors, or type errors in 5 files (630ms, 4 threads)
+check exit 0
+after a real install, stale: []
+real exit 0
+ scripts/lib/patched-packages.mjs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/t3code
+
+ ❯ |root| scripts/lib/patched-packages.test.ts (4 tests | 3 failed) 9ms
+   ❯ patched packages before an install (4)
+     × names each patch the folder holds in another version, or not at all 6ms
+     × puts them right before the build, and installs nothing when they are 1ms
+     × refuses to build when the install did not put them right 1ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |root| scripts/lib/patched-packages.test.ts > patched packages before an install > names each patch the folder holds in another version, or not at all
+AssertionError: expected [] to deeply equal [ 'expo-widgets@58.0.29', …(1) ]
+
+- Expected
++ Received
+
+- [
+-   "expo-widgets@58.0.29",
+-   "react-native-keyboard-controller@1.23.0",
+- ]
++ []
+
+ ❯ scripts/lib/patched-packages.test.ts:25:78
+     23|   it("names each patch the folder holds in another version, or not at …
+     24|     expect(findStalePatches(lock("53bbfac3"), lock("53bbfac3"))).toEqu…
+     25|     expect(findStalePatches(lock("53bbfac3"), lock("4c511490", "2ed70e…
+       |                                                                              ^
+     26|       "expo-widgets@58.0.29",
+     27|       "react-native-keyboard-controller@1.23.0",
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+ FAIL  |root| scripts/lib/patched-packages.test.ts > patched packages before an install > puts them right before the build, and installs nothing when they are
+AssertionError: expected [] to deeply equal [ 'expo-widgets@58.0.29' ]
+
+- Expected
++ Received
+
+- [
+-   "expo-widgets@58.0.29",
+- ]
++ []
+
+ ❯ scripts/lib/patched-packages.test.ts:43:40
+     41|       },
+     42|     };
+     43|     expect(bringPatchesInLine(folder)).toEqual(["expo-widgets@58.0.29"…
+       |                                        ^
+     44|     expect(bringPatchesInLine(folder)).toEqual([]);
+     45|     expect(installs).toBe(1);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  |root| scripts/lib/patched-packages.test.ts > patched packages before an install > refuses to build when the install did not put them right
+AssertionError: expected [Function] to throw an error
+
+- Expected:
+null
+
++ Received:
+undefined
+
+ ❯ scripts/lib/patched-packages.test.ts:55:7
+     53|         install: () => {},
+     54|       }),
+     55|     ).toThrow("expo-widgets@58.0.29");
+       |       ^
+     56|   });
+     57|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  3 failed | 1 passed (4)
+   Start at  01:01:57
+   Duration  173ms (setup 52%, transform 29%, tests 11%, import 5%, worker 3%)
+
+broken exit 1
+Updated 1 path from the index
