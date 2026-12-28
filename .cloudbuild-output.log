@@ -1,0 +1,64 @@
+From https://github.com/technoplato/t3code
+ * branch                scratch/sr4313-fable-mutate -> FETCH_HEAD
+MUT M23 RED exit=1 :: gate taken out: client send mode falls back to default while off :: packages/client-runtime/src/interactionMode.ts
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  2 failed | 17 passed (19)
+    FAIL  |@t3tools/client-runtime| src/interactionMode.test.ts > interactionMode shared client-runtime logic > maps Plan threads back to default on user sends while preserving gold-standard only when enabled (B12)
+    FAIL  |t3| src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs alre
+    × (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs already on disk) 5ms
+    × maps Plan threads back to default on user sends while preserving gold-standard only when enabled (B12) 5ms
+MUT M24 RED exit=1 :: gate taken out: client toggle does nothing while off :: packages/client-runtime/src/interactionMode.ts
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  1 failed | 18 passed (19)
+    FAIL  |@t3tools/client-runtime| src/interactionMode.test.ts > interactionMode shared client-runtime logic > derives Gold Standard availability from server settings (off by default)
+    × derives Gold Standard availability from server settings (off by default) 6ms
+MUT M25 RED exit=1 :: gate taken out: typed /gold is a plain send while off :: packages/client-runtime/src/interactionMode.ts
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  2 failed | 17 passed (19)
+    FAIL  |@t3tools/client-runtime| src/interactionMode.test.ts > interactionMode shared client-runtime logic > never toggles /gold when disabled and resolves cleanly when enabled
+    FAIL  |t3| src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs alre
+    × (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs already on disk) 9ms
+    × never toggles /gold when disabled and resolves cleanly when enabled 5ms
+MUT M26 RED exit=1 :: gate taken out: no unproved warning while off :: packages/client-runtime/src/interactionMode.ts
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  2 failed | 17 passed (19)
+    FAIL  |@t3tools/client-runtime| src/interactionMode.test.ts > interactionMode shared client-runtime logic > flags finished Gold Standard turns as unproved only when enabled and hides badge when off (A3, #4313)
+    FAIL  |t3| src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs alre
+    × (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs already on disk) 5ms
+    × flags finished Gold Standard turns as unproved only when enabled and hides badge when off (A3, #4313) 4ms
+MUT M27 RED exit=1 :: gate taken out: badge hidden while off :: packages/client-runtime/src/interactionMode.ts
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  3 failed | 16 passed (19)
+    FAIL  |@t3tools/client-runtime| src/interactionMode.test.ts > interactionMode shared client-runtime logic > flags finished Gold Standard turns as unproved only when enabled and hides badge when off (A3, #4313)
+    FAIL  |@t3tools/web (unit)| src/components/chat/ComposerGoldStandardBanner.test.ts > ComposerGoldStandardBanner server switch gating > renders nothing when goldStandardEnabled is off, even for a verified run on disk
+    FAIL  |t3| src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs alre
+    × (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs already on disk) 7ms
+    × flags finished Gold Standard turns as unproved only when enabled and hides badge when off (A3, #4313) 5ms
+    × renders nothing when goldStandardEnabled is off, even for a verified run on disk 5ms
+MUT M27b RED exit=1 :: gate taken out: badge hidden when the server answers off (stale client setting) :: packages/client-runtime/src/interactionMode.ts
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  1 failed | 18 passed (19)
+    FAIL  |@t3tools/web (unit)| src/components/chat/ComposerGoldStandardBanner.test.ts > ComposerGoldStandardBanner server switch gating > renders nothing when goldStandardEnabled is off, even for a verified run on disk
+    × renders nothing when goldStandardEnabled is off, even for a verified run on disk 5ms
+MUT M28 RED exit=1 :: gate taken out: clients read the setting (isGoldStandardFeatureEnabled) :: packages/client-runtime/src/interactionMode.ts
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  1 failed | 18 passed (19)
+    FAIL  |@t3tools/client-runtime| src/interactionMode.test.ts > interactionMode shared client-runtime logic > derives Gold Standard availability from server settings (off by default)
+    × derives Gold Standard availability from server settings (off by default) 4ms
+MUT M29 GREEN exit=0 :: gate taken out: clients read the setting (goldStandardEnabledAtom) :: packages/client-runtime/src/state/server.ts
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  19 passed (19)
+MUT M31 GREEN exit=0 :: gate taken out: web chat view masks a stored gold mode and hides controls :: apps/web/src/components/ChatView.tsx
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  19 passed (19)
+MUT M32 GREEN exit=0 :: gate taken out: web slash menu has no /gold row while off :: apps/web/src/components/chat/useComposerMenuItems.ts
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  19 passed (19)
+MUT M33 GREEN exit=0 :: gate taken out: mobile thread settings sheet has no Gold Standard row while off :: apps/mobile/src/features/threads/ThreadSettingsSheet.tsx
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  19 passed (19)
+MUT M34 GREEN exit=0 :: gate taken out: mobile-nitro model picker has no Gold Standard row while off :: apps/mobile-nitro/src/features/modelPicker/ModelPicker.tsx
+    ran: interactionMode.test.ts GoldStandardSwitch.test.ts ComposerGoldStandardBanner.test.ts
+    Tests  19 passed (19)
+RESTORED
+DONE (red lines above are the expected result of taking a gate out)
