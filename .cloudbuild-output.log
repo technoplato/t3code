@@ -1,0 +1,5 @@
+note: You are running `vp check` as a Vite+ built-in command. If you meant to run the check npm script, use `vpr check` instead.
+error: Formatting issues found
+apps/server/src/orchestration-v2/Orchestrator.ts (38ms)
+
+Found formatting issues in 1 file (182ms, 4 threads). Run `vp check --fix` to fix them.

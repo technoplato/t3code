@@ -1,0 +1,22 @@
+{
+ "schema_version": 1,
+ "run_id": "cb-20261228-024235-53ea26",
+ "thread_id": "mcp:37b1f767-f729-4e53-a26a-724e95bd0db4",
+ "event": "finished",
+ "status": "failed",
+ "ok": false,
+ "repo": "technoplato/t3code",
+ "branch": "fix/gold-standard-switch-stage1-4313",
+ "commit": "ffcb00f8497e1d6add83e9db1339b1774e05d199",
+ "command": "pnpm exec effect-tsgo vp check apps/server/src/goldStandard/GoldStandardGate.ts apps/server/src/goldStandard/GoldStandardService.ts apps/server/src/goldStandard/GoldStandardSwitch.test.ts apps/server/src/serverSettings.ts apps/server/src/project/AgentSessionImporter.ts apps/server/src/project/AgentSessionImporter.test.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/runtimeLayer.test.ts apps/server/src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts apps/server/src/orchestration-v2/legacy/LegacyV1ThreadImporter.test.ts apps/server/src/orchestration-v2/ProviderSwitchService.ts apps/server/src/orchestration-v2/ProviderSwitchService.test.ts apps/server/src/orchestration-v2/RuntimePolicy.ts apps/server/src/orchestration-v2/RuntimePolicy.test.ts apps/server/src/peer/handoff/ThreadHandoff.ts apps/server/src/peer/handoff/ThreadHandoff.test.ts apps/server/src/peer/RemoteDelegation.ts apps/server/src/peer/RemoteDelegation.test.ts apps/server/src/scheduledTasks/ScheduledTaskService.ts apps/server/src/scheduledTasks/ScheduledTaskService.test.ts apps/server/src/mcp/OrchestratorMcpService.ts apps/server/src/mcp/OrchestratorMcpService.schedules.test.ts apps/server/src/mcp/toolkits/thread/handlers.ts apps/server/src/ws.ts apps/web/src/components/ChatView.tsx apps/mobile/src/features/threads/GoldStandardStatusStrip.tsx apps/mobile-nitro/src/features/thread/GoldStandardStatusCard.tsx packages/client-runtime/src/interactionMode.test.ts && node scripts/i18n-check.ts",
+ "exit_code": 1,
+ "duration_s": 1.32,
+ "summary": "FAILED at formatting: apps/server/src/orchestration-v2/Orchestrator.ts:9800, formatter wants `emit(events, command)({` split with one argument per line; lint/types and i18n did not run in the command. Extra separate runs (not in the log): `vp check --no-fmt` on the same files has 1 error, GoldStandardSwitch.test.ts:412 t3code(no-manual-effect-runtime-in-tests) Effect.runSync; i18n-check passes. Ran on Node 22.24.0 (repo pins 26.15.1).",
+ "tail_lines": [
+  "note: You are running `vp check` as a Vite+ built-in command. If you meant to run the check npm script, use `vpr check` instead.",
+  "error: Formatting issues found",
+  "apps/server/src/orchestration-v2/Orchestrator.ts (38ms)",
+  "Found formatting issues in 1 file (182ms, 4 threads). Run `vp check --fix` to fix them."
+ ],
+ "timestamp": "2026-12-28T02:45:37Z"
+}
