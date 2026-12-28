@@ -1637,13 +1637,13 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
 
             <View className="shrink-0 flex-row items-center gap-px">
               {props.copied ? (
-                <Text className="pr-1 font-t3-medium text-3xs text-adaptive-emerald-600-400">
+                <Text className="pe-1 font-t3-medium text-3xs text-adaptive-emerald-600-400">
                   <T>Copied</T>
                 </Text>
               ) : mcpSignInTarget !== null ? (
                 <Text
                   className={cn(
-                    "pr-1 font-t3-medium text-sm",
+                    "pe-1 font-t3-medium text-sm",
                     mcpSignedIn
                       ? "text-adaptive-emerald-600-400"
                       : mcpTurnedOff
@@ -2023,14 +2023,14 @@ export function ThreadWorkGroupToggle(props: {
           </WorkLogPressable>
         </View>
         {props.onSetThreadToolCallsExpanded && props.onSetGlobalToolCallsExpanded ? (
-          <View className="ml-1.5 shrink-0 flex-row items-center gap-1.5">
+          <View className="ms-1.5 shrink-0 flex-row items-center gap-1.5">
+            {props.trailing}
             <ToolCallExpansionQuickActions
               currentlyExpanded={props.expanded}
               globalExpandToolCallsByDefault={props.globalExpandToolCallsByDefault}
               onSetThreadToolCallsExpanded={props.onSetThreadToolCallsExpanded}
               onSetGlobalToolCallsExpanded={props.onSetGlobalToolCallsExpanded}
             />
-            {props.trailing}
           </View>
         ) : (
           props.trailing
