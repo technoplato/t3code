@@ -1086,7 +1086,7 @@ export const layer: Layer.Layer<
                     if (reason !== null) {
                       const modelScoped = failure.limitWindow?.modelScoped;
                       const model =
-                        modelScoped === true && input.runId !== undefined
+                        input.runId !== undefined
                           ? yield* projections
                               .getThreadRecords(input.threadId, ["runs"], {
                                 runIds: [input.runId],
