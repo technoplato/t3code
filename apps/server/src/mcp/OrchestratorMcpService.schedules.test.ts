@@ -10,6 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as Schedules from "../scheduledTasks/ScheduledTaskService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
@@ -111,8 +112,31 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
-      const now = DateTime.makeUnsafe("2026-12-27T21:00:00.000Z");
+      const projectStore = yield* ProjectStore.ProjectStoreV2;
+      const isoNow = "2026-12-27T21:00:00.000Z";
+      const now = DateTime.makeUnsafe(isoNow);
       const projectId = ProjectId.make("project");
+      yield* projectStore.apply({
+        type: "project.created",
+        eventId: EventId.make(`seed:project:${projectId}`),
+        sequence: 1,
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: isoNow,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          projectId,
+          title: "Project",
+          workspaceRoot: "/workspace/project",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: isoNow,
+          updatedAt: isoNow,
+        },
+      });
       const threadId = ThreadId.make("thread:preexisting-gold-mcp-read");
       yield* sink.write({
         events: [

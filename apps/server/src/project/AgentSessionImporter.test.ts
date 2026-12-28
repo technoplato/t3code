@@ -1199,7 +1199,9 @@ it.effect(
         workspaceRoot: "/workspace/project",
       });
       const after = (yield* projections.getThreadRecords(threadId, [])).thread;
-      const storedEvents = yield* events.readThreadEvents(threadId);
+      const storedEvents = Array.from(
+        yield* events.readThreadEvents(threadId).pipe(Stream.runCollect),
+      );
       const nativeHistoryEvent = storedEvents.find(
         (entry) =>
           entry.event.type === "thread.metadata-updated" &&
