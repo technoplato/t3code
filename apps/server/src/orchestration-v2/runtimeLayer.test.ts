@@ -7596,6 +7596,8 @@ it.layer(layerGoldTurnStartTest)(
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const events = yield* EventSink.EventSinkV2;
           const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const fs = yield* FileSystem.FileSystem;
+          const steerWorkspace = yield* fs.makeTempDirectoryScoped({ prefix: "gold-steer-" });
           const now = yield* DateTime.now;
           const projectId = ProjectId.make("gold-standard-steer-project");
           const threadId = ThreadId.make("gold-standard-steer-notice-w5");
@@ -7610,14 +7612,14 @@ it.layer(layerGoldTurnStartTest)(
             commandId: CommandId.make(`${threadId}:project-create`),
             projectId,
             title: "Steered gold project",
-            workspaceRoot: process.cwd(),
+            workspaceRoot: steerWorkspace,
           });
           yield* providerSessions.open({
             threadId,
             providerSessionId: sessionId,
             modelSelection,
             runtimePolicy: {
-              cwd: process.cwd(),
+              cwd: steerWorkspace,
               runtimeMode: "full-access",
               interactionMode: "default",
             },
