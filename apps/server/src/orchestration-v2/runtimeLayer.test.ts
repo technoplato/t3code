@@ -7223,7 +7223,7 @@ it.layer(layerGoldTurnStartTest)(
             commandId: CommandId.make("gold-turn-start-m15-project-create"),
             projectId,
             title: "Gold turn start M15",
-            workspaceRoot: "/tmp/gold-turn-start-m15-project",
+            workspaceRoot: process.cwd(),
           });
           yield* orchestrator.dispatch({
             type: "thread.create",
@@ -7237,7 +7237,7 @@ it.layer(layerGoldTurnStartTest)(
             runtimeMode: "full-access",
             interactionMode: "default",
             branch: null,
-            worktreePath: "/tmp/gold-turn-start-m15-project",
+            worktreePath: null,
           });
           yield* orchestrator.dispatch({
             type: "message.dispatch",
@@ -7279,8 +7279,11 @@ it.layer(layerGoldTurnStartTest)(
           yield* effectWorker.drain();
 
           const afterDrain = yield* orchestrator.getThreadProjection(threadId);
-          const startedAttempt = afterDrain.attempts.find((row) => row.startedModes !== null);
-          assert.isDefined(startedAttempt, "Expected ProviderTurnStartService to start an attempt");
+          const startedAttempt = afterDrain.attempts.find((row) => row.startedModes != null);
+          assert.isDefined(
+            startedAttempt,
+            `Expected ProviderTurnStartService to record startedModes; got attempts=${JSON.stringify(afterDrain.attempts)}`,
+          );
           assert.equal(startedAttempt!.startedModes!.interactionMode, "default");
           assert.deepEqual(observedTurnStartSessionModes, ["default"]);
         }),
