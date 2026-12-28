@@ -1,0 +1,28 @@
+{
+ "schema_version": 1,
+ "run_id": "cb-20261228-035232-c208a1",
+ "thread_id": "mcp:37b1f767-f729-4e53-a26a-724e95bd0db4",
+ "event": "finished",
+ "status": "failed",
+ "ok": false,
+ "repo": "technoplato/t3code",
+ "branch": "fix/gold-standard-switch-stage1-4313",
+ "commit": "cb6302621272d663a324211d27274301f49d131d",
+ "command": "pnpm exec vp fmt --check apps/mobile-nitro/src/features/thread/GoldStandardStatusCard.tsx apps/mobile/src/features/threads/GoldStandardStatusStrip.tsx apps/mobile/src/features/threads/ThreadRouteScreen.tsx apps/mobile/src/features/threads/new-task-flow-provider.tsx apps/mobile/src/state/thread-outbox-model.ts apps/mobile/src/state/thread-outbox.test.ts apps/mobile/src/state/threadOutboxDelivery.ts apps/mobile/src/state/use-thread-composer-state.ts apps/server/src/cli/theme.test.ts apps/server/src/cli/theme.ts apps/server/src/goldStandard/GoldStandardGate.ts apps/server/src/goldStandard/GoldStandardPass3Exploits.test.ts apps/server/src/goldStandard/GoldStandardRunner.test.ts apps/server/src/goldStandard/GoldStandardService.test.ts apps/server/src/goldStandard/GoldStandardService.ts apps/server/src/goldStandard/GoldStandardSwitch.test.ts apps/server/src/mcp/McpHttpServer.ts apps/server/src/mcp/OrchestratorMcpService.schedules.test.ts apps/server/src/mcp/OrchestratorMcpService.ts apps/server/src/mcp/threadAccess.ts apps/server/src/mcp/toolkits/thread/handlers.ts apps/server/src/orchestration-v2/DispatchModeLimit.ts apps/server/src/orchestration-v2/EventSink.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/ProviderEventIngestor.ts apps/server/src/orchestration-v2/ProviderSwitchService.test.ts apps/server/src/orchestration-v2/ProviderSwitchService.ts apps/server/src/orchestration-v2/ProviderTurnStartService.ts apps/server/src/orchestration-v2/RuntimePolicy.test.ts apps/server/src/orchestration-v2/RuntimePolicy.ts apps/server/src/orchestration-v2/ThreadImportService.test.ts apps/server/src/orchestration-v2/ThreadImportService.ts apps/server/src/orchestration-v2/ThreadManagementService.ts apps/server/src/orchestration-v2/legacy/LegacyV1ThreadImporter.test.ts apps/server/src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts apps/server/src/orchestration-v2/runtimeLayer.test.ts apps/server/src/peer/PeerMcpClient.test.ts apps/server/src/peer/PeerMcpClient.ts apps/server/src/peer/PeerThreadRelay.test.ts apps/server/src/peer/RemoteDelegation.test.ts apps/server/src/peer/RemoteDelegation.ts apps/server/src/peer/handoff/ThreadHandoff.test.ts apps/server/src/peer/handoff/ThreadHandoff.ts apps/server/src/peer/linkThreadHttp.ts apps/server/src/project/AgentSessionImporter.test.ts apps/server/src/project/AgentSessionImporter.ts apps/server/src/project/ProjectService.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/server/src/scheduledTasks/ScheduledTaskService.test.ts apps/server/src/scheduledTasks/ScheduledTaskService.ts apps/server/src/serverSettings.ts apps/server/src/ws.ts apps/web/src/components/ChatView.tsx apps/web/src/hooks/useDesktopControlHandler.ts apps/web/src/hooks/useHandleNewThread.ts packages/client-runtime/src/interactionMode.test.ts packages/client-runtime/src/interactionMode.ts packages/client-runtime/src/state/resumeThread.test.ts packages/client-runtime/src/state/resumeThread.ts",
+ "exit_code": 1,
+ "duration_s": 0.72,
+ "summary": "FAIL: vp fmt --check found format issues in 6 of 59 files: apps/mobile/src/state/thread-outbox.test.ts, apps/server/src/goldStandard/GoldStandardSwitch.test.ts, apps/server/src/orchestration-v2/ThreadImportService.ts, apps/server/src/peer/PeerThreadRelay.test.ts, packages/client-runtime/src/interactionMode.test.ts, packages/client-runtime/src/state/resumeThread.test.ts",
+ "tail_lines": [
+  "note: You are running `vp fmt` as a Vite+ built-in command. If you meant to run the fmt npm script, use `vpr fmt` instead.",
+  "Checking formatting...",
+  "apps/mobile/src/state/thread-outbox.test.ts (0ms)",
+  "apps/server/src/goldStandard/GoldStandardSwitch.test.ts (1ms)",
+  "apps/server/src/orchestration-v2/ThreadImportService.ts (0ms)",
+  "apps/server/src/peer/PeerThreadRelay.test.ts (1ms)",
+  "packages/client-runtime/src/interactionMode.test.ts (0ms)",
+  "packages/client-runtime/src/state/resumeThread.test.ts (0ms)",
+  "Format issues found in above 6 files. Run without `--check` to fix.",
+  "Finished in 190ms on 59 files using 4 threads."
+ ],
+ "timestamp": "2026-12-28T03:54:26Z"
+}
