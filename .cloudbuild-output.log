@@ -1,0 +1,17 @@
+install-exit=0
+BASELINE exit=0 total=177 failing=0 :: GoldStandardSwitch.test.ts runtimeLayer.test.ts AgentContextBudget.test.ts ScheduledTaskService.test.ts ThreadImportService.test.ts LegacyV1ThreadImporter.test.ts SubagentProjection.test.ts GoldStandardService.test.ts GoldStandardRunner.test.ts GoldStandardPass3Exploits.test.ts RuntimePolicy.test.ts
+    Tests  177 passed (177)
+MUT M17 RED exit=1 newly-failing=1 :: gate taken out: thread import stores default while off :: apps/server/src/orchestration-v2/ThreadImportService.ts
+    Tests  1 failed | 176 passed (177)
+    fails: ThreadImportService.test.ts > downgrades imported thread interactionMode gold-standard to default while goldStandardEnabled is off (#4313)
+MUT M18 RED exit=1 newly-failing=1 :: gate taken out: legacy import stores default while off :: apps/server/src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts
+    Tests  1 failed | 176 passed (177)
+    fails: LegacyV1ThreadImporter.test.ts > LegacyV1ThreadImporter downgrades legacy V1 interaction_mode gold-standard to default while goldStandardEnabled is off (#4313)
+MUT M19 RED exit=1 newly-failing=1 :: gate taken out: scheduled task launches as default while off :: apps/server/src/scheduledTasks/ScheduledTaskService.ts
+    Tests  1 failed | 176 passed (177)
+    fails: ScheduledTaskService.test.ts > refuses saving a scheduled task with interactionMode gold-standard while goldStandardEnabled is off, and downgrades preexisting gold-standard tasks on run (#4313)
+MUT M20 RED exit=1 newly-failing=1 :: gate taken out: scheduled task save naming the mode is refused while off :: apps/server/src/scheduledTasks/ScheduledTaskService.ts
+    Tests  1 failed | 176 passed (177)
+    fails: ScheduledTaskService.test.ts > refuses saving a scheduled task with interactionMode gold-standard while goldStandardEnabled is off, and downgrades preexisting gold-standard tasks on run (#4313)
+RESTORED
+DONE (red lines above are the expected result of taking a gate out)
