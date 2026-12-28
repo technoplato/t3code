@@ -1,0 +1,719 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+The `css.devSourcemap` option is deprecated. Please use `dev.sourcemap.css` instead.
+The `css.devSourcemap` option is deprecated. Please use `dev.sourcemap.css` instead.
+The `css.devSourcemap` option is deprecated. Please use `dev.sourcemap.css` instead.
+
+ RUN  v5.1.2 /home/user/t3code
+
+stdout | src/preview/ServerBrowser.test.ts > a click on a native select offers its options to the viewer and takes its choice
+[01:26:47.585] ERROR (#4369): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:3075:37
+    at MixedScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+stdout | src/preview/ServerBrowser.test.ts > a select in a same-origin frame is offered where the viewer sees it
+[01:26:47.597] ERROR (#4427): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:3075:37
+    at MixedScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+stdout | src/preview/ServerBrowser.test.ts > a select that page handlers leave empty or unopenable offers no menu
+[01:26:47.604] ERROR (#4485): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:3075:37
+    at MixedScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+stdout | src/preview/ServerBrowser.test.ts > a snapshot's console entries include what the page threw and never caught
+[01:26:47.615] ERROR (#4543): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:3207:39
+    at MixedScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+stdout | src/preview/ServerBrowser.test.ts > a page nobody watches stops painting until an agent or a viewer needs it
+[01:26:47.901] ERROR (#6917): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:4227:41
+    at TrackingScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+stdout | src/preview/ServerBrowser.test.ts > a recording whose encoder crashes mid-take reports the crash instead of a raw Playwright error
+[01:26:47.909] ERROR (#6980): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:4324:41
+    at MixedScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+ ❯ |t3| src/preview/ServerBrowser.test.ts (72 tests | 6 failed) 1013ms
+   × a click on a native select offers its options to the viewer and takes its choice 29ms
+   × a select in a same-origin frame is offered where the viewer sees it 10ms
+   × a select that page handlers leave empty or unopenable offers no menu 8ms
+   × a snapshot's console entries include what the page threw and never caught 11ms
+   × a page nobody watches stops painting until an agent or a viewer needs it 11ms
+   × a recording whose encoder crashes mid-take reports the crash instead of a raw Playwright error 8ms
+[service-launcher] Copying the database while the server runs failed; backing it up offline: file is not a database
+[service-launcher] Copying the database while the server runs failed; backing it up offline: file is not a database
+[service-launcher] Copying the database while the server runs failed; backing it up offline: file is not a database
+[service-launcher] Copying the database while the server runs failed; backing it up offline: file is not a database
+[service-launcher] Copying the database while the server runs failed; backing it up offline: file is not a database
+[service-launcher] Could not point /tmp/t3-service 100% & <test>-uOKJAh/unit/t3code.service at t3@1.1.0: ENOENT: no such file or directory, open '/tmp/t3-service 100% & <test>-uOKJAh/unit/t3code.service'
+[service-launcher] Could not point /tmp/t3-service 100% & <test>-uOKJAh/unit/t3code.service at t3@1.1.0: daemon-reload failed
+[service-launcher] Copying the database while the server runs failed; backing it up offline: file is not a database
+[service-launcher] Update failed (invalid-prepared). Kept the pre-update database in /tmp/t3-service-launcher-rollback-RprmYr/runtime/db-backup/168cc57e-3b74-4117-9208-80f8c017f9c7.retained until the next update request.
+[service-launcher] Copying the database while the server runs failed; backing it up offline: file is not a database
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-db-mvugkt/runtime/db-backup/b963d0fd-fad3-45c1-b343-57fc093ce506.retained until the next update request.
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-db-mvugkt/runtime/db-backup/b963d0fd-fad3-45c1-b343-57fc093ce506.retained until the next update request.
+[service-launcher] Copying the database while the server runs failed; backing it up offline: file is not a database
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-db-7FUwEK/runtime/db-backup/5b9f0e56-1fcb-48e6-b77a-93c430f4c54b.retained until the next update request.
+[service-launcher] Copying the database while the server runs failed; backing it up offline: file is not a database
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-db-EEesPv/runtime/db-backup/007b782f-f787-4a76-a197-8e5a1823ef78.retained until the next update request.
+[service-launcher] Backing up the database before the update. The server keeps running until the copy finishes.
+[service-launcher] Copied the database in 0.0s. Stopping the server to finish the update.
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-online-uyhzZa/runtime/db-backup/1bc2babe-2086-4690-a99d-230e939ff414.retained until the next update request.
+[service-launcher] Copying the database while the server runs failed; backing it up offline: database is locked
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-online-BqDwmY/runtime/db-backup/4e8aaf38-8fb1-453a-9b40-dfaf10ce47a3.retained until the next update request.
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-online-ZzPzJd/runtime/db-backup/ee6392a5-bb44-4b82-bd13-a10f327656bd.retained until the next update request.
+[service-launcher] Backing up the database before the update. The server keeps running until the copy finishes.
+[service-launcher] Copied the database in 0.0s. Stopping the server to finish the update.
+[service-launcher] Copying the database while the server runs failed; backing it up offline: The database copy is shorter than the original.
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-online-jqjOVX/runtime/db-backup/e581a5ee-cd15-4e79-a4af-9fb3475029d6.retained until the next update request.
+[service-launcher] Backing up the database before the update. The server keeps running until the copy finishes.
+[service-launcher] Copied the database in 0.0s. Stopping the server to finish the update.
+[service-launcher] Copying the database while the server runs failed; backing it up offline: file is not a database
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-online-ZAEyW0/runtime/db-backup/102477d7-18e9-4d45-8b7b-09f6bc58c0cc.retained until the next update request.
+[service-launcher] Backing up the database before the update. The server keeps running until the copy finishes.
+[service-launcher] Copied the database in 0.0s. Stopping the server to finish the update.
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-online-Ok86mT/runtime/db-backup/7602f37b-0a51-4f2f-a8f8-ef04589d5db8.retained until the next update request.
+[service-launcher] Backing up the database before the update. The server keeps running until the copy finishes.
+[service-launcher] Copied the database in 0.0s. Stopping the server to finish the update.
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-online-TbVYnc/runtime/db-backup/d6fcba37-bed9-44d2-9a5f-183ecfd4b47a.retained until the next update request.
+[service-launcher] Backing up the database before the update. The server keeps running until the copy finishes.
+[service-launcher] Copied the database in 0.0s. Stopping the server to finish the update.
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-launcher-online-4jGEAt/runtime/db-backup/8a5c7b50-f4c4-4220-8832-bba16a4109a0.retained until the next update request.
+[service-launcher] Backing up the database before the update. The server keeps running until the copy finishes.
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-backup-bystander-R8jcct/runtime/db-backup/update-1.retained until the next update request.
+[service-launcher] Update failed (candidate-exited:1). Kept the pre-update database in /tmp/t3-service-backup-bystander-gvodwH/runtime/db-backup/update-1.retained until the next update request.
+stdout | src/provider/ProviderInstanceRegistry.test.ts > ProviderInstanceRegistry — multi-instance codex slice > scopes Claude's one-probe fallback to the logged-in organization
+[01:29:46.905] ERROR (#9481): Error [AssertionError]: expected { displayName: 'Claude', …(20) } to match object { status: 'warning', …(2) }
+(31 matching properties omitted from actual)
+    at Proxy.<anonymous> (file:///home/user/t3code/node_modules/.pnpm/vitest@5.1.2_@types+node@24.12.4_@vitest+browser-playwright@5.1.2_@vitest+browser-previ_d0fcd667860c2aff9937c0ef41dcbf24/node_modules/vitest/dist/chunks/index.D5jWOaqm.js:1767:10)
+    at Proxy.<anonymous> (file:///home/user/t3code/node_modules/.pnpm/vitest@5.1.2_@types+node@24.12.4_@vitest+browser-playwright@5.1.2_@vitest+browser-previ_d0fcd667860c2aff9937c0ef41dcbf24/node_modules/vitest/dist/chunks/index.D5jWOaqm.js:1659:14)
+    at Proxy.methodWrapper (file:///home/user/t3code/node_modules/.pnpm/chai@6.3.0/node_modules/chai/index.js:1737:25)
+    at /home/user/t3code/apps/server/src/provider/ProviderInstanceRegistry.test.ts:738:31 {
+  showDiff: true,
+  expected: {
+    status: 'warning',
+    auth: {
+      status: 'authenticated',
+      email: 'account-b@example.com',
+      workspaceId: 'org-b'
+    },
+    message: 'Claude Agent CLI failed while checking account status.'
+  },
+  actual: {
+    status: 'ready',
+    auth: {
+      status: 'authenticated',
+      email: 'account-b@example.com',
+      workspaceId: 'org-b'
+    },
+    message: 'Claude Code v2.1.219 is too old for Claude Fable 5.1. Upgrade to v2.1.257 or newer to access it.'
+  },
+  [cause]: undefined
+}
+
+ ❯ |t3| src/provider/ProviderInstanceRegistry.test.ts (29 tests | 1 failed) 6985ms
+   ❯ ProviderInstanceRegistry — multi-instance codex slice (22)
+     × scopes Claude's one-probe fallback to the logged-in organization 555ms
+stdout | src/provider/AntigravityProvider.test.ts > Antigravity provider snapshots > never publishes the previous account's limits under a new session email
+[01:30:56.309] ERROR (#265): Error [AssertionError]: expected { …(2) } to be undefined
+    at /home/user/t3code/apps/server/src/provider/AntigravityProvider.test.ts:910:57 {
+  actual: { checkedAt: '2026-10-09T12:00:00.000Z', windows: [ [Object] ] },
+  expected: undefined,
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/provider/AntigravityProvider.test.ts (20 tests | 1 failed) 163ms
+   ❯ Antigravity provider snapshots (17)
+     × never publishes the previous account's limits under a new session email 13ms
+  Checking for updates...
+  Checking for updates...
+  Switching T3 Code 0.1.17 → 0.1.8
+
+  Using the downloaded release...
+  Installed T3 Code 0.1.8
+
+  Checking for updates...
+  Switching T3 Code 0.1.17 → 0.1.8
+
+  Using the downloaded release...
+  Checking for updates...
+  Switching T3 Code 0.1.17 → 0.1.8
+
+  Using the downloaded release...
+  Checking for updates...
+  Switching T3 Code 0.1.17 → 99.0.0
+
+  Using the downloaded release...
+  Installed T3 Code 99.0.0
+
+  Checking for updates...
+  Updating T3 Code 0.1.17 → 99.0.0
+
+  Downloading...
+ ❯ |t3| src/preview/ServerBrowserPage.test.ts (28 tests | 23 skipped) 35ms
+ ❯ |t3| src/cli/pair.test.ts (17 tests | 1 failed) 243897ms
+   ❯ t3 pair (8)
+     × publishes an IPv6-only server through Tailscale Serve when pairing 240180ms
+warning: in the working copy of 'README.md', LF will be replaced by CRLF the next time Git touches it
+stdout | src/cli/uninstall.test.ts > t3 uninstall command > removes a pre-recording install's command when run through npx
+[01:43:26.337] ERROR (#38): Error [AssertionError]: expected true to be false
+    at /home/user/t3code/apps/server/src/cli/uninstall.test.ts:150:16 {
+  actual: true,
+  expected: false,
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/cli/uninstall.test.ts (4 tests | 1 failed | 1 skipped) 133ms
+   ❯ t3 uninstall command (2)
+     × removes a pre-recording install's command when run through npx 27ms
+stdout | src/outboundHttp.test.ts > trustSystemCertificates > trusts a system-only CA via Node TLS
+[01:45:32.662] ERROR (#10): Error [HttpClientError]: Transport error (GET https://127.0.0.1:43159/)
+    at catch (file:///home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/http/FetchHttpClient.js:127:21)
+    at file:///home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:868:40
+    at GET {
+  reason: {
+    request: {
+      _id: 'HttpClientRequest',
+      method: 'GET',
+      url: 'https://127.0.0.1:43159/'
+    },
+    cause: [TypeError: fetch failed] { [cause]: [Error] },
+    _tag: 'TransportError'
+  },
+  _tag: 'HttpClientError',
+  '~effect/http/HttpClientError': '~effect/http/HttpClientError',
+  [cause]: [Error [TypeError]: fetch failed] {
+    [cause]: Error: self-signed certificate; if the root CA is installed locally, try running Node.js with --use-system-ca
+        at TLSSocket.onConnectSecure (node:internal/tls/wrap:1886:34)
+        at TLSSocket.emit (node:events:514:20)
+        at TLSSocket._finishInit (node:internal/tls/wrap:1310:8)
+        at ssl.onhandshakedone (node:internal/tls/wrap:1091:12) {
+      code: 'DEPTH_ZERO_SELF_SIGNED_CERT',
+      [cause]: undefined
+    }
+  }
+}
+
+stdout | src/outboundHttp.test.ts > trustSystemCertificates > trusts a system-only CA via the HTTP/1.1 proxy dispatcher
+[01:45:32.686] ERROR (#15): Error [HttpClientError]: Transport error (GET https://127.0.0.1:43159/)
+    at catch (file:///home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/http/FetchHttpClient.js:127:21)
+    at file:///home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:868:40
+    at GET {
+  reason: {
+    request: {
+      _id: 'HttpClientRequest',
+      method: 'GET',
+      url: 'https://127.0.0.1:43159/'
+    },
+    cause: [TypeError: fetch failed] { [cause]: [Error] },
+    _tag: 'TransportError'
+  },
+  _tag: 'HttpClientError',
+  '~effect/http/HttpClientError': '~effect/http/HttpClientError',
+  [cause]: [Error [TypeError]: fetch failed] {
+    [cause]: Error: self-signed certificate; if the root CA is installed locally, try running Node.js with --use-system-ca
+        at TLSSocket.onConnectSecure (node:internal/tls/wrap:1886:34)
+        at TLSSocket.emit (node:events:514:20)
+        at TLSSocket._finishInit (node:internal/tls/wrap:1310:8)
+        at ssl.onhandshakedone (node:internal/tls/wrap:1091:12) {
+      code: 'DEPTH_ZERO_SELF_SIGNED_CERT',
+      [cause]: undefined
+    }
+  }
+}
+
+ ❯ |t3| src/outboundHttp.test.ts (7 tests | 2 failed) 149ms
+   ❯ trustSystemCertificates (4)
+     × trusts a system-only CA via Node TLS 29ms
+     × trusts a system-only CA via the HTTP/1.1 proxy dispatcher 22ms
+stdout | src/resourceTelemetry/DesktopTelemetryReceiver.test.ts > DesktopTelemetryReceiver > updates live TLS trust when shell certificates arrive after startup
+[01:45:46.169] ERROR (#1): Error [AssertionError]: expected [ Array(1) ] to deeply equal [ …(3) ]
+    at /home/user/t3code/apps/server/src/resourceTelemetry/DesktopTelemetryReceiver.test.ts:48:66 {
+  actual: [
+    '17:93:92:7A:06:14:54:97:89:AD:CE:2F:8F:34:F7:F0:B6:6D:0F:3A:E3:A3:B8:4D:21:EC:15:DB:BA:4F:AD:C7'
+  ],
+  expected: [
+    '17:93:92:7A:06:14:54:97:89:AD:CE:2F:8F:34:F7:F0:B6:6D:0F:3A:E3:A3:B8:4D:21:EC:15:DB:BA:4F:AD:C7',
+    '3C:5F:81:FE:A5:FA:B8:2C:64:BF:A2:EA:EC:AF:CD:E8:E0:77:FC:86:20:A7:CA:E5:37:16:3D:F3:6E:DB:F3:78',
+    '6C:61:DA:C3:A2:DE:F0:31:50:6B:E0:36:D2:A6:FE:40:19:94:FB:D1:3D:F9:C8:D4:66:59:92:74:C4:46:EC:98'
+  ],
+  showDiff: true,
+  operator: 'deepStrictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/resourceTelemetry/DesktopTelemetryReceiver.test.ts (4 tests | 1 failed) 39ms
+   ❯ DesktopTelemetryReceiver (4)
+     × updates live TLS trust when shell certificates arrive after startup 34ms
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |t3| src/preview/ServerBrowserPage.test.ts > server browser element refs
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowserPage.test.ts:132:30
+    130|
+    131|   beforeAll(async () => {
+    132|     browser = await chromium.launch({ headless: true });
+       |                              ^
+    133|   });
+    134|   afterAll(async () => {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/13]⎯
+
+ FAIL  |t3| src/preview/ServerBrowserPage.test.ts > server browser snapshot screenshot
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowserPage.test.ts:532:30
+    530|   beforeAll(async () => {
+    531|     // ServerBrowserContexts launches with these, and the capture scal…
+    532|     browser = await chromium.launch({
+       |                              ^
+    533|       headless: true,
+    534|       args: ["--disable-gpu", "--force-device-scale-factor=2"],
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/13]⎯
+
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 13 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |t3| src/cli/uninstall.test.ts > t3 uninstall command > removes a pre-recording install's command when run through npx
+AssertionError: expected true to be false
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ src/cli/uninstall.test.ts:150:16
+    148|
+    149|         assert.isFalse(yield* fs.exists(path.join(baseDir, "runtime"))…
+    150|         assert.isFalse(yield* fs.exists(path.join(baseDir, "userdata")…
+       |                ^
+    151|         assert.isFalse(yield* fs.readLink(launcher).pipe(Effect.isSucc…
+    152|       }),
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/13]⎯
+
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a click on a native select offers its options to the viewer and takes its choice
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a select in a same-origin frame is offered where the viewer sees it
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a select that page handlers leave empty or unopenable offers no menu
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowser.test.ts:3075:37
+    3073|   Effect.gen(function* () {
+    3074|     const chromiumBrowser = yield* Effect.acquireRelease(
+    3075|       Effect.promise(() => chromium.launch({ headless: true })),
+       |                                     ^
+    3076|       (launched) => Effect.promise(() => launched.close()),
+    3077|     );
+ ❯ MixedScheduler.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1219:5
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1283:38
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+ ❯ ReadFileContext.callback ../../node_modules/.pnpm/@effect+platform-node-shared@4.2.0_patch_hash=393050df0c8016bd28dd54bd330bd658ad48bc1a7_2d663f3df402fa8721f61c1ed4c96949/node_modules/@effect/platform-node-shared/src/NodeFileSystem.ts:549:11
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/13]⎯
+
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a snapshot's console entries include what the page threw and never caught
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowser.test.ts:3207:39
+    3205|     Effect.gen(function* () {
+    3206|       const chromiumBrowser = yield* Effect.acquireRelease(
+    3207|         Effect.promise(() => chromium.launch({ headless: true })),
+       |                                       ^
+    3208|         (launched) => Effect.promise(() => launched.close()),
+    3209|       );
+ ❯ MixedScheduler.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1219:5
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1283:38
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+ ❯ ReadFileContext.callback ../../node_modules/.pnpm/@effect+platform-node-shared@4.2.0_patch_hash=393050df0c8016bd28dd54bd330bd658ad48bc1a7_2d663f3df402fa8721f61c1ed4c96949/node_modules/@effect/platform-node-shared/src/NodeFileSystem.ts:549:11
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/13]⎯
+
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a page nobody watches stops painting until an agent or a viewer needs it
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowser.test.ts:4227:41
+    4225|       Effect.gen(function* () {
+    4226|         const chromiumBrowser = yield* Effect.acquireRelease(
+    4227|           Effect.promise(() => chromium.launch({ headless: true })),
+       |                                         ^
+    4228|           (launched) => Effect.promise(() => launched.close()),
+    4229|         );
+ ❯ TrackingScheduler.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1219:5
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1283:38
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+ ❯ ReadFileContext.callback ../../node_modules/.pnpm/@effect+platform-node-shared@4.2.0_patch_hash=393050df0c8016bd28dd54bd330bd658ad48bc1a7_2d663f3df402fa8721f61c1ed4c96949/node_modules/@effect/platform-node-shared/src/NodeFileSystem.ts:549:11
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/13]⎯
+
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a recording whose encoder crashes mid-take reports the crash instead of a raw Playwright error
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowser.test.ts:4324:41
+    4322|       Effect.gen(function* () {
+    4323|         const chromiumBrowser = yield* Effect.acquireRelease(
+    4324|           Effect.promise(() => chromium.launch({ headless: true })),
+       |                                         ^
+    4325|           (launched) => Effect.promise(() => launched.close()),
+    4326|         );
+ ❯ MixedScheduler.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1219:5
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1283:38
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+ ❯ ReadFileContext.callback ../../node_modules/.pnpm/@effect+platform-node-shared@4.2.0_patch_hash=393050df0c8016bd28dd54bd330bd658ad48bc1a7_2d663f3df402fa8721f61c1ed4c96949/node_modules/@effect/platform-node-shared/src/NodeFileSystem.ts:549:11
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/13]⎯
+
+ FAIL  |t3| src/cli/pair.test.ts > t3 pair > publishes an IPv6-only server through Tailscale Serve when pairing
+TestTimeoutError: Test timed out in 120000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+ ❯ src/cli/pair.test.ts:117:6
+    115|
+    116| describe("t3 pair", () => {
+    117|   it.effect("publishes an IPv6-only server through Tailscale Serve whe…
+       |      ^
+    118|     withDescriptorServer(
+    119|       (origin) =>
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/13]⎯
+
+ FAIL  |t3| src/cli/pair.test.ts > t3 pair > publishes an IPv6-only server through Tailscale Serve when pairing
+HookTimeoutError: Hook timed out in 120000ms.
+If this is a long-running hook, pass a timeout value as the last argument or configure it globally with "hookTimeout".
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/13]⎯
+
+ FAIL  |t3| src/provider/AntigravityProvider.test.ts > Antigravity provider snapshots > never publishes the previous account's limits under a new session email
+AssertionError: expected { …(2) } to be undefined
+
+- Expected:
+undefined
+
++ Received:
+{
+  "checkedAt": "2026-10-09T12:00:00.000Z",
+  "windows": [
+    {
+      "id": "5h",
+      "kind": "session",
+      "label": "Session",
+      "usedPercent": 75,
+    },
+  ],
+}
+
+ ❯ src/provider/AntigravityProvider.test.ts:910:57
+    908|       yield* TestClock.adjust(0);
+    909|       yield* Deferred.succeed(check, initializeResult);
+    910|       expect((yield* Fiber.join(changed))?.usageLimits).toBeUndefined(…
+       |                                                         ^
+    911|       expect((yield* fresh)?.auth.email).toBe(email);
+    912|     }),
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1103:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/13]⎯
+
+ FAIL  |t3| src/resourceTelemetry/DesktopTelemetryReceiver.test.ts > DesktopTelemetryReceiver > updates live TLS trust when shell certificates arrive after startup
+AssertionError: expected [ Array(1) ] to deeply equal [ …(3) ]
+
+- Expected
++ Received
+
+  [
+    "17:93:92:7A:06:14:54:97:89:AD:CE:2F:8F:34:F7:F0:B6:6D:0F:3A:E3:A3:B8:4D:21:EC:15:DB:BA:4F:AD:C7",
+-   "3C:5F:81:FE:A5:FA:B8:2C:64:BF:A2:EA:EC:AF:CD:E8:E0:77:FC:86:20:A7:CA:E5:37:16:3D:F3:6E:DB:F3:78",
+-   "6C:61:DA:C3:A2:DE:F0:31:50:6B:E0:36:D2:A6:FE:40:19:94:FB:D1:3D:F9:C8:D4:66:59:92:74:C4:46:EC:98",
+  ]
+
+ ❯ src/resourceTelemetry/DesktopTelemetryReceiver.test.ts:48:66
+     46|       expect(environment.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING).toBe(…
+     47|       yield* applySnapshot(message);
+     48|       expect(fingerprints(NodeTls.getCACertificates("default"))).toEqu…
+       |                                                                  ^
+     49|         fingerprints([baseline, extra, replacement]),
+     50|       );
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[11/13]⎯
+
+ FAIL  |t3| src/provider/ProviderInstanceRegistry.test.ts > ProviderInstanceRegistry — multi-instance codex slice > scopes Claude's one-probe fallback to the logged-in organization
+AssertionError: expected { displayName: 'Claude', …(20) } to match object { status: 'warning', …(2) }
+(31 matching properties omitted from actual)
+
+- Expected
++ Received
+
+@@ -2,8 +2,8 @@
+    "auth": {
+      "email": "account-b@example.com",
+      "status": "authenticated",
+      "workspaceId": "org-b",
+    },
+-   "message": "Claude Agent CLI failed while checking account status.",
+-   "status": "warning",
++   "message": "Claude Code v2.1.219 is too old for Claude Fable 5.1. Upgrade to v2.1.257 or newer to access it.",
++   "status": "ready",
+  }
+
+ ❯ src/provider/ProviderInstanceRegistry.test.ts:738:31
+    736|       // Same-organization repeated inconclusive probe failures drop s…
+    737|       // while retaining previously confirmed auth metadata so loaded …
+    738|       expect(repeatedFailure).toMatchObject({
+       |                               ^
+    739|         status: "warning",
+    740|         auth: { status: "authenticated", email: "account-b@example.com…
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ FiberImpl.succeedWith ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:802:30
+ ❯ ContImpl.mapCont [as ~effect/Effect/successCont] ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1692:16
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[12/13]⎯
+
+ FAIL  |t3| src/outboundHttp.test.ts > trustSystemCertificates > trusts a system-only CA via Node TLS
+ FAIL  |t3| src/outboundHttp.test.ts > trustSystemCertificates > trusts a system-only CA via the HTTP/1.1 proxy dispatcher
+HttpClientError: Transport error (GET https://127.0.0.1:43159/)
+ ❯ catch ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/http/FetchHttpClient.ts:145:11
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1241:42
+ ❯ ~effect/Utils/internal ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/Utils.ts:198:14
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1241:23
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1115:12
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+
+Caused by: TypeError: fetch failed
+Caused by: Error: self-signed certificate; if the root CA is installed locally, try running Node.js with --use-system-ca
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[13/13]⎯
+
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯⎯ Uncaught Exception ⎯⎯⎯⎯⎯
+Error: listen EAFNOSUPPORT: address family not supported ::1
+ ❯ Server.setupListenHandle [as _listen2] node:net:2370:21
+ ❯ listenInCluster node:net:2506:12
+ ❯ node:net:2735:7
+ ❯ process.processTicksAndRejections node:internal/process/task_queues:90:21
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { code: 'EAFNOSUPPORT', errno: -97, syscall: 'listen', address: '::1' }
+This error originated in "apps/server/src/cli/pair.test.ts" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.
+The last test to run before this error was "publishes an IPv6-only server through Tailscale Serve when pairing". This means either:
+- the error was thrown while Vitest was running this test, or
+- the error was thrown after the test completed, and this was the most recent test at that point.
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+
+
+ Test Files  8 failed | 291 passed (299)
+      Tests  13 failed | 3096 passed | 43 skipped (3152)
+     Errors  1 error
+   Start at  01:22:27
+   Duration  1510.19s (tests 82%, import 13%, transform 3%, setup 2%)
+
+    Isolate  299 workers spawned · ~106ms startup each (spawn + environment, per file)
+             at least ~10.47s faster with isolate: false — reuses workers across files instead of one per file
+
