@@ -3,7 +3,6 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { provideAtomRuntime, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { effectiveThreadInteractionModeForSettings } from "@t3tools/client-runtime/interaction-mode";
 import {
   pendingThreadCreationShell,
   resolveThreadOutboxDeliveryAction,
@@ -22,7 +21,6 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -49,6 +47,7 @@ import {
 } from "./threads.ts";
 import { gitEnvironment } from "./vcs.ts";
 import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
+import { buildQueuedNewChatStartTurnInput } from "./threadOutbox.logic.ts";
 
 /**
  * apps/mobile's thread outbox, for new threads only: a new thread is saved here first and sent
@@ -364,58 +363,19 @@ async function deliver(chat: QueuedNewChat) {
     }
     const workspace = await pullRequestWorkspace(chat, signal);
     if (workspace === null || signal.aborted) return;
-    const isWorktree = workspace.workspaceMode === "worktree";
-    const interactionMode = effectiveThreadInteractionModeForSettings(
-      chat.interactionMode,
-      appAtomRegistry.get(serverEnvironment.settingsValueAtom(chat.environmentId)),
-    );
     const result = await runAtomCommand(
       appAtomRegistry,
       threadEnvironment.startTurn,
       {
         environmentId: chat.environmentId,
-        input: {
-          commandId: chat.commandId,
-          creationSource: "mobile",
-          threadId: chat.threadId,
-          message: {
-            messageId: chat.messageId,
-            role: "user",
-            text: restoreAttachmentOnlyBootstrapPrompt(chat.text, uploaded.references.length > 0),
-            attachments: uploaded.references,
-            ...(chat.context ? { context: chat.context } : {}),
-          },
-          modelSelection: chat.modelSelection,
-          titleSeed: chat.title,
-          runtimeMode: chat.runtimeMode,
-          interactionMode,
-          bootstrap: {
-            createThread: {
-              projectId: chat.projectId,
-              title: chat.title,
-              modelSelection: chat.modelSelection,
-              runtimeMode: chat.runtimeMode,
-              interactionMode,
-              branch: workspace.branch,
-              worktreePath: workspace.worktreePath,
-              createdAt: chat.createdAt,
-            },
-            ...(isWorktree
-              ? {
-                  prepareWorktree: {
-                    projectCwd: chat.projectCwd,
-                    baseBranch: chat.branch ?? "HEAD",
-                    ...(chat.startFromOrigin ? { startFromOrigin: true } : {}),
-                    ...(chat.repositories === undefined
-                      ? {}
-                      : { repositories: chat.repositories.map((path) => ({ path })) }),
-                  },
-                  runSetupScript: true,
-                }
-              : {}),
-          },
-          createdAt: chat.createdAt,
-        },
+        input: buildQueuedNewChatStartTurnInput({
+          chat,
+          workspace,
+          uploadedReferences: uploaded.references,
+          serverSettings: appAtomRegistry.get(
+            serverEnvironment.settingsValueAtom(chat.environmentId),
+          ),
+        }),
       },
       { reportFailure: false, signal },
     );

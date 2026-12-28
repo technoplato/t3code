@@ -6,7 +6,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { showAlert } from "../ui/uikit.ts";
 import { m } from "../i18n/messages.ts";
 import { msg } from "gt-i18n";
-import { resolveGoldStandardPromptSubmissionForSettings } from "@t3tools/client-runtime/interaction-mode";
+import { resolveNitroThreadMessageSubmission } from "./threads.logic.ts";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
 import {
@@ -415,13 +415,12 @@ export function sendMessage(
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
-  const currentInteractionMode =
-    settings.interactionMode ?? thread.projection.thread.interactionMode;
-  const goldSubmission = resolveGoldStandardPromptSubmissionForSettings({
+  const goldSubmission = resolveNitroThreadMessageSubmission({
     text: input.text,
-    currentMode: currentInteractionMode,
+    composerInteractionMode: settings.interactionMode,
+    threadInteractionMode: thread.projection.thread.interactionMode,
     hasAttachmentsOrContext: (input.attachments ?? []).length > 0 || input.context !== undefined,
-    settings: appAtomRegistry.get(serverEnvironment.settingsValueAtom(input.environmentId)),
+    serverSettings: appAtomRegistry.get(serverEnvironment.settingsValueAtom(input.environmentId)),
   });
   if (goldSubmission.kind === "toggle-only") {
     setComposerInteractionMode(input, goldSubmission.nextMode);
