@@ -7197,7 +7197,7 @@ const layerGoldTurnStartTest = Layer.mergeAll(layerProjectionReplayTest, layerBa
         listInstances: Effect.succeed([liveGoldTurnProviderInstance]),
         listUnavailable: Effect.succeed([]),
         streamChanges: Stream.empty,
-        subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+        subscribeChanges: Effect.never,
       }),
     ),
   ),
