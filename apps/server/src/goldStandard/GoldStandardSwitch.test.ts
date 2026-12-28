@@ -580,10 +580,18 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
                   },
                 },
               ]);
-              return yield* pull;
+              let publishedChunk: ReadonlyArray<typeof firstThreadEvent> = [];
+              for (let i = 0; i < 6; i += 1) {
+                const chunk = yield* pull;
+                if (chunk.some((entry) => entry.sequence === latestSeq + 1)) {
+                  publishedChunk = chunk as ReadonlyArray<typeof firstThreadEvent>;
+                  break;
+                }
+              }
+              return publishedChunk;
             }),
           );
-          assert.isAbove(liveEvents.length, 0);
+          assert.isTrue(liveEvents.some((entry) => entry.sequence === latestSeq + 1));
           assert.isFalse(JSON.stringify(liveEvents).includes("gold-standard"));
         }
 
@@ -679,11 +687,15 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         assert.strictEqual(yield* unclampedGate, false);
         assert.strictEqual(settingsReads, 0);
 
-        // M35: absent settings service MUST fail closed even when test build gate is true.
+        // M35: absent or failing settings service MUST fail closed even when test build gate is true.
         const noneGate = yield* GoldStandardGate.makeGoldStandardGate(Option.none()).pipe(
           Effect.provide(GoldStandardGate.GoldStandardBuildGate.layerTest(true)),
         );
         assert.strictEqual(yield* noneGate, false);
+        const failingGate = yield* GoldStandardGate.makeGoldStandardGate(
+          Option.some({ getSettings: Effect.fail("settings-read-failed") }),
+        ).pipe(Effect.provide(GoldStandardGate.GoldStandardBuildGate.layerTest(true)));
+        assert.strictEqual(yield* failingGate, false);
 
         // L08 & L11: GoldStandardGate.ts reads no env/argv nor ships an enabled: true layer.
         const gateSource = yield* fs.readFileString(
@@ -995,6 +1007,32 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           assert.isFalse(rawOnDisk.includes('"goldStandardEnabled": true'));
         }).pipe(Effect.provide(makeRealSettingsLayer()));
 
+        // N01: even when ManagedPolicy defaults goldStandardEnabled to true, save scrubs the key from disk.
+        yield* Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* settings.updateSettings({ threadGroupsEnabled: true });
+          const rawOnDisk = yield* fs.readFileString(config.settingsPath);
+          assert.isFalse(rawOnDisk.includes("goldStandardEnabled"));
+        }).pipe(
+          Effect.provide(
+            ServerSettings.layer.pipe(
+              Layer.provide(ServerSecretStore.layer),
+              Layer.provideMerge(
+                ManagedPolicy.layerTest({
+                  schemaVersion: 1,
+                  organization: "Default Gold Policy",
+                  settings: { goldStandardEnabled: { value: true } },
+                }),
+              ),
+              Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+              Layer.provideMerge(
+                Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "gs-disk-n01-" })),
+              ),
+            ),
+          ),
+        );
+
         // A5: direct updateSettings({ goldStandardEnabled: true }) must never persist true on disk.
         yield* Effect.gen(function* () {
           const config = yield* ServerConfig.ServerConfig;
@@ -1077,7 +1115,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         const isSourceFile = (name: string) => /\.[cm]?[jt]sx?$/.test(name);
         const gateSelfRel = "apps/server/src/goldStandard/GoldStandardGate.ts";
         const testImportPattern =
-          /(?:from|import)\s*[(\s]*["'][^"']*(?:__tests__\/|\.(?:test|spec)(?:\.[cm]?[jt]sx?)?)["']/;
+          /(?:from|import)\s*[(\s]*["'][^"']*(?:__tests__\/[^"']*|\.(?:test|spec)(?:\.[cm]?[jt]sx?)?)["']/;
         const stack = ["apps", "packages"];
         while (stack.length > 0) {
           const relDir = stack.pop()!;

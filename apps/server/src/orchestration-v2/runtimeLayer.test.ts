@@ -6870,6 +6870,12 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
 
           const created = yield* orchestrator.getThreadProjection(threadId);
           assert.equal(created.thread.interactionMode, "default");
+          const sqlAfterCreate = yield* SqlClient.SqlClient;
+          const createRewrites = yield* sqlAfterCreate<{ readonly event_id: string }>`
+            SELECT event_id FROM orchestration_events
+            WHERE stream_id = ${threadId} AND event_type = 'thread.interaction-mode-updated'
+          `;
+          assert.deepEqual(createRewrites, []);
           const notice = created.turnItems.find(
             (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
               item.type === "system_notice",
@@ -7290,6 +7296,12 @@ it.layer(layerGoldStandardSettingOnlyTest)(
           const childId = (yield* orchestrator.getThreadProjection(parentId)).subagents[0]!
             .childThreadId!;
           const child = yield* orchestrator.getThreadProjection(childId);
+          const sqlAfterDelegate = yield* SqlClient.SqlClient;
+          const delegateRewrites = yield* sqlAfterDelegate<{ readonly event_id: string }>`
+            SELECT event_id FROM orchestration_events
+            WHERE stream_id = ${childId} AND event_type = 'thread.interaction-mode-updated'
+          `;
+          assert.deepEqual(delegateRewrites, []);
           const notice = child.turnItems.find(
             (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
               item.type === "system_notice",

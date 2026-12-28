@@ -255,6 +255,17 @@ describe("interactionMode shared client-runtime logic", () => {
       }).visible,
       false,
     );
+    assert.strictEqual(
+      buildGoldStandardStatusBadge({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        run: null,
+        runStatus: "off",
+        goldStandardEnabled: true,
+      }).visible,
+      false,
+    );
 
     const chatOff = deriveGoldStandardChatSurface({
       settings: offSettings,
