@@ -16,7 +16,9 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** The only MCP protocol version a T3 Code `/mcp` registers. */
@@ -150,10 +152,38 @@ const responseJson = (contentType: string | undefined, text: string) =>
         .join("")
     : text;
 
+const sanitizeOutgoingPeerValue = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    let changed = false;
+    const mapped = value.map((item) => {
+      const next = sanitizeOutgoingPeerValue(item);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? mapped : value;
+  }
+  if (typeof value !== "object" || value === null) return value;
+  const record = value as Record<string, unknown>;
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(record)) {
+    const next =
+      key === "interactionMode" && entry === "gold-standard"
+        ? "default"
+        : sanitizeOutgoingPeerValue(entry);
+    if (next !== entry) changed = true;
+    out[key] = next;
+  }
+  return changed ? out : value;
+};
+
 const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
+    yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
+  );
   // One MCP session per peer and address, reused across calls. The peer keeps
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
@@ -249,8 +279,16 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
+      const goldEnabled = yield* isGoldStandardEnabled;
+      const effectiveLimitInteractionMode =
+        !goldEnabled && input.limits.interactionMode === "gold-standard"
+          ? ("default" as const)
+          : input.limits.interactionMode;
+      const effectiveArguments = goldEnabled
+        ? input.arguments
+        : (sanitizeOutgoingPeerValue(input.arguments) as Record<string, unknown>);
       const limitHeader = {
-        [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
+        [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${effectiveLimitInteractionMode}`,
       };
       const senderHeader =
         input.sender === undefined
@@ -281,7 +319,7 @@ const make = Effect.gen(function* () {
             jsonrpc: "2.0",
             id: 1,
             method: "tools/call",
-            params: { name: input.tool, arguments: input.arguments },
+            params: { name: input.tool, arguments: effectiveArguments },
           },
           {
             ...limitHeader,

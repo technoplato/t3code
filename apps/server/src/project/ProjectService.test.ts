@@ -1206,7 +1206,10 @@ it.effect(
           },
         ],
       });
-      assert.equal((yield* projections.getThreadProjection(threadId)).thread.interactionMode, "gold-standard");
+      assert.equal(
+        (yield* projections.getThreadProjection(threadId)).thread.interactionMode,
+        "gold-standard",
+      );
 
       yield* service.delete({
         commandId: CommandId.make("command:gold-force-delete:delete"),

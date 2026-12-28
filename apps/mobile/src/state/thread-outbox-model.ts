@@ -1,4 +1,5 @@
 import { type M, msg } from "gt-react-native";
+import { effectiveThreadInteractionMode } from "@t3tools/client-runtime/interaction-mode";
 import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
@@ -146,6 +147,7 @@ export function resolveQueuedThreadSettings(
       readonly models: ReadonlyArray<Pick<ServerProviderModel, "slug" | "capabilities">>;
     }
   > = [],
+  goldStandardEnabled = false,
 ): ThreadSettingsSnapshot {
   const selection = message.modelSelection ?? thread.modelSelection;
   const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
@@ -158,9 +160,9 @@ export function resolveQueuedThreadSettings(
           )
         : withImplicitFastModeSelection(selection, providers),
     runtimeMode: message.runtimeMode ?? thread.runtimeMode,
-    interactionMode: resolveProviderInteractionMode(
-      provider,
-      message.interactionMode ?? thread.interactionMode,
+    interactionMode: effectiveThreadInteractionMode(
+      resolveProviderInteractionMode(provider, message.interactionMode ?? thread.interactionMode),
+      goldStandardEnabled,
     ),
   };
 }

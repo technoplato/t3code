@@ -29,6 +29,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "../config.ts";
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import {
   acquireThemePublishLock,
   CSS_LOADS_FILES,
@@ -277,7 +278,13 @@ export const updateSettingsFile = Effect.fn(function* (
 
   const attemptUpdate = Effect.gen(function* () {
     const { raw, settings } = yield* readSettingsObject(settingsPath);
-    const contents = yield* encodeSettingsJson(update(settings));
+    const buildEnabled = yield* GoldStandardGate.isGoldStandardBuildEnabled;
+    const rawUpdated = update(settings);
+    const updated =
+      !buildEnabled && "goldStandardEnabled" in rawUpdated
+        ? (({ goldStandardEnabled: _scrubbed, ...rest }) => rest)(rawUpdated)
+        : rawUpdated;
+    const contents = yield* encodeSettingsJson(updated);
     yield* writeFileStringAtomically({
       filePath: lockTargetPath,
       contents: `${contents}\n`,

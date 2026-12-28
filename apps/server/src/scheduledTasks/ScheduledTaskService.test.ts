@@ -1983,7 +1983,9 @@ it.effect(
           last_run_error: null,
           run_count: 0,
         })}`;
-        const ran = yield* service.runNow({ id: ScheduledTaskId.make("task:gold-preexisting-notice") });
+        const ran = yield* service.runNow({
+          id: ScheduledTaskId.make("task:gold-preexisting-notice"),
+        });
         assert.isNotNull(ran.threadId);
         const records = yield* threads.getThreadRecords(ran.threadId!, ["turnItems"]);
         assert.equal(records.thread.interactionMode, "default");

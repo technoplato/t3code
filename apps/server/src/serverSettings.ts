@@ -1470,17 +1470,29 @@ const make = Effect.gen(function* () {
     const migrated = settingsFileTrusted
       ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
       : folded;
-    if (
+    const hasStaleGoldStandardEnabled =
+      settingsFileTrusted && !goldStandardBuildEnabled && migrated.goldStandardEnabled === true;
+    const sanitized = hasStaleGoldStandardEnabled ? clampGoldStandard(migrated) : migrated;
+    const needsMigrationWrite =
       migrated !== loaded ||
       (settingsFileTrusted && legacyProviders !== undefined) ||
-      hasLegacySourceControl
-    ) {
-      yield* writeSettingsAtomically(migrated, skippedProviderInstances);
+      hasLegacySourceControl;
+    if (needsMigrationWrite) {
+      yield* writeSettingsAtomically(sanitized, skippedProviderInstances);
       for (const move of sourceControlMigration.secretMoves) {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
       }
+    } else if (hasStaleGoldStandardEnabled) {
+      yield* writeSettingsAtomically(sanitized, skippedProviderInstances).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("failed to scrub stale goldStandardEnabled from settings.json", {
+            settingsPath,
+            cause,
+          }),
+        ),
+      );
     }
-    return { settings: migrated, parseFailure, skippedProviderInstances };
+    return { settings: sanitized, parseFailure, skippedProviderInstances };
   });
 
   const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {

@@ -1,3 +1,4 @@
+import { effectiveThreadInteractionMode } from "../interactionMode.ts";
 import type {
   ResumeThreadQueueInput,
   SetThreadInteractionModeInput,
@@ -26,6 +27,7 @@ export async function resumeThread<E>(input: {
   readonly queueHeld: boolean;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly goldStandardEnabled?: boolean | undefined;
   readonly modelSelection: ModelSelection | null;
   readonly messageId: MessageId;
   readonly createdAt: string;
@@ -34,7 +36,11 @@ export async function resumeThread<E>(input: {
   readonly startTurn: Command<StartThreadTurnInput, E>;
   readonly resumeQueue: Command<ResumeThreadQueueInput, E>;
 }): Promise<AtomCommandResult<unknown, E>> {
-  const { thread, runtimeMode, interactionMode, createdAt } = input;
+  const { thread, runtimeMode, createdAt } = input;
+  const interactionMode = effectiveThreadInteractionMode(
+    input.interactionMode,
+    input.goldStandardEnabled === true,
+  );
   const environmentId = thread.environmentId;
   // The server holds the queue behind a stopped or usage-limited run until that run is continued.
   if (input.resumableRunId !== null) {

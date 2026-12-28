@@ -1,5 +1,4 @@
 import {
-  GOLD_STANDARD_DISABLED_NOTICE,
   type GoldStandardPhase,
   type GoldStandardRunSummary,
   type GoldStandardThreadRunStatus,
@@ -23,19 +22,15 @@ export function isGoldStandardInteractionMode(
   return mode === GOLD_STANDARD_INTERACTION_MODE;
 }
 
-/**
- * Plain notice line when a thread previously saved with `interactionMode: "gold-standard"`
- * is opened while the server-side `goldStandardEnabled` switch is off.
- * Never renders for default/plan threads or when Gold Standard is enabled.
- */
-export function goldStandardDisabledFallbackNotice(input: {
-  readonly storedInteractionMode: ProviderInteractionMode | null | undefined;
-  readonly goldStandardEnabled?: boolean | undefined;
-}): string | null {
-  if (input.goldStandardEnabled === true) return null;
-  return input.storedInteractionMode === GOLD_STANDARD_INTERACTION_MODE
-    ? GOLD_STANDARD_DISABLED_NOTICE
-    : null;
+/** Downgrades a stale or requested `"gold-standard"` mode to `"default"` while off, preserving `"plan"`. */
+export function effectiveThreadInteractionMode(
+  mode: ProviderInteractionMode | null | undefined,
+  goldStandardEnabled = false,
+): ProviderInteractionMode {
+  if (mode === GOLD_STANDARD_INTERACTION_MODE && !goldStandardEnabled) {
+    return "default";
+  }
+  return mode ?? "default";
 }
 
 export function parseProviderInteractionMode(value: unknown): ProviderInteractionMode | null {

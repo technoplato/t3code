@@ -1828,11 +1828,15 @@ const make = Effect.gen(function* () {
       } as const;
     }
     const parent = yield* loadCallerRecords(scope.thread.threadId, fields);
+    const effectiveInteractionMode: ProviderInteractionMode =
+      parent.thread.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
+        ? "default"
+        : parent.thread.interactionMode;
     return {
       parent,
       limits: {
         runtimeMode: parent.thread.runtimeMode,
-        interactionMode: parent.thread.interactionMode,
+        interactionMode: effectiveInteractionMode,
       },
     } as const;
   });

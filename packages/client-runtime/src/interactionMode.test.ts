@@ -7,7 +7,7 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import {
   buildGoldStandardStatusBadge,
-  goldStandardDisabledFallbackNotice,
+  effectiveThreadInteractionMode,
   isGoldStandardFeatureEnabled,
   isGoldStandardInteractionMode,
   isGoldStandardTurnUnproved,
@@ -193,27 +193,16 @@ describe("interactionMode shared client-runtime logic", () => {
     );
   });
 
-  it("shows a plain fallback notice only when opening a previously saved gold-standard thread while the switch is off (#4313)", () => {
-    const notice = goldStandardDisabledFallbackNotice({
-      storedInteractionMode: "gold-standard",
-      goldStandardEnabled: false,
-    });
-    assert.isString(notice);
-    assert.include(notice!.toLowerCase(), "gold standard");
-    assert.include(notice!.toLowerCase(), "default");
-    assert.isNull(
-      goldStandardDisabledFallbackNotice({
-        storedInteractionMode: "default",
-        goldStandardEnabled: false,
-      }),
-    );
-    assert.isNull(
-      goldStandardDisabledFallbackNotice({
-        storedInteractionMode: "gold-standard",
-        goldStandardEnabled: true,
-      }),
-    );
-  });
+  it(
+    "downgrades gold-standard to default while off and preserves plan in effectiveThreadInteractionMode",
+    () => {
+      assert.strictEqual(effectiveThreadInteractionMode("gold-standard", false), "default");
+      assert.strictEqual(effectiveThreadInteractionMode("gold-standard", true), "gold-standard");
+      assert.strictEqual(effectiveThreadInteractionMode("plan", false), "plan");
+      assert.strictEqual(effectiveThreadInteractionMode("default", false), "default");
+      assert.strictEqual(effectiveThreadInteractionMode(null, false), "default");
+    },
+  );
 
   it("goldStandardEnabledAtom reads false until server settings explicitly say true", () => {
     const envId = EnvironmentId.make("env:gold-atom-test");

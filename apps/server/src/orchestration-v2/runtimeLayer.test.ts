@@ -7429,6 +7429,225 @@ it.layer(layerGoldStandardSettingOnlyTest)(
           assert.equal(after.attempts[0]?.startedModes?.interactionMode, "default");
         }),
     );
+
+    it.effect(
+      "emits a plain system_notice when steer_active downgrades a preexisting gold-standard thread while off",
+      () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const events = yield* EventSink.EventSinkV2;
+          const now = yield* DateTime.now;
+          const threadId = ThreadId.make("gold-standard-steer-notice-w5");
+          const sessionId = ProviderSessionId.make(`session:${threadId}`);
+          const providerThreadId = ProviderThreadId.make(`provider-thread:${threadId}`);
+          const runId = RunId.make(`run:${threadId}`);
+          const rootNodeId = NodeId.make(`node:${threadId}`);
+          const attemptId = RunAttemptId.make(`attempt:${threadId}`);
+          const providerTurnId = ProviderTurnId.make(`turn:${threadId}`);
+
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}:seed-thread`),
+                type: "thread.created",
+                threadId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  createdBy: "user",
+                  creationSource: "web",
+                  id: threadId,
+                  projectId: queueResumeDisabledInstanceProjectId,
+                  title: "Steered gold thread",
+                  providerInstanceId: modelSelection.instanceId,
+                  modelSelection,
+                  runtimeMode: "full-access",
+                  interactionMode: "gold-standard",
+                  branch: null,
+                  worktreePath: process.cwd(),
+                  activeProviderThreadId: providerThreadId,
+                  lineage: {
+                    parentThreadId: null,
+                    relationshipToParent: null,
+                    rootThreadId: threadId,
+                  },
+                  forkedFrom: null,
+                  createdAt: now,
+                  updatedAt: now,
+                  archivedAt: null,
+                  deletedAt: null,
+                  settledOverride: null,
+                  settledAt: null,
+                  lastVisitedAt: null,
+                },
+              },
+              {
+                id: EventId.make(`${threadId}:seed-session`),
+                type: "provider-session.attached",
+                threadId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  id: sessionId,
+                  driver,
+                  providerInstanceId: modelSelection.instanceId,
+                  status: "ready",
+                  cwd: process.cwd(),
+                  model: modelSelection.model,
+                  capabilities: CodexProviderCapabilities,
+                  createdAt: now,
+                  updatedAt: now,
+                  lastError: null,
+                },
+              },
+              {
+                id: EventId.make(`${threadId}:seed-provider-thread`),
+                type: "provider-thread.updated",
+                threadId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  id: providerThreadId,
+                  driver,
+                  providerInstanceId: modelSelection.instanceId,
+                  providerSessionId: sessionId,
+                  appThreadId: threadId,
+                  ownerNodeId: null,
+                  nativeThreadRef: {
+                    driver,
+                    nativeId: `native:${threadId}`,
+                    strength: "strong",
+                  },
+                  nativeConversationHeadRef: null,
+                  status: "active",
+                  firstRunOrdinal: 1,
+                  lastRunOrdinal: 1,
+                  handoffIds: [],
+                  forkedFrom: null,
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+              {
+                id: EventId.make(`${threadId}:seed-run`),
+                type: "run.created",
+                threadId,
+                runId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  id: runId,
+                  threadId,
+                  ordinal: 1,
+                  providerInstanceId: modelSelection.instanceId,
+                  modelSelection,
+                  providerThreadId,
+                  userMessageId: MessageId.make(`${threadId}:msg:1`),
+                  rootNodeId,
+                  activeAttemptId: attemptId,
+                  status: "running",
+                  queuePosition: null,
+                  requestedAt: now,
+                  startedAt: now,
+                  completedAt: null,
+                  checkpointId: null,
+                  contextHandoffId: null,
+                },
+              },
+              {
+                id: EventId.make(`${threadId}:seed-node`),
+                type: "node.updated",
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  id: rootNodeId,
+                  threadId,
+                  runId,
+                  parentNodeId: null,
+                  rootNodeId,
+                  kind: "root_turn",
+                  status: "running",
+                  countsForRun: true,
+                  providerThreadId,
+                  providerTurnId,
+                  nativeItemRef: null,
+                  runtimeRequestId: null,
+                  checkpointScopeId: null,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              },
+              {
+                id: EventId.make(`${threadId}:seed-attempt`),
+                type: "run-attempt.created",
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  id: attemptId,
+                  runId,
+                  attemptOrdinal: PositiveInt.make(1),
+                  rootNodeId,
+                  providerInstanceId: modelSelection.instanceId,
+                  providerThreadId,
+                  providerTurnId,
+                  reason: "initial",
+                  status: "running",
+                  startedAt: now,
+                  completedAt: null,
+                },
+              },
+              {
+                id: EventId.make(`${threadId}:seed-turn`),
+                type: "provider-turn.updated",
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: { driver, nativeId: `turn:${threadId}`, strength: "strong" },
+                  ordinal: 1,
+                  status: "running",
+                  startedAt: now,
+                  completedAt: null,
+                },
+              },
+            ],
+          });
+
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}:steer`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:steer-msg`),
+            text: "Steer the active turn while Gold Standard is off.",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "steer_active", targetRunId: runId },
+          });
+
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(after.thread.interactionMode, "default");
+          const notice = after.turnItems.find(
+            (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
+              item.type === "system_notice",
+          );
+          assert.isDefined(notice);
+          assert.include(notice!.message.toLowerCase(), "gold standard");
+        }),
+    );
   },
 );
 

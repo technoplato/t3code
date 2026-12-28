@@ -1,8 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  buildGoldStandardStatusBadge,
-  goldStandardDisabledFallbackNotice,
-} from "@t3tools/client-runtime/interaction-mode";
+import { buildGoldStandardStatusBadge } from "@t3tools/client-runtime/interaction-mode";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -24,24 +21,10 @@ interface GoldStandardStatusCardProps {
 
 /** Compact Gold Standard mode & live verification status strip above the Nitro composer (A3, B15). */
 export function GoldStandardStatusCard(props: GoldStandardStatusCardProps) {
-  const theme = useTheme();
   const goldStandardEnabled = useAtomValue(
     serverEnvironment.goldStandardEnabledAtom(props.threadRef.environmentId),
   );
-  if (!goldStandardEnabled) {
-    const disabledNotice = goldStandardDisabledFallbackNotice({
-      storedInteractionMode: props.shellInteractionMode,
-      goldStandardEnabled,
-    });
-    if (disabledNotice === null) return null;
-    return (
-      <View layout={{ paddingHorizontal: 4, paddingVertical: 2 }}>
-        <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
-          {disabledNotice}
-        </Text>
-      </View>
-    );
-  }
+  if (!goldStandardEnabled) return null;
   return <GoldStandardStatusCardActive {...props} goldStandardEnabled={goldStandardEnabled} />;
 }
 

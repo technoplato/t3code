@@ -568,24 +568,19 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const current = yield* pendingThread;
           if (current === null) return 0;
-          const commitGoldStandardEnabled = yield* isGoldStandardEnabled;
-          const metadataEvent = GoldStandardGate.sanitizeNonModeThreadEventForGoldStandard(
-            {
-              id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${input.threadId}:native-history`),
-              type: "thread.metadata-updated",
-              threadId: input.threadId,
-              providerInstanceId: current.thread.providerInstanceId,
-              occurredAt: yield* DateTime.now,
-              payload: { ...current.thread, historyOrigin: "v1_import" },
-            },
-            commitGoldStandardEnabled,
-          );
           yield* eventSink.write({
             events: [
               ...messages.flatMap((message, index) =>
                 messageEvents({ threadId: input.threadId, index, message }),
               ),
-              metadataEvent,
+              {
+                id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${input.threadId}:native-history`),
+                type: "thread.metadata-updated",
+                threadId: input.threadId,
+                providerInstanceId: current.thread.providerInstanceId,
+                occurredAt: yield* DateTime.now,
+                payload: { ...current.thread, historyOrigin: "v1_import" },
+              },
             ],
           });
           return messages.length;

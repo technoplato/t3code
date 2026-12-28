@@ -38,7 +38,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
@@ -353,6 +355,9 @@ const layerBase: Layer.Layer<
     };
     // Channels per thread, counted rather than set: a released channel can close after its replacement opens.
     const threadChannelCounts = new Map<ThreadId, number>();
+    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
+      yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
+    );
     const liveEventsByThread = yield* RcMap.make({
       lookup: (threadId: ThreadId) =>
         Effect.acquireRelease(
@@ -617,6 +622,59 @@ const layerBase: Layer.Layer<
       return { ...event, payload: { ...event.payload, goal } };
     });
 
+    const sanitizeCopiedGoldStandard = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+      if (
+        GoldStandardGate.isNonModeThreadCopyEvent(event) &&
+        (event.payload as { readonly interactionMode?: unknown }).interactionMode ===
+          "gold-standard"
+      ) {
+        if (yield* isGoldStandardEnabled) return event;
+        const rows = yield* sql<{ readonly mode: string | null }>`
+          SELECT json_extract(payload_json, '$.interactionMode') AS mode
+          FROM orchestration_v2_projection_threads
+          WHERE thread_id = ${event.threadId}
+          LIMIT 1
+        `;
+        if (rows[0]?.mode === "gold-standard") {
+          return {
+            ...event,
+            payload: {
+              ...event.payload,
+              interactionMode: "default" as const,
+            },
+          } as OrchestrationV2DomainEvent;
+        }
+        return event;
+      }
+      if (
+        event.type === "run-attempt.updated" &&
+        event.payload.startedModes?.interactionMode === "gold-standard"
+      ) {
+        if (yield* isGoldStandardEnabled) return event;
+        const rows = yield* sql<{ readonly mode: string | null }>`
+          SELECT json_extract(payload_json, '$.startedModes.interactionMode') AS mode
+          FROM orchestration_v2_projection_run_attempts
+          WHERE attempt_id = ${event.payload.id}
+          LIMIT 1
+        `;
+        if (rows[0]?.mode === "gold-standard") {
+          return {
+            ...event,
+            payload: {
+              ...event.payload,
+              startedModes: {
+                ...event.payload.startedModes,
+                interactionMode: "default" as const,
+              },
+            },
+          };
+        }
+      }
+      return event;
+    });
+
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
@@ -634,7 +692,7 @@ const layerBase: Layer.Layer<
         (input) =>
           Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
             const event = yield* keepNewerContextUsage(
-              yield* keepRecordedAnswer(input),
+              yield* keepRecordedAnswer(yield* sanitizeCopiedGoldStandard(input)),
               keepStoredContextUsage,
             );
             if (event.type !== "turn-item.updated") return event;

@@ -1,3 +1,7 @@
+import {
+  effectiveThreadInteractionMode,
+  isGoldStandardFeatureEnabled,
+} from "@t3tools/client-runtime/interaction-mode";
 import type { DesktopAppControlRequest } from "@t3tools/contracts/desktopAppActivation";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useRouter } from "@tanstack/react-router";
@@ -7,6 +11,7 @@ import { getClientSettings, updateClientSettings } from "./useSettings";
 import { getDesktopChatControl, getDesktopSidebarControl } from "../lib/desktopControlBridge";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProjects, readThreadShells } from "../state/entities";
+import { environmentServerConfigsAtom } from "../state/server";
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../threadRoutes";
@@ -73,7 +78,12 @@ export function useDesktopControlHandler() {
             },
             ...(thread?.modelSelection ? { modelSelection: thread.modelSelection } : {}),
             runtimeMode: thread?.runtimeMode ?? "approval-required",
-            interactionMode: thread?.interactionMode ?? "default",
+            interactionMode: effectiveThreadInteractionMode(
+              thread?.interactionMode,
+              isGoldStandardFeatureEnabled(
+                appAtomRegistry.get(environmentServerConfigsAtom).get(ref.environmentId)?.settings,
+              ),
+            ),
             dispatchMode: mode,
             createdAt: new Date().toISOString(),
           },

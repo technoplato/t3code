@@ -249,28 +249,18 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
       false,
     );
 
-    // Requirement (c): reopening a thread previously saved with interactionMode "gold-standard"
-    // after the switch is turned off MUST open in effective default mode with a plain notice line.
-    const fallbackNoticeFn = (InteractionModeHelpers as Record<string, unknown>)
-      .goldStandardDisabledFallbackNotice as
-      | ((input: {
-          readonly storedInteractionMode: "default" | "plan" | "gold-standard";
-          readonly goldStandardEnabled?: boolean | undefined;
-        }) => string | null)
-      | undefined;
-    assert.strictEqual(typeof fallbackNoticeFn, "function");
-    const savedGoldNotice = fallbackNoticeFn!({
-      storedInteractionMode: "gold-standard",
-      goldStandardEnabled: false,
-    });
-    assert.isString(savedGoldNotice);
-    assert.include(savedGoldNotice!.toLowerCase(), "gold standard");
-    assert.include(savedGoldNotice!.toLowerCase(), "default");
-    assert.isNull(
-      fallbackNoticeFn!({ storedInteractionMode: "default", goldStandardEnabled: false }),
+    // No thread-open Gold Standard fallback banner/strip/card helper is exposed while off;
+    // stored gold threads open as effective default mode without rendering Gold chrome.
+    assert.isUndefined(
+      (InteractionModeHelpers as Record<string, unknown>).goldStandardDisabledFallbackNotice,
     );
-    assert.isNull(
-      fallbackNoticeFn!({ storedInteractionMode: "gold-standard", goldStandardEnabled: true }),
+    assert.strictEqual(
+      InteractionModeHelpers.effectiveThreadInteractionMode("gold-standard", false),
+      "default",
+    );
+    assert.strictEqual(
+      InteractionModeHelpers.effectiveThreadInteractionMode("plan", false),
+      "plan",
     );
   });
 
@@ -409,9 +399,9 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
       "GoldStandardBuildGate",
       "clampGoldStandardSettings",
       "isGoldStandardBuildEnabled",
+      "isNonModeThreadCopyEvent",
       "makeGoldStandardGate",
       "makeGoldStandardSettingsClamper",
-      "sanitizeNonModeThreadEventForGoldStandard",
     ]);
   });
 
@@ -466,52 +456,60 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("all seven GoldStandardService methods refuse with capability_denied while off", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "gs-g23-" });
+      const service = yield* GoldStandardService.makeGoldStandardService(dir).pipe(
+        Effect.provide(ServerSettings.layerTest({})),
+      );
+      const errs = yield* Effect.all([
+        service.init(SCOPE, { runId: "gs:g23", rootClaim: "c" }).pipe(Effect.flip),
+        service.understand(SCOPE, { runId: "gs:g23" }).pipe(Effect.flip),
+        service
+          .evaluate(SCOPE, { runId: "gs:g23", cellId: "cell:root", summary: "s" })
+          .pipe(Effect.flip),
+        service
+          .decompose(SCOPE, {
+            runId: "gs:g23",
+            cellId: "cell:root",
+            children: [{ claim: "a" }, { claim: "b" }],
+          })
+          .pipe(Effect.flip),
+        service
+          .recompose(SCOPE, { runId: "gs:g23", cellId: "cell:root", synthesizedSummary: "s" })
+          .pipe(Effect.flip),
+        service.audit(SCOPE, { runId: "gs:g23" }).pipe(Effect.flip),
+        service.status(SCOPE, { runId: "gs:g23" }).pipe(Effect.flip),
+      ]);
+      for (const err of errs) {
+        assert.strictEqual(err.code, "capability_denied");
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
-    "all seven GoldStandardService methods refuse while off, MCP scope/visibility/handler enforce the gate, and WS fallback answers off",
+    "goldStandardThreadsOnly hides Gold Standard tools when scope.goldStandard is false",
+    () =>
+      Effect.gen(function* () {
+      const visibleWhenOff = yield* Effect.sync(() =>
+        McpInvocationContext.goldStandardThreadsOnly(),
+      ).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...SCOPE,
+          goldStandard: false,
+        }),
+      );
+      assert.strictEqual(visibleWhenOff, false);
+    }),
+  );
+
+  it.effect(
+    "t3_gold_standard handler refuses when scope.goldStandard is false even if service is enabled",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "gs-all-gates-" });
-        const service = yield* GoldStandardService.makeGoldStandardService(dir).pipe(
-          Effect.provide(ServerSettings.layerTest({})),
-        );
-
-        // G23: every GoldStandardService mutating/status method refuses with capability_denied while off.
-        const errs = yield* Effect.all([
-          service.init(SCOPE, { runId: "gs:g23", rootClaim: "c" }).pipe(Effect.flip),
-          service.understand(SCOPE, { runId: "gs:g23" }).pipe(Effect.flip),
-          service
-            .evaluate(SCOPE, { runId: "gs:g23", cellId: "cell:root", summary: "s" })
-            .pipe(Effect.flip),
-          service
-            .decompose(SCOPE, {
-              runId: "gs:g23",
-              cellId: "cell:root",
-              children: [{ claim: "a" }, { claim: "b" }],
-            })
-            .pipe(Effect.flip),
-          service
-            .recompose(SCOPE, { runId: "gs:g23", cellId: "cell:root", synthesizedSummary: "s" })
-            .pipe(Effect.flip),
-          service.audit(SCOPE, { runId: "gs:g23" }).pipe(Effect.flip),
-          service.status(SCOPE, { runId: "gs:g23" }).pipe(Effect.flip),
-        ]);
-        for (const err of errs) {
-          assert.strictEqual(err.code, "capability_denied");
-        }
-
-        // M07: goldStandardThreadsOnly requires scope.goldStandard === true.
-        const visibleWhenOff = yield* Effect.sync(() =>
-          McpInvocationContext.goldStandardThreadsOnly(),
-        ).pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, {
-            ...SCOPE,
-            goldStandard: false,
-          }),
-        );
-        assert.strictEqual(visibleWhenOff, false);
-
-        // M08: t3_gold_standard handler refuses when scope.goldStandard !== true even if service is enabled.
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "gs-m08-" });
         const enabledService = yield* GoldStandardService.makeGoldStandardService(dir).pipe(
           Effect.provide(
             ServerSettings.layerTest({ goldStandardEnabled: true }).pipe(
@@ -520,7 +518,11 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           ),
         );
         const stubThreads = ThreadManagementService.ThreadManagementService.of({
-          getThreadShell: (id: ThreadId) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
+          getThreadShell: (id: ThreadId) =>
+            Effect.succeed({
+              ...McpToolAccessTestkit.liveThreadShell(id),
+              providerInstanceId: SCOPE.thread!.providerInstanceId,
+            }),
         } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
         const builtGoldToolkit = yield* GoldStandardToolkit.pipe(
           Effect.provide(McpToolAccess.HandlersLayer.layer(GoldStandardHandlers.layer)),
@@ -543,23 +545,28 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           );
         assert.strictEqual(handlerResult.isFailure, true);
         assert.include(JSON.stringify(handlerResult.result).toLowerCase(), "gold standard");
-
-        // M22 & M22b: WS handlers answer status "off" when GoldStandardService is absent.
-        const wsHandlers = Ws.makeGoldStandardWsRpcHandlers(Option.none());
-        const unaryOff = yield* wsHandlers[WS_METHODS.goldStandardGetForThread]({
-          threadId: THREAD,
-        });
-        assert.deepStrictEqual(unaryOff, { threadId: THREAD, status: "off", summary: null });
-        const streamOff = yield* wsHandlers[WS_METHODS.goldStandardSubscribeForThread]({
-          threadId: THREAD,
-        }).pipe(Stream.runHead);
-        assert.isTrue(Option.isSome(streamOff));
-        assert.deepStrictEqual(Option.getOrThrow(streamOff), {
-          threadId: THREAD,
-          status: "off",
-          summary: null,
-        });
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "WS Gold Standard fallback handlers answer off when GoldStandardService is absent",
+    () =>
+      Effect.gen(function* () {
+      const wsHandlers = Ws.makeGoldStandardWsRpcHandlers(Option.none());
+      const unaryOff = yield* wsHandlers[WS_METHODS.goldStandardGetForThread]({
+        threadId: THREAD,
+      });
+      assert.deepStrictEqual(unaryOff, { threadId: THREAD, status: "off", summary: null });
+      const streamOff = yield* wsHandlers[WS_METHODS.goldStandardSubscribeForThread]({
+        threadId: THREAD,
+      }).pipe(Stream.runHead);
+      assert.isTrue(Option.isSome(streamOff));
+      assert.deepStrictEqual(Option.getOrThrow(streamOff), {
+        threadId: THREAD,
+        status: "off",
+        summary: null,
+      });
+    }),
   );
 
   it.effect(
@@ -850,8 +857,10 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("GoldStandardGate exports no function accepting a caller-supplied boolean override", () =>
-    Effect.gen(function* () {
+  it.effect(
+    "GoldStandardGate exports no function accepting a caller-supplied boolean override",
+    () =>
+      Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const gateSource = yield* fs.readFileString(
@@ -892,8 +901,10 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     },
   );
 
-  it.effect("client surfaces render no Gold Standard fallback banner, strip, or card while off", () =>
-    Effect.gen(function* () {
+  it.effect(
+    "client surfaces render no Gold Standard fallback banner, strip, or card while off",
+    () =>
+      Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const repoRoot = path.resolve(import.meta.dirname, "../../../..");

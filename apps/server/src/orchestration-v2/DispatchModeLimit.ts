@@ -29,6 +29,12 @@ export const DispatchModeLimit = Context.Reference<DispatchModeLimitValue | unde
   { defaultValue: () => undefined },
 );
 
+/** Marks an internal launch or dispatch whose gold-standard mode was downgraded upstream while off. */
+export const GoldStandardDowngradeNoticeRequested = Context.Reference<boolean>(
+  "t3/orchestration-v2/GoldStandardDowngradeNoticeRequested",
+  { defaultValue: () => false },
+);
+
 export const exceededDispatchModeLimit = (
   limit: DispatchModes,
   modes: DispatchModes,

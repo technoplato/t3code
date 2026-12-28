@@ -1,8 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  buildGoldStandardStatusBadge,
-  goldStandardDisabledFallbackNotice,
-} from "@t3tools/client-runtime/interaction-mode";
+import { buildGoldStandardStatusBadge } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -27,20 +24,7 @@ export function GoldStandardStatusStrip(props: GoldStandardStatusStripProps) {
   const goldStandardEnabled = useAtomValue(
     serverEnvironment.goldStandardEnabledAtom(props.environmentId),
   );
-  if (!goldStandardEnabled) {
-    const disabledNotice = goldStandardDisabledFallbackNotice({
-      storedInteractionMode: props.threadInteractionMode,
-      goldStandardEnabled,
-    });
-    if (disabledNotice === null) return null;
-    return (
-      <View className="mx-4 mb-2 px-1">
-        <AppText textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
-          {disabledNotice}
-        </AppText>
-      </View>
-    );
-  }
+  if (!goldStandardEnabled) return null;
   return <GoldStandardStatusStripActive {...props} goldStandardEnabled={goldStandardEnabled} />;
 }
 

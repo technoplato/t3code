@@ -78,6 +78,7 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
+import { GoldStandardDowngradeNoticeRequested } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -1737,29 +1738,38 @@ export const layer = Layer.effect(
           active.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
             ? ("default" as const)
             : active.interactionMode;
+        const goldStandardDowngraded =
+          active.interactionMode === "gold-standard" && effectiveInteractionMode === "default";
         const dispatch =
           boundThreadId === null
             ? yield* Effect.exit(
                 resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
                   Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: effectiveInteractionMode,
-                      workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        text: prompt,
-                        attachments: [],
-                      },
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
+                    threadLaunch
+                      .launch({
+                        commandId,
+                        projectId: active.projectId,
+                        title: active.title,
+                        titleRenamed: true,
+                        modelSelection: active.modelSelection,
+                        runtimeMode: active.runtimeMode,
+                        interactionMode: effectiveInteractionMode,
+                        workspaceStrategy,
+                        initialMessage: {
+                          messageId,
+                          scheduledTaskId: active.id,
+                          text: prompt,
+                          attachments: [],
+                        },
+                        createdBy: active.createdBy,
+                        creationSource: active.creationSource,
+                      })
+                      .pipe(
+                        Effect.provideService(
+                          GoldStandardDowngradeNoticeRequested,
+                          goldStandardDowngraded,
+                        ),
+                      ),
                   ),
                   Effect.map((launched) => launched.threadId),
                   Effect.tap((threadId) =>

@@ -3,6 +3,10 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import {
+  effectiveThreadInteractionMode,
+  isGoldStandardFeatureEnabled,
+} from "@t3tools/client-runtime/interaction-mode";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
@@ -167,11 +171,18 @@ export function createNewThreadHandler(router: AnyRouter) {
       ? (carrySourceComposer?.modelSelectionByProvider[composerActiveProvider] ?? null)
       : null;
     const carryModelSelection = composerModelSelection ?? carrySourceShell?.modelSelection ?? null;
-    const carryInteractionMode =
+    const rawCarryInteractionMode =
       carrySourceComposer?.interactionMode ??
       carrySourceShell?.interactionMode ??
       carrySourceDraft?.interactionMode ??
       null;
+    const carryInteractionMode =
+      rawCarryInteractionMode === null
+        ? null
+        : effectiveThreadInteractionMode(
+            rawCarryInteractionMode,
+            isGoldStandardFeatureEnabled(targetServerSettings),
+          );
     const project = projects.find(
       (candidate) =>
         candidate.id === projectRef.projectId &&

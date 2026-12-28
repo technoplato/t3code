@@ -28,7 +28,10 @@ import * as Schema from "effect/Schema";
 import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
-import { DispatchModeLimit } from "./DispatchModeLimit.ts";
+import {
+  DispatchModeLimit,
+  GoldStandardDowngradeNoticeRequested,
+} from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ImportedHistory from "./importedHistory.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -143,6 +146,8 @@ const make = Effect.gen(function* () {
       input.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
         ? "default"
         : input.interactionMode;
+    const goldStandardDowngraded =
+      input.interactionMode === "gold-standard" && effectiveInteractionMode === "default";
     const threadId = yield* importedThreadId(crypto, input.source);
     const created = yield* imports.withLock(
       threadId,
@@ -254,7 +259,12 @@ const make = Effect.gen(function* () {
         return landed === null;
       }),
     );
-    const runId = yield* startContinuation(threadId, input, effectiveInteractionMode);
+    const runId = yield* startContinuation(
+      threadId,
+      input,
+      effectiveInteractionMode,
+      goldStandardDowngraded,
+    );
     return { threadId, projectId: input.projectId, created, runId };
   });
 
@@ -263,6 +273,7 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     input: Parameters<ThreadImportService["Service"]["importThread"]>[0],
     effectiveInteractionMode: ProviderInteractionMode,
+    goldStandardDowngraded: boolean,
   ): Effect.Effect<RunId | null> =>
     input.continuationPrompt === undefined
       ? Effect.succeed(null)
@@ -291,6 +302,7 @@ const make = Effect.gen(function* () {
               runtimeMode: input.runtimeMode,
               interactionMode: effectiveInteractionMode,
             }),
+            Effect.provideService(GoldStandardDowngradeNoticeRequested, goldStandardDowngraded),
             Effect.flatMap(() => threads.getThreadRecords(threadId, ["runs"])),
             Effect.map(
               (records) =>

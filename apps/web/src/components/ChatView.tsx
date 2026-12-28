@@ -44,7 +44,6 @@ import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import {
-  goldStandardDisabledFallbackNotice,
   isGoldStandardFeatureEnabled,
   resolveUserSendInteractionMode,
   toggleGoldStandardInteractionMode,
@@ -3463,24 +3462,7 @@ export default function ChatView(props: ChatViewProps) {
       },
       messages,
     );
-    const goldStandardDisabledNotice = isServerThread
-      ? goldStandardDisabledFallbackNotice({
-          storedInteractionMode: activeThreadShell?.interactionMode,
-          goldStandardEnabled,
-        })
-      : null;
-    const goldStandardItems =
-      goldStandardBanner !== null
-        ? [goldStandardBanner]
-        : goldStandardDisabledNotice !== null
-          ? [
-              {
-                id: "gold-standard-disabled-fallback",
-                variant: "info" as const,
-                title: goldStandardDisabledNotice,
-              },
-            ]
-          : [];
+    const goldStandardItems = goldStandardBanner !== null ? [goldStandardBanner] : [];
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =

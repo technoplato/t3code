@@ -545,8 +545,10 @@ it.effect("streams linked text ticks as text-delta when the client opts in", () 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("linked thread stream masks stored gold-standard interactionMode to default while off", () =>
-  Effect.scoped(
+it.effect(
+  "linked thread stream masks stored gold-standard interactionMode to default while off",
+  () =>
+    Effect.scoped(
     Effect.gen(function* () {
       const b = yield* serveBox();
       yield* b.publish({

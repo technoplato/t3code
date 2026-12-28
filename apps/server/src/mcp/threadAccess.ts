@@ -31,9 +31,11 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -227,11 +229,20 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
       message: "The calling thread was not found.",
     });
   }
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
+    yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
+  );
+  const goldEnabled = yield* isGoldStandardEnabled;
+  const effectiveInteractionMode: ProviderInteractionMode =
+    !goldEnabled && caller.interactionMode === "gold-standard" ? "default" : caller.interactionMode;
   return {
     scope,
     threads,
-    caller,
-    limits: { runtimeMode: caller.runtimeMode, interactionMode: caller.interactionMode },
+    caller:
+      effectiveInteractionMode === caller.interactionMode
+        ? caller
+        : { ...caller, interactionMode: effectiveInteractionMode },
+    limits: { runtimeMode: caller.runtimeMode, interactionMode: effectiveInteractionMode },
   } satisfies Caller;
 });
 
@@ -246,24 +257,33 @@ const refusedByLinkAccess = (
   (client.narrowedTo === undefined ||
     isRuntimeModeAbove(client.narrowedTo.runtimeMode, client.access));
 
-export const assertTargetWithinLimits = (
+export const assertTargetWithinLimits = Effect.fn("mcp.assertTargetWithinLimits")(function* (
   limits: CallerLimits,
   target: Pick<OrchestrationV2ThreadShell, "id" | "runtimeMode" | "interactionMode">,
   client?: McpInvocationContext.McpClientCaller,
-) =>
-  resolveRuntimeMode(limits.runtimeMode, target.runtimeMode).pipe(
-    Effect.andThen(resolveInteractionMode(limits.interactionMode, target.interactionMode)),
+) {
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
+    yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
+  );
+  const goldEnabled = yield* isGoldStandardEnabled;
+  const effectiveLimitsMode: ProviderInteractionMode =
+    !goldEnabled && limits.interactionMode === "gold-standard" ? "default" : limits.interactionMode;
+  const effectiveTargetMode: ProviderInteractionMode =
+    !goldEnabled && target.interactionMode === "gold-standard" ? "default" : target.interactionMode;
+  return yield* resolveRuntimeMode(limits.runtimeMode, target.runtimeMode).pipe(
+    Effect.andThen(resolveInteractionMode(effectiveLimitsMode, effectiveTargetMode)),
     Effect.asVoid,
     Effect.mapError(
       (error) =>
         new OrchestratorMcpFailure({
           code: error.code,
           message: refusedByLinkAccess(client, target)
-            ? `Thread "${target.id}" runs in ${target.runtimeMode}/${target.interactionMode}, above the environment link's approved ${limits.runtimeMode} access, not the caller's own mode. Link the environments again with broader access to allow this. This call does not create an approval request. Have the user act directly in the target thread through an authorized client.`
-            : `Thread "${target.id}" runs in ${target.runtimeMode}/${target.interactionMode}, above this caller's ${limits.runtimeMode}/${limits.interactionMode} limit. For linked calls, this limit is also capped by the link's approved access. This call does not create an approval request. Have the user act directly in the target thread through an authorized client.`,
+            ? `Thread "${target.id}" runs in ${target.runtimeMode}/${effectiveTargetMode}, above the environment link's approved ${limits.runtimeMode} access, not the caller's own mode. Link the environments again with broader access to allow this. This call does not create an approval request. Have the user act directly in the target thread through an authorized client.`
+            : `Thread "${target.id}" runs in ${target.runtimeMode}/${effectiveTargetMode}, above this caller's ${limits.runtimeMode}/${effectiveLimitsMode} limit. For linked calls, this limit is also capped by the link's approved access. This call does not create an approval request. Have the user act directly in the target thread through an authorized client.`,
         }),
     ),
   );
+});
 
 /** Sends refuse provider-run subagents before any dispatch or claim, so the refusal can name the parent. */
 export const assertSendableThread = (

@@ -62,6 +62,7 @@ import {
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -742,6 +743,15 @@ const make = Effect.gen(function* () {
   const agentScope = yield* AgentScope;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
+    Option.some(serverSettings),
+  );
+  const effectiveThreadInteractionMode = (
+    mode: OrchestrationV2ThreadProjection["thread"]["interactionMode"],
+  ) =>
+    Effect.map(isGoldStandardEnabled, (enabled) =>
+      !enabled && mode === "gold-standard" ? ("default" as const) : mode,
+    );
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
 
@@ -2111,7 +2121,9 @@ const make = Effect.gen(function* () {
               yield* Ref.set(limit.refused, {
                 threadId: input.threadId,
                 runtimeMode: records.thread.runtimeMode,
-                interactionMode: records.thread.interactionMode,
+                interactionMode: yield* effectiveThreadInteractionMode(
+                  records.thread.interactionMode,
+                ),
                 mode: exceeded,
               });
             }
@@ -2308,7 +2320,7 @@ const make = Effect.gen(function* () {
           yield* Ref.set(limit.refused, {
             threadId: input.threadId,
             runtimeMode: records.thread.runtimeMode,
-            interactionMode: records.thread.interactionMode,
+            interactionMode: yield* effectiveThreadInteractionMode(records.thread.interactionMode),
             mode: exceeded,
           });
         }
@@ -2646,7 +2658,7 @@ const make = Effect.gen(function* () {
         yield* Ref.set(limit.refused, {
           threadId: input.threadId,
           runtimeMode: records.thread.runtimeMode,
-          interactionMode: records.thread.interactionMode,
+          interactionMode: yield* effectiveThreadInteractionMode(records.thread.interactionMode),
           mode: exceeded,
         });
       }

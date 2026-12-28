@@ -311,7 +311,9 @@ it.effect(
         ),
         Effect.provide(Mcp.layer),
       );
-      const saved = (yield* schedules.list()).tasks.find((task) => task.id === scheduled.scheduledTaskId);
+      const saved = (yield* schedules.list()).tasks.find(
+        (task) => task.id === scheduled.scheduledTaskId,
+      );
       expect(saved?.interactionMode).toBe("default");
 
       const refusal = yield* ThreadAccess.assertTargetWithinLimits(

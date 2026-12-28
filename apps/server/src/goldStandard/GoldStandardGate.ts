@@ -105,25 +105,9 @@ const NON_MODE_THREAD_COPY_EVENT_TYPES = new Set<string>([
 ]);
 
 /**
- * Ensures non-mode thread mutations, legacy metadata repairs, and native-history imports
- * never rewrite a preexisting `"gold-standard"` interactionMode back to storage while off.
+ * Identifies non-mode thread events that copy `OrchestrationV2AppThread` without being
+ * mode-setting or creation gates (handled at the source by `EventSink`).
  */
-export function sanitizeNonModeThreadEventForGoldStandard<E extends OrchestrationV2DomainEvent>(
-  event: E,
-  goldStandardEnabled: boolean,
-): E {
-  if (goldStandardEnabled || !NON_MODE_THREAD_COPY_EVENT_TYPES.has(event.type)) {
-    return event;
-  }
-  const payload = event.payload as { readonly interactionMode?: unknown };
-  if (payload.interactionMode !== "gold-standard") {
-    return event;
-  }
-  return {
-    ...event,
-    payload: {
-      ...payload,
-      interactionMode: "default" as const,
-    },
-  } as E;
+export function isNonModeThreadCopyEvent(event: OrchestrationV2DomainEvent) {
+  return NON_MODE_THREAD_COPY_EVENT_TYPES.has(event.type);
 }
