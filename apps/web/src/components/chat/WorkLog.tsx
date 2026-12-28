@@ -107,7 +107,7 @@ function WorkLogLine({
         </div>
       </div>
       {beside ? (
-        <div className="mr-auto flex max-w-1/2 shrink-0 flex-wrap items-baseline gap-x-1.5">
+        <div className="me-auto flex max-w-1/2 shrink-0 flex-wrap items-baseline gap-x-1.5">
           {beside}
         </div>
       ) : null}
@@ -116,10 +116,11 @@ function WorkLogLine({
   );
 }
 
-function useRowClassName(interactive: boolean, focusable = interactive) {
+function useRowClassName(interactive: boolean, focusable = interactive, flushEnd = false) {
   const grouped = use(GroupedRows);
   return cn(
-    "group/timeline-row relative w-full min-w-0 rounded-md px-0.5 text-left transition-colors",
+    "group/timeline-row relative w-full min-w-0 rounded-md text-start transition-colors",
+    flushEnd ? "ps-0.5 pe-0" : "px-0.5",
     grouped ? "py-0" : "py-0.5",
     interactive && "cursor-pointer",
     focusable && focusRingClassName,
@@ -143,6 +144,8 @@ export function WorkLogButton({
 
 type RowProps = Omit<ComponentProps<"div">, "className" | "style"> & {
   toggle?: LineProps | undefined;
+  /** Inline-end actions placed outside the row toggle, flush with the row's inline-end edge. */
+  inlineActions?: ReactNode;
 };
 
 /**
@@ -154,24 +157,42 @@ export function WorkLogRow({
   label,
   beside,
   trailing,
+  inlineActions,
   wrapLabel = false,
   toggle,
   children,
   ...rowProps
 }: RowContent & RowProps) {
-  const className = useRowClassName(rowProps.onClick !== undefined, false);
+  const hasInlineActions =
+    inlineActions !== undefined && inlineActions !== null && inlineActions !== false;
+  const className = useRowClassName(rowProps.onClick !== undefined, false, hasInlineActions);
   const detailsId = useId();
+  const line = (
+    <WorkLogLine
+      aria-controls={toggle ? detailsId : undefined}
+      {...toggle}
+      icon={icon}
+      label={label}
+      beside={beside}
+      trailing={trailing}
+      wrapLabel={wrapLabel}
+    />
+  );
   return (
     <div {...rowProps} className={className}>
-      <WorkLogLine
-        aria-controls={toggle ? detailsId : undefined}
-        {...toggle}
-        icon={icon}
-        label={label}
-        beside={beside}
-        trailing={trailing}
-        wrapLabel={wrapLabel}
-      />
+      {hasInlineActions ? (
+        <div
+          className={cn(
+            "flex min-h-6 w-full min-w-0 gap-1.5",
+            wrapLabel ? "items-start" : "items-center",
+          )}
+        >
+          <div className="min-w-0 flex-1">{line}</div>
+          {inlineActions}
+        </div>
+      ) : (
+        line
+      )}
       {toggle ? <div id={detailsId}>{children}</div> : children}
     </div>
   );

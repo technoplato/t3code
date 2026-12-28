@@ -31,7 +31,6 @@ import { createPortal } from "react-dom";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
@@ -1105,10 +1104,7 @@ describe("MessagesTimeline work rows", () => {
         expandToolCallsByDefault: false,
         expandThinkingByDefault: false,
       });
-      const previousDir = document.documentElement.dir;
-      document.documentElement.dir = dir;
       onTestFinished(() => {
-        document.documentElement.dir = previousDir;
         __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
       });
 
@@ -1179,6 +1175,7 @@ describe("MessagesTimeline work rows", () => {
           },
         },
       );
+      screen.container.dir = dir;
 
       await vi.waitFor(() => {
         expect(
@@ -1209,6 +1206,7 @@ describe("MessagesTimeline work rows", () => {
         for (const pill of pills) {
           const row = pill.closest<HTMLElement>("[data-timeline-row-id]");
           expect(row).not.toBeNull();
+          expect(getComputedStyle(row!).direction).toBe(dir);
           const rowEdge = row!.getBoundingClientRect()[edge];
           const pillEdge = pill.getBoundingClientRect()[edge];
           expect(
