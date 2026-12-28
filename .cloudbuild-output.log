@@ -1,0 +1,9 @@
+BASE CANARY_DOUBLE exit=0
+MUT CANARY_DOUBLE RED exit=1 :: apps/server/src/serverSettings.ts (toEffective + loadSettingsFromDisk)
+MUT L10_COMPILE RED_COMPILE_FAIL exit=1
+   x typescript(TS2459): Module '"./GoldStandardGate.ts"' declares 'isGoldStandardEnabledForSettings' locally, but it is not exported.
+      ,-[apps/server/src/goldStandard/shipsOwnAnswer.ts:1:10]
+    1 | import { isGoldStandardEnabledForSettings } from "./GoldStandardGate.ts";
+    2 | export const goldStandardOn = (s: { readonly goldStandardEnabled: boolean }) => isGoldStandardEnabledForSettings(s, true);
+RESTORED
+DONE (red lines above are the expected result of taking a gate out)
