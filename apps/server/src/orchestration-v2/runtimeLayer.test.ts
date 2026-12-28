@@ -7625,11 +7625,13 @@ it.effect(
                   instanceId === providerInstance.instanceId ? providerInstance : undefined,
                 ),
               listInstances: Effect.succeed([providerInstance]),
+              listUnavailable: Effect.succeed([]),
+              streamChanges: Stream.empty,
+              subscribeChanges: Effect.never,
             }),
           ),
         ),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(NodeServices.layer),
+        Layer.provide(layerPlatformTest),
       );
 
       yield* Effect.gen(function* () {

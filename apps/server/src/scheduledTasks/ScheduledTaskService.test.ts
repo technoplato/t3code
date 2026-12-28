@@ -1958,7 +1958,7 @@ it.effect(
           commandId: CommandId.make("command:gold-sched-notice:project"),
           projectId,
           title: "Gold Scheduled Notice",
-          workspaceRoot: "/work/gold-sched-notice",
+          workspaceRoot: process.cwd(),
         });
         const now = "2026-12-27T00:00:00.000Z";
         yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
