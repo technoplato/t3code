@@ -97,8 +97,8 @@ const withLinkExpiry = (
       );
 
 const maskLinkedThreadStreamItem = (
-  item: typeof OrchestrationV2ThreadStreamItem.Type,
-): typeof OrchestrationV2ThreadStreamItem.Type => {
+  item: OrchestrationV2ThreadStreamItem,
+): OrchestrationV2ThreadStreamItem => {
   if (item.kind === "snapshot") {
     const thread =
       item.projection.thread.interactionMode === "gold-standard"

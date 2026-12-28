@@ -549,29 +549,29 @@ it.effect(
   "linked thread stream masks stored gold-standard interactionMode to default while off",
   () =>
     Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveBox();
-      yield* b.publish({
-        id: EventId.make("event:seed-gold-box"),
-        type: "thread.metadata-updated",
-        threadId: boxThread,
-        occurredAt: DateTime.makeUnsafe(1),
-        payload: { ...boxProjection.thread, interactionMode: "gold-standard" },
-      });
-      const a = yield* makeLaptop;
-      yield* linkTo(a.links, b, "read-only");
+      Effect.gen(function* () {
+        const b = yield* serveBox();
+        yield* b.publish({
+          id: EventId.make("event:seed-gold-box"),
+          type: "thread.metadata-updated",
+          threadId: boxThread,
+          occurredAt: DateTime.makeUnsafe(1),
+          payload: { ...boxProjection.thread, interactionMode: "gold-standard" },
+        });
+        const a = yield* makeLaptop;
+        yield* linkTo(a.links, b, "read-only");
 
-      const received = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
-      const sub = yield* a.relay.subscribe(input).pipe(
-        Stream.runForEach((item) => Queue.offer(received, item)),
-        Effect.forkScoped,
-      );
-      const snapshot = yield* Queue.take(received);
-      yield* Fiber.interrupt(sub);
-      expect(snapshot.kind).toBe("snapshot");
-      if (snapshot.kind === "snapshot") {
-        expect(snapshot.projection.thread.interactionMode).toBe("default");
-      }
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+        const received = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+        const sub = yield* a.relay.subscribe(input).pipe(
+          Stream.runForEach((item) => Queue.offer(received, item)),
+          Effect.forkScoped,
+        );
+        const snapshot = yield* Queue.take(received);
+        yield* Fiber.interrupt(sub);
+        expect(snapshot.kind).toBe("snapshot");
+        if (snapshot.kind === "snapshot") {
+          expect(snapshot.projection.thread.interactionMode).toBe("default");
+        }
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

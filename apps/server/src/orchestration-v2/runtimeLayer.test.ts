@@ -7429,14 +7429,175 @@ it.layer(layerGoldStandardSettingOnlyTest)(
           assert.equal(after.attempts[0]?.startedModes?.interactionMode, "default");
         }),
     );
+  },
+);
+
+const observedTurnStartSessionModes: Array<string> = [];
+const liveGoldTurnProviderInstance: ProviderInstance = {
+  ...providerInstance,
+  orchestrationAdapter: {
+    ...orchestrationAdapter,
+    openSession: (input) =>
+      Effect.map(DateTime.now, (openedAt) => {
+        observedTurnStartSessionModes.push(input.runtimePolicy.interactionMode);
+        return {
+          instanceId: modelSelection.instanceId,
+          driver,
+          providerSessionId: input.providerSessionId,
+          providerSession: {
+            id: input.providerSessionId,
+            driver,
+            providerInstanceId: modelSelection.instanceId,
+            status: "ready",
+            cwd: input.runtimePolicy.cwd,
+            model: modelSelection.model,
+            capabilities: CodexProviderCapabilities,
+            createdAt: openedAt,
+            updatedAt: openedAt,
+            lastError: null,
+          },
+          ensureThread: (req: {
+            readonly existingProviderThread?: Record<string, unknown> | undefined;
+          }) =>
+            Effect.succeed({
+              ...req.existingProviderThread,
+              nativeThreadRef: {
+                driver,
+                nativeId: "native:m15-turn-start",
+                strength: "strong" as const,
+              },
+            }),
+          startTurn: () => Effect.void,
+          events: Stream.never,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
+      }),
+  },
+};
+
+const layerGoldTurnStartTest = Layer.mergeAll(layerProjectionReplayTest, layerBaseRuntime).pipe(
+  Layer.provideMerge(layerProjectServiceTest),
+  Layer.provide(layerGitWorkflowTest),
+  Layer.provide(McpSessionRegistryTestkit.layer),
+  Layer.provide(McpProviderSessions.layer),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provide(layerCheckpointStoreTest),
+  Layer.provide(layerServerConfig),
+  Layer.provide(ServerSettings.layerTest({ goldStandardEnabled: true })),
+  Layer.provide(
+    Layer.merge(
+      ModelManifest.layerTest,
+      Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+        getInstance: (instanceId) =>
+          Effect.succeed(
+            instanceId === liveGoldTurnProviderInstance.instanceId
+              ? liveGoldTurnProviderInstance
+              : undefined,
+          ),
+        listInstances: Effect.succeed([liveGoldTurnProviderInstance]),
+        listUnavailable: Effect.succeed([]),
+        streamChanges: Stream.empty,
+        subscribeChanges: Effect.never,
+      }),
+    ),
+  ),
+  Layer.provide(layerPlatformTest),
+);
+
+it.layer(layerGoldTurnStartTest)(
+  "ProviderTurnStartService Gold Standard startedModes gate (#4313)",
+  (it) => {
+    it.effect(
+      "records startedModes.interactionMode default on a thread stored with gold-standard while the build gate is off",
+      () =>
+        Effect.gen(function* () {
+          observedTurnStartSessionModes.length = 0;
+          const projects = yield* ProjectService.ProjectService;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const effectWorker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const projectId = ProjectId.make("gold-turn-start-m15-project");
+          const threadId = ThreadId.make("gold-turn-start-m15-thread");
+
+          yield* projects.create({
+            commandId: CommandId.make("gold-turn-start-m15-project-create"),
+            projectId,
+            title: "Gold turn start M15",
+            workspaceRoot: process.cwd(),
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("gold-turn-start-m15-create"),
+            threadId,
+            projectId,
+            title: "Gold turn start M15",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("gold-turn-start-m15-msg"),
+            threadId,
+            messageId: MessageId.make("gold-turn-start-m15-msg"),
+            text: "Start a turn on a thread whose stored interactionMode is gold-standard.",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+
+          // Rewrite the stored thread to gold-standard before ProviderTurnStartService drains the turn.
+          const beforeDrain = yield* orchestrator.getThreadProjection(threadId);
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make("gold-turn-start-m15-stored-gold"),
+                type: "thread.interaction-mode-updated",
+                threadId,
+                providerInstanceId: beforeDrain.thread.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...beforeDrain.thread,
+                  interactionMode: "gold-standard",
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.interactionMode,
+            "gold-standard",
+          );
+
+          yield* effectWorker.drain();
+
+          const afterDrain = yield* orchestrator.getThreadProjection(threadId);
+          const startedAttempt = afterDrain.attempts.find((row) => row.startedModes != null);
+          assert.isDefined(
+            startedAttempt,
+            `Expected ProviderTurnStartService to record startedModes; got attempts=${JSON.stringify(afterDrain.attempts)}`,
+          );
+          assert.equal(startedAttempt!.startedModes!.interactionMode, "default");
+          assert.deepEqual(observedTurnStartSessionModes, ["default"]);
+        }),
+    );
 
     it.effect(
       "emits a plain system_notice when steer_active downgrades a preexisting gold-standard thread while off",
       () =>
         Effect.gen(function* () {
+          const projects = yield* ProjectService.ProjectService;
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const events = yield* EventSink.EventSinkV2;
+          const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
           const now = yield* DateTime.now;
+          const projectId = ProjectId.make("gold-standard-steer-project");
           const threadId = ThreadId.make("gold-standard-steer-notice-w5");
           const sessionId = ProviderSessionId.make(`session:${threadId}`);
           const providerThreadId = ProviderThreadId.make(`provider-thread:${threadId}`);
@@ -7445,6 +7606,22 @@ it.layer(layerGoldStandardSettingOnlyTest)(
           const attemptId = RunAttemptId.make(`attempt:${threadId}`);
           const providerTurnId = ProviderTurnId.make(`turn:${threadId}`);
 
+          yield* projects.create({
+            commandId: CommandId.make(`${threadId}:project-create`),
+            projectId,
+            title: "Steered gold project",
+            workspaceRoot: process.cwd(),
+          });
+          yield* providerSessions.open({
+            threadId,
+            providerSessionId: sessionId,
+            modelSelection,
+            runtimePolicy: {
+              cwd: process.cwd(),
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            },
+          });
           yield* events.write({
             events: [
               {
@@ -7457,7 +7634,7 @@ it.layer(layerGoldStandardSettingOnlyTest)(
                   createdBy: "user",
                   creationSource: "web",
                   id: threadId,
-                  projectId: queueResumeDisabledInstanceProjectId,
+                  projectId,
                   title: "Steered gold thread",
                   providerInstanceId: modelSelection.instanceId,
                   modelSelection,
@@ -7651,164 +7828,6 @@ it.layer(layerGoldStandardSettingOnlyTest)(
   },
 );
 
-const observedTurnStartSessionModes: Array<string> = [];
-const liveGoldTurnProviderInstance: ProviderInstance = {
-  ...providerInstance,
-  orchestrationAdapter: {
-    ...orchestrationAdapter,
-    openSession: (input) =>
-      Effect.map(DateTime.now, (openedAt) => {
-        observedTurnStartSessionModes.push(input.runtimePolicy.interactionMode);
-        return {
-          instanceId: modelSelection.instanceId,
-          driver,
-          providerSessionId: input.providerSessionId,
-          providerSession: {
-            id: input.providerSessionId,
-            driver,
-            providerInstanceId: modelSelection.instanceId,
-            status: "ready",
-            cwd: input.runtimePolicy.cwd,
-            model: modelSelection.model,
-            capabilities: CodexProviderCapabilities,
-            createdAt: openedAt,
-            updatedAt: openedAt,
-            lastError: null,
-          },
-          ensureThread: (req: {
-            readonly existingProviderThread?: Record<string, unknown> | undefined;
-          }) =>
-            Effect.succeed({
-              ...req.existingProviderThread,
-              nativeThreadRef: {
-                driver,
-                nativeId: "native:m15-turn-start",
-                strength: "strong" as const,
-              },
-            }),
-          startTurn: () => Effect.void,
-          events: Stream.never,
-        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
-      }),
-  },
-};
-
-const layerGoldTurnStartTest = Layer.mergeAll(layerProjectionReplayTest, layerBaseRuntime).pipe(
-  Layer.provideMerge(layerProjectServiceTest),
-  Layer.provide(layerGitWorkflowTest),
-  Layer.provide(McpSessionRegistryTestkit.layer),
-  Layer.provide(McpProviderSessions.layer),
-  Layer.provideMerge(SqlitePersistence.layerMemory),
-  Layer.provide(layerCheckpointStoreTest),
-  Layer.provide(layerServerConfig),
-  Layer.provide(ServerSettings.layerTest({ goldStandardEnabled: true })),
-  Layer.provide(
-    Layer.merge(
-      ModelManifest.layerTest,
-      Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-        getInstance: (instanceId) =>
-          Effect.succeed(
-            instanceId === liveGoldTurnProviderInstance.instanceId
-              ? liveGoldTurnProviderInstance
-              : undefined,
-          ),
-        listInstances: Effect.succeed([liveGoldTurnProviderInstance]),
-        listUnavailable: Effect.succeed([]),
-        streamChanges: Stream.empty,
-        subscribeChanges: Effect.never,
-      }),
-    ),
-  ),
-  Layer.provide(layerPlatformTest),
-);
-
-it.layer(layerGoldTurnStartTest)(
-  "ProviderTurnStartService Gold Standard startedModes gate (#4313)",
-  (it) => {
-    it.effect(
-      "records startedModes.interactionMode default on a thread stored with gold-standard while the build gate is off",
-      () =>
-        Effect.gen(function* () {
-          observedTurnStartSessionModes.length = 0;
-          const projects = yield* ProjectService.ProjectService;
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const eventSink = yield* EventSink.EventSinkV2;
-          const effectWorker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-          const projectId = ProjectId.make("gold-turn-start-m15-project");
-          const threadId = ThreadId.make("gold-turn-start-m15-thread");
-
-          yield* projects.create({
-            commandId: CommandId.make("gold-turn-start-m15-project-create"),
-            projectId,
-            title: "Gold turn start M15",
-            workspaceRoot: process.cwd(),
-          });
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("gold-turn-start-m15-create"),
-            threadId,
-            projectId,
-            title: "Gold turn start M15",
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-          });
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("gold-turn-start-m15-msg"),
-            threadId,
-            messageId: MessageId.make("gold-turn-start-m15-msg"),
-            text: "Start a turn on a thread whose stored interactionMode is gold-standard.",
-            attachments: [],
-            modelSelection,
-            dispatchMode: { type: "start_immediately" },
-          });
-
-          // Rewrite the stored thread to gold-standard before ProviderTurnStartService drains the turn.
-          const beforeDrain = yield* orchestrator.getThreadProjection(threadId);
-          const now = yield* DateTime.now;
-          yield* eventSink.write({
-            events: [
-              {
-                id: EventId.make("gold-turn-start-m15-stored-gold"),
-                type: "thread.interaction-mode-updated",
-                threadId,
-                providerInstanceId: beforeDrain.thread.providerInstanceId,
-                occurredAt: now,
-                payload: {
-                  ...beforeDrain.thread,
-                  interactionMode: "gold-standard",
-                  updatedAt: now,
-                },
-              },
-            ],
-          });
-          assert.equal(
-            (yield* orchestrator.getThreadProjection(threadId)).thread.interactionMode,
-            "gold-standard",
-          );
-
-          yield* effectWorker.drain();
-
-          const afterDrain = yield* orchestrator.getThreadProjection(threadId);
-          const startedAttempt = afterDrain.attempts.find((row) => row.startedModes != null);
-          assert.isDefined(
-            startedAttempt,
-            `Expected ProviderTurnStartService to record startedModes; got attempts=${JSON.stringify(afterDrain.attempts)}`,
-          );
-          assert.equal(startedAttempt!.startedModes!.interactionMode, "default");
-          assert.deepEqual(observedTurnStartSessionModes, ["default"]);
-        }),
-    );
-  },
-);
-
 it.effect(
   "thread.create without a group and sideChat thread.fork do not fail when serverSettings.getSettings fails",
   () =>
@@ -7878,6 +7897,7 @@ it.effect(
           commandId: CommandId.make(`${forkId}:fork`),
           sourceThreadId: sourceId,
           targetThreadId: forkId,
+          sourcePoint: { type: "latest_stable" },
           sideChat: true,
         });
         assert.equal((yield* orchestrator.getThreadProjection(sourceId)).thread.id, sourceId);

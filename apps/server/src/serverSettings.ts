@@ -1191,6 +1191,7 @@ const make = Effect.gen(function* () {
     providers: managedProviders,
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
+  const goldStandardBuildEnabled = yield* GoldStandardGate.isGoldStandardBuildEnabled;
   const clampGoldStandard = yield* GoldStandardGate.makeGoldStandardSettingsClamper;
   // Locks and build gates are laid over every settings value leaving this service; while the
   // compiled build gate is off, saves also scrub goldStandardEnabled from disk (LG).

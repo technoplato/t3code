@@ -492,16 +492,16 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     "goldStandardThreadsOnly hides Gold Standard tools when scope.goldStandard is false",
     () =>
       Effect.gen(function* () {
-      const visibleWhenOff = yield* Effect.sync(() =>
-        McpInvocationContext.goldStandardThreadsOnly(),
-      ).pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          ...SCOPE,
-          goldStandard: false,
-        }),
-      );
-      assert.strictEqual(visibleWhenOff, false);
-    }),
+        const visibleWhenOff = yield* Effect.sync(() =>
+          McpInvocationContext.goldStandardThreadsOnly(),
+        ).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...SCOPE,
+            goldStandard: false,
+          }),
+        );
+        assert.strictEqual(visibleWhenOff, false);
+      }),
   );
 
   it.effect(
@@ -552,21 +552,21 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     "WS Gold Standard fallback handlers answer off when GoldStandardService is absent",
     () =>
       Effect.gen(function* () {
-      const wsHandlers = Ws.makeGoldStandardWsRpcHandlers(Option.none());
-      const unaryOff = yield* wsHandlers[WS_METHODS.goldStandardGetForThread]({
-        threadId: THREAD,
-      });
-      assert.deepStrictEqual(unaryOff, { threadId: THREAD, status: "off", summary: null });
-      const streamOff = yield* wsHandlers[WS_METHODS.goldStandardSubscribeForThread]({
-        threadId: THREAD,
-      }).pipe(Stream.runHead);
-      assert.isTrue(Option.isSome(streamOff));
-      assert.deepStrictEqual(Option.getOrThrow(streamOff), {
-        threadId: THREAD,
-        status: "off",
-        summary: null,
-      });
-    }),
+        const wsHandlers = Ws.makeGoldStandardWsRpcHandlers(Option.none());
+        const unaryOff = yield* wsHandlers[WS_METHODS.goldStandardGetForThread]({
+          threadId: THREAD,
+        });
+        assert.deepStrictEqual(unaryOff, { threadId: THREAD, status: "off", summary: null });
+        const streamOff = yield* wsHandlers[WS_METHODS.goldStandardSubscribeForThread]({
+          threadId: THREAD,
+        }).pipe(Stream.runHead);
+        assert.isTrue(Option.isSome(streamOff));
+        assert.deepStrictEqual(Option.getOrThrow(streamOff), {
+          threadId: THREAD,
+          status: "off",
+          summary: null,
+        });
+      }),
   );
 
   it.effect(
@@ -861,30 +861,30 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     "GoldStandardGate exports no function accepting a caller-supplied boolean override",
     () =>
       Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const gateSource = yield* fs.readFileString(
-        path.resolve(import.meta.dirname, "GoldStandardGate.ts"),
-      );
-      const exportedFnDecls = gateSource.match(/export\s+(?:function|const)\s+\w+[^;{]+/g) ?? [];
-      const offenders = exportedFnDecls.filter((decl) => /:\s*boolean\b/.test(decl));
-      assert.deepStrictEqual(offenders, []);
-    }).pipe(Effect.provide(NodeServices.layer)),
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const gateSource = yield* fs.readFileString(
+          path.resolve(import.meta.dirname, "GoldStandardGate.ts"),
+        );
+        const exportedFnDecls = gateSource.match(/export\s+(?:function|const)\s+\w+[^;{]+/g) ?? [];
+        const offenders = exportedFnDecls.filter((decl) => /:\s*boolean\b/.test(decl));
+        assert.deepStrictEqual(offenders, []);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
     "server startup scrubs a preexisting goldStandardEnabled true from settings.json while build gate is off",
     () => {
       const platform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
-      const makeRealSettingsLayer = () =>
-        ServerSettings.layer.pipe(
-          Layer.provide(ServerSecretStore.layer),
-          Layer.provideMerge(ManagedPolicy.layerTest()),
-          Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
-          Layer.provideMerge(
-            Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "gs-startup-scrub-" })),
-          ),
-        );
+      const realSettingsLayer = ServerSettings.layer.pipe(
+        Layer.provide(ServerSecretStore.layer),
+        Layer.provideMerge(ManagedPolicy.layerTest()),
+        Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+        Layer.provideMerge(
+          Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "gs-startup-scrub-" })),
+        ),
+        Layer.provideMerge(platform),
+      );
       return Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const config = yield* ServerConfig.ServerConfig;
@@ -897,7 +897,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         const rawOnDisk = yield* fs.readFileString(config.settingsPath);
         assert.isFalse(rawOnDisk.includes('"goldStandardEnabled": true'));
         assert.include(rawOnDisk, '"defaultAutoPull": true');
-      }).pipe(Effect.provide(makeRealSettingsLayer()), Effect.provide(platform));
+      }).pipe(Effect.provide(realSettingsLayer));
     },
   );
 
@@ -905,21 +905,21 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     "client surfaces render no Gold Standard fallback banner, strip, or card while off",
     () =>
       Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const repoRoot = path.resolve(import.meta.dirname, "../../../..");
-      for (const rel of [
-        "apps/web/src/components/ChatView.tsx",
-        "apps/mobile/src/features/threads/GoldStandardStatusStrip.tsx",
-        "apps/mobile-nitro/src/features/thread/GoldStandardStatusCard.tsx",
-      ]) {
-        const text = yield* fs.readFileString(path.join(repoRoot, rel));
-        assert.isFalse(
-          text.includes("goldStandardDisabledFallbackNotice"),
-          `${rel} must not render a Gold Standard fallback banner/strip/card while off`,
-        );
-      }
-    }).pipe(Effect.provide(NodeServices.layer)),
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const repoRoot = path.resolve(import.meta.dirname, "../../../..");
+        for (const rel of [
+          "apps/web/src/components/ChatView.tsx",
+          "apps/mobile/src/features/threads/GoldStandardStatusStrip.tsx",
+          "apps/mobile-nitro/src/features/thread/GoldStandardStatusCard.tsx",
+        ]) {
+          const text = yield* fs.readFileString(path.join(repoRoot, rel));
+          assert.isFalse(
+            text.includes("goldStandardDisabledFallbackNotice"),
+            `${rel} must not render a Gold Standard fallback banner/strip/card while off`,
+          );
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(

@@ -28,10 +28,7 @@ import * as Schema from "effect/Schema";
 import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
-import {
-  DispatchModeLimit,
-  GoldStandardDowngradeNoticeRequested,
-} from "./DispatchModeLimit.ts";
+import { DispatchModeLimit, GoldStandardDowngradeNoticeRequested } from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ImportedHistory from "./importedHistory.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";

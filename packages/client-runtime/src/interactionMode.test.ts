@@ -193,16 +193,13 @@ describe("interactionMode shared client-runtime logic", () => {
     );
   });
 
-  it(
-    "downgrades gold-standard to default while off and preserves plan in effectiveThreadInteractionMode",
-    () => {
-      assert.strictEqual(effectiveThreadInteractionMode("gold-standard", false), "default");
-      assert.strictEqual(effectiveThreadInteractionMode("gold-standard", true), "gold-standard");
-      assert.strictEqual(effectiveThreadInteractionMode("plan", false), "plan");
-      assert.strictEqual(effectiveThreadInteractionMode("default", false), "default");
-      assert.strictEqual(effectiveThreadInteractionMode(null, false), "default");
-    },
-  );
+  it("downgrades gold-standard to default while off and preserves plan in effectiveThreadInteractionMode", () => {
+    assert.strictEqual(effectiveThreadInteractionMode("gold-standard", false), "default");
+    assert.strictEqual(effectiveThreadInteractionMode("gold-standard", true), "gold-standard");
+    assert.strictEqual(effectiveThreadInteractionMode("plan", false), "plan");
+    assert.strictEqual(effectiveThreadInteractionMode("default", false), "default");
+    assert.strictEqual(effectiveThreadInteractionMode(null, false), "default");
+  });
 
   it("goldStandardEnabledAtom reads false until server settings explicitly say true", () => {
     const envId = EnvironmentId.make("env:gold-atom-test");

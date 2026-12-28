@@ -712,38 +712,35 @@ describe("thread outbox", () => {
     ).toBe(true);
   });
 
-  it(
-    "downgrades a stale gold-standard interactionMode to default in resolveQueuedThreadSettings while off and preserves plan",
-    () => {
-      const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
-      const providers = [
-        { instanceId: codex.instanceId, showInteractionModeToggle: true, models: [] },
-      ];
-      const baseThread = {
-        modelSelection: codex,
-        runtimeMode: "full-access" as const,
-        interactionMode: "default" as const,
-      };
-      const msg = queuedMessage({ messageId: "gold-stale", createdAt: "2026-12-27T00:00:00.000Z" });
+  it("downgrades a stale gold-standard interactionMode to default in resolveQueuedThreadSettings while off and preserves plan", () => {
+    const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+    const providers = [
+      { instanceId: codex.instanceId, showInteractionModeToggle: true, models: [] },
+    ];
+    const baseThread = {
+      modelSelection: codex,
+      runtimeMode: "full-access" as const,
+      interactionMode: "default" as const,
+    };
+    const msg = queuedMessage({ messageId: "gold-stale", createdAt: "2026-12-27T00:00:00.000Z" });
 
-      expect(
-        resolveQueuedThreadSettings(
-          { ...msg, interactionMode: "gold-standard" },
-          baseThread,
-          providers,
-        ).interactionMode,
-      ).toBe("default");
-      expect(
-        resolveQueuedThreadSettings(
-          msg,
-          { ...baseThread, interactionMode: "gold-standard" },
-          providers,
-        ).interactionMode,
-      ).toBe("default");
-      expect(
-        resolveQueuedThreadSettings({ ...msg, interactionMode: "plan" }, baseThread, providers)
-          .interactionMode,
-      ).toBe("plan");
-    },
-  );
+    expect(
+      resolveQueuedThreadSettings(
+        { ...msg, interactionMode: "gold-standard" },
+        baseThread,
+        providers,
+      ).interactionMode,
+    ).toBe("default");
+    expect(
+      resolveQueuedThreadSettings(
+        msg,
+        { ...baseThread, interactionMode: "gold-standard" },
+        providers,
+      ).interactionMode,
+    ).toBe("default");
+    expect(
+      resolveQueuedThreadSettings({ ...msg, interactionMode: "plan" }, baseThread, providers)
+        .interactionMode,
+    ).toBe("plan");
+  });
 });
