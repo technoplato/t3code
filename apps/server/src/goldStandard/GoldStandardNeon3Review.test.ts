@@ -17,7 +17,8 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -49,9 +50,11 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadAccess from "../mcp/threadAccess.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
@@ -68,6 +71,14 @@ const CODEX = ProviderInstanceId.make("codex");
 const MODEL = { instanceId: CODEX, model: "gpt-5.4" };
 const ISO_NOW = IsoDateTime.make("2026-12-28T05:00:00.000Z");
 const NOW = DateTime.makeUnsafe(ISO_NOW);
+
+const stubCodexAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+  instanceId: CODEX,
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+  openSession: () => Effect.die("provider execution disabled in review test"),
+};
 
 describe("NEON3 Independent Adversarial Review (#4313 Stage 1)", () => {
   it.effect(
@@ -177,6 +188,7 @@ describe("NEON3 Independent Adversarial Review (#4313 Stage 1)", () => {
           (e) => "event" in e && e.event.type === "thread.created",
         );
 
+        const unreadable = yield* projections.getUnreadableThreadIds();
         const observed = {
           projectionThreadMode: proj.thread.interactionMode,
           projectionAttemptMode: proj.attempts[0]?.startedModes?.interactionMode,
@@ -194,8 +206,9 @@ describe("NEON3 Independent Adversarial Review (#4313 Stage 1)", () => {
             appThreadCreated.event.type === "thread.created"
               ? appThreadCreated.event.payload.interactionMode
               : null,
+          unreadableThreadIds: unreadable,
         };
-        yield* Effect.log(`[NEON3_ATTACK_1_JSON_ESCAPE] ${JSON.stringify(observed)}`);
+        console.log(`[NEON3_ATTACK_1_JSON_ESCAPE] ${JSON.stringify(observed)}`);
       }).pipe(
         Effect.provide(
           EventSink.layer.pipe(
@@ -227,7 +240,7 @@ describe("NEON3 Independent Adversarial Review (#4313 Stage 1)", () => {
           strippedUnderLayerTest,
           topLevelConst,
         };
-        yield* Effect.log(`[NEON3_ATTACK_2_SCHEMA_READER] ${JSON.stringify(observed)}`);
+        console.log(`[NEON3_ATTACK_2_SCHEMA_READER] ${JSON.stringify(observed)}`);
         assert.strictEqual(buildEnabledUnderLayerTest, true);
         assert.deepStrictEqual(strippedUnderLayerTest, {
           type: "string",
@@ -349,7 +362,7 @@ describe("NEON3 Independent Adversarial Review (#4313 Stage 1)", () => {
             promptOff,
             effOff,
           };
-          yield* Effect.log(`[NEON3_ATTACK_3_MISC_LOCK] ${JSON.stringify(observed)}`);
+          console.log(`[NEON3_ATTACK_3_MISC_LOCK] ${JSON.stringify(observed)}`);
           assert.strictEqual(ceiling.interactionMode, "default");
           assert.notInclude(broadestErr.message, "gold-standard");
           assert.strictEqual(diskRead.goldStandardEnabled, false);
@@ -380,6 +393,7 @@ describe("NEON3 Independent Adversarial Review (#4313 Stage 1)", () => {
             prefix: "neon3-e2e-",
             name: "neon3-e2e",
             environmentDescriptor: envDesc,
+            adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([stubCodexAdapter]),
             settings: { goldStandardEnabled: true },
           });
           const layerAnalytics = Layer.succeed(
@@ -522,7 +536,7 @@ describe("NEON3 Independent Adversarial Review (#4313 Stage 1)", () => {
             JSON.stringify(a).toLowerCase().includes("gold-standard"),
           );
 
-          yield* Effect.log(
+          console.log(
             `[NEON3_ATTACK_4_E2E] ${JSON.stringify({
               launchedMode: launched.projection.thread.interactionMode,
               legacyMode: legacyProj.thread.interactionMode,
