@@ -1142,7 +1142,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const events = yield* EventStore.EventStoreV2;
+      const sql = yield* SqlClient.SqlClient;
       const sink = yield* EventSink.EventSinkV2;
       const threadId = yield* seedOwner(candidate(CODEX_MODEL_SELECTION, "stored-gold-native"));
       const { thread } = yield* projections.getThreadRecords(threadId, []);
@@ -1199,21 +1199,21 @@ it.effect(
         workspaceRoot: "/workspace/project",
       });
       const after = (yield* projections.getThreadRecords(threadId, [])).thread;
-      const storedEvents = Array.from(
-        yield* events.readThreadEvents(threadId).pipe(Stream.runCollect),
-      );
-      const nativeHistoryEvent = storedEvents.find(
-        (entry) =>
-          entry.event.type === "thread.metadata-updated" &&
-          String(entry.event.id).endsWith(":native-history"),
-      );
+      const nativeHistoryRows = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json
+        FROM orchestration_events
+        WHERE stream_id = ${threadId}
+          AND event_type = 'thread.metadata-updated'
+          AND event_id LIKE '%:native-history'
+      `;
       expect(imported).toBe(1);
       expect(told).toEqual(["default"]);
       expect(after.historyOrigin).toBe("v1_import");
       expect(after.interactionMode).toBe("default");
-      expect(nativeHistoryEvent?.event.type).toBe("thread.metadata-updated");
-      if (nativeHistoryEvent?.event.type === "thread.metadata-updated") {
-        expect(nativeHistoryEvent.event.payload.interactionMode).toBe("default");
-      }
+      expect(nativeHistoryRows).toHaveLength(1);
+      const nativePayload = JSON.parse(nativeHistoryRows[0]!.payload_json) as {
+        readonly interactionMode?: string;
+      };
+      expect(nativePayload.interactionMode).toBe("default");
     }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
