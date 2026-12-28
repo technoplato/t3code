@@ -375,8 +375,8 @@ describe("SR4313_ATTACK: independent Stage 1 lock attacks", () => {
           );
           yield* Fiber.interrupt(fiber);
           // Log cost observation explicitly so review captures RUN evidence
-          console.log(
-            `SR4313_COST_PROBE subscribeForThread_emissions_after_unrelated_save=${emitted.length} timedOut=${Option.isNone(joined)} statuses=${emitted.map((e) => e.status).join(",")}`,
+          process.stderr.write(
+            `SR4313_COST_PROBE subscribeForThread_emissions_after_unrelated_save=${emitted.length} timedOut=${Option.isNone(joined)} statuses=${emitted.map((e) => e.status).join(",")}\n`,
           );
           for (const e of emitted) {
             assert.strictEqual(e.status, "off");

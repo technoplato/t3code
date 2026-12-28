@@ -7500,7 +7500,7 @@ it.live(
           assert.equal((yield* orchestrator.getThreadProjection(childId)).thread.interactionMode, "default");
 
           // 5. Direct WebSocket RPC (orchestration.v2.dispatchCommand) naming gold-standard
-          const RpcTest = yield* Effect.promise(() => import("effect/unstable/rpc/RpcTest"));
+          const RpcTest = yield* Effect.promise(() => import("effect/rpc/RpcTest"));
           const {
             AuthOrchestrationOperateScope,
             AuthOrchestrationReadScope,
