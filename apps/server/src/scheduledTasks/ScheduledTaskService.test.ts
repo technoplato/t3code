@@ -43,6 +43,7 @@ import {
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
@@ -1935,6 +1936,63 @@ it.effect(
           SELECT task_id FROM scheduled_tasks WHERE interaction_mode = 'gold-standard'
         `;
         assert.deepEqual(remainingGoldRows, []);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "emits a plain system_notice when a preexisting gold-standard scheduled task launches a new thread while off",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const layer = makeScheduledTaskServiceLayer({
+        sql,
+        scheduler: { register: () => Effect.void },
+      });
+      yield* Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const projectId = ProjectId.make("project:gold-sched-notice");
+        yield* projects.create({
+          commandId: CommandId.make("command:gold-sched-notice:project"),
+          projectId,
+          title: "Gold Scheduled Notice",
+          workspaceRoot: "/work/gold-sched-notice",
+        });
+        const now = "2026-12-27T00:00:00.000Z";
+        yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+          task_id: "task:gold-preexisting-notice",
+          title: "Preexisting gold task notice",
+          prompt: "Run downgraded with notice",
+          enabled: 1,
+          schedule_json: '{"type":"interval","everyMs":60000}',
+          project_id: projectId,
+          thread_id: null,
+          workspace_strategy_json: '{"type":"root"}',
+          model_selection_json: '{"instanceId":"codex","model":"gpt-5.4"}',
+          runtime_mode: "full-access",
+          interaction_mode: "gold-standard",
+          created_by: "user",
+          creation_source: "web",
+          created_at: now,
+          updated_at: now,
+          next_run_at: null,
+          last_run_at: null,
+          last_run_status: "never",
+          last_run_error: null,
+          run_count: 0,
+        })}`;
+        const ran = yield* service.runNow({ id: ScheduledTaskId.make("task:gold-preexisting-notice") });
+        assert.isNotNull(ran.threadId);
+        const records = yield* threads.getThreadRecords(ran.threadId!, ["turnItems"]);
+        assert.equal(records.thread.interactionMode, "default");
+        const notice = records.turnItems.find(
+          (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
+            item.type === "system_notice",
+        );
+        assert.isDefined(notice);
+        assert.include(notice!.message.toLowerCase(), "gold standard");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

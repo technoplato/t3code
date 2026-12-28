@@ -17,6 +17,7 @@ import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import * as Mcp from "./OrchestratorMcpService.ts";
+import * as ThreadAccess from "./threadAccess.ts";
 
 const environment = descriptorOf("schedule-test", "Schedule test");
 
@@ -207,5 +208,117 @@ it.effect(
         threadId,
         interactionMode: "default",
       });
+    }).pipe(Effect.provide(layerCore)),
+);
+
+it.effect(
+  "masks caller gold-standard mode in orchestrator_capabilities, allows schedule_task, and omits gold-standard from refusal text while off",
+  () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const projectStore = yield* ProjectStore.ProjectStoreV2;
+      const schedules = yield* Schedules.ScheduledTaskService;
+      const isoNow = "2026-12-27T21:30:00.000Z";
+      const now = DateTime.makeUnsafe(isoNow);
+      const projectId = ProjectId.make("project:gold-caller");
+      yield* projectStore.apply({
+        type: "project.created",
+        eventId: EventId.make(`seed:project:${projectId}`),
+        sequence: 1,
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: isoNow,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          projectId,
+          title: "Gold Caller Project",
+          workspaceRoot: "/workspace/gold-caller",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: isoNow,
+          updatedAt: isoNow,
+        },
+      });
+      const threadId = ThreadId.make("thread:preexisting-gold-caller");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:created`),
+            type: "thread.created",
+            threadId,
+            occurredAt: now,
+            payload: {
+              createdBy: "user",
+              creationSource: "web",
+              id: threadId,
+              projectId,
+              title: "Stored gold caller",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+              runtimeMode: "full-access",
+              interactionMode: "gold-standard",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: threadId,
+              },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              deletedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+            },
+          },
+        ],
+      });
+
+      const threadCaller: McpInvocationScope = {
+        environmentId: EnvironmentId.make("schedule-test"),
+        requestNamespace: "thread-caller",
+        thread: {
+          threadId,
+          providerSessionId: "session:gold-caller",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+
+      const capabilities = yield* Mcp.OrchestratorMcpService.pipe(
+        Effect.flatMap((mcp) => mcp.capabilities(threadCaller, {})),
+        Effect.provide(Mcp.layer),
+      );
+      expect(capabilities.interactionMode).toBe("default");
+
+      const scheduled = yield* Mcp.OrchestratorMcpService.pipe(
+        Effect.flatMap((mcp) =>
+          mcp.scheduleTask(threadCaller, {
+            projectId,
+            title: "From stored gold thread",
+            prompt: "Check status later",
+            schedule: { type: "interval", everyMs: 60_000 },
+          }),
+        ),
+        Effect.provide(Mcp.layer),
+      );
+      const saved = (yield* schedules.list()).tasks.find((task) => task.id === scheduled.scheduledTaskId);
+      expect(saved?.interactionMode).toBe("default");
+
+      const refusal = yield* ThreadAccess.assertTargetWithinLimits(
+        { runtimeMode: "approval-required", interactionMode: "default" },
+        { id: threadId, runtimeMode: "full-access", interactionMode: "gold-standard" },
+      ).pipe(Effect.flip);
+      expect(refusal.message).not.toContain("gold-standard");
+      expect(refusal.message).toContain("full-access/default");
     }).pipe(Effect.provide(layerCore)),
 );

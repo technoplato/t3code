@@ -6,11 +6,22 @@ import * as Tracer from "effect/Tracer";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EventId,
+  NodeId,
+  PositiveInt,
+  ProjectId,
+  ProviderThreadId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { Project, ProjectTrackedFolder } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ServerSettingsError } from "@t3tools/contracts/settings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -24,6 +35,7 @@ import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
 import * as ServerConfig from "../config.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1106,5 +1118,121 @@ it.effect(
         projectId,
       });
       assert.equal(yield* service.topologyRevision, 3);
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect(
+  "force-deleting a project downgrades stored gold-standard thread and run-attempt events to default while off",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* ProjectService.make;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const projectId = ProjectId.make("project:gold-force-delete");
+      const threadId = ThreadId.make("thread:gold-force-delete-child");
+      const runId = RunId.make("run:gold-force-delete-child");
+      const attemptId = RunAttemptId.make("attempt:gold-force-delete-child");
+      const rootNodeId = NodeId.make("node:gold-force-delete-child");
+      const providerThreadId = ProviderThreadId.make("provider-thread:gold-force-delete-child");
+
+      yield* service.create({
+        commandId: CommandId.make("command:gold-force-delete:create"),
+        projectId,
+        title: "Project with preexisting gold thread",
+        workspaceRoot: "/work/gold-force-delete",
+      });
+
+      const baseThread = makeThread(threadId, now, { projectId, interactionMode: "default" });
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:seed-create`),
+            type: "thread.created",
+            threadId,
+            providerInstanceId: baseThread.providerInstanceId,
+            occurredAt: now,
+            payload: baseThread,
+          },
+        ],
+      });
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:seed-gold`),
+            type: "thread.metadata-updated",
+            threadId,
+            providerInstanceId: baseThread.providerInstanceId,
+            occurredAt: now,
+            payload: { ...baseThread, interactionMode: "gold-standard" },
+          },
+          {
+            id: EventId.make(`${threadId}:seed-run`),
+            type: "run.created",
+            threadId,
+            runId,
+            providerInstanceId: baseThread.providerInstanceId,
+            occurredAt: now,
+            payload: makeRun(threadId, runId, now, {
+              status: "running",
+              rootNodeId,
+              activeAttemptId: attemptId,
+              providerThreadId,
+            }),
+          },
+          {
+            id: EventId.make(`${threadId}:seed-attempt`),
+            type: "run-attempt.updated",
+            threadId,
+            runId,
+            nodeId: rootNodeId,
+            providerInstanceId: baseThread.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: attemptId,
+              runId,
+              attemptOrdinal: PositiveInt.make(1),
+              rootNodeId,
+              providerInstanceId: baseThread.providerInstanceId,
+              providerThreadId,
+              providerTurnId: null,
+              reason: "initial",
+              status: "running",
+              startedAt: now,
+              completedAt: null,
+              startedModes: { runtimeMode: "full-access", interactionMode: "gold-standard" },
+            },
+          },
+        ],
+      });
+      assert.equal((yield* projections.getThreadProjection(threadId)).thread.interactionMode, "gold-standard");
+
+      yield* service.delete({
+        commandId: CommandId.make("command:gold-force-delete:delete"),
+        projectId,
+        force: true,
+      });
+
+      const postSeedGoldEvents = yield* sql<{
+        readonly event_id: string;
+        readonly event_type: string;
+        readonly payload_json: string;
+      }>`
+        SELECT event_id, event_type, payload_json
+        FROM orchestration_events
+        WHERE stream_id = ${threadId}
+          AND event_id NOT IN (
+            ${`${threadId}:seed-create`},
+            ${`${threadId}:seed-gold`},
+            ${`${threadId}:seed-run`},
+            ${`${threadId}:seed-attempt`}
+          )
+          AND payload_json LIKE '%"interactionMode":"gold-standard"%'
+      `;
+      assert.deepEqual(postSeedGoldEvents, []);
+      const after = yield* projections.getThreadProjection(threadId);
+      assert.equal(after.thread.interactionMode, "default");
+      assert.equal(after.attempts[0]?.startedModes?.interactionMode, "default");
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );

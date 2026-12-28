@@ -200,3 +200,29 @@ it.effect(
       }).pipe(Effect.provide(layerFor(dispatched)));
     }),
 );
+
+it.effect(
+  "emits a plain system_notice when importing a gold-standard thread with a continuation prompt while off",
+  () =>
+    Effect.gen(function* () {
+      const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+      yield* Effect.gen(function* () {
+        const imports = yield* ThreadImportService.ThreadImportService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const imported = yield* imports.importThread({
+          ...request,
+          source: { ...source, handoffId: "handoff-gold-continue-notice" },
+          interactionMode: "gold-standard",
+          continuationPrompt: "Carry on after downgrade.",
+        });
+        const projection = yield* projections.getThreadProjection(imported.threadId);
+        assert.equal(projection.thread.interactionMode, "default");
+        const notice = projection.turnItems.find(
+          (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
+            item.type === "system_notice",
+        );
+        assert.isDefined(notice);
+        assert.include(notice!.message.toLowerCase(), "gold standard");
+      }).pipe(Effect.provide(layerFor(dispatched)));
+    }),
+);

@@ -850,6 +850,67 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("GoldStandardGate exports no function accepting a caller-supplied boolean override", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const gateSource = yield* fs.readFileString(
+        path.resolve(import.meta.dirname, "GoldStandardGate.ts"),
+      );
+      const exportedFnDecls = gateSource.match(/export\s+(?:function|const)\s+\w+[^;{]+/g) ?? [];
+      const offenders = exportedFnDecls.filter((decl) => /:\s*boolean\b/.test(decl));
+      assert.deepStrictEqual(offenders, []);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "server startup scrubs a preexisting goldStandardEnabled true from settings.json while build gate is off",
+    () => {
+      const platform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+      const makeRealSettingsLayer = () =>
+        ServerSettings.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provideMerge(ManagedPolicy.layerTest()),
+          Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+          Layer.provideMerge(
+            Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "gs-startup-scrub-" })),
+          ),
+        );
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const config = yield* ServerConfig.ServerConfig;
+        yield* fs.writeFileString(
+          config.settingsPath,
+          `{ "goldStandardEnabled": true, "defaultAutoPull": true }\n`,
+        );
+        const settings = yield* ServerSettings.ServerSettingsService;
+        assert.strictEqual((yield* settings.getSettings).goldStandardEnabled, false);
+        const rawOnDisk = yield* fs.readFileString(config.settingsPath);
+        assert.isFalse(rawOnDisk.includes('"goldStandardEnabled": true'));
+        assert.include(rawOnDisk, '"defaultAutoPull": true');
+      }).pipe(Effect.provide(makeRealSettingsLayer()), Effect.provide(platform));
+    },
+  );
+
+  it.effect("client surfaces render no Gold Standard fallback banner, strip, or card while off", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const repoRoot = path.resolve(import.meta.dirname, "../../../..");
+      for (const rel of [
+        "apps/web/src/components/ChatView.tsx",
+        "apps/mobile/src/features/threads/GoldStandardStatusStrip.tsx",
+        "apps/mobile-nitro/src/features/thread/GoldStandardStatusCard.tsx",
+      ]) {
+        const text = yield* fs.readFileString(path.join(repoRoot, rel));
+        assert.isFalse(
+          text.includes("goldStandardDisabledFallbackNotice"),
+          `${rel} must not render a Gold Standard fallback banner/strip/card while off`,
+        );
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "enables Gold Standard only when BOTH GoldStandardBuildGate.layerTest(true) AND settings.goldStandardEnabled true are active",
     () =>

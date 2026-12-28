@@ -80,4 +80,32 @@ describe("resumeThread", () => {
 
     expect(calls.map((call) => call.command)).toEqual(["resumeQueue"]);
   });
+
+  it("downgrades a stale gold-standard interactionMode to default while off and preserves plan", async () => {
+    const { calls, base } = setup();
+    await resumeThread({
+      ...base,
+      interactionMode: "gold-standard",
+      resumableRunId: runId,
+      queueHeld: false,
+    });
+
+    expect(calls.map((call) => call.command)).toEqual(["startTurn"]);
+    expect(calls[0]?.input).toMatchObject({ interactionMode: "default" });
+
+    const storedGold = setup();
+    await resumeThread({
+      ...storedGold.base,
+      thread: { ...storedGold.base.thread, interactionMode: "gold-standard" },
+      interactionMode: "gold-standard",
+      resumableRunId: runId,
+      queueHeld: false,
+    });
+    expect(storedGold.calls.map((call) => call.command)).toEqual([
+      "setInteractionMode",
+      "startTurn",
+    ]);
+    expect(storedGold.calls[0]?.input).toMatchObject({ interactionMode: "default" });
+    expect(storedGold.calls[1]?.input).toMatchObject({ interactionMode: "default" });
+  });
 });

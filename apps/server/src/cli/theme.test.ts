@@ -237,4 +237,23 @@ describe("t3 theme", () => {
       }
     }),
   );
+
+  it.effect(
+    "updateSettingsFile scrubs goldStandardEnabled from settings.json while compiled build gate is off",
+    () =>
+      Effect.gen(function* () {
+        const baseDir = makeBaseDir();
+        const settingsPath = settingsPathFor(baseDir);
+        writeSettings(baseDir, { goldStandardEnabled: true, theme: "dark" });
+
+        yield* updateSettingsFile(settingsPath, (settings) => ({
+          ...settings,
+          theme: "light",
+        }));
+
+        const rewritten = NodeFS.readFileSync(settingsPath, "utf8");
+        assert.isFalse(rewritten.includes("goldStandardEnabled"));
+        assert.include(rewritten, '"theme": "light"');
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

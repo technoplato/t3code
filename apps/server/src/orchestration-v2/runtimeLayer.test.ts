@@ -38,6 +38,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  PositiveInt,
   RuntimeRequestId,
   TurnItemId,
   ProjectId,
@@ -57,6 +58,7 @@ import type {
   OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -7283,6 +7285,150 @@ it.layer(layerGoldStandardSettingOnlyTest)(
           assert.include(notice!.message.toLowerCase(), "gold standard");
         }),
     );
+
+    it.effect(
+      "EventSink downgrades copied gold-standard thread and run-attempt updates at the source while preserving default-to-gold test seeding",
+      () =>
+        Effect.gen(function* () {
+          const events = yield* EventSink.EventSinkV2;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const sql = yield* SqlClient.SqlClient;
+          const now = yield* DateTime.now;
+          const threadId = ThreadId.make("gold-standard-sink-copy-shape-a");
+          const runId = RunId.make("run:gold-sink-copy-shape-a");
+          const attemptId = RunAttemptId.make("attempt:gold-sink-copy-shape-a");
+          const rootNodeId = NodeId.make("node:gold-sink-copy-shape-a");
+          const providerThreadId = ProviderThreadId.make("provider-thread:gold-sink-copy-shape-a");
+
+          const baseThread = {
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+            id: threadId,
+            projectId: queueResumeDisabledInstanceProjectId,
+            title: "Direct sink copy test",
+            providerInstanceId: modelSelection.instanceId,
+            modelSelection,
+            runtimeMode: "full-access" as const,
+            interactionMode: "default" as const,
+            branch: null,
+            worktreePath: process.cwd(),
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: threadId,
+            },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            deletedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+          };
+
+          // Seeding default -> gold-standard and a brand-new gold attempt must still work for tests.
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}:seed-default`),
+                type: "thread.created",
+                threadId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: baseThread,
+              },
+            ],
+          });
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}:seed-gold`),
+                type: "thread.metadata-updated",
+                threadId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: { ...baseThread, interactionMode: "gold-standard" as const },
+              },
+              {
+                id: EventId.make(`${threadId}:seed-attempt`),
+                type: "run-attempt.updated",
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  id: attemptId,
+                  runId,
+                  attemptOrdinal: PositiveInt.make(1),
+                  rootNodeId,
+                  providerInstanceId: modelSelection.instanceId,
+                  providerThreadId,
+                  providerTurnId: null,
+                  reason: "initial",
+                  status: "running",
+                  startedAt: now,
+                  completedAt: null,
+                  startedModes: { runtimeMode: "full-access", interactionMode: "gold-standard" },
+                },
+              },
+            ],
+          });
+          const seeded = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(seeded.thread.interactionMode, "gold-standard");
+          assert.equal(seeded.attempts[0]?.startedModes?.interactionMode, "gold-standard");
+
+          // Direct EventSink copy-through writes (rollback, recovery, provider ingestor) must sanitize to default.
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}:copy-metadata`),
+                type: "thread.metadata-updated",
+                threadId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: { ...seeded.thread, title: "Copied after rollback", updatedAt: now },
+              },
+              {
+                id: EventId.make(`${threadId}:copy-unsettled`),
+                type: "thread.unsettled",
+                threadId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: { ...seeded.thread, settledOverride: null, updatedAt: now },
+              },
+              {
+                id: EventId.make(`${threadId}:copy-attempt-cancelled`),
+                type: "run-attempt.updated",
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: { ...seeded.attempts[0]!, status: "cancelled", completedAt: now },
+              },
+            ],
+          });
+
+          const leaked = yield* sql<{ readonly event_id: string; readonly event_type: string }>`
+            SELECT event_id, event_type
+            FROM orchestration_events
+            WHERE stream_id = ${threadId}
+              AND event_id IN (
+                ${`${threadId}:copy-metadata`},
+                ${`${threadId}:copy-unsettled`},
+                ${`${threadId}:copy-attempt-cancelled`}
+              )
+              AND payload_json LIKE '%"interactionMode":"gold-standard"%'
+          `;
+          assert.deepEqual(leaked, []);
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(after.thread.interactionMode, "default");
+          assert.equal(after.attempts[0]?.startedModes?.interactionMode, "default");
+        }),
+    );
   },
 );
 
@@ -7442,4 +7588,79 @@ it.layer(layerGoldTurnStartTest)(
         }),
     );
   },
+);
+
+it.effect(
+  "thread.create without a group and sideChat thread.fork do not fail when serverSettings.getSettings fails",
+  () =>
+    Effect.gen(function* () {
+      const failingSettings = yield* ServerSettings.ServerSettingsService.pipe(
+        Effect.provide(ServerSettings.layerTest({})),
+      );
+      const layerFailingSettings = Layer.succeed(ServerSettings.ServerSettingsService, {
+        ...failingSettings,
+        getSettings: Effect.fail(
+          new ServerSettingsError({
+            settingsPath: "/synthetic/settings.json",
+            operation: "read-secret",
+            cause: new Error("secret store unavailable"),
+          }),
+        ),
+      });
+      const layer = Layer.mergeAll(layerProjectionReplayTest, layerBaseRuntime).pipe(
+        Layer.provideMerge(layerProjectServiceTest),
+        Layer.provide(layerGitWorkflowTest),
+        Layer.provide(McpSessionRegistryTestkit.layer),
+        Layer.provide(McpProviderSessions.layer),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provide(layerCheckpointStoreTest),
+        Layer.provide(layerServerConfig),
+        Layer.provide(layerFailingSettings),
+        Layer.provide(
+          Layer.merge(
+            ModelManifest.layerTest,
+            Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+              getInstance: (instanceId) =>
+                Effect.succeed(
+                  instanceId === providerInstance.instanceId ? providerInstance : undefined,
+                ),
+              listInstances: Effect.succeed([providerInstance]),
+            }),
+          ),
+        ),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(NodeServices.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sourceId = ThreadId.make("bystander-no-group-create");
+        const forkId = ThreadId.make("bystander-sidechat-fork");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${sourceId}:create`),
+          threadId: sourceId,
+          projectId: ProjectId.make("project:bystander-settings"),
+          title: "Ungrouped thread",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${forkId}:fork`),
+          sourceThreadId: sourceId,
+          targetThreadId: forkId,
+          sideChat: true,
+        });
+        assert.equal((yield* orchestrator.getThreadProjection(sourceId)).thread.id, sourceId);
+        assert.equal((yield* orchestrator.getThreadProjection(forkId)).thread.id, forkId);
+      }).pipe(Effect.provide(layer));
+    }),
 );

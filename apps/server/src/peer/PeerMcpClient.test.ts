@@ -386,3 +386,74 @@ it.effect.each([
     expect(outcomes).toEqual([]);
   }),
 );
+
+it.effect(
+  "downgrades gold-standard mode in T3-Mode-Limit header and outgoing peer arguments while off",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const seenHeaders: Array<string | undefined> = [];
+        const seenBodies: Array<Record<string, unknown>> = [];
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            seenHeaders.push(request.headers[McpInvocationContext.MODE_LIMIT_HEADER.toLowerCase()]);
+            if (request.body._tag === "Uint8Array") {
+              seenBodies.push(
+                JSON.parse(new TextDecoder().decode(request.body.body)) as Record<string, unknown>,
+              );
+            }
+            const method = seenBodies.at(-1)?.method;
+            const body = method === "tools/call" ? probeResult : "";
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(body, {
+                status: method === "notifications/initialized" ? 202 : 200,
+                headers: { "mcp-session-id": "gold-session" },
+              }),
+            );
+          }),
+        );
+        const box = descriptorOf("environment-gold-box", "GoldBox");
+        const context = yield* Layer.build(
+          PeerMcpClient.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(HttpClient.HttpClient, http),
+                layerHere,
+                layerFixedPeerLink(box),
+              ),
+            ),
+          ),
+        );
+        const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+        yield* client.call({
+          environmentId: box.environmentId,
+          tool: "t3_thread_launch",
+          arguments: {
+            projectId: "project:peer",
+            interactionMode: "gold-standard",
+            threads: [{ title: "nested", interactionMode: "gold-standard" }],
+          },
+          limits: { runtimeMode: "full-access", interactionMode: "gold-standard" },
+          success: Result,
+        });
+
+        expect(seenHeaders.length).toBeGreaterThan(0);
+        for (const header of seenHeaders) {
+          expect(header).toBe("full-access/default");
+        }
+        const toolCall = seenBodies.find((body) => body.method === "tools/call") as
+          | {
+              readonly params?: {
+                readonly arguments?: {
+                  readonly interactionMode?: string;
+                  readonly threads?: ReadonlyArray<{ readonly interactionMode?: string }>;
+                };
+              };
+            }
+          | undefined;
+        expect(toolCall?.params?.arguments?.interactionMode).toBe("default");
+        expect(toolCall?.params?.arguments?.threads?.[0]?.interactionMode).toBe("default");
+      }),
+    ),
+);
