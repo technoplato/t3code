@@ -1153,16 +1153,24 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
             const isDevScript = /(?:^|\/)scripts\//.test(relPath);
             const importsGateModule =
               /(?:GoldStandardGate|goldStandardBuildGate|goldStandardClientBuildGate)/.test(text);
+            const gateNamespaces = Array.from(
+              text.matchAll(
+                /import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+["'][^"']*(?:GoldStandardGate|goldStandardBuildGate|goldStandardClientBuildGate)[^"']*["']/g,
+              ),
+              (m) => m[1]!,
+            );
+            const probesGateNamespace = gateNamespaces.some((ns) =>
+              new RegExp(
+                `(?:Object\\.(?:values|entries|keys|getOwnPropertyNames)|Reflect\\.ownKeys)\\s*\\(\\s*${ns}\\b`,
+              ).test(text),
+            );
             const touchesGateBypass =
               text.includes("GoldStandardBuildGate") ||
               text.includes("t3/goldStandard/GoldStandardGate") ||
               text.includes("t3/testkit/goldStandardBuildGate") ||
               text.includes("withGoldStandardClientBuildEnabled") ||
-              (importsGateModule &&
-                (/\.layerTest\b/.test(text) ||
-                  /(?:Object\.(?:values|entries|keys|getOwnPropertyNames)|Reflect\.ownKeys)\s*\(/.test(
-                    text,
-                  ))) ||
+              (importsGateModule && /\.layerTest\b/.test(text)) ||
+              probesGateNamespace ||
               (!isDevScript && testImportPattern.test(text));
             if (touchesGateBypass) {
               offenders.push(relPath);
