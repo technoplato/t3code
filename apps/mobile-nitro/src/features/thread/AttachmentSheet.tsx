@@ -6,8 +6,10 @@ import {
   attachmentAddLabel,
   attachmentAddingLabel,
   attachmentDeniedNote,
+  attachmentFullNotice,
   attachmentLimitedNote,
   attachmentPhotoAccessibilityLabel,
+  beginDragSelection,
   beginExternal,
   buildPhotoSheetTiles,
   buildSourceSheetLayout,
@@ -23,13 +25,16 @@ import {
   photoAccessActions,
   photoAccessOf,
   selectionLimit,
+  shouldBeginPhotoDragSelection,
   shouldShowLimitedAccessCard,
   showsRecents,
   toggleSelection,
+  updateDragSelection,
   withSelected,
   type CameraAccess,
   type CameraPosition,
   type CameraState,
+  type DragSelectionSession,
   type ExternalSource,
   type FeedPhoto,
   type PhotoAccess,
@@ -42,6 +47,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import {
   CameraPreviewView,
+  PhotoGridDragView,
   PhotoThumbnailView,
   T3UIKit,
   type AttachmentPickResult,
@@ -49,7 +55,15 @@ import {
 } from "app-t3uikit";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Platform } from "nitro-ui-core";
 import {
   Image,
@@ -86,10 +100,23 @@ interface PhotoThumbnailProps extends SharedViewProps {
   photoId?: string;
 }
 
+interface PhotoGridDragProps extends SharedViewProps {
+  dragEnabled?: boolean;
+  columns?: number;
+  tileSize?: number;
+  gap?: number;
+  leadingCount?: number;
+  photoCount?: number;
+  contentInsetLeft?: number;
+  contentInsetTop?: number;
+  bottomAutoScrollInset?: number;
+}
+
 declare module "nitro-ui-renderer" {
   interface ViewDefinitionMap {
     AttachmentCameraPreview: { view: CameraPreviewView; props: SharedViewProps };
     AttachmentPhotoThumbnail: { view: PhotoThumbnailView; props: PhotoThumbnailProps };
+    AttachmentPhotoGridDrag: { view: PhotoGridDragView; props: PhotoGridDragProps };
   }
 }
 
@@ -109,6 +136,37 @@ const NativePhotoThumbnail = registerView(
     },
   },
 );
+
+const NativePhotoGridDrag = registerView("AttachmentPhotoGridDrag", () => new PhotoGridDragView(), {
+  ...viewPropsSetters,
+  dragEnabled: (view, value) => {
+    view.dragEnabled = value ?? false;
+  },
+  columns: (view, value) => {
+    view.columns = value ?? 3;
+  },
+  tileSize: (view, value) => {
+    view.tileSize = value ?? 0;
+  },
+  gap: (view, value) => {
+    view.gap = value ?? 2;
+  },
+  leadingCount: (view, value) => {
+    view.leadingCount = value ?? 0;
+  },
+  photoCount: (view, value) => {
+    view.photoCount = value ?? 0;
+  },
+  contentInsetLeft: (view, value) => {
+    view.contentInsetLeft = value ?? 0;
+  },
+  contentInsetTop: (view, value) => {
+    view.contentInsetTop = value ?? 2;
+  },
+  bottomAutoScrollInset: (view, value) => {
+    view.bottomAutoScrollInset = value ?? 16;
+  },
+});
 
 interface SheetTarget {
   readonly session: number;
@@ -907,6 +965,9 @@ function PhotoGridSheetView(props: {
   readonly onFiles: () => void;
   readonly onSecret: () => void;
   readonly onTogglePhoto: (id: string) => void;
+  readonly onBeginDragSelect: (anchorIndex: number, currentIndex: number) => void;
+  readonly onUpdateDragSelect: (currentIndex: number) => void;
+  readonly onEndDragSelect: () => void;
   readonly onLoadMore: () => void;
   readonly onAttachSelected: () => void;
 }) {
@@ -1021,6 +1082,43 @@ function PhotoGridSheetView(props: {
   const actionLabel = props.isBusy
     ? attachmentAddingLabel(null, m)
     : attachmentAddLabel(props.selection.length, 0, m);
+  const dragEnabled = shouldBeginPhotoDragSelection({
+    limit: props.limit,
+    isBusy: props.isBusy,
+    photoCount: props.photos.length,
+  });
+  const leadingCount = Math.max(0, tiles.length - props.photos.length);
+  const bottomAutoScrollInset = showFoot ? footBottom + FOOT_HEIGHT + 16 : footBottom;
+  const dragCallbacksRef = useRef({
+    onBeginDragSelect: props.onBeginDragSelect,
+    onUpdateDragSelect: props.onUpdateDragSelect,
+    onEndDragSelect: props.onEndDragSelect,
+  });
+  useLayoutEffect(() => {
+    dragCallbacksRef.current = {
+      onBeginDragSelect: props.onBeginDragSelect,
+      onUpdateDragSelect: props.onUpdateDragSelect,
+      onEndDragSelect: props.onEndDragSelect,
+    };
+  });
+  const dragRef = useCallback((view: PhotoGridDragView | null) => {
+    if (view === null) return;
+    view.setOnDragSelect((phase, anchorIndex, currentIndex) => {
+      if (phase === "began") {
+        dragCallbacksRef.current.onBeginDragSelect(
+          Math.round(anchorIndex),
+          Math.round(currentIndex),
+        );
+      } else if (phase === "changed") {
+        dragCallbacksRef.current.onUpdateDragSelect(Math.round(currentIndex));
+      } else {
+        dragCallbacksRef.current.onEndDragSelect();
+      }
+    });
+    return () => {
+      view.setOnDragSelect(undefined);
+    };
+  }, []);
 
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.sheet }}>
@@ -1121,18 +1219,32 @@ function PhotoGridSheetView(props: {
         </View>
       ) : null}
 
-      <List
-        dataSource={dataSource}
-        renderers={GRID_RENDERERS}
-        estimatedItemSize={Math.max(110, Math.round(side))}
-        contentPadding={{
-          left: Math.max(0, props.insets.left),
-          right: Math.max(0, props.insets.right),
-          top: GAP,
-          bottom: showFoot ? footBottom + FOOT_HEIGHT + 16 : footBottom,
-        }}
+      <NativePhotoGridDrag
+        ref={dragRef}
+        dragEnabled={dragEnabled}
+        columns={columns}
+        tileSize={side}
+        gap={GAP}
+        leadingCount={leadingCount}
+        photoCount={props.photos.length}
+        contentInsetLeft={Math.max(0, props.insets.left)}
+        contentInsetTop={GAP}
+        bottomAutoScrollInset={bottomAutoScrollInset}
         layout={{ flex: 1 }}
-      />
+      >
+        <List
+          dataSource={dataSource}
+          renderers={GRID_RENDERERS}
+          estimatedItemSize={Math.max(110, Math.round(side))}
+          contentPadding={{
+            left: Math.max(0, props.insets.left),
+            right: Math.max(0, props.insets.right),
+            top: GAP,
+            bottom: bottomAutoScrollInset,
+          }}
+          layout={{ flex: 1 }}
+        />
+      </NativePhotoGridDrag>
 
       {showFoot ? (
         <View
@@ -1249,6 +1361,14 @@ function SheetBody(props: { readonly target: SheetTarget }) {
     () => keepAvailable(mode.selected, availableIds),
     [mode.selected, availableIds],
   );
+  const photosRef = useRef<readonly FeedPhoto[]>(photos);
+  const selectionRef = useRef<readonly string[]>(selection);
+  const dragSessionRef = useRef<DragSelectionSession | null>(null);
+  const suppressTapUntilRef = useRef(0);
+  useLayoutEffect(() => {
+    photosRef.current = photos;
+    selectionRef.current = selection;
+  }, [photos, selection]);
 
   // Ask for permissions once on open (photos first on iOS, then camera).
   useEffect(() => {
@@ -1363,6 +1483,8 @@ function SheetBody(props: { readonly target: SheetTarget }) {
     title?: string,
   ) => {
     if (isBusy) return;
+    dragSessionRef.current = null;
+    suppressTapUntilRef.current = 0;
     setIsBusy(true);
     setNotice(null);
     setMode((prev) => beginExternal(withSelected(prev, selection), source));
@@ -1387,6 +1509,8 @@ function SheetBody(props: { readonly target: SheetTarget }) {
 
   const attachSelected = (afterDismiss?: () => void) => {
     if (isBusy) return;
+    dragSessionRef.current = null;
+    suppressTapUntilRef.current = 0;
     const capturedById = new Map(captured.map((entry) => [entry.id, entry.attachment]));
     const libraryIds: string[] = [];
     for (const id of selection) {
@@ -1429,9 +1553,44 @@ function SheetBody(props: { readonly target: SheetTarget }) {
   };
 
   const handleTogglePhoto = (id: string) => {
-    if (isBusy) return;
+    if (isBusy || Date.now() < suppressTapUntilRef.current) return;
     const next = toggleSelection(selection, id, limit);
+    selectionRef.current = next;
+    setNotice(next === selection ? attachmentFullNotice(limit, m) : null);
     setMode((prev) => withSelected(prev, next));
+  };
+
+  const handleBeginDragSelect = (anchorIndex: number, currentIndex: number) => {
+    if (isBusy || limit <= 1) return;
+    const update = beginDragSelection(
+      photosRef.current,
+      selectionRef.current,
+      anchorIndex,
+      limit,
+      currentIndex,
+    );
+    if (!update) return;
+    dragSessionRef.current = update.session;
+    suppressTapUntilRef.current = Number.POSITIVE_INFINITY;
+    selectionRef.current = update.selected;
+    setNotice(update.hitLimit ? attachmentFullNotice(limit, m) : null);
+    setMode((prev) => withSelected(prev, update.selected));
+  };
+
+  const handleUpdateDragSelect = (currentIndex: number) => {
+    const active = dragSessionRef.current;
+    if (!active || isBusy) return;
+    const update = updateDragSelection(photosRef.current, active, currentIndex, limit);
+    dragSessionRef.current = update.session;
+    selectionRef.current = update.selected;
+    setNotice(update.hitLimit ? attachmentFullNotice(limit, m) : null);
+    setMode((prev) => withSelected(prev, update.selected));
+  };
+
+  const handleEndDragSelect = () => {
+    if (dragSessionRef.current === null) return;
+    dragSessionRef.current = null;
+    suppressTapUntilRef.current = Date.now() + 180;
   };
 
   const handleCapture = () => {
@@ -1582,6 +1741,9 @@ function SheetBody(props: { readonly target: SheetTarget }) {
       onFiles={handleFiles}
       onSecret={handleSecret}
       onTogglePhoto={handleTogglePhoto}
+      onBeginDragSelect={handleBeginDragSelect}
+      onUpdateDragSelect={handleUpdateDragSelect}
+      onEndDragSelect={handleEndDragSelect}
       onLoadMore={() => setRecentsLimit((prev) => prev + PAGE_SIZE)}
       onAttachSelected={() => attachSelected()}
     />
