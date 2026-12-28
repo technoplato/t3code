@@ -74,8 +74,10 @@ def bootstrap():
         code, out = sh("vp --version; vp i", timeout=1800)
         print("vp i exit", code, "::", " | ".join(out.strip().splitlines()[-8:])[:900], flush=True)
         if code == 0:
-            code, out = sh("vp exec node -v || node -v")
-            print("node under vp:", out.strip()[:200], flush=True)
+            local = os.path.abspath("node_modules/.bin/vp")
+            if os.path.exists(local):
+                VP = [local]
+            print("tests run with:", " ".join(VP), flush=True)
             return
     code, out = sh("npx -y pnpm@12.26.0 install --frozen-lockfile", timeout=1800)
     print("pnpm install exit", code, "::", " | ".join(out.strip().splitlines()[-8:])[:900], flush=True)
@@ -100,6 +102,9 @@ def run_tests(label, files, cwd=None, extra=()):
     for line in out.splitlines():
         if re.match(r"\s*(Test Files|Tests|Errors|Duration)\s", line):
             print("   ", line.strip(), flush=True)
+    marks = [line.strip() for line in out.splitlines() if "SR4313F3 " in line and "FAIL" not in line[:12]]
+    for line in marks[:400]:
+        print("    EV " + line[line.index("SR4313F3 ") + 9:][:1800], flush=True)
     root = os.getcwd()
     try:
         data = json.load(open(report))
@@ -159,6 +164,11 @@ def main():
             print(f"    not present at this commit: {missing}", flush=True)
         elif task == "check":
             task_check()
+        elif task == "attack":
+            run_tests("attack-lock-client", ["apps/server/src/goldStandard/Sr4313F3Lock.test.ts", "packages/client-runtime/src/Sr4313F3Client.test.ts"])
+            run_tests("attack-stored", ["apps/server/src/orchestration-v2/runtimeLayer.test.ts"], extra=["-t", "SR4313F3"])
+        elif task == "mobile26":
+            run_tests("mobile26", ["apps/mobile/src/features/threads/new-task-flow-provider.test.tsx", "apps/mobile/src/state/thread-task-permissions.test.ts"])
         elif task.startswith("pkg:"):
             parts = task.split(":")
             extra = ["--shard", parts[2]] if len(parts) > 2 else []
