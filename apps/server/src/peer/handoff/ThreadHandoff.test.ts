@@ -303,6 +303,7 @@ const makeLaptop = (
   taskFolder?: TaskFolder,
   // Runs after each settle reads a thread's turns, before it acts on them.
   afterSettleReadsTurns?: Effect.Effect<void>,
+  onForwardedCall?: (toolName: string, input: unknown) => Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
@@ -322,7 +323,7 @@ const makeLaptop = (
       Layer.build,
     );
     const forwarding =
-      lostImportReplies === undefined
+      lostImportReplies === undefined && onForwardedCall === undefined
         ? PeerForwarding.layer
         : Layer.effect(
             PeerForwarding.PeerForwarding,
@@ -331,26 +332,24 @@ const makeLaptop = (
               return PeerForwarding.PeerForwarding.of({
                 ...peer,
                 call: (scope, tool, environmentId, input) =>
-                  peer.call(scope, tool, environmentId, input).pipe(
-                    Effect.tap(() =>
-                      tool.name === "t3_thread_import"
-                        ? Ref.getAndUpdate(lostImportReplies, (count) =>
-                            Math.max(0, count - 1),
-                          ).pipe(
-                            Effect.flatMap((count) =>
-                              count > 0
-                                ? Effect.fail(
-                                    new OrchestratorMcpFailure({
-                                      code: "orchestration_error",
-                                      message: "The linked environment stopped answering.",
-                                    }),
-                                  )
-                                : Effect.void,
-                            ),
-                          )
-                        : Effect.void,
-                    ),
-                  ),
+                  Effect.gen(function* () {
+                    if (onForwardedCall !== undefined) {
+                      yield* onForwardedCall(tool.name, input);
+                    }
+                    const result = yield* peer.call(scope, tool, environmentId, input);
+                    if (lostImportReplies !== undefined && tool.name === "t3_thread_import") {
+                      const count = yield* Ref.getAndUpdate(lostImportReplies, (value) =>
+                        Math.max(0, value - 1),
+                      );
+                      if (count > 0) {
+                        return yield* new OrchestratorMcpFailure({
+                          code: "orchestration_error",
+                          message: "The linked environment stopped answering.",
+                        });
+                      }
+                    }
+                    return result;
+                  }),
               });
             }),
           ).pipe(Layer.provide(PeerForwarding.layer));
@@ -1846,4 +1845,61 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
       ).toContain(lastError);
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live(
+  "downgrades stored gold-standard interactionMode to default when handing off a thread to a peer while off",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const boxTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const laptopTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const forwardedImportModes = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), boxTurns);
+        const a = yield* makeLaptop(
+          laptopRepo,
+          laptopTurns,
+          undefined,
+          undefined,
+          undefined,
+          [projectAt("project:laptop", laptopRepo)],
+          undefined,
+          undefined,
+          (toolName, input) =>
+            toolName === "t3_thread_import"
+              ? Ref.update(forwardedImportModes, (modes) => [
+                  ...modes,
+                  (input as { readonly interactionMode?: unknown }).interactionMode,
+                ])
+              : Effect.void,
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedThread(a, laptopRepo);
+
+        const existing = (yield* a.orchestrator.getThreadProjection(threadId)).thread;
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:handoff-stored-gold"),
+              type: "thread.metadata-updated",
+              threadId,
+              providerInstanceId: existing.providerInstanceId,
+              occurredAt: existing.updatedAt,
+              payload: { ...existing, interactionMode: "gold-standard" },
+            },
+          ],
+        });
+
+        yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+        const after = yield* until(
+          a.orchestrator,
+          threadId,
+          ({ thread }) => thread.handoff?.state === "departed",
+        );
+        expect(after.thread.handoff?.state).toBe("departed");
+        expect(yield* Ref.get(forwardedImportModes)).toEqual(["default"]);
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );

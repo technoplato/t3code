@@ -1136,3 +1136,82 @@ it.effect("imports under a policy ceiling in the project's default, kept under t
     expect((yield* runtimeOf(threadId))?.runtimeMode).toBe("auto-accept-edits");
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
+
+it.effect(
+  "downgrades stored gold-standard interactionMode to default on native history import while build gate is off",
+  () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const events = yield* EventStore.EventStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const threadId = yield* seedOwner(candidate(CODEX_MODEL_SELECTION, "stored-gold-native"));
+      const { thread } = yield* projections.getThreadRecords(threadId, []);
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:preexisting-gold`),
+            type: "thread.metadata-updated",
+            threadId,
+            providerInstanceId: thread.providerInstanceId,
+            occurredAt: now,
+            payload: { ...thread, interactionMode: "gold-standard" },
+          },
+        ],
+      });
+      const told: Array<string> = [];
+      const adapter = makeSnapshotAdapter((input) => {
+        told.push(input.runtimePolicy.interactionMode);
+        return Effect.succeed(
+          makeSnapshotRuntime(input, ({ providerThread }) =>
+            Effect.succeed({
+              providerThread,
+              providerTurns: [],
+              runtimeRequests: [],
+              messages: [
+                {
+                  createdBy: "user" as const,
+                  creationSource: "provider" as const,
+                  id: MessageId.make("replayed:stored-gold-native"),
+                  threadId,
+                  runId: null,
+                  nodeId: null,
+                  role: "user" as const,
+                  text: "Fix the build",
+                  attachments: [],
+                  streaming: false,
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              ],
+            }),
+          ),
+        );
+      });
+      const importer = yield* makeImporter(
+        [],
+        Effect.void,
+        () => Effect.succeed(adapter),
+        undefined,
+        ServerSettings.layerTest({ goldStandardEnabled: true }),
+      );
+      const imported = yield* importer.importNativeHistory({
+        threadId,
+        workspaceRoot: "/workspace/project",
+      });
+      const after = (yield* projections.getThreadRecords(threadId, [])).thread;
+      const storedEvents = yield* events.readThreadEvents(threadId);
+      const nativeHistoryEvent = storedEvents.find(
+        (entry) =>
+          entry.event.type === "thread.metadata-updated" &&
+          String(entry.event.id).endsWith(":native-history"),
+      );
+      expect(imported).toBe(1);
+      expect(told).toEqual(["default"]);
+      expect(after.historyOrigin).toBe("v1_import");
+      expect(after.interactionMode).toBe("default");
+      expect(nativeHistoryEvent?.event.type).toBe("thread.metadata-updated");
+      if (nativeHistoryEvent?.event.type === "thread.metadata-updated") {
+        expect(nativeHistoryEvent.event.payload.interactionMode).toBe("default");
+      }
+    }).pipe(Effect.scoped, Effect.provide(persistence)),
+);

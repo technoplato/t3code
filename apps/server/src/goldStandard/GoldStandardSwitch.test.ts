@@ -354,6 +354,55 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     assert.strictEqual(GoldStandardGate.GOLD_STANDARD_BUILD_ENABLED, false);
   });
 
+  it("GoldStandardGate exposes no caller-supplied buildEnabled override or unallowlisted exports", () => {
+    assert.deepStrictEqual(Object.keys(GoldStandardGate).sort(), [
+      "GOLD_STANDARD_BUILD_ENABLED",
+      "GoldStandardBuildGate",
+      "clampGoldStandardSettings",
+      "isGoldStandardBuildEnabled",
+      "makeGoldStandardGate",
+      "makeGoldStandardSettingsClamper",
+    ]);
+  });
+
+  it.effect(
+    "never writes goldStandardEnabled true back to settings.json on save while compiled build gate is off",
+    () => {
+      const platform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+      const makeRealSettingsLayer = () =>
+        ServerSettings.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provideMerge(ManagedPolicy.layerTest()),
+          Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+          Layer.provideMerge(
+            Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "gs-disk-clamp-" })),
+          ),
+        );
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+
+        // A3: hand-edit to true, then unrelated save must scrub goldStandardEnabled from disk.
+        yield* Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* fs.writeFileString(config.settingsPath, `{ "goldStandardEnabled": true }\n`);
+          yield* settings.updateSettings({ threadGroupsEnabled: true });
+          const rawOnDisk = yield* fs.readFileString(config.settingsPath);
+          assert.isFalse(rawOnDisk.includes('"goldStandardEnabled": true'));
+        }).pipe(Effect.provide(makeRealSettingsLayer()));
+
+        // A5: direct updateSettings({ goldStandardEnabled: true }) must never persist true on disk.
+        yield* Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* settings.updateSettings({ goldStandardEnabled: true });
+          const rawOnDisk = yield* fs.readFileString(config.settingsPath);
+          assert.isFalse(rawOnDisk.includes('"goldStandardEnabled": true'));
+        }).pipe(Effect.provide(makeRealSettingsLayer()));
+      }).pipe(Effect.provide(platform));
+    },
+  );
+
   it.effect(
     "no non-test source file under apps/ or packages/ references GoldStandardBuildGate",
     () =>

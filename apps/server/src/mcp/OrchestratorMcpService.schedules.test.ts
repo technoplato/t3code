@@ -1,11 +1,19 @@
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as Schedules from "../scheduledTasks/ScheduledTaskService.ts";
+import * as McpHttpServer from "./McpHttpServer.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import * as Mcp from "./OrchestratorMcpService.ts";
 
@@ -25,6 +33,19 @@ const client: McpInvocationScope = {
   capabilities: new Set(["orchestration"]),
   issuedAt: 1,
 };
+
+const mcpClient = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "mcp-schedules-test", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "mcp-schedules-test", version: "1" },
+  },
+  getClient: Effect.die("unused"),
+});
 
 const fixture = Effect.gen(function* () {
   const schedules = yield* Schedules.ScheduledTaskService;
@@ -60,4 +81,107 @@ it.effect("an MCP edit cannot recreate a concurrently deleted schedule", () =>
     expect((yield* schedules.list()).tasks).toEqual([]);
     expect(result._tag).toBe("Failure");
   }).pipe(Effect.provide(layerCore)),
+);
+
+it.effect(
+  "allows editing a preexisting gold-standard scheduled task via MCP and downgrades its mode to default while off",
+  () =>
+    Effect.gen(function* () {
+      const { schedules, id } = yield* fixture;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE scheduled_tasks SET interaction_mode = 'gold-standard' WHERE task_id = ${id}`;
+      const before = (yield* schedules.list()).tasks.find((task) => task.id === id);
+      expect(before?.interactionMode).toBe("gold-standard");
+
+      const updated = yield* Mcp.OrchestratorMcpService.pipe(
+        Effect.flatMap((mcp) =>
+          mcp.updateScheduledTask(client, { scheduledTaskId: id, enabled: false }),
+        ),
+        Effect.provide(Mcp.layer),
+      );
+      expect(updated.enabled).toBe(false);
+      const after = (yield* schedules.list()).tasks.find((task) => task.id === id);
+      expect(after?.enabled).toBe(false);
+      expect(after?.interactionMode).toBe("default");
+    }).pipe(Effect.provide(layerCore)),
+);
+
+it.effect(
+  "masks preexisting stored gold-standard thread interactionMode to default on MCP thread reads while off",
+  () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const now = DateTime.makeUnsafe("2026-12-27T21:00:00.000Z");
+      const projectId = ProjectId.make("project");
+      const threadId = ThreadId.make("thread:preexisting-gold-mcp-read");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:created`),
+            type: "thread.created",
+            threadId,
+            occurredAt: now,
+            payload: {
+              createdBy: "user",
+              creationSource: "web",
+              id: threadId,
+              projectId,
+              title: "Stored gold thread",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+              runtimeMode: "full-access",
+              interactionMode: "gold-standard",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: threadId,
+              },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              deletedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+            },
+          },
+        ],
+      });
+
+      const listed = yield* Mcp.OrchestratorMcpService.pipe(
+        Effect.flatMap((mcp) => mcp.listThreads(client, { projectId })),
+        Effect.provide(Mcp.layer),
+      );
+      expect(listed.threads.find((row) => row.threadId === threadId)?.interactionMode).toBe(
+        "default",
+      );
+
+      const read = yield* Mcp.OrchestratorMcpService.pipe(
+        Effect.flatMap((mcp) => mcp.readThread(client, { threadId })),
+        Effect.provide(Mcp.layer),
+      );
+      expect(read.thread.interactionMode).toBe("default");
+
+      const configured = yield* McpServer.McpServer.pipe(
+        Effect.flatMap((server) =>
+          server.callTool({ name: "t3_thread_configure", arguments: { threadId } }),
+        ),
+        Effect.provideService(McpInvocationContext.McpInvocationContext, client),
+        Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        Effect.provide(
+          McpHttpServer.layerThreadToolkit.pipe(
+            Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          ),
+        ),
+      );
+      expect(configured.isError).toBe(false);
+      expect(configured.structuredContent).toMatchObject({
+        threadId,
+        interactionMode: "default",
+      });
+    }).pipe(Effect.provide(layerCore)),
 );
