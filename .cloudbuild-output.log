@@ -1,0 +1,333 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/t3code
+
+(node:13457) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+stdout | src/orchestration-v2/runtimeLayer.test.ts > queue.resume on a project-disabled instance > ignores settings goldStandardEnabled true in thread.create and interaction-mode.set without the compiled build gate
+[00:15:23.136] ERROR (#1430): [Error: Service not found: t3/serverSettings/ServerSettingsService] {
+  key: 't3/serverSettings/ServerSettingsService',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/orchestration-v2/runtimeLayer.test.ts (83 tests | 1 failed | 82 skipped) 1299ms
+   ❯ queue.resume on a project-disabled instance (5)
+     × ignores settings goldStandardEnabled true in thread.create and interaction-mode.set without the compiled build gate 3ms
+(node:13475) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:13488) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+stdout | src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > ignores hand-edited settings.json, managed policy locks, and layerTest true while compiled build gate is off
+[00:15:28.811] ERROR (#1): Error [AssertionError]: expected true to equal false
+    at /home/user/t3code/apps/server/src/goldStandard/GoldStandardSwitch.test.ts:258:18 {
+  actual: true,
+  expected: false,
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+stdout | src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > running settings file watcher never emits goldStandardEnabled true after a hand edit while build gate is off
+[00:15:28.818] INFO (#605): Running database migrations
+
+stdout | src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > running settings file watcher never emits goldStandardEnabled true after a hand edit while build gate is off
+[00:15:29.035] INFO (#605): Migrations ran successfully {
+  migrations: [
+    '1_OrchestrationEvents',
+    '2_OrchestrationCommandReceipts',
+    '3_CheckpointDiffBlobs',
+    '4_ProviderSessionRuntime',
+    '5_Projections',
+    '6_ProjectionThreadSessionRuntimeModeColumns',
+    '7_ProjectionThreadMessageAttachments',
+    '8_ProjectionThreadActivitySequence',
+    '9_ProviderSessionRuntimeMode',
+    '10_ProjectionThreadsRuntimeMode',
+    '11_OrchestrationThreadCreatedRuntimeMode',
+    '12_ProjectionThreadsInteractionMode',
+    '13_ProjectionThreadProposedPlans',
+    '14_ProjectionThreadProposedPlanImplementation',
+    '15_ProjectionTurnsSourceProposedPlan',
+    '16_CanonicalizeModelSelections',
+    '17_ProjectionThreadsArchivedAt',
+    '18_ProjectionThreadsArchivedAtIndex',
+    '19_ProjectionSnapshotLookupIndexes',
+    '20_AuthAccessManagement',
+    '21_AuthSessionClientMetadata',
+    '22_AuthSessionLastConnectedAt',
+    '23_ProjectionThreadShellSummary',
+    '24_BackfillProjectionThreadShellSummary',
+    '25_CleanupInvalidProjectionPendingApprovals',
+    '26_CanonicalizeModelSelectionOptions',
+    '27_ProviderSessionRuntimeInstanceId',
+    '28_ProjectionThreadSessionInstanceId',
+    '29_ProjectionThreadDetailOrderingIndexes',
+    '30_ProjectionThreadShellArchiveIndexes',
+    '31_AuthAuthorizationScopes',
+    '32_AuthPairingProofKeyThumbprint',
+    '33_ProjectionThreadsSettled',
+    '34_ProjectionThreadsSnoozed',
+    '35_ProjectionThreadTitleRegeneration',
+    '36_ProjectionThreadsPinned',
+    '37_ProjectionTurnsKeysetIndex',
+    '38_ProjectionThreadsPinOrderKey',
+    '39_ProjectionProjectsDefaultThreadEnvMode',
+    '40_ProjectionProjectFaviconPath',
+    '41_AuthSessionClientConnection',
+    '42_ProjectionThreadLinkedPullRequest',
+    '43_ProjectionThreadsUnsettledAt',
+    '44_ClearAutomaticProjectModelDefaults',
+    '45_ProjectionProjectsAutoPull',
+    '46_RepairAutomaticSettlementTimestamps',
+    '47_ProjectionProjectIcon',
+    '48_ProjectionThreadBranchPullRequest',
+    '49_ProjectionThreadsActiveOrderKey',
+    '50_ProjectionThreadPullRequests',
+    '51_ProjectionThreadMessageContext',
+    '52_ProjectionThreadTitleState',
+    '53_PullRequestFilesViewed',
+    '54_ProjectionThreadsAutoSettleDisabledAt',
+    '55_OrchestrationV2',
+    '56_RemoveRedundantProjectionIndexes',
+    '57_ScheduledTaskWebhooks',
+    '58_WebhookRelayDeliveries',
+    '59_McpAppModelContext',
+    '60_ThreadSnapshotWindowIndexes',
+    '61_PullRequestReviewGuides',
+    '62_ThreadFailureLookupIndex',
+    '63_DropUnusedV1Projections',
+    '64_CanonicalizeThreadPullRequestLinks',
+    '65_CodexUsageNativeTurnIndex',
+    '66_RepairClientSettlementTimestamps',
+    '67_WebhookDedupe',
+    '68_ShellStopRequestIndex',
+    '69_ThreadMessageSearch',
+    '70_PeerLinks',
+    '71_PeerLinkFence',
+    '72_WaitingLinkRequestIndex',
+    '73_ActiveTurnItemIndexes',
+    '74_ExcludeAttachmentPlaceholdersFromSearch',
+    '75_SubagentDeliveryState',
+    '76_ProjectionProjectsPinArchive',
+    '77_RepairBooleanSettledOverride',
+    '78_DropOrchestrationEventCorrelationIndex',
+    '79_DelegatedRecoveryIndexes',
+    '80_ScheduledTaskThreadMode',
+    '81_ProjectionMessageSearchText',
+    '82_TurnItemConversationIndex',
+    '83_CommandReadIndexes',
+    '84_LastExecutedRunIndex',
+    '85_TurnItemCounts',
+    '86_QueuedTurnInputIndex',
+    '87_ProjectionProjectsCustomTitle',
+    '88_TurnItemTypeStatusIndex',
+    '89_ShellThreadReadIndexes',
+    '90_AuthConnectDevices',
+    '91_AuthConnectDeniedRequests',
+    '92_QueuedTurnInputIndexJsonValid',
+    '93_ProviderTurnAttemptIndex',
+    '94_TurnItemMessageOrdinalIndex',
+    '95_TurnItemInlineWorkOutput',
+    '96_RepairStaleTitleRegeneration',
+    '97_IssueTrackerBindings',
+    '98_ActiveShellIndexIndexes',
+    '99_BackgroundRecoveryIndexes',
+    '100_TurnStartReadIndexes',
+    ... 83 more items
+  ]
+}
+
+stdout | src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > running settings file watcher never emits goldStandardEnabled true after a hand edit while build gate is off
+[00:15:29.161] ERROR (#605): Error [AssertionError]: expected false to be true
+    at /home/user/t3code/apps/server/src/goldStandard/GoldStandardSwitch.test.ts:346:16 {
+  actual: false,
+  expected: true,
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+stdout | src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > user documentation states Gold Standard mode is not available in this build
+[00:15:29.164] ERROR (#1219): Error [AssertionError]: expected '# Gold Standard Mode\n\nGold Standard…' to match /not available in this build/i
+    at /home/user/t3code/apps/server/src/goldStandard/GoldStandardSwitch.test.ts:358:14 {
+  actual: '# Gold Standard Mode\n' +
+    '\n' +
+    'Gold Standard Mode makes sure what you asked for is what you get out. It adds\n' +
+    'T3-driven independent verification so an agent cannot grade its own work or drop\n' +
+    'ideas silently.\n' +
+    '\n' +
+    '## How to start and stop\n' +
+    '\n' +
+    '- **Web & Desktop:** Open the permissions menu in the composer and toggle\n' +
+    '  **Gold Standard**, choose **Toggle Gold Standard mode** in the Command\n' +
+    '  Palette, or type `/gold` (or `/gold <request>`).\n' +
+    '- **Mobile & Mobile-Nitro:** Toggle **Gold Standard** in thread settings or the\n' +
+    '  model picker, or send `/gold` (or `/gold <request>`).\n' +
+    '- **Turn off:** Toggle the switch off or send `/gold` again. T3 immediately\n' +
+    '  switches the thread back to default mode on the next turn.\n' +
+    '\n' +
+    '## What T3 does automatically\n' +
+    '\n' +
+    "1. **Pins your words (`init`):** Captures the thread's user messages (and any\n" +
+    '   linked recording slices) as ground truth and writes a server-stamped receipt.\n' +
+    '2. **Fast understanding (`understand`):** Spawns lightweight models from\n' +
+    '   `orchestrator_capabilities` in parallel to surface only the sharpest\n' +
+    '   clarifying questions by consensus. Second readings diff against earlier ones.\n' +
+    '3. **3-route blind verification (`evaluate` / `recompose`):** Seals the\n' +
+    '   candidate digest, then spawns 3 cross-family judge routes. Pass 1 answers\n' +
+    '   composite `P` blind; Pass 2 answers constituents `A` and `B` separately;\n' +
+    '   every route must pass a planted calibration defect check and satisfy\n' +
+    '   `P == (A and B)` unanimously.\n' +
+    '4. **Recursive decomposition (`decompose`):** Any failed cell must split into\n' +
+    '   smaller cells preserving all parent ideas until every leaf agrees, then\n' +
+    '   recompose bottom-up through the same gate.\n' +
+    '5. **Audit of auditing (`audit`):** Inspects actual child-thread file/tool\n' +
+    '   activity for Side-1 vs Side-2 isolation, verifies server-clock receipts and\n' +
+    '   handled ideas, and runs an independent blind meta-auditor before marking the\n' +
+    '   run `verified`.\n' +
+    '\n' +
+    'A status banner above the composer shows live phase, verified cells, open\n' +
+    'questions, and warns **Unproved** if a turn finishes without reaching\n' +
+    '`verified`.\n',
+  expected: undefined,
+  showDiff: false,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/goldStandard/GoldStandardSwitch.test.ts (6 tests | 3 failed | 3 skipped) 761ms
+   ❯ Gold Standard server switch — off by default (#4313) (6)
+     × ignores hand-edited settings.json, managed policy locks, and layerTest true while compiled build gate is off 408ms
+     × running settings file watcher never emits goldStandardEnabled true after a hand edit while build gate is off 348ms
+     × user documentation states Gold Standard mode is not available in this build 3ms
+(node:13499) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+stdout | src/orchestration-v2/RuntimePolicy.test.ts > RuntimePolicyV2 Gold Standard two-key build gate > resolves stored gold-standard interactionMode to default when only settings has goldStandardEnabled true
+[00:15:30.383] ERROR (#576): Error [AssertionError]: expected 'gold-standard' to equal 'default'
+    at /home/user/t3code/apps/server/src/orchestration-v2/RuntimePolicy.test.ts:382:18 {
+  actual: 'gold-standard',
+  expected: 'default',
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/orchestration-v2/RuntimePolicy.test.ts (7 tests | 1 failed | 6 skipped) 508ms
+   ❯ RuntimePolicyV2 Gold Standard two-key build gate (1)
+     × resolves stored gold-standard interactionMode to default when only settings has goldStandardEnabled true 8ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 5 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |t3| src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > ignores hand-edited settings.json, managed policy locks, and layerTest true while compiled build gate is off
+AssertionError: expected true to equal false
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ src/goldStandard/GoldStandardSwitch.test.ts:258:18
+    256|           const settingsService = yield* ServerSettings.ServerSettings…
+    257|           const atStart = yield* settingsService.getSettings;
+    258|           assert.strictEqual(atStart.goldStandardEnabled, false);
+       |                  ^
+    259|
+    260|           const fromDisk = yield* ServerSettings.readServerSettingsFro…
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ Array.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/5]⎯
+
+ FAIL  |t3| src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > running settings file watcher never emits goldStandardEnabled true after a hand edit while build gate is off
+AssertionError: expected false to be true
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/goldStandard/GoldStandardSwitch.test.ts:346:16
+    344|           Effect.timeoutOption(Duration.millis(500)),
+    345|         );
+    346|         assert.isTrue(Option.isNone(emittedTrue));
+       |                ^
+    347|         assert.strictEqual((yield* service.getSettings).goldStandardEn…
+    348|       }).pipe(Effect.scoped, Effect.provide(realSettingsLayer), Effect…
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/5]⎯
+
+ FAIL  |t3| src/goldStandard/GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) > user documentation states Gold Standard mode is not available in this build
+AssertionError: expected '# Gold Standard Mode\n\nGold Standard…' to match /not available in this build/i
+ ❯ src/goldStandard/GoldStandardSwitch.test.ts:358:14
+    356|       const docPath = path.resolve(import.meta.dirname, "../../../../d…
+    357|       const content = yield* fs.readFileString(docPath);
+    358|       assert.match(content, /not available in this build/i);
+       |              ^
+    359|       assert.isFalse(
+    360|         content.includes("type `/gold`"),
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/5]⎯
+
+ FAIL  |t3| src/orchestration-v2/RuntimePolicy.test.ts > RuntimePolicyV2 Gold Standard two-key build gate > resolves stored gold-standard interactionMode to default when only settings has goldStandardEnabled true
+AssertionError: expected 'gold-standard' to equal 'default'
+
+Expected: "default"
+Received: "gold-standard"
+
+ ❯ src/orchestration-v2/RuntimePolicy.test.ts:382:18
+    380|             modelSelection,
+    381|           });
+    382|           assert.equal(resolved.interactionMode, "default");
+       |                  ^
+    383|         }),
+    384|     );
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ runFiber ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:5842:9
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:5865:3
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:5938:19
+ ❯ Module.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:5957:5
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/5]⎯
+
+ FAIL  |t3| src/orchestration-v2/runtimeLayer.test.ts > queue.resume on a project-disabled instance > ignores settings goldStandardEnabled true in thread.create and interaction-mode.set without the compiled build gate
+Error: Service not found: t3/serverSettings/ServerSettingsService
+ ❯ ServerSettingsService.evaluate [as ~effect/Effect/evaluate] ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/Context.ts:438:26
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ runFiber ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:5842:9
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:5865:3
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:5938:19
+ ❯ Module.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:5957:5
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/5]⎯
+
+
+ Test Files  3 failed | 1 passed (4)
+      Tests  5 failed | 1 passed | 94 skipped (100)
+   Start at  00:15:13
+   Duration  16.91s (transform 53%, import 26%, tests 20%, setup 1%)
+
