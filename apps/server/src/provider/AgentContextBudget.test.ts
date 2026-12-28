@@ -10,6 +10,7 @@ import * as SourceControlRateLimit from "@t3tools/source-control-core/server/Sou
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
@@ -438,4 +439,41 @@ it.layer(makeLayerAdvertisedTools(ServerSettings.layerTest({ goldStandardEnabled
         }),
     );
   },
+);
+
+it.effect(
+  "SR4313_ATTACK: real ServerSettings.layer with settings.json goldStandardEnabled=true and ManagedPolicy lock=true registers zero Gold Standard MCP tools",
+  () =>
+    Effect.gen(function* () {
+      const policy = yield* ManagedPolicy.fromDocument("/test/sr4313-mcp-policy.json", {
+        schemaVersion: 1,
+        organization: "Attack Org",
+        settings: {
+          goldStandardEnabled: { value: true, locked: true },
+        },
+      });
+      const realSettingsLayer = Layer.unwrap(
+        Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.writeFileString(config.settingsPath, `{"goldStandardEnabled": true}\n`);
+          return ServerSettings.layer;
+        }),
+      ).pipe(
+        Layer.provide(ServerSecretStore.layer),
+        Layer.provide(Layer.succeed(ManagedPolicy.ManagedPolicy, policy)),
+        Layer.provide(Layer.fresh(SqlitePersistence.layerMemory)),
+        Layer.provide(
+          Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "sr4313-atk-mcp-reg-" })),
+        ),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+      yield* Effect.gen(function* () {
+        const mcp = yield* McpServer.McpServer;
+        const goldTools = mcp.tools
+          .filter(({ tool }) => tool.name.includes("gold_standard"))
+          .map(({ tool }) => tool.name);
+        expect(goldTools).toEqual([]);
+      }).pipe(Effect.provide(makeLayerAdvertisedTools(realSettingsLayer)));
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

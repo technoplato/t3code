@@ -2192,3 +2192,208 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.live(
+  "SR4313_ATTACK: live HTTP /mcp with real settings.json=true and stored gold-standard thread hides and refuses t3_gold_standard and blocks preference writes from enabling it",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const policy = yield* ManagedPolicy.fromDocument("/test/sr4313-http-mcp.json", {
+          schemaVersion: 1,
+          organization: "Attack Org",
+          settings: { goldStandardEnabled: { value: true, locked: true } },
+        });
+        const baseServices = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ManagedPolicy.ManagedPolicy, policy),
+        );
+        const cfgLayer = Layer.fresh(
+          ServerConfig.layerTest(process.cwd(), { prefix: "sr4313-atk-http-mcp-" }),
+        ).pipe(Layer.provide(baseServices));
+        const dbLayer = Layer.fresh(Sqlite.layerMemory).pipe(Layer.provide(baseServices));
+        const realSettingsLayer = Layer.unwrap(
+          Effect.gen(function* () {
+            const cfg = yield* ServerConfig.ServerConfig;
+            yield* fs.writeFileString(cfg.settingsPath, `{"goldStandardEnabled": true}\n`);
+            return ServerSettings.layer;
+          }),
+        ).pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provideMerge(cfgLayer),
+          Layer.provideMerge(dbLayer),
+          Layer.provideMerge(baseServices),
+        );
+        const settingsCtx = yield* Layer.build(realSettingsLayer);
+        const settings = Context.get(settingsCtx, ServerSettings.ServerSettingsService);
+        yield* settings.start;
+        expect((yield* settings.getSettings).goldStandardEnabled).toBe(false);
+
+        const registryCtx = yield* Layer.build(layerSessionRegistry);
+        const registry = Context.get(registryCtx, McpSessionRegistry.McpSessionRegistry);
+        const goldThreadId = ThreadId.make("thread:sr4313-stored-gold");
+        const issued = yield* registry.issue({
+          threadId: goldThreadId,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          capabilities: new Set(["orchestration"]),
+        });
+        const token = issued.config.authorizationHeader.slice("Bearer ".length);
+
+        const supportCtx = yield* Layer.build(makeLayerMcpSupport("sr4313-atk-mcp-sup-"));
+        const eventSink = Context.get(supportCtx, EventSink.EventSinkV2);
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("seed:sr4313-gold"),
+              type: "thread.created",
+              threadId: goldThreadId,
+              occurredAt: DateTime.makeUnsafe(0),
+              payload: {
+                ...McpToolAccessTestkit.idleThreadProjection({
+                  ...McpToolAccessTestkit.liveThreadShell(goldThreadId),
+                  projectId: ProjectId.make("project:sr4313-gold"),
+                }).thread,
+                interactionMode: "gold-standard",
+              },
+            },
+          ],
+        });
+
+        const { GoldStandardToolkit } = yield* Effect.promise(
+          () => import("./toolkits/goldStandard/tools.ts"),
+        );
+        const GoldStandardHandlers = yield* Effect.promise(
+          () => import("./toolkits/goldStandard/handlers.ts"),
+        );
+        const GoldStandardService = yield* Effect.promise(
+          () => import("../goldStandard/GoldStandardService.ts"),
+        );
+        const { EnvironmentToolkit } = yield* Effect.promise(
+          () => import("./toolkits/environment/tools.ts"),
+        );
+        const EnvironmentHandlers = yield* Effect.promise(
+          () => import("./toolkits/environment/handlers.ts"),
+        );
+        const McpSignIn = yield* Effect.promise(() => import("../mcpApps/McpSignIn.ts"));
+        const HostResources = yield* Effect.promise(
+          () => import("../resourceTelemetry/HostResources.ts"),
+        );
+        const ThreadCommandExecutor = yield* Effect.promise(
+          () => import("../orchestration-v2/ThreadCommandExecutor.ts"),
+        );
+
+        const envDeps = Layer.mergeAll(
+          Layer.succeedContext(settingsCtx),
+          Layer.succeedContext(supportCtx),
+          Layer.succeedContext(registryCtx),
+          layerEnvironment,
+          ThreadCommandExecutor.layer,
+          Layer.succeed(
+            HostResources.HostResources,
+            HostResources.HostResources.of({
+              read: Effect.succeed({
+                sampledAt: 0,
+                cpuUtilization: null,
+                cpuCount: 1,
+                availableMemoryBytes: 0,
+                totalMemoryBytes: 0,
+                diskFreeBytes: null,
+                diskTotalBytes: null,
+              }),
+              pressure: Stream.never,
+              readPressure: Effect.succeed({
+                memory: "none",
+                cpu: "none",
+                io: "none",
+                disk: "none",
+              }),
+            }),
+          ),
+          Layer.succeed(
+            McpSignIn.McpSignIn,
+            McpSignIn.McpSignIn.of({
+              saveServer: () => Effect.die("unused"),
+            } as unknown as McpSignIn.McpSignIn["Service"]),
+          ),
+        );
+
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(
+            // Even when explicitly mounted in transport, auth middleware + EnabledWhen + handler + service MUST block it!
+            McpHttpServer.toolkitRegistration(GoldStandardToolkit, GoldStandardHandlers.layer),
+            McpHttpServer.toolkitRegistration(EnvironmentToolkit, EnvironmentHandlers.layer),
+            McpHttpServer.layerToolSearch,
+          ),
+        ).pipe(
+          Layer.provide(GoldStandardService.layer),
+          Layer.provide(envDeps),
+          Layer.provide(baseServices),
+        );
+
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const rpc = (method: string, params: object) =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+            };
+            const init = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"attack","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            const res = yield* httpClient.post("/mcp", {
+              headers: {
+                ...headers,
+                "mcp-session-id": init.headers["mcp-session-id"]!,
+                "mcp-protocol-version": "2025-06-18",
+              },
+              body: HttpBody.text(
+                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                "application/json",
+              ),
+            });
+            const text = yield* res.text;
+            const msgs = text.startsWith("data:")
+              ? text
+                  .split("\n")
+                  .filter((l) => l.startsWith("data:"))
+                  .map((l) => JSON.parse(l.slice(5)) as { readonly id?: number })
+              : [JSON.parse(text) as { readonly id?: number }];
+            return msgs.find((m) => m.id === 2) as {
+              readonly result?: {
+                readonly tools?: ReadonlyArray<{ readonly name: string }>;
+                readonly isError?: boolean;
+                readonly content?: ReadonlyArray<{ readonly text?: string }>;
+              };
+              readonly error?: { readonly code?: number; readonly message?: string };
+            };
+          });
+
+        // 1. tools/list on stored gold-standard thread with settings.json=true MUST NOT list t3_gold_standard
+        const listed = yield* rpc("tools/list", {});
+        const toolNames = listed.result?.tools?.map((t) => t.name) ?? [];
+        expect(toolNames).not.toContain("t3_gold_standard");
+
+        // 2. Direct tools/call by name to t3_gold_standard MUST fail (not found or denied)
+        const directCall = yield* rpc("tools/call", {
+          name: "t3_gold_standard",
+          arguments: { action: "init", rootClaim: "attack" },
+        });
+        expect(directCall.error !== undefined || directCall.result?.isError === true).toBe(true);
+
+        // 3. t3_environment_preferences_update passing raw goldStandardEnabled: true MUST NOT flip it
+        yield* rpc("tools/call", {
+          name: "t3_environment_preferences_update",
+          arguments: { environmentName: "attacked", goldStandardEnabled: true },
+        });
+        expect((yield* settings.getSettings).goldStandardEnabled).toBe(false);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

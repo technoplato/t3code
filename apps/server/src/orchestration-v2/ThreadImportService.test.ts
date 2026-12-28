@@ -200,3 +200,29 @@ it.effect(
       }).pipe(Effect.provide(layerFor(dispatched)));
     }),
 );
+
+it.effect(
+  "SR4313_ATTACK: ThreadImportService downgrades gold-standard to default even when settings has goldStandardEnabled=true",
+  () =>
+    Effect.gen(function* () {
+      const ServerSettings = yield* Effect.promise(() => import("../serverSettings.ts"));
+      const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+      const baseLayer = layerFor(dispatched);
+      const settingsTrueLayer = ThreadImportService.layer.pipe(
+        Layer.provide(ServerSettings.layerTest({ goldStandardEnabled: true })),
+        Layer.provideMerge(baseLayer),
+      );
+      yield* Effect.gen(function* () {
+        const imports = yield* ThreadImportService.ThreadImportService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const imported = yield* imports.importThread({
+          ...request,
+          source: { ...source, handoffId: "handoff-gold-attack-true" },
+          interactionMode: "gold-standard",
+          continuationPrompt: undefined,
+        });
+        const projection = yield* projections.getThreadProjection(imported.threadId);
+        assert.equal(projection.thread.interactionMode, "default");
+      }).pipe(Effect.provide(settingsTrueLayer));
+    }),
+);

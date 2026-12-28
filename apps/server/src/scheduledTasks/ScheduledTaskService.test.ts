@@ -1917,3 +1917,68 @@ it.effect(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect(
+  "SR4313_ATTACK: ScheduledTaskService refuses gold-standard upsert and downgrades runNow even when settings has goldStandardEnabled=true",
+  () =>
+    Effect.gen(function* () {
+      const ServerSettings = yield* Effect.promise(() => import("../serverSettings.ts"));
+      const launchedModes = yield* Ref.make<Array<string>>([]);
+      const sql = yield* SqlClient.SqlClient;
+      const baseLayer = makeScheduledTaskServiceLayer({
+        sql,
+        scheduler: { register: () => Effect.void },
+        decorateLaunch: (real) => ({
+          ...real,
+          launch: (input) =>
+            Ref.update(launchedModes, (all) => [...all, input.interactionMode]).pipe(
+              Effect.as(makeStubLaunchResult(ThreadId.make("thread:gold-sched-atk"), input)),
+            ),
+        }),
+      });
+      const layer = Layer.provide(baseLayer, ServerSettings.layerTest({ goldStandardEnabled: true }));
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const refused = yield* service
+          .upsert({
+            id: ScheduledTaskId.make("task:gold-atk-blocked"),
+            title: "Blocked gold schedule attack",
+            prompt: "Should not save with gold-standard.",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60_000 },
+            projectId: ProjectId.make("project:gold-sched-atk"),
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "gold-standard",
+          })
+          .pipe(Effect.flip);
+        assert.isTrue(isScheduledTaskError(refused));
+        const now = "2026-12-27T00:00:00.000Z";
+        yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+          task_id: "task:gold-atk-preexisting",
+          title: "Preexisting gold task atk",
+          prompt: "Run downgraded",
+          enabled: 1,
+          schedule_json: '{"type":"interval","everyMs":60000}',
+          project_id: "project:gold-sched-atk",
+          thread_id: null,
+          workspace_strategy_json: '{"type":"root"}',
+          model_selection_json: '{"instanceId":"codex","model":"gpt-5.4"}',
+          runtime_mode: "full-access",
+          interaction_mode: "gold-standard",
+          created_by: "user",
+          creation_source: "web",
+          created_at: now,
+          updated_at: now,
+          next_run_at: null,
+          last_run_at: null,
+          last_run_status: "never",
+          last_run_error: null,
+          run_count: 0,
+        })}`;
+        yield* service.runNow({ id: ScheduledTaskId.make("task:gold-atk-preexisting") });
+        assert.deepEqual(yield* Ref.get(launchedModes), ["default"]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

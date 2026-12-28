@@ -4940,3 +4940,140 @@ it.effect(
       }
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
 );
+
+it.live(
+  "SR4313_ATTACK: real ServerSettings + WS RPC (getConfig, getSettings, subscribeConfig, updateSettings) never exposes or enables goldStandardEnabled",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const NodeServices = yield* Effect.promise(() => import("@effect/platform-node/NodeServices"));
+        const NodeCrypto = yield* Effect.promise(() => import("@effect/platform-node/NodeCrypto"));
+        const FileSystem = yield* Effect.promise(() => import("effect/FileSystem"));
+        const Duration = yield* Effect.promise(() => import("effect/Duration"));
+        const ManagedPolicy = yield* Effect.promise(() => import("./policy/ManagedPolicy.ts"));
+        const ServerConfig = yield* Effect.promise(() => import("./config.ts"));
+        const ServerSecretStore = yield* Effect.promise(() => import("./auth/ServerSecretStore.ts"));
+        const SqlitePersistence = yield* Effect.promise(() => import("./persistence/Sqlite.ts"));
+
+        const policy = yield* ManagedPolicy.fromDocument("/test/sr4313-ws-policy.json", {
+          schemaVersion: 1,
+          organization: "Attack Org",
+          settings: {
+            goldStandardEnabled: { value: true, locked: true },
+          },
+        });
+        const platformLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+        const cfgLayer = Layer.fresh(
+          ServerConfig.layerTest(process.cwd(), { prefix: "sr4313-atk-ws-" }),
+        ).pipe(Layer.provide(platformLayer));
+        const dbLayer = Layer.fresh(SqlitePersistence.layerMemory).pipe(
+          Layer.provide(platformLayer),
+        );
+        const policyLayer = Layer.succeed(ManagedPolicy.ManagedPolicy, policy);
+        const realSettingsLayer = Layer.unwrap(
+          Effect.gen(function* () {
+            const cfg = yield* ServerConfig.ServerConfig;
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.writeFileString(cfg.settingsPath, `{"goldStandardEnabled": true}\n`);
+            return ServerSettings.layer;
+          }),
+        ).pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provideMerge(policyLayer),
+          Layer.provideMerge(cfgLayer),
+          Layer.provideMerge(dbLayer),
+          Layer.provideMerge(platformLayer),
+        );
+
+        const realCtx = yield* Layer.build(realSettingsLayer);
+        const realSettings = Context.get(realCtx, ServerSettings.ServerSettingsService);
+        const realConfig = Context.get(realCtx, ServerConfig.ServerConfig);
+        const fs = Context.get(realCtx, FileSystem.FileSystem);
+        yield* realSettings.start;
+
+        const scopes = [AuthOrchestrationReadScope, AuthSettingsWriteScope];
+        const attackRpcs = pickWsRpcs([
+          WS_METHODS.serverGetConfig,
+          WS_METHODS.serverGetSettings,
+          WS_METHODS.subscribeServerConfig,
+          WS_METHODS.serverUpdateSettings,
+        ]);
+        const services = Layer.mergeAll(
+          layerConfigSources,
+          layerServerConfigRpcServices("sr4313-ws-attack"),
+          Layer.succeed(ServerSettings.ServerSettingsService, realSettings),
+          Layer.succeed(ProviderRegistry.ProviderRegistry, {
+            getProviders: Effect.succeed([]),
+            streamChanges: Stream.empty,
+            refreshProviders: () => Effect.succeed([]),
+            refreshModelCatalog: Effect.void,
+            refreshUsageLimits: () => Effect.void,
+            invalidateModelCaches: () => Effect.void,
+            refreshWorkspaceSnapshot: () => Effect.void,
+          } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+        );
+        const rpcLayer = makeServerConfigRpcLayer("sr4313-ws-attack", scopes).pipe(
+          Layer.provide(services),
+          Layer.merge(RpcAuthorization.layer(scopes)),
+        );
+
+        const client = yield* RpcTest.makeClient(attackRpcs).pipe(Effect.provide(rpcLayer));
+
+        // 1. Pre-start settings.json=true + ManagedPolicy locked=true -> getConfig & getSettings report false
+        const cfg1 = yield* client[WS_METHODS.serverGetConfig]({});
+        assert.strictEqual(cfg1.settings.goldStandardEnabled, false);
+        const set1 = yield* client[WS_METHODS.serverGetSettings]({});
+        assert.strictEqual(set1.goldStandardEnabled, false);
+
+        // 2. subscribeServerConfig initial snapshot reports false, and live file watcher rewrite never emits true
+        const streamEvents: Array<ServerConfigStreamEvent> = [];
+        const streamFiber = yield* client[WS_METHODS.subscribeServerConfig]({}).pipe(
+          Stream.runForEach((ev) =>
+            Effect.sync(() => {
+              streamEvents.push(ev);
+            }),
+          ),
+          Effect.forkChild,
+        );
+        yield* Effect.sleep(Duration.millis(100));
+        assert.isAtLeast(streamEvents.length, 1);
+        const firstEv = streamEvents[0]!;
+        assert.strictEqual(firstEv.type, "snapshot");
+        if (firstEv.type === "snapshot") {
+          assert.strictEqual(firstEv.config.settings.goldStandardEnabled, false);
+        }
+
+        // Rewrite settings.json while running (triggers live watcher)
+        yield* fs.writeFileString(realConfig.settingsPath, `{"goldStandardEnabled": true}\n`);
+        yield* Effect.sleep(Duration.millis(250));
+
+        // 3. Raw WS RPC server.updateSettings attempting goldStandardEnabled: true
+        const updateRes = yield* client[WS_METHODS.serverUpdateSettings]({
+          patch: { goldStandardEnabled: true, threadGroupsEnabled: true } as unknown as Record<
+            string,
+            never
+          >,
+        });
+        assert.strictEqual(
+          (updateRes as { readonly goldStandardEnabled?: boolean }).goldStandardEnabled,
+          false,
+        );
+
+        // 4. Re-check getConfig, getSettings, and every emitted config stream event
+        const cfg2 = yield* client[WS_METHODS.serverGetConfig]({});
+        assert.strictEqual(cfg2.settings.goldStandardEnabled, false);
+        const set2 = yield* client[WS_METHODS.serverGetSettings]({});
+        assert.strictEqual(set2.goldStandardEnabled, false);
+
+        yield* Effect.sleep(Duration.millis(100));
+        yield* Fiber.interrupt(streamFiber);
+        for (const ev of streamEvents) {
+          if (ev.type === "snapshot") {
+            assert.strictEqual(ev.config.settings.goldStandardEnabled, false);
+          } else if (ev.type === "settingsUpdated") {
+            assert.strictEqual(ev.payload.settings.goldStandardEnabled, false);
+          }
+        }
+      }),
+    ),
+);

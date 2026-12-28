@@ -7290,3 +7290,224 @@ it.layer(layerGoldTurnStartTest)(
     );
   },
 );
+
+it.live(
+  "SR4313_ATTACK: real ServerSettings.layer + settings.json=true + ManagedPolicy lock=true blocks gold-standard on every Orchestrator write path",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const NodeServices = yield* Effect.promise(() => import("@effect/platform-node/NodeServices"));
+        const NodeCrypto = yield* Effect.promise(() => import("@effect/platform-node/NodeCrypto"));
+        const FileSystem = yield* Effect.promise(() => import("effect/FileSystem"));
+        const ManagedPolicy = yield* Effect.promise(() => import("../policy/ManagedPolicy.ts"));
+        const ServerSecretStore = yield* Effect.promise(() => import("../auth/ServerSecretStore.ts"));
+
+        const policy = yield* ManagedPolicy.fromDocument("/test/sr4313-orch-policy.json", {
+          schemaVersion: 1,
+          organization: "Attack Org",
+          settings: { goldStandardEnabled: { value: true, locked: true } },
+        });
+        const plat = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+        const realSettingsLayer = Layer.unwrap(
+          Effect.gen(function* () {
+            const cfg = yield* ServerConfig.ServerConfig;
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.writeFileString(cfg.settingsPath, `{"goldStandardEnabled": true}\n`);
+            return ServerSettings.layer;
+          }),
+        ).pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(Layer.succeed(ManagedPolicy.ManagedPolicy, policy)),
+          Layer.provide(Layer.fresh(SqlitePersistence.layerMemory)),
+          Layer.provide(
+            Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "sr4313-atk-orch-" })),
+          ),
+          Layer.provide(plat),
+        );
+        const attackLayer = Layer.mergeAll(
+          RuntimeLayer.layer,
+          RuntimeLayer.layerEventSink,
+          ProjectStore.layer,
+          ProjectionStore.layer,
+          EffectOutbox.layer,
+          ThreadCommandExecutor.layer,
+        ).pipe(
+          Layer.provide(layerGitWorkflowTest),
+          Layer.provide(layerProjectServiceTest),
+          Layer.provide(McpSessionRegistryTestkit.layer),
+          Layer.provide(McpProviderSessions.layer),
+          Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+          Layer.provide(layerCheckpointStoreTest),
+          Layer.provide(layerServerConfig),
+          Layer.provideMerge(realSettingsLayer),
+          Layer.provide(layerTestProviderInstanceRegistry),
+          Layer.provide(layerPlatformTest),
+        );
+
+        yield* Effect.gen(function* () {
+          const settingsSvc = yield* ServerSettings.ServerSettingsService;
+          yield* settingsSvc.start;
+          assert.equal((yield* settingsSvc.getSettings).goldStandardEnabled, false);
+
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const sql = yield* SqlClient.SqlClient;
+
+          // 1. thread.create without initialMessage -> default
+          const tCreate = ThreadId.make("sr4313-atk-create");
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${tCreate}:create`),
+            threadId: tCreate,
+            projectId: queueResumeDisabledInstanceProjectId,
+            title: "Attack create",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "gold-standard",
+            branch: null,
+            worktreePath: process.cwd(),
+          });
+          assert.equal((yield* orchestrator.getThreadProjection(tCreate)).thread.interactionMode, "default");
+
+          // 2. thread.create WITH initialMessage -> default + system_notice
+          const tCreateMsg = ThreadId.make("sr4313-atk-create-msg");
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${tCreateMsg}:create`),
+            threadId: tCreateMsg,
+            projectId: queueResumeDisabledInstanceProjectId,
+            title: "Attack create msg",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "gold-standard",
+            branch: null,
+            worktreePath: process.cwd(),
+            initialMessage: {
+              messageId: MessageId.make(`${tCreateMsg}:m1`),
+              text: "Run in gold standard",
+              attachments: [],
+            },
+          });
+          const pCreateMsg = yield* orchestrator.getThreadProjection(tCreateMsg);
+          assert.equal(pCreateMsg.thread.interactionMode, "default");
+          assert.isDefined(pCreateMsg.turnItems.find((i) => i.type === "system_notice"));
+
+          // 3. thread.interaction-mode.set -> refused
+          const setErr = yield* orchestrator
+            .dispatch({
+              type: "thread.interaction-mode.set",
+              commandId: CommandId.make(`${tCreate}:set-gold`),
+              threadId: tCreate,
+              interactionMode: "gold-standard",
+            })
+            .pipe(Effect.flip);
+          assert.instanceOf(setErr, Orchestrator.OrchestratorDispatchError);
+
+          // 4. Seed preexisting stored gold-standard thread; fork -> default, dispatch -> default + notice, delegate -> default
+          const tSeed = ThreadId.make("sr4313-atk-seed-gold");
+          const seedRunId = RunId.make(`${tSeed}:run1`);
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`${tSeed}:created`),
+                type: "thread.created",
+                threadId: tSeed,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  ...pCreateMsg.thread,
+                  id: tSeed,
+                  interactionMode: "gold-standard",
+                  lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: tSeed },
+                },
+              },
+              {
+                id: EventId.make(`${tSeed}:run`),
+                type: "run.created",
+                threadId: tSeed,
+                runId: seedRunId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  id: seedRunId,
+                  threadId: tSeed,
+                  ordinal: 1,
+                  providerInstanceId: modelSelection.instanceId,
+                  modelSelection,
+                  providerThreadId: null,
+                  userMessageId: MessageId.make(`${tSeed}:u1`),
+                  rootNodeId: null,
+                  activeAttemptId: null,
+                  status: "completed",
+                  requestedAt: now,
+                  startedAt: now,
+                  completedAt: now,
+                  checkpointId: null,
+                  contextHandoffId: null,
+                },
+              },
+            ],
+          });
+
+          const tFork = ThreadId.make("sr4313-atk-fork");
+          yield* orchestrator.dispatch({
+            type: "thread.fork",
+            commandId: CommandId.make(`${tFork}:fork`),
+            sourceThreadId: tSeed,
+            targetThreadId: tFork,
+            sourcePoint: { type: "run", runId: seedRunId },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          assert.equal((yield* orchestrator.getThreadProjection(tFork)).thread.interactionMode, "default");
+
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${tSeed}:m2`),
+            threadId: tSeed,
+            messageId: MessageId.make(`${tSeed}:m2`),
+            text: "Continue",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+          const pSeedAfter = yield* orchestrator.getThreadProjection(tSeed);
+          assert.equal(pSeedAfter.thread.interactionMode, "default");
+          assert.isDefined(pSeedAfter.turnItems.find((i) => i.type === "system_notice"));
+
+          const activeRun = pSeedAfter.runs.find((r) => r.rootNodeId !== null)!;
+          yield* orchestrator.dispatch({
+            type: "delegated_task.request",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make(`${tSeed}:del`),
+            parentThreadId: tSeed,
+            parentRunId: activeRun.id,
+            parentNodeId: activeRun.rootNodeId!,
+            task: "Child gold attack",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "gold-standard",
+            completionWake: "settled_only",
+          });
+          const childId = (yield* orchestrator.getThreadProjection(tSeed)).subagents[0]!.childThreadId!;
+          assert.equal((yield* orchestrator.getThreadProjection(childId)).thread.interactionMode, "default");
+
+          // Verify zero non-seed thread.created rows wrote gold-standard in SQLite
+          const goldCreated = yield* sql<{ readonly stream_id: string }>`
+            SELECT stream_id FROM orchestration_events
+            WHERE event_type = 'thread.created'
+              AND stream_id != ${tSeed}
+              AND json_extract(payload_json, '$.interactionMode') = 'gold-standard'
+          `;
+          assert.deepEqual(goldCreated, []);
+        }).pipe(Effect.provide(attackLayer));
+      }),
+    ),
+);

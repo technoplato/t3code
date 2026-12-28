@@ -789,3 +789,50 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
       }),
   );
 });
+
+it.effect(
+  "SR4313_ATTACK: LegacyV1ThreadImporter downgrades gold-standard even when settings has goldStandardEnabled=true",
+  () =>
+    Effect.gen(function* () {
+      const ServerSettings = yield* Effect.promise(() => import("../../serverSettings.ts"));
+      const freshDb = layerReaderDatabase;
+      const evStore = EventStore.layer.pipe(Layer.provideMerge(freshDb));
+      const projStore = ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provideMerge(freshDb),
+      );
+      const stores = Layer.mergeAll(freshDb, evStore, projStore);
+      const sink = EventSink.layer.pipe(Layer.provide(stores));
+      const importerLayer = LegacyV1ThreadImporter.layer.pipe(
+        Layer.provide(ServerSettings.layerTest({ goldStandardEnabled: true })),
+        Layer.provideMerge(Layer.mergeAll(stores, sink)),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("thread:legacy-gold-attack");
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id, title, workspace_root, scripts_json, created_at, updated_at
+          ) VALUES (
+            'project:legacy-atk', 'Legacy atk', '/tmp/legacy-atk', '[]',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id, project_id, title, model_selection_json, runtime_mode,
+            interaction_mode, created_at, updated_at
+          ) VALUES (
+            ${threadId}, 'project:legacy-atk', 'Legacy gold atk',
+            '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'gold-standard',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+        yield* importer.reconcileShells;
+        const imported = yield* projections.getThreadProjection(threadId);
+        assert.equal(imported.thread.interactionMode, "default");
+      }).pipe(Effect.provide(importerLayer));
+    }),
+);
