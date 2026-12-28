@@ -31,7 +31,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as InteractionModeHelpers from "../../../../packages/client-runtime/src/interactionMode.ts";
 import {
@@ -403,8 +405,22 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     ]);
   });
 
+  it("isGoldStandardBuildEnabled ignores environment variable overrides", () => {
+    const prev = process.env.T3CODE_GOLD_STANDARD_BUILD;
+    try {
+      process.env.T3CODE_GOLD_STANDARD_BUILD = "1";
+      assert.strictEqual(Effect.runSync(GoldStandardGate.isGoldStandardBuildEnabled), false);
+    } finally {
+      if (prev === undefined) {
+        delete process.env.T3CODE_GOLD_STANDARD_BUILD;
+      } else {
+        process.env.T3CODE_GOLD_STANDARD_BUILD = prev;
+      }
+    }
+  });
+
   it.effect(
-    "makeGoldStandardGate enforces the compiled build key independently, fails closed without settings, and ignores env vars",
+    "makeGoldStandardGate enforces the compiled build key independently, fails closed without settings, and has no env/argv escape hatches",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -422,18 +438,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         );
         assert.strictEqual(yield* noneGate, false);
 
-        // L08 & L11: env vars cannot flip the build gate, and GoldStandardGate.ts reads no env/argv nor ships an enabled: true layer.
-        const prev = process.env.T3CODE_GOLD_STANDARD_BUILD;
-        try {
-          process.env.T3CODE_GOLD_STANDARD_BUILD = "1";
-          assert.strictEqual(yield* GoldStandardGate.isGoldStandardBuildEnabled, false);
-        } finally {
-          if (prev === undefined) {
-            delete process.env.T3CODE_GOLD_STANDARD_BUILD;
-          } else {
-            process.env.T3CODE_GOLD_STANDARD_BUILD = prev;
-          }
-        }
+        // L08 & L11: GoldStandardGate.ts reads no env/argv nor ships an enabled: true layer.
         const gateSource = yield* fs.readFileString(
           path.resolve(import.meta.dirname, "GoldStandardGate.ts"),
         );
@@ -467,7 +472,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
             })
             .pipe(Effect.flip),
           service
-            .recompose(SCOPE, { runId: "gs:g23", cellId: "cell:root", summary: "s" })
+            .recompose(SCOPE, { runId: "gs:g23", cellId: "cell:root", synthesizedSummary: "s" })
             .pipe(Effect.flip),
           service.audit(SCOPE, { runId: "gs:g23" }).pipe(Effect.flip),
           service.status(SCOPE, { runId: "gs:g23" }).pipe(Effect.flip),
@@ -507,6 +512,9 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
             rootClaim: TrimmedNonEmptyString.make("Blocked by scope"),
           })
           .pipe(
+            Stream.unwrap,
+            Stream.run(Sink.last()),
+            Effect.flatMap(Effect.fromOption),
             Effect.provideService(McpInvocationContext.McpInvocationContext, {
               ...SCOPE,
               goldStandard: false,
@@ -617,6 +625,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
                 goldStandard: Schema.Boolean,
                 interactionMode: Schema.String,
               }),
+              dependencies: [McpInvocationContext.McpInvocationContext],
             }),
           );
           const layerServer = McpHttpServer.layerMcpTransport(
@@ -727,7 +736,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     },
   );
 
-  it.live(
+  it.effect(
     "subscribeForThread emits no duplicate off frames on unrelated settings updates while build gate is off",
     () =>
       Effect.gen(function* () {
@@ -736,27 +745,25 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         const settings = yield* ServerSettings.ServerSettingsService;
         const service = yield* GoldStandardService.makeGoldStandardService(dir);
         const collected: Array<{ readonly status: string }> = [];
-        const fiber = yield* service
-          .subscribeForThread(THREAD)
-          .pipe(
-            Stream.take(2),
-            Stream.runForEach((entry) =>
-              Effect.sync(() => {
-                collected.push(entry);
-              }),
-            ),
-            Effect.forkScoped,
-          );
-        yield* Effect.sleep(Duration.millis(50));
+        const fiber = yield* service.subscribeForThread(THREAD).pipe(
+          Stream.take(2),
+          Stream.runForEach((entry) =>
+            Effect.sync(() => {
+              collected.push(entry);
+            }),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
         yield* settings.updateSettings({ threadGroupsEnabled: true });
-        yield* Effect.sleep(Duration.millis(100));
+        yield* TestClock.adjust(Duration.millis(100));
+        yield* Effect.yieldNow;
         assert.strictEqual(collected.length, 1);
         assert.strictEqual(collected[0]?.status, "off");
         yield* Fiber.interrupt(fiber);
       }).pipe(
         Effect.scoped,
-        Effect.provide(ServerSettings.layerTest({})),
-        Effect.provide(NodeServices.layer),
+        Effect.provide(Layer.mergeAll(ServerSettings.layerTest({}), NodeServices.layer)),
       ),
   );
 

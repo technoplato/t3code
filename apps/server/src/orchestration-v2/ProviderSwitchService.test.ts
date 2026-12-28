@@ -1,5 +1,4 @@
 import { assert, it } from "@effect/vitest";
-import { vi } from "vite-plus/test";
 import { ProviderSessionId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -13,8 +12,6 @@ import * as ProviderSessionTransitionPolicy from "./ProviderSessionTransitionPol
 import * as ProviderSwitch from "./ProviderSwitchService.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
-
-vi.mock("./ProviderSessionTransitionPolicy.ts", { spy: true });
 
 const driver = ProviderDriverKind.make("codex");
 const currentInstanceId = ProviderInstanceId.make("codex_primary");
@@ -203,21 +200,29 @@ it.effect(
   "downgrades stored gold-standard interactionMode to default before deciding a provider switch while off",
   () =>
     Effect.gen(function* () {
-      const spy = vi.mocked(ProviderSessionTransitionPolicy.decideProviderSessionTransition);
-      spy.mockClear();
+      const observed: Array<
+        Parameters<typeof ProviderSessionTransitionPolicy.decideProviderSessionTransition>[0]
+      > = [];
       const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
       const base = projection();
-      yield* service.plan({
-        projection: {
-          ...base,
-          thread: {
-            ...base.thread,
-            interactionMode: "gold-standard",
+      yield* service
+        .plan({
+          projection: {
+            ...base,
+            thread: {
+              ...base.thread,
+              interactionMode: "gold-standard",
+            },
           },
-        },
-        targetModelSelection: { instanceId: currentInstanceId, model: "gpt-5.2-codex" },
-      });
-      const callInput = spy.mock.calls.at(-1)?.[0];
+          targetModelSelection: { instanceId: currentInstanceId, model: "gpt-5.2-codex" },
+        })
+        .pipe(
+          Effect.provideService(ProviderSwitch.TransitionDecider, (input) => {
+            observed.push(input);
+            return ProviderSessionTransitionPolicy.decideProviderSessionTransition(input);
+          }),
+        );
+      const callInput = observed.at(-1);
       assert.isDefined(callInput);
       assert.equal(callInput!.current?.interactionMode, "default");
       assert.equal(callInput!.target.interactionMode, "default");

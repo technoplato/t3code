@@ -47,6 +47,11 @@ export class ProviderSwitchServiceV2 extends Context.Service<
   ProviderSwitchServiceV2Shape
 >()("t3/orchestration-v2/ProviderSwitchService/ProviderSwitchServiceV2") {}
 
+export const TransitionDecider = Context.Reference<typeof decideProviderSessionTransition>(
+  "t3/orchestration-v2/ProviderSwitchService/TransitionDecider",
+  { defaultValue: () => decideProviderSessionTransition },
+);
+
 const isLiveProviderSession = (
   session: OrchestrationV2ThreadProjection["providerSessions"][number],
 ) => session.status !== "stopped" && session.status !== "error";
@@ -123,13 +128,14 @@ export const layer: Layer.Layer<
             projection.thread.interactionMode === "gold-standard" && !goldStandardEnabled
               ? ("default" as const)
               : projection.thread.interactionMode;
+          const decideTransition = yield* TransitionDecider;
           const transition =
             Option.isNone(targetInstance) || Option.isNone(targetAdapter)
               ? ({
                   type: "reject",
                   reason: "The target provider instance is unavailable.",
                 } as const)
-              : decideProviderSessionTransition({
+              : decideTransition({
                   current:
                     Option.isNone(currentInstance) ||
                     (currentSession === undefined && currentProviderThread === undefined)
