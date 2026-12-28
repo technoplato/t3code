@@ -698,7 +698,6 @@
   "7c8d8879807f87f4": "Mostrar menos",
   "31339673e5f0d894": "Mostrar más",
   "9102cb0042528fe0": "Modo de ejecución",
-  "25723d8b2c2af9ca": "Estándar de oro",
   "7ea4418c69b344ce": "Opciones",
   "3affeaee1763fbcb": "Favoritos",
   "64f1aeaf473ec492": "No hay modelos coincidentes",
@@ -8677,11 +8676,5 @@
   "2e1f219f89af6dcc": "Expandir en el hilo",
   "173977c2919a9f16": "Contraer en el hilo",
   "dd7607c79b903343": "Oculta los trazos de pensamiento, muestra vistas previas contraídas de una línea o ábrelos automáticamente. También se puede anular por hilo desde el menú del título.",
-  "611434a264b1ce8a": "Controla la altura máxima de los cuadros de desplazamiento de pensamiento y herramientas. Elige Completo para leer todo en línea sin cuadro de desplazamiento interno.",
-  "c171edb0636c5ca6": "Modo Estándar de oro activado",
-  "f7f7f68318a9a228": "Modo Estándar de oro desactivado",
-  "5db3a727b29bcb8d": "Estándar de oro · Sin verificar",
-  "0321d4553e2560af": "Estándar de oro · Verificado",
-  "2bad02b5dd4c3cb1": "Estándar de oro · Activo",
-  "897366a7cbed6a3a": "El turno terminó sin una ejecución Estándar de oro verificada"
+  "611434a264b1ce8a": "Controla la altura máxima de los cuadros de desplazamiento de pensamiento y herramientas. Elige Completo para leer todo en línea sin cuadro de desplazamiento interno."
 }

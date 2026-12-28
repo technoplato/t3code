@@ -193,7 +193,6 @@ import {
   type ThreadHistoryPrefix,
   type TurnFoldCandidateRun,
 } from "./threadHistoryPaging.ts";
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
@@ -916,10 +915,6 @@ export interface ProjectionStoreV2Shape {
   readonly isRunShownByLiveFork: (
     threadId: ThreadId,
     runId: RunId,
-  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
-  /** True only when the raw SQLite thread row still stores `gold-standard`. */
-  readonly hasRawStoredGoldStandardMode?: (
-    threadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly getThreadHistoryPage: (
     threadId: ThreadId,
@@ -3170,24 +3165,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
-    const storedModes = yield* GoldStandardGate.makeStoredInteractionModeCodec;
-    const rawGoldThreadIds = new Set<ThreadId>();
-    const trackRawThread = (thread: OrchestrationV2AppThread) => {
-      if (thread.interactionMode === "gold-standard") {
-        rawGoldThreadIds.add(thread.id);
-        return storedModes.maskThread(thread);
-      }
-      if (rawGoldThreadIds.size > 0) rawGoldThreadIds.delete(thread.id);
-      return thread;
-    };
     const decodeThreadRow = (row: ThreadPayloadRow) =>
       decodeThreadPayloadRaw(row.payload_json).pipe(
-        Effect.map((thread) => overlayThreadUpdatedAt(trackRawThread(thread), row.updated_at)),
+        Effect.map((thread) => overlayThreadUpdatedAt(thread, row.updated_at)),
       );
-    const decodeRunAttemptPayload = (json: string) =>
-      decodeRunAttemptPayloadRaw(json).pipe(Effect.map(storedModes.maskAttempt));
-    const hasRawStoredGoldStandardMode = (threadId: ThreadId) =>
-      Effect.sync(() => rawGoldThreadIds.has(threadId));
+    const decodeRunAttemptPayload = decodeRunAttemptPayloadRaw;
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -15317,7 +15299,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       searchThreadStream,
       getThreadAttachmentIds: readOnReader(getThreadAttachmentIds),
       isRunShownByLiveFork: readOnReader(isRunShownByLiveFork),
-      hasRawStoredGoldStandardMode,
     } satisfies ProjectionStoreV2Shape;
   }),
 );

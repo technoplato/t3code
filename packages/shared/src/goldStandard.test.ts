@@ -6,7 +6,7 @@ import type {
   MetaAuditorVerdict,
   ScoutReport,
   TriRouteDecisionInput,
-} from "@t3tools/contracts/goldStandard";
+} from "@t3tools/contracts/goldStandard.on";
 
 import {
   computeFractalBudget,
@@ -24,7 +24,7 @@ import {
   runAuditOfAuditing,
   summarizeGoldStandardRun,
   verifyAuditIsolation,
-} from "./goldStandard.ts";
+} from "./goldStandard.on.ts";
 
 const NOW = IsoDateTime.make("2026-12-27T19:00:00.000Z");
 const LATER = IsoDateTime.make("2026-12-27T19:00:12.000Z");

@@ -22,6 +22,10 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  isOfferedInteractionMode,
+} from "@t3tools/contracts/providerPolicy";
+import {
   ThreadLinkedPullRequest,
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
@@ -189,8 +193,7 @@ function runtimeModeFor(value: string): OrchestrationV2AppThread["runtimeMode"] 
 }
 
 function interactionModeFor(value: string): OrchestrationV2AppThread["interactionMode"] {
-  if (value === "plan" || value === "gold-standard") return value;
-  return "default";
+  return isOfferedInteractionMode(value) ? value : DEFAULT_PROVIDER_INTERACTION_MODE;
 }
 
 function settledOverrideFor(value: string | null): OrchestrationV2AppThread["settledOverride"] {

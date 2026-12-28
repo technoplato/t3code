@@ -1,5 +1,4 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { withGoldStandardClientBuildEnabled } from "../../../../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -607,48 +606,4 @@ it("orders an open project picker by the user's messages at once, and leaves it 
   expect(screen.picker().projects).toEqual(["renamed", "a", "b"]);
   setProjects([a!, other!]);
   expect(screen.picker().projects).toEqual(["a", "b"]);
-});
-
-it("keeps /gold as a plain default-mode pending message while goldStandardEnabled is off", async () => {
-  using screen = setup();
-  mocks.serverConfig.mockReturnValue({
-    settings: DEFAULT_SERVER_SETTINGS,
-    providers: [
-      {
-        instanceId: "codex",
-        driver: "codex",
-        displayName: "Codex",
-        enabled: true,
-        installed: true,
-        auth: { status: "authenticated" },
-        models: [{ slug: "test-model", name: "Test Model", isCustom: false, capabilities: null }],
-      },
-    ],
-  });
-  await screen.render(true);
-  act(() => {
-    screen.current.setPrompt("/gold");
-    screen.current.setInteractionMode("gold-standard");
-  });
-  const pending = screen.current.buildPendingTaskMessage({
-    threadId: "thread:gold-off",
-    messageId: "msg:gold-off",
-    commandId: "cmd:gold-off",
-    createdAt: "2026-12-28T00:00:00.000Z",
-  });
-  expect(pending).not.toBeNull();
-  expect(pending?.text).toBe("/gold");
-  expect(pending?.interactionMode).toBe("default");
-
-  // Key 2 proof (M38): even with client build gate enabled, server settings off still keeps /gold plain.
-  withGoldStandardClientBuildEnabled(true, () => {
-    const pendingKey2 = screen.current.buildPendingTaskMessage({
-      threadId: "thread:gold-off-key2",
-      messageId: "msg:gold-off-key2",
-      commandId: "cmd:gold-off-key2",
-      createdAt: "2026-12-28T00:00:00.000Z",
-    });
-    expect(pendingKey2?.text).toBe("/gold");
-    expect(pendingKey2?.interactionMode).toBe("default");
-  });
 });

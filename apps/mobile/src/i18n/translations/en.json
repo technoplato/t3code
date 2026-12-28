@@ -698,7 +698,6 @@
   "7c8d8879807f87f4": "Show less",
   "31339673e5f0d894": "Show more",
   "9102cb0042528fe0": "Runtime",
-  "25723d8b2c2af9ca": "Gold Standard",
   "7ea4418c69b344ce": "Options",
   "3affeaee1763fbcb": "Favorites",
   "64f1aeaf473ec492": "No matching models",
@@ -8185,11 +8184,5 @@
   "2e1f219f89af6dcc": "Expand in thread",
   "173977c2919a9f16": "Collapse in thread",
   "dd7607c79b903343": "Hide thinking traces, show collapsed one-line previews, or open them automatically. Can also be overridden per thread from the title menu.",
-  "611434a264b1ce8a": "Control how tall expanded thinking and tool call scroll boxes grow. Choose Full to read thinking and tool activity inline without an inner scroll box.",
-  "c171edb0636c5ca6": "Gold Standard mode enabled",
-  "f7f7f68318a9a228": "Gold Standard mode turned off",
-  "5db3a727b29bcb8d": "Gold Standard · Unproved",
-  "0321d4553e2560af": "Gold Standard · Verified",
-  "2bad02b5dd4c3cb1": "Gold Standard · Active",
-  "897366a7cbed6a3a": "Turn ended without a verified Gold Standard run"
+  "611434a264b1ce8a": "Control how tall expanded thinking and tool call scroll boxes grow. Choose Full to read thinking and tool activity inline without an inner scroll box."
 }

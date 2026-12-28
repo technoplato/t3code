@@ -1,11 +1,11 @@
-import { isGoldStandardInteractionMode } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import { BadgeCheckIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { use } from "react";
 import { T, useGT, useMessages } from "gt-react";
+
+import { interactionModeUi } from "./chat/interactionModeUi";
 
 import { shortcutLabelForCommand } from "../keybindings";
 import { useManagedPolicy } from "../state/managedPolicy";
@@ -85,10 +85,14 @@ export function ComposerContextPermissions(props: {
       >
         <Icon aria-hidden="true" className="size-3" />
         <ComposerContextLabel>{label}</ComposerContextLabel>
-        {isGoldStandardInteractionMode(props.interactionMode) &&
-        props.onInteractionModeChange !== undefined ? (
-          <BadgeCheckIcon aria-hidden="true" className="size-3 text-warning" />
-        ) : null}
+        <interactionModeUi.ExtraModePermissionsIndicator
+          {...(props.interactionMode !== undefined
+            ? { interactionMode: props.interactionMode }
+            : {})}
+          {...(props.onInteractionModeChange !== undefined
+            ? { onInteractionModeChange: props.onInteractionModeChange }
+            : {})}
+        />
       </SharedTooltipTrigger>
       <MenuPopup side="top" align="end" {...composerMenuProps}>
         <RuntimeModeLimitsTargetContext value={limitsFor}>

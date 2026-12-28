@@ -179,8 +179,6 @@ export interface McpInvocationScope {
   readonly workflows?: boolean;
   /** True while Labs → Thread groups is on here; `/mcp` reads it per request. Unset is off. */
   readonly threadGroups?: boolean;
-  /** True while the server-only Gold Standard switch is on here; `/mcp` reads it per request. Unset is off. */
-  readonly goldStandard?: boolean;
   /**
    * The origin this `/mcp` request reached, e.g. a T3 Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
@@ -255,19 +253,15 @@ export const hiddenWithoutBackgroundWait = (): boolean => {
   );
 };
 
-/**
- * `McpSchema.EnabledWhen` for Gold Standard Mode tools: listed ONLY on threads currently in
- * `gold-standard` interaction mode so default/plan threads pay zero MCP context overhead.
- */
-export const goldStandardThreadsOnly = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return (
-    scope?.goldStandard === true &&
-    scope?.thread !== undefined &&
-    scope.interactionMode === "gold-standard"
-  );
+const THREAD_ONLY_GATES = new Set<unknown>([hiddenFromOutsideClients, hiddenWithoutBackgroundWait]);
+
+/** Registers a thread-scoped `EnabledWhen` predicate so `McpToolAccess` accepts it on thread-bound tools. */
+export const registerThreadOnlyGate = (gate: () => boolean): (() => boolean) => {
+  THREAD_ONLY_GATES.add(gate);
+  return gate;
 };
+
+export const isThreadOnlyGate = (gate: unknown): boolean => THREAD_ONLY_GATES.has(gate);
 
 /** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
 export const hiddenFromThreads = (): boolean => {

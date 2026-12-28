@@ -115,9 +115,6 @@ import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts"
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
-import * as OrchestratorMcpService from "./mcp/OrchestratorMcpService.ts";
-import * as GoldStandardRunner from "./goldStandard/GoldStandardRunner.ts";
-import * as GoldStandardService from "./goldStandard/GoldStandardService.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -1099,21 +1096,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ProviderAutoUpdate.layer,
 ).pipe(
   Layer.provide(
-    Layer.merge(
-      PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
-      GoldStandardService.layer.pipe(
-        Layer.provide(
-          GoldStandardRunner.layer.pipe(
-            Layer.provide(
-              OrchestratorMcpService.layer.pipe(
-                Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
-                Layer.provide(ProjectionStoreV2.layer),
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
+    PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
   // delegate_task to a linked environment, from /mcp and the follower above.
   Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),

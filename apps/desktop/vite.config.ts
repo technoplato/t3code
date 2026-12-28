@@ -7,6 +7,7 @@ import { Rolldown } from "vite-plus/pack";
 
 import { isDesktopRuntimeExternalDependency } from "../../scripts/lib/desktop-external-packages.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
+import { createForbidShippingBoundaryPlugin } from "../../scripts/lib/shippingBoundary.ts";
 
 const repoEnv = loadRepoEnv();
 const domTests = ["src/preview/PickPreload.test.ts"];
@@ -140,7 +141,7 @@ export default defineConfig({
       },
       outputOptions: { codeSplitting: false },
       entry: ["src/main.ts"],
-      plugins: [rawAssets],
+      plugins: [createForbidShippingBoundaryPlugin(), rawAssets],
       clean: true,
       deps: {
         alwaysBundle: (id) => !id.startsWith("node:") && !isMainProcessExternal(id),
@@ -163,6 +164,7 @@ export default defineConfig({
         "src/snapShot/RegionSnapShotWorker.ts",
         "src/snapShot/SnapShotAccessibilityWorker.ts",
       ],
+      plugins: [createForbidShippingBoundaryPlugin()],
       clean: false,
       deps: {
         alwaysBundle: (id) => !id.startsWith("node:") && !isMainProcessExternal(id),
@@ -178,6 +180,7 @@ export default defineConfig({
       sourcemap: true,
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/boot.ts", "src/compileCache.ts", "src/serverCompileCache.ts"],
+      plugins: [createForbidShippingBoundaryPlugin()],
       clean: false,
       deps: {
         neverBundle: (id) => id === "./main.cjs" || id === "./compileCache.cjs",
@@ -191,6 +194,7 @@ export default defineConfig({
       outExtensions: () => ({ js: ".cjs" }),
       define: publicConfigDefine,
       entry: ["src/preload.ts"],
+      plugins: [createForbidShippingBoundaryPlugin()],
       deps: {
         // Sandboxed preloads cannot resolve imports inside ASAR; bundle Clerk's bridge.
         alwaysBundle: (id) => id === "@clerk/electron" || id.startsWith("@clerk/electron/"),
@@ -203,7 +207,7 @@ export default defineConfig({
       sourcemap: true,
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/preview-pick-preload.ts"],
-      plugins: [pageWorldFunction()],
+      plugins: [createForbidShippingBoundaryPlugin(), pageWorldFunction()],
       deps: {
         alwaysBundle: (id) => id === "@t3tools/shared/keybindingMatching",
       },
@@ -215,6 +219,7 @@ export default defineConfig({
       sourcemap: true,
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/preview-pip-preload.ts"],
+      plugins: [createForbidShippingBoundaryPlugin()],
     },
     {
       // Sandboxed preloads must be self-contained, without shared runtime chunks.
@@ -224,6 +229,7 @@ export default defineConfig({
       sourcemap: true,
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/mac-permission-preload.ts"],
+      plugins: [createForbidShippingBoundaryPlugin()],
     },
   ],
   test: {

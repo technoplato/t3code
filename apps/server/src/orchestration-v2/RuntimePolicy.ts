@@ -12,7 +12,6 @@ import * as Schema from "effect/Schema";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
@@ -118,18 +117,11 @@ export const layerEnforcingCeiling: Layer.Layer<
   Effect.gen(function* () {
     const base = yield* RuntimePolicyV2;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
-    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
-      Option.some(serverSettings),
-    );
     const { managedPolicy } = serverSettings;
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolveWithinCeiling")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
-        const resolved = yield* base.resolve(input);
-        if (resolved.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)) {
-          return { ...resolved, interactionMode: "default" as const };
-        }
-        return resolved;
+        return yield* base.resolve(input);
       }),
     });
   }),
@@ -152,9 +144,6 @@ export const layerFromProjectStore: Layer.Layer<
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const serverSettings = yield* ServerSettings.ServerSettingsService;
-    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
-      Option.some(serverSettings),
-    );
     const { managedPolicy } = serverSettings;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
     return RuntimePolicyV2.of({
@@ -190,14 +179,9 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
-        const goldStandardEnabled = yield* isGoldStandardEnabled;
-        const effectiveInteractionMode =
-          input.thread.interactionMode === "gold-standard" && !goldStandardEnabled
-            ? ("default" as const)
-            : input.thread.interactionMode;
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
-          interactionMode: effectiveInteractionMode,
+          interactionMode: input.thread.interactionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
         };

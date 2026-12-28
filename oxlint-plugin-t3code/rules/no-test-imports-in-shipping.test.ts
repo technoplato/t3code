@@ -6,25 +6,18 @@ const rule = createOxlintRuleHarness("t3code/no-test-imports-in-shipping");
 
 describe("t3code/no-test-imports-in-shipping", () => {
   rule.valid(
-    "allows normal shipping imports, type-only imports, and unrelated service layerTest helpers",
+    "allows normal shipping imports, type-only imports, and seam off-side imports",
     `
-      import * as GoldStandardGate from "./goldStandard/GoldStandardGate.ts";
+      import { interactionModes } from "./interactionModes.off.ts";
       import type { Example } from "./example.testkit.ts";
-      export const enabled = GoldStandardGate.isGoldStandardBuildEnabled;
-      export type T = Example;
-    `,
-  );
-
-  rule.valid(
-    "allows unrelated services defining or calling layerTest when no Gold Standard gate is imported",
-    `
-      import * as DesktopConfig from "./DesktopConfig.ts";
-      export const harness = DesktopConfig.layerTest();
+      import type { OnSideType } from "./example.on.ts";
+      export const offered = interactionModes.offered;
+      export type T = Example | OnSideType;
     `,
   );
 
   rule.invalid(
-    "refuses W1: shipping file importing from a .testkit.ts module",
+    "refuses shipping file importing from a .testkit.ts module",
     `
       import { layerOn } from "./goldStandard/opus3On.testkit.ts";
       export const shipped = layerOn;
@@ -35,43 +28,44 @@ describe("t3code/no-test-imports-in-shipping", () => {
   );
 
   rule.invalid(
-    "refuses importing directly from testkit/goldStandardBuildGate.ts",
+    "refuses shipping file importing directly from testkit/",
     `
-      import { GoldStandardBuildGate } from "../../testkit/goldStandardBuildGate.ts";
-      export const layerOn = GoldStandardBuildGate.layerTest(true);
-    `,
-  );
-
-  rule.invalid(
-    "refuses W2: shipping file probing GoldStandardGate namespace via Object.values / layerTest",
-    `
-      import * as Gate from "./goldStandard/GoldStandardGate.ts";
-      const pick = Object.values(Gate).find(
-        (v) => typeof (v as { layerTest?: unknown }).layerTest === "function",
-      ) as { layerTest: (on: boolean) => unknown };
-      export const layerOn = pick.layerTest(true);
+      import { TESTKIT_SHIPPING_PROBE } from "../../packages/contracts/testkit/shippingBoundaryProbe.ts";
+      export const probe = TESTKIT_SHIPPING_PROBE;
     `,
     (output) => {
-      assert.match(output, /Gold Standard test-only build gate overrides/);
+      assert.match(output, /Shipping files must not import or re-export test/);
     },
   );
 
   rule.invalid(
-    "refuses FLIP2C: shipping file reaching test layer via runtime computed property names",
+    "refuses shipping file importing an on-side (.on.ts) module",
     `
-      import * as G from "./goldStandard/GoldStandardGate.ts";
-      const g = G as Record<string, Record<string, (on: boolean) => unknown>>;
-      export const layerOn = g["Gold" + "StandardBuild" + "Gate"]!["layer" + "Test"]!(true);
+      import { interactionModes } from "./interactionModes.on.ts";
+      export const offered = interactionModes.offered;
     `,
     (output) => {
-      assert.match(output, /Gold Standard test-only build gate overrides/);
+      assert.match(output, /Shipping files must not import or re-export on-side/);
     },
   );
 
   rule.invalid(
-    "refuses re-exporting from __tests__/",
+    "refuses shipping file importing an extensionless .on module or dynamic import",
+    `
+      import { interactionModeUi } from "./interactionModeUi.on";
+      export const loadOn = () => import("./interactionModes.on.ts");
+      export const ui = interactionModeUi;
+    `,
+    (output) => {
+      assert.match(output, /Shipping files must not import or re-export on-side/);
+    },
+  );
+
+  rule.invalid(
+    "refuses re-exporting from __tests__/ or .on.tsx",
     `
       export * from "./__tests__/helper.ts";
+      export * from "./interactionModeUi.on.tsx";
     `,
   );
 });

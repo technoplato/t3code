@@ -1,5 +1,4 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { withGoldStandardClientBuildEnabled } from "../../../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts";
 import {
   EnvironmentId,
   MessageId,
@@ -953,46 +952,5 @@ describe("mobile handoff preview and submission", () => {
       }),
     );
     expect(state.clearDraft).toHaveBeenCalledTimes(1);
-  });
-
-  it("sends /gold as plain default-mode text and downgrades stored gold-standard on command sends while off", async () => {
-    state.grantedEnvironments.add("secondary");
-    state.thread.interactionMode = "gold-standard";
-    state.draft = {
-      ...state.draft,
-      text: "/gold",
-    };
-    const composer = useThreadComposerState(NO_SIDE_CHATS);
-    expect(await composer.onSendMessage()).toBe("message");
-    expect(state.enqueue).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        text: "/gold",
-        interactionMode: "default",
-      }),
-    );
-    expect(state.updateSettings).not.toHaveBeenCalled();
-
-    state.enqueue.mockClear();
-    expect(await composer.onSendCommand("/goal clear")).toBe("message");
-    expect(state.enqueue).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        text: "/goal clear",
-        interactionMode: "default",
-      }),
-    );
-
-    // Key 2 proof (M37): even with client build gate enabled, server settings off still keeps /gold plain.
-    state.enqueue.mockClear();
-    await withGoldStandardClientBuildEnabled(true, async () => {
-      const composerKey2 = useThreadComposerState(NO_SIDE_CHATS);
-      expect(await composerKey2.onSendMessage()).toBe("message");
-      expect(state.enqueue).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          text: "/gold",
-          interactionMode: "default",
-        }),
-      );
-    });
-    state.thread.interactionMode = "default";
   });
 });

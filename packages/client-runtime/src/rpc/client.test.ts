@@ -1,6 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RelayClientInstallProgressEvent } from "@t3tools/contracts/relayClient";
-import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerConfig, ServerLifecycleStreamEvent } from "@t3tools/contracts/server";
 import { describe, expect, it } from "@effect/vitest";
@@ -27,14 +26,7 @@ import {
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import {
-  RpcPermissionGuard,
-  requestInSession,
-  runStream,
-  runStreamInSession,
-  subscribe,
-  refreshVcsBranch,
-} from "./client.ts";
+import { runStream, subscribe, refreshVcsBranch } from "./client.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -511,92 +503,5 @@ it.effect.each([true, false])(
         ),
       ).toBeUndefined();
       expect(inputs).toEqual(supported ? [{ cwd: "/repo" }] : []);
-    }),
-);
-
-it.effect(
-  "downgrades outbound gold-standard interactionMode to default at the single RPC wire boundary while client build gate is off",
-  () =>
-    Effect.gen(function* () {
-      const { supervisor } = yield* makeHarness();
-      const sent: Array<unknown> = [];
-      const client = {
-        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (input: unknown) => {
-          sent.push(input);
-          return Effect.succeed({ ok: true });
-        },
-        [WS_METHODS.scheduledTasksUpsert]: (input: unknown) => {
-          sent.push(input);
-          return Effect.succeed({ ok: true });
-        },
-        [WS_METHODS.cloudInstallRelayClient]: (input: unknown) => {
-          sent.push(input);
-          return Stream.empty;
-        },
-      } as unknown as WsRpcProtocolClient;
-      const activeSession = session(client);
-      const { activeSession: activeSessionRef } = yield* makeHarness();
-      const subSupervisor = { ...supervisor, session: activeSessionRef };
-
-      const provideTestRpc = <A, E>(
-        eff: Effect.Effect<A, E, EnvironmentSupervisor.EnvironmentSupervisor>,
-      ) =>
-        eff.pipe(
-          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-          Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
-        );
-
-      yield* requestInSession(activeSession, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
-        type: "thread.turn.start",
-        interactionMode: "gold-standard",
-      } as unknown as Parameters<
-        typeof requestInSession<typeof ORCHESTRATION_V2_WS_METHODS.dispatchCommand>
-      >[2]).pipe(provideTestRpc);
-
-      yield* requestInSession(activeSession, WS_METHODS.scheduledTasksUpsert, {
-        id: "task:wire-gate",
-        interactionMode: "gold-standard",
-      } as unknown as Parameters<
-        typeof requestInSession<typeof WS_METHODS.scheduledTasksUpsert>
-      >[2]).pipe(provideTestRpc);
-
-      yield* requestInSession(activeSession, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
-        type: "thread.turn.start",
-        interactionMode: "plan",
-      } as unknown as Parameters<
-        typeof requestInSession<typeof ORCHESTRATION_V2_WS_METHODS.dispatchCommand>
-      >[2]).pipe(provideTestRpc);
-
-      yield* runStreamInSession(activeSession, WS_METHODS.cloudInstallRelayClient, {
-        interactionMode: "gold-standard",
-      } as unknown as Parameters<
-        typeof runStreamInSession<typeof WS_METHODS.cloudInstallRelayClient>
-      >[2]).pipe(Stream.runDrain, provideTestRpc);
-
-      const subSent: Array<unknown> = [];
-      const subClient = {
-        [ORCHESTRATION_V2_WS_METHODS.searchThreadStream]: (input: unknown) => {
-          subSent.push(input);
-          return Stream.make({ ok: true });
-        },
-      } as unknown as WsRpcProtocolClient;
-      yield* SubscriptionRef.set(activeSessionRef, Option.some(session(subClient)));
-      yield* subscribe(ORCHESTRATION_V2_WS_METHODS.searchThreadStream, {
-        interactionMode: "gold-standard",
-      } as unknown as Parameters<
-        typeof subscribe<typeof ORCHESTRATION_V2_WS_METHODS.searchThreadStream>
-      >[1]).pipe(
-        Stream.take(1),
-        Stream.runDrain,
-        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, subSupervisor),
-      );
-
-      expect(sent).toEqual([
-        { type: "thread.turn.start", interactionMode: "default" },
-        { id: "task:wire-gate", interactionMode: "default" },
-        { type: "thread.turn.start", interactionMode: "plan" },
-        { interactionMode: "default" },
-      ]);
-      expect(subSent).toEqual([{ interactionMode: "default" }]);
     }),
 );

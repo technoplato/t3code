@@ -1,5 +1,6 @@
 import { defineConfig } from "astro/config";
 
+import { createForbidShippingBoundaryPlugin } from "../../scripts/lib/shippingBoundary.ts";
 import { LOCALES } from "./src/i18n/locales.ts";
 
 // Astro loads env with an empty prefix, and under `vp run` Vite+'s loadEnv then reports every
@@ -22,5 +23,8 @@ export default defineConfig({
   },
   server: {
     port: Number(process.env.PORT ?? 4173),
+  },
+  vite: {
+    plugins: [createForbidShippingBoundaryPlugin({ applyBuildOnly: true })],
   },
 });

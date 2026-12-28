@@ -1,4 +1,5 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
+import { interactionModeInstructions } from "./interactionModeInstructions.ts";
 import type { McpToolExposureMode } from "./mcpSession.ts";
 import { AGENT_FEEDBACK_INSTRUCTIONS } from "./runtimeInstructions.ts";
 
@@ -107,22 +108,6 @@ const T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Plan
 
 Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
 
-export const T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Gold Standard
-
-Gold Standard Mode ensures that what the user asked for is what they get out, with independent verification at every step.
-
-1. **Pin source & fast understanding first:** Call \`t3_gold_standard\` (\`action: "init"\`) to pin the user's thread messages (and any Scribe recording slices) as ground truth. Immediately run \`t3_gold_standard\` (\`action: "understand"\`) so T3 spawns fast light scouts from \`orchestrator_capabilities\` and distills concise consensus clarifying questions; present any genuine open questions to the user right away. Run a second reading if new context arrives.
-2. **T3-driven 3-route blind verification:** When a deliverable or summary is ready, call \`t3_gold_standard\` (\`action: "evaluate"\`) with a concise, lossless summary and evidence paths. T3 seals the candidate digest and runs 3 cross-family judge routes independently: Pass 1 evaluates composite predicate P blind, Pass 2 evaluates constituents A and B separately, and every route must pass calibration and satisfy P == (A and B) unanimously.
-3. **Recursive mitosis & bottom-up recomposition:** Whenever any route disagrees, fails calibration, or finds A or B false, decompose the cell (\`action: "decompose"\`) into smaller cells (preserving all parent ideas) until every leaf is verified, then synthesize upward (\`action: "recompose"\`) through the same 3-route blind gate at every parent.
-4. **Audit of auditing & clear presentation:** Finalize with \`t3_gold_standard\` (\`action: "audit"\`) so T3 inspects real child-thread isolation, verifies server-stamped receipts and handled ideas, and runs an independent blind meta-auditor. Present the final synthesis, verification phase, and any open violations clearly to the user. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
-
-export const T3_CODE_GOLD_STANDARD_NO_MCP_INSTRUCTIONS = `## T3 Code interaction mode: Gold Standard
-
-Gold Standard Mode is active, though T3 MCP tools are unavailable in this session. Follow the same discipline manually:
-1. Pin every requirement from the user's exact words and ask only the shortest, sharpest clarifying questions for genuine ambiguities before executing.
-2. Verify each deliverable against both conciseness (A) and zero missing requirements (B), and re-check the composite question (P = A and B) independently; decompose any failing part before synthesizing upward.
-3. Keep raw user requirements isolated from draft claims when auditing, verify real outputs on disk, and present the final synthesis plus any unverified gaps honestly. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
-
 export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
@@ -146,14 +131,14 @@ export function t3AcpPromptWithInstructions(input: {
   ) {
     return input.prompt;
   }
+  const extraModeInstructions = interactionModeInstructions.instructionsForMode(
+    input.state.interactionMode,
+    input.state.hasT3Mcp,
+  );
   const modeInstructions =
     input.state.interactionMode === "plan"
       ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
-      : input.state.interactionMode === "gold-standard"
-        ? input.state.hasT3Mcp
-          ? T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS
-          : T3_CODE_GOLD_STANDARD_NO_MCP_INSTRUCTIONS
-        : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS;
+      : (extraModeInstructions ?? T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS);
   const instructions = [
     modeInstructions,
     ...(input.state.hasT3Mcp
@@ -256,12 +241,14 @@ export function t3OrchestrationPrompt(input: {
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
 }): string {
+  const extraModeInstruction = interactionModeInstructions.instructionsForMode(
+    input.interactionMode,
+    input.hasT3Mcp,
+  );
   const modeTransitionInstruction =
-    input.interactionMode === "gold-standard"
-      ? input.hasT3Mcp
-        ? T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS
-        : T3_CODE_GOLD_STANDARD_NO_MCP_INSTRUCTIONS
-      : input.previousInteractionMode === "gold-standard"
+    extraModeInstruction !== undefined
+      ? extraModeInstruction
+      : interactionModeInstructions.needsResetFromMode(input.previousInteractionMode)
         ? input.interactionMode === "plan"
           ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
           : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS
@@ -297,13 +284,13 @@ export function t3OrchestrationSystemPrompt(
   hasBrowserTools: boolean,
   interactionMode?: ProviderInteractionMode,
 ): string | undefined {
+  const extraModeInstruction = interactionModeInstructions.instructionsForMode(
+    interactionMode,
+    hasT3Mcp,
+  );
   if (!hasT3Mcp) {
-    return interactionMode === "gold-standard"
-      ? T3_CODE_GOLD_STANDARD_NO_MCP_INSTRUCTIONS
-      : undefined;
+    return extraModeInstruction;
   }
   const base = orchestrationInstructions(hasDeviceTools, hasBrowserTools);
-  return interactionMode === "gold-standard"
-    ? `${base}\n\n${T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS}`
-    : base;
+  return extraModeInstruction !== undefined ? `${base}\n\n${extraModeInstruction}` : base;
 }

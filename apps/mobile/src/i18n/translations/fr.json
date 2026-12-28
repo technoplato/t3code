@@ -698,7 +698,6 @@
   "7c8d8879807f87f4": "Afficher moins",
   "31339673e5f0d894": "Afficher plus",
   "9102cb0042528fe0": "Exécution",
-  "25723d8b2c2af9ca": "Standard d’or",
   "7ea4418c69b344ce": "Options",
   "3affeaee1763fbcb": "Favoris",
   "64f1aeaf473ec492": "Aucun modèle correspondant",
@@ -8697,11 +8696,5 @@
   "2e1f219f89af6dcc": "Développer dans le fil",
   "173977c2919a9f16": "Réduire dans le fil",
   "dd7607c79b903343": "Masquer les traces de réflexion, afficher des aperçus réduits sur une ligne ou les ouvrir automatiquement. Peut aussi être remplacé par fil depuis le menu du titre.",
-  "611434a264b1ce8a": "Contrôle la hauteur maximale des zones de défilement de réflexion et d'outils. Choisissez Complet pour lire directement sans zone de défilement interne.",
-  "c171edb0636c5ca6": "Mode Standard d’or activé",
-  "f7f7f68318a9a228": "Mode Standard d’or désactivé",
-  "5db3a727b29bcb8d": "Standard d’or · Non vérifié",
-  "0321d4553e2560af": "Standard d’or · Vérifié",
-  "2bad02b5dd4c3cb1": "Standard d’or · Actif",
-  "897366a7cbed6a3a": "Le tour s’est terminé sans exécution Standard d’or vérifiée"
+  "611434a264b1ce8a": "Contrôle la hauteur maximale des zones de défilement de réflexion et d'outils. Choisissez Complet pour lire directement sans zone de défilement interne."
 }

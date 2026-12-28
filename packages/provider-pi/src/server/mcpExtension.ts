@@ -21,6 +21,13 @@ const PI_CURRENCY_NAME_PATTERN = /^[0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?$/;
 const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE_CHANGE_TOOLS = new Set<string>(piMcpConfig.FILE_CHANGE_TOOLS);
+const ALLOWED_INTERACTION_MODES = new Set<string>(piMcpConfig.ALLOWED_INTERACTION_MODES);
+const normalizeInteractionMode = (raw: string | undefined): string => {
+  const trimmed = raw?.trim();
+  return trimmed !== undefined && trimmed.length > 0 && ALLOWED_INTERACTION_MODES.has(trimmed)
+    ? trimmed
+    : "default";
+};
 
 type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 
@@ -397,11 +404,11 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     },
   });
 
-  let interactionMode: string = env(piMcpConfig.INTERACTION_MODE_ENV) || "default";
+  let interactionMode: string = normalizeInteractionMode(env(piMcpConfig.INTERACTION_MODE_ENV));
   pi.registerCommand(piMcpConfig.INTERACTION_MODE_COMMAND, {
     description: "Set the interaction mode T3 Code uses for this Pi session",
     handler: async (args) => {
-      interactionMode = args.trim() || "default";
+      interactionMode = normalizeInteractionMode(args);
     },
   });
 
@@ -851,6 +858,9 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     const orchestration = pi.getActiveTools().includes("subagent")
       ? piMcpConfig.ORCHESTRATION_INSTRUCTIONS
       : piMcpConfig.DELEGATE_ONLY_INSTRUCTIONS;
+    const modeInstructions = Object.hasOwn(piMcpConfig.MODE_INSTRUCTIONS, interactionMode)
+      ? piMcpConfig.MODE_INSTRUCTIONS[interactionMode]
+      : undefined;
     const instructions =
       orchestration +
       "\n\n" +
@@ -858,7 +868,9 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       (env(piMcpConfig.BROWSER_TOOLS_ENV) === "1"
         ? "\n\n" + piMcpConfig.BROWSER_INSTRUCTIONS
         : "") +
-      (interactionMode === "gold-standard" ? "\n\n" + piMcpConfig.GOLD_STANDARD_INSTRUCTIONS : "");
+      (modeInstructions !== undefined && modeInstructions.length > 0
+        ? "\n\n" + modeInstructions
+        : "");
     const sections = event.systemPromptOptions?.sections;
     if (
       sections &&

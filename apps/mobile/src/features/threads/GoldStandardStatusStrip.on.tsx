@@ -1,43 +1,28 @@
-import { useAtomValue } from "@effect/atom-react";
-import { buildGoldStandardStatusBadgeForRun } from "@t3tools/client-runtime/interaction-mode";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { buildGoldStandardStatusBadgeForRun } from "@t3tools/client-runtime/interaction-mode.on";
+import type { GoldStandardRunSummary } from "@t3tools/contracts/goldStandard.on";
 import { msg, useMessages } from "gt-react-native";
 import { View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
-import { serverEnvironment } from "../../state/server";
 import { useComposerDraftSettings } from "../../state/use-composer-drafts";
-
-interface GoldStandardStatusStripProps {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly threadKey: string;
-  readonly threadInteractionMode: ProviderInteractionMode;
-  readonly isRunning: boolean;
-  readonly hasAssistantReply: boolean;
-}
+import type { MobileInteractionModeStatusStripProps } from "./interactionModeUi.surface";
 
 /** Compact Gold Standard mode & live verification status strip above the Mobile composer (A3, B15). */
-export function GoldStandardStatusStrip(props: GoldStandardStatusStripProps) {
+export function GoldStandardStatusStrip(
+  props: MobileInteractionModeStatusStripProps & {
+    readonly run?: GoldStandardRunSummary | null;
+  },
+) {
   const m = useMessages();
   const draftSettings = useComposerDraftSettings(props.threadKey);
   const interactionMode = draftSettings.interactionMode ?? props.threadInteractionMode;
-  const result = useAtomValue(
-    serverEnvironment.goldStandardThreadRun({
-      environmentId: props.environmentId,
-      input: { threadId: props.threadId },
-    }),
-  );
-  const runResult = AsyncResult.getOrElse(result, () => null);
-  const run = runResult?.summary ?? null;
+  const run = props.run ?? null;
   const badge = buildGoldStandardStatusBadgeForRun({
     interactionMode,
     isRunning: props.isRunning,
     hasAssistantReply: props.hasAssistantReply,
     run,
-    runStatus: runResult?.status,
+    runStatus: "on",
   });
   if (!badge.visible) return null;
 

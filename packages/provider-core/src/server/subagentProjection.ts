@@ -23,6 +23,10 @@ import {
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
 } from "@t3tools/contracts/orchestrationV2";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  isInteractionModeInheritedByChildren,
+} from "@t3tools/contracts/providerPolicy";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -84,11 +88,9 @@ export function makeSubagentChildThread(input: {
     historyOrigin: undefined,
     providerInstanceId: input.providerInstanceId,
     modelSelection: input.modelSelection,
-    // Subagents never inherit top-level Gold Standard mode.
-    interactionMode:
-      input.parentThread.interactionMode === "gold-standard"
-        ? "default"
-        : input.parentThread.interactionMode,
+    interactionMode: isInteractionModeInheritedByChildren(input.parentThread.interactionMode)
+      ? input.parentThread.interactionMode
+      : DEFAULT_PROVIDER_INTERACTION_MODE,
     activeProviderThreadId: input.activeProviderThreadId,
     lineage: {
       parentThreadId: input.parentThread.id,

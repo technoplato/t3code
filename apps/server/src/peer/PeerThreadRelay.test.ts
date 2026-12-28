@@ -31,7 +31,6 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import * as SqlClient from "effect/sql/SqlClient";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -163,8 +162,7 @@ const serveBox = <E = never, R = never>(options?: {
     );
     const publish = (event: OrchestrationV2DomainEvent) =>
       eventSink.write({ events: [event] }).pipe(Effect.map((stored) => stored[0]!));
-    const sql = Context.get(database, SqlClient.SqlClient);
-    return { ...peer, publish, sql, endStream, closed, snapshotSequence };
+    return { ...peer, publish, endStream, closed, snapshotSequence };
   });
 
 /** A, holding the link and relaying B's threads to its own clients. */
@@ -545,34 +543,4 @@ it.effect("streams linked text ticks as text-delta when the client opts in", () 
       });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect(
-  "linked thread stream masks stored gold-standard interactionMode to default while off",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const b = yield* serveBox();
-        yield* b.sql`
-          UPDATE orchestration_v2_projection_threads
-          SET interaction_mode = 'gold-standard',
-              payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
-          WHERE thread_id = ${boxThread}
-        `;
-        const a = yield* makeLaptop;
-        yield* linkTo(a.links, b, "read-only");
-
-        const received = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
-        const sub = yield* a.relay.subscribe(input).pipe(
-          Stream.runForEach((item) => Queue.offer(received, item)),
-          Effect.forkScoped,
-        );
-        const snapshot = yield* Queue.take(received);
-        yield* Fiber.interrupt(sub);
-        expect(snapshot.kind).toBe("snapshot");
-        if (snapshot.kind === "snapshot") {
-          expect(snapshot.projection.thread.interactionMode).toBe("default");
-        }
-      }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

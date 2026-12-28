@@ -6,6 +6,6 @@
     "scheme": "ReactNitro"
   },
   "bundler": {
-    "plugins": ["./bundler/stripImportMetaEnv.ts"]
+    "plugins": ["./bundler/forbidShippingBoundary.ts", "./bundler/stripImportMetaEnv.ts"]
   }
 }

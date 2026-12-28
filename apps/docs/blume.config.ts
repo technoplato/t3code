@@ -3,6 +3,8 @@ import * as NodePath from "node:path";
 
 import { defineConfig } from "blume";
 
+import { createForbidShippingBoundaryPlugin } from "../../scripts/lib/shippingBoundary.ts";
+
 const DOCS_ROOT = NodePath.resolve(import.meta.dirname, "../../docs/user");
 
 // The sidebar follows the "Documentation index" section of README.md.
@@ -69,4 +71,18 @@ export default defineConfig({
   seo: { robots: false },
   // Served from apps/marketing's output at t3.codes/docs.
   deployment: { site: "https://t3.codes", base: "/docs" },
+  integrations: [
+    {
+      name: "t3code:forbid-shipping-boundary",
+      hooks: {
+        "astro:config:setup"({ updateConfig }) {
+          updateConfig({
+            vite: {
+              plugins: [createForbidShippingBoundaryPlugin({ applyBuildOnly: true })],
+            },
+          });
+        },
+      },
+    },
+  ],
 });

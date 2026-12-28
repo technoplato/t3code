@@ -151,7 +151,7 @@ import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
-import { GoldStandardStatusCard } from "./GoldStandardStatusCard.tsx";
+import { interactionModeUi } from "./interactionModeUi.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
@@ -1276,7 +1276,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
         ) : null}
         {shell ? (
-          <GoldStandardStatusCard
+          <interactionModeUi.InteractionModeStatusCard
             threadRef={threadRef}
             shellInteractionMode={shell.interactionMode}
             isRunning={runControls.busy}

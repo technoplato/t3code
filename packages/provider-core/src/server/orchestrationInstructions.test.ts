@@ -4,7 +4,6 @@ import {
   stripT3PromptInstructions,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
-  T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
@@ -193,77 +192,5 @@ describe("T3 device instructions", () => {
 
     const prose = "Why does <t3_code_instructions> show up in chat?";
     assert.equal(stripT3PromptInstructions(prose), prose);
-  });
-
-  it("injects Gold Standard instructions on gold-standard turns and strips cleanly", () => {
-    const wrapped = t3AcpPromptWithInstructions({
-      prompt: "Build this provably right.",
-      state: {
-        interactionMode: "gold-standard",
-        hasT3Mcp: true,
-        hasDeviceTools: false,
-        hasBrowserTools: false,
-      },
-    });
-    assert.include(wrapped, T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS);
-    assert.equal(stripT3PromptInstructions(wrapped), "Build this provably right.");
-
-    const defaultWrapped = t3AcpPromptWithInstructions({
-      prompt: "Regular turn.",
-      state: {
-        interactionMode: "default",
-        hasT3Mcp: true,
-        hasDeviceTools: false,
-        hasBrowserTools: false,
-      },
-    });
-    assert.notInclude(defaultWrapped, "## T3 Code interaction mode: Gold Standard");
-
-    // C6: No LaTeX math markup in Gold Standard instructions.
-    assert.notInclude(T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS, "$P");
-    assert.notInclude(T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS, "\\land");
-    assert.notInclude(T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS, "\\equiv");
-
-    // B10: ACP without T3 MCP must not tell the model to call t3_gold_standard.
-    const acpNoMcp = t3AcpPromptWithInstructions({
-      prompt: "Build carefully.",
-      state: {
-        interactionMode: "gold-standard",
-        hasT3Mcp: false,
-        hasDeviceTools: false,
-        hasBrowserTools: false,
-      },
-    });
-    assert.include(acpNoMcp, "## T3 Code interaction mode: Gold Standard");
-    assert.notInclude(acpNoMcp, "t3_gold_standard");
-
-    // B7: Leaving gold-standard on Cursor/prompt-based providers emits an explicit Default mode reset.
-    const exitedGold = t3OrchestrationPrompt({
-      prompt: "Normal follow-up.",
-      hasT3Mcp: true,
-      hasDeviceTools: false,
-      hasBrowserTools: false,
-      orchestrationDelivered: true,
-      deviceInstructionsDelivered: false,
-      browserInstructionsDelivered: false,
-      interactionMode: "default",
-      previousInteractionMode: "gold-standard",
-    });
-    assert.include(exitedGold, "## T3 Code interaction mode: Default");
-    assert.notInclude(exitedGold, "## T3 Code interaction mode: Gold Standard");
-
-    // B10: Non-MCP prompt/system-prompt providers still receive non-MCP Gold Standard mode text.
-    const noMcpGold = t3OrchestrationPrompt({
-      prompt: "Verify everything.",
-      hasT3Mcp: false,
-      hasDeviceTools: false,
-      hasBrowserTools: false,
-      orchestrationDelivered: false,
-      deviceInstructionsDelivered: false,
-      browserInstructionsDelivered: false,
-      interactionMode: "gold-standard",
-    });
-    assert.include(noMcpGold, "## T3 Code interaction mode: Gold Standard");
-    assert.notInclude(noMcpGold, "t3_gold_standard");
   });
 });

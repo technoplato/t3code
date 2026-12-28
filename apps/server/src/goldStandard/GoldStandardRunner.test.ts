@@ -18,12 +18,13 @@ import type {
   OrchestratorMcpThreadTimelineItem,
   OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import { GOLD_STANDARD_INTERACTION_MODE } from "@t3tools/contracts/interactionModes.on";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   evaluateTriRouteDecision,
   recordGoldStandardReceipt,
   runAuditOfAuditing,
-} from "@t3tools/shared/goldStandard";
+} from "@t3tools/shared/goldStandard.on";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -33,21 +34,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
-import * as GoldStandardBuildGateTestkit from "../../testkit/goldStandardBuildGate.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
-import { GoldStandardToolkit } from "../mcp/toolkits/goldStandard/tools.ts";
+import { GoldStandardToolkit } from "../mcp/toolkits/goldStandard/tools.on.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as ServerSettings from "../serverSettings.ts";
-import * as GoldStandardRunner from "./GoldStandardRunner.ts";
-import * as GoldStandardService from "./GoldStandardService.ts";
+import * as GoldStandardRunner from "./GoldStandardRunner.on.ts";
+import * as GoldStandardService from "./GoldStandardService.on.ts";
 
-const layerGoldStandardTest = Layer.mergeAll(
-  NodeServices.layer,
-  ServerSettings.layerTest({ goldStandardEnabled: true }).pipe(
-    Layer.provideMerge(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
-  ),
-);
+const layerGoldStandardTest = NodeServices.layer;
 
 const NOW = IsoDateTime.make("2026-12-27T21:00:00.000Z");
 const PARENT_THREAD_ID = ThreadId.make("thread:gold-runner-parent");
@@ -57,7 +51,7 @@ const SCOPE: McpInvocationScope = {
   capabilities: new Set(["orchestration"]),
   issuedAt: 0,
   requestNamespace: "test",
-  interactionMode: "gold-standard",
+  interactionMode: GOLD_STANDARD_INTERACTION_MODE,
   thread: {
     threadId: PARENT_THREAD_ID,
     providerSessionId: "session:gold-runner",

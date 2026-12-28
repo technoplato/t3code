@@ -1,4 +1,4 @@
-import { resolveGoldStandardPromptSubmissionForSettings } from "@t3tools/client-runtime/interaction-mode";
+import { resolveInteractionModePromptSubmission } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
@@ -383,22 +383,21 @@ export async function startNewChat(input: {
     input.isGitRepo !== false &&
     (draft.startFromOrigin ?? projectSettingsOf(config, project).newWorktreesStartFromOrigin);
   // Context chips added to the draft, such as the pull request it starts from.
-  const goldSubmission = resolveGoldStandardPromptSubmissionForSettings({
+  const modeSubmission = resolveInteractionModePromptSubmission({
     text,
     currentMode: settings.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
     hasAttachmentsOrContext:
       input.attachments.length > 0 || (input.mentions?.records.length ?? 0) > 0,
-    settings: config?.settings,
   });
-  if (goldSubmission.kind === "toggle-only") {
+  if (modeSubmission.kind === "toggle-only") {
     setComposerInteractionMode(
       { environmentId, threadId: draft.threadId },
-      goldSubmission.nextMode,
+      modeSubmission.nextMode,
     );
     return { failure: null, queued: false, toggledOnly: true };
   }
-  const effectiveText = goldSubmission.text;
-  const effectiveInteractionMode = goldSubmission.interactionMode;
+  const effectiveText = modeSubmission.text;
+  const effectiveInteractionMode = modeSubmission.interactionMode;
   const chips = takeReviewComments(
     { environmentId, threadId: draft.threadId },
     effectiveText,

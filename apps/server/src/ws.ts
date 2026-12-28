@@ -180,7 +180,6 @@ import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
-import * as GoldStandardService from "./goldStandard/GoldStandardService.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -3548,23 +3547,6 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
-export const makeGoldStandardWsRpcHandlers = (
-  goldStandard: Option.Option<GoldStandardService.GoldStandardService["Service"]>,
-) => ({
-  [WS_METHODS.goldStandardGetForThread]: (input: { readonly threadId: ThreadId }) =>
-    Option.match(goldStandard, {
-      onNone: () =>
-        Effect.succeed({ threadId: input.threadId, status: "off" as const, summary: null }),
-      onSome: (service) => service.getForThread(input.threadId),
-    }),
-  [WS_METHODS.goldStandardSubscribeForThread]: (input: { readonly threadId: ThreadId }) =>
-    Option.match(goldStandard, {
-      onNone: () =>
-        Stream.make({ threadId: input.threadId, status: "off" as const, summary: null }),
-      onSome: (service) => service.subscribeForThread(input.threadId),
-    }),
-});
-
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -3620,7 +3602,6 @@ const layerWsRpc = (
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
-        const goldStandard = yield* Effect.serviceOption(GoldStandardService.GoldStandardService);
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4236,7 +4217,6 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
               Effect.andThen(homeWidgets.delete(input.id)),
             ),
-          ...makeGoldStandardWsRpcHandlers(goldStandard),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

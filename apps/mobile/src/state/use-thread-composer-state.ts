@@ -109,10 +109,11 @@ import {
   useComposerDraftSettings,
 } from "./use-composer-drafts";
 import {
-  effectiveThreadInteractionModeForSettings,
-  resolveGoldStandardPromptSubmissionForSettings,
-  resolveUserSendInteractionModeForSettings,
+  effectiveThreadInteractionMode,
+  resolveInteractionModePromptSubmission,
+  resolveUserSendInteractionMode,
 } from "@t3tools/client-runtime/interaction-mode";
+import { interactionModeUi } from "../features/threads/interactionModeUi";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
@@ -784,37 +785,35 @@ export function useThreadComposerState(input: {
       return null;
     }
 
-    const goldSubmission =
+    const modeSubmission =
       beforeDispatch === undefined
-        ? resolveGoldStandardPromptSubmissionForSettings({
+        ? resolveInteractionModePromptSubmission({
             text,
             currentMode: draft.interactionMode ?? thread.interactionMode,
             hasAttachmentsOrContext: attachments.length > 0 || draft.context !== undefined,
-            settings: serverConfig?.settings,
           })
         : null;
-    if (goldSubmission !== null && goldSubmission.kind === "toggle-only") {
+    if (modeSubmission !== null && modeSubmission.kind === "toggle-only") {
       updateComposerDraftSettings(threadKey, {
-        interactionMode: goldSubmission.nextMode,
+        interactionMode: modeSubmission.nextMode,
       });
       clearComposerDraftContent(threadKey);
-      Dialog.alert(
-        goldSubmission.nextMode === "gold-standard"
-          ? resolve(msg("Gold Standard mode enabled"))
-          : resolve(msg("Gold Standard mode turned off")),
+      const toastTitle = interactionModeUi.extraModeToggleToastTitle(
+        modeSubmission.nextMode,
+        resolve,
       );
+      if (toastTitle !== null) {
+        Dialog.alert(toastTitle);
+      }
       return null;
     }
     const effectiveText =
-      goldSubmission !== null && goldSubmission.kind === "send" ? goldSubmission.text : text;
+      modeSubmission !== null && modeSubmission.kind === "send" ? modeSubmission.text : text;
     const effectiveInteractionMode =
-      goldSubmission !== null && goldSubmission.kind === "send"
-        ? goldSubmission.interactionMode
-        : resolveUserSendInteractionModeForSettings(
-            draft.interactionMode ?? thread.interactionMode,
-            serverConfig?.settings,
-          );
-    if (goldSubmission !== null && goldSubmission.kind === "send" && goldSubmission.modeChanged) {
+      modeSubmission !== null && modeSubmission.kind === "send"
+        ? modeSubmission.interactionMode
+        : resolveUserSendInteractionMode(draft.interactionMode ?? thread.interactionMode);
+    if (modeSubmission !== null && modeSubmission.kind === "send" && modeSubmission.modeChanged) {
       updateComposerDraftSettings(threadKey, { interactionMode: effectiveInteractionMode });
     }
 
@@ -1143,10 +1142,7 @@ export function useThreadComposerState(input: {
       attachments: [],
       modelSelection,
       runtimeMode: thread.runtimeMode,
-      interactionMode: effectiveThreadInteractionModeForSettings(
-        thread.interactionMode,
-        serverConfig?.settings,
-      ),
+      interactionMode: effectiveThreadInteractionMode(thread.interactionMode),
       createdAt: metadata.createdAt,
     });
     return messageId;

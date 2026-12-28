@@ -1809,11 +1809,6 @@ export const ServerSettings = Schema.Struct({
     ),
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
-  /**
-   * Server-only switch for Gold Standard Mode. Off by default; omitted from client RPC
-   * patches and MCP tools so only editing the server settings file can enable it.
-   */
-  goldStandardEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
   guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
@@ -2633,7 +2628,6 @@ export const ServerSettingsPatch = Schema.Struct({
       threadId: ThreadId,
     }),
   ),
-  goldStandardEnabled: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
@@ -2757,7 +2751,6 @@ export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
   Struct.omit([
     "rememberCodexMcpToolApproval",
-    "goldStandardEnabled",
     "telemetryTier",
     "telemetryTierUpdatedAt",
     "defaultTheme",

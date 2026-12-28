@@ -7,7 +7,9 @@ import {
   type OrchestratorMcpRuntimeMode,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   interactionModeRank as contractInteractionModeRank,
+  isInteractionModeInheritedByChildren,
   type ProviderInteractionMode,
   type RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
@@ -29,7 +31,7 @@ export function runtimeModeRank(mode: RuntimeMode): number {
   }
 }
 
-/** How much an interaction mode allows: plan, then default / gold-standard. */
+/** How much an interaction mode allows: plan, then default. */
 export function interactionModeRank(mode: ProviderInteractionMode): number {
   return contractInteractionModeRank(mode);
 }
@@ -78,10 +80,8 @@ export function resolveRuntimeMode(
 }
 
 /**
- * The same, for interaction modes.
- * Delegated children of a `gold-standard` parent default to `"default"` unless
- * `"gold-standard"` is explicitly requested, so scouts and route judges do not
- * recursively inherit Gold Standard Mode (B6).
+ * The same, for interaction modes. Non-inheritable modes step down to `"default"`
+ * unless explicitly requested by the caller.
  */
 export function resolveInteractionMode(
   parentMode: ProviderInteractionMode,
@@ -89,9 +89,9 @@ export function resolveInteractionMode(
 ): Effect.Effect<ProviderInteractionMode, OrchestratorMcpFailure> {
   const resolved =
     requested === undefined || requested === "inherit"
-      ? parentMode === "gold-standard"
-        ? "default"
-        : parentMode
+      ? isInteractionModeInheritedByChildren(parentMode)
+        ? parentMode
+        : DEFAULT_PROVIDER_INTERACTION_MODE
       : requested;
   return interactionModeRank(resolved) > interactionModeRank(parentMode)
     ? Effect.fail(

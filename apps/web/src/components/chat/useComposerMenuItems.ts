@@ -1,4 +1,4 @@
-import { deriveGoldStandardSlashCommandItems } from "@t3tools/client-runtime/interaction-mode";
+import { interactionModeUi } from "./interactionModeUi";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { msg, useGT, useMessages } from "gt-react";
 import {
@@ -43,7 +43,6 @@ import {
   type EnvironmentQueryTarget,
 } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
-import { serverEnvironment } from "~/state/server";
 import { useComposerPathSearch, useDebouncedValue, useThreadSearch } from "~/state/queries";
 import { rankPullRequestMatches } from "../pullRequest/pullRequestList.logic";
 import type { ComposerCommandItem } from "./ComposerCommandMenu";
@@ -65,7 +64,6 @@ const SIDE_COMMAND_DESCRIPTION = msg("Ask a side question in a new side chat");
 const BTW_COMMAND_DESCRIPTION = msg("Same as /side");
 const FORK_COMMAND_DESCRIPTION = msg("Fork from the last response");
 const CLEAR_COMMAND_DESCRIPTION = msg("Start a fresh session; earlier messages stay visible");
-const GOLD_COMMAND_DESCRIPTION = msg("Toggle Gold Standard verification mode for this thread");
 const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>> =
   [];
 
@@ -151,7 +149,6 @@ export function useComposerMenuItems({
   const environmentIdentities = useEnvironmentIdentities();
   const environmentMachines = useEnvironmentMachines();
   const offersMachines = useAtomValue(offersLinkedEnvironmentsAtom(environmentId));
-  const serverSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const workspaceEntries = useComposerPathSearch(
     {
       environmentId,
@@ -339,16 +336,7 @@ export function useComposerMenuItems({
               },
             ] as const)
           : []),
-        ...deriveGoldStandardSlashCommandItems({
-          settings: serverSettings,
-          item: {
-            id: "slash:gold",
-            type: "slash-command" as const,
-            command: "gold" as const,
-            label: "/gold",
-            description: messages(GOLD_COMMAND_DESCRIPTION),
-          },
-        }),
+        ...interactionModeUi.extraModeSlashCommandItems(messages),
       ] satisfies ReadonlyArray<Extract<ComposerCommandItem, { type: "slash-command" }>>;
       const slashMenuSkills = getProviderSkillsForSlashMenu(
         selectedProviderSkills,

@@ -1,10 +1,9 @@
-import { effectiveThreadInteractionModeForSettings } from "@t3tools/client-runtime/interaction-mode";
+import { effectiveThreadInteractionMode } from "@t3tools/client-runtime/interaction-mode";
 import type { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import type { ServerSettings } from "@t3tools/contracts/settings";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 
 export interface QueuedNewChatStartTurnSource {
@@ -33,14 +32,10 @@ export function buildQueuedNewChatStartTurnInput(input: {
     readonly worktreePath: string | null;
   };
   readonly uploadedReferences: ReadonlyArray<ChatAttachment>;
-  readonly serverSettings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined;
 }) {
-  const { chat, workspace, uploadedReferences, serverSettings } = input;
+  const { chat, workspace, uploadedReferences } = input;
   const isWorktree = workspace.workspaceMode === "worktree";
-  const interactionMode = effectiveThreadInteractionModeForSettings(
-    chat.interactionMode,
-    serverSettings,
-  );
+  const interactionMode = effectiveThreadInteractionMode(chat.interactionMode);
   return {
     commandId: chat.commandId,
     creationSource: "mobile" as const,

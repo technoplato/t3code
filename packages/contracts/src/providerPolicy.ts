@@ -6,6 +6,11 @@ import {
 import * as Schema from "effect/Schema";
 
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  interactionModes,
+  makeInteractionModePolicy,
+} from "./interactionModes.ts";
 
 export const ProviderApprovalPolicy = Schema.Literals([
   "untrusted",
@@ -42,23 +47,20 @@ const RUNTIME_MODE_RANK: Record<RuntimeMode, number> = {
 export const isRuntimeModeAbove = (mode: RuntimeMode, ceiling: RuntimeMode | undefined): boolean =>
   ceiling !== undefined && RUNTIME_MODE_RANK[mode] > RUNTIME_MODE_RANK[ceiling];
 
-export const ProviderInteractionMode = Schema.Literals(["default", "plan", "gold-standard"]);
+const interactionModePolicy = makeInteractionModePolicy(interactionModes);
+
+export const ProviderInteractionMode = interactionModePolicy.schema;
 export type ProviderInteractionMode = typeof ProviderInteractionMode.Type;
-export const DEFAULT_PROVIDER_INTERACTION_MODE: ProviderInteractionMode = "default";
+export { DEFAULT_PROVIDER_INTERACTION_MODE };
+export const ALLOWED_PI_INTERACTION_MODES = interactionModePolicy.allowedPiModes;
+export const isOfferedInteractionMode = interactionModePolicy.isOfferedMode;
+export const isInteractionModeInheritedByChildren = interactionModePolicy.isInheritedByChildren;
 
-const INTERACTION_MODE_RANK: Record<ProviderInteractionMode, number> = {
-  plan: 0,
-  default: 1,
-  "gold-standard": 1,
-};
-
-/** How much an interaction mode permits: read-only plan (0), full execution default / gold-standard (1). */
-export const interactionModeRank = (mode: ProviderInteractionMode): number =>
-  INTERACTION_MODE_RANK[mode];
+/** How much an interaction mode permits: read-only plan (0), full execution default (1). */
+export const interactionModeRank = interactionModePolicy.interactionModeRank;
 
 /** Whether `mode` allows full execution (everything except read-only `plan` mode). */
-export const isExecutableInteractionMode = (mode: ProviderInteractionMode): boolean =>
-  INTERACTION_MODE_RANK[mode] >= INTERACTION_MODE_RANK.default;
+export const isExecutableInteractionMode = interactionModePolicy.isExecutableInteractionMode;
 
 export const ProviderRequestKind = Schema.Literals([
   "command",

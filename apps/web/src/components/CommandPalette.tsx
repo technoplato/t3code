@@ -1,4 +1,4 @@
-import { deriveGoldStandardCommandPaletteItems } from "@t3tools/client-runtime/interaction-mode";
+import { interactionModeUi } from "./chat/interactionModeUi";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -64,7 +64,6 @@ import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   AppWindowIcon,
   ArrowLeftIcon,
-  BadgeCheckIcon,
   BotIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
@@ -2158,18 +2157,10 @@ function OpenCommandPaletteDialog(props: {
       },
     });
     actionItems.push(
-      ...deriveGoldStandardCommandPaletteItems({
-        toggleGoldStandard: getDesktopChatControl()?.toggleGoldStandard,
-        item: {
-          kind: "action" as const,
-          value: "action:toggle-gold-standard",
-          searchTerms: ["gold standard", "gold", "verify", "audit", "interaction mode", "toggle"],
-          title: gt`Toggle Gold Standard mode`,
-          icon: <BadgeCheckIcon className={ITEM_ICON_CLASS} />,
-          run: async () => {
-            getDesktopChatControl()?.toggleGoldStandard?.();
-          },
-        },
+      ...interactionModeUi.extraModeCommandPaletteActions({
+        iconClassName: ITEM_ICON_CLASS,
+        toggleInteractionMode: getDesktopChatControl()?.toggleInteractionMode,
+        resolve: messages,
       }),
     );
     actionItems.push({

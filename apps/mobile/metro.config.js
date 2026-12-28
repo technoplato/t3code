@@ -4,6 +4,10 @@ const { pathToFileURL } = require("node:url");
 const { getDefaultConfig } = require("expo/metro-config");
 const { withUniwindConfig } = require("uniwind/metro");
 const extraThemes = require("./generated-uniwind-theme-names.json");
+const {
+  classifyForbiddenShippingModule,
+  formatForbiddenShippingError,
+} = require("../../scripts/lib/shippingBoundary.ts");
 
 /** @type {import("expo/metro-config").MetroConfig} */
 const config = getDefaultConfig(__dirname);
@@ -20,8 +24,33 @@ const generatedDeviceStreamRoot = path.join(__dirname, ".generated", "device-str
 const generatedPreviewStreamRoot = path.join(__dirname, ".generated", "preview-stream");
 
 config.watchFolders = [...new Set([...(config.watchFolders ?? []), workspaceRoot])];
+const upstreamResolveRequest = config.resolver?.resolveRequest;
 config.resolver = {
   ...config.resolver,
+  resolveRequest(context, moduleName, platform) {
+    const specifierReason = classifyForbiddenShippingModule(moduleName);
+    if (specifierReason !== null) {
+      throw new Error(
+        formatForbiddenShippingError(moduleName, specifierReason, context.originModulePath),
+      );
+    }
+    const resolution = upstreamResolveRequest
+      ? upstreamResolveRequest(context, moduleName, platform)
+      : context.resolveRequest(context, moduleName, platform);
+    if (resolution && resolution.type === "sourceFile" && typeof resolution.filePath === "string") {
+      const resolvedReason = classifyForbiddenShippingModule(resolution.filePath);
+      if (resolvedReason !== null) {
+        throw new Error(
+          formatForbiddenShippingError(
+            resolution.filePath,
+            resolvedReason,
+            context.originModulePath,
+          ),
+        );
+      }
+    }
+    return resolution;
+  },
   blockList: [
     ...(Array.isArray(config.resolver?.blockList)
       ? config.resolver.blockList

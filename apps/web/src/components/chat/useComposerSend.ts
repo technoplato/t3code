@@ -1,7 +1,8 @@
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
+import { resolveInteractionModePromptSubmission } from "@t3tools/client-runtime/interaction-mode";
+import { interactionModeUi } from "./interactionModeUi";
 
 import {
   isClearComposerCommand,
@@ -257,7 +258,6 @@ interface ComposerSendInput {
   readonly phase: SessionPhase;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
-  readonly goldStandardEnabled?: boolean | undefined;
   readonly onInteractionModeChange?: ((mode: ProviderInteractionMode) => void) | undefined;
   readonly sendEnvMode: DraftThreadEnvMode;
   /** Tracked repositories a new worktree takes; undefined leaves the choice to the server. */
@@ -366,7 +366,6 @@ export function useComposerSend(input: ComposerSendInput) {
     phase,
     runtimeMode,
     interactionMode,
-    goldStandardEnabled,
     onInteractionModeChange,
     sendEnvMode,
     worktreeRepositories,
@@ -971,10 +970,9 @@ export function useComposerSend(input: ComposerSendInput) {
         composerThreadContexts.length +
         composerEnvironmentContexts.length,
     });
-    const goldSubmission = resolveGoldStandardPromptSubmission({
+    const modeSubmission = resolveInteractionModePromptSubmission({
       text: draftPrompt,
       currentMode: interactionMode,
-      goldStandardEnabled,
       hasAttachmentsOrContext:
         composerImages.length > 0 ||
         composerFiles.length > 0 ||
@@ -984,30 +982,30 @@ export function useComposerSend(input: ComposerSendInput) {
         composerThreadContexts.length > 0 ||
         composerEnvironmentContexts.length > 0,
     });
-    if (goldSubmission.kind === "toggle-only") {
-      const nextMode = goldSubmission.nextMode;
+    if (modeSubmission.kind === "toggle-only") {
+      const nextMode = modeSubmission.nextMode;
       onInteractionModeChange?.(nextMode);
       clearComposerDraftContent(composerDraftTarget);
       writeToEditor("");
-      toastManager.add(
-        stackedThreadToast({
-          type: "info",
-          title:
-            nextMode === "gold-standard"
-              ? m(msg("Gold Standard mode enabled"))
-              : m(msg("Gold Standard mode turned off")),
-        }),
-      );
+      const toastTitle = interactionModeUi.extraModeToggleToastTitle(nextMode, m);
+      if (toastTitle !== null) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "info",
+            title: toastTitle,
+          }),
+        );
+      }
       return;
     }
     const effectiveInteractionMode: ProviderInteractionMode =
-      goldSubmission.kind === "send" ? goldSubmission.interactionMode : interactionMode;
-    if (goldSubmission.kind === "send" && goldSubmission.modeChanged) {
+      modeSubmission.kind === "send" ? modeSubmission.interactionMode : interactionMode;
+    if (modeSubmission.kind === "send" && modeSubmission.modeChanged) {
       onInteractionModeChange?.(effectiveInteractionMode);
     }
     const effectivePromptForSend =
-      goldSubmission.kind === "send" && goldSubmission.text !== draftPrompt
-        ? withReplyReference(goldSubmission.text, replyTo)
+      modeSubmission.kind === "send" && modeSubmission.text !== draftPrompt
+        ? withReplyReference(modeSubmission.text, replyTo)
         : promptForSend;
     const feedbackCommand =
       ctxSelectedProvider === "codex" &&

@@ -3,7 +3,6 @@ import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";
 
-import { withGoldStandardClientBuildEnabled } from "../../testkit/goldStandardClientBuildGate.ts";
 import { resumeThread } from "./resumeThread.ts";
 
 const runId = RunId.make("run-limited");
@@ -80,46 +79,5 @@ describe("resumeThread", () => {
     await resumeThread({ ...base, resumableRunId: null, queueHeld: true });
 
     expect(calls.map((call) => call.command)).toEqual(["resumeQueue"]);
-  });
-
-  it("downgrades a stale gold-standard interactionMode to default while off and preserves plan", async () => {
-    const { calls, base } = setup();
-    await resumeThread({
-      ...base,
-      interactionMode: "gold-standard",
-      resumableRunId: runId,
-      queueHeld: false,
-    });
-
-    expect(calls.map((call) => call.command)).toEqual(["startTurn"]);
-    expect(calls[0]?.input).toMatchObject({ interactionMode: "default" });
-
-    const storedGold = setup();
-    await resumeThread({
-      ...storedGold.base,
-      thread: { ...storedGold.base.thread, interactionMode: "gold-standard" },
-      interactionMode: "gold-standard",
-      resumableRunId: runId,
-      queueHeld: false,
-    });
-    expect(storedGold.calls.map((call) => call.command)).toEqual([
-      "setInteractionMode",
-      "startTurn",
-    ]);
-    expect(storedGold.calls[0]?.input).toMatchObject({ interactionMode: "default" });
-    expect(storedGold.calls[1]?.input).toMatchObject({ interactionMode: "default" });
-
-    // Key 2 proof (G11): even with client build gate enabled, goldStandardEnabled false still downgrades.
-    await withGoldStandardClientBuildEnabled(true, async () => {
-      const key2 = setup();
-      await resumeThread({
-        ...key2.base,
-        interactionMode: "gold-standard",
-        goldStandardEnabled: false,
-        resumableRunId: runId,
-        queueHeld: false,
-      });
-      expect(key2.calls[0]?.input).toMatchObject({ interactionMode: "default" });
-    });
   });
 });

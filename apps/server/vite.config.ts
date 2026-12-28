@@ -3,9 +3,14 @@ import "vite-plus/test/config";
 import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
-import { defineConfig, mergeConfig } from "vite-plus";
+import { mergeConfig, type UserConfig } from "vite-plus";
 
 import baseConfig from "../../vite.config.ts";
+import {
+  createInteractionModeOnTestPlugin,
+  ON_SIDE_TEST_GLOBS,
+} from "../../scripts/lib/interactionModeTestOptIn.ts";
+import { createForbidShippingBoundaryPlugin } from "../../scripts/lib/shippingBoundary.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
 import rootPackageJson from "../../package.json" with { type: "json" };
@@ -85,196 +90,167 @@ const packExecutableTargets = packExecutableTarget
 
 // The root config's `projects` route repo-root runs to package configs,
 // including this one. Inheriting them would make this config a container.
-const { projects: _rootTestProjects, ...baseTestConfig } = baseConfig.test ?? {};
+const {
+  projects: _rootTestProjects,
+  include: _rootTestInclude,
+  ...baseTestConfig
+} = baseConfig.test ?? {};
 // Workspace cache configuration is invalid on a package config.
 const { run: _rootRunConfig, ...basePackageConfig } = baseConfig;
 
-const goldStandardTestGatePath = NodePath.join(
-  import.meta.dirname,
-  "testkit/goldStandardBuildGate.ts",
-);
-const goldStandardProdGatePath = NodePath.join(
-  import.meta.dirname,
-  "src/goldStandard/goldStandardBuildGate.prod.ts",
-);
-const forbiddenShippingTestModulePattern =
-  /(?:^|\/)(?:testkit|__tests__|testUtils)\/|\.(?:test|spec|testkit|test-support)\.[cm]?[jt]sx?$/;
+const serverProjectTestConfig = {
+  // Parallel sqlite/git/worktree/orchestration tests introduce load-sensitive flakes.
+  fileParallelism: false,
+  setupFiles: ["./src/testUtils/gitConfig.setup.ts", "./src/testUtils/managedServiceEnv.setup.ts"],
+  hookTimeout: 120_000,
+  testTimeout: 120_000,
+};
 
-export default mergeConfig(
-  { ...basePackageConfig, test: baseTestConfig },
-  defineConfig({
-    ...(process.env.VITEST === "true"
-      ? {
-          plugins: [
-            {
-              name: "t3code:vitest-gold-standard-gate",
-              enforce: "pre",
-              resolveId(source, importer) {
-                if (!importer) return null;
-                if (
-                  source.endsWith("goldStandardBuildGate.prod.ts") &&
-                  NodePath.resolve(NodePath.dirname(importer), source) ===
-                    goldStandardProdGatePath &&
-                  NodePath.basename(importer) === "GoldStandardGate.ts"
-                ) {
-                  return goldStandardTestGatePath;
-                }
-                return null;
+export default mergeConfig({ ...basePackageConfig, test: baseTestConfig }, {
+  run: {
+    tasks: {
+      build: {
+        command: "node scripts/cli.ts build",
+        dependsOn: ["@t3tools/web#build"],
+        cache: false,
+      },
+    },
+  },
+  pack: {
+    plugins: [
+      createForbidShippingBoundaryPlugin(),
+      {
+        // Every server module reads its version from this manifest import.
+        name: "t3code:build-version",
+        load(id) {
+          if (NodePath.resolve(id) !== serverManifestPath) return;
+          return {
+            code: JSON.stringify({ ...packageJson, version: buildVersion }),
+            moduleType: "json",
+          };
+        },
+      },
+      {
+        // The web client beside the bundle already ships these engines.
+        name: "t3code:office-engines",
+        transform: {
+          filter: { id: /@betteroffice/, code: /_bg\.wasm/ },
+          handler: (source) => ({
+            map: null,
+            code: source.replaceAll(
+              /new URL\("\.\/generated\/(?:edit\/)?((?:docx_edit|pptx_wasm|xlsx_wasm)_bg)\.wasm",import\.meta\.url\)/g,
+              (_, engine: string) => {
+                bundledOfficeEngines.add(engine);
+                const assets = 'new URL("./client/assets/",import.meta.url)';
+                return `new URL(process.getBuiltinModule("node:fs").readdirSync(${assets}).find((name)=>name.startsWith("${engine}-")),${assets})`;
               },
+            ),
+          }),
+        },
+        buildEnd() {
+          if (!packBootstrap && bundledOfficeEngines.size !== 3)
+            this.error("BetterOffice changed how it locates its engines.");
+        },
+      },
+    ],
+    // SEA embeds one entry; expose the workers as hidden subcommands.
+    // Desktop precompiles server.mjs. Shared chunks can also be named server-<hash>.mjs.
+    entry: packBootstrap
+      ? ["src/bin.ts"]
+      : packExecutable
+        ? ["src/binMain.ts"]
+        : ["src/bin.ts", "src/claude-history-worker.ts", "src/server.ts"],
+    outDir: packBootstrap ? "dist-exe" : packExecutable ? cliAssetDir : "dist",
+    sourcemap: !packExecutable,
+    // V8 keeps every loaded module's source resident.
+    minify: true,
+    clean: true,
+    outputOptions: {
+      // One non-ASCII character makes V8 store a chunk's whole source as UTF-16.
+      charset: "ascii",
+      keepNames: true,
+      // The SEA main can only resolve built-ins; bin.ts serves the CLI's chunks from SEA assets.
+      ...(packBootstrap ? { codeSplitting: false } : {}),
+    },
+    ...(packBootstrap
+      ? {
+          exe: {
+            fileName: "t3",
+            outDir: "dist-exe",
+            ...(packExecutableTargets ? { targets: packExecutableTargets } : {}),
+            // Node SEA useCodeCache breaks import(), which the server needs.
+            seaConfig: {
+              useCodeCache: false,
+              // The bootstrap loads the embedded CLI with require(esm).
+              execArgv: ["--require-module"],
+              assets: cliAssets(cliAssetDir),
             },
-          ],
+          },
         }
       : {}),
-    run: {
-      tasks: {
-        build: {
-          command: "node scripts/cli.ts build",
-          dependsOn: ["@t3tools/web#build"],
-          cache: false,
-        },
-      },
+    // jsonc-parser's UMD main requires its own files at runtime, which the bundle cannot follow.
+    alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
+    deps: {
+      // alwaysBundle=false has no opinion; neverBundle must retain transitive native acceleration.
+      alwaysBundle: shouldBundleCliDependency,
+      neverBundle: (id: string) =>
+        (packBootstrap && id === "./binMain.ts") || isExternalCliDependency(id),
+      onlyBundle: false,
     },
-    pack: {
-      plugins: [
-        {
-          // Refuse bundling any test/testkit module or GoldStandardBuildGate test layer.
-          name: "t3code:forbid-gold-standard-test-gate",
-          resolveId(source, importer) {
-            const normalized = source.replaceAll("\\", "/");
-            if (forbiddenShippingTestModulePattern.test(normalized)) {
-              this.error(
-                `Shipping bundle must not import test/testkit module "${source}" (from ${importer ?? "entry"}).`,
-              );
-            }
-            return null;
-          },
-          load(id) {
-            const normalized = id.replaceAll("\\", "/");
-            if (forbiddenShippingTestModulePattern.test(normalized)) {
-              this.error(`Shipping bundle must not load test/testkit module "${id}".`);
-            }
-            return null;
-          },
-        },
-        {
-          // Every server module reads its version from this manifest import.
-          name: "t3code:build-version",
-          load(id) {
-            if (NodePath.resolve(id) !== serverManifestPath) return;
-            return {
-              code: JSON.stringify({ ...packageJson, version: buildVersion }),
-              moduleType: "json",
-            };
-          },
-        },
-        {
-          // The web client beside the bundle already ships these engines.
-          name: "t3code:office-engines",
-          transform: {
-            filter: { id: /@betteroffice/, code: /_bg\.wasm/ },
-            handler: (source) => ({
-              map: null,
-              code: source.replaceAll(
-                /new URL\("\.\/generated\/(?:edit\/)?((?:docx_edit|pptx_wasm|xlsx_wasm)_bg)\.wasm",import\.meta\.url\)/g,
-                (_, engine: string) => {
-                  bundledOfficeEngines.add(engine);
-                  const assets = 'new URL("./client/assets/",import.meta.url)';
-                  return `new URL(process.getBuiltinModule("node:fs").readdirSync(${assets}).find((name)=>name.startsWith("${engine}-")),${assets})`;
-                },
-              ),
-            }),
-          },
-          buildEnd() {
-            if (!packBootstrap && bundledOfficeEngines.size !== 3)
-              this.error("BetterOffice changed how it locates its engines.");
-          },
-        },
-      ],
-      // SEA embeds one entry; expose the workers as hidden subcommands.
-      // Desktop precompiles server.mjs. Shared chunks can also be named server-<hash>.mjs.
-      entry: packBootstrap
-        ? ["src/bin.ts"]
-        : packExecutable
-          ? ["src/binMain.ts"]
-          : ["src/bin.ts", "src/claude-history-worker.ts", "src/server.ts"],
-      outDir: packBootstrap ? "dist-exe" : packExecutable ? cliAssetDir : "dist",
-      sourcemap: !packExecutable,
-      // V8 keeps every loaded module's source resident.
-      minify: true,
-      clean: true,
-      outputOptions: {
-        // One non-ASCII character makes V8 store a chunk's whole source as UTF-16.
-        charset: "ascii",
-        keepNames: true,
-        // The SEA main can only resolve built-ins; bin.ts serves the CLI's chunks from SEA assets.
-        ...(packBootstrap ? { codeSplitting: false } : {}),
-      },
-      ...(packBootstrap
-        ? {
-            exe: {
-              fileName: "t3",
-              outDir: "dist-exe",
-              ...(packExecutableTargets ? { targets: packExecutableTargets } : {}),
-              // Node SEA useCodeCache breaks import(), which the server needs.
-              seaConfig: {
-                useCodeCache: false,
-                // The bootstrap loads the embedded CLI with require(esm).
-                execArgv: ["--require-module"],
-                assets: cliAssets(cliAssetDir),
-              },
-            },
-          }
-        : {}),
-      // jsonc-parser's UMD main requires its own files at runtime, which the bundle cannot follow.
-      alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
-      deps: {
-        // alwaysBundle=false has no opinion; neverBundle must retain transitive native acceleration.
-        alwaysBundle: shouldBundleCliDependency,
-        neverBundle: (id: string) =>
-          (packBootstrap && id === "./binMain.ts") || isExternalCliDependency(id),
-        onlyBundle: false,
-      },
-      banner: {
-        js: "#!/usr/bin/env node\n",
-      },
-      define: {
-        __T3CODE_SERVER_ASSETS__: JSON.stringify(serverAssets),
-        __T3CODE_PI_MCP_EXTENSION__: JSON.stringify(
-          NodeFS.readFileSync(
-            new URL("../../packages/provider-pi/src/server/mcpExtension.ts", import.meta.url),
-            "utf8",
-          ),
-        ),
-        __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
-        __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),
-        __T3CODE_BUILD_RELAY_URL__: JSON.stringify(repoEnv.T3CODE_RELAY_URL?.trim() ?? ""),
-        __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
-          repoEnv.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() ?? "",
-        ),
-        __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: JSON.stringify(
-          repoEnv.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() ?? "",
-        ),
-        __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__: JSON.stringify(
-          repoEnv.T3CODE_RELAY_CLIENT_OTLP_TRACES_URL?.trim() ?? "",
-        ),
-        __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__: JSON.stringify(
-          repoEnv.T3CODE_RELAY_CLIENT_OTLP_TRACES_DATASET?.trim() ?? "",
-        ),
-        __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__: JSON.stringify(
-          repoEnv.T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN?.trim() ?? "",
-        ),
-      },
+    banner: {
+      js: "#!/usr/bin/env node\n",
     },
-    test: {
-      // Parallel sqlite/git/worktree/orchestration tests introduce load-sensitive flakes.
-      fileParallelism: false,
-      sequence: { sequencer: WeightedShardSequencer },
-      setupFiles: [
-        "./src/testUtils/gitConfig.setup.ts",
-        "./src/testUtils/managedServiceEnv.setup.ts",
-      ],
-      hookTimeout: 120_000,
-      testTimeout: 120_000,
+    define: {
+      __T3CODE_SERVER_ASSETS__: JSON.stringify(serverAssets),
+      __T3CODE_PI_MCP_EXTENSION__: JSON.stringify(
+        NodeFS.readFileSync(
+          new URL("../../packages/provider-pi/src/server/mcpExtension.ts", import.meta.url),
+          "utf8",
+        ),
+      ),
+      __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
+      __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),
+      __T3CODE_BUILD_RELAY_URL__: JSON.stringify(repoEnv.T3CODE_RELAY_URL?.trim() ?? ""),
+      __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
+        repoEnv.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() ?? "",
+      ),
+      __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: JSON.stringify(
+        repoEnv.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() ?? "",
+      ),
+      __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__: JSON.stringify(
+        repoEnv.T3CODE_RELAY_CLIENT_OTLP_TRACES_URL?.trim() ?? "",
+      ),
+      __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__: JSON.stringify(
+        repoEnv.T3CODE_RELAY_CLIENT_OTLP_TRACES_DATASET?.trim() ?? "",
+      ),
+      __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__: JSON.stringify(
+        repoEnv.T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN?.trim() ?? "",
+      ),
     },
-  }),
-);
+  },
+  test: {
+    ...serverProjectTestConfig,
+    sequence: { sequencer: WeightedShardSequencer },
+    projects: [
+      {
+        extends: true,
+        test: {
+          ...serverProjectTestConfig,
+          name: "t3",
+          include: ["**/*.{test,spec,story}.?(c|m)[jt]s?(x)"],
+          exclude: [...(baseTestConfig.exclude ?? []), ...ON_SIDE_TEST_GLOBS],
+        },
+      },
+      {
+        extends: true,
+        plugins: [createInteractionModeOnTestPlugin()],
+        test: {
+          ...serverProjectTestConfig,
+          name: "t3-on-side",
+          include: [...ON_SIDE_TEST_GLOBS],
+          exclude: [...(baseTestConfig.exclude ?? []), "**/*.p3.test.*"],
+        },
+      },
+    ],
+  },
+} satisfies UserConfig);

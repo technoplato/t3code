@@ -38,10 +38,8 @@ import * as Stream from "effect/Stream";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import {
-  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
-  T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
+import { interactionModeInstructions } from "@t3tools/provider-core/server/interactionModeInstructions";
+import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalog.ts";
 import {
@@ -2154,6 +2152,10 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               (root) => museCanonicalPath(root).pipe(Effect.flatMap(museWorkspaceRoot)),
             );
             yield* turnInput.onPromptOffer ?? Effect.void;
+            const extraModeInstruction = interactionModeInstructions.instructionsForMode(
+              turnInput.runtimePolicy.interactionMode,
+              hasT3Mcp,
+            );
             const result = yield* request(
               "turn/start",
               {
@@ -2169,8 +2171,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                         runtimePolicy: turnInput.runtimePolicy,
                       }) +
                       (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : "") +
-                      (turnInput.runtimePolicy.interactionMode === "gold-standard"
-                        ? `\n\n${T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS.trim()}\n`
+                      (extraModeInstruction !== undefined
+                        ? `\n\n${extraModeInstruction.trim()}\n`
                         : ""),
                   },
                   ...parts,

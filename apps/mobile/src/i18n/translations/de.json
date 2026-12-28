@@ -698,7 +698,6 @@
   "7c8d8879807f87f4": "Weniger anzeigen",
   "31339673e5f0d894": "Mehr anzeigen",
   "9102cb0042528fe0": "Laufzeit",
-  "25723d8b2c2af9ca": "Goldstandard",
   "7ea4418c69b344ce": "Optionen",
   "3affeaee1763fbcb": "Favoriten",
   "64f1aeaf473ec492": "Keine passenden Modelle",
@@ -8837,11 +8836,5 @@
   "2e1f219f89af6dcc": "Im Thread ausklappen",
   "173977c2919a9f16": "Im Thread einklappen",
   "dd7607c79b903343": "Denkprozesse ausblenden, als einzeilige Vorschau einklappen oder automatisch öffnen. Kann auch pro Thread über das Titelmenü überschrieben werden.",
-  "611434a264b1ce8a": "Steuere, wie hoch ausgeklappte Denk- und Werkzeug-Scrollbereiche werden. Wähle Vollständig, um alles direkt ohne inneren Scrollbereich zu lesen.",
-  "c171edb0636c5ca6": "Goldstandard-Modus aktiviert",
-  "f7f7f68318a9a228": "Goldstandard-Modus deaktiviert",
-  "5db3a727b29bcb8d": "Goldstandard · Ungeprüft",
-  "0321d4553e2560af": "Goldstandard · Verifiziert",
-  "2bad02b5dd4c3cb1": "Goldstandard · Aktiv",
-  "897366a7cbed6a3a": "Schritt endete ohne verifizierten Goldstandard-Lauf"
+  "611434a264b1ce8a": "Steuere, wie hoch ausgeklappte Denk- und Werkzeug-Scrollbereiche werden. Wähle Vollständig, um alles direkt ohne inneren Scrollbereich zu lesen."
 }

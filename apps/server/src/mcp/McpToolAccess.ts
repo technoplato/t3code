@@ -471,11 +471,8 @@ const linksUnavailable = new OrchestratorMcpFailure({
   message: "This environment cannot reach linked environments.",
 });
 
-const THREAD_ONLY = new Set<unknown>([
-  McpInvocationContext.hiddenFromOutsideClients,
-  McpInvocationContext.hiddenWithoutBackgroundWait,
-  McpInvocationContext.goldStandardThreadsOnly,
-]);
+const isThreadOnlyEnabledWhen = (gate: unknown): boolean =>
+  McpInvocationContext.isThreadOnlyGate(gate);
 
 /**
  * Every tool that takes a linked environment runs there the same way: its
@@ -497,7 +494,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     const remote = remoteCheckOf(declaration);
     if (
       remote === undefined &&
-      !THREAD_ONLY.has(Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen))
+      !isThreadOnlyEnabledWhen(Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen))
     )
       return yield* Effect.die(
         `${name} acts as its calling thread, so outside clients must not be offered it.`,

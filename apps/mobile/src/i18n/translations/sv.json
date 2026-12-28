@@ -698,7 +698,6 @@
   "7c8d8879807f87f4": "Visa färre",
   "31339673e5f0d894": "Visa fler",
   "9102cb0042528fe0": "Körläge",
-  "25723d8b2c2af9ca": "Guldstandard",
   "7ea4418c69b344ce": "Alternativ",
   "3affeaee1763fbcb": "Favoriter",
   "64f1aeaf473ec492": "Inga matchande modeller",
@@ -8437,11 +8436,5 @@
   "2e1f219f89af6dcc": "Expandera i tråden",
   "173977c2919a9f16": "Fäll ihop i tråden",
   "dd7607c79b903343": "Dölj tankespår, visa ihopfällda enradsförhandsvisningar eller öppna dem automatiskt. Kan även åsidosättas per tråd från titelmenyn.",
-  "611434a264b1ce8a": "Styr hur höga expanderade rullningsrutor för tänkande och verktygsanrop blir. Välj Full för att läsa direkt i flödet utan inre rullningsruta.",
-  "c171edb0636c5ca6": "Guldstandardläge aktiverat",
-  "f7f7f68318a9a228": "Guldstandardläge avstängt",
-  "5db3a727b29bcb8d": "Guldstandard · Overifierad",
-  "0321d4553e2560af": "Guldstandard · Verifierad",
-  "2bad02b5dd4c3cb1": "Guldstandard · Aktiv",
-  "897366a7cbed6a3a": "Turen avslutades utan en verifierad Guldstandardkörning"
+  "611434a264b1ce8a": "Styr hur höga expanderade rullningsrutor för tänkande och verktygsanrop blir. Välj Full för att läsa direkt i flödet utan inre rullningsruta."
 }

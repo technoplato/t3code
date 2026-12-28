@@ -1,5 +1,4 @@
 import { describe, expect, it } from "@effect/vitest";
-import { withGoldStandardClientBuildEnabled } from "../../../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts";
 import { EnvironmentNotRegisteredError } from "@t3tools/client-runtime/connection";
 import { isTransportConnectionErrorMessage } from "@t3tools/client-runtime/errors";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
@@ -711,49 +710,5 @@ describe("thread outbox", () => {
         new EnvironmentNotRegisteredError({ environmentId: EnvironmentId.make("environment-1") }),
       ),
     ).toBe(true);
-  });
-
-  it("downgrades a stale gold-standard interactionMode to default in resolveQueuedThreadSettings while off and preserves plan", () => {
-    const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
-    const providers = [
-      { instanceId: codex.instanceId, showInteractionModeToggle: true, models: [] },
-    ];
-    const baseThread = {
-      modelSelection: codex,
-      runtimeMode: "full-access" as const,
-      interactionMode: "default" as const,
-    };
-    const msg = queuedMessage({ messageId: "gold-stale", createdAt: "2026-12-27T00:00:00.000Z" });
-
-    expect(
-      resolveQueuedThreadSettings(
-        { ...msg, interactionMode: "gold-standard" },
-        baseThread,
-        providers,
-      ).interactionMode,
-    ).toBe("default");
-    expect(
-      resolveQueuedThreadSettings(
-        msg,
-        { ...baseThread, interactionMode: "gold-standard" },
-        providers,
-      ).interactionMode,
-    ).toBe("default");
-    expect(
-      resolveQueuedThreadSettings({ ...msg, interactionMode: "plan" }, baseThread, providers)
-        .interactionMode,
-    ).toBe("plan");
-
-    // Key 2 proof (G12): even with client build gate enabled, goldStandardEnabled false still downgrades.
-    withGoldStandardClientBuildEnabled(true, () => {
-      expect(
-        resolveQueuedThreadSettings(
-          { ...msg, interactionMode: "gold-standard" },
-          baseThread,
-          providers,
-          false,
-        ).interactionMode,
-      ).toBe("default");
-    });
   });
 });

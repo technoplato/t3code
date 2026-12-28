@@ -6,7 +6,7 @@ import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as DateTime from "effect/DateTime";
@@ -39,7 +39,6 @@ function makeThread(input: {
   readonly now: DateTime.Utc;
   readonly worktreePath: string | null;
   readonly runtimeMode?: RuntimeMode;
-  readonly interactionMode?: ProviderInteractionMode;
 }): OrchestrationV2AppThread {
   const threadId = ThreadId.make("thread:runtime-policy");
   return {
@@ -51,7 +50,7 @@ function makeThread(input: {
     providerInstanceId,
     modelSelection,
     runtimeMode: input.runtimeMode ?? "full-access",
-    interactionMode: input.interactionMode ?? "default",
+    interactionMode: "default",
     branch: null,
     worktreePath: input.worktreePath,
     activeProviderThreadId: null,
@@ -362,57 +361,3 @@ it.layer(
     }),
   );
 });
-
-it.layer(layerWithPolicy(undefined, { settings: { goldStandardEnabled: true } }))(
-  "RuntimePolicyV2 Gold Standard two-key build gate",
-  (it) => {
-    it.effect(
-      "resolves stored gold-standard interactionMode to default when only settings has goldStandardEnabled true",
-      () =>
-        Effect.gen(function* () {
-          const policy = yield* RuntimePolicy.RuntimePolicyV2;
-          const resolved = yield* policy.resolve({
-            thread: makeThread({
-              now: yield* DateTime.now,
-              worktreePath: "/work",
-              interactionMode: "gold-standard",
-            }),
-            modelSelection,
-          });
-          assert.equal(resolved.interactionMode, "default");
-        }),
-    );
-
-    it.effect(
-      "layerEnforcingCeiling downgrades gold-standard interactionMode to default while build gate is off",
-      () =>
-        Effect.gen(function* () {
-          const basePolicy = Layer.succeed(RuntimePolicy.RuntimePolicyV2, {
-            resolve: ({ thread }) =>
-              Effect.succeed({
-                runtimeMode: thread.runtimeMode,
-                interactionMode: thread.interactionMode,
-                cwd: thread.worktreePath ?? "/work",
-              }),
-          });
-          const policy = yield* RuntimePolicy.RuntimePolicyV2.pipe(
-            Effect.provide(
-              RuntimePolicy.layerEnforcingCeiling.pipe(
-                Layer.provide(basePolicy),
-                Layer.provide(ServerSettings.layerTest({ goldStandardEnabled: true })),
-              ),
-            ),
-          );
-          const resolved = yield* policy.resolve({
-            thread: makeThread({
-              now: yield* DateTime.now,
-              worktreePath: "/work",
-              interactionMode: "gold-standard",
-            }),
-            modelSelection,
-          });
-          assert.equal(resolved.interactionMode, "default");
-        }),
-    );
-  },
-);

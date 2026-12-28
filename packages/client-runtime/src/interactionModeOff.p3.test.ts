@@ -38,8 +38,8 @@ describe("P3 — Client-runtime shipped off-side behavior (no swap)", () => {
 
   it("effective and send mode helpers never emit unoffered modes and treat slash command as plain text", () => {
     const rawUnoffered = GOLD_STANDARD_WIRE_MODE as never;
-    assert.strictEqual(effectiveThreadInteractionMode(rawUnoffered, true), "default");
-    assert.strictEqual(resolveUserSendInteractionMode(rawUnoffered, true), "default");
+    assert.strictEqual(effectiveThreadInteractionMode(rawUnoffered), "default");
+    assert.strictEqual(resolveUserSendInteractionMode(rawUnoffered), "default");
     assert.isString(GOLD_STANDARD_SLASH_COMMAND);
   });
 });

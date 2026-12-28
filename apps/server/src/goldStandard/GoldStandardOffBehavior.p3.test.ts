@@ -40,6 +40,8 @@ import { makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
+import { interactionModeRuntime } from "../interactionModeRuntime.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
 import * as Tool from "effect/ai/Tool";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -72,6 +74,9 @@ describe("P3 — Server shipped off-side behavior (no swap)", () => {
   it("codec decodes unoffered modes to default, fails non-strings listing only offered modes, and never encodes unoffered modes", () => {
     const decode = Schema.decodeUnknownSync(ProviderInteractionMode);
     const encode = Schema.encodeUnknownSync(ProviderInteractionMode);
+    const jsonCodec = Schema.toCodecJson(ProviderInteractionMode);
+    const decodeJson = Schema.decodeUnknownSync(jsonCodec);
+    const encodeJson = Schema.encodeUnknownSync(jsonCodec);
 
     assert.strictEqual(decode("default"), "default");
     assert.strictEqual(decode("plan"), "plan");
@@ -79,7 +84,14 @@ describe("P3 — Server shipped off-side behavior (no swap)", () => {
     assert.strictEqual(decode("future-mode-next"), "default");
     assert.strictEqual(decode(JSON.parse('"\\u0067old-standard"')), "default");
 
+    assert.strictEqual(decodeJson("default"), "default");
+    assert.strictEqual(decodeJson("plan"), "plan");
+    assert.strictEqual(decodeJson(GOLD_STANDARD_WIRE_MODE), "default");
+    assert.strictEqual(decodeJson("future-mode-next"), "default");
+    assert.strictEqual(decodeJson(JSON.parse('"\\u0067old-standard"')), "default");
+
     assert.throws(() => encode(GOLD_STANDARD_WIRE_MODE as never));
+    assert.throws(() => encodeJson(GOLD_STANDARD_WIRE_MODE as never));
 
     let errMsg = "";
     try {
@@ -326,4 +338,11 @@ describe("P3 — Server shipped off-side behavior (no swap)", () => {
         assert.strictEqual(afterAttemptEventRow?.payload_json, futureAttemptEventJson);
       }).pipe(Effect.provide(storageLayer)),
   );
+
+  it("shipped interactionModeRuntime returns Layer.empty and registers zero MCP tools", () => {
+    assert.strictEqual(
+      interactionModeRuntime.layerMcpTools(McpHttpServer.toolkitRegistration),
+      Layer.empty,
+    );
+  });
 });

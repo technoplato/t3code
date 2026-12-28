@@ -16,9 +16,11 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  isOfferedInteractionMode,
+} from "@t3tools/contracts/providerPolicy";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** The only MCP protocol version a T3 Code `/mcp` registers. */
@@ -168,8 +170,8 @@ const sanitizeOutgoingPeerValue = (value: unknown): unknown => {
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(record)) {
     const next =
-      key === "interactionMode" && entry === "gold-standard"
-        ? "default"
+      key === "interactionMode" && typeof entry === "string" && !isOfferedInteractionMode(entry)
+        ? DEFAULT_PROVIDER_INTERACTION_MODE
         : sanitizeOutgoingPeerValue(entry);
     if (next !== entry) changed = true;
     out[key] = next;
@@ -181,9 +183,6 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
-  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
-    yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
-  );
   // One MCP session per peer and address, reused across calls. The peer keeps
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
@@ -279,14 +278,13 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
-      const goldEnabled = yield* isGoldStandardEnabled;
-      const effectiveLimitInteractionMode =
-        !goldEnabled && input.limits.interactionMode === "gold-standard"
-          ? ("default" as const)
-          : input.limits.interactionMode;
-      const effectiveArguments = goldEnabled
-        ? input.arguments
-        : (sanitizeOutgoingPeerValue(input.arguments) as Record<string, unknown>);
+      const effectiveLimitInteractionMode = isOfferedInteractionMode(input.limits.interactionMode)
+        ? input.limits.interactionMode
+        : DEFAULT_PROVIDER_INTERACTION_MODE;
+      const effectiveArguments = sanitizeOutgoingPeerValue(input.arguments) as Record<
+        string,
+        unknown
+      >;
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${effectiveLimitInteractionMode}`,
       };

@@ -8,7 +8,6 @@ import * as Layer from "effect/Layer";
 
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
-import * as ProviderSessionTransitionPolicy from "./ProviderSessionTransitionPolicy.ts";
 import * as ProviderSwitch from "./ProviderSwitchService.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -192,43 +191,6 @@ it.effect(
         layerTest({ [currentInstanceId]: { continuationKey: "codex:account:primary" } }, () =>
           Effect.succeed({ type: "apply_on_next_turn" }),
         ),
-      ),
-    ),
-);
-
-it.effect(
-  "downgrades stored gold-standard interactionMode to default before deciding a provider switch while off",
-  () =>
-    Effect.gen(function* () {
-      const observed: Array<
-        Parameters<typeof ProviderSessionTransitionPolicy.decideProviderSessionTransition>[0]
-      > = [];
-      const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
-      const base = projection();
-      yield* service
-        .plan({
-          projection: {
-            ...base,
-            thread: {
-              ...base.thread,
-              interactionMode: "gold-standard",
-            },
-          },
-          targetModelSelection: { instanceId: currentInstanceId, model: "gpt-5.2-codex" },
-        })
-        .pipe(
-          Effect.provideService(ProviderSwitch.TransitionDecider, (input) => {
-            observed.push(input);
-            return ProviderSessionTransitionPolicy.decideProviderSessionTransition(input);
-          }),
-        );
-      const callInput = observed.at(-1);
-      assert.isDefined(callInput);
-      assert.equal(callInput!.current?.interactionMode, "default");
-      assert.equal(callInput!.target.interactionMode, "default");
-    }).pipe(
-      Effect.provide(
-        layerTest({ [currentInstanceId]: { continuationKey: "codex:account:primary" } }),
       ),
     ),
 );

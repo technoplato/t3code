@@ -1,9 +1,4 @@
 import {
-  GoldStandardError,
-  GoldStandardThreadQueryInput,
-  GoldStandardThreadRunResult,
-} from "./goldStandard.ts";
-import {
   ModelRoutingActionInput,
   ModelRoutingActionResult,
   ModelRoutingError,
@@ -750,8 +745,6 @@ export const WS_METHODS = {
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
-  goldStandardGetForThread: "goldStandard.getForThread",
-  goldStandardSubscribeForThread: "goldStandard.subscribeForThread",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2794,19 +2787,6 @@ const WsHomeWidgetsApplyEditsRpc = Rpc.make(WS_METHODS.homeWidgetsApplyEdits, {
   error: Schema.Union([HomeWidgetError, EnvironmentAuthorizationError]),
 });
 
-const WsGoldStandardGetForThreadRpc = Rpc.make(WS_METHODS.goldStandardGetForThread, {
-  payload: GoldStandardThreadQueryInput,
-  success: GoldStandardThreadRunResult,
-  error: Schema.Union([GoldStandardError, EnvironmentAuthorizationError]),
-});
-
-const WsGoldStandardSubscribeForThreadRpc = Rpc.make(WS_METHODS.goldStandardSubscribeForThread, {
-  payload: GoldStandardThreadQueryInput,
-  success: GoldStandardThreadRunResult,
-  error: Schema.Union([GoldStandardError, EnvironmentAuthorizationError]),
-  stream: true,
-});
-
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -3009,8 +2989,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,
-  WsGoldStandardGetForThreadRpc,
-  WsGoldStandardSubscribeForThreadRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

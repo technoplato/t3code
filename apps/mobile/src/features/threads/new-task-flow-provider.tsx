@@ -14,7 +14,7 @@ import { type EnvironmentId, CommandId, MessageId, ThreadId } from "@t3tools/con
 import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import type { ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { resolveGoldStandardPromptSubmissionForSettings } from "@t3tools/client-runtime/interaction-mode";
+import { resolveInteractionModePromptSubmission } from "@t3tools/client-runtime/interaction-mode";
 import {
   type ProviderInteractionMode,
   type RuntimeMode,
@@ -827,17 +827,14 @@ export function NewTaskFlowProvider(
     }
     const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
     const mode = workspaceSelection.mode;
-    const goldSubmission = resolveGoldStandardPromptSubmissionForSettings({
+    const modeSubmission = resolveInteractionModePromptSubmission({
       text,
       currentMode: draft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
       hasAttachmentsOrContext: draft.attachments.length > 0 || draft.context !== undefined,
-      settings: (
-        serverConfigs.get(selectedProject.environmentId) ?? selectedEnvironmentServerConfig
-      )?.settings,
     });
-    if (goldSubmission.kind === "toggle-only") {
+    if (modeSubmission.kind === "toggle-only") {
       updateComposerDraftSettings(selectedProjectDraftKey, {
-        interactionMode: goldSubmission.nextMode,
+        interactionMode: modeSubmission.nextMode,
       });
       return null;
     }
@@ -846,7 +843,7 @@ export function NewTaskFlowProvider(
       threadId: ThreadId.make(metadata.threadId),
       messageId: MessageId.make(metadata.messageId),
       commandId: CommandId.make(metadata.commandId),
-      text: goldSubmission.text,
+      text: modeSubmission.text,
       attachments: draft.attachments,
       context: draft.context,
       modelSelection: draftModelSelection,
@@ -855,7 +852,7 @@ export function NewTaskFlowProvider(
         defaultRuntimeMode,
         managedPolicy,
       ),
-      interactionMode: goldSubmission.interactionMode,
+      interactionMode: modeSubmission.interactionMode,
       creation: {
         projectId: selectedProject.id,
         projectTitle: selectedProject.title,

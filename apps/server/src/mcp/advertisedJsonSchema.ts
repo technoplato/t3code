@@ -101,35 +101,6 @@ const preferObjectMapOverItemArray = (branches: ReadonlyArray<Json>): JsonObject
   return objectMap && itemArray ? objectMap : undefined;
 };
 
-const isDisabledGoldStandardBranch = (branch: Json): boolean =>
-  Predicate.isObject(branch) &&
-  (branch.const === "gold-standard" ||
-    (Array.isArray(branch.enum) && branch.enum.length === 1 && branch.enum[0] === "gold-standard"));
-
-/** Removes `gold-standard` from JSON Schema `const` / `enum` / `anyOf` / `oneOf` nodes unless enabled by the single gate. */
-export const stripDisabledGoldStandardSchema = <T>(schema: T, goldStandardEnabled = false): T => {
-  if (goldStandardEnabled === true) return schema;
-  const walk = (node: Json): Json => {
-    if (Array.isArray(node)) return node.map(walk);
-    if (!Predicate.isObject(node)) return node;
-    if (node.const === "gold-standard") {
-      return { enum: [] };
-    }
-    const out: JsonObject = {};
-    for (const [key, value] of Object.entries(node)) {
-      if (key === "enum" && Array.isArray(value)) {
-        out[key] = value.filter((item) => item !== "gold-standard");
-      } else if ((key === "anyOf" || key === "oneOf") && Array.isArray(value)) {
-        out[key] = value.map(walk).filter((branch) => !isDisabledGoldStandardBranch(branch));
-      } else {
-        out[key] = walk(value);
-      }
-    }
-    return out;
-  };
-  return walk(schema) as T;
-};
-
 const compact = (
   schema: Json,
   optional: boolean,
@@ -195,10 +166,9 @@ const advertiseNullPaths = (ast: SchemaAST.AST, path = ""): ReadonlyArray<string
  * properties lose their `null` branch unless annotated `advertiseNull`. Tagged unions become one
  * object, array-or-object maps the object map. Decoding still uses the full schema.
  */
-export const advertisedJsonSchema = (tool: Tool.Any, goldStandardEnabled = false) => {
+export const advertisedJsonSchema = (tool: Tool.Any) => {
   const keepsNull = new Set(advertiseNullPaths(tool.parametersSchema.ast));
-  return stripDisabledGoldStandardSchema(
-    compact(Tool.getJsonSchema(tool), false, keepsNull),
-    goldStandardEnabled,
-  ) as ReturnType<typeof Tool.getJsonSchema>;
+  return compact(Tool.getJsonSchema(tool), false, keepsNull) as ReturnType<
+    typeof Tool.getJsonSchema
+  >;
 };

@@ -37,7 +37,7 @@ import { unsentAttachmentsAtom, uploadAttachmentsForSend } from "./composerAttac
 import { environmentShell } from "./environments.ts";
 import { alert } from "../ui/uikit.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
+import { environmentSession, sessionHasScope } from "./server.ts";
 import { workspaceConnections } from "./threadList.ts";
 import {
   environmentThreadShells,
@@ -372,9 +372,6 @@ async function deliver(chat: QueuedNewChat) {
           chat,
           workspace,
           uploadedReferences: uploaded.references,
-          serverSettings: appAtomRegistry.get(
-            serverEnvironment.settingsValueAtom(chat.environmentId),
-          ),
         }),
       },
       { reportFailure: false, signal },

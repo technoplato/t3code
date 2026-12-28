@@ -14,7 +14,9 @@ import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
 import { cliTestFiles } from "../../scripts/lib/cli-test-files";
+import { createInteractionModeOnTestPlugin } from "../../scripts/lib/interactionModeTestOptIn";
 import { loadRepoEnv } from "../../scripts/lib/public-config";
+import { createForbidShippingBoundaryPlugin } from "../../scripts/lib/shippingBoundary";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
@@ -87,34 +89,31 @@ const buildSourcemap: boolean | "hidden" =
       ? "hidden"
       : true;
 
-const clientTestGatePath = new URL(
-  "../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts",
-  import.meta.url,
-).pathname;
-
 const unitTestProject = {
   extends: true,
-  plugins: [
-    {
-      name: "t3code:vitest-web-gold-standard-client-gate",
-      enforce: "pre",
-      resolveId(source: string, importer: string | undefined) {
-        if (!importer) return null;
-        if (
-          source.endsWith("goldStandardClientBuildGate.prod.ts") &&
-          importer.replaceAll("\\", "/").endsWith("/packages/client-runtime/src/interactionMode.ts")
-        ) {
-          return clientTestGatePath;
-        }
-        return null;
-      },
-    },
-  ],
   resolve: { alias: [{ find: /^gt-react$/, replacement: "gt-react/testing" }] },
   test: {
     name: "unit",
     include: ["src/**/*.test.{ts,tsx}"],
-    exclude: ["src/**/*.browser.test.{ts,tsx}"],
+    exclude: ["src/**/*.browser.test.{ts,tsx}", "src/**/*.on.test.{ts,tsx}"],
+    hookTimeout: 15_000,
+    testTimeout: 15_000,
+    setupFiles: [
+      "./test/i18n.ts",
+      "../../packages/shared/src/testing/longTempDir.ts",
+      "../../packages/shared/src/testing/providerEnv.ts",
+      "../../packages/shared/src/testing/gitEnv.ts",
+    ],
+  },
+} satisfies TestProjectInlineConfiguration;
+
+const onSideTestProject = {
+  extends: true,
+  plugins: [createInteractionModeOnTestPlugin()],
+  resolve: { alias: [{ find: /^gt-react$/, replacement: "gt-react/testing" }] },
+  test: {
+    name: "unit-on-side",
+    include: ["src/**/*.on.test.{ts,tsx}"],
     hookTimeout: 15_000,
     testTimeout: 15_000,
     setupFiles: [
@@ -130,7 +129,10 @@ const unitTestProject = {
 // a run of named test files does not need.
 const namedTestFiles = await cliTestFiles();
 const namesBrowserTest = namedTestFiles?.some((file) => /\.browser\.test\.tsx?$/.test(file));
-const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.test(file));
+const namesOnSideTest = namedTestFiles?.some((file) => /\.on\.test\.tsx?$/.test(file));
+const namesUnitTest = namedTestFiles?.some(
+  (file) => !/\.browser\.test\.tsx?$/.test(file) && !/\.on\.test\.tsx?$/.test(file),
+);
 
 // Hash checkout paths to ports 20000-23999; Vitest's fixed port collides under inherited strictPort.
 // Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
@@ -456,6 +458,7 @@ export default defineConfig(({ command, mode }) => {
     },
     assetsInclude: ["**/*.wasm"],
     plugins: [
+      createForbidShippingBoundaryPlugin({ applyBuildOnly: true }),
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
       desktopFrontendPlugin(),
@@ -598,6 +601,7 @@ export default defineConfig(({ command, mode }) => {
     test: {
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
+        ...(namesOnSideTest === false ? [] : [defineProject(onSideTestProject)]),
         ...(namesBrowserTest === false ? [] : [defineProject(browserTestProject)]),
       ],
     },

@@ -9,16 +9,26 @@ import {
   MetaAuditReport,
   TriRouteDecisionVerdict,
   UnderstandingReading,
-} from "@t3tools/contracts/goldStandard";
+} from "@t3tools/contracts/goldStandard.on";
+import { GOLD_STANDARD_INTERACTION_MODE } from "@t3tools/contracts/interactionModes.on";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as Context from "effect/Context";
+import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
-import * as GoldStandardService from "../../../goldStandard/GoldStandardService.ts";
+import * as GoldStandardService from "../../../goldStandard/GoldStandardService.on.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+
+const goldStandardThreadsOnly = McpInvocationContext.registerThreadOnlyGate(() => {
+  const fiber = Fiber.getCurrent();
+  const scope =
+    fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
+  return scope?.thread !== undefined && scope.interactionMode === GOLD_STANDARD_INTERACTION_MODE;
+});
 
 const TierSpecSchema = Schema.Struct({
   tier: GoldStandardTier,
@@ -85,6 +95,6 @@ const GoldStandardTool = Tool.make("t3_gold_standard", {
 })
   .annotate(Tool.Title, "Gold Standard verification engine")
   .annotate(Tool.Strict, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.goldStandardThreadsOnly);
+  .annotate(McpSchema.EnabledWhen, goldStandardThreadsOnly);
 
 export const GoldStandardToolkit = Toolkit.make(GoldStandardTool);

@@ -1,13 +1,8 @@
-import {
-  isGoldStandardInteractionMode,
-  toggleGoldStandardInteractionMode,
-} from "@t3tools/client-runtime/interaction-mode";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT, useMessages } from "gt-react";
-import { BadgeCheckIcon } from "lucide-react";
 import { type ComponentProps, memo, use, useId, useRef, useState } from "react";
 
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
@@ -16,6 +11,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
 import { ComposerPrimaryActions, type ComposerStopHandle } from "./ComposerPrimaryActions";
+import { interactionModeUi } from "./interactionModeUi";
 import { resolveModelPickerSelectedModel } from "./ModelPickerContent";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 import { resolveRuntimeModeOption } from "./runtimeModeConfig";
@@ -43,7 +39,6 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   const messages = useMessages();
   const size = props.size ?? "sm";
   const accessDisplay = props.accessDisplay ?? "label";
-  const isGoldStandard = isGoldStandardInteractionMode(props.interactionMode);
   const composerFloatingLayerProps = useComposerMenuProps();
   const [open, setOpen] = useComposerMenuState(props.hidden);
   const permissionsChipRef = useRef<HTMLButtonElement>(null);
@@ -109,48 +104,23 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
     </Menu>
   );
 
-  const goldStandardChip =
-    isGoldStandard && props.onInteractionModeChange ? (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <ComposerControl
-              type="button"
-              size={size}
-              className="ps-1.5 text-warning"
-              aria-label={gt`Gold Standard mode enabled. Click to turn off.`}
-              data-gold-standard-active="true"
-              onClick={() =>
-                props.onInteractionModeChange?.(
-                  toggleGoldStandardInteractionMode(props.interactionMode),
-                )
-              }
-            />
-          }
-        >
-          <ComposerControlIcon icon={BadgeCheckIcon} size={size} className="text-current" />
-          <span
-            data-composer-control-label
-            className={accessDisplay === "icon" ? "sr-only" : undefined}
-          >
-            <T>Gold Standard</T>
-          </span>
-        </TooltipTrigger>
-        <TooltipPopup side="top">
-          <T>
-            Gold Standard mode: fast clarifying questions, blind multi-model verification, and
-            3-route recursive decomposition. Click to turn off.
-          </T>
-        </TooltipPopup>
-      </Tooltip>
-    ) : null;
+  const extraModeChip = (
+    <interactionModeUi.ExtraModeChip
+      size={size}
+      accessDisplay={accessDisplay}
+      {...(props.interactionMode !== undefined ? { interactionMode: props.interactionMode } : {})}
+      {...(props.onInteractionModeChange !== undefined
+        ? { onInteractionModeChange: props.onInteractionModeChange }
+        : {})}
+    />
+  );
 
   if (accessDisplay === "hidden") {
-    return goldStandardChip;
+    return extraModeChip;
   }
   return (
     <>
-      {goldStandardChip}
+      {extraModeChip}
       {permissionsChip}
     </>
   );
@@ -251,45 +221,12 @@ export function ComposerPermissionsSection(props: {
           {shown.disabledReason ?? shown.description}
         </span>
       </div>
-      {props.onInteractionModeChange ? (
-        <div className="mt-1 border-t border-border/60 pt-2">
-          <MenuPrimitive.CheckboxItem
-            checked={isGoldStandardInteractionMode(props.interactionMode)}
-            onCheckedChange={(checked) =>
-              props.onInteractionModeChange?.(checked ? "gold-standard" : "default")
-            }
-            closeOnClick
-            className="flex w-full cursor-pointer items-start justify-between gap-2 rounded-md px-1.5 py-1.5 text-left outline-none data-highlighted:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-          >
-            <div className="grid gap-0.5">
-              <span className="flex items-center gap-1.5 font-medium text-foreground text-xs">
-                <BadgeCheckIcon
-                  aria-hidden="true"
-                  className={
-                    isGoldStandardInteractionMode(props.interactionMode)
-                      ? "size-3.5 text-warning"
-                      : "size-3.5 text-muted-foreground"
-                  }
-                />
-                <T>Gold Standard</T>
-              </span>
-              <span className="text-muted-foreground text-xs leading-4">
-                <T>Fast clarifying questions + 3-route blind verification.</T>
-              </span>
-            </div>
-            <span
-              aria-hidden="true"
-              className={
-                isGoldStandardInteractionMode(props.interactionMode)
-                  ? "mt-0.5 rounded-full bg-warning-surface px-1.5 py-0.5 font-medium text-2xs text-warning"
-                  : "mt-0.5 rounded-full bg-input/60 px-1.5 py-0.5 text-2xs text-muted-foreground"
-              }
-            >
-              {isGoldStandardInteractionMode(props.interactionMode) ? <T>On</T> : <T>Off</T>}
-            </span>
-          </MenuPrimitive.CheckboxItem>
-        </div>
-      ) : null}
+      <interactionModeUi.ExtraModePermissionsSection
+        {...(props.interactionMode !== undefined ? { interactionMode: props.interactionMode } : {})}
+        {...(props.onInteractionModeChange !== undefined
+          ? { onInteractionModeChange: props.onInteractionModeChange }
+          : {})}
+      />
     </div>
   );
 }

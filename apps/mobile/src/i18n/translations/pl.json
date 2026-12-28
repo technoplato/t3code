@@ -698,7 +698,6 @@
   "7c8d8879807f87f4": "Pokaż mniej",
   "31339673e5f0d894": "Pokaż więcej",
   "9102cb0042528fe0": "Środowisko uruchomieniowe",
-  "25723d8b2c2af9ca": "Złoty standard",
   "7ea4418c69b344ce": "Opcje",
   "3affeaee1763fbcb": "Ulubione",
   "64f1aeaf473ec492": "Brak pasujących modeli",
@@ -9266,11 +9265,5 @@
   "4e2cda7e59c8b279": "Limited",
   "b7dfea2760b4bc9a": "Stopped",
   "01f74650a365feb8": "Previous message",
-  "1c8812cfe0ac14b6": "Next message",
-  "c171edb0636c5ca6": "Tryb Złoty standard włączony",
-  "f7f7f68318a9a228": "Tryb Złoty standard wyłączony",
-  "5db3a727b29bcb8d": "Złoty standard · Niezweryfikowany",
-  "0321d4553e2560af": "Złoty standard · Zweryfikowany",
-  "2bad02b5dd4c3cb1": "Złoty standard · Aktywny",
-  "897366a7cbed6a3a": "Tura zakończyła się bez zweryfikowanego przebiegu Złotego standardu"
+  "1c8812cfe0ac14b6": "Next message"
 }

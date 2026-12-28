@@ -15,7 +15,7 @@ export interface DesktopChatControlHandle {
   readonly toggleRightPanel: () => boolean;
   readonly toggleThreadPanel: () => boolean;
   readonly toggleTerminal: () => boolean;
-  readonly toggleGoldStandard?: () => boolean;
+  readonly toggleInteractionMode?: () => boolean;
 }
 
 export interface DesktopSidebarControlHandle {

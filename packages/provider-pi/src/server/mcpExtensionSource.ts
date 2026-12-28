@@ -1,8 +1,9 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Unbundled Node loads the extension as text in dev and tests.
 import * as NodeFS from "node:fs";
+import { ALLOWED_PI_INTERACTION_MODES } from "@t3tools/contracts/providerPolicy";
+import { interactionModeInstructions } from "@t3tools/provider-core/server/interactionModeInstructions";
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
-  T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3CodeOrchestrationSections,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -110,7 +111,8 @@ export const piMcpConfig = {
   EXTENSION_PATH_ENV: T3_PI_MCP_EXTENSION_PATH_ENV,
   BROWSER_TOOLS_ENV: T3_MCP_BROWSER_TOOLS_ENV,
   BROWSER_INSTRUCTIONS: T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
-  GOLD_STANDARD_INSTRUCTIONS: T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS.trim(),
+  ALLOWED_INTERACTION_MODES: ALLOWED_PI_INTERACTION_MODES,
+  MODE_INSTRUCTIONS: interactionModeInstructions.piExtensionModeInstructions,
   ORCHESTRATION_INSTRUCTIONS: T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
   DELEGATE_ONLY_INSTRUCTIONS: t3CodeOrchestrationSections(false).join("\n\n"),
   PULL_REQUEST_LINKING_INSTRUCTIONS,

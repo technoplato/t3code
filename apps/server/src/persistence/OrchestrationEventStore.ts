@@ -34,7 +34,6 @@ import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import * as Stream from "effect/Stream";
 
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import { replayAndBufferProjectedLiveEvents } from "../orchestration-v2/LiveStreamBudget.ts";
 import { makeShellChangeLog, type ShellChanges } from "../orchestration-v2/ShellChangeLog.ts";
 
@@ -434,12 +433,6 @@ function toPersistenceSqlOrDecodeError(sqlOperation: string, decodeOperation: st
 
 const makeEventStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const storedModes = yield* GoldStandardGate.makeStoredInteractionModeCodec;
-  const maskStoredApplicationEvent = (item: ApplicationStoredEvent): ApplicationStoredEvent => {
-    if (!("event" in item)) return item;
-    const masked = storedModes.maskEvent(item.event);
-    return masked === item.event ? item : { ...item, event: masked };
-  };
   const committedEvents = yield* PubSub.unbounded<ApplicationStoredEvent>();
   const shellChanges = makeShellChangeLog();
   // Recorded before this run appends: a cursor from the previous run is good up to here, and one
@@ -631,14 +624,13 @@ const makeEventStore = Effect.gen(function* () {
   // Encoding and inserts share the enclosing append span. A repeated prompt needs its
   // preceding insert's sequence before it can refer to that anchor.
   const prepareInsert = Effect.fnUntraced(function* (
-    rawEvent: OrchestrationV2DomainEvent,
+    event: OrchestrationV2DomainEvent,
     commandId: CommandId | undefined,
     prompts: Set<string> | undefined,
     ordinal?: Statement.Fragment,
     skipUnchangedNode = false,
     decoded = false,
   ) {
-    const event = storedModes.maskEvent(rawEvent);
     const subagent =
       event.type === "subagent.updated"
         ? event.payload
@@ -651,10 +643,9 @@ const makeEventStore = Effect.gen(function* () {
       if (prompts.has(promptKey)) return undefined;
       prompts.add(promptKey);
     }
-    const encoded =
-      decoded && event === rawEvent
-        ? { occurredAt: DateTime.formatIso(event.occurredAt), payload: event.payload }
-        : yield* encodeV2EventJson(event);
+    const encoded = decoded
+      ? { occurredAt: DateTime.formatIso(event.occurredAt), payload: event.payload }
+      : yield* encodeV2EventJson(event);
     const hint = promptKey === undefined ? undefined : promptHints.get(promptKey);
     const payloadJson = yield* encodeJson(encoded.payload);
     // Deduplicate repeated progress prompts via anchor rows; pruning keeps anchors that retained rows reference.
@@ -825,10 +816,6 @@ const makeEventStore = Effect.gen(function* () {
         : Function.identity,
       Stream.mapEffect((row) =>
         rowToV2StoredEvent(row).pipe(
-          Effect.map((stored) => {
-            const masked = storedModes.maskEvent(stored.event);
-            return masked === stored.event ? stored : { ...stored, event: masked };
-          }),
           Effect.mapError(
             toPersistenceDecodeError("OrchestrationEventStore.readAgentEvents:decode"),
           ),
@@ -969,7 +956,6 @@ const makeEventStore = Effect.gen(function* () {
         : Function.identity,
       Stream.mapEffect((row) =>
         rowToApplicationStoredEvent(row).pipe(
-          Effect.map(maskStoredApplicationEvent),
           Effect.mapError(
             toPersistenceDecodeError("OrchestrationEventStore.readApplicationEvents:decode"),
           ),
@@ -1037,13 +1023,11 @@ const makeEventStore = Effect.gen(function* () {
     shellChangesAfter: (afterSequence) =>
       Effect.sync(() => shellChanges.changesAfter(afterSequence)),
     // Record first, so no cursor a live subscriber reaches is past the log's head.
-    publishCommitted: (events) => {
-      const masked = events.map(maskStoredApplicationEvent);
-      return Effect.sync(() => shellChanges.record(masked)).pipe(
-        Effect.andThen(PubSub.publishAll(committedEvents, masked)),
+    publishCommitted: (events) =>
+      Effect.sync(() => shellChanges.record(events)).pipe(
+        Effect.andThen(PubSub.publishAll(committedEvents, events)),
         Effect.asVoid,
-      );
-    },
+      ),
     streamApplicationEvents,
     streamProjectedApplicationEvents,
   } satisfies OrchestrationEventStore["Service"];

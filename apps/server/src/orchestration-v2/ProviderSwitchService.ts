@@ -9,8 +9,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import {
   decideProviderSessionTransition,
@@ -64,8 +62,6 @@ export const layer: Layer.Layer<
   ProviderSwitchServiceV2,
   Effect.gen(function* () {
     const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
-    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(serverSettings);
     return ProviderSwitchServiceV2.of({
       plan: Effect.fn("ProviderSwitchService.plan")(
         function* ({ projection, targetModelSelection }) {
@@ -123,11 +119,6 @@ export const layer: Layer.Layer<
           // workspace of whichever thread opened it, not a move of this thread.
           const workspace =
             projection.thread.worktreePath ?? currentSession?.cwd ?? "<unresolved-workspace>";
-          const goldStandardEnabled = yield* isGoldStandardEnabled;
-          const effectiveInteractionMode =
-            projection.thread.interactionMode === "gold-standard" && !goldStandardEnabled
-              ? ("default" as const)
-              : projection.thread.interactionMode;
           const decideTransition = yield* TransitionDecider;
           const transition =
             Option.isNone(targetInstance) || Option.isNone(targetAdapter)
@@ -148,7 +139,7 @@ export const layer: Layer.Layer<
                           },
                           modelSelection: current,
                           runtimeMode: projection.thread.runtimeMode,
-                          interactionMode: effectiveInteractionMode,
+                          interactionMode: projection.thread.interactionMode,
                           workspace,
                         },
                   target: {
@@ -159,7 +150,7 @@ export const layer: Layer.Layer<
                     },
                     modelSelection: targetModelSelection,
                     runtimeMode: projection.thread.runtimeMode,
-                    interactionMode: effectiveInteractionMode,
+                    interactionMode: projection.thread.interactionMode,
                     workspace,
                     available: targetInstance.value.enabled,
                   },

@@ -5,7 +5,7 @@ import {
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { showAlert } from "../ui/uikit.ts";
 import { m } from "../i18n/messages.ts";
-import { msg } from "gt-i18n";
+import { interactionModeUi } from "../features/thread/interactionModeUi.tsx";
 import { resolveNitroThreadMessageSubmission } from "./threads.logic.ts";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
@@ -415,27 +415,24 @@ export function sendMessage(
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
-  const goldSubmission = resolveNitroThreadMessageSubmission({
+  const modeSubmission = resolveNitroThreadMessageSubmission({
     text: input.text,
     composerInteractionMode: settings.interactionMode,
     threadInteractionMode: thread.projection.thread.interactionMode,
     hasAttachmentsOrContext: (input.attachments ?? []).length > 0 || input.context !== undefined,
-    serverSettings: appAtomRegistry.get(serverEnvironment.settingsValueAtom(input.environmentId)),
   });
-  if (goldSubmission.kind === "toggle-only") {
-    setComposerInteractionMode(input, goldSubmission.nextMode);
+  if (modeSubmission.kind === "toggle-only") {
+    setComposerInteractionMode(input, modeSubmission.nextMode);
     input.onSent?.();
-    void showAlert(
-      goldSubmission.nextMode === "gold-standard"
-        ? m(msg("Gold Standard mode enabled"))
-        : m(msg("Gold Standard mode turned off")),
-      "",
-    );
+    const toastTitle = interactionModeUi.extraModeToggleToastTitle(modeSubmission.nextMode, m);
+    if (toastTitle !== null) {
+      void showAlert(toastTitle, "");
+    }
     return Promise.resolve(null);
   }
-  const effectiveText = goldSubmission.text;
-  const interactionMode = goldSubmission.interactionMode;
-  if (goldSubmission.modeChanged) {
+  const effectiveText = modeSubmission.text;
+  const interactionMode = modeSubmission.interactionMode;
+  if (modeSubmission.modeChanged) {
     setComposerInteractionMode(input, interactionMode);
   }
   const compaction = input.compactFirst

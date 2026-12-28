@@ -2807,26 +2807,3 @@ it.effect("delegations stay in the peer project root unless worktree isolation i
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
 );
-
-it.effect(
-  "downgrades gold-standard interactionMode to default when delegating to a peer while off",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const { thread, a } = yield* setupDelegation();
-        const target = {
-          environmentId: box.environmentId,
-          providerInstanceId: instanceId,
-          model: "gpt-5.4",
-        };
-        const delegated = yield* a.call("delegate_task", {
-          task: "Check remote mode gating.",
-          target,
-          interactionMode: "gold-standard",
-          clientRequestId: "gold-remote-off",
-        });
-        expect(delegated.isError, JSON.stringify(delegated.content)).toBe(false);
-        expect((yield* Ref.get(thread.launchedWith))?.interactionMode).toBe("default");
-      }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);

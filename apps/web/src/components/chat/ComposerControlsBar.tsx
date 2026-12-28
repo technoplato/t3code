@@ -11,7 +11,7 @@ import {
   ComposerModelPicker,
   type RuntimeModeOption,
 } from "./ComposerFooterControls";
-import { isGoldStandardInteractionMode } from "@t3tools/client-runtime/interaction-mode";
+import { isExtraInteractionMode } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -137,7 +137,7 @@ export function ComposerControlsBar(props: {
     getModelDisabledReason,
   } = props;
   const accessMatchesDefault =
-    compatibleRuntimeMode === defaultRuntimeMode && !isGoldStandardInteractionMode(interactionMode);
+    compatibleRuntimeMode === defaultRuntimeMode && !isExtraInteractionMode(interactionMode);
   const {
     accessDisplay,
     showModeBlock,

@@ -275,10 +275,10 @@ import {
   type ClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
+import { interactionModeInstructions } from "@t3tools/provider-core/server/interactionModeInstructions";
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
-  T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS,
   t3CodeOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -3214,8 +3214,16 @@ export function makeClaudeQueryOptions(input: {
               (deviceInstructions
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
-        ...(input.interactionMode === "gold-standard"
-          ? [T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS]
+        ...(interactionModeInstructions.instructionsForMode(
+          input.interactionMode,
+          input.mcpServers?.[CLAUDE_T3_MCP_SERVER] !== undefined,
+        ) !== undefined
+          ? [
+              interactionModeInstructions.instructionsForMode(
+                input.interactionMode,
+                input.mcpServers?.[CLAUDE_T3_MCP_SERVER] !== undefined,
+              )!,
+            ]
           : []),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
@@ -4428,7 +4436,7 @@ export interface ClaudeRuntimeQueryPolicy {
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: true;
-  readonly goldStandard?: true;
+  readonly interactionModeTag?: string;
   readonly installPermissionCallback: boolean;
 }
 
@@ -4481,7 +4489,13 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
     ...(readOnlyTools === undefined ? {} : { tools: readOnlyTools }),
     ...(allowedTools === undefined ? {} : { allowedTools }),
     ...(permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
-    ...(runtimePolicy.interactionMode === "gold-standard" ? { goldStandard: true } : {}),
+    ...(interactionModeInstructions.claudePolicyTag(runtimePolicy.interactionMode) !== undefined
+      ? {
+          interactionModeTag: interactionModeInstructions.claudePolicyTag(
+            runtimePolicy.interactionMode,
+          )!,
+        }
+      : {}),
     installPermissionCallback,
   };
 }
@@ -4643,7 +4657,7 @@ function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
     tools: policy.tools,
     allowedTools: policy.allowedTools,
     allowDangerouslySkipPermissions: policy.allowDangerouslySkipPermissions,
-    goldStandard: policy.goldStandard,
+    interactionModeTag: policy.interactionModeTag,
     installPermissionCallback: policy.installPermissionCallback,
   });
 }

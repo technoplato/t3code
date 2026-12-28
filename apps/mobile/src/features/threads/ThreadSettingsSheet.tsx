@@ -11,10 +11,8 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/base
 import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import {
-  deriveGoldStandardPickerControls,
-  isGoldStandardInteractionMode,
-} from "@t3tools/client-runtime/interaction-mode";
+import { effectiveThreadInteractionMode } from "@t3tools/client-runtime/interaction-mode";
+import { interactionModeUi } from "./interactionModeUi";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import {
@@ -724,11 +722,9 @@ function ThreadSettingsSessionProvider(
   const workspaceScan =
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
-  const goldStandardControls = deriveGoldStandardPickerControls({
-    settings,
-    interactionMode: props.interactionMode,
-    onUpdateInteractionMode: props.onUpdateInteractionMode,
-  });
+  const hasExtraModeToggles =
+    interactionModeUi.extraInteractionModeToggles.length > 0 &&
+    props.onUpdateInteractionMode !== undefined;
   const value = {
     environmentId,
     ...(providerInstanceId ? { providerInstanceId } : {}),
@@ -743,8 +739,10 @@ function ThreadSettingsSessionProvider(
     runtimeMode: compatibleRuntimeMode,
     runtimeModeChoices,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
-    interactionMode: goldStandardControls.interactionMode,
-    ...goldStandardControls.onUpdateInteractionModeProp,
+    interactionMode: effectiveThreadInteractionMode(props.interactionMode),
+    ...(hasExtraModeToggles && props.onUpdateInteractionMode !== undefined
+      ? { onUpdateInteractionMode: props.onUpdateInteractionMode }
+      : {}),
     displayedDescriptors,
     promptTraits,
     displayedModelSelection: props.selectedModel,
@@ -1180,17 +1178,19 @@ function ThreadSettingsOptionsItem(props: {
             }))}
           />
         </Animated.View>
-        {session.onUpdateInteractionMode ? (
-          <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
-            <SwitchRow
-              label={gt`Gold Standard`}
-              value={isGoldStandardInteractionMode(session.interactionMode)}
-              onValueChange={(value) =>
-                session.onUpdateInteractionMode?.(value ? "gold-standard" : "default")
-              }
-            />
-          </Animated.View>
-        ) : null}
+        {session.onUpdateInteractionMode
+          ? interactionModeUi.extraInteractionModeToggles.map((toggle) => (
+              <Animated.View key={toggle.id} layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
+                <SwitchRow
+                  label={toggle.label(m)}
+                  value={session.interactionMode === toggle.mode}
+                  onValueChange={(value) =>
+                    session.onUpdateInteractionMode?.(value ? toggle.mode : "default")
+                  }
+                />
+              </Animated.View>
+            ))
+          : null}
       </Animated.View>
     </View>
   );

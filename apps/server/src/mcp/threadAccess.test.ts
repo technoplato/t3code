@@ -18,12 +18,7 @@ import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
 import { resolveInteractionMode } from "./delegatedTaskModes.ts";
-import {
-  assertBroadestAccess,
-  assertFullAccess,
-  assertTargetWithinLimits,
-  readThread,
-} from "./threadAccess.ts";
+import { assertFullAccess, assertTargetWithinLimits, readThread } from "./threadAccess.ts";
 
 const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
 const claudeCode: McpInvocationContext.McpClientCaller = {
@@ -143,51 +138,26 @@ it.effect("tells callers when an environmentId was passed as threadId", () =>
   }),
 );
 
-it.effect(
-  "grants full-access and project commands to gold-standard mode while still denying plan mode",
-  () =>
-    Effect.gen(function* () {
-      const goldCaller = {
-        scope: client,
-        caller: liveThreadShell(bareId, {
-          runtimeMode: "full-access",
-          interactionMode: "gold-standard",
-        }),
-        limits: { runtimeMode: "full-access" as const, interactionMode: "gold-standard" as const },
-      };
-      const planCaller = {
-        scope: client,
-        caller: liveThreadShell(bareId, {
-          runtimeMode: "full-access",
-          interactionMode: "plan",
-        }),
-        limits: { runtimeMode: "full-access" as const, interactionMode: "plan" as const },
-      };
+it.effect("denies full-access and project commands to plan mode while inheriting plan", () =>
+  Effect.gen(function* () {
+    const planCaller = {
+      scope: client,
+      caller: liveThreadShell(bareId, {
+        runtimeMode: "full-access",
+        interactionMode: "plan",
+      }),
+      limits: { runtimeMode: "full-access" as const, interactionMode: "plan" as const },
+    };
 
-      yield* assertFullAccess(goldCaller, "gold must have full access");
-      yield* assertBroadestAccess(goldCaller, "run gold-standard workflows");
-      expect(
-        TaskFolders.projectCommandsForAgent(
-          undefined,
-          { runtimeMode: "full-access", interactionMode: "gold-standard" },
-          undefined,
-        ),
-      ).toBe("permitted");
-
-      const planErr = yield* assertFullAccess(planCaller, "plan denied").pipe(Effect.flip);
-      expect(planErr.code).toBe("capability_denied");
-      expect(
-        TaskFolders.projectCommandsForAgent(
-          undefined,
-          { runtimeMode: "full-access", interactionMode: "plan" },
-          undefined,
-        ),
-      ).toBe("agent-below-full-access");
-
-      // B6: delegated children of a gold-standard parent default to "default" unless explicitly opted in.
-      expect(yield* resolveInteractionMode("gold-standard", undefined)).toBe("default");
-      expect(yield* resolveInteractionMode("gold-standard", "inherit")).toBe("default");
-      expect(yield* resolveInteractionMode("gold-standard", "gold-standard")).toBe("gold-standard");
-      expect(yield* resolveInteractionMode("plan", undefined)).toBe("plan");
-    }),
+    const planErr = yield* assertFullAccess(planCaller, "plan denied").pipe(Effect.flip);
+    expect(planErr.code).toBe("capability_denied");
+    expect(
+      TaskFolders.projectCommandsForAgent(
+        undefined,
+        { runtimeMode: "full-access", interactionMode: "plan" },
+        undefined,
+      ),
+    ).toBe("agent-below-full-access");
+    expect(yield* resolveInteractionMode("plan", undefined)).toBe("plan");
+  }),
 );

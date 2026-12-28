@@ -43,7 +43,6 @@ import {
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import * as ProjectService from "../project/ProjectService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
@@ -1850,7 +1849,7 @@ it.effect(
 );
 
 it.effect(
-  "refuses saving a scheduled task with interactionMode gold-standard while goldStandardEnabled is off, and downgrades preexisting gold-standard tasks on run (#4313)",
+  "loads and launches a preexisting scheduled task row with an unoffered interactionMode as default without rewriting disk (#4313)",
   () =>
     Effect.gen(function* () {
       const launchedModes = yield* Ref.make<Array<string>>([]);
@@ -1862,47 +1861,26 @@ it.effect(
           ...real,
           launch: (input) =>
             Ref.update(launchedModes, (all) => [...all, input.interactionMode]).pipe(
-              Effect.as(makeStubLaunchResult(ThreadId.make("thread:gold-sched-run"), input)),
+              Effect.as(makeStubLaunchResult(ThreadId.make("thread:unoffered-sched-run"), input)),
             ),
         }),
       });
       yield* Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
-        const refused = yield* service
-          .upsert({
-            id: ScheduledTaskId.make("task:gold-blocked"),
-            title: "Blocked gold schedule",
-            prompt: "Should not be saved with gold-standard.",
-            enabled: true,
-            schedule: { type: "interval", everyMs: 60_000 },
-            projectId: ProjectId.make("project:gold-sched"),
-            workspaceStrategy: { type: "root" },
-            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-            runtimeMode: "full-access",
-            interactionMode: "gold-standard",
-          })
-          .pipe(Effect.flip);
-        assert.isTrue(isScheduledTaskError(refused));
-        assert.include(refused.message.toLowerCase(), "gold standard");
-        const savedRows = yield* sql<{ readonly task_id: string }>`
-          SELECT task_id FROM scheduled_tasks WHERE interaction_mode = 'gold-standard'
-        `;
-        assert.deepEqual(savedRows, []);
-
-        // Preexisting task saved while switch was on MUST launch with "default" once switch is off.
         const now = "2026-12-27T00:00:00.000Z";
+        const rawMode = "future-unoffered-mode";
         yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
-          task_id: "task:gold-preexisting",
-          title: "Preexisting gold task",
-          prompt: "Run downgraded",
+          task_id: "task:unoffered-preexisting",
+          title: "Preexisting unoffered mode task",
+          prompt: "Run downgraded without mutating disk row",
           enabled: 1,
           schedule_json: '{"type":"interval","everyMs":60000}',
-          project_id: "project:gold-sched",
+          project_id: "project:unoffered-sched",
           thread_id: null,
           workspace_strategy_json: '{"type":"root"}',
           model_selection_json: '{"instanceId":"codex","model":"gpt-5.4"}',
           runtime_mode: "full-access",
-          interaction_mode: "gold-standard",
+          interaction_mode: rawMode,
           created_by: "user",
           creation_source: "web",
           created_at: now,
@@ -1913,88 +1891,21 @@ it.effect(
           last_run_error: null,
           run_count: 0,
         })}`;
-        yield* service.runNow({ id: ScheduledTaskId.make("task:gold-preexisting") });
-        assert.deepEqual(yield* Ref.get(launchedModes), ["default"]);
 
-        // Settings UI echoes existing task.interactionMode on edit/disable; must succeed and downgrade to default.
-        const edited = yield* service.upsert({
-          id: ScheduledTaskId.make("task:gold-preexisting"),
-          requireExisting: true,
-          title: "Preexisting gold task (disabled)",
-          prompt: "Run downgraded",
-          enabled: false,
-          schedule: { type: "interval", everyMs: 60_000 },
-          projectId: ProjectId.make("project:gold-sched"),
-          workspaceStrategy: { type: "root" },
-          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-          runtimeMode: "full-access",
-          interactionMode: "gold-standard",
-        });
-        assert.equal(edited.task.enabled, false);
-        assert.equal(edited.task.interactionMode, "default");
-        const remainingGoldRows = yield* sql<{ readonly task_id: string }>`
-          SELECT task_id FROM scheduled_tasks WHERE interaction_mode = 'gold-standard'
-        `;
-        assert.deepEqual(remainingGoldRows, []);
-      }).pipe(Effect.provide(layer));
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect(
-  "emits a plain system_notice when a preexisting gold-standard scheduled task launches a new thread while off",
-  () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const layer = makeScheduledTaskServiceLayer({
-        sql,
-        scheduler: { register: () => Effect.void },
-      });
-      yield* Effect.gen(function* () {
-        const projects = yield* ProjectService.ProjectService;
-        const service = yield* ScheduledTaskService.ScheduledTaskService;
-        const threads = yield* ThreadManagementService.ThreadManagementService;
-        const projectId = ProjectId.make("project:gold-sched-notice");
-        yield* projects.create({
-          commandId: CommandId.make("command:gold-sched-notice:project"),
-          projectId,
-          title: "Gold Scheduled Notice",
-          workspaceRoot: process.cwd(),
-        });
-        const now = "2026-12-27T00:00:00.000Z";
-        yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
-          task_id: "task:gold-preexisting-notice",
-          title: "Preexisting gold task notice",
-          prompt: "Run downgraded with notice",
-          enabled: 1,
-          schedule_json: '{"type":"interval","everyMs":60000}',
-          project_id: projectId,
-          thread_id: null,
-          workspace_strategy_json: '{"type":"root"}',
-          model_selection_json: '{"instanceId":"codex","model":"gpt-5.4"}',
-          runtime_mode: "full-access",
-          interaction_mode: "gold-standard",
-          created_by: "user",
-          creation_source: "web",
-          created_at: now,
-          updated_at: now,
-          next_run_at: null,
-          last_run_at: null,
-          last_run_status: "never",
-          last_run_error: null,
-          run_count: 0,
-        })}`;
-        const ran = yield* service.runNow({
-          id: ScheduledTaskId.make("task:gold-preexisting-notice"),
-        });
-        assert.isNotNull(ran.threadId);
-        const records = yield* threads.getThreadRecords(ran.threadId!, ["turnItems"]);
-        assert.equal(records.thread.interactionMode, "default");
-        const notice = records.turnItems.find(
-          (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
-            item.type === "system_notice",
+        const listed = yield* service.list();
+        const loaded = listed.tasks.find(
+          (task) => task.id === ScheduledTaskId.make("task:unoffered-preexisting"),
         );
-        assert.isDefined(notice);
-        assert.include(notice!.message.toLowerCase(), "gold standard");
+        assert.isDefined(loaded);
+        assert.equal(loaded?.interactionMode, "default");
+
+        const [afterLoad] = yield* sql<{ readonly interaction_mode: string }>`
+          SELECT interaction_mode FROM scheduled_tasks WHERE task_id = 'task:unoffered-preexisting'
+        `;
+        assert.equal(afterLoad?.interaction_mode, rawMode);
+
+        yield* service.runNow({ id: ScheduledTaskId.make("task:unoffered-preexisting") });
+        assert.deepEqual(yield* Ref.get(launchedModes), ["default"]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

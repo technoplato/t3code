@@ -4056,7 +4056,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             ...(variant === undefined ? {} : { variant }),
           };
         };
-        // Built per turn from the live variant and interactionMode so warm gold-standard toggles reach OpenCode (B2).
+        // Built per turn from the live variant and interactionMode so warm mode toggles reach OpenCode.
         const turnSystemPrompt = (turn: ActiveOpenCodeTurn, variant: string | undefined) =>
           [
             t3OrchestrationSystemPrompt(

@@ -44,13 +44,10 @@ import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import {
-  deriveGoldStandardChatSurface,
-  toggleGoldStandardInteractionModeForSettings,
+  effectiveThreadInteractionMode,
+  toggleExtraInteractionMode,
 } from "@t3tools/client-runtime/interaction-mode";
-import {
-  goldStandardBannerItem,
-  useGoldStandardThreadRun,
-} from "./chat/ComposerGoldStandardBanner";
+import { interactionModeUi } from "./chat/interactionModeUi";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
@@ -3436,25 +3433,18 @@ export default function ChatView(props: ChatViewProps) {
       : null,
     messages,
   );
-  const goldStandardRun = useGoldStandardThreadRun(
+  const hasAssistantReply =
+    serverProjection?.messages.some((message) => message.role === "assistant") ?? false;
+  const extraModeBannerItems = interactionModeUi.useExtraModeBannerItems({
     environmentId,
-    isServerThread ? activeThreadId : null,
-  );
+    threadId: isServerThread ? activeThreadId : null,
+    interactionMode,
+    isRunning: isWorking,
+    hasAssistantReply,
+    resolve: messages,
+  });
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const composerBannerItems = (() => {
-    const hasAssistantReply =
-      serverProjection?.messages.some((message) => message.role === "assistant") ?? false;
-    const goldStandardBanner = goldStandardBannerItem(
-      {
-        interactionMode,
-        isRunning: isWorking,
-        hasAssistantReply,
-        run: goldStandardRun.summary,
-        runStatus: goldStandardRun.status,
-      },
-      messages,
-    );
-    const goldStandardItems = goldStandardBanner !== null ? [goldStandardBanner] : [];
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3526,7 +3516,7 @@ export default function ChatView(props: ChatViewProps) {
       : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
-        ...goldStandardItems,
+        ...extraModeBannerItems,
         ...feedbackBannerItems,
         ...fallbackItems,
         ...limitRecoveryItems,
@@ -3540,7 +3530,7 @@ export default function ChatView(props: ChatViewProps) {
       ];
     }
     return [
-      ...goldStandardItems,
+      ...extraModeBannerItems,
       ...feedbackBannerItems,
       ...fallbackItems,
       ...limitRecoveryItems,
@@ -3919,18 +3909,22 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
-  const desktopToggleGoldStandardStable = useStableCallback(() => {
-    const nextMode = toggleGoldStandardInteractionModeForSettings(interactionMode, settings);
-    if (nextMode === "default" && interactionMode !== "gold-standard") return false;
+  const effectiveInteractionMode = effectiveThreadInteractionMode(interactionMode);
+  const desktopToggleInteractionModeStable = useStableCallback(() => {
+    if (!interactionModeUi.hasExtraModes) return false;
+    const nextMode = toggleExtraInteractionMode(effectiveInteractionMode);
     handleInteractionModeChangeStable(nextMode);
     return true;
   });
-  const goldStandardSurface = deriveGoldStandardChatSurface({
-    settings,
-    interactionMode,
-    onInteractionModeChange: handleInteractionModeChangeStable,
-    onDesktopToggle: desktopToggleGoldStandardStable,
-  });
+  const onInteractionModeChangeProp = interactionModeUi.hasExtraModes
+    ? { onInteractionModeChange: handleInteractionModeChangeStable }
+    : {};
+  const handleInteractionModeChangeProp = interactionModeUi.hasExtraModes
+    ? { handleInteractionModeChange: handleInteractionModeChangeStable }
+    : {};
+  const desktopToggleInteractionModeProp = interactionModeUi.hasExtraModes
+    ? { toggleInteractionMode: desktopToggleInteractionModeStable }
+    : {};
   const { onSend, captureDetachedSend } = useComposerSend({
     environmentId,
     workspaceMissing: missingWorkspace !== null,
@@ -3951,9 +3945,8 @@ export default function ChatView(props: ChatViewProps) {
     knownIsGitRepo,
     phase,
     runtimeMode,
-    interactionMode: goldStandardSurface.interactionMode,
-    goldStandardEnabled: goldStandardSurface.enabled,
-    onInteractionModeChange: goldStandardSurface.onInteractionModeChange,
+    interactionMode: effectiveInteractionMode,
+    ...onInteractionModeChangeProp,
     sendEnvMode,
     worktreeRepositories,
     startFromOrigin,
@@ -4114,12 +4107,12 @@ export default function ChatView(props: ChatViewProps) {
       toggleRightPanel: desktopToggleRightPanelStable,
       toggleThreadPanel: desktopToggleThreadPanelStable,
       toggleTerminal: desktopToggleTerminalStable,
-      ...goldStandardSurface.desktopToggleProp,
+      ...desktopToggleInteractionModeProp,
     });
   }, [
     embedded,
     backgroundThread,
-    goldStandardSurface.desktopToggleProp,
+    desktopToggleInteractionModeProp,
     desktopGetActiveThreadRefStable,
     desktopNavigateMessageStable,
     desktopScrollTimelineStable,
@@ -5062,7 +5055,7 @@ export default function ChatView(props: ChatViewProps) {
                                 respondingRequestIds={respondingRequestIds}
                                 runtimeMode={runtimeMode}
                                 defaultRuntimeMode={defaultRuntimeMode}
-                                interactionMode={goldStandardSurface.interactionMode}
+                                interactionMode={effectiveInteractionMode}
                                 lockedProvider={modelPickerLockedProvider}
                                 providerStatuses={providerStatuses as ServerProvider[]}
                                 providerCatalogKnown={serverConfig !== null}
@@ -5124,7 +5117,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onOpenProviderSetup={openProviderSetupStable}
                                 getModelDisabledReason={getModelDisabledReason}
                                 handleRuntimeModeChange={handleRuntimeModeChangeStable}
-                                {...goldStandardSurface.handleInteractionModeChangeProp}
+                                {...handleInteractionModeChangeProp}
                                 focusComposer={focusComposerStable}
                                 scheduleComposerFocus={scheduleComposerFocusStable}
                                 setThreadError={setThreadError}
@@ -5203,7 +5196,7 @@ export default function ChatView(props: ChatViewProps) {
                                           <ComposerContextPermissions
                                             environmentId={environmentId}
                                             runtimeMode={runtimeMode}
-                                            interactionMode={goldStandardSurface.interactionMode}
+                                            interactionMode={effectiveInteractionMode}
                                             supportedRuntimeModes={draftSupportedRuntimeModes(
                                               activeProviderStatus?.supportedRuntimeModes,
                                               multipleModelSelections,
@@ -5215,7 +5208,7 @@ export default function ChatView(props: ChatViewProps) {
                                             )}
                                             cwd={gitCwd}
                                             onRuntimeModeChange={handleRuntimeModeChangeStable}
-                                            {...goldStandardSurface.onInteractionModeChangeProp}
+                                            {...onInteractionModeChangeProp}
                                           />
                                         ),
                                       })}

@@ -21,7 +21,7 @@ import type {
   TriRouteDecisionInput,
   TriRouteDecisionVerdict,
   UnderstandingReading,
-} from "@t3tools/contracts/goldStandard";
+} from "@t3tools/contracts/goldStandard.on";
 
 export interface GoldStandardTierSpec {
   readonly tier: GoldStandardTier;

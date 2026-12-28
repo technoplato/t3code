@@ -2,7 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ServerSettingsError } from "@t3tools/contracts/settings";
+import { GOLD_STANDARD_TOOL_NAME } from "@t3tools/contracts/goldStandardStrings.on";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolverCore from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -28,7 +28,6 @@ import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
-import * as GoldStandardService from "../goldStandard/GoldStandardService.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -165,169 +164,157 @@ const layerCloudManagedEndpointRuntime = Layer.succeed(
   }),
 );
 
-const makeLayerAdvertisedTools = (
-  settingsLayer: Layer.Layer<
-    ServerSettings.ServerSettingsService,
-    ServerSettingsError
-  > = ServerSettings.layerTest(),
-) => {
-  const layerRootFor = Layer.mergeAll(
-    NodeServices.layer,
-    NodeCrypto.layer,
-    layerOfflineHttpClient,
-    FeatureFlags.layer,
-    ManagedPolicy.layerTest(),
-    settingsLayer,
-    ModelManifest.layerTest,
-    ProviderRegistry.layerEmpty,
-    layerEmptyProviderInstanceRegistry,
-    ProviderInstallationGate.layer,
-    ThreadViewers.layer,
-    MilestoneHub.layer,
-    WorktreeSetupTracker.layer,
-    PortScanner.layerTest,
-    McpProviderSessions.layer,
-    McpSessionRegistryTestkit.layer,
-    NativeTelemetryClient.layerTest(),
-    layerCloudManagedEndpointRuntime,
-    Layer.succeed(WorkflowForge.WorkflowForge, WorkflowForge.unavailable),
-  );
+const layerRoot = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  layerOfflineHttpClient,
+  FeatureFlags.layer,
+  ManagedPolicy.layerTest(),
+  ServerSettings.layerTest(),
+  ModelManifest.layerTest,
+  ProviderRegistry.layerEmpty,
+  layerEmptyProviderInstanceRegistry,
+  ProviderInstallationGate.layer,
+  ThreadViewers.layer,
+  MilestoneHub.layer,
+  WorktreeSetupTracker.layer,
+  PortScanner.layerTest,
+  McpProviderSessions.layer,
+  McpSessionRegistryTestkit.layer,
+  NativeTelemetryClient.layerTest(),
+  layerCloudManagedEndpointRuntime,
+  Layer.succeed(WorkflowForge.WorkflowForge, WorkflowForge.unavailable),
+);
 
-  const layerBaseFor = Layer.mergeAll(
-    ProcessRunner.layer,
-    SqlitePersistence.layerMemory,
-    BackgroundPolicy.layer.pipe(Layer.provide(layerHostPowerMonitor)),
-    SecretResolverCore.layer({ drivers: [], secretProviders: Effect.succeed({}) }),
-    ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-context-budget-" }),
-  ).pipe(Layer.provideMerge(layerRootFor));
+const layerBase = Layer.mergeAll(
+  ProcessRunner.layer,
+  SqlitePersistence.layerMemory,
+  BackgroundPolicy.layer.pipe(Layer.provide(layerHostPowerMonitor)),
+  SecretResolverCore.layer({ drivers: [], secretProviders: Effect.succeed({}) }),
+  ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-context-budget-" }),
+).pipe(Layer.provideMerge(layerRoot));
 
-  const layerSecretsFor = Layer.mergeAll(
-    ServerSecretStore.layer,
-    VcsProcess.layer,
-    WorkspacePaths.layer,
-    T3ProjectFileLoader.layer,
-  ).pipe(Layer.provideMerge(layerBaseFor));
+const layerSecrets = Layer.mergeAll(
+  ServerSecretStore.layer,
+  VcsProcess.layer,
+  WorkspacePaths.layer,
+  T3ProjectFileLoader.layer,
+).pipe(Layer.provideMerge(layerBase));
 
-  const layerIdentityAndStoresFor = Layer.mergeAll(
-    ServerEnvironment.layer,
-    AssetSigner.layer,
-    AnalyticsService.layer,
-    DocumentText.layer,
-    EnvironmentThemeService.layer,
-    HomeWidgets.layer,
-    HostResources.layer,
-    ProjectStore.layer,
-    ProjectionStoreV2.layer,
-    PendingSettleScripts.layer,
-    ThreadSearch.layer,
-    Layer.mock(ThreadShareService)({}),
-    PreviewManager.layer,
-    PreviewBrowser.layer,
-    PreviewAutomationBroker.layer,
-    DesktopBrowserChannel.layer,
-    PreviewAgentActivity.layer,
-    VcsProjectConfig.layer,
-    TaskFolderStore.layer,
-    LayoutCommandApprovals.layer,
-    SourceControlRateLimit.layer,
-    PullRequestFilesViewed.layer,
-    PullRequestReadCache.layer,
-    PullRequestReviewGuides.layer,
-    IssueTrackerBindings.layer,
-    ProjectFaviconResolver.layer,
-    RepositoryIdentityResolver.layer,
-  ).pipe(Layer.provideMerge(layerSecretsFor));
+const layerIdentityAndStores = Layer.mergeAll(
+  ServerEnvironment.layer,
+  AssetSigner.layer,
+  AnalyticsService.layer,
+  DocumentText.layer,
+  EnvironmentThemeService.layer,
+  HomeWidgets.layer,
+  HostResources.layer,
+  ProjectStore.layer,
+  ProjectionStoreV2.layer,
+  PendingSettleScripts.layer,
+  ThreadSearch.layer,
+  Layer.mock(ThreadShareService)({}),
+  PreviewManager.layer,
+  PreviewBrowser.layer,
+  PreviewAutomationBroker.layer,
+  DesktopBrowserChannel.layer,
+  PreviewAgentActivity.layer,
+  VcsProjectConfig.layer,
+  TaskFolderStore.layer,
+  LayoutCommandApprovals.layer,
+  SourceControlRateLimit.layer,
+  PullRequestFilesViewed.layer,
+  PullRequestReadCache.layer,
+  PullRequestReviewGuides.layer,
+  IssueTrackerBindings.layer,
+  ProjectFaviconResolver.layer,
+  RepositoryIdentityResolver.layer,
+).pipe(Layer.provideMerge(layerSecrets));
 
-  const layerVcsFor = Layer.mergeAll(
-    ServerBrowser.layer,
-    GitVcsDriver.layer,
-    VcsDriverRegistry.layer,
-    Layer.effect(DeviceService.DeviceService, DeviceService.makeWithHosts(new Map())),
-    Layer.effect(
-      TerminalManager.TerminalManager,
-      Effect.flatMap(ServerConfig.ServerConfig, (config) =>
-        TerminalManager.makeWithOptions({
-          logsDir: config.terminalLogsDir,
-          ptyAdapter: { spawn: () => Effect.die("unused pty") },
-        }),
-      ),
+const layerVcs = Layer.mergeAll(
+  ServerBrowser.layer,
+  GitVcsDriver.layer,
+  VcsDriverRegistry.layer,
+  Layer.effect(DeviceService.DeviceService, DeviceService.makeWithHosts(new Map())),
+  Layer.effect(
+    TerminalManager.TerminalManager,
+    Effect.flatMap(ServerConfig.ServerConfig, (config) =>
+      TerminalManager.makeWithOptions({
+        logsDir: config.terminalLogsDir,
+        ptyAdapter: { spawn: () => Effect.die("unused pty") },
+      }),
     ),
-  ).pipe(Layer.provideMerge(layerIdentityAndStoresFor));
+  ),
+).pipe(Layer.provideMerge(layerIdentityAndStores));
 
-  const layerSourceControlDriversFor = Layer.mergeAll(
-    SourceControlBuiltInDrivers.layer,
-    ServerSourceControlHost.layer,
-    CheckpointStore.layer,
-    WorkspaceFolders.layer,
-  ).pipe(Layer.provideMerge(layerVcsFor));
+const layerSourceControlDrivers = Layer.mergeAll(
+  SourceControlBuiltInDrivers.layer,
+  ServerSourceControlHost.layer,
+  CheckpointStore.layer,
+  WorkspaceFolders.layer,
+).pipe(Layer.provideMerge(layerVcs));
 
-  const layerSourceControlFor = Layer.mergeAll(
-    SourceControlProviderRegistry.layer,
-    PullRequestProviderRegistry.layer,
-    IssueTrackerRegistry.layer,
-    ProjectEnrichmentService.layer,
-  ).pipe(Layer.provideMerge(layerSourceControlDriversFor));
+const layerSourceControl = Layer.mergeAll(
+  SourceControlProviderRegistry.layer,
+  PullRequestProviderRegistry.layer,
+  IssueTrackerRegistry.layer,
+  ProjectEnrichmentService.layer,
+).pipe(Layer.provideMerge(layerSourceControlDrivers));
 
-  const layerReposFor = Layer.mergeAll(
-    SourceControlRepositoryService.layer,
-    IssueTrackerConnections.layer,
-    TextGeneration.layer,
-  ).pipe(Layer.provideMerge(layerSourceControlFor));
+const layerRepos = Layer.mergeAll(
+  SourceControlRepositoryService.layer,
+  IssueTrackerConnections.layer,
+  TextGeneration.layer,
+).pipe(Layer.provideMerge(layerSourceControl));
 
-  const layerProjectsAndGitFor = Layer.mergeAll(
-    ProjectCloneTracker.layer,
-    RuntimeLayer.layerProjectSetupScriptRunner,
-  ).pipe(Layer.provideMerge(layerReposFor));
+const layerProjectsAndGit = Layer.mergeAll(
+  ProjectCloneTracker.layer,
+  RuntimeLayer.layerProjectSetupScriptRunner,
+).pipe(Layer.provideMerge(layerRepos));
 
-  const layerGitAndProjectServiceFor = RuntimeLayer.layerProjectService.pipe(
-    Layer.provideMerge(layerProjectsAndGitFor),
-  );
+const layerGitAndProjectService = RuntimeLayer.layerProjectService.pipe(
+  Layer.provideMerge(layerProjectsAndGit),
+);
 
-  const layerPullRequestsAndIssuesFor = Layer.mergeAll(
-    PullRequestService.layer,
-    IssueService.layer,
-  ).pipe(Layer.provideMerge(layerGitAndProjectServiceFor));
+const layerPullRequestsAndIssues = Layer.mergeAll(
+  PullRequestService.layer,
+  IssueService.layer,
+).pipe(Layer.provideMerge(layerGitAndProjectService));
 
-  const layerGitFor = Layer.mergeAll(GitManager.layer, PullRequestReviewGuideService.layer).pipe(
-    Layer.provideMerge(layerPullRequestsAndIssuesFor),
-  );
+const layerGit = Layer.mergeAll(GitManager.layer, PullRequestReviewGuideService.layer).pipe(
+  Layer.provideMerge(layerPullRequestsAndIssues),
+);
 
-  const layerGitWorkflowFor = GitWorkflowService.layer.pipe(Layer.provideMerge(layerGitFor));
+const layerGitWorkflow = GitWorkflowService.layer.pipe(Layer.provideMerge(layerGit));
 
-  const layerVcsStatusAndTasksFor = Layer.mergeAll(
-    VcsStatusBroadcaster.layer.pipe(Layer.provide(VcsStatusBroadcaster.layerAutoPullPolicy)),
-    TaskFolders.layer,
-  ).pipe(Layer.provideMerge(layerGitWorkflowFor));
+const layerVcsStatusAndTasks = Layer.mergeAll(
+  VcsStatusBroadcaster.layer.pipe(Layer.provide(VcsStatusBroadcaster.layerAutoPullPolicy)),
+  TaskFolders.layer,
+).pipe(Layer.provideMerge(layerGitWorkflow));
 
-  const layerRuntimeFor = RuntimeLayer.layerProduction.pipe(
-    Layer.provideMerge(layerVcsStatusAndTasksFor),
-  );
+const layerRuntime = RuntimeLayer.layerProduction.pipe(Layer.provideMerge(layerVcsStatusAndTasks));
 
-  const layerPeerCoreFor = Layer.mergeAll(PeerLinks.layer, HandoffGit.layer).pipe(
-    Layer.provideMerge(layerRuntimeFor),
-  );
+const layerPeerCore = Layer.mergeAll(PeerLinks.layer, HandoffGit.layer).pipe(
+  Layer.provideMerge(layerRuntime),
+);
 
-  const layerPeerClientsFor = PeerMcpClient.layer.pipe(Layer.provideMerge(layerPeerCoreFor));
+const layerPeerClients = PeerMcpClient.layer.pipe(Layer.provideMerge(layerPeerCore));
 
-  const layerPeerForwardingFor = PeerForwarding.layer.pipe(Layer.provideMerge(layerPeerClientsFor));
+const layerPeerForwarding = PeerForwarding.layer.pipe(Layer.provideMerge(layerPeerClients));
 
-  const layerPeersAndHandoffFor = Layer.mergeAll(
-    PeerLinkRequests.layer,
-    RemoteDelegation.layer,
-    ThreadHandoff.layer,
-    HandoffImport.layer,
-    ThreadIssueService.layer,
-  ).pipe(Layer.provideMerge(layerPeerForwardingFor));
+const layerPeersAndHandoff = Layer.mergeAll(
+  PeerLinkRequests.layer,
+  RemoteDelegation.layer,
+  ThreadHandoff.layer,
+  HandoffImport.layer,
+  ThreadIssueService.layer,
+).pipe(Layer.provideMerge(layerPeerForwarding));
 
-  return McpHttpServer.layerTools.pipe(
-    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-    Layer.provide(GoldStandardService.layer),
-    Layer.provide(PullRequestSyncReactor.layer),
-    Layer.provide(layerPeersAndHandoffFor),
-  );
-};
-
-const layerAdvertisedTools = makeLayerAdvertisedTools();
+const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(PullRequestSyncReactor.layer),
+  Layer.provide(layerPeersAndHandoff),
+);
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
@@ -357,16 +344,14 @@ const codexAdditionalContext = () =>
 
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
-  it.effect(
-    "registers zero Gold Standard MCP tools when goldStandardEnabled is off (default) (#4313)",
-    () =>
-      Effect.gen(function* () {
-        const mcp = yield* McpServer.McpServer;
-        const goldTools = mcp.tools
-          .filter(({ tool }) => tool.name.startsWith("t3_gold_standard"))
-          .map(({ tool }) => tool.name);
-        expect(goldTools).toEqual([]);
-      }),
+  it.effect("registers zero unoffered interaction mode MCP tools in the off build (#4313)", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpServer.McpServer;
+      const unofferedTools = mcp.tools
+        .filter(({ tool }) => tool.name.startsWith(GOLD_STANDARD_TOOL_NAME))
+        .map(({ tool }) => tool.name);
+      expect(unofferedTools).toEqual([]);
+    }),
   );
 
   it.effect(
@@ -402,8 +387,7 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
                 const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
                 return (
                   enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-                  enabledWhen !== McpInvocationContext.linkedCallersOnly &&
-                  enabledWhen !== McpInvocationContext.goldStandardThreadsOnly
+                  enabledWhen !== McpInvocationContext.linkedCallersOnly
                 );
               })
               .map(({ tool }) => ({
@@ -422,20 +406,3 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     }),
   );
 });
-
-it.layer(makeLayerAdvertisedTools(ServerSettings.layerTest({ goldStandardEnabled: true })))(
-  "AgentContextBudget Gold Standard two-key build gate",
-  (it) => {
-    it.effect(
-      "registers zero Gold Standard MCP tools when only settings has goldStandardEnabled true without the build gate",
-      () =>
-        Effect.gen(function* () {
-          const mcp = yield* McpServer.McpServer;
-          const goldTools = mcp.tools
-            .filter(({ tool }) => tool.name.startsWith("t3_gold_standard"))
-            .map(({ tool }) => tool.name);
-          expect(goldTools).toEqual([]);
-        }),
-    );
-  },
-);

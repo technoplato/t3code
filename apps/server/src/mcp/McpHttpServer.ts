@@ -43,7 +43,7 @@ import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
+import { interactionModeRuntime } from "../interactionModeRuntime.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
@@ -62,7 +62,7 @@ import {
   MAX_REPORTED_DEPTH,
   toolOutcome,
 } from "../telemetry/ProviderDimensions.ts";
-import { advertisedJsonSchema, stripDisabledGoldStandardSchema } from "./advertisedJsonSchema.ts";
+import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -108,8 +108,6 @@ import * as ShareHandlers from "./toolkits/share/handlers.ts";
 import { ScribeTailToolkit } from "./toolkits/scribeTail/tools.ts";
 import * as ScribeTailHandlers from "./toolkits/scribeTail/handlers.ts";
 import * as ScribeTailService from "../scribe/ScribeTailService.ts";
-import { GoldStandardToolkit } from "./toolkits/goldStandard/tools.ts";
-import * as GoldStandardHandlers from "./toolkits/goldStandard/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
@@ -347,24 +345,18 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     { error: "linked_environments_off", message: linksDisabled },
     { status: 403, headers: { "cache-control": "no-store" } },
   );
-  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
-    Option.some(serverSettings),
+  const settingsFlags = serverSettings.getSettings.pipe(
+    Effect.map((settings) => ({
+      agentFeedback: settings.agentFeedback.mode,
+      workflows: settings.workflowsEnabled,
+      threadGroups: settings.threadGroupsEnabled,
+    })),
+    Effect.orElseSucceed(() => ({
+      agentFeedback: "off" as const,
+      workflows: false,
+      threadGroups: false,
+    })),
   );
-  const settingsFlags = Effect.all({
-    base: serverSettings.getSettings.pipe(
-      Effect.map((settings) => ({
-        agentFeedback: settings.agentFeedback.mode,
-        workflows: settings.workflowsEnabled,
-        threadGroups: settings.threadGroupsEnabled,
-      })),
-      Effect.orElseSucceed(() => ({
-        agentFeedback: "off" as const,
-        workflows: false,
-        threadGroups: false,
-      })),
-    ),
-    goldStandard: isGoldStandardEnabled,
-  }).pipe(Effect.map(({ base, goldStandard }) => ({ ...base, goldStandard })));
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
@@ -487,7 +479,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { agentFeedback, workflows, threadGroups, goldStandard } = yield* settingsFlags;
+    const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
     }
@@ -512,7 +504,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback,
       workflows,
       threadGroups,
-      goldStandard,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(interactionMode === undefined ? {} : { interactionMode }),
@@ -749,14 +740,8 @@ const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.U
  * `delegate_task`'s `target`, where a dropped key runs the task on another model. Other nested objects stay
  * lenient: the advertised schema merges tagged unions, so strict decoding would reject keys agents were shown.
  */
-const readGoldStandardSchemaEnabled = Effect.gen(function* () {
-  const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-  const gate = yield* GoldStandardGate.makeGoldStandardGate(settings);
-  return yield* gate;
-});
-
-const advertisedArgumentsOnly = (tool: Tool.Any, goldStandardEnabled = false) => {
-  const { properties } = advertisedJsonSchema(tool, goldStandardEnabled);
+const advertisedArgumentsOnly = (tool: Tool.Any) => {
+  const { properties } = advertisedJsonSchema(tool);
   const accepted = new Set(Predicate.isObject(properties) ? Object.keys(properties) : []);
   const acceptedText = [...accepted].join(", ") || "none";
   const targetSchema =
@@ -788,12 +773,11 @@ const advertisedArgumentsOnly = (tool: Tool.Any, goldStandardEnabled = false) =>
 /** Decode with the advertised JSON codec, which permits null for optional fields that the raw schema rejects. */
 const decodeAsAdvertised = <Tools extends Record<string, Tool.Any>>(
   toolkit: Toolkit.Toolkit<Tools>,
-  goldStandardEnabled = false,
 ): Toolkit.Toolkit<Tools> =>
   Toolkit.make(
     ...Object.values(toolkit.tools).map((tool) =>
       tool.setParameters(
-        advertisedArgumentsOnly(tool, goldStandardEnabled).pipe(
+        advertisedArgumentsOnly(tool).pipe(
           Schema.decodeTo(Schema.toCodecJson(tool.parametersSchema)),
         ),
       ),
@@ -857,14 +841,13 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
   const saveServices = yield* Effect.context<
     ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
   >();
-  const goldStandardEnabled = yield* readGoldStandardSchemaEnabled;
-  const built = yield* decodeAsAdvertised(PreviewSnapshotToolkit, goldStandardEnabled);
+  const built = yield* decodeAsAdvertised(PreviewSnapshotToolkit);
   const tool = PreviewSnapshotTool;
   yield* server.addTool({
     tool: new McpSchema.Tool({
       name: tool.name,
       description: Tool.getDescription(tool),
-      inputSchema: advertisedJsonSchema(tool, goldStandardEnabled),
+      inputSchema: advertisedJsonSchema(tool),
       annotations: {
         ...Context.getOption(tool.annotations, Tool.Title).pipe(
           Option.map((title) => ({ title })),
@@ -1062,12 +1045,11 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
   failureText: string | ((error: E) => string),
 ) {
   const server = yield* McpServer.McpServer;
-  const goldStandardEnabled = yield* readGoldStandardSchemaEnabled;
   yield* server.addTool({
     tool: new McpSchema.Tool({
       name: tool.name,
       description: Tool.getDescription(tool),
-      inputSchema: advertisedJsonSchema(tool, goldStandardEnabled),
+      inputSchema: advertisedJsonSchema(tool),
       annotations: {
         ...Context.getOption(tool.annotations, Tool.Title).pipe(
           Option.map((title) => ({ title })),
@@ -1124,10 +1106,7 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
 const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreenshot")(function* () {
   const devices = yield* DeviceService.DeviceService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
-  const built = yield* decodeAsAdvertised(
-    DeviceScreenshotToolkit,
-    yield* readGoldStandardSchemaEnabled,
-  );
+  const built = yield* decodeAsAdvertised(DeviceScreenshotToolkit);
   yield* registerImageTool(
     DeviceScreenshotTool,
     (payload) =>
@@ -1159,7 +1138,7 @@ const isDeviceToolError = Schema.is(DeviceToolError);
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
   const htmlRender = yield* HtmlRender.HtmlRender;
   const threads = yield* ThreadManagementService.ThreadManagementService;
-  const built = yield* decodeAsAdvertised(HtmlPreviewToolkit, yield* readGoldStandardSchemaEnabled);
+  const built = yield* decodeAsAdvertised(HtmlPreviewToolkit);
   yield* registerImageTool(
     HtmlPreviewTool,
     (payload) =>
@@ -1579,11 +1558,7 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
   A,
   E,
   R,
->(
-  toolkit: Toolkit.Toolkit<Tools>,
-  registration: Effect.Effect<A, E, R>,
-  goldStandardEnabled = false,
-) {
+>(toolkit: Toolkit.Toolkit<Tools>, registration: Effect.Effect<A, E, R>) {
   const server = yield* McpServer.McpServer;
   const tools: Record<string, Tool.Any> = toolkit.tools;
   const advertisingServer = McpServer.McpServer.of({
@@ -1597,15 +1572,7 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
               ...options,
               tool: new McpSchema.Tool({
                 ...options.tool,
-                inputSchema: advertisedJsonSchema(tool, goldStandardEnabled),
-                ...(options.tool.outputSchema === undefined
-                  ? {}
-                  : {
-                      outputSchema: stripDisabledGoldStandardSchema(
-                        options.tool.outputSchema,
-                        goldStandardEnabled,
-                      ),
-                    }),
+                inputSchema: advertisedJsonSchema(tool),
               }),
             },
       );
@@ -1640,13 +1607,7 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
       withToolResultCapture(
         withToolSpans(
           withClientInput(
-            Effect.flatMap(readGoldStandardSchemaEnabled, (goldStandardEnabled) =>
-              withAdvertisedSchemas(
-                toolkit,
-                McpServer.registerToolkit(decodeAsAdvertised(toolkit, goldStandardEnabled)),
-                goldStandardEnabled,
-              ),
-            ),
+            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
           ),
         ),
       ),
@@ -1715,17 +1676,9 @@ const layerScribeTailToolkit = toolkitRegistration(
   ScribeTailHandlers.layer,
 ).pipe(Layer.provide(ScribeTailService.layer.pipe(Layer.provide(OrchestratorMcpService.layer))));
 
-// Server-only two-key kill switch: register zero Gold Standard MCP tools while disabled.
-const layerGoldStandardToolkit = Layer.unwrap(
-  Effect.gen(function* () {
-    const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(settings);
-    const enabled = yield* isGoldStandardEnabled;
-    return enabled
-      ? toolkitRegistration(GoldStandardToolkit, GoldStandardHandlers.layer)
-      : Layer.empty;
-  }),
-);
+const layerInteractionModeTools = interactionModeRuntime
+  .layerMcpTools(toolkitRegistration)
+  .pipe(Layer.provide(OrchestratorMcpService.layer));
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
@@ -1840,7 +1793,7 @@ export const layerTools = Layer.mergeAll(
   layerWorkflowToolkit,
   layerShareToolkit,
   layerScribeTailToolkit,
-  layerGoldStandardToolkit,
+  layerInteractionModeTools,
   layerAttachmentToolkit,
   layerProjectRegistration,
   layerFeedbackToolkit,

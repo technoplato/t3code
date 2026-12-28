@@ -14,7 +14,7 @@ import type {
   MetaAuditorVerdict,
   ScoutQuestion,
   ScoutReport,
-} from "@t3tools/contracts/goldStandard";
+} from "@t3tools/contracts/goldStandard.on";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { stripT3PromptInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -23,7 +23,7 @@ import {
   inferGoldStandardTier,
   inferModelFamily,
   normalizeAuditPath,
-} from "@t3tools/shared/goldStandard";
+} from "@t3tools/shared/goldStandard.on";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -298,7 +298,7 @@ export interface GoldStandardRunnerShape {
 export class GoldStandardRunner extends Context.Service<
   GoldStandardRunner,
   GoldStandardRunnerShape
->()("t3/goldStandard/GoldStandardRunner") {}
+>()("t3/goldStandard/GoldStandardRunner.on/GoldStandardRunner") {}
 
 type CapabilitiesProvider = {
   readonly providerInstanceId: ProviderInstanceId;

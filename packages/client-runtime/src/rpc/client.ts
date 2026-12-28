@@ -30,7 +30,6 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
-import { sanitizeGoldStandardRpcInput } from "../interactionMode.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 
@@ -77,7 +76,6 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeServerLifecycle
   | typeof WS_METHODS.scheduledTasksSubscribe
   | typeof WS_METHODS.homeWidgetsSubscribe
-  | typeof WS_METHODS.goldStandardSubscribeForThread
   | typeof WS_METHODS.workflowsSubscribe
   | typeof WS_METHODS.workflowsCounts
   | typeof WS_METHODS.serverGetStorageCleanupReport
@@ -246,8 +244,7 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes
       "environment.id": supervisor.target.environmentId,
       "rpc.method": tag,
     });
-    const sanitizedInput = sanitizeGoldStandardRpcInput(input);
-    yield* authorizeRequest(tag, sanitizedInput);
+    yield* authorizeRequest(tag, input);
     const observer = yield* EnvironmentRpcRequestObserver;
     const method = session.client[tag] as (
       input: EnvironmentRpcInput<TTag>,
@@ -257,7 +254,7 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes
       environmentLabel: supervisor.target.label,
       method: tag,
     });
-    return yield* method(sanitizedInput).pipe(Effect.ensuring(completeObservation));
+    return yield* method(input).pipe(Effect.ensuring(completeObservation));
   },
 );
 
@@ -293,13 +290,10 @@ export function runStreamInSession<TTag extends EnvironmentStreamCommandRpcTag>(
   EnvironmentRpcStreamFailure<TTag> | EnvironmentAuthorizationError,
   EnvironmentSupervisor.EnvironmentSupervisor
 > {
-  const sanitizedInput = sanitizeGoldStandardRpcInput(input);
   const method = session.client[tag] as (
     input: EnvironmentRpcInput<TTag>,
   ) => Stream.Stream<EnvironmentRpcStreamValue<TTag>, EnvironmentRpcStreamFailure<TTag>>;
-  return Stream.unwrap(
-    authorizeRequest(tag, sanitizedInput).pipe(Effect.map(() => method(sanitizedInput))),
-  ).pipe(
+  return Stream.unwrap(authorizeRequest(tag, input).pipe(Effect.map(() => method(input)))).pipe(
     Stream.withSpan("EnvironmentRpc.runStream", {
       attributes: { "rpc.method": tag },
     }),
@@ -386,7 +380,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                 Stream.suspend(() =>
                   Stream.unwrap(
                     Effect.gen(function* () {
-                      const input = sanitizeGoldStandardRpcInput(yield* makeInput(session));
+                      const input = yield* makeInput(session);
                       const completeObservation = yield* observer.observe({
                         environmentId: supervisor.target.environmentId,
                         method: tag,

@@ -7,7 +7,6 @@ import {
   type RunId,
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
-import { GOLD_STANDARD_DISABLED_NOTICE } from "@t3tools/contracts/goldStandard";
 import {
   managedPolicyDeniedMessage,
   managedRuntimeModeDenial,
@@ -77,9 +76,6 @@ import {
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
-import { GoldStandardDowngradeNoticeRequested } from "../orchestration-v2/DispatchModeLimit.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -510,7 +506,7 @@ const decodeRow = Effect.fnUntraced(
       workspaceStrategy,
       modelSelection,
       runtimeMode: row.runtime_mode,
-      interactionMode: yield* GoldStandardGate.maskStoredInteractionMode(row.interaction_mode),
+      interactionMode: row.interaction_mode,
       createdBy: row.created_by,
       creationSource: row.creation_source,
       ...(row.created_from_json === null
@@ -596,8 +592,6 @@ export const layer = Layer.effect(
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
-    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(serverSettings);
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.
@@ -794,18 +788,6 @@ export const layer = Layer.effect(
       return task;
     });
 
-    const hasRawStoredGoldStandardTask = (taskId: ScheduledTaskId) =>
-      sql<{ readonly present: number }>`
-        SELECT 1 AS present
-        FROM scheduled_tasks
-        WHERE task_id = ${taskId} AND interaction_mode = 'gold-standard'
-        LIMIT 1
-      `.pipe(
-        NodeSqliteClient.readOnly,
-        Effect.map((rows) => rows.length > 0),
-        Effect.orElseSucceed(() => false),
-      );
-
     // Run transitions own run-state columns; settings saves must not overwrite them.
     // Check existence in the write so edits cannot undo concurrent deletion.
     const saveTask = (
@@ -822,10 +804,7 @@ export const layer = Layer.effect(
         readonly secretChanged: boolean;
       },
     ) =>
-      GoldStandardGate.maskStoredInteractionMode(task.interactionMode).pipe(
-        Effect.flatMap(
-          (storedInteractionMode) =>
-            sql<{ task_id: string }>`
+      sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
           task_id,
           title,
@@ -867,7 +846,7 @@ export const layer = Layer.effect(
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
-          ${storedInteractionMode},
+          ${task.interactionMode},
           ${task.createdBy},
           ${task.creationSource},
           ${task.createdFrom === undefined ? null : JSON.stringify(task.createdFrom)},
@@ -928,8 +907,7 @@ export const layer = Layer.effect(
             ELSE scheduled_tasks.webhook_secret
           END
         RETURNING task_id
-      `,
-        ),
+      `.pipe(
         Effect.mapError((cause) =>
           taskError("Could not save schedule task.", { taskId: task.id, cause }),
         ),
@@ -1750,42 +1728,29 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const launchGoldStandardEnabled = yield* isGoldStandardEnabled;
-        const rawStoredGoldTask =
-          !launchGoldStandardEnabled && (yield* hasRawStoredGoldStandardTask(active.id));
-        const goldStandardDowngraded =
-          !launchGoldStandardEnabled &&
-          (active.interactionMode === "gold-standard" || rawStoredGoldTask);
         const dispatch =
           boundThreadId === null
             ? yield* Effect.exit(
                 resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
                   Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch
-                      .launch({
-                        commandId,
-                        projectId: active.projectId,
-                        title: active.title,
-                        titleRenamed: true,
-                        modelSelection: active.modelSelection,
-                        runtimeMode: active.runtimeMode,
-                        interactionMode: active.interactionMode,
-                        workspaceStrategy,
-                        initialMessage: {
-                          messageId,
-                          scheduledTaskId: active.id,
-                          text: prompt,
-                          attachments: [],
-                        },
-                        createdBy: active.createdBy,
-                        creationSource: active.creationSource,
-                      })
-                      .pipe(
-                        Effect.provideService(
-                          GoldStandardDowngradeNoticeRequested,
-                          goldStandardDowngraded,
-                        ),
-                      ),
+                    threadLaunch.launch({
+                      commandId,
+                      projectId: active.projectId,
+                      title: active.title,
+                      titleRenamed: true,
+                      modelSelection: active.modelSelection,
+                      runtimeMode: active.runtimeMode,
+                      interactionMode: active.interactionMode,
+                      workspaceStrategy,
+                      initialMessage: {
+                        messageId,
+                        scheduledTaskId: active.id,
+                        text: prompt,
+                        attachments: [],
+                      },
+                      createdBy: active.createdBy,
+                      creationSource: active.creationSource,
+                    }),
                   ),
                   Effect.map((launched) => launched.threadId),
                   Effect.tap((threadId) =>
@@ -2388,16 +2353,6 @@ export const layer = Layer.effect(
           ? managedRuntimeModeDenial(managedPolicy.summary, input.runtimeMode)
           : undefined;
       if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
-      if (input.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)) {
-        const existingWasRawGold =
-          existingTask !== null && (yield* hasRawStoredGoldStandardTask(existingTask.id));
-        if (
-          existingTask === null ||
-          (existingTask.interactionMode !== "gold-standard" && !existingWasRawGold)
-        ) {
-          return yield* taskError(GOLD_STANDARD_DISABLED_NOTICE, { taskId: id });
-        }
-      }
       // Keep the existing next_run_at when the schedule itself is untouched:
       // editing a title or prompt must not postpone (or resurrect) a due
       // run — only schedule/enabled changes restart the clock.

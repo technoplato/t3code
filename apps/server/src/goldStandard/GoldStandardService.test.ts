@@ -1,25 +1,17 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { DecisionRouteVote, ScoutReport } from "@t3tools/contracts/goldStandard";
+import type { DecisionRouteVote, ScoutReport } from "@t3tools/contracts/goldStandard.on";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
-import * as GoldStandardBuildGateTestkit from "../../testkit/goldStandardBuildGate.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
-import * as ServerSettings from "../serverSettings.ts";
-import * as GoldStandardRunner from "./GoldStandardRunner.ts";
-import * as GoldStandardService from "./GoldStandardService.ts";
+import * as GoldStandardRunner from "./GoldStandardRunner.on.ts";
+import * as GoldStandardService from "./GoldStandardService.on.ts";
 
-const layerGoldStandardTest = Layer.mergeAll(
-  NodeServices.layer,
-  ServerSettings.layerTest({ goldStandardEnabled: true }).pipe(
-    Layer.provideMerge(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
-  ),
-);
+const layerGoldStandardTest = NodeServices.layer;
 
 const NOW = IsoDateTime.make("2026-12-27T19:00:00.000Z");
 

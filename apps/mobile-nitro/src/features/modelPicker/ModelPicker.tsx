@@ -10,10 +10,8 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/base
 import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import {
-  deriveGoldStandardPickerControls,
-  isGoldStandardInteractionMode,
-} from "@t3tools/client-runtime/interaction-mode";
+import { effectiveThreadInteractionMode } from "@t3tools/client-runtime/interaction-mode";
+import { interactionModeUi } from "../thread/interactionModeUi.tsx";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
@@ -602,18 +600,20 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
     ),
   });
   if (state.showInteractionMode) {
-    rows.push({
-      key: "gold-standard",
-      node: (
-        <OptionToggleRow
-          label={m(msg("Gold Standard"))}
-          value={isGoldStandardInteractionMode(state.interactionMode)}
-          onChange={(enabled) =>
-            actions?.current.setInteractionMode(enabled ? "gold-standard" : "default")
-          }
-        />
-      ),
-    });
+    for (const toggle of interactionModeUi.extraInteractionModeToggles) {
+      rows.push({
+        key: toggle.key,
+        node: (
+          <OptionToggleRow
+            label={toggle.label(m)}
+            value={state.interactionMode === toggle.mode}
+            onChange={(enabled) =>
+              actions?.current.setInteractionMode(enabled ? toggle.mode : "default")
+            }
+          />
+        ),
+      });
+    }
   }
 
   return (
@@ -712,13 +712,14 @@ function ModelPickerContent() {
   const selection = draftTarget ? draftTarget.selection : threadPicks.selection;
   const current = draftTarget ? draftCurrent : threadPicks.current;
   const runtimeMode = draftTarget ? draftTarget.runtimeMode : threadPicks.runtimeMode;
-  const goldStandardControls = deriveGoldStandardPickerControls({
-    settings: config?.settings,
-    interactionMode: draftTarget ? draftTarget.interactionMode : threadPicks.interactionMode,
-    canUpdate: !draftTarget || draftTarget.onUpdateInteractionMode !== undefined,
-  });
-  const interactionMode: ProviderInteractionMode = goldStandardControls.interactionMode;
-  const showInteractionMode = goldStandardControls.showInteractionMode;
+  const rawInteractionMode = draftTarget
+    ? draftTarget.interactionMode
+    : threadPicks.interactionMode;
+  const interactionMode: ProviderInteractionMode =
+    effectiveThreadInteractionMode(rawInteractionMode);
+  const showInteractionMode =
+    interactionModeUi.extraInteractionModeToggles.length > 0 &&
+    (!draftTarget || draftTarget.onUpdateInteractionMode !== undefined);
 
   const favorites = resolveModelPreferences(config?.settings ?? DEFAULT_SERVER_SETTINGS).favorites;
   const providers = config?.providers ?? [];

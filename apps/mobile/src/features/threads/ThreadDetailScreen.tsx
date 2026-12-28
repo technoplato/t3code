@@ -276,7 +276,7 @@ import {
 } from "./pending-thread-feed";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
-import { GoldStandardStatusStrip } from "./GoldStandardStatusStrip";
+import { interactionModeUi } from "./interactionModeUi";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
@@ -2541,7 +2541,7 @@ function ThreadDetailBody(
                     {freshSessionAvailable ? (
                       <FreshSessionNotice threadKey={selectedThreadKey} />
                     ) : null}
-                    <GoldStandardStatusStrip
+                    <interactionModeUi.InteractionModeStatusStrip
                       environmentId={props.environmentId}
                       threadId={props.selectedThread.id}
                       threadKey={selectedThreadKey}

@@ -1,6 +1,10 @@
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 import * as NodeURL from "node:url";
+import {
+  createInteractionModeOnTestPlugin,
+  ON_SIDE_TEST_GLOBS,
+} from "./scripts/lib/interactionModeTestOptIn.ts";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
 import { cachedTestInclude, cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
@@ -335,7 +339,9 @@ export default defineConfig({
     environment: "node",
     // Fixture subprocesses must not inherit the outer task runner’s cache policy.
     env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "", T3_CACHED_TEST_INCLUDE: "" },
-    include: cachedInclude ?? ["**/*.{test,spec,story}.?(c|m)[jt]s?(x)"],
+    ...(isRepoRootTestRun
+      ? {}
+      : { include: cachedInclude ?? ["**/*.{test,spec,story}.?(c|m)[jt]s?(x)"] }),
     exclude: TEST_EXCLUDE,
     hookTimeout: 60_000,
     testTimeout: 60_000,
@@ -378,10 +384,29 @@ export default defineConfig({
                     extends: true,
                     test: {
                       name: "root",
+                      include: cachedInclude ?? ["**/*.{test,spec,story}.?(c|m)[jt]s?(x)"],
                       exclude: [
                         ...TEST_EXCLUDE,
                         ...TEST_CONFIG_PACKAGES.map((dir) => `${dir}/**`),
                         "native/kde-snap-shot/**",
+                        ...ON_SIDE_TEST_GLOBS,
+                      ],
+                    },
+                  },
+                  {
+                    extends: true,
+                    plugins: [createInteractionModeOnTestPlugin()],
+                    test: {
+                      name: "root-on-side",
+                      include: [
+                        "packages/**/*.on.test.{ts,tsx}",
+                        "packages/shared/src/goldStandard.test.ts",
+                      ],
+                      exclude: [
+                        ...TEST_EXCLUDE,
+                        ...TEST_CONFIG_PACKAGES.map((dir) => `${dir}/**`),
+                        "native/kde-snap-shot/**",
+                        "**/*.p3.test.*",
                       ],
                     },
                   },
@@ -640,9 +665,9 @@ export default defineConfig({
         ],
         excludeFiles: [
           "**/*.{test,spec,story,testkit,test-support}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
+          "**/*.on.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
           "**/__tests__/**",
           "**/testUtils/**",
-          "**/testing/**",
           "**/test/**",
         ],
         rules: { "t3code/no-test-imports-in-shipping": "error" },

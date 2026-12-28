@@ -25,10 +25,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
-import * as ServerSettings from "../serverSettings.ts";
-
-import { DispatchModeLimit, GoldStandardDowngradeNoticeRequested } from "./DispatchModeLimit.ts";
+import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ImportedHistory from "./importedHistory.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -119,8 +116,6 @@ const make = Effect.gen(function* () {
   const sink = yield* EventSink.EventSinkV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const crypto = yield* Digest.Digest;
-  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(serverSettings);
   const imports = yield* KeyedLock.make<ThreadId>();
 
   const historyEvents = (
@@ -139,12 +134,6 @@ const make = Effect.gen(function* () {
   const importThread: ThreadImportService["Service"]["importThread"] = Effect.fn(
     "ThreadImportService.importThread",
   )(function* (input) {
-    const effectiveInteractionMode: ProviderInteractionMode =
-      input.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
-        ? "default"
-        : input.interactionMode;
-    const goldStandardDowngraded =
-      input.interactionMode === "gold-standard" && effectiveInteractionMode === "default";
     const threadId = yield* importedThreadId(crypto, input.source);
     const created = yield* imports.withLock(
       threadId,
@@ -167,7 +156,7 @@ const make = Effect.gen(function* () {
             providerInstanceId: input.modelSelection.instanceId,
             modelSelection: input.modelSelection,
             runtimeMode: input.runtimeMode,
-            interactionMode: effectiveInteractionMode,
+            interactionMode: input.interactionMode,
             branch: workspace === undefined ? (input.branch ?? null) : workspace.branch,
             worktreePath:
               workspace === undefined ? (input.worktreePath ?? null) : workspace.worktreePath,
@@ -256,12 +245,7 @@ const make = Effect.gen(function* () {
         return landed === null;
       }),
     );
-    const runId = yield* startContinuation(
-      threadId,
-      input,
-      effectiveInteractionMode,
-      goldStandardDowngraded,
-    );
+    const runId = yield* startContinuation(threadId, input);
     return { threadId, projectId: input.projectId, created, runId };
   });
 
@@ -269,8 +253,6 @@ const make = Effect.gen(function* () {
   const startContinuation = (
     threadId: ThreadId,
     input: Parameters<ThreadImportService["Service"]["importThread"]>[0],
-    effectiveInteractionMode: ProviderInteractionMode,
-    goldStandardDowngraded: boolean,
   ): Effect.Effect<RunId | null> =>
     input.continuationPrompt === undefined
       ? Effect.succeed(null)
@@ -297,9 +279,8 @@ const make = Effect.gen(function* () {
             // The user there may have raised the thread's modes since it was imported.
             Effect.provideService(DispatchModeLimit, {
               runtimeMode: input.runtimeMode,
-              interactionMode: effectiveInteractionMode,
+              interactionMode: input.interactionMode,
             }),
-            Effect.provideService(GoldStandardDowngradeNoticeRequested, goldStandardDowngraded),
             Effect.flatMap(() => threads.getThreadRecords(threadId, ["runs"])),
             Effect.map(
               (records) =>

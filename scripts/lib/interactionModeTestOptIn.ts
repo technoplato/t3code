@@ -7,12 +7,13 @@ import * as NodePath from "node:path";
  */
 export const ON_SIDE_TEST_GLOBS = [
   "**/*.on.test.{ts,tsx}",
+  "**/goldStandard.test.ts",
   "**/GoldStandardService.test.ts",
   "**/GoldStandardRunner.test.ts",
   "**/GoldStandardPass3Exploits.test.ts",
 ] as const;
 
-const OFF_SUFFIX_PATTERN = /\.off(\.[cm]?[jt]sx?)$/u;
+const OFF_SUFFIX_PATTERN = /\.off(\.[cm]?[jt]sx?)?$/u;
 
 export function createInteractionModeOnTestPlugin() {
   return {
@@ -20,7 +21,10 @@ export function createInteractionModeOnTestPlugin() {
     enforce: "pre" as const,
     resolveId(source: string, importer: string | undefined) {
       if (!importer || !OFF_SUFFIX_PATTERN.test(source)) return null;
-      const swapped = source.replace(OFF_SUFFIX_PATTERN, ".on$1");
+      const swapped = source.replace(
+        OFF_SUFFIX_PATTERN,
+        (_match, ext?: string) => `.on${ext ?? ""}`,
+      );
       if (swapped.startsWith(".")) {
         return NodePath.resolve(NodePath.dirname(importer), swapped);
       }

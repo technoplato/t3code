@@ -388,72 +388,70 @@ it.effect.each([
 );
 
 it.effect(
-  "downgrades gold-standard mode in T3-Mode-Limit header and outgoing peer arguments while off",
+  "clamps unoffered interactionMode in outgoing peer headers and nested tool arguments while preserving offered modes",
   () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const seenHeaders: Array<string | undefined> = [];
-        const seenBodies: Array<Record<string, unknown>> = [];
-        const http = HttpClient.make((request) =>
-          Effect.sync(() => {
-            seenHeaders.push(request.headers[McpInvocationContext.MODE_LIMIT_HEADER.toLowerCase()]);
-            if (request.body._tag === "Uint8Array") {
-              seenBodies.push(
-                JSON.parse(new TextDecoder().decode(request.body.body)) as Record<string, unknown>,
-              );
-            }
-            const method = seenBodies.at(-1)?.method;
-            const body = method === "tools/call" ? probeResult : "";
-            return HttpClientResponse.fromWeb(
-              request,
-              new Response(body, {
-                status: method === "notifications/initialized" ? 202 : 200,
-                headers: { "mcp-session-id": "gold-session" },
-              }),
-            );
-          }),
-        );
-        const box = descriptorOf("environment-gold-box", "GoldBox");
-        const context = yield* Layer.build(
-          PeerMcpClient.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                Layer.succeed(HttpClient.HttpClient, http),
-                layerHere,
-                layerFixedPeerLink(box),
-              ),
+    Effect.gen(function* () {
+      const capturedHeaders: Array<string | undefined> = [];
+      const capturedBodies: Array<string> = [];
+      let callIndex = 0;
+      const http = HttpClient.make((request) =>
+        Effect.sync(() => {
+          const index = callIndex++;
+          capturedHeaders.push(request.headers[McpInvocationContext.MODE_LIMIT_HEADER]);
+          if (request.body._tag === "Uint8Array") {
+            capturedBodies.push(new TextDecoder().decode(request.body.body));
+          }
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(
+              index === 2
+                ? JSON.stringify({
+                    result: {
+                      content: [{ type: "text", text: '{"modes":"full-access/default"}' }],
+                    },
+                  })
+                : "",
+              {
+                status: index === 1 ? 202 : 200,
+                headers: { "mcp-session-id": "session-clamp" },
+              },
+            ),
+          );
+        }),
+      );
+      const box = descriptorOf("environment-clamp", "Clamp");
+      const context = yield* Layer.build(
+        PeerMcpClient.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(HttpClient.HttpClient, http),
+              layerHere,
+              layerFixedPeerLink(box),
             ),
           ),
-        );
-        const client = Context.get(context, PeerMcpClient.PeerMcpClient);
-        yield* client.call({
-          environmentId: box.environmentId,
-          tool: "t3_thread_launch",
-          arguments: {
-            projectId: "project:peer",
-            interactionMode: "gold-standard",
-            threads: [{ title: "nested", interactionMode: "gold-standard" }],
-          },
-          limits: { runtimeMode: "full-access", interactionMode: "gold-standard" },
-          success: Result,
-        });
-
-        expect(seenHeaders.length).toBeGreaterThan(0);
-        for (const header of seenHeaders) {
-          expect(header).toBe("full-access/default");
-        }
-        const toolCall = seenBodies.find((body) => body.method === "tools/call") as
-          | {
-              readonly params?: {
-                readonly arguments?: {
-                  readonly interactionMode?: string;
-                  readonly threads?: ReadonlyArray<{ readonly interactionMode?: string }>;
-                };
-              };
-            }
-          | undefined;
-        expect(toolCall?.params?.arguments?.interactionMode).toBe("default");
-        expect(toolCall?.params?.arguments?.threads?.[0]?.interactionMode).toBe("default");
-      }),
-    ),
+        ),
+      );
+      const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+      const unoffered = "future-unoffered-mode" as never;
+      const result = yield* client.call({
+        environmentId: box.environmentId,
+        tool: "probe",
+        arguments: {
+          interactionMode: unoffered,
+          nested: [{ interactionMode: unoffered }, { interactionMode: "plan" }],
+        },
+        limits: { runtimeMode: "full-access", interactionMode: unoffered },
+        success: Result,
+      });
+      expect(result).toEqual({ modes: "full-access/default" });
+      expect(capturedHeaders).toEqual([
+        "full-access/default",
+        "full-access/default",
+        "full-access/default",
+      ]);
+      const toolBody = capturedBodies.find((body) => body.includes('"tools/call"')) ?? "";
+      expect(toolBody).not.toContain("future-unoffered-mode");
+      expect(toolBody).toContain('"interactionMode":"default"');
+      expect(toolBody).toContain('"interactionMode":"plan"');
+    }),
 );

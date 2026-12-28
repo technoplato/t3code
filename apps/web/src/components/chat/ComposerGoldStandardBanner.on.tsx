@@ -1,57 +1,18 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
   buildGoldStandardStatusBadgeForRun,
   type GoldStandardStatusBadgeModel,
-} from "@t3tools/client-runtime/interaction-mode";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+} from "@t3tools/client-runtime/interaction-mode.on";
 import type {
   GoldStandardRunSummary,
-  GoldStandardThreadRunResult,
   GoldStandardThreadRunStatus,
-} from "@t3tools/contracts/goldStandard";
+} from "@t3tools/contracts/goldStandard.on";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
-import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg } from "gt-react";
 import { AlertTriangleIcon, BadgeCheckIcon } from "lucide-react";
 
 import type { MessageResolver } from "../../i18n/messages";
-import { serverEnvironment } from "../../state/server";
 
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
-
-const NO_GOLD_RUN_ATOM = Atom.make<AsyncResult.AsyncResult<GoldStandardThreadRunResult, unknown>>(
-  AsyncResult.initial(),
-).pipe(Atom.withLabel("web-gold-standard-run:empty"));
-
-export function useGoldStandardThreadRun(
-  environmentId: EnvironmentId,
-  threadId: ThreadId | null,
-): {
-  readonly status: GoldStandardThreadRunStatus;
-  readonly summary: GoldStandardRunSummary | null;
-} {
-  const result = useAtomValue(
-    threadId === null
-      ? NO_GOLD_RUN_ATOM
-      : (serverEnvironment.goldStandardThreadRun({
-          environmentId,
-          input: { threadId },
-        }) as Atom.Atom<AsyncResult.AsyncResult<GoldStandardThreadRunResult, unknown>>),
-  );
-  const value = AsyncResult.getOrElse(result, () => null);
-  return {
-    status: value?.status ?? "off",
-    summary: value?.summary ?? null,
-  };
-}
-
-export function useGoldStandardThreadRunSummary(
-  environmentId: EnvironmentId,
-  threadId: ThreadId | null,
-): GoldStandardRunSummary | null {
-  return useGoldStandardThreadRun(environmentId, threadId).summary;
-}
 
 function formatGoldDetails(
   badge: GoldStandardStatusBadgeModel,
@@ -109,7 +70,6 @@ export function goldStandardBannerItem(
 ): ComposerBannerStackItem | null {
   const badge = buildGoldStandardStatusBadgeForRun(input);
   if (!badge.visible) return null;
-  // Don't clutter an untouched draft before the first Gold run starts unless a run exists or turn ended unproved.
   if (input.run === null && !badge.unproved) return null;
 
   if (badge.unproved) {
