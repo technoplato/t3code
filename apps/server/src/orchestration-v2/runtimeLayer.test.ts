@@ -7569,6 +7569,8 @@ it.live(
           const tWs = ThreadId.make("sr4313-atk-ws-create");
           yield* wsClient[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
             type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
             commandId: CommandId.make(`${tWs}:create`),
             threadId: tWs,
             projectId: queueResumeDisabledInstanceProjectId,
