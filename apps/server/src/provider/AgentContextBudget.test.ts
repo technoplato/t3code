@@ -439,3 +439,29 @@ it.layer(makeLayerAdvertisedTools(ServerSettings.layerTest({ goldStandardEnabled
     );
   },
 );
+
+// ---- sr4313f2 review probe for #4313 stage 1 (scratch branch only, never merge) ----
+it.layer(makeLayerAdvertisedTools(ServerSettings.layerTest({ goldStandardEnabled: true })))(
+  "sr4313f2 MCP attacks",
+  (it) => {
+    it.effect("sr4313f2 M1: no registered tool is, names or describes Gold Standard", () =>
+      Effect.gen(function* () {
+        const mcp = yield* McpServer.McpServer;
+        const named = mcp.tools
+          .filter(({ tool }) => /gold/i.test(tool.name))
+          .map(({ tool }) => tool.name);
+        const described = mcp.tools
+          .filter(({ tool }) => /gold[ _-]?standard/i.test(tool.description ?? ""))
+          .map(({ tool }) => tool.name);
+        const schemaNames = mcp.tools
+          .filter(({ tool }) => JSON.stringify(tool.inputSchema).includes("gold-standard"))
+          .map(({ tool }) => tool.name);
+        console.log(`SRF2 M1 tools=${mcp.tools.length} named=${JSON.stringify(named)}`);
+        console.log(`SRF2 M1 described=${JSON.stringify(described)}`);
+        console.log(`SRF2 M1 input schemas that accept "gold-standard": ${JSON.stringify(schemaNames)}`);
+        expect(named).toEqual([]);
+        expect(mcp.tools.find(({ tool }) => tool.name === "t3_gold_standard")).toBeUndefined();
+      }),
+    );
+  },
+);

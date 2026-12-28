@@ -4940,3 +4940,119 @@ it.effect(
       }
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
 );
+
+// ---- sr4313f2 review probe for #4313 stage 1 (scratch branch only, never merge) ----
+const sr4313f2Rpcs = pickWsRpcs([
+  WS_METHODS.subscribeServerConfig,
+  WS_METHODS.serverUpdateSettings,
+  WS_METHODS.serverGetConfig,
+  WS_METHODS.serverGetSettings,
+]);
+
+it.effect(
+  "sr4313f2 W1: getConfig, getSettings, updateSettings and the config stream hand a client false while the stored setting is true",
+  () =>
+    Effect.gen(function* () {
+      const settingsService = yield* ServerSettings.ServerSettingsService;
+      // The second key is turned: the stored setting is true. The canary shows the save took.
+      const stored = yield* settingsService.updateSettings({
+        goldStandardEnabled: true,
+        threadGroupsEnabled: true,
+      });
+      assert.equal(stored.threadGroupsEnabled, true);
+      const scopes = [AuthOrchestrationReadScope, AuthSettingsWriteScope];
+      const services = Layer.mergeAll(
+        layerServerConfigRpcServices("sr4313f2-config"),
+        overrideService(ProviderRegistry.ProviderRegistry, {
+          getProviders: Effect.succeed([]),
+          streamChanges: Stream.never,
+        }),
+      );
+      const streamEvents = yield* Queue.unbounded<ServerConfigStreamEvent>();
+      const unary = yield* Queue.unbounded<readonly [string, unknown]>();
+      const streamId = RpcMessage.RequestId("sr4313f2-stream");
+      const server = yield* RpcServer.makeNoSerialization(sr4313f2Rpcs, {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) => {
+          if (response._tag === "Chunk") {
+            return Effect.forEach(
+              response.values,
+              (event) => Queue.offer(streamEvents, event as ServerConfigStreamEvent),
+              { discard: true },
+            );
+          }
+          if (response._tag === "Exit") {
+            if (response.requestId === streamId) return Effect.void;
+            return Queue.offer(unary, [
+              String(response.requestId),
+              response.exit._tag === "Success"
+                ? response.exit.value
+                : { sr4313f2Failure: String(response.exit.cause) },
+            ] as const).pipe(Effect.asVoid);
+          }
+          if (response._tag === "Defect") {
+            return Queue.offer(unary, [
+              "defect",
+              { sr4313f2Failure: String(response.defect) },
+            ] as const).pipe(Effect.asVoid);
+          }
+          return Effect.void;
+        },
+      }).pipe(
+        Effect.provide(
+          makeServerConfigRpcLayer("sr4313f2", scopes).pipe(
+            Layer.provide(services),
+            Layer.merge(RpcAuthorization.layer(scopes)),
+          ),
+        ),
+      );
+      const request = (id: string, tag: string, payload: unknown) =>
+        server.write(0, {
+          _tag: "Request",
+          id: id === "sr4313f2-stream" ? streamId : RpcMessage.RequestId(id),
+          tag,
+          payload,
+          headers: Headers.empty,
+        } as never);
+      const reply = Effect.map(Queue.take(unary), ([, value]) => value as Record<string, unknown>);
+
+      yield* request("sr4313f2-get-config", WS_METHODS.serverGetConfig, {});
+      const config = yield* reply;
+      assert.isUndefined(config.sr4313f2Failure, `getConfig failed: ${String(config.sr4313f2Failure)}`);
+      const configSettings = config.settings as Record<string, unknown>;
+      assert.equal(configSettings.threadGroupsEnabled, true, "canary in server.getConfig");
+      assert.equal(configSettings.goldStandardEnabled, false);
+
+      yield* request("sr4313f2-get-settings", WS_METHODS.serverGetSettings, {});
+      const got = yield* reply;
+      assert.isUndefined(got.sr4313f2Failure, `getSettings failed: ${String(got.sr4313f2Failure)}`);
+      assert.equal(got.threadGroupsEnabled, true, "canary in server.getSettings");
+      assert.equal(got.goldStandardEnabled, false);
+
+      yield* request("sr4313f2-stream", WS_METHODS.subscribeServerConfig, {});
+      const bootstrap = yield* Queue.take(streamEvents);
+      assert.equal(bootstrap.type, "snapshot");
+      if (bootstrap.type !== "snapshot") return;
+      assert.equal(bootstrap.config.settings.threadGroupsEnabled, true, "canary in the stream");
+      assert.equal(bootstrap.config.settings.goldStandardEnabled, false);
+      const bootstrapWire = JSON.stringify(encodeServerConfigEventJson(bootstrap));
+      assert.isFalse(/"goldStandardEnabled":\s*true/.test(bootstrapWire));
+      yield* server.write(0, { _tag: "Ack", requestId: streamId });
+
+      // No serialization here, so this patch reaches the handler with the key a client may not send.
+      yield* request("sr4313f2-update", WS_METHODS.serverUpdateSettings, {
+        patch: { goldStandardEnabled: true, defaultAutoPull: true },
+      });
+      const updated = yield* reply;
+      assert.isUndefined(updated.sr4313f2Failure, `update failed: ${String(updated.sr4313f2Failure)}`);
+      assert.equal(updated.defaultAutoPull, true, "canary in server.updateSettings");
+      assert.equal(updated.goldStandardEnabled, false);
+      const live = yield* Queue.take(streamEvents);
+      assert.equal(live.type, "settingsUpdated");
+      if (live.type !== "settingsUpdated") return;
+      assert.equal(live.payload.settings.defaultAutoPull, true, "canary in the live event");
+      assert.equal(live.payload.settings.goldStandardEnabled, false);
+      assert.equal((yield* settingsService.getSettings).goldStandardEnabled, false);
+      console.log("SRF2 W1 getConfig/getSettings/stream/update all handed goldStandardEnabled=false");
+    }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
+);

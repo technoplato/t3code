@@ -7290,3 +7290,194 @@ it.layer(layerGoldTurnStartTest)(
     );
   },
 );
+
+// ---- sr4313f2 review probe for #4313 stage 1 (scratch branch only, never merge) ----
+// The builder runs fork, delegated task and a stored gold thread only with the setting off.
+// Here the stored setting is true (the second key turned) and only the compiled constant is off.
+it.layer(Layer.fresh(layerGoldStandardSettingOnlyTest))("sr4313f2 orchestrator attacks", (it) => {
+  it.effect(
+    "sr4313f2 O1: with the stored setting true, no write path stores gold-standard",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const events = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const now = yield* DateTime.now;
+
+        const createdId = ThreadId.make("sr4313f2-created");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${createdId}:create`),
+          threadId: createdId,
+          projectId: queueResumeDisabledInstanceProjectId,
+          title: "sr4313f2 create with a first message",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "gold-standard",
+          branch: null,
+          worktreePath: process.cwd(),
+          initialMessage: {
+            messageId: MessageId.make(`${createdId}:msg:1`),
+            text: "/gold run this in gold standard mode",
+            attachments: [],
+          },
+        });
+        const created = yield* orchestrator.getThreadProjection(createdId);
+        assert.equal(created.thread.interactionMode, "default");
+        assert.isDefined(
+          created.turnItems.find((item) => item.type === "system_notice"),
+          "the turn must say why it ran as an ordinary turn",
+        );
+
+        const seededId = ThreadId.make("sr4313f2-stored-gold");
+        const seedRunId = RunId.make(`${seededId}:seed-run`);
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`${seededId}:seed-created`),
+              type: "thread.created",
+              threadId: seededId,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                createdBy: "user",
+                creationSource: "web",
+                id: seededId,
+                projectId: queueResumeDisabledInstanceProjectId,
+                title: "Stored with the mode before the lock",
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "gold-standard",
+                branch: null,
+                worktreePath: process.cwd(),
+                activeProviderThreadId: null,
+                pullRequests: [],
+                linkedPullRequest: null,
+                branchPullRequest: null,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: seededId,
+                },
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+                archivedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                snoozedUntil: null,
+                snoozedAt: null,
+                lastVisitedAt: null,
+                deletedAt: null,
+              },
+            },
+            {
+              id: EventId.make(`${seededId}:seed-run`),
+              type: "run.created",
+              threadId: seededId,
+              runId: seedRunId,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: seedRunId,
+                threadId: seededId,
+                ordinal: 1,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make(`${seededId}:seed-msg`),
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+
+        const setError = yield* orchestrator
+          .dispatch({
+            type: "thread.interaction-mode.set",
+            commandId: CommandId.make(`${seededId}:set-gold`),
+            threadId: seededId,
+            interactionMode: "gold-standard",
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(setError, Orchestrator.OrchestratorDispatchError);
+
+        const forkedId = ThreadId.make("sr4313f2-forked");
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make(`${forkedId}:fork`),
+          sourceThreadId: seededId,
+          targetThreadId: forkedId,
+          sourcePoint: { type: "run", runId: seedRunId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(forkedId)).thread.interactionMode,
+          "default",
+        );
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${seededId}:send`),
+          threadId: seededId,
+          messageId: MessageId.make(`${seededId}:send`),
+          text: "Continue on a thread stored with the mode.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const afterSend = yield* orchestrator.getThreadProjection(seededId);
+        assert.equal(afterSend.thread.interactionMode, "default");
+        assert.isDefined(afterSend.turnItems.find((item) => item.type === "system_notice"));
+
+        const parentRun = afterSend.runs.find((run) => run.rootNodeId !== null)!;
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make(`${seededId}:delegate-gold`),
+          parentThreadId: seededId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "A child asked for in the mode.",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "gold-standard",
+          completionWake: "settled_only",
+        });
+        const childId = (yield* orchestrator.getThreadProjection(seededId)).subagents[0]!
+          .childThreadId!;
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(childId)).thread.interactionMode,
+          "default",
+        );
+
+        // The sweep: which events in the whole log hold the stored value?
+        const rows = yield* sql<{ readonly event_type: string; readonly stream_id: string }>`
+          SELECT event_type, stream_id
+          FROM orchestration_events
+          WHERE REPLACE(payload_json, ' ', '') LIKE '%"interactionMode":"gold-standard"%'
+          ORDER BY sequence
+        `;
+        const total = yield* sql<{ readonly n: number }>`
+          SELECT count(*) AS n FROM orchestration_events
+        `;
+        const held = rows.map((row) => `${row.event_type}@${row.stream_id}`);
+        console.log(`SRF2 O1 events=${total[0]?.n} holding gold-standard=${JSON.stringify(held)}`);
+        // Only the event this test planted itself may hold it.
+        assert.deepEqual(held, [`thread.created@${seededId}`]);
+      }),
+  );
+});

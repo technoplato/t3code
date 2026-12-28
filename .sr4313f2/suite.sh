@@ -49,12 +49,21 @@ for (const file of report.testResults ?? []) {
     lines.push(`SR ${label} FILEFAIL ${rel} :: ${String(file.message ?? "").split("\n")[0].slice(0, 220)}`);
   }
   for (const a of failed) {
-    const why = strip(String((a.failureMessages ?? [])[0] ?? "")).split("\n")[0].slice(0, 170);
+    const message = strip(String((a.failureMessages ?? [])[0] ?? "")).split("\n");
+    const why = process.env.SR_VERBOSE === "1" ? message.slice(0, 14).join(" \\n ").slice(0, 1600) : message[0].slice(0, 170);
     lines.push(`SR ${label} FAIL ${rel} :: ${a.fullName} :: ${why}`);
   }
 }
 for (const line of lines.sort()) console.log(line);
 console.log(`SR ${label} FAILCOUNT ${lines.length}`);
+if (process.env.SR_VERBOSE === "1") {
+  for (const file of report.testResults ?? []) {
+    for (const a of file.assertionResults ?? []) {
+      if (a.status !== "pending" && a.status !== "skipped") console.log(`SR ${label} RAN ${a.status} :: ${a.fullName}`);
+    }
+  }
+  for (const line of log.split("\n")) if (/SRF2/.test(line)) console.log(`SR ${label} OUT ${line.trim().slice(0, 900)}`);
+}
 EOF
 
 run_vitest() {
@@ -116,6 +125,16 @@ case "$what" in
     run_vitest client-runtime "$root/packages/client-runtime"
     run_vitest provider-core "$root/packages/provider-core" --config ../../vite.config.ts --dir .
     run_vitest mobile-nitro "$root" apps/mobile-nitro
+    ;;
+  attack)
+    export SR_VERBOSE=1
+    run_vitest attack "$root" \
+      apps/server/src/goldStandard/Sr4313Fable2Lock.test.ts \
+      apps/server/src/ws.test.ts \
+      apps/server/src/provider/AgentContextBudget.test.ts \
+      apps/server/src/orchestration-v2/runtimeLayer.test.ts \
+      packages/client-runtime/src/Sr4313Fable2Client.test.ts \
+      -t sr4313f2
     ;;
   check)
     timeout --signal=KILL 2400 pnpm exec effect-tsgo vp check > "$out/check.log" 2>&1
