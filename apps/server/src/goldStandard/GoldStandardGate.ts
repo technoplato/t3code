@@ -13,7 +13,7 @@ export const GOLD_STANDARD_BUILD_ENABLED = false;
 export class GoldStandardBuildGate extends Context.Service<
   GoldStandardBuildGate,
   { readonly enabled: boolean }
->()("t3/goldStandard/GoldStandardBuildGate") {
+>()("t3/goldStandard/GoldStandardGate/GoldStandardBuildGate") {
   /** Test-only layer to exercise the "on" branch alongside settings.goldStandardEnabled. */
   static readonly layerTest = (enabled: boolean) =>
     Layer.succeed(GoldStandardBuildGate, { enabled });
@@ -37,16 +37,16 @@ export function isGoldStandardEnabledForSettings(
  * Single server-side two-key gate bound inside a service or layer constructor.
  * While the compiled build gate is false, returns false unconditionally and ignores settings.
  */
-export const makeGoldStandardGate = (
+export const makeGoldStandardGate = <E>(
   settingsService: Option.Option<{
-    readonly getSettings: Effect.Effect<Pick<ServerSettings, "goldStandardEnabled">, unknown>;
+    readonly getSettings: Effect.Effect<Pick<ServerSettings, "goldStandardEnabled">, E>;
   }>,
 ): Effect.Effect<Effect.Effect<boolean>> =>
-  Effect.map(isGoldStandardBuildEnabled, (buildEnabled) =>
-    !buildEnabled || Option.isNone(settingsService)
-      ? Effect.succeed(false)
-      : settingsService.value.getSettings.pipe(
-          Effect.map((settings) => isGoldStandardEnabledForSettings(settings, buildEnabled)),
-          Effect.orElseSucceed(() => false),
-        ),
-  );
+  Effect.map(isGoldStandardBuildEnabled, (buildEnabled) => {
+    if (!buildEnabled) return Effect.succeed(false);
+    if (Option.isNone(settingsService)) return Effect.succeed(false);
+    return settingsService.value.getSettings.pipe(
+      Effect.map((settings) => isGoldStandardEnabledForSettings(settings, buildEnabled)),
+      Effect.orElseSucceed(() => false),
+    );
+  });

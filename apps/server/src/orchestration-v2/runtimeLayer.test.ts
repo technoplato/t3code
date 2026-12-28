@@ -413,7 +413,7 @@ const layerTest = Layer.mergeAll(
   Layer.provide(layerProjectServiceTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
   Layer.provideMerge(ServerSettings.layerTest()),
@@ -543,7 +543,7 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   // Exposed so tests can reach the attachments directory that resource cleanup removes from.
   Layer.provideMerge(layerServerConfig),
@@ -6654,7 +6654,7 @@ const layerQueueResumeDisabledInstanceTest = Layer.mergeAll(
   Layer.provide(layerProjectServiceTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
   Layer.provide(
@@ -7051,6 +7051,23 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
             .subagents[0]!.childThreadId!;
           const delegatedChild = yield* orchestrator.getThreadProjection(delegatedChildId);
           assert.equal(delegatedChild.thread.interactionMode, "default");
+          // Verify thread.created itself stored default (never written as gold-standard and patched later).
+          assert.deepEqual(
+            delegatedChild.turnItems.filter((item) => item.type === "system_notice"),
+            [],
+          );
+          const sql = yield* SqlClient.SqlClient;
+          const childCreatedRows = yield* sql<{ readonly payload_json: string }>`
+            SELECT payload_json
+            FROM orchestration_events
+            WHERE stream_id = ${delegatedChildId}
+              AND event_type = 'thread.created'
+          `;
+          assert.equal(childCreatedRows.length, 1);
+          const childCreatedPayload = JSON.parse(childCreatedRows[0]!.payload_json) as {
+            readonly interactionMode?: string;
+          };
+          assert.equal(childCreatedPayload.interactionMode, "default");
         }),
     );
   },
@@ -7068,7 +7085,7 @@ const layerGoldStandardSettingOnlyTest = Layer.mergeAll(
   Layer.provide(layerProjectServiceTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
   Layer.provide(ServerSettings.layerTest({ goldStandardEnabled: true })),
@@ -7111,6 +7128,161 @@ it.layer(layerGoldStandardSettingOnlyTest)(
             })
             .pipe(Effect.flip);
           assert.instanceOf(modeSetErr, Orchestrator.OrchestratorDispatchError);
+        }),
+    );
+  },
+);
+
+const observedTurnStartSessionModes: Array<string> = [];
+const liveGoldTurnProviderInstance: ProviderInstance = {
+  ...providerInstance,
+  orchestrationAdapter: {
+    ...orchestrationAdapter,
+    openSession: (input) =>
+      Effect.map(DateTime.now, (openedAt) => {
+        observedTurnStartSessionModes.push(input.runtimePolicy.interactionMode);
+        return {
+          instanceId: modelSelection.instanceId,
+          driver,
+          providerSessionId: input.providerSessionId,
+          providerSession: {
+            id: input.providerSessionId,
+            driver,
+            providerInstanceId: modelSelection.instanceId,
+            status: "ready",
+            cwd: input.runtimePolicy.cwd,
+            model: modelSelection.model,
+            capabilities: CodexProviderCapabilities,
+            createdAt: openedAt,
+            updatedAt: openedAt,
+            lastError: null,
+          },
+          ensureThread: (req: {
+            readonly existingProviderThread?: Record<string, unknown> | undefined;
+          }) =>
+            Effect.succeed({
+              ...req.existingProviderThread,
+              nativeThreadRef: {
+                driver,
+                nativeId: "native:m15-turn-start",
+                strength: "strong" as const,
+              },
+            }),
+          startTurn: () => Effect.void,
+          events: Stream.never,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
+      }),
+  },
+};
+
+const layerGoldTurnStartTest = Layer.mergeAll(layerProjectionReplayTest, layerBaseRuntime).pipe(
+  Layer.provideMerge(layerProjectServiceTest),
+  Layer.provide(layerGitWorkflowTest),
+  Layer.provide(McpSessionRegistryTestkit.layer),
+  Layer.provide(McpProviderSessions.layer),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provide(layerCheckpointStoreTest),
+  Layer.provide(layerServerConfig),
+  Layer.provide(ServerSettings.layerTest({ goldStandardEnabled: true })),
+  Layer.provide(
+    Layer.merge(
+      ModelManifest.layerTest,
+      Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+        getInstance: (instanceId) =>
+          Effect.succeed(
+            instanceId === liveGoldTurnProviderInstance.instanceId
+              ? liveGoldTurnProviderInstance
+              : undefined,
+          ),
+        listInstances: Effect.succeed([liveGoldTurnProviderInstance]),
+        listUnavailable: Effect.succeed([]),
+        streamChanges: Stream.empty,
+        subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+      }),
+    ),
+  ),
+  Layer.provide(layerPlatformTest),
+);
+
+it.layer(layerGoldTurnStartTest)(
+  "ProviderTurnStartService Gold Standard startedModes gate (#4313)",
+  (it) => {
+    it.effect(
+      "records startedModes.interactionMode default on a thread stored with gold-standard while the build gate is off",
+      () =>
+        Effect.gen(function* () {
+          observedTurnStartSessionModes.length = 0;
+          const projects = yield* ProjectService.ProjectService;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const effectWorker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const projectId = ProjectId.make("gold-turn-start-m15-project");
+          const threadId = ThreadId.make("gold-turn-start-m15-thread");
+
+          yield* projects.create({
+            commandId: CommandId.make("gold-turn-start-m15-project-create"),
+            projectId,
+            title: "Gold turn start M15",
+            workspaceRoot: "/tmp/gold-turn-start-m15-project",
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("gold-turn-start-m15-create"),
+            threadId,
+            projectId,
+            title: "Gold turn start M15",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: "/tmp/gold-turn-start-m15-project",
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("gold-turn-start-m15-msg"),
+            threadId,
+            messageId: MessageId.make("gold-turn-start-m15-msg"),
+            text: "Start a turn on a thread whose stored interactionMode is gold-standard.",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+
+          // Rewrite the stored thread to gold-standard before ProviderTurnStartService drains the turn.
+          const beforeDrain = yield* orchestrator.getThreadProjection(threadId);
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make("gold-turn-start-m15-stored-gold"),
+                type: "thread.interaction-mode-updated",
+                threadId,
+                providerInstanceId: beforeDrain.thread.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...beforeDrain.thread,
+                  interactionMode: "gold-standard",
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.interactionMode,
+            "gold-standard",
+          );
+
+          yield* effectWorker.drain();
+
+          const afterDrain = yield* orchestrator.getThreadProjection(threadId);
+          const startedAttempt = afterDrain.attempts.find((row) => row.startedModes !== null);
+          assert.isDefined(startedAttempt, "Expected ProviderTurnStartService to start an attempt");
+          assert.equal(startedAttempt!.startedModes!.interactionMode, "default");
+          assert.deepEqual(observedTurnStartSessionModes, ["default"]);
         }),
     );
   },

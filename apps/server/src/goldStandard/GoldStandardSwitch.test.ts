@@ -237,7 +237,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
       const makeRealSettingsLayer = (policyLayer = ManagedPolicy.layerTest()) =>
         ServerSettings.layer.pipe(
           Layer.provide(ServerSecretStore.layer),
-          Layer.provide(policyLayer),
+          Layer.provideMerge(policyLayer),
           Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
           Layer.provideMerge(
             Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "gs-two-key-edit-" })),
@@ -284,7 +284,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
 
         // 3. Even a ManagedPolicy locking goldStandardEnabled: true cannot bypass the compiled build gate.
         const lockedTruePolicy = yield* ManagedPolicy.fromDocument("/test/policy.json", {
-          version: 1,
+          schemaVersion: 1,
           organization: "Test Org",
           settings: {
             goldStandardEnabled: { value: true, locked: true },
@@ -346,8 +346,62 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         );
         assert.isTrue(Option.isNone(emittedTrue));
         assert.strictEqual((yield* service.getSettings).goldStandardEnabled, false);
-      }).pipe(Effect.scoped, Effect.provide(realSettingsLayer), Effect.provide(platform));
+      }).pipe(Effect.scoped, Effect.provide(realSettingsLayer.pipe(Layer.provideMerge(platform))));
     },
+  );
+
+  it("compiled GOLD_STANDARD_BUILD_ENABLED constant stays false until a reviewed rollout", () => {
+    assert.strictEqual(GoldStandardGate.GOLD_STANDARD_BUILD_ENABLED, false);
+  });
+
+  it.effect(
+    "no non-test source file under apps/ or packages/ references GoldStandardBuildGate",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const repoRoot = path.resolve(import.meta.dirname, "../../../..");
+        const offenders: Array<string> = [];
+        const skipDirs = new Set([
+          "node_modules",
+          "dist",
+          "build",
+          ".git",
+          ".turbo",
+          ".expo",
+          ".vite",
+          "coverage",
+        ]);
+        const isTestPath = (rel: string) =>
+          /(?:^|\/)(?:__tests__\/|.*\.test\.[cm]?[jt]sx?$|.*\.spec\.[cm]?[jt]sx?$)/.test(rel);
+        const isSourceFile = (name: string) => /\.[cm]?[jt]sx?$/.test(name);
+        const gateSelfRel = "apps/server/src/goldStandard/GoldStandardGate.ts";
+        const stack = ["apps", "packages"];
+        while (stack.length > 0) {
+          const relDir = stack.pop()!;
+          const absDir = path.join(repoRoot, relDir);
+          const entries = yield* fs
+            .readDirectory(absDir)
+            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+          for (const entry of entries) {
+            if (skipDirs.has(entry)) continue;
+            const relPath = `${relDir}/${entry}`;
+            const absPath = path.join(repoRoot, relPath);
+            const info = yield* fs.stat(absPath).pipe(Effect.orElseSucceed(() => null));
+            if (info === null) continue;
+            if (info.type === "Directory") {
+              stack.push(relPath);
+              continue;
+            }
+            if (!isSourceFile(entry) || isTestPath(relPath) || relPath === gateSelfRel) continue;
+            const text = yield* fs.readFileString(absPath).pipe(Effect.orElseSucceed(() => ""));
+            if (text.includes("GoldStandardBuildGate")) {
+              offenders.push(relPath);
+            }
+          }
+        }
+        assert.deepStrictEqual(offenders, []);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("user documentation states Gold Standard mode is not available in this build", () =>
