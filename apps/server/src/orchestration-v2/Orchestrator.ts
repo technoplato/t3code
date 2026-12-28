@@ -9797,11 +9797,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (goldStandardDowngraded) {
         const steerNow = yield* DateTime.now;
         const targetRun = projection.runs.find((run) => run.id === dispatchMode.targetRunId);
-        yield* emitEvent({
+        yield* emit(events, command)({
           type: "turn-item.updated",
           threadId: command.threadId,
           runId: dispatchMode.targetRunId,
-          nodeId: targetRun?.rootNodeId ?? null,
+          ...(targetRun?.rootNodeId == null ? {} : { nodeId: targetRun.rootNodeId }),
           providerInstanceId: joinSelection.instanceId,
           occurredAt: steerNow,
           payload: {

@@ -9,13 +9,12 @@ import {
   IsoDateTime,
   ProjectId,
   ThreadId,
+  TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { ClientServerSettingsPatch, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { createGoldStandardRun } from "@t3tools/shared/goldStandard";
-import * as McpSchema from "effect/ai/McpSchema";
-import * as McpServer from "effect/ai/McpServer";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as Context from "effect/Context";
@@ -55,6 +54,7 @@ import { GoldStandardToolkit } from "../mcp/toolkits/goldStandard/tools.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -379,8 +379,9 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           Stream.runHead,
           Effect.timeoutOption(Duration.seconds(3)),
         );
-        assert.isTrue(Option.isSome(emitted));
-        assert.strictEqual(Option.getOrThrow(emitted).goldStandardEnabled, false);
+        const unwrapped = Option.flatten(emitted);
+        assert.isTrue(Option.isSome(unwrapped));
+        assert.strictEqual(Option.getOrThrow(unwrapped).goldStandardEnabled, false);
         assert.strictEqual((yield* service.getSettings).goldStandardEnabled, false);
       }).pipe(Effect.scoped, Effect.provide(realSettingsLayer.pipe(Layer.provideMerge(platform))));
     },
@@ -494,41 +495,27 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
             ),
           ),
         );
-        const mcpClient = McpSchema.McpServerClient.of({
-          clientId: 1,
-          protocolVersion: "2025-06-18",
-          clientCapabilities: {},
-          clientInfo: { name: "gold-switch-m08", version: "1" },
-          initializePayload: {
-            protocolVersion: "2025-06-18",
-            capabilities: {},
-            clientInfo: { name: "gold-switch-m08", version: "1" },
-          },
-          getClient: Effect.die("unused"),
-        });
-        const handlerResult = yield* McpServer.McpServer.pipe(
-          Effect.flatMap((server) =>
-            server.callTool({
-              name: "t3_gold_standard",
-              arguments: { action: "init", rootClaim: "Blocked by scope" },
-            }),
-          ),
-          Effect.provideService(McpInvocationContext.McpInvocationContext, {
-            ...SCOPE,
-            goldStandard: false,
-          }),
-          Effect.provideService(McpSchema.McpServerClient, mcpClient),
-          Effect.provide(
-            McpHttpServer.toolkitRegistration(GoldStandardToolkit, GoldStandardHandlers.layer).pipe(
-              Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-              Layer.provide(
-                Layer.succeed(GoldStandardService.GoldStandardService, enabledService),
-              ),
-            ),
-          ),
+        const stubThreads = ThreadManagementService.ThreadManagementService.of(
+          {} as ThreadManagementService.ThreadManagementService["Service"],
         );
-        assert.strictEqual(handlerResult.isError, true);
-        assert.include(JSON.stringify(handlerResult.content).toLowerCase(), "gold standard");
+        const builtGoldToolkit = yield* GoldStandardToolkit.pipe(
+          Effect.provide(McpToolAccess.HandlersLayer.layer(GoldStandardHandlers.layer)),
+        );
+        const handlerResult = yield* builtGoldToolkit
+          .handle("t3_gold_standard", {
+            action: "init",
+            rootClaim: TrimmedNonEmptyString.make("Blocked by scope"),
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              ...SCOPE,
+              goldStandard: false,
+            }),
+            Effect.provideService(GoldStandardService.GoldStandardService, enabledService),
+            Effect.provideService(ThreadManagementService.ThreadManagementService, stubThreads),
+          );
+        assert.strictEqual(handlerResult.isFailure, true);
+        assert.include(JSON.stringify(handlerResult.result).toLowerCase(), "gold standard");
 
         // M22 & M22b: WS handlers answer status "off" when GoldStandardService is absent.
         const wsHandlers = Ws.makeGoldStandardWsRpcHandlers(Option.none());
@@ -570,10 +557,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
             ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer)),
           ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
           const storesCtx = yield* Layer.build(
-            EventSink.layer.pipe(
-              Layer.provideMerge(layerStores),
-              Layer.provide(NodeCrypto.layer),
-            ),
+            EventSink.layer.pipe(Layer.provideMerge(layerStores), Layer.provide(NodeCrypto.layer)),
           );
           const sink = Context.get(storesCtx, EventSink.EventSinkV2);
           const seededAt = DateTime.makeUnsafe("2026-12-27T21:00:00.000Z");
@@ -698,7 +682,11 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
             interactionMode: "default",
           });
         }),
-      ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer, NodeCrypto.layer))),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer, NodeCrypto.layer),
+        ),
+      ),
   );
 
   it.effect(

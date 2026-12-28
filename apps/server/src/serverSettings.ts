@@ -1256,9 +1256,14 @@ const make = Effect.gen(function* () {
             );
       const sparseSettings =
         clampedSettings.goldStandardEnabled === false &&
+        typeof keptSparseSettings === "object" &&
+        keptSparseSettings !== null &&
         "goldStandardEnabled" in keptSparseSettings
           ? (() => {
-              const { goldStandardEnabled: _dropped, ...rest } = keptSparseSettings;
+              const { goldStandardEnabled: _dropped, ...rest } = keptSparseSettings as Record<
+                string,
+                unknown
+              >;
               return rest;
             })()
           : keptSparseSettings;
