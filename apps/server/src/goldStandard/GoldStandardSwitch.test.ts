@@ -549,9 +549,12 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         const firstThreadEvent = caughtUp.find(
           (
             stored,
-          ): stored is typeof stored & {
-            readonly event: Extract<(typeof stored)["event"], { readonly type: "thread.created" }>;
-          } => stored.event.type === "thread.created",
+          ): stored is Extract<typeof stored, { readonly event: unknown }> & {
+            readonly event: Extract<
+              Extract<typeof stored, { readonly event: unknown }>["event"],
+              { readonly type: "thread.created" }
+            >;
+          } => "event" in stored && stored.event.type === "thread.created",
         );
         assert.isDefined(firstThreadEvent);
         if (firstThreadEvent !== undefined) {

@@ -2,6 +2,8 @@ import * as Predicate from "effect/Predicate";
 import * as SchemaAST from "effect/SchemaAST";
 import * as Tool from "effect/ai/Tool";
 
+import { GOLD_STANDARD_BUILD_ENABLED } from "../goldStandard/GoldStandardGate.ts";
+
 declare module "effect/Schema" {
   namespace Annotations {
     interface Annotations {
@@ -115,6 +117,10 @@ const compact = (
     if (key === "additionalProperties" && value === true) continue;
     if (SAFE_INTEGER_BOUNDS[key] === value) continue;
     if (isNonStringEnum(key, value)) continue;
+    if (!GOLD_STANDARD_BUILD_ENABLED && key === "enum" && Array.isArray(value)) {
+      result[key] = value.filter((item) => item !== "gold-standard");
+      continue;
+    }
     result[key] =
       key === "properties" && Predicate.isObject(value)
         ? Object.fromEntries(
@@ -133,7 +139,19 @@ const compact = (
   if (Array.isArray(result.anyOf)) {
     const branches = result.anyOf
       .flatMap((branch) => (isBareAnyOf(branch) ? branch.anyOf : [branch]))
-      .filter((branch) => !(optional && isNullSchema(branch)) && !isJsonStringSchema(branch))
+      .filter(
+        (branch) =>
+          !(optional && isNullSchema(branch)) &&
+          !isJsonStringSchema(branch) &&
+          (GOLD_STANDARD_BUILD_ENABLED ||
+            !(
+              Predicate.isObject(branch) &&
+              (branch.const === "gold-standard" ||
+                (Array.isArray(branch.enum) &&
+                  branch.enum.length === 1 &&
+                  branch.enum[0] === "gold-standard"))
+            )),
+      )
       .filter(
         (branch, index, all) =>
           all.findIndex((other) => JSON.stringify(other) === JSON.stringify(branch)) === index,

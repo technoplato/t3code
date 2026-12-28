@@ -534,6 +534,7 @@ describe("Gold Standard registry-driven leak audit", () => {
           const settingsSvc = Context.get(servicesCtx, ServerSettings.ServerSettingsService);
 
           // ── 1. Seed ALL 6 SQLite storage tables + disk run file with raw gold-standard ──
+          const projectDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-audit-proj-" });
           yield* projectStore.apply({
             type: "project.created",
             eventId: EventId.make("audit:project"),
@@ -548,7 +549,7 @@ describe("Gold Standard registry-driven leak audit", () => {
             payload: {
               projectId: PROJECT_ID,
               title: "Registry Audit Project",
-              workspaceRoot: process.cwd(),
+              workspaceRoot: projectDir,
               defaultModelSelection: null,
               scripts: [],
               createdAt: ISO_NOW,
@@ -1075,8 +1076,26 @@ describe("Gold Standard registry-driven leak audit", () => {
             ...dynamicReadRpcInvokers,
             [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: () =>
               runRpcEffect(threads.readShellSnapshot({ location: "archive" }).pipe(Effect.flatten)),
+            [ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads]: () =>
+              runRpcEffect(
+                threads.listOlderSettledThreads({ before: { settledAt: ISO_NOW }, limit: 20 }),
+              ),
             [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: () =>
               runRpcEffect(threads.getThreadLinkMetadata([THREAD_ID])),
+            [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: () =>
+              runRpcEffect(
+                Ws.subscribeOrchestrationV2Thread({ threadId: THREAD_ID }).pipe(
+                  Effect.flatMap((stream) => stream.pipe(Stream.take(1), Stream.runCollect)),
+                  Effect.provide(Layer.succeedContext(servicesCtx)),
+                ),
+              ),
+            [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
+              runRpcEffect(
+                Ws.subscribeOrchestrationV2Shell({}).pipe(
+                  Effect.flatMap((stream) => stream.pipe(Stream.take(1), Stream.runCollect)),
+                  Effect.provide(Layer.succeedContext(servicesCtx)),
+                ),
+              ),
             [ORCHESTRATION_V2_WS_METHODS.searchThreads]: () =>
               runRpcEffect(
                 threadSearch.search({
