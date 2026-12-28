@@ -33,7 +33,12 @@ import {
   restartInstalledMacApp,
   scheduleDetachedMacAppRestart,
 } from "./lib/mac-app-restart.mjs";
-import { refuseHeldChanges } from "./lib/held-changes.mjs";
+import {
+  findHeldChangesInApp,
+  heldChangesMessage,
+  refuseHeldApp,
+  refuseHeldChanges,
+} from "./lib/held-changes.mjs";
 import { ensurePatchedPackages, isIosProjectStale } from "./lib/patched-packages.mjs";
 
 const repoRoot = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
@@ -1210,6 +1215,22 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
   }
 
   let changed = false;
+  const heldBack = (device, appPath) => {
+    const found = findHeldChangesInApp(appPath);
+    if (found.length === 0) return false;
+    const detail = heldChangesMessage(found);
+    if (state.devices?.[device.id]?.detail !== detail) {
+      state.devices[device.id] = { ...state.devices[device.id], detail };
+      changed = true;
+      appendJournal(paths.watchJournalPath, {
+        event: "held-back",
+        deviceId: device.id,
+        buildId: state.desiredBuildId,
+        detail,
+      });
+    }
+    return true;
+  };
   const pendingAppleDeviceIds = new Set([
     ...devices.filter((d) => plan.pendingIds.includes(d.id) && Boolean(d.udid)).map((d) => d.id),
     ...pendingPairIds,
@@ -1230,7 +1251,7 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
           continue;
         }
         const reachable = resolveReachableSshHost(device.sshHosts);
-        if (!reachable) continue;
+        if (!reachable || heldBack(device, macArtifact)) continue;
 
         try {
           const lockResult = await withDeviceLock(
@@ -1291,7 +1312,7 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
           continue;
         }
         const live = physicalMap.get(device.udid.toUpperCase());
-        if (!live?.reachable) continue;
+        if (!live?.reachable || heldBack(device, artifact.path)) continue;
 
         try {
           const lockResult = await withDeviceLock(
@@ -1353,6 +1374,8 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
       }
 
       if (device.role === "macos-local") {
+        const stagedApp = state.devices?.m5?.stagedAppPath ?? state.artifacts?.macos?.path;
+        if (stagedApp && NodeFS.existsSync(stagedApp) && heldBack(device, stagedApp)) continue;
         // Flush any prior remote/mobile sync state before swapping & restarting M5 strictly last.
         if (changed) {
           state.updatedAt = new Date().toISOString();
@@ -1479,9 +1502,30 @@ async function runDeployMode(allDevices, selectedDevices, paths, opts) {
   }
 }
 
+/** The already built apps this deploy would install, checked before any device is touched. */
+function reusedApps(selectedDevices, paths, opts) {
+  const productFile = `${APPLE_SIGNING_CONFIG.macProductName}.app`;
+  const firstExisting = (candidates) =>
+    candidates.filter((path) => NodeFS.existsSync(path)).slice(0, 1);
+  const mac =
+    selectedDevices.some((d) => d.platform === "macos") && (opts.skipBuild || opts.skipMacBuild)
+      ? firstExisting([
+          NodePath.join(repoRoot, "release", "custom", "staged", productFile),
+          NodePath.join(paths.latestDir, "macos", productFile),
+          `/Applications/${productFile}`,
+        ])
+      : [];
+  const mobile =
+    selectedDevices.some((d) => Boolean(d.udid)) && (opts.skipBuild || opts.skipMobileBuild)
+      ? firstExisting([NodePath.join(paths.latestDir, "ios", "T3Code.app"), mobileBuiltAppPath])
+      : [];
+  return [...mac, ...mobile];
+}
+
 async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
   const existingState = readJsonFile(paths.statePath, { devices: {}, artifacts: {} });
   if (!opts.skipBuild) refuseHeldChanges(repoRoot);
+  for (const app of reusedApps(selectedDevices, paths, opts)) refuseHeldApp(app);
   const revision = resolveGitRevision();
   const buildId = `${new Date().toISOString().replace(/[:.]/g, "-")}_${revision}`;
   const selectedIds = new Set(selectedDevices.map((d) => d.id));

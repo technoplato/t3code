@@ -15,7 +15,7 @@ import {
   restartInstalledMacApp,
   scheduleDetachedMacAppRestart,
 } from "./lib/mac-app-restart.mjs";
-import { refuseHeldChanges } from "./lib/held-changes.mjs";
+import { refuseHeldApp, refuseHeldChanges } from "./lib/held-changes.mjs";
 import { ensurePatchedPackages } from "./lib/patched-packages.mjs";
 
 const cliArgs = process.argv.slice(2);
@@ -258,6 +258,7 @@ if (!NodeFS.existsSync(builtAppPath)) {
   console.error(`[install:mac] Built app not found at ${builtAppPath}`);
   process.exit(1);
 }
+refuseHeldApp(builtAppPath);
 
 const stagedParentDir = NodePath.dirname(stagedOutputPath);
 const stagedBasename = NodePath.basename(stagedOutputPath);

@@ -1,5 +1,6 @@
 export interface HeldChange {
   readonly commit: string;
+  readonly marker: string;
   readonly name: string;
   readonly until: string;
   readonly buildFrom: string;
@@ -15,3 +16,9 @@ export function historyContains(
   commit: string,
 ): boolean;
 export function refuseHeldChanges(repoRoot: string): void;
+export function findHeldChangesInApp(
+  appPath: string,
+  read?: (path: string) => { includes(text: string): boolean } | null,
+  held?: ReadonlyArray<HeldChange>,
+): Array<HeldChange>;
+export function refuseHeldApp(appPath: string): void;
