@@ -1,0 +1,120 @@
+[cloudbuild] NOTE: not one process. The exact command was started, then stopped during its baseline; the same mutate_r4.py ran as 3 parallel lanes in separate worktrees of the same commit: 'c1' | '--ids M08 M36 C07 C08 C09' | '--ids C10 C11 C12 C13 C14' (all 16 c1+c2 mutations, same test files). Only the report folder (OUT) differed. Node 26.15.1, running as root.
+[cloudbuild] === lane 1 exit=0 ===
+SKIP G07: already covered by an existing pattern
+SKIP G15: already covered by an existing pattern
+BASELINE exit=1 total=366 failing=1 :: theme.test.ts GoldStandardPass3Exploits.test.ts GoldStandardRegistryAudit.test.ts GoldStandardReview2Attacks.test.ts GoldStandardRunner.test.ts GoldStandardService.test.ts GoldStandardSwitch.test.ts OrchestratorMcpService.schedules.test.ts ProviderSwitchService.test.ts RuntimePolicy.test.ts Subagent
+    Tests  1 failed | 365 passed (366)
+    baseline-fail: theme.test.ts > t3 theme restores the previous theme when a re-publish fails to set
+MUT C01 RED exit=1 newly-failing=7 :: gate taken out: codec maskMode passes gold-standard :: apps/server/src/goldStandard/GoldStandardGate.ts
+    Tests  8 failed | 358 passed (366)
+    fails: GoldStandardRegistryAudit.test.ts > Gold Standard registry-driven leak audit walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+    fails: GoldStandardReview2Attacks.test.ts > Stage 1 Review 2 Attacks (neon3, #4313) WAY 1d (WS scheduledTasks): ScheduledTaskService.list() and subscribeList() must not emit stored gold-standard to clients
+    fails: GoldStandardReview2Attacks.test.ts > Stage 1 Review 2 Attacks (neon3, #4313) WAY 3 (OrchestratorMcpService): plan-mode agent calling deleteScheduledTask or cancelTask on stored gold-standard schedule/child must not be told 'gold-s
+    fails: Opus3EscapedAudit.test.ts > Gold Standard registry-driven leak audit OPUS3 escaped-JSON seed: walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+    fails: OrchestratorMcpService.schedules.test.ts > allows editing a preexisting gold-standard scheduled task via MCP and downgrades its mode to default while off
+    fails: OrchestratorMcpService.schedules.test.ts > masks caller gold-standard mode in orchestrator_capabilities, allows schedule_task, and omits gold-standard from refusal text while off
+    fails: ScheduledTaskService.test.ts > refuses saving a scheduled task with interactionMode gold-standard while goldStandardEnabled is off, and downgrades preexisting gold-standard tasks on run (#4313)
+MUT C02 RED exit=1 newly-failing=11 :: gate taken out: codec maskThread passes gold-standard :: apps/server/src/goldStandard/GoldStandardGate.ts
+    Tests  12 failed | 354 passed (366)
+    fails: AgentSessionImporter.test.ts > downgrades stored gold-standard interactionMode to default on native history import while build gate is off
+    fails: GoldStandardEscapedForms.test.ts > Gold Standard W-A multi-form escaped-JSON decode audit masks every single-letter, full, upper/lower hex, and random JSON escape across all stored-mode decoders
+    fails: GoldStandardRegistryAudit.test.ts > Gold Standard registry-driven leak audit walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) HTTP /mcp request scope reads goldStandard false from gate and masks stored gold-standard thread mode to default
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks
+    fails: Opus3EscapedAudit.test.ts > Gold Standard registry-driven leak audit OPUS3 escaped-JSON seed: walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+    fails: OrchestratorMcpService.schedules.test.ts > masks caller gold-standard mode in orchestrator_capabilities, allows schedule_task, and omits gold-standard from refusal text while off
+    fails: OrchestratorMcpService.schedules.test.ts > masks preexisting stored gold-standard thread interactionMode to default on MCP thread reads while off
+    fails: PeerThreadRelay.test.ts > linked thread stream masks stored gold-standard interactionMode to default while off
+    fails: ProjectService.test.ts > force-deleting a project downgrades stored gold-standard thread and run-attempt events to default while off
+    (+1 more)
+MUT C03 RED exit=1 newly-failing=4 :: gate taken out: codec maskAttempt passes gold-standard :: apps/server/src/goldStandard/GoldStandardGate.ts
+    Tests  5 failed | 361 passed (366)
+    fails: GoldStandardEscapedForms.test.ts > Gold Standard W-A multi-form escaped-JSON decode audit masks every single-letter, full, upper/lower hex, and random JSON escape across all stored-mode decoders
+    fails: GoldStandardRegistryAudit.test.ts > Gold Standard registry-driven leak audit walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks
+    fails: Opus3EscapedAudit.test.ts > Gold Standard registry-driven leak audit OPUS3 escaped-JSON seed: walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+MUT C04 RED exit=1 newly-failing=4 :: gate taken out: codec maskEvent passes gold-standard :: apps/server/src/goldStandard/GoldStandardGate.ts
+    Tests  5 failed | 361 passed (366)
+    fails: GoldStandardEscapedForms.test.ts > Gold Standard W-A multi-form escaped-JSON decode audit masks every single-letter, full, upper/lower hex, and random JSON escape across all stored-mode decoders
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks
+    fails: LegacyV1ThreadImporter.test.ts > LegacyV1ThreadImporter downgrades preexisting gold-standard interactionMode to default during metadata repair pass while off
+    fails: runtimeLayer.test.ts > Orchestrator Gold Standard two-key build gate EventSink downgrades copied gold-standard thread and run-attempt updates at the source while preserving default-to-gold test seeding
+MUT C05 RED exit=1 newly-failing=11 :: gate taken out: projection thread decode does not mask (fork, turn start, MCP scope) :: apps/server/src/orchestration-v2/ProjectionStore.ts
+    Tests  12 failed | 354 passed (366)
+    fails: AgentSessionImporter.test.ts > downgrades stored gold-standard interactionMode to default on native history import while build gate is off
+    fails: GoldStandardEscapedForms.test.ts > Gold Standard W-A multi-form escaped-JSON decode audit masks every single-letter, full, upper/lower hex, and random JSON escape across all stored-mode decoders
+    fails: GoldStandardRegistryAudit.test.ts > Gold Standard registry-driven leak audit walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) HTTP /mcp request scope reads goldStandard false from gate and masks stored gold-standard thread mode to default
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks
+    fails: Opus3EscapedAudit.test.ts > Gold Standard registry-driven leak audit OPUS3 escaped-JSON seed: walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+    fails: OrchestratorMcpService.schedules.test.ts > masks caller gold-standard mode in orchestrator_capabilities, allows schedule_task, and omits gold-standard from refusal text while off
+    fails: OrchestratorMcpService.schedules.test.ts > masks preexisting stored gold-standard thread interactionMode to default on MCP thread reads while off
+    fails: PeerThreadRelay.test.ts > linked thread stream masks stored gold-standard interactionMode to default while off
+    fails: ProjectService.test.ts > force-deleting a project downgrades stored gold-standard thread and run-attempt events to default while off
+    (+1 more)
+MUT C06 RED exit=1 newly-failing=4 :: gate taken out: projection attempt decode does not mask :: apps/server/src/orchestration-v2/ProjectionStore.ts
+    Tests  5 failed | 361 passed (366)
+    fails: GoldStandardEscapedForms.test.ts > Gold Standard W-A multi-form escaped-JSON decode audit masks every single-letter, full, upper/lower hex, and random JSON escape across all stored-mode decoders
+    fails: GoldStandardRegistryAudit.test.ts > Gold Standard registry-driven leak audit walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks
+    fails: Opus3EscapedAudit.test.ts > Gold Standard registry-driven leak audit OPUS3 escaped-JSON seed: walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+RESTORED
+DONE (red lines above are the expected result of taking a gate out)
+[cloudbuild] === lane 2 exit=0 ===
+SKIP G07: already covered by an existing pattern
+SKIP G15: already covered by an existing pattern
+BASELINE exit=1 total=366 failing=1 :: theme.test.ts GoldStandardPass3Exploits.test.ts GoldStandardRegistryAudit.test.ts GoldStandardReview2Attacks.test.ts GoldStandardRunner.test.ts GoldStandardService.test.ts GoldStandardSwitch.test.ts OrchestratorMcpService.schedules.test.ts ProviderSwitchService.test.ts RuntimePolicy.test.ts Subagent
+    Tests  1 failed | 365 passed (366)
+    baseline-fail: theme.test.ts > t3 theme restores the previous theme when a re-publish fails to set
+MUT M08 RED exit=1 newly-failing=1 :: gate taken out: tool handler refuses while off :: apps/server/src/mcp/toolkits/goldStandard/handlers.ts
+    Tests  2 failed | 364 passed (366)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) t3_gold_standard handler refuses when scope.goldStandard is false even if service is enabled
+MUT M36 RED exit=1 newly-failing=1 :: gate taken out: MCP request scope takes the switch from the gate (repaired) :: apps/server/src/mcp/McpHttpServer.ts
+    Tests  2 failed | 364 passed (366)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) HTTP /mcp request scope reads goldStandard false from gate and masks stored gold-standard thread mode to default
+MUT C07 RED exit=1 newly-failing=3 :: gate taken out: event store write does not mask (legacy import, every append) :: apps/server/src/persistence/OrchestrationEventStore.ts
+    Tests  4 failed | 362 passed (366)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks
+    fails: LegacyV1ThreadImporter.test.ts > LegacyV1ThreadImporter downgrades preexisting gold-standard interactionMode to default during metadata repair pass while off
+    fails: runtimeLayer.test.ts > Orchestrator Gold Standard two-key build gate EventSink downgrades copied gold-standard thread and run-attempt updates at the source while preserving default-to-gold test seeding
+MUT C08 RED exit=1 newly-failing=2 :: gate taken out: event store application read does not mask [R4] :: apps/server/src/persistence/OrchestrationEventStore.ts
+    Tests  3 failed | 363 passed (366)
+    fails: GoldStandardEscapedForms.test.ts > Gold Standard W-A multi-form escaped-JSON decode audit masks every single-letter, full, upper/lower hex, and random JSON escape across all stored-mode decoders
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks
+MUT C09 RED exit=1 newly-failing=2 :: gate taken out: event store agent read does not mask [R4] :: apps/server/src/persistence/OrchestrationEventStore.ts
+    Tests  3 failed | 363 passed (366)
+    fails: GoldStandardEscapedForms.test.ts > Gold Standard W-A multi-form escaped-JSON decode audit masks every single-letter, full, upper/lower hex, and random JSON escape across all stored-mode decoders
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks
+RESTORED
+DONE (red lines above are the expected result of taking a gate out)
+[cloudbuild] === lane 3 exit=0 ===
+SKIP G07: already covered by an existing pattern
+SKIP G15: already covered by an existing pattern
+BASELINE exit=1 total=366 failing=1 :: theme.test.ts GoldStandardPass3Exploits.test.ts GoldStandardRegistryAudit.test.ts GoldStandardReview2Attacks.test.ts GoldStandardRunner.test.ts GoldStandardService.test.ts GoldStandardSwitch.test.ts OrchestratorMcpService.schedules.test.ts ProviderSwitchService.test.ts RuntimePolicy.test.ts Subagent
+    Tests  1 failed | 365 passed (366)
+    baseline-fail: theme.test.ts > t3 theme restores the previous theme when a re-publish fails to set
+MUT C10 RED exit=1 newly-failing=5 :: gate taken out: scheduled task row decode does not mask (launch) :: apps/server/src/scheduledTasks/ScheduledTaskService.ts
+    Tests  6 failed | 360 passed (366)
+    fails: GoldStandardRegistryAudit.test.ts > Gold Standard registry-driven leak audit walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+    fails: GoldStandardReview2Attacks.test.ts > Stage 1 Review 2 Attacks (neon3, #4313) WAY 1d (WS scheduledTasks): ScheduledTaskService.list() and subscribeList() must not emit stored gold-standard to clients
+    fails: GoldStandardReview2Attacks.test.ts > Stage 1 Review 2 Attacks (neon3, #4313) WAY 3 (OrchestratorMcpService): plan-mode agent calling deleteScheduledTask or cancelTask on stored gold-standard schedule/child must not be told 'gold-s
+    fails: OrchestratorMcpService.schedules.test.ts > allows editing a preexisting gold-standard scheduled task via MCP and downgrades its mode to default while off
+    fails: ScheduledTaskService.test.ts > refuses saving a scheduled task with interactionMode gold-standard while goldStandardEnabled is off, and downgrades preexisting gold-standard tasks on run (#4313)
+MUT C11 RED exit=1 newly-failing=1 :: gate taken out: scheduled task save does not mask :: apps/server/src/scheduledTasks/ScheduledTaskService.ts
+    Tests  2 failed | 364 passed (366)
+    fails: ScheduledTaskService.test.ts > refuses saving a scheduled task with interactionMode gold-standard while goldStandardEnabled is off, and downgrades preexisting gold-standard tasks on run (#4313)
+MUT C12 RED exit=1 newly-failing=1 :: gate taken out: webhook pending encode does not mask :: apps/server/src/scheduledTasks/webhookDedupe.ts
+    Tests  2 failed | 364 passed (366)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks
+MUT C13 RED exit=1 newly-failing=3 :: gate taken out: webhook pending decode does not mask :: apps/server/src/scheduledTasks/webhookDedupe.ts
+    Tests  4 failed | 362 passed (366)
+    fails: GoldStandardEscapedForms.test.ts > Gold Standard W-A multi-form escaped-JSON decode audit masks every single-letter, full, upper/lower hex, and random JSON escape across all stored-mode decoders
+    fails: GoldStandardRegistryAudit.test.ts > Gold Standard registry-driven leak audit walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks
+MUT C14 RED exit=1 newly-failing=3 :: gate taken out: projection store stops tracking raw gold threads (downgrade notice) [R4] :: apps/server/src/orchestration-v2/ProjectionStore.ts
+    Tests  4 failed | 362 passed (366)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks
+    fails: runtimeLayer.test.ts > ProviderTurnStartService Gold Standard startedModes gate (#4313) emits a plain system_notice when steer_active downgrades a preexisting gold-standard thread while off
+    fails: runtimeLayer.test.ts > queue.resume on a project-disabled instance never writes gold-standard via thread.fork, delegated_task.request, or preexisting thread send while goldStandardEnabled is off (#4313)
+RESTORED
+DONE (red lines above are the expected result of taking a gate out)
