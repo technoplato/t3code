@@ -81,6 +81,7 @@ import {
 } from "@t3tools/client-runtime/state/peerLinks";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
+import { unreadNotificationCountSubtitle } from "@t3tools/client-runtime/state/unread-notifications";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { serverEnvironment } from "../../state/server";
@@ -113,6 +114,7 @@ import {
   useSelectWorkspaceDetail,
 } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
+import { useUnreadNotifications } from "../agent-awareness/unreadNotifications";
 import { threadOpens } from "../../state/threadOpens";
 
 const PALETTE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
@@ -130,6 +132,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   newWindow: { ios: "macwindow.badge.plus", android: "desktop_windows" },
   openThreadInNewWindow: { ios: "macwindow.badge.plus", android: "desktop_windows" },
   addProject: "folder.badge.plus",
+  unreadNotifications: "bell.badge",
   settings: "gearshape",
   appearance: "paintbrush",
   toggleBoringSidebar: "folder",
@@ -310,6 +313,7 @@ export function CommandPalette(props: {
   const projects = useProjects();
   const projectGroupingSettings = useMobileProjectGroupingSettings();
   const sidebarOrderedProjects = useProjectsInSidebarOrder(projects);
+  const unreadCount = useUnreadNotifications().length;
   const threads = usePaletteThreadShells();
   const activeThreadRef = parseActiveThreadPath(props.pathname);
   const activeThread = useQuietThreadShell(activeThreadRef);
@@ -423,6 +427,25 @@ export function CommandPalette(props: {
         title: gt`Add project`,
         searchTerms: ["folder", "clone", "repository", "git"],
         run: () => navigation.navigate("AddProject"),
+      },
+      {
+        key: "unreadNotifications",
+        kind: "action",
+        title: gt`Show unread notifications`,
+        detail: unreadNotificationCountSubtitle(unreadCount, m),
+        searchTerms: [
+          "show unread notifications",
+          "unread notifications",
+          "unread",
+          "notifications",
+          "alerts",
+          "inbox",
+          "attention",
+          "needs attention",
+          "approval",
+          "input",
+        ],
+        run: () => openSettings(navigation, "SettingsUnreadNotifications"),
       },
       {
         key: "settings",
@@ -892,6 +915,7 @@ export function CommandPalette(props: {
     startTriage,
     threads,
     triageEnvironmentId,
+    unreadCount,
     updateProject,
     gt,
     m,

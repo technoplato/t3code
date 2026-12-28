@@ -22,6 +22,7 @@ import {
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
+import { unreadNotificationCountSubtitle } from "@t3tools/client-runtime/state/unread-notifications";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -86,6 +87,7 @@ import {
   threadEnvironment,
 } from "../../state/threads.ts";
 import { launchingChatsAtom, withLaunchingThreads } from "../../state/threadOutbox.ts";
+import { unreadNotificationCountAtom } from "../../state/unreadNotifications.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
@@ -130,6 +132,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   newTask: "square.and.pencil",
   newThread: "square.and.pencil",
   addProject: "folder.badge.plus",
+  unreadNotifications: "bell.badge",
   settings: "gearshape",
   appearance: "paintbrush",
   toggleBoringSidebar: "folder",
@@ -328,6 +331,7 @@ function OpenCommandPaletteContent() {
   const projects = useAtomValue(environmentProjects.projectsAtom);
   const projectGroups = useAtomValue(projectGroupsAtom);
   const publishedThemes = usePublishedEnvironmentThemes();
+  const unreadCount = useAtomValue(unreadNotificationCountAtom);
   const threads = useAtomValue(paletteThreadShellsAtom);
   const draft = useAtomValue(newChatDraftAtom);
   const boringSidebarEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.boringSidebarEnabled);
@@ -435,6 +439,25 @@ function OpenCommandPaletteContent() {
         title: m(msg("Add project")),
         searchTerms: ["folder", "clone", "repository", "git"],
         run: () => openTabDetail("Chats", "AddProject"),
+      },
+      {
+        key: "unreadNotifications",
+        kind: "action",
+        title: m(msg("Show unread notifications")),
+        detail: unreadNotificationCountSubtitle(unreadCount, m),
+        searchTerms: [
+          "show unread notifications",
+          "unread notifications",
+          "unread",
+          "notifications",
+          "alerts",
+          "inbox",
+          "attention",
+          "needs attention",
+          "approval",
+          "input",
+        ],
+        run: () => openAppLink({ kind: "settings", screen: { name: "UnreadNotifications" } }),
       },
       {
         key: "settings",
@@ -868,6 +891,7 @@ function OpenCommandPaletteContent() {
     publishedThemes,
     threads,
     triageEnvironmentId,
+    unreadCount,
   ]);
 
   const rankedMessageKeys = useMemo(() => {

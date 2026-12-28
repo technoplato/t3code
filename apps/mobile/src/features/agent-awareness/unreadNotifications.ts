@@ -1,12 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  deriveUnreadNotificationFromShell,
-  sortUnreadNotifications,
+  createUnreadNotificationPreviewsAtom,
+  deriveUnreadNotifications,
+  encodeUnreadNotificationPreviewTargets,
   type UnreadNotificationItem,
 } from "@t3tools/client-runtime/state/unread-notifications";
-import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts/orchestrationV2";
 import * as Atom from "effect/reactivity/Atom";
 
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { environmentProjects } from "../../state/projects";
 import { environmentThreadShells } from "../../state/threads";
 import { savedConnectionsByIdAtom } from "../../state/use-remote-environment-registry";
@@ -17,29 +19,19 @@ export const unreadNotificationsAtom = Atom.make((get): ReadonlyArray<UnreadNoti
 
   const savedById = get(savedConnectionsByIdAtom);
   const projects = get(environmentProjects.projectsAtom);
+  const delegatedUnderParent = get(environmentThreadShells.delegatedUnderParentAtom);
   const projectTitleByKey = new Map<string, string>();
   for (const project of projects) {
     projectTitleByKey.set(`${project.environmentId}:${project.id}`, project.title);
   }
 
-  const nowMs = Date.now();
-  const items: Array<UnreadNotificationItem> = [];
-  for (const thread of threads) {
-    const item = deriveUnreadNotificationFromShell({
-      environmentId: thread.environmentId,
-      shell: thread.source,
-      pendingSubagentRequest: thread.pendingSubagentRequest,
-      projectTitle: projectTitleByKey.get(
-        `${thread.environmentId}:${thread.projectId as ProjectId}`,
-      ),
-      environmentLabel: savedById[thread.environmentId]?.environmentLabel ?? null,
-      nowMs,
-    });
-    if (item !== null) {
-      items.push(item);
-    }
-  }
-  return sortUnreadNotifications(items);
+  return deriveUnreadNotifications({
+    threads,
+    projectTitleByKey,
+    environmentLabelOf: (environmentId) => savedById[environmentId]?.environmentLabel ?? null,
+    delegatedUnderParent,
+    nowMs: Date.now(),
+  });
 }).pipe(Atom.withLabel("mobile:unread-notifications"));
 
 export const unreadNotificationCountAtom = Atom.map(
@@ -49,4 +41,15 @@ export const unreadNotificationCountAtom = Atom.map(
 
 export function useUnreadNotifications(): ReadonlyArray<UnreadNotificationItem> {
   return useAtomValue(unreadNotificationsAtom);
+}
+
+const unreadNotificationPreviewsByTargetsAtom = createUnreadNotificationPreviewsAtom(
+  orchestrationEnvironment.threadHistoryPreviews,
+);
+
+export function useUnreadNotificationPreviews(
+  items: ReadonlyArray<UnreadNotificationItem>,
+): ReadonlyMap<string, OrchestrationV2ThreadHistoryPreview> {
+  const targetsKey = encodeUnreadNotificationPreviewTargets(items);
+  return useAtomValue(unreadNotificationPreviewsByTargetsAtom(targetsKey));
 }

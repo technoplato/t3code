@@ -1,8 +1,21 @@
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import {
+  deriveUnreadNotificationView,
+  resolveUnreadNotificationDetail,
+  toggleUnreadNotificationStatusFilter,
+  unreadNotificationStatusFilterLabel,
+  unreadNotificationVisitedTimestamp,
+  type UnreadNotificationItem,
+  type UnreadNotificationKind,
+  type UnreadNotificationStatusFilter,
+} from "@t3tools/client-runtime/state/unread-notifications";
+import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts/orchestrationV2";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { View } from "react-native";
+import { Pressable, ScrollView as HorizontalScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { RelativeTime } from "../../components/RelativeTime";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -10,21 +23,18 @@ import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { cn } from "../../lib/cn";
+import { useProjects } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { clearAppleThreadNotifications } from "../agent-awareness/applePushNative";
-import { useUnreadNotifications } from "../agent-awareness/unreadNotifications";
-import type {
-  UnreadNotificationItem,
-  UnreadNotificationKind,
-} from "@t3tools/client-runtime/state/unread-notifications";
+import {
+  useUnreadNotificationPreviews,
+  useUnreadNotifications,
+} from "../agent-awareness/unreadNotifications";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
-
-function visitedTimestampFor(itemTimestampMs: number): string {
-  return new Date(Math.max(Date.now(), itemTimestampMs)).toISOString();
-}
 
 function kindIcon(kind: UnreadNotificationKind): AppSymbolName {
   switch (kind) {
@@ -55,40 +65,29 @@ function kindTintClassName(kind: UnreadNotificationKind): string {
   }
 }
 
-function kindLabel(kind: UnreadNotificationKind, gt: ReturnType<typeof useGT>): string {
-  switch (kind) {
-    case "approval":
-      return gt`Approval needed`;
-    case "input":
-      return gt`Input needed`;
-    case "plan":
-      return gt`Plan ready`;
-    case "failure":
-      return gt`Thread failed`;
-    case "completion":
-      return gt`Thread completed`;
-  }
-}
-
 function UnreadNotificationRow(props: {
   readonly item: UnreadNotificationItem;
+  readonly preview: OrchestrationV2ThreadHistoryPreview | undefined;
   readonly showEnvironmentLabel: boolean;
   readonly onOpen: (item: UnreadNotificationItem) => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const { item } = props;
   const title = item.title.length > 0 ? item.title : gt`Untitled thread`;
-  const statusText = kindLabel(item.kind, gt);
-  const metadataParts = [
-    statusText,
-    ...(item.projectTitle ? [item.projectTitle] : []),
-    ...(props.showEnvironmentLabel && item.environmentLabel ? [item.environmentLabel] : []),
-  ];
+  const detail = resolveUnreadNotificationDetail(
+    item,
+    props.preview,
+    { showEnvironmentLabel: props.showEnvironmentLabel },
+    messages,
+  );
 
   return (
     <RowPressable
       accessibilityRole="button"
-      accessibilityLabel={[title, ...metadataParts].join(", ")}
+      accessibilityLabel={[title, detail.summaryText, detail.metadataLine]
+        .filter(Boolean)
+        .join(", ")}
       onPress={() => props.onOpen(item)}
       className="px-4 py-3.5"
     >
@@ -112,13 +111,21 @@ function UnreadNotificationRow(props: {
               <RelativeTime timestamp={new Date(item.timestampMs).toISOString()} />
             </Text>
           </View>
-          {item.preview ? (
-            <Text numberOfLines={2} className="text-sm leading-[19px] text-foreground-secondary">
-              {item.preview}
+          {detail.summaryText !== null ? (
+            <Text
+              numberOfLines={2}
+              className={cn(
+                "text-sm leading-[19px]",
+                detail.summaryRole === "error"
+                  ? "text-danger-foreground"
+                  : "text-foreground-secondary",
+              )}
+            >
+              {detail.summaryText}
             </Text>
           ) : null}
           <Text numberOfLines={1} className="text-xs text-foreground-muted">
-            {metadataParts.join(" · ")}
+            {detail.metadataLine}
           </Text>
         </View>
         <View className="self-center pl-1">
@@ -131,17 +138,27 @@ function UnreadNotificationRow(props: {
 
 export function SettingsUnreadNotificationsRouteScreen() {
   const gt = useGT();
-  const _messages = useMessages();
+  const messages = useMessages();
   const insets = useSafeAreaInsets();
+  const projects = useProjects();
   const unread = useUnreadNotifications();
+  const previewsByKey = useUnreadNotificationPreviews(unread);
   const selectDetail = useSelectWorkspaceDetail();
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const [selectedStatuses, setSelectedStatuses] = useState<
+    ReadonlyArray<UnreadNotificationStatusFilter>
+  >([]);
+  const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
   const [markingAllRead, setMarkingAllRead] = useState(false);
 
-  const distinctEnvironments = new Set(unread.map((item) => item.environmentId)).size;
-  const showEnvironmentLabel = distinctEnvironments > 1;
-  const attentionItems = unread.filter((item) => !item.canMarkRead);
-  const completedItems = unread.filter((item) => item.canMarkRead);
+  const projectByKey = new Map(
+    projects.map((project) => [`${project.environmentId}:${project.id}`, project] as const),
+  );
+
+  const view = deriveUnreadNotificationView(unread, {
+    statuses: selectedStatuses,
+    projectKey: selectedProjectKey,
+  });
 
   const handleOpenItem = (item: UnreadNotificationItem) => {
     void clearAppleThreadNotifications(item.environmentId, item.threadId);
@@ -154,20 +171,40 @@ export function SettingsUnreadNotificationsRouteScreen() {
     });
   };
 
+  const handleResetFilters = () => {
+    setSelectedStatuses([]);
+    setSelectedProjectKey(null);
+  };
+
   const handleMarkAllRead = async () => {
-    if (markingAllRead || completedItems.length === 0) return;
+    if (markingAllRead || view.completedItems.length === 0) return;
     setMarkingAllRead(true);
     await Promise.allSettled(
-      completedItems.map(async (item) => {
+      view.completedItems.map(async (item) => {
         void clearAppleThreadNotifications(item.environmentId, item.threadId);
         await visitThread({
           environmentId: item.environmentId,
-          input: { threadId: item.threadId, visitedAt: visitedTimestampFor(item.timestampMs) },
+          input: {
+            threadId: item.threadId,
+            visitedAt: unreadNotificationVisitedTimestamp(item.timestampMs),
+          },
         });
       }),
     );
     setMarkingAllRead(false);
   };
+
+  const renderRow = (item: UnreadNotificationItem) => (
+    <UnreadNotificationRow
+      key={item.deepLink}
+      item={item}
+      preview={previewsByKey.get(
+        threadKey({ environmentId: item.environmentId, threadId: item.threadId }),
+      )}
+      showEnvironmentLabel={view.showEnvironmentLabel}
+      onOpen={handleOpenItem}
+    />
+  );
 
   return (
     <SettingsScreen title={gt`Unread notifications`}>
@@ -191,42 +228,221 @@ export function SettingsUnreadNotificationsRouteScreen() {
           contentInsetAdjustmentBehavior="automatic"
           showsVerticalScrollIndicator={false}
           className="flex-1"
-          contentContainerClassName="gap-6 px-5 pt-4"
+          contentContainerClassName="gap-5 px-5 pt-4"
           contentContainerStyle={{
             paddingBottom: Math.max(insets.bottom, 18) + 18,
           }}
         >
-          {attentionItems.length > 0 ? (
+          <View className="gap-2">
+            <HorizontalScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerClassName="flex-row items-center gap-2"
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: selectedStatuses.length === 0 }}
+                onPress={() => setSelectedStatuses([])}
+                className={cn(
+                  "min-h-[30px] flex-row items-center gap-1.5 rounded-full border px-2.5 py-1",
+                  selectedStatuses.length === 0
+                    ? "border-primary bg-primary"
+                    : "border-border bg-card active:opacity-80",
+                )}
+              >
+                <Text
+                  className={cn(
+                    "text-xs",
+                    selectedStatuses.length === 0
+                      ? "font-t3-semibold text-primary-foreground"
+                      : "font-t3-medium text-foreground",
+                  )}
+                >
+                  {gt({ context: "unread notifications status filter" })`All`}
+                </Text>
+                <Text
+                  className={cn(
+                    "text-2xs tabular-nums",
+                    selectedStatuses.length === 0
+                      ? "text-primary-foreground/80"
+                      : "text-foreground-muted",
+                  )}
+                >
+                  {view.allStatusCount}
+                </Text>
+              </Pressable>
+
+              {view.statusChips.map((chip) => (
+                <Pressable
+                  key={chip.key}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: chip.active }}
+                  onPress={() =>
+                    setSelectedStatuses((previous) =>
+                      toggleUnreadNotificationStatusFilter(previous, chip.key),
+                    )
+                  }
+                  className={cn(
+                    "min-h-[30px] flex-row items-center gap-1.5 rounded-full border px-2.5 py-1",
+                    chip.active
+                      ? "border-primary bg-primary"
+                      : "border-border bg-card active:opacity-80",
+                  )}
+                >
+                  <Text
+                    className={cn(
+                      "text-xs",
+                      chip.active
+                        ? "font-t3-semibold text-primary-foreground"
+                        : "font-t3-medium text-foreground",
+                    )}
+                  >
+                    {unreadNotificationStatusFilterLabel(chip.key, messages)}
+                  </Text>
+                  <Text
+                    className={cn(
+                      "text-2xs tabular-nums",
+                      chip.active ? "text-primary-foreground/80" : "text-foreground-muted",
+                    )}
+                  >
+                    {chip.count}
+                  </Text>
+                </Pressable>
+              ))}
+
+              {view.hasActiveFilter ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleResetFilters}
+                  className="min-h-[30px] flex-row items-center rounded-full border border-border bg-subtle px-2.5 py-1 active:opacity-80"
+                >
+                  <Text className="text-xs font-t3-medium text-foreground-secondary">
+                    {gt({ context: "verb, clear active filters" })`Reset`}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </HorizontalScrollView>
+
+            {view.hasProjectFilter ? (
+              <HorizontalScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerClassName="flex-row items-center gap-2"
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: view.activeProjectKey === null }}
+                  onPress={() => setSelectedProjectKey(null)}
+                  className={cn(
+                    "min-h-[28px] flex-row items-center gap-1.5 rounded-full border px-2.5 py-0.5",
+                    view.activeProjectKey === null
+                      ? "border-primary bg-primary"
+                      : "border-border bg-card active:opacity-80",
+                  )}
+                >
+                  <Text
+                    className={cn(
+                      "text-xs",
+                      view.activeProjectKey === null
+                        ? "font-t3-semibold text-primary-foreground"
+                        : "font-t3-medium text-foreground",
+                    )}
+                  >
+                    {gt({ context: "project filter option showing all projects" })`All projects`}
+                  </Text>
+                </Pressable>
+
+                {view.projectChips.map((projectChip) => {
+                  const sampleProject = projectByKey.get(
+                    `${projectChip.sampleEnvironmentId}:${projectChip.sampleProjectId}`,
+                  );
+                  return (
+                    <Pressable
+                      key={projectChip.key}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: projectChip.active }}
+                      onPress={() =>
+                        setSelectedProjectKey((previous) =>
+                          previous === projectChip.key ? null : projectChip.key,
+                        )
+                      }
+                      className={cn(
+                        "min-h-[28px] max-w-[190px] flex-row items-center gap-1.5 rounded-full border px-2.5 py-0.5",
+                        projectChip.active
+                          ? "border-primary bg-primary"
+                          : "border-border bg-card active:opacity-80",
+                      )}
+                    >
+                      {sampleProject ? (
+                        <ProjectFavicon
+                          environmentId={sampleProject.environmentId}
+                          size={13}
+                          projectTitle={sampleProject.title}
+                          workspaceRoot={sampleProject.workspaceRoot}
+                          faviconPath={sampleProject.faviconPath}
+                          projectIcon={sampleProject.projectIcon}
+                        />
+                      ) : null}
+                      <Text
+                        numberOfLines={1}
+                        className={cn(
+                          "shrink text-xs",
+                          projectChip.active
+                            ? "font-t3-semibold text-primary-foreground"
+                            : "font-t3-medium text-foreground",
+                        )}
+                      >
+                        {projectChip.title}
+                      </Text>
+                      <Text
+                        className={cn(
+                          "text-2xs tabular-nums",
+                          projectChip.active
+                            ? "text-primary-foreground/80"
+                            : "text-foreground-muted",
+                        )}
+                      >
+                        {projectChip.count}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </HorizontalScrollView>
+            ) : null}
+          </View>
+
+          {view.filteredItems.length === 0 ? (
+            <View className="py-6">
+              <EmptyState
+                title={gt`No notifications match these filters`}
+                detail={gt`Clear a status or project filter to see other unread threads.`}
+                actionLabel={gt`Reset filters`}
+                onAction={handleResetFilters}
+              />
+            </View>
+          ) : null}
+
+          {view.attentionItems.length > 0 ? (
             <SettingsSection title={gt`Needs attention`}>
-              {attentionItems.map((item) => (
-                <UnreadNotificationRow
-                  key={item.deepLink}
-                  item={item}
-                  showEnvironmentLabel={showEnvironmentLabel}
-                  onOpen={handleOpenItem}
-                />
-              ))}
+              {view.attentionItems.map(renderRow)}
             </SettingsSection>
           ) : null}
 
-          {completedItems.length > 0 ? (
+          {view.completedItems.length > 0 ? (
             <SettingsSection title={gt`Completed & failed`}>
-              {completedItems.map((item) => (
-                <UnreadNotificationRow
-                  key={item.deepLink}
-                  item={item}
-                  showEnvironmentLabel={showEnvironmentLabel}
-                  onOpen={handleOpenItem}
-                />
-              ))}
+              {view.completedItems.map(renderRow)}
             </SettingsSection>
           ) : null}
 
-          {completedItems.length > 0 ? (
+          {view.completedItems.length > 0 ? (
             <Button
               tone="secondary"
               fullWidth
-              label={gt`Mark all read`}
+              label={
+                view.hasActiveFilter
+                  ? gt`Mark ${{ count: view.completedItems.length }} shown read`
+                  : gt`Mark all read`
+              }
               loading={markingAllRead}
               disabled={markingAllRead}
               onPress={() => void handleMarkAllRead()}

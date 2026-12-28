@@ -1,3 +1,4 @@
+import { unreadNotificationCountSubtitle } from "@t3tools/client-runtime/state/unread-notifications";
 import type { AppShortcutItem } from "app-t3platform";
 import { msg } from "gt-i18n";
 
@@ -52,9 +53,7 @@ export function buildAppShortcutItems(
   resolve: MessageResolver = m,
   unreadCount = 0,
 ): AppShortcutItem[] {
-  const count = Math.max(0, Math.floor(unreadCount));
-  const unreadSubtitle =
-    count > 0 ? resolve(msg`${{ count }} unread`) : resolve(msg("All caught up"));
+  const unreadSubtitle = unreadNotificationCountSubtitle(unreadCount, resolve);
   return [
     {
       id: NEW_CHAT_SHORTCUT_ID,

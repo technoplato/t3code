@@ -305,6 +305,11 @@ import {
   useCommandPalettePortForwardItem,
 } from "./CommandPalettePortForwardItems";
 import {
+  UNREAD_NOTIFICATIONS_GROUP_PREFIX,
+  UNREAD_NOTIFICATIONS_MARK_ALL_READ_VALUE,
+  useCommandPaletteUnreadNotificationsItem,
+} from "./CommandPaletteUnreadNotificationsItems";
+import {
   CommandPaletteVirtualizedResults,
   createPaletteHighlight,
   scrollCommandPaletteRowIntoView,
@@ -757,6 +762,11 @@ function OpenCommandPaletteDialog(props: {
     query: deferredQuery,
   });
   const currentView = viewStack.at(-1)?.view ?? null;
+  const isViewingUnreadNotifications =
+    currentView?.groups[0]?.value.startsWith(UNREAD_NOTIFICATIONS_GROUP_PREFIX) ?? false;
+  const unreadNotifications = useCommandPaletteUnreadNotificationsItem({
+    isOpen: isViewingUnreadNotifications,
+  });
   const threadSearchQuery = currentView === null && !isActionsOnly ? deferredQuery : "";
   const [previousThreadSearchQuery, setPreviousThreadSearchQuery] = useState(threadSearchQuery);
   if (previousThreadSearchQuery !== threadSearchQuery) {
@@ -2210,6 +2220,8 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  actionItems.push(unreadNotifications.item);
+
   actionItems.push({
     kind: "action",
     value: "action:open-recent-threads",
@@ -2604,14 +2616,16 @@ function OpenCommandPaletteDialog(props: {
             ]
           : currentView?.groups[0]?.value.startsWith(PORT_FORWARD_GROUP_PREFIX) && portForwardItem
             ? portForwardItem.groups
-            : currentView?.groups[0]?.value === "themes"
-              ? changeThemeItem.groups
-              : currentView?.groups[0]?.value === "appearance"
-                ? changeAppearanceItem.groups
-                : (resolveProjectThemeSubmenuGroups(currentView?.groups[0]?.value) ??
-                  currentThreadPalette.resolveSubmenuGroups(currentView?.groups[0]?.value) ??
-                  currentView?.groups ??
-                  rootGroups);
+            : currentView?.groups[0]?.value.startsWith(UNREAD_NOTIFICATIONS_GROUP_PREFIX)
+              ? unreadNotifications.item.groups
+              : currentView?.groups[0]?.value === "themes"
+                ? changeThemeItem.groups
+                : currentView?.groups[0]?.value === "appearance"
+                  ? changeAppearanceItem.groups
+                  : (resolveProjectThemeSubmenuGroups(currentView?.groups[0]?.value) ??
+                    currentThreadPalette.resolveSubmenuGroups(currentView?.groups[0]?.value) ??
+                    currentView?.groups ??
+                    rootGroups);
 
   const isLinkedThreadSearch =
     linkedThreadSearch?.linkedThreads !== undefined && deferredQuery === linkedThreadSearch.query;
@@ -2666,8 +2680,29 @@ function OpenCommandPaletteDialog(props: {
     },
     messages,
   );
+  const unreadJumpItems = isViewingUnreadNotifications
+    ? new Map(
+        enumerateCommandPaletteItems(
+          searchedGroups.flatMap((group) =>
+            group.value.startsWith(UNREAD_NOTIFICATIONS_GROUP_PREFIX)
+              ? group.items.filter(
+                  (item): item is CommandPaletteActionItem =>
+                    item.kind === "action" &&
+                    item.value !== UNREAD_NOTIFICATIONS_MARK_ALL_READ_VALUE,
+                )
+              : [],
+          ),
+        ).map((item) => [item.value, item] as const),
+      )
+    : null;
   // Jump shortcuts number the project rows as shown, so a pin cannot move a number to another row.
   const filteredGroups = searchedGroups.map((group) => {
+    if (unreadJumpItems !== null && group.value.startsWith(UNREAD_NOTIFICATIONS_GROUP_PREFIX)) {
+      return {
+        ...group,
+        items: group.items.map((item) => unreadJumpItems.get(item.value) ?? item),
+      };
+    }
     if (group.value !== NEW_THREAD_IN_GROUP) return group;
     const jumpItems = new Map(
       enumerateCommandPaletteItems(
@@ -4285,6 +4320,7 @@ function OpenCommandPaletteDialog(props: {
           <T>Loading folders...</T>
         </div>
       ) : null}
+      {isViewingUnreadNotifications ? unreadNotifications.filterBar : null}
       <CommandPaletteThreadQueryContext value={threadSearchQuery}>
         <CommandPaletteVirtualizedResults
           rows={resultRows.rows}
@@ -4320,11 +4356,17 @@ function OpenCommandPaletteDialog(props: {
                     ? {
                         emptyStateMessage: gt`Press Enter to create this folder and add it as a project.`,
                       }
-                    : isThreadSearchPending
-                      ? { emptyStateMessage: gt`Searching thread messages…` }
-                      : isThreadSearchFailed
-                        ? { emptyStateMessage: gt`Couldn't search thread messages.` }
-                        : {})}
+                    : isViewingUnreadNotifications && deferredQuery.trim().length === 0
+                      ? {
+                          emptyStateMessage: unreadNotifications.hasActiveFilter
+                            ? gt`No notifications match these filters.`
+                            : gt`All caught up. Threads that finish, fail, or need your input appear here until you read them.`,
+                        }
+                      : isThreadSearchPending
+                        ? { emptyStateMessage: gt`Searching thread messages…` }
+                        : isThreadSearchFailed
+                          ? { emptyStateMessage: gt`Couldn't search thread messages.` }
+                          : {})}
         />
       </CommandPaletteThreadQueryContext>
     </CommandPaletteContent>
