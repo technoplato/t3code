@@ -278,6 +278,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.subscribeDeviceState]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeServerConfig]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeServerLifecycle]: AuthOrchestrationReadScope,
+  [WS_METHODS.remoteOpenListDevices]: AuthOrchestrationReadScope,
+  [WS_METHODS.subscribeRemoteOpenEvents]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeAuthAccess]: AuthAccessReadScope,
   [WS_METHODS.threadShareList]: AuthOrchestrationReadScope,
   [WS_METHODS.threadShareFeedback]: AuthOrchestrationReadScope,

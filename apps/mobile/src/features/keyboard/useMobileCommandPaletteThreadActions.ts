@@ -53,6 +53,7 @@ import {
   setMobileThreadToolCallsExpanded,
   useMobileThreadToolCallExpansionPreference,
 } from "../../state/thread-tool-calls";
+import { remoteOpenEnvironment, useRemoteOpenDevices } from "../../state/remoteOpen";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectedThreadProjection } from "../../state/use-thread-detail";
@@ -117,6 +118,20 @@ function mobileIconFor(icon: CurrentThreadPaletteIcon): AppSymbolName {
       return "arrow.clockwise";
     case "open-in-new-window":
       return "square.split.2x1";
+    case "open-on-device":
+      return "square.and.arrow.up";
+    case "device-phone":
+      return "iphone";
+    case "device-tablet":
+      return "ipad";
+    case "device-laptop":
+      return "laptopcomputer";
+    case "device-desktop":
+      return "desktopcomputer";
+    case "device-vision":
+      return "eye";
+    case "device-web":
+      return "globe";
     case "new-thread-on-branch":
       return "square.and.pencil";
     case "turn-into-project":
@@ -158,6 +173,8 @@ export function useMobileCommandPaletteThreadActions(input: {
   } = useThreadListActions();
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread);
   const forkFromRun = useAtomCommand(threadEnvironment.forkFromRun, "fork thread");
+  const openThreadOnDevice = useAtomCommand(remoteOpenEnvironment.openThread);
+  const remoteOpenDevices = useRemoteOpenDevices(activeThread?.environmentId ?? null);
   const selectDetail = useSelectWorkspaceDetail();
   const selectedThreadProjection = useSelectedThreadProjection();
   const savePreferences = useAtomCommand(saveMobilePreferences);
@@ -247,6 +264,7 @@ export function useMobileCommandPaletteThreadActions(input: {
       canOperate: true,
       canFork: forkTarget !== null,
       canRename: true,
+      remoteOpenDevices,
       branch: activeThread.branch ?? null,
       hasWorkspacePath: Boolean(activeThread.worktreePath),
       isPinned: activeThread.pinnedAt != null,
@@ -353,6 +371,25 @@ export function useMobileCommandPaletteThreadActions(input: {
       markMobileGlobalInlineAssetsChange(threadKey);
       void savePreferences({
         expandInlineAssetsByDefault: actionId === "inline-assets:global:expanded",
+      });
+      return;
+    }
+    if (actionId.startsWith("open-on-device:")) {
+      const deviceId = actionId.slice("open-on-device:".length);
+      void openThreadOnDevice({
+        environmentId: activeThread.environmentId,
+        input: {
+          deviceId,
+          threadId: activeThread.id,
+          environmentId: activeThread.environmentId,
+        },
+      }).then((result) => {
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          Dialog.alert(
+            gt`Could not open on device`,
+            gt`Make sure the device is online and try again.`,
+          );
+        }
       });
       return;
     }
@@ -483,6 +520,7 @@ export function useMobileCommandPaletteThreadActions(input: {
     icon: mobileIconFor(descriptor.icon),
     title: descriptor.title,
     ...(descriptor.nestedTitle ? { nestedTitle: descriptor.nestedTitle } : {}),
+    ...(descriptor.nestedSearchTerms ? { nestedSearchTerms: descriptor.nestedSearchTerms } : {}),
     ...(descriptor.detail ? { detail: descriptor.detail } : {}),
     searchTerms: descriptor.searchTerms,
     ...(descriptor.checked !== undefined ? { checked: descriptor.checked } : {}),

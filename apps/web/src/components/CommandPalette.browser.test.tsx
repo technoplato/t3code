@@ -1,5 +1,6 @@
 import "~/index.css";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { CurrentThreadPaletteRemoteDevice } from "@t3tools/client-runtime/state/thread-command-palette-actions";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
@@ -25,6 +26,16 @@ const entities = vi.hoisted(() => ({
   activeThread: undefined as Thread | undefined,
   activeThreadProjection: null as unknown,
   canOperate: false,
+  remoteOpenDevices: [] as ReadonlyArray<CurrentThreadPaletteRemoteDevice>,
+  openThreadOnDevice: vi.fn<(...args: ReadonlyArray<unknown>) => Promise<unknown>>(async () =>
+    AsyncResult.success({
+      ok: true,
+      deviceId: "iphone",
+      deviceLabel: "iPhone",
+      transport: "websocket",
+      detail: "Opened on iPhone",
+    }),
+  ),
   delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
   historyPreviews: {} as Record<string, OrchestrationV2ThreadHistoryPreview>,
   handleNewThread: vi.fn(async () => undefined),
@@ -118,9 +129,17 @@ vi.mock("../state/orchestration", async (original) => {
     },
   };
 });
+vi.mock("../state/remoteOpen", async (original) => {
+  const actual = await original<typeof import("../state/remoteOpen")>();
+  return {
+    ...actual,
+    useRemoteOpenDevices: () => entities.remoteOpenDevices,
+  };
+});
 vi.mock("../state/use-atom-command", async (original) => {
   const actual = await original<typeof import("../state/use-atom-command")>();
   const { threadEnvironment } = await import("../state/threads");
+  const { remoteOpenEnvironment } = await import("../state/remoteOpen");
   return {
     ...actual,
     useAtomCommand: ((command: unknown, options: unknown) =>
@@ -128,10 +147,12 @@ vi.mock("../state/use-atom-command", async (original) => {
         ? entities.forkFromRun
         : command === threadEnvironment.visit
           ? entities.visitThread
-          : actual.useAtomCommand(
-              command as never,
-              options as never,
-            )) as typeof actual.useAtomCommand,
+          : command === remoteOpenEnvironment.openThread
+            ? entities.openThreadOnDevice
+            : actual.useAtomCommand(
+                command as never,
+                options as never,
+              )) as typeof actual.useAtomCommand,
   };
 });
 
@@ -145,6 +166,18 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.activeThread = state.activeThread;
   entities.activeThreadProjection = state.activeThreadProjection ?? null;
   entities.canOperate = state.canOperate ?? false;
+  entities.remoteOpenDevices = state.remoteOpenDevices ?? [];
+  entities.openThreadOnDevice.mockReset().mockImplementation(async (call) => {
+    const deviceId = (call as { input: { deviceId: string } }).input.deviceId;
+    const match = entities.remoteOpenDevices.find((d) => d.id === deviceId);
+    return AsyncResult.success({
+      ok: true,
+      deviceId,
+      deviceLabel: match?.label ?? deviceId,
+      transport: "websocket",
+      detail: `Opened on ${match?.label ?? deviceId}`,
+    });
+  });
   entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
   entities.historyPreviews = state.historyPreviews ?? {};
   entities.handleNewThread.mockClear();
@@ -708,5 +741,80 @@ describe("CommandPalette open intents", () => {
         ),
       )
       .toBeVisible();
+  });
+
+  it("opens a thread on a paired device via the Open on… nested submenu and direct search", async () => {
+    const envId = EnvironmentId.make("local");
+    const activeThread = makeThreadFixture({
+      environmentId: envId,
+      id: ThreadId.make("thread-remote-open"),
+      title: "Ship Open on Device",
+    });
+    const devices: ReadonlyArray<CurrentThreadPaletteRemoteDevice> = [
+      {
+        id: "iphone",
+        label: "iPhone",
+        platform: "ios",
+        connected: true,
+        status: "connected",
+        aliases: ["iphone", "phone"],
+        isCurrent: false,
+      },
+      {
+        id: "laptop",
+        label: "MacBook Pro",
+        platform: "macos",
+        connected: false,
+        status: "reachable",
+        aliases: ["macbook", "macbook pro", "laptop"],
+        isCurrent: false,
+      },
+      {
+        id: "m5",
+        label: "M5 Mac mini",
+        platform: "macos",
+        connected: true,
+        status: "connected",
+        aliases: ["m5", "mac mini"],
+        isCurrent: true,
+      },
+    ];
+    setup({
+      threads: [activeThread],
+      activeThread,
+      canOperate: true,
+      remoteOpenDevices: devices,
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    // 1. Nested submenu flow: "open on" -> Open on… -> MacBook Pro
+    openCommandPalette({ query: "open on" });
+    const submenuRow = page.getByRole("option", { name: /Open on…/ });
+    await expect.element(submenuRow).toBeVisible();
+    await submenuRow.click();
+
+    const laptopOption = page.getByRole("option", { name: /MacBook Pro/ });
+    await expect.element(laptopOption).toBeVisible();
+    await expect.element(page.getByRole("option", { name: /iPhone/ })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: /M5 Mac mini/ })).toBeVisible();
+    await laptopOption.click();
+
+    await vi.waitFor(() => expect(entities.openThreadOnDevice).toHaveBeenCalledTimes(1));
+    expect(entities.openThreadOnDevice.mock.calls[0]?.[0]).toMatchObject({
+      environmentId: envId,
+      input: { deviceId: "laptop", threadId: activeThread.id, environmentId: envId },
+    });
+
+    // 2. Direct root search flow: "open in iphone" -> Open on iPhone
+    openCommandPalette({ query: "open in iphone" });
+    const directIphone = page.getByRole("option", { name: /Open on iPhone/ });
+    await expect.element(directIphone).toBeVisible();
+    await directIphone.click();
+
+    await vi.waitFor(() => expect(entities.openThreadOnDevice).toHaveBeenCalledTimes(2));
+    expect(entities.openThreadOnDevice.mock.calls[1]?.[0]).toMatchObject({
+      environmentId: envId,
+      input: { deviceId: "iphone", threadId: activeThread.id, environmentId: envId },
+    });
   });
 });

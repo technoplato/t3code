@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   APPLE_SIGNING_CONFIG,
   buildFleetWatchLaunchAgentPlist,
+  buildInstalledDevicesManifest,
   createFleetDevices,
   evaluateFleetSyncPlan,
   formatFleetSummaryTable,
@@ -377,5 +378,74 @@ describe("evaluateFleetSyncPlan & buildFleetWatchLaunchAgentPlist", () => {
     ]);
     expect(table).toContain("This M5");
     expect(table).toContain("installed");
+  });
+
+  it("reports only installed devices with clean labels and hostnames in installed-devices manifest", () => {
+    const manifest = buildInstalledDevicesManifest(
+      createFleetDevices({}),
+      {
+        devices: {
+          m5: {
+            status: "pending-swap",
+            installedBuildId: "b1",
+            updatedAt: "2026-12-28T20:26:33.232Z",
+          },
+          oldmini: {
+            status: "installed",
+            installedBuildId: "b2",
+            target: "oldmini",
+            hostname: "servers-Mac-mini.local",
+            updatedAt: "2026-12-28T20:26:58.164Z",
+            detail: "deployed to servers-Mac-mini.local & restarted",
+          },
+          laptop: {
+            status: "installed",
+            installedBuildId: "b2",
+            target: "laptop-self",
+            hostname: "laptop.local",
+            updatedAt: "2026-12-28T20:27:20.795Z",
+          },
+          "work-macbook": {
+            status: "pending-offline",
+            detail: "SSH unreachable (work, work-tunnel)",
+          },
+          iphone: {
+            status: "installed",
+            installedBuildId: "b2",
+            updatedAt: "2026-12-28T20:27:41.286Z",
+          },
+          ipad: {
+            status: "installed",
+            installedBuildId: "b2",
+            updatedAt: "2026-12-28T20:27:49.001Z",
+          },
+          "vision-pro": {
+            status: "pending-offline",
+            installedBuildId: "b0",
+            updatedAt: "2026-12-09T06:27:30.738Z",
+          },
+        },
+      },
+      {
+        localHostName: "blackflags-Mac-Mini.local",
+        nowIso: "2026-12-28T22:00:00.000Z",
+      },
+    );
+
+    expect(manifest.version).toBe(1);
+    expect(
+      manifest.devices.map((d) => ({ id: d.id, label: d.label, platform: d.platform })),
+    ).toEqual([
+      { id: "m5", label: "M5 Mac mini", platform: "macos" },
+      { id: "oldmini", label: "Old Mac mini", platform: "macos" },
+      { id: "laptop", label: "MacBook Pro", platform: "macos" },
+      { id: "iphone", label: "iPhone", platform: "ios" },
+      { id: "ipad", label: "iPad", platform: "ipados" },
+      { id: "vision-pro", label: "Apple Vision Pro", platform: "visionos" },
+    ]);
+    expect(manifest.devices.find((d) => d.id === "laptop")?.hostnames).toContain("laptop.local");
+    expect(manifest.devices.find((d) => d.id === "m5")?.hostnames).toContain(
+      "blackflags-Mac-Mini.local",
+    );
   });
 });

@@ -282,6 +282,8 @@ export interface CommandPaletteActionItem extends CommandPaletteItem {
   readonly keepOpen?: boolean;
   /** Title shown when surfaced directly in root search outside its submenu. */
   readonly nestedTitle?: string;
+  /** Extra search phrases used when surfaced directly in root search. */
+  readonly nestedSearchTerms?: ReadonlyArray<string>;
   /** Omit from root search flattening when rows duplicate top-level thread results. */
   readonly excludeFromNestedSearch?: boolean;
   readonly run: () => Promise<void>;
@@ -848,13 +850,21 @@ export function buildNestedSearchItems(
         const {
           searchTitle: _searchTitle,
           nestedTitle: _nestedTitle,
+          nestedSearchTerms,
           keepOpen: _keepOpen,
           ...rest
         } = child;
         // Only the combined title: child keywords like "theme" would list every theme.
         // The row cuts the prefix off the title, so a title of its own must not claim one.
         const ownPrefix = child.nestedTitle === undefined ? { titlePrefix: prefix } : {};
-        return [{ ...rest, title, ...ownPrefix, searchTerms: [title] }];
+        return [
+          {
+            ...rest,
+            title,
+            ...ownPrefix,
+            searchTerms: nestedSearchTerms ? [title, ...nestedSearchTerms] : [title],
+          },
+        ];
       }),
     );
   });

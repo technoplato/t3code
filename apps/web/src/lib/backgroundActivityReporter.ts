@@ -99,6 +99,10 @@ function stableScopeKey(environmentId: EnvironmentId, scope: BackgroundScope): s
   }
 }
 
+export function getBackgroundActivityClientId(): string {
+  return getClientId();
+}
+
 function getClientId(): string {
   try {
     const existing = window.localStorage.getItem(CLIENT_ID_STORAGE_KEY);
@@ -154,9 +158,8 @@ function createActivityReport(
     scopes,
     ttlMs: LEASE_TTL_MS,
     observedAt: DateTime.makeUnsafe(observedAtMs),
-    // Rides on the full report: a server that predates the view reads the rest as before.
-    // Only a view needs naming, so a report without one stays as small as it was.
-    ...(view === undefined ? {} : { view, identity: clientViewIdentity(target) }),
+    identity: clientViewIdentity(target),
+    ...(view === undefined ? {} : { view }),
   };
 }
 

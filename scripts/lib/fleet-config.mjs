@@ -121,6 +121,7 @@ export function resolveFleetPaths(homeDir = NodeOS.homedir()) {
   return {
     customHome,
     stateDir: NodePath.join(customHome, "userdata"),
+    installedDevicesPath: NodePath.join(customHome, "userdata", "installed-devices.json"),
     fleetDir,
     statePath: NodePath.join(fleetDir, "state.json"),
     latestDir: NodePath.join(fleetDir, "latest"),
@@ -514,6 +515,106 @@ export function buildFleetWatchLaunchAgentPlist({
 </dict>
 </plist>
 `;
+}
+
+const INSTALLED_DEVICE_PRESENTATION = {
+  m5: {
+    label: "M5 Mac mini",
+    platform: "macos",
+    aliases: ["m5", "mac mini", "this m5", "m5 mac mini", "mac"],
+  },
+  oldmini: {
+    label: "Old Mac mini",
+    platform: "macos",
+    aliases: ["oldmini", "old mac mini", "mac mini", "mini", "mini-ocr", "mac"],
+  },
+  laptop: {
+    label: "MacBook Pro",
+    platform: "macos",
+    aliases: ["macbook", "macbook pro", "laptop", "personal macbook", "mac"],
+  },
+  "work-macbook": {
+    label: "Work MacBook",
+    platform: "macos",
+    aliases: ["work", "work macbook", "work laptop", "macbook"],
+  },
+  iphone: {
+    label: "iPhone",
+    platform: "ios",
+    aliases: ["iphone", "phone", "ios"],
+  },
+  ipad: {
+    label: "iPad",
+    platform: "ipados",
+    aliases: ["ipad", "tablet", "ipados"],
+  },
+  "vision-pro": {
+    label: "Apple Vision Pro",
+    platform: "visionos",
+    aliases: ["vision pro", "apple vision pro", "avp", "visionos"],
+  },
+};
+
+export function buildInstalledDevicesManifest(devices, state, options = {}) {
+  const localHostName = options.localHostName ?? NodeOS.hostname();
+  const updatedAt = options.nowIso ?? new Date().toISOString();
+  const devicesState = state?.devices ?? {};
+  const installed = [];
+
+  for (const device of devices) {
+    const record = devicesState[device.id];
+    if (!record) continue;
+    const installedBuildId =
+      typeof record.installedBuildId === "string" && record.installedBuildId.trim().length > 0
+        ? record.installedBuildId.trim()
+        : null;
+    const isInstalled =
+      record.status === "installed" ||
+      record.status === "pending-swap" ||
+      installedBuildId !== null;
+    if (!isInstalled) continue;
+
+    const presentation = INSTALLED_DEVICE_PRESENTATION[device.id];
+    const deployedHost =
+      typeof record.detail === "string"
+        ? (record.detail.match(/deployed to\s+([^\s&]+)/i)?.[1]?.trim() ?? null)
+        : null;
+    const hostnames = [
+      ...(device.role === "macos-local" ? [localHostName] : []),
+      ...(typeof record.hostname === "string" ? [record.hostname.trim()] : []),
+      ...(deployedHost ? [deployedHost] : []),
+      ...(typeof record.target === "string" ? [record.target.trim()] : []),
+      ...(Array.isArray(device.sshHosts) ? device.sshHosts : []),
+    ].filter((value, idx, arr) => value.length > 0 && arr.indexOf(value) === idx);
+    const installedAt =
+      typeof record.updatedAt === "string" && !Number.isNaN(Date.parse(record.updatedAt))
+        ? record.updatedAt
+        : null;
+
+    installed.push({
+      id: device.id,
+      label: presentation?.label ?? device.label,
+      platform: presentation?.platform ?? (device.role === "ipad" ? "ipados" : device.platform),
+      role: device.role,
+      ...(device.bundleId ? { bundleId: device.bundleId } : {}),
+      ...(device.productName ? { productName: device.productName } : {}),
+      ...(device.udid ? { udid: device.udid } : {}),
+      ...(Array.isArray(device.sshHosts) && device.sshHosts.length > 0
+        ? { sshHosts: [...device.sshHosts] }
+        : {}),
+      ...(hostnames.length > 0 ? { hostnames } : {}),
+      installed: true,
+      installedBuildId,
+      installedAt,
+      aliases: [...(presentation?.aliases ?? [device.id, device.label])],
+    });
+  }
+
+  return {
+    version: 1,
+    updatedAt,
+    devices: installed,
+  };
 }
 
 export function formatFleetSummaryTable(rows) {

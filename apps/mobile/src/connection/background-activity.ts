@@ -145,10 +145,14 @@ function createActivityReport(input: {
     scopes: [...BASELINE_SCOPES, ...retainedMobileBackgroundScopes(input.environmentId)],
     ttlMs: LEASE_TTL_MS,
     observedAt: DateTime.makeUnsafe(input.observedAtMs),
-    // Rides on the full report: a server that predates the view reads the rest as before.
-    // Only a view needs naming, so a report without one stays as small as it was.
-    ...(view === undefined ? {} : { view, identity: clientViewIdentity(input.target) }),
+    identity: clientViewIdentity(input.target),
+    ...(view === undefined ? {} : { view }),
   };
+}
+
+let cachedMobileClientId: string | null = null;
+export function getCurrentMobileClientId(): string | null {
+  return cachedMobileClientId;
 }
 
 export const layerObserver = Layer.succeed(
@@ -167,6 +171,7 @@ export const layerReporter = Layer.effectDiscard(
       Effect.map((deviceId) => `mobile-${deviceId}`),
       Effect.orElseSucceed(() => "ephemeral-mobile-client"),
     );
+    cachedMobileClientId = clientId;
     const reportRequests = yield* Queue.sliding<void>(1);
     const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
     let appState = AppState.currentState;

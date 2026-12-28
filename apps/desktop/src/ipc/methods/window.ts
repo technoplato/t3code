@@ -172,6 +172,14 @@ export const getSystemLocale = DesktopIpc.makeSyncIpcMethod({
   }),
 });
 
+export const getHostName = DesktopIpc.makeSyncIpcMethod({
+  channel: IpcChannels.GET_HOST_NAME_CHANNEL,
+  result: Schema.String,
+  handler: Effect.fn("desktop.ipc.window.getHostName")(function* () {
+    return yield* HostProcess.Hostname;
+  }),
+});
+
 export const getPrimaryPasteEnabled = DesktopIpc.makeSyncIpcMethod({
   channel: IpcChannels.GET_PRIMARY_PASTE_ENABLED_CHANNEL,
   result: Schema.Boolean,

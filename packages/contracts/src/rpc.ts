@@ -107,6 +107,14 @@ import {
   AcpRegistrySetProviderInput,
   AcpRegistrySetProviderResult,
 } from "./acpRegistry.ts";
+import {
+  RemoteOpenError,
+  RemoteOpenListDevicesInput,
+  RemoteOpenListDevicesResult,
+  RemoteOpenThreadEvent,
+  RemoteOpenThreadInput,
+  RemoteOpenThreadResult,
+} from "./remoteOpen.ts";
 import { ExternalLauncherError, LaunchEditorInput } from "./editor.ts";
 import {
   AuthAccessStreamError,
@@ -846,6 +854,9 @@ export const WS_METHODS = {
   subscribeDeviceState: "subscribeDeviceState",
   subscribeServerConfig: "subscribeServerConfig",
   subscribeServerLifecycle: "subscribeServerLifecycle",
+  remoteOpenListDevices: "remoteOpen.listDevices",
+  remoteOpenThread: "remoteOpen.openThread",
+  subscribeRemoteOpenEvents: "subscribeRemoteOpenEvents",
   subscribeAuthAccess: "subscribeAuthAccess",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
 } as const;
@@ -1432,6 +1443,25 @@ const WsCloudInstallRelayClientRpc = Rpc.make(WS_METHODS.cloudInstallRelayClient
 const WsServerReportClientActivityRpc = Rpc.make(WS_METHODS.serverReportClientActivity, {
   payload: ClientActivityReportInput,
   error: EnvironmentAuthorizationError,
+});
+
+const WsRemoteOpenListDevicesRpc = Rpc.make(WS_METHODS.remoteOpenListDevices, {
+  payload: RemoteOpenListDevicesInput,
+  success: RemoteOpenListDevicesResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsRemoteOpenThreadRpc = Rpc.make(WS_METHODS.remoteOpenThread, {
+  payload: RemoteOpenThreadInput,
+  success: RemoteOpenThreadResult,
+  error: Schema.Union([RemoteOpenError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeRemoteOpenEventsRpc = Rpc.make(WS_METHODS.subscribeRemoteOpenEvents, {
+  payload: Schema.Struct({}),
+  success: RemoteOpenThreadEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
 });
 
 const PullRequestRpcError = Schema.Union([
@@ -3142,6 +3172,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeDeviceStateRpc,
   WsSubscribeServerConfigRpc,
   WsSubscribeServerLifecycleRpc,
+  WsRemoteOpenListDevicesRpc,
+  WsRemoteOpenThreadRpc,
+  WsSubscribeRemoteOpenEventsRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
   WsOrchestrationV2DispatchCommandRpc,

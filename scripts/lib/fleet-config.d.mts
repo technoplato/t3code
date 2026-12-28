@@ -32,6 +32,7 @@ export interface FleetDevice {
 export interface FleetPaths {
   readonly customHome: string;
   readonly stateDir: string;
+  readonly installedDevicesPath: string;
   readonly fleetDir: string;
   readonly statePath: string;
   readonly latestDir: string;
@@ -175,6 +176,51 @@ export function buildFleetWatchLaunchAgentPlist(options: {
   readonly startIntervalSeconds?: number;
   readonly homeDir?: string;
 }): string;
+
+export interface InstalledDeviceManifestEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly platform: "macos" | "ios" | "ipados" | "visionos";
+  readonly role: FleetDevice["role"];
+  readonly bundleId?: string;
+  readonly productName?: string;
+  readonly udid?: string;
+  readonly sshHosts?: ReadonlyArray<string>;
+  readonly hostnames?: ReadonlyArray<string>;
+  readonly installed: true;
+  readonly installedBuildId: string | null;
+  readonly installedAt: string | null;
+  readonly aliases: ReadonlyArray<string>;
+}
+
+export interface InstalledDevicesManifest {
+  readonly version: 1;
+  readonly updatedAt: string;
+  readonly devices: ReadonlyArray<InstalledDeviceManifestEntry>;
+}
+
+export function buildInstalledDevicesManifest(
+  devices: ReadonlyArray<FleetDevice>,
+  state: {
+    readonly devices?: Readonly<
+      Record<
+        string,
+        {
+          readonly status?: string;
+          readonly installedBuildId?: string | null;
+          readonly hostname?: string | null;
+          readonly target?: string | null;
+          readonly updatedAt?: string | null;
+          readonly detail?: string | null;
+        }
+      >
+    >;
+  } | null,
+  options?: {
+    readonly localHostName?: string;
+    readonly nowIso?: string;
+  },
+): InstalledDevicesManifest;
 
 export function formatFleetSummaryTable(
   rows: ReadonlyArray<{

@@ -1,4 +1,9 @@
-import type { BackgroundScope, ClientActivityReportInput } from "@t3tools/contracts/background";
+import type {
+  BackgroundScope,
+  ClientActivityIdentity,
+  ClientActivityReportInput,
+} from "@t3tools/contracts/background";
+import type { ConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Clock from "effect/Clock";
@@ -129,6 +134,7 @@ export function makeBackgroundActivity<R>(options: {
   readonly clientKind: ClientActivityReportInput["clientKind"];
   readonly clientId: Effect.Effect<string, never, R>;
   readonly appState: AppStateSource;
+  readonly identity?: (target: ConnectionTarget | undefined) => ClientActivityIdentity;
 }) {
   interface RetainedScope {
     readonly environmentId: EnvironmentId;
@@ -453,6 +459,7 @@ export function makeBackgroundActivity<R>(options: {
             }
             const observedAtMs = yield* Clock.currentTimeMillis;
             const observedAtNanos = yield* Clock.monotonicTimeNanos;
+            const identity = options.identity?.(currentEntry.target);
             const payload: ClientActivityReportInput = {
               environmentId,
               clientId,
@@ -464,6 +471,7 @@ export function makeBackgroundActivity<R>(options: {
               scopes: [...BASELINE_SCOPES, ...retainedScopes(environmentId)],
               ttlMs: LEASE_TTL_MS,
               observedAt: DateTime.makeUnsafe(observedAtMs),
+              ...(identity === undefined ? {} : { identity }),
             };
             const fingerprint = reportFingerprint(payload);
             const previous = lastSentByEnvironment.get(environmentId);

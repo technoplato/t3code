@@ -22,6 +22,10 @@ import {
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
+import {
+  buildOpenOnDeviceSubmenu,
+  type CurrentThreadPaletteIcon,
+} from "@t3tools/client-runtime/state/thread-command-palette-actions";
 import { unreadNotificationCountSubtitle } from "@t3tools/client-runtime/state/unread-notifications";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -78,6 +82,7 @@ import { readNewThreadProject } from "../../state/newThreadProject.ts";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { projectEnvironment, projectGroupsAtom } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { remoteOpenEnvironment, useRemoteOpenDevices } from "../../state/remoteOpen.ts";
 import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import { useThreadSearch } from "../../state/threadList.ts";
 import {
@@ -154,6 +159,25 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
 };
 
 const ROW_MIN_HEIGHT = 50;
+
+function nitroDeviceIcon(icon: CurrentThreadPaletteIcon): string {
+  switch (icon) {
+    case "device-phone":
+      return "iphone";
+    case "device-tablet":
+      return "ipad";
+    case "device-laptop":
+      return "laptopcomputer";
+    case "device-desktop":
+      return "desktopcomputer";
+    case "device-vision":
+      return "eye";
+    case "device-web":
+      return "globe";
+    default:
+      return "square.and.arrow.up";
+  }
+}
 
 function itemIcon(item: CommandPaletteItem): string {
   if (item.icon) return item.icon;
@@ -412,6 +436,10 @@ function OpenCommandPaletteContent() {
     (config) => canShareWithGuest(guestSharePermitted, config ?? undefined),
   );
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
+  const remoteOpenPermitted = useAtomValue(
+    remoteOpenEnvironment.openThread.permissionAtom(activeThreadRef?.environmentId ?? null),
+  );
+  const remoteOpenDevices = useRemoteOpenDevices(activeThreadRef?.environmentId ?? null);
 
   const contentMatchByKey = useMemo(
     () =>
@@ -786,6 +814,48 @@ function OpenCommandPaletteContent() {
           run: () => runCommand(command),
         })),
       );
+      if (remoteOpenPermitted && remoteOpenDevices.length > 0) {
+        const submenu = buildOpenOnDeviceSubmenu(remoteOpenDevices, m);
+        if (submenu !== null) {
+          actions.push({
+            key: `current-thread:${submenu.id}`,
+            kind: "submenu",
+            icon: nitroDeviceIcon(submenu.icon),
+            title: submenu.title,
+            ...(submenu.detail ? { detail: submenu.detail } : {}),
+            searchTerms: submenu.searchTerms,
+            submenuItems: submenu.groups.flatMap((group) =>
+              group.items.map((item) => ({
+                key: `current-thread:${item.id}`,
+                kind: "action" as const,
+                icon: nitroDeviceIcon(item.icon),
+                title: item.title,
+                ...(item.nestedTitle ? { nestedTitle: item.nestedTitle } : {}),
+                ...(item.nestedSearchTerms ? { nestedSearchTerms: item.nestedSearchTerms } : {}),
+                ...(item.detail ? { detail: item.detail } : {}),
+                searchTerms: item.searchTerms,
+                run: () => {
+                  const deviceId = item.id.slice("open-on-device:".length);
+                  void runAtomCommand(
+                    appAtomRegistry,
+                    remoteOpenEnvironment.openThread,
+                    {
+                      environmentId: activeThreadRef.environmentId,
+                      input: {
+                        deviceId,
+                        threadId: activeThreadRef.threadId,
+                        environmentId: activeThreadRef.environmentId,
+                      },
+                    },
+                    { reportFailure: false },
+                  );
+                },
+              })),
+            ),
+            run: () => {},
+          });
+        }
+      }
       if (shareWithGuestAllowed) {
         actions.push({
           key: "shareWithGuest",
@@ -878,6 +948,8 @@ function OpenCommandPaletteContent() {
     canMoveWorkspace,
     draft?.environmentId,
     draft?.projectId,
+    remoteOpenDevices,
+    remoteOpenPermitted,
     shareWithGuestAllowed,
     canTriage,
     labelByEnvironmentId,

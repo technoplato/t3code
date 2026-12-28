@@ -327,6 +327,7 @@ import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as UpdateDelayLog from "./observability/UpdateDelayLog.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ClientViewExport from "./background/ClientViewExport.ts";
+import * as RemoteOpenService from "./remoteOpen/RemoteOpenService.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
@@ -1284,6 +1285,9 @@ const SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS = [
   WS_METHODS.serverReportClientActivity,
   WS_METHODS.serverReportClientError,
   WS_METHODS.subscribeServerLifecycle,
+  WS_METHODS.remoteOpenListDevices,
+  WS_METHODS.remoteOpenThread,
+  WS_METHODS.subscribeRemoteOpenEvents,
   WS_METHODS.serverGetResourceTelemetryHistory,
   WS_METHODS.serverRetryResourceTelemetry,
   WS_METHODS.subscribeResourceTelemetry,
@@ -3035,6 +3039,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const clientViewExport = yield* ClientViewExport.ClientViewExport;
+      const remoteOpen = yield* RemoteOpenService.RemoteOpenService;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
@@ -3047,6 +3052,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
                   .removeRpcClient(currentSessionId, clientId)
                   .pipe(
                     Effect.andThen(clientViewExport.removeRpcClient(currentSessionId, clientId)),
+                    Effect.andThen(remoteOpen.removeRpcClient(currentSessionId, clientId)),
                   ),
               { discard: true },
             ),
@@ -3082,7 +3088,18 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
                 input,
               ),
             ),
+            Effect.andThen(
+              remoteOpen.reportClientActivity(
+                currentSessionId,
+                RpcClientId.make(metadata.client.id),
+                input,
+              ),
+            ),
           ),
+        [WS_METHODS.remoteOpenListDevices]: (_input) =>
+          Effect.map(remoteOpen.listDevices, (devices) => ({ devices: [...devices] })),
+        [WS_METHODS.remoteOpenThread]: (input) => remoteOpen.openThread(input),
+        [WS_METHODS.subscribeRemoteOpenEvents]: (_input) => remoteOpen.streamEvents,
         [WS_METHODS.subscribeServerLifecycle]: (_input) =>
           Stream.unwrap(
             Effect.gen(function* () {

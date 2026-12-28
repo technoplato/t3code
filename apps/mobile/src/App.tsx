@@ -119,6 +119,7 @@ import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
 import { installUiRuntimeMemoryWarningGc } from "./lib/useUiRuntimeMemoryWarningGc";
 import { SubscriptionUsageCoordinator } from "./widgets/SubscriptionUsageCoordinator";
 import { ConnectDeviceApprovalCoordinator } from "./features/connection/ConnectDeviceApprovalCoordinator";
+import { RemoteOpenCoordinator } from "./features/connection/RemoteOpenCoordinator";
 import { installSubscriptionUsageRefresh } from "./widgets/useSubscriptionUsage";
 import { GlobalVoiceInputControl } from "./features/voice-input/GlobalVoiceInputControl";
 import {
@@ -612,6 +613,15 @@ function AppContent(props: {
       {isPrimaryScene ? <QuickActionsLanguage /> : null}
       {isPrimaryScene ? <SubscriptionUsageCoordinator /> : null}
       {isPrimaryScene ? <ConnectDeviceApprovalCoordinator /> : null}
+      {isPrimaryScene ? (
+        <RemoteOpenCoordinator
+          onOpenThread={(environmentId, threadId) => {
+            linkToAppPath(
+              `/threads/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`,
+            );
+          }}
+        />
+      ) : null}
       <GestureHandlerRootView
         className="flex-1"
         onTouchStartCapture={perfProbe?.touchStart}
