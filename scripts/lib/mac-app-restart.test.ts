@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { heldChanges } from "./held-changes.mjs";
 import {
   MacBundleContinuityError,
   MacProcessScanError,
@@ -549,33 +550,38 @@ describe("restartInstalledMacApp", () => {
           "newly-built-v2",
         );
 
+        const appCodePath = NodePath.join(builtAppPath, "Contents", "Resources", "app.asar");
+        NodeFS.writeFileSync(appCodePath, "ordinary code");
+
         const scriptPath = NodePath.resolve(import.meta.dirname, "..", "install-local-mac.mjs");
-        const run = NodeChildProcess.spawnSync(
-          process.execPath,
-          [
-            scriptPath,
-            "--mac-only",
-            "--skip-build",
-            "--no-restart",
-            "--shared-home",
-            "--output-dir",
-            outputDir,
-            "--app-path",
-            installedAppPath,
-            "--staged-output",
-            stagedAppPath,
-            "--state-dir",
-            stateDir,
-          ],
-          {
-            encoding: "utf8",
-            env: {
-              ...process.env,
-              T3CODE_DESKTOP_ARCH: "arm64",
-              T3CODE_DESKTOP_SIGN_IDENTITY: "-",
+        const install = () =>
+          NodeChildProcess.spawnSync(
+            process.execPath,
+            [
+              scriptPath,
+              "--mac-only",
+              "--skip-build",
+              "--no-restart",
+              "--shared-home",
+              "--output-dir",
+              outputDir,
+              "--app-path",
+              installedAppPath,
+              "--staged-output",
+              stagedAppPath,
+              "--state-dir",
+              stateDir,
+            ],
+            {
+              encoding: "utf8",
+              env: {
+                ...process.env,
+                T3CODE_DESKTOP_ARCH: "arm64",
+                T3CODE_DESKTOP_SIGN_IDENTITY: "-",
+              },
             },
-          },
-        );
+          );
+        const run = install();
         expect(run.status, `stderr:\n${run.stderr}\nstdout:\n${run.stdout}`).toBe(0);
 
         // Installed bundle must be completely untouched (same content and same inode).
@@ -589,6 +595,13 @@ describe("restartInstalledMacApp", () => {
             "utf8",
           ),
         ).toBe("newly-built-v2");
+
+        for (const held of heldChanges) {
+          NodeFS.writeFileSync(appCodePath, `x,${held.marker}:!0,`);
+          const refused = install();
+          expect(refused.status).not.toBe(0);
+          expect(refused.stderr).toContain(held.name);
+        }
       } finally {
         NodeFS.rmSync(dir, { recursive: true, force: true });
       }
