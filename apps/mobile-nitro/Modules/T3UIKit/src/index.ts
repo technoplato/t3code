@@ -8,6 +8,7 @@ export {
   type RecentPhotoAsset,
 } from "./T3UIKit.nitro";
 export { CameraPreviewView } from "./CameraPreviewView.nitro";
+export { PhotoGridDragView } from "./PhotoGridDragView.nitro";
 export { PhotoThumbnailView } from "./PhotoThumbnailView.nitro";
 export { ActivityIndicatorView } from "./ActivityIndicatorView.nitro";
 export { ShimmerView } from "./ShimmerView.nitro";

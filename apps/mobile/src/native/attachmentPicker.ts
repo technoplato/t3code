@@ -106,6 +106,25 @@ function resolveNativeView<Props extends object>(
   }
 }
 
+export interface PhotoGridDragSelectEvent {
+  readonly phase: "began" | "changed" | "ended" | "cancelled";
+  readonly anchorIndex: number;
+  readonly currentIndex: number;
+}
+
+export interface PhotoGridDragProps extends ViewProps {
+  readonly dragEnabled: boolean;
+  readonly columns: number;
+  readonly tileSize: number;
+  readonly gap: number;
+  readonly leadingCount: number;
+  readonly photoCount: number;
+  readonly contentInsetLeft: number;
+  readonly contentInsetTop: number;
+  readonly bottomAutoScrollInset: number;
+  readonly onDragSelect?: (event: { readonly nativeEvent: PhotoGridDragSelectEvent }) => void;
+}
+
 export const CameraPreview = resolveNativeView<ViewProps>("CameraPreview", ["ios", "android"]);
 export const PhotoThumbnail = resolveNativeView<ViewProps & { readonly photoId: string }>(
   "PhotoThumbnail",
@@ -115,6 +134,7 @@ export const SheetDetents = resolveNativeView<ViewProps & { readonly expanded: b
   "SheetDetents",
   ["ios"],
 );
+export const PhotoGridDrag = resolveNativeView<PhotoGridDragProps>("PhotoGridDrag", ["ios"]);
 
 // Lightweight external stores for media access and paged recent photos.
 interface MediaAccessSnapshot {

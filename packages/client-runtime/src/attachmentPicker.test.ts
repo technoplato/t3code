@@ -11,6 +11,7 @@ import {
   attachmentDeniedNote,
   attachmentFailedNotice,
   attachmentFullNotice,
+  beginDragSelection,
   beginExternal,
   buildDesktopAttachTiles,
   buildPhotoSheetTiles,
@@ -30,13 +31,16 @@ import {
   mergeFeedPhotos,
   photoAccessActions,
   photoAccessOf,
+  photoGridIndexAtPoint,
   selectCapturedPhoto,
   selectedIn,
   selectionLimit,
+  shouldBeginPhotoDragSelection,
   shouldOpenAttachmentDirectly,
   shouldShowLimitedAccessCard,
   showsRecents,
   toggleSelection,
+  updateDragSelection,
   withSelected,
 } from "./attachmentPicker.ts";
 
@@ -258,5 +262,100 @@ describe("attachmentPicker", () => {
     expect(limitedAccessCardCopy({ hasLibrary: true }, mSource).title).toBe(
       "Only share what T3 Code needs",
     );
+  });
+
+  it("maps photo grid coordinates while excluding leading action tiles on start and clamping mid-drag", () => {
+    const metrics = {
+      columns: 3,
+      side: 128,
+      gap: 2,
+      leadingCount: 3,
+      photoCount: 7,
+      contentInsetLeft: 0,
+      contentInsetTop: 2,
+    };
+
+    // Row 0 contains Camera, Scan/Files, and Secret — never starts a photo drag.
+    expect(photoGridIndexAtPoint({ x: 64, y: 66 }, metrics)).toBeNull();
+    expect(photoGridIndexAtPoint({ x: 194, y: 66 }, metrics)).toBeNull();
+    expect(photoGridIndexAtPoint({ x: 324, y: 66 }, metrics)).toBeNull();
+    // Row 1 holds photos 0, 1, 2.
+    expect(photoGridIndexAtPoint({ x: 64, y: 196 }, metrics)).toBe(0);
+    expect(photoGridIndexAtPoint({ x: 194, y: 196 }, metrics)).toBe(1);
+    expect(photoGridIndexAtPoint({ x: 324, y: 196 }, metrics)).toBe(2);
+    // Row 3 Col 0 holds photo 6; Col 1 is past the last photo.
+    expect(photoGridIndexAtPoint({ x: 64, y: 456 }, metrics)).toBe(6);
+    expect(photoGridIndexAtPoint({ x: 194, y: 456 }, metrics)).toBeNull();
+    expect(photoGridIndexAtPoint({ x: -10, y: 196 }, metrics)).toBeNull();
+    expect(photoGridIndexAtPoint({ x: 400, y: 196 }, metrics)).toBeNull();
+
+    // During an active drag, sweeping over Row 0 or past the edges clamps cleanly into [0, photoCount - 1].
+    expect(photoGridIndexAtPoint({ x: 194, y: 66 }, metrics, { clamp: true })).toBe(0);
+    expect(photoGridIndexAtPoint({ x: -20, y: -10 }, metrics, { clamp: true })).toBe(0);
+    expect(photoGridIndexAtPoint({ x: 450, y: 196 }, metrics, { clamp: true })).toBe(2);
+    expect(photoGridIndexAtPoint({ x: 324, y: 900 }, metrics, { clamp: true })).toBe(6);
+
+    // Safe-area left inset (e.g. Nitro List contentPadding.left on Duo/landscape).
+    const insetMetrics = { ...metrics, contentInsetLeft: 84 };
+    expect(photoGridIndexAtPoint({ x: 40, y: 196 }, insetMetrics)).toBeNull();
+    expect(photoGridIndexAtPoint({ x: 84 + 64, y: 196 }, insetMetrics)).toBe(0);
+
+    expect(shouldBeginPhotoDragSelection({ limit: 8, isBusy: false, photoCount: 7 })).toBe(true);
+    expect(shouldBeginPhotoDragSelection({ limit: 1, isBusy: false, photoCount: 7 })).toBe(false);
+    expect(shouldBeginPhotoDragSelection({ limit: 8, isBusy: true, photoCount: 7 })).toBe(false);
+    expect(shouldBeginPhotoDragSelection({ limit: 8, isBusy: false, photoCount: 0 })).toBe(false);
+  });
+
+  it("models iOS anchor-range drag selection, reversal, deselect mode, cap, and live list shifts", () => {
+    const photos = Array.from({ length: 10 }, (_, index) => ({
+      id: `p${index}`,
+      createdAt: 1000 - index,
+      isScreenshot: false,
+    }));
+
+    // Unselected anchor -> select mode; preserves existing baseline badge order.
+    const started = beginDragSelection(photos, ["p4"], 2, 5);
+    expect(started).not.toBeNull();
+    if (!started) throw new Error("expected drag selection to start");
+    expect(started.session.mode).toBe("select");
+    expect(started.selected).toEqual(["p4", "p2"]);
+    expect(started.hitLimit).toBe(false);
+
+    // Drag forward across rows (2 -> 5): selects 2, 3, 4(existing), 5.
+    const forward = updateDragSelection(photos, started.session, 5, 5);
+    expect(forward.selected).toEqual(["p4", "p2", "p3", "p5"]);
+    expect(forward.hitLimit).toBe(false);
+
+    // Drag past cap (limit 5): fills in drag order and flags hitLimit.
+    const capped = updateDragSelection(photos, forward.session, 8, 5);
+    expect(capped.selected).toEqual(["p4", "p2", "p3", "p5", "p6"]);
+    expect(capped.hitLimit).toBe(true);
+
+    // Pull back under cap: vacated photos revert to baseline (p4 stays selected!).
+    const pulledBack = updateDragSelection(photos, capped.session, 3, 5);
+    expect(pulledBack.selected).toEqual(["p4", "p2", "p3"]);
+    expect(pulledBack.hitLimit).toBe(false);
+
+    // Pull back past anchor (2 -> 0): range flips cleanly to 2, 1, 0; p3 reverts, p4 stays.
+    const reversed = updateDragSelection(photos, pulledBack.session, 0, 5);
+    expect(reversed.selected).toEqual(["p4", "p2", "p1", "p0"]);
+
+    // Already-selected anchor -> deselect mode; pulling back restores baseline items in original order.
+    const deselectStart = beginDragSelection(photos, ["p1", "p2", "p3", "p4", "p5"], 2, 5);
+    if (!deselectStart) throw new Error("expected deselect drag to start");
+    expect(deselectStart.session.mode).toBe("deselect");
+    expect(deselectStart.selected).toEqual(["p1", "p3", "p4", "p5"]);
+
+    const deselectForward = updateDragSelection(photos, deselectStart.session, 4, 5);
+    expect(deselectForward.selected).toEqual(["p1", "p5"]);
+
+    const deselectPulledBack = updateDragSelection(photos, deselectForward.session, 3, 5);
+    expect(deselectPulledBack.selected).toEqual(["p1", "p4", "p5"]);
+
+    // Live photo prepended mid-drag: anchorId stays locked to p2 instead of drifting to p1.
+    const shiftedPhotos = [{ id: "new-capture", createdAt: 2000, isScreenshot: false }, ...photos];
+    const afterShift = updateDragSelection(shiftedPhotos, started.session, 5, 5);
+    expect(afterShift.session.anchorIndex).toBe(3); // p2 shifted from 2 -> 3
+    expect(afterShift.selected).toEqual(["p4", "p2", "p3"]);
   });
 });
