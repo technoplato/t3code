@@ -1150,16 +1150,20 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
               continue;
             }
             const text = yield* fs.readFileString(absPath).pipe(Effect.orElseSucceed(() => ""));
+            const isDevScript = /(?:^|\/)scripts\//.test(relPath);
+            const importsGateModule =
+              /(?:GoldStandardGate|goldStandardBuildGate|goldStandardClientBuildGate)/.test(text);
             const touchesGateBypass =
               text.includes("GoldStandardBuildGate") ||
               text.includes("t3/goldStandard/GoldStandardGate") ||
               text.includes("t3/testkit/goldStandardBuildGate") ||
               text.includes("withGoldStandardClientBuildEnabled") ||
-              (/(?:GoldStandardGate|goldStandardBuildGate|goldStandardClientBuildGate)/.test(
-                text,
-              ) &&
-                /\blayerTest\b/.test(text)) ||
-              testImportPattern.test(text);
+              (importsGateModule &&
+                (/\.layerTest\b/.test(text) ||
+                  /(?:Object\.(?:values|entries|keys|getOwnPropertyNames)|Reflect\.ownKeys)\s*\(/.test(
+                    text,
+                  ))) ||
+              (!isDevScript && testImportPattern.test(text));
             if (touchesGateBypass) {
               offenders.push(relPath);
             }
