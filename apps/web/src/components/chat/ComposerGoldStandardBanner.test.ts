@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
 
-import { withGoldStandardClientBuildEnabled } from "../../../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts";
+import { withGoldStandardClientBuildEnabled } from "../../../../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts";
 import { goldStandardBannerItem } from "./ComposerGoldStandardBanner";
 
 const VERIFIED_SUMMARY = {

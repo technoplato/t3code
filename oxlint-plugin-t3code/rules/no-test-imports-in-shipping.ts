@@ -6,6 +6,11 @@ import { getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
 const FORBIDDEN_TEST_SPECIFIER =
   /(?:^|\/)(?:testkit|__tests__|testUtils)\/|\.(?:test|spec|testkit|test-support)(?:\.[cm]?[jt]sx?)?$/u;
 
+const FORBIDDEN_ALWAYS_LOOKUPS = new Set([
+  "GoldStandardBuildGate",
+  "withGoldStandardClientBuildEnabled",
+]);
+
 const FORBIDDEN_GATE_LOOKUPS = new Set([
   "GoldStandardBuildGate",
   "layerTest",
@@ -48,6 +53,7 @@ export default defineRule({
   },
   create(context) {
     const gateNamespaces = new Set<string>();
+    let importedGateModule = false;
     return {
       ImportDeclaration(node) {
         if (node.importKind === "type") return;
@@ -57,13 +63,16 @@ export default defineRule({
           return;
         }
         if (isGateNamespaceName(source)) {
+          importedGateModule = true;
           for (const specifier of node.specifiers) {
             if (specifier.type === "ImportNamespaceSpecifier") {
               gateNamespaces.add(specifier.local.name);
             } else if (
               specifier.type === "ImportSpecifier" &&
               specifier.importKind !== "type" &&
-              FORBIDDEN_GATE_LOOKUPS.has(Option.getOrElse(getPropertyName(specifier.imported), () => ""))
+              FORBIDDEN_GATE_LOOKUPS.has(
+                Option.getOrElse(getPropertyName(specifier.imported), () => ""),
+              )
             ) {
               context.report({ node: specifier, message: GATE_LOOKUP_MESSAGE });
             }
@@ -83,34 +92,58 @@ export default defineRule({
         }
       },
       ImportExpression(node) {
-        if (isForbiddenSpecifier(literalString(node.source))) {
+        const source = literalString(node.source);
+        if (isForbiddenSpecifier(source)) {
           context.report({ node, message: TEST_IMPORT_MESSAGE });
+          return;
+        }
+        if (isGateNamespaceName(source)) {
+          importedGateModule = true;
+        }
+      },
+      ForInStatement(node) {
+        const right = unwrapExpression(node.right);
+        if (
+          Option.isSome(right) &&
+          right.value.type === "Identifier" &&
+          gateNamespaces.has(right.value.name)
+        ) {
+          context.report({ node, message: GATE_LOOKUP_MESSAGE });
         }
       },
       MemberExpression(node) {
         const propertyName = Option.getOrUndefined(getPropertyName(node.property));
-        if (propertyName !== undefined && FORBIDDEN_GATE_LOOKUPS.has(propertyName)) {
+        if (propertyName === undefined) return;
+        if (FORBIDDEN_ALWAYS_LOOKUPS.has(propertyName)) {
+          context.report({ node, message: GATE_LOOKUP_MESSAGE });
+          return;
+        }
+        if (propertyName === "layerTest" && importedGateModule) {
           context.report({ node, message: GATE_LOOKUP_MESSAGE });
         }
       },
       CallExpression(node) {
         if (
-          isIdentifier(node.callee, "require") &&
+          isIdentifier(unwrapExpression(node.callee), "require") &&
           node.arguments.length === 1 &&
           isForbiddenSpecifier(literalString(node.arguments[0]))
         ) {
           context.report({ node, message: TEST_IMPORT_MESSAGE });
           return;
         }
-        if (
-          node.callee.type === "MemberExpression" &&
-          isIdentifier(node.callee.object, "Object") &&
-          node.arguments.length >= 1
-        ) {
+        if (node.callee.type === "MemberExpression" && node.arguments.length >= 1) {
+          const obj = unwrapExpression(node.callee.object);
           const method = Option.getOrUndefined(getPropertyName(node.callee.property));
           const arg = unwrapExpression(node.arguments[0]);
+          const isGateProbe =
+            (isIdentifier(obj, "Object") &&
+              (method === "values" ||
+                method === "entries" ||
+                method === "keys" ||
+                method === "getOwnPropertyNames")) ||
+            (isIdentifier(obj, "Reflect") && method === "ownKeys");
           if (
-            (method === "values" || method === "entries" || method === "getOwnPropertyNames") &&
+            isGateProbe &&
             Option.isSome(arg) &&
             arg.value.type === "Identifier" &&
             gateNamespaces.has(arg.value.name)

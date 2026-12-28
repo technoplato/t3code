@@ -1,4 +1,3 @@
-import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 
 import react from "@vitejs/plugin-react";
@@ -88,14 +87,10 @@ const buildSourcemap: boolean | "hidden" =
       ? "hidden"
       : true;
 
-const clientProdGatePath = NodePath.resolve(
-  import.meta.dirname,
-  "../../packages/client-runtime/src/goldStandardClientBuildGate.prod.ts",
-);
-const clientTestGatePath = NodePath.resolve(
-  import.meta.dirname,
+const clientTestGatePath = new URL(
   "../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts",
-);
+  import.meta.url,
+).pathname;
 
 const unitTestProject = {
   extends: true,
@@ -107,8 +102,7 @@ const unitTestProject = {
         if (!importer) return null;
         if (
           source.endsWith("goldStandardClientBuildGate.prod.ts") &&
-          NodePath.resolve(NodePath.dirname(importer), source) === clientProdGatePath &&
-          NodePath.basename(importer) === "interactionMode.ts"
+          importer.replaceAll("\\", "/").endsWith("/packages/client-runtime/src/interactionMode.ts")
         ) {
           return clientTestGatePath;
         }

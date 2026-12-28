@@ -8,7 +8,7 @@ const BUILD_GATE_BRAND = Symbol("GoldStandardBuildGate.brand");
 export class GoldStandardBuildGate extends Context.Service<
   GoldStandardBuildGate,
   { readonly enabled: boolean; readonly [BUILD_GATE_BRAND]: true }
->()("t3/goldStandard/GoldStandardGate/GoldStandardBuildGate") {
+>()("t3/testkit/goldStandardBuildGate") {
   /** Test-only layer to exercise the "on" branch alongside settings.goldStandardEnabled. */
   static readonly layerTest = (enabled: boolean) =>
     Layer.succeed(GoldStandardBuildGate, { enabled, [BUILD_GATE_BRAND]: true });

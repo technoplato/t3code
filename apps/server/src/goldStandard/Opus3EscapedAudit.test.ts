@@ -1,4 +1,4 @@
-// OPUS3 (#4313 scratch): GoldStandardRegistryAudit with gold-standard seeded as the valid JSON
+// Escaped-JSON GoldStandardRegistryAudit: seeds gold-standard as the valid JSON
 // escape gold\u002dstandard in thread, attempt and event payloads (decodes to gold-standard).
 // Registry-driven audit: seed raw gold-standard rows into all six SQLite tables and walk WS, HTTP, and MCP registries.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";

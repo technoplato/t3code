@@ -6,12 +6,20 @@ const rule = createOxlintRuleHarness("t3code/no-test-imports-in-shipping");
 
 describe("t3code/no-test-imports-in-shipping", () => {
   rule.valid(
-    "allows normal shipping imports and type-only imports",
+    "allows normal shipping imports, type-only imports, and unrelated service layerTest helpers",
     `
       import * as GoldStandardGate from "./goldStandard/GoldStandardGate.ts";
       import type { Example } from "./example.testkit.ts";
       export const enabled = GoldStandardGate.isGoldStandardBuildEnabled;
       export type T = Example;
+    `,
+  );
+
+  rule.valid(
+    "allows unrelated services defining or calling layerTest when no Gold Standard gate is imported",
+    `
+      import * as DesktopConfig from "./DesktopConfig.ts";
+      export const harness = DesktopConfig.layerTest();
     `,
   );
 

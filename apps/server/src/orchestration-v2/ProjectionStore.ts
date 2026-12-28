@@ -3172,8 +3172,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const digests = yield* Digest.Digest;
     const storedModes = yield* GoldStandardGate.makeStoredInteractionModeCodec;
     const rawGoldThreadIds = new Set<ThreadId>();
-    const trackRawThread = (thread: OrchestrationV2AppThread, rawColumnMode?: string) => {
-      if (thread.interactionMode === "gold-standard" || rawColumnMode === "gold-standard") {
+    const trackRawThread = (thread: OrchestrationV2AppThread) => {
+      if (thread.interactionMode === "gold-standard") {
         rawGoldThreadIds.add(thread.id);
         return storedModes.maskThread(thread);
       }
@@ -3184,9 +3184,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       decodeThreadPayloadRaw(json).pipe(Effect.map(trackRawThread));
     const decodeThreadRow = (row: ThreadPayloadRow) =>
       decodeThreadPayloadRaw(row.payload_json).pipe(
-        Effect.map((thread) =>
-          overlayThreadUpdatedAt(trackRawThread(thread, row.interaction_mode), row.updated_at),
-        ),
+        Effect.map((thread) => overlayThreadUpdatedAt(trackRawThread(thread), row.updated_at)),
       );
     const decodeRunAttemptPayload = (json: string) =>
       decodeRunAttemptPayloadRaw(json).pipe(Effect.map(storedModes.maskAttempt));

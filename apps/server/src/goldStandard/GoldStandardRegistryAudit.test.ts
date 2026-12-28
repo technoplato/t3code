@@ -297,6 +297,8 @@ const buildSeededToolArgs = (
       args[key] = ITEM_ID;
     } else if (key === "environmentId") {
       args[key] = envId;
+    } else if (key === "timeoutMs") {
+      args[key] = 1;
     } else if (key === "action" && def?.enum && def.enum.length > 0) {
       args[key] = def.enum.includes("list")
         ? "list"
@@ -319,10 +321,8 @@ const buildSeededToolArgs = (
   return args;
 };
 
-const excludeAll = (
-  entries: ReadonlyArray<string>,
-  reason: string,
-): Record<string, string> => Object.fromEntries(entries.map((entry) => [entry, reason]));
+const excludeAll = (entries: ReadonlyArray<string>, reason: string): Record<string, string> =>
+  Object.fromEntries(entries.map((entry) => [entry, reason]));
 
 /**
  * Bidirectional registry coverage check (W-B):
@@ -1346,10 +1346,7 @@ describe("Gold Standard registry-driven leak audit", () => {
           const recordingHttpRouterLayer = Layer.effect(
             HttpRouter.HttpRouter,
             Effect.map(HttpRouter.HttpRouter, (inner) => {
-              const wrap = (
-                router: HttpRouter.HttpRouter,
-                prefix = "",
-              ): HttpRouter.HttpRouter => ({
+              const wrap = (router: HttpRouter.HttpRouter, prefix = ""): HttpRouter.HttpRouter => ({
                 ...router,
                 prefixed: (next) => wrap(router.prefixed(next), `${prefix}${next}`),
                 add: (method, routePath, handler, options) => {
@@ -1667,7 +1664,7 @@ describe("Gold Standard registry-driven leak audit", () => {
             [WS_METHODS.scheduledTasksRotateWebhookToken]: () =>
               runRpcEffect(schedules.rotateWebhookToken({ id: SCHEDULED_TASK_ID })),
             [WS_METHODS.scheduledTasksListWebhookDeliveries]: () =>
-              runRpcEffect(schedules.listWebhookDeliveries({ taskId: SCHEDULED_TASK_ID })),
+              runRpcEffect(schedules.listWebhookDeliveries({ id: SCHEDULED_TASK_ID })),
             [WS_METHODS.serverGetSettings]: () => runRpcEffect(settingsSvc.getSettings),
             [WS_METHODS.serverUpdateSettings]: () =>
               runRpcEffect(settingsSvc.updateSettings({ threadGroupsEnabled: false })),

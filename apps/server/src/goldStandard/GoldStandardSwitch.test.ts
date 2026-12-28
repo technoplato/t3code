@@ -410,7 +410,6 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
   it("GoldStandardGate exposes no caller-supplied buildEnabled override or unallowlisted exports", () => {
     assert.deepStrictEqual(Object.keys(GoldStandardGate).sort(), [
       "GOLD_STANDARD_BUILD_ENABLED",
-      "GoldStandardBuildGate",
       "clampGoldStandardSettings",
       "isGoldStandardBuildEnabled",
       "makeGoldStandardGate",
@@ -429,9 +428,15 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           ForgedBuildGate,
           { readonly enabled: boolean }
           // oxlint-disable-next-line effecttsgo/deterministic-keys -- intentionally forges GoldStandardBuildGate key to verify runtime brand check
+        >()("t3/testkit/goldStandardBuildGate") {}
+        class ForgedLegacyBuildGate extends Context.Service<
+          ForgedLegacyBuildGate,
+          { readonly enabled: boolean }
+          // oxlint-disable-next-line effecttsgo/deterministic-keys -- intentionally forges legacy key to verify runtime brand check
         >()("t3/goldStandard/GoldStandardGate/GoldStandardBuildGate") {}
         const enabled = yield* GoldStandardGate.isGoldStandardBuildEnabled.pipe(
           Effect.provideService(ForgedBuildGate, { enabled: true }),
+          Effect.provideService(ForgedLegacyBuildGate, { enabled: true }),
         );
         assert.strictEqual(enabled, false);
       }),
@@ -767,7 +772,9 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         const enabledService = yield* GoldStandardService.makeGoldStandardService(dir).pipe(
           Effect.provide(
             ServerSettings.layerTest({ goldStandardEnabled: true }).pipe(
-              Layer.provideMerge(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
+              Layer.provideMerge(
+                GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true),
+              ),
             ),
           ),
         );
@@ -1146,9 +1153,12 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
             const touchesGateBypass =
               text.includes("GoldStandardBuildGate") ||
               text.includes("t3/goldStandard/GoldStandardGate") ||
+              text.includes("t3/testkit/goldStandardBuildGate") ||
               text.includes("withGoldStandardClientBuildEnabled") ||
-              (text.includes("GoldStandard") && text.includes("BuildGate")) ||
-              /\blayerTest\b/.test(text) ||
+              (/(?:GoldStandardGate|goldStandardBuildGate|goldStandardClientBuildGate)/.test(
+                text,
+              ) &&
+                /\blayerTest\b/.test(text)) ||
               testImportPattern.test(text);
             if (touchesGateBypass) {
               offenders.push(relPath);
@@ -1179,7 +1189,9 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
 
         // Shipping prod readers unconditionally return false even if the testkit layer is provided.
         assert.strictEqual(
-          yield* readProdGoldStandardBuildEnabled(GoldStandardGate.GOLD_STANDARD_BUILD_ENABLED).pipe(
+          yield* readProdGoldStandardBuildEnabled(
+            GoldStandardGate.GOLD_STANDARD_BUILD_ENABLED,
+          ).pipe(
             Effect.provide(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
           ),
           false,
@@ -1306,7 +1318,9 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         }).pipe(
           Effect.provide(
             ServerSettings.layerTest({ goldStandardEnabled: false }).pipe(
-              Layer.provideMerge(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
+              Layer.provideMerge(
+                GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true),
+              ),
             ),
           ),
         );
@@ -1323,7 +1337,9 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         }).pipe(
           Effect.provide(
             ServerSettings.layerTest({ goldStandardEnabled: true }).pipe(
-              Layer.provideMerge(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
+              Layer.provideMerge(
+                GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true),
+              ),
             ),
           ),
         );

@@ -95,16 +95,15 @@ describe("Gold Standard W-A multi-form escaped-JSON decode audit", () => {
     "masks every single-letter, full, upper/lower hex, and random JSON escape across all stored-mode decoders",
     () => {
       const layerDb = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
-      const layerEventStore = OrchestrationEventStore.layer.pipe(Layer.provide(layerDb));
-      const layerProjection = ProjectionStoreV2.layer.pipe(
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(layerDb),
+      const layerStores = Layer.mergeAll(
+        OrchestrationEventStore.layer,
+        ProjectionStoreV2.layer.pipe(Layer.provide(NodeCrypto.layer)),
       );
-      const layerEventSink = EventSink.layer.pipe(
-        Layer.provide(EventStore.layer.pipe(Layer.provide(layerEventStore))),
-        Layer.provide(layerProjection),
+      const layerAll = EventSink.layer.pipe(
+        Layer.provideMerge(EventStore.layer),
+        Layer.provideMerge(layerStores),
+        Layer.provideMerge(layerDb),
       );
-      const layerAll = Layer.mergeAll(layerDb, layerEventStore, layerProjection, layerEventSink);
 
       return Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -192,7 +191,7 @@ describe("Gold Standard W-A multi-form escaped-JSON decode audit", () => {
           schedule: { type: "interval", everyMs: 60_000 },
           projectId: PROJECT_ID,
           threadId: null,
-          threadMode: "new",
+          threadMode: "new_thread",
           sendMode: "queue",
           workspaceStrategy: { type: "root" },
           modelSelection: MODEL,
@@ -251,7 +250,7 @@ describe("Gold Standard W-A multi-form escaped-JSON decode audit", () => {
           const proj = yield* projection.getThreadProjection(THREAD_ID);
           assert.isNotNull(proj);
           assert.strictEqual(proj!.thread.interactionMode, "default");
-          assert.strictEqual(proj!.runAttempts[0]?.startedModes?.interactionMode, "default");
+          assert.strictEqual(proj!.attempts[0]?.startedModes?.interactionMode, "default");
           assert.isFalse(JSON.stringify(proj).includes(GOLD));
 
           const shell = yield* projection.getThreadShell(THREAD_ID);
@@ -270,7 +269,7 @@ describe("Gold Standard W-A multi-form escaped-JSON decode audit", () => {
           assert.isFalse(JSON.stringify(agentEvents).includes(GOLD));
 
           const appEvents = yield* eventStore
-            .readApplicationEvents({ afterSequence: 0 })
+            .readApplicationEvents({ afterSequence: 0, throughSequence: 100 })
             .pipe(Stream.runCollect);
           assert.isAtLeast(appEvents.length, 3);
           assert.isFalse(JSON.stringify(appEvents).includes(GOLD));

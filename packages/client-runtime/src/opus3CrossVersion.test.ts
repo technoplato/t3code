@@ -1,8 +1,6 @@
-// OPUS3 attack (#4313, scratch only). A client of this build has no build key of its own: it
-// trusts whatever `goldStandardEnabled` the server it talks to sends. These assert the lock's
-// rule for every client ("false whatever the settings say"); a failure is a way through when a
-// STAGE1 client talks to a server that predates STAGE1 (BASE/GATE) with the setting on.
-import { describe, expect, it } from "vitest";
+// Cross-version client lock audit: verifies every client derives false regardless of server settings
+// when talking to a server that predates the compiled client build key with goldStandardEnabled on.
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   deriveGoldStandardChatSurface,
@@ -21,9 +19,7 @@ describe("OPUS3 client lock vs. a server without the build key", () => {
   });
   it("OPUS3-X2 toggle and send", () => {
     expect(toggleGoldStandardInteractionModeForSettings("default", olderServer)).toBe("default");
-    expect(resolveUserSendInteractionModeForSettings("gold-standard", olderServer)).toBe(
-      "default",
-    );
+    expect(resolveUserSendInteractionModeForSettings("gold-standard", olderServer)).toBe("default");
   });
   it("OPUS3-X3 controls: slash item, picker row, palette toggle", () => {
     expect(deriveGoldStandardSlashCommandItems({ settings: olderServer, item: 1 })).toEqual([]);
