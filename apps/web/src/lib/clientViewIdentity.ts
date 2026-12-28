@@ -33,6 +33,7 @@ export function clientViewIdentity(target: ConnectionTarget | undefined): Client
   return clientActivityIdentity({
     formFactor: metadata.deviceType === "mobile" ? "phone" : metadata.deviceType,
     os: metadata.os,
+    deviceName: window.desktopBridge?.getHostName?.() ?? undefined,
     browser: metadata.browser,
     appName: APP_DISPLAY_NAME,
     appVersion: metadata.appVersion,

@@ -164,4 +164,76 @@ describe("buildCurrentThreadPaletteActions", () => {
       "delete",
     ]);
   });
+
+  it("includes an Open on… nested submenu with direct search phrases for paired devices", () => {
+    const items = buildCurrentThreadPaletteActions(
+      baseInput({
+        remoteOpenDevices: [
+          {
+            id: "iphone",
+            label: "iPhone",
+            platform: "ios",
+            connected: true,
+            status: "connected",
+            aliases: ["iphone", "phone"],
+            isCurrent: false,
+          },
+          {
+            id: "m5",
+            label: "M5 Mac mini",
+            platform: "macos",
+            connected: true,
+            status: "connected",
+            aliases: ["m5", "mac mini"],
+            isCurrent: true,
+          },
+          {
+            id: "laptop",
+            label: "MacBook Pro",
+            platform: "macos",
+            connected: false,
+            status: "reachable",
+            aliases: ["macbook", "laptop"],
+            isCurrent: false,
+          },
+        ],
+      }),
+    );
+
+    const submenu = items.find((item) => item.id === "thread-open-on-device");
+    expect(submenu?.kind).toBe("submenu");
+    if (!submenu || submenu.kind !== "submenu") return;
+    expect(submenu.title).toBe("Open on…");
+    expect(submenu.searchTerms).toContain("open in");
+    const children = submenu.groups[0]?.items ?? [];
+    expect(
+      children.map((c) => ({
+        id: c.id,
+        title: c.title,
+        nestedTitle: c.nestedTitle,
+        detail: c.detail,
+      })),
+    ).toEqual([
+      {
+        id: "open-on-device:iphone",
+        title: "iPhone",
+        nestedTitle: "Open on iPhone",
+        detail: "Connected",
+      },
+      {
+        id: "open-on-device:m5",
+        title: "M5 Mac mini",
+        nestedTitle: "Open on M5 Mac mini",
+        detail: "This device",
+      },
+      {
+        id: "open-on-device:laptop",
+        title: "MacBook Pro",
+        nestedTitle: "Open on MacBook Pro",
+        detail: "Installed · Ready",
+      },
+    ]);
+    expect(children[0]?.nestedSearchTerms).toContain("Open in iPhone");
+    expect(children[2]?.nestedSearchTerms).toContain("open in laptop");
+  });
 });

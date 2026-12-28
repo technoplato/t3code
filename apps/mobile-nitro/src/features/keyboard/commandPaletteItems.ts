@@ -23,6 +23,8 @@ export interface CommandPaletteItem {
   readonly title: string;
   /** Title shown when surfaced directly in root search outside its submenu. */
   readonly nestedTitle?: string;
+  /** Extra search phrases used when surfaced directly in root search. */
+  readonly nestedSearchTerms?: ReadonlyArray<string>;
   readonly detail?: string;
   readonly searchTerms: ReadonlyArray<string>;
   /** Thread rows rank by match quality and use instead of by `searchTerms`. */
@@ -63,7 +65,15 @@ function buildNestedSearchItems(
       if (child.kind !== "action") return [];
       const title = child.nestedTitle ?? `${prefix}${child.title}`;
       if (topLevelTitles.has(title)) return [];
-      return [{ ...child, title, searchTerms: [title, ...child.searchTerms] }];
+      return [
+        {
+          ...child,
+          title,
+          searchTerms: child.nestedSearchTerms
+            ? [title, ...child.nestedSearchTerms]
+            : [title, ...child.searchTerms],
+        },
+      ];
     });
   });
 }

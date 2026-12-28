@@ -686,6 +686,14 @@ export class DirectPushService extends Context.Service<
     readonly unregisterDevice: (deviceId: string) => Effect.Effect<void>;
     readonly getStatus: Effect.Effect<DirectPushStatusResponse>;
     readonly sendTest: (input: DirectPushTestRequest) => Effect.Effect<DirectPushTestResponse>;
+    readonly sendOpenThreadAlert: (input: {
+      readonly deviceId: string;
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly title: string;
+      readonly subtitle: string | null;
+      readonly body: string;
+    }) => Effect.Effect<DirectPushDeliveryOutcome | null>;
     readonly processThread: (threadId: ThreadId) => Effect.Effect<void>;
     readonly drain: Effect.Effect<void>;
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
@@ -1567,6 +1575,36 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
     };
   });
 
+  const sendOpenThreadAlert: DirectPushService["Service"]["sendOpenThreadAlert"] = Effect.fn(
+    "DirectPushService.sendOpenThreadAlert",
+  )(function* (input) {
+    const config = resolveApnsConfig();
+    if (!config) return null;
+    const device = state.devices[input.deviceId];
+    if (!device || !device.notificationsEnabled || device.pushToken.trim().length === 0) {
+      return null;
+    }
+    const collapseId = directPushCollapseId(input.environmentId, `open:${input.threadId}`);
+    const payload = buildDirectApnsAlertPayload({
+      environmentId: input.environmentId,
+      threadId: input.threadId,
+      title: input.title,
+      subtitle: input.subtitle,
+      body: input.body,
+      badge: Math.max(1, Object.keys(state.activeAlerts).length),
+      deepLink: `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`,
+      collapseId,
+    });
+    return yield* sendToDeviceWithAutoEnv({
+      config,
+      device,
+      pushType: "alert",
+      priority: "10",
+      collapseId,
+      payload,
+    });
+  });
+
   const start: DirectPushService["Service"]["start"] = Effect.fn("DirectPushService.start")(
     function* () {
       const config = resolveApnsConfig();
@@ -1599,6 +1637,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
     unregisterDevice,
     getStatus,
     sendTest,
+    sendOpenThreadAlert,
     processThread,
     drain,
     start,

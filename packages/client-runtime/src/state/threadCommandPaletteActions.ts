@@ -1,3 +1,4 @@
+import type { RemoteOpenDevice } from "@t3tools/contracts/remoteOpen";
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 import { mSource, msg, type M } from "gt-i18n";
 
@@ -19,6 +20,13 @@ export type CurrentThreadPaletteIcon =
   | "mark-unread"
   | "regenerate-title"
   | "open-in-new-window"
+  | "open-on-device"
+  | "device-phone"
+  | "device-tablet"
+  | "device-laptop"
+  | "device-desktop"
+  | "device-vision"
+  | "device-web"
   | "new-thread-on-branch"
   | "turn-into-project"
   | "copy-path"
@@ -54,6 +62,7 @@ export type CurrentThreadPaletteActionId =
   | "mark-unread"
   | "regenerate-title"
   | "open-in-new-window"
+  | `open-on-device:${string}`
   | "new-thread-on-branch"
   | "turn-into-project"
   | "copy-path"
@@ -63,6 +72,7 @@ export type CurrentThreadPaletteActionId =
   | "delete";
 
 export type CurrentThreadPaletteSubmenuId =
+  | "thread-open-on-device"
   | "thread-snooze"
   | "thread-thinking"
   | "thread-tool-calls"
@@ -75,6 +85,8 @@ export interface CurrentThreadPaletteActionDescriptor {
   readonly title: string;
   /** Title shown when surfaced directly in root search outside its submenu. */
   readonly nestedTitle?: string;
+  /** Extra search phrases used when this choice is surfaced directly in root search. */
+  readonly nestedSearchTerms?: ReadonlyArray<string>;
   readonly detail?: string;
   readonly searchTerms: ReadonlyArray<string>;
   readonly icon: CurrentThreadPaletteIcon;
@@ -102,11 +114,22 @@ export type CurrentThreadPaletteItemDescriptor =
   | CurrentThreadPaletteActionDescriptor
   | CurrentThreadPaletteSubmenuDescriptor;
 
+export interface CurrentThreadPaletteRemoteDevice {
+  readonly id: RemoteOpenDevice["id"];
+  readonly label: RemoteOpenDevice["label"];
+  readonly platform: RemoteOpenDevice["platform"];
+  readonly connected: RemoteOpenDevice["connected"];
+  readonly status: RemoteOpenDevice["status"];
+  readonly aliases: RemoteOpenDevice["aliases"];
+  readonly isCurrent?: boolean;
+}
+
 export interface CurrentThreadPaletteInput {
   readonly canOperate: boolean;
   readonly canFork?: boolean;
   readonly canRename?: boolean;
   readonly canOpenInNewWindow?: boolean;
+  readonly remoteOpenDevices?: ReadonlyArray<CurrentThreadPaletteRemoteDevice>;
   readonly canTurnIntoProject?: boolean;
   readonly branch?: string | null;
   readonly hasWorkspacePath?: boolean;
@@ -178,6 +201,107 @@ function thinkingNestedTitle(
     case "hidden":
       return resolve(msg("Hide thinking by default"));
   }
+}
+
+function remoteDeviceIcon(device: CurrentThreadPaletteRemoteDevice): CurrentThreadPaletteIcon {
+  switch (device.platform) {
+    case "ios":
+    case "android":
+      return "device-phone";
+    case "ipados":
+      return "device-tablet";
+    case "visionos":
+      return "device-vision";
+    case "web":
+      return "device-web";
+    case "macos": {
+      const lower = `${device.id} ${device.label}`.toLowerCase();
+      if (lower.includes("macbook") || lower.includes("laptop")) {
+        return "device-laptop";
+      }
+      return "device-desktop";
+    }
+    case "linux":
+    case "windows":
+      return "device-desktop";
+  }
+}
+
+function remoteDeviceStatusLabel(device: CurrentThreadPaletteRemoteDevice, resolve: M): string {
+  if (device.isCurrent) {
+    return resolve(msg("This device"));
+  }
+  if (device.connected) {
+    return resolve(msg({ context: "paired device connection status" })`Connected`);
+  }
+  switch (device.status) {
+    case "reachable":
+      return resolve(msg({ context: "paired device connection status" })`Installed · Ready`);
+    case "push-ready":
+      return resolve(msg({ context: "paired device connection status" })`Installed · Push`);
+    case "installed":
+      return resolve(msg({ context: "paired device connection status" })`Installed`);
+    case "connected":
+      return resolve(msg({ context: "paired device connection status" })`Connected`);
+  }
+}
+
+/**
+ * Shared "Open on…" nested submenu descriptor for every client command palette.
+ */
+export function buildOpenOnDeviceSubmenu(
+  devices: ReadonlyArray<CurrentThreadPaletteRemoteDevice>,
+  resolve: M = mSource,
+): CurrentThreadPaletteSubmenuDescriptor | null {
+  if (devices.length === 0) return null;
+  const deviceItems: CurrentThreadPaletteActionDescriptor[] = devices.map((device) => {
+    const aliasPhrases = device.aliases.flatMap((alias) => [
+      `open on ${alias}`,
+      `open in ${alias}`,
+    ]);
+    return {
+      kind: "action",
+      id: `open-on-device:${device.id}`,
+      title: device.label,
+      nestedTitle: resolve(
+        msg({ context: "command palette open thread on device" })`Open on ${{
+          device: device.label,
+        }}`,
+      ),
+      nestedSearchTerms: [
+        resolve(
+          msg({ context: "command palette open thread in device" })`Open in ${{
+            device: device.label,
+          }}`,
+        ),
+        ...aliasPhrases,
+      ],
+      detail: remoteDeviceStatusLabel(device, resolve),
+      searchTerms: ["open on", "open in", "send to", "device", device.label, ...device.aliases],
+      icon: remoteDeviceIcon(device),
+    };
+  });
+  return {
+    kind: "submenu",
+    id: "thread-open-on-device",
+    title: resolve(msg("Open on…")),
+    searchTerms: [
+      "open on",
+      "open in",
+      "send to",
+      "device",
+      "handoff",
+      ...devices.flatMap((device) => [device.label, ...device.aliases]),
+    ],
+    icon: "open-on-device",
+    groups: [
+      {
+        id: "thread-open-on-device",
+        label: resolve(msg("Open on…")),
+        items: deviceItems,
+      },
+    ],
+  };
 }
 
 /**
@@ -601,6 +725,13 @@ export function buildCurrentThreadPaletteActions(
       searchTerms: ["open in new window", "new window", "pop out", "detach", "thread"],
       icon: "open-in-new-window",
     });
+  }
+
+  if (input.canOperate && input.remoteOpenDevices && input.remoteOpenDevices.length > 0) {
+    const openOnSubmenu = buildOpenOnDeviceSubmenu(input.remoteOpenDevices, resolve);
+    if (openOnSubmenu !== null) {
+      items.push(openOnSubmenu);
+    }
   }
 
   if (input.branch && input.canOperate) {

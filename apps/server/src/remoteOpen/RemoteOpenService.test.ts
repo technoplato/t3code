@@ -1,0 +1,372 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Uses temp directories to test installed-devices manifest loading.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import {
+  AuthSessionId,
+  EnvironmentId,
+  RpcClientId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { InstalledDeviceRecord } from "@t3tools/contracts/remoteOpen";
+import { afterEach, describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as DirectPushService from "../push/DirectPushService.ts";
+import * as RemoteOpenService from "./RemoteOpenService.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-remote-open-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const ENV_ID = EnvironmentId.make("env-test-1");
+const THREAD_ID = ThreadId.make("thread-test-1");
+
+describe("resolveRemoteOpenTargets", () => {
+  it("merges installed fleet devices with live WS and Direct APNs devices and excludes simulators", () => {
+    const installed: InstalledDeviceRecord[] = [
+      {
+        id: "m5",
+        label: "M5 Mac mini",
+        platform: "macos",
+        role: "macos-local",
+        bundleId: "com.technoplato.t3code",
+        hostnames: ["blackflags-Mac-Mini.local"],
+        installed: true,
+        installedBuildId: "build-1",
+        installedAt: "2026-12-28T20:00:00.000Z",
+        aliases: ["m5", "mac mini"],
+      },
+      {
+        id: "oldmini",
+        label: "Old Mac mini",
+        platform: "macos",
+        role: "macos-remote",
+        sshHosts: ["oldmini"],
+        hostnames: ["servers-Mac-mini.local"],
+        installed: true,
+        installedBuildId: "build-1",
+        installedAt: "2026-12-28T20:00:00.000Z",
+        aliases: ["oldmini", "old mac mini"],
+      },
+      {
+        id: "laptop",
+        label: "MacBook Pro",
+        platform: "macos",
+        role: "macos-remote",
+        sshHosts: ["laptop-self"],
+        hostnames: ["laptop.local"],
+        installed: true,
+        installedBuildId: "build-1",
+        installedAt: "2026-12-28T20:00:00.000Z",
+        aliases: ["macbook pro", "laptop"],
+      },
+      {
+        id: "iphone",
+        label: "iPhone",
+        platform: "ios",
+        role: "ios",
+        udid: "00008150-001915CC0178401C",
+        bundleId: "xyz.pisspoursoftware.harness.t3",
+        installed: true,
+        installedBuildId: "build-1",
+        installedAt: "2026-12-28T20:00:00.000Z",
+        aliases: ["iphone"],
+      },
+    ];
+
+    const targets = RemoteOpenService.resolveRemoteOpenTargets({
+      installedDevices: installed,
+      localHostName: "blackflags-Mac-Mini.local",
+      connectedClients: [
+        {
+          sessionId: AuthSessionId.make("sess-1"),
+          rpcClientId: RpcClientId.make(1),
+          clientId: "desktop-laptop-1",
+          clientKind: "desktop-renderer",
+          visible: true,
+          focused: true,
+          appState: "active",
+          identity: { os: "macOS", deviceName: "laptop.local", connection: "direct" },
+          updatedAtMs: 1000,
+          expiresAtMs: 60_000,
+        },
+        {
+          sessionId: AuthSessionId.make("sess-2"),
+          rpcClientId: RpcClientId.make(2),
+          clientId: "mobile-push-iphone-1",
+          clientKind: "mobile",
+          visible: true,
+          focused: true,
+          appState: "active",
+          identity: { formFactor: "phone", os: "iOS", deviceName: "Michael's iPhone" },
+          updatedAtMs: 1000,
+          expiresAtMs: 60_000,
+        },
+        {
+          sessionId: AuthSessionId.make("sess-sim"),
+          rpcClientId: RpcClientId.make(3),
+          clientId: "mobile-sim-1",
+          clientKind: "mobile",
+          visible: true,
+          focused: true,
+          appState: "active",
+          identity: { formFactor: "phone", os: "iOS", deviceName: "iPhone 18 Pro Simulator" },
+          updatedAtMs: 1000,
+          expiresAtMs: 60_000,
+        },
+      ],
+      directPushDevices: [
+        {
+          deviceId: "push-iphone-1",
+          label: "iPhone",
+          platform: "ios",
+          bundleId: "xyz.pisspoursoftware.harness.t3",
+          apsEnvironment: "sandbox",
+          notificationsEnabled: true,
+          liveActivitiesEnabled: true,
+          hasLiveActivityToken: false,
+          updatedAt: "2026-12-28T20:00:00.000Z",
+          lastSuccessAt: "2026-12-28T20:00:00.000Z",
+          lastError: null,
+        },
+      ],
+    });
+
+    const ids = targets.map((t) => t.device.id);
+    expect(ids).toEqual(["iphone", "laptop", "m5", "oldmini"]);
+    expect(targets.some((t) => t.device.label.includes("Simulator"))).toBe(false);
+
+    const iphone = targets.find((t) => t.device.id === "iphone");
+    expect(iphone?.device.connected).toBe(true);
+    expect(iphone?.device.connectedClientIds).toEqual(["mobile-push-iphone-1"]);
+    expect(iphone?.directPushDeviceId).toBe("push-iphone-1");
+
+    const laptop = targets.find((t) => t.device.id === "laptop");
+    expect(laptop?.device.connected).toBe(true);
+    expect(laptop?.device.connectedClientIds).toEqual(["desktop-laptop-1"]);
+
+    const oldmini = targets.find((t) => t.device.id === "oldmini");
+    expect(oldmini?.device.connected).toBe(false);
+    expect(oldmini?.device.status).toBe("reachable");
+  });
+});
+
+describe("RemoteOpenService.openThread", () => {
+  it.effect(
+    "uses live WebSocket for foreground iPhone, devicectl when backgrounded, and Direct APNs when locked",
+    () =>
+      Effect.gen(function* () {
+        const rootDir = makeTempDir();
+        const stateDir = NodePath.join(rootDir, "userdata");
+        NodeFS.mkdirSync(stateDir, { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(stateDir, RemoteOpenService.INSTALLED_DEVICES_FILE_NAME),
+          JSON.stringify({
+            version: 1,
+            updatedAt: "2026-12-28T20:00:00.000Z",
+            devices: [
+              {
+                id: "iphone",
+                label: "iPhone",
+                platform: "ios",
+                role: "ios",
+                udid: "00008150-001915CC0178401C",
+                bundleId: "xyz.pisspoursoftware.harness.t3",
+                installed: true,
+                installedBuildId: "build-1",
+                installedAt: "2026-12-28T20:00:00.000Z",
+                aliases: ["iphone"],
+              },
+              {
+                id: "laptop",
+                label: "MacBook Pro",
+                platform: "macos",
+                role: "macos-remote",
+                sshHosts: ["laptop-self"],
+                hostnames: ["laptop.local"],
+                installed: true,
+                installedBuildId: "build-1",
+                installedAt: "2026-12-28T20:00:00.000Z",
+                aliases: ["macbook pro", "laptop"],
+              },
+            ],
+          }),
+        );
+
+        const executedCommands: Array<{
+          readonly command: string;
+          readonly args: ReadonlyArray<string>;
+        }> = [];
+        let devicectlExitCode = 0;
+        const pushCalls: Array<{ readonly deviceId: string; readonly threadId: ThreadId }> = [];
+
+        const testLayer = RemoteOpenService.layer.pipe(
+          Layer.provide(
+            Layer.succeed(ServerConfig.ServerConfig, {
+              stateDir,
+            } as ServerConfig.ServerConfig["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(ServerEnvironment.ServerEnvironment, {
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            } as ServerEnvironment.ServerEnvironment["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: (req: Parameters<ProcessRunner.ProcessRunner["Service"]["run"]>[0]) => {
+                executedCommands.push({ command: req.command, args: [...req.args] });
+                const code = req.command === "xcrun" ? devicectlExitCode : 0;
+                return Effect.succeed({
+                  code,
+                  stdout: "",
+                  stderr: code === 0 ? "" : "Device is locked",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                  timedOut: false,
+                });
+              },
+            } as unknown as ProcessRunner.ProcessRunner["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(DirectPushService.DirectPushService, {
+              getStatus: Effect.succeed({
+                apnsConfigured: true,
+                environmentId: ENV_ID,
+                teamId: "TEAM",
+                keyId: "KEY",
+                activeAlertCount: 0,
+                devices: [
+                  {
+                    deviceId: "apns-iphone-1",
+                    label: "iPhone",
+                    platform: "ios",
+                    bundleId: "xyz.pisspoursoftware.harness.t3",
+                    apsEnvironment: "sandbox",
+                    notificationsEnabled: true,
+                    liveActivitiesEnabled: true,
+                    hasLiveActivityToken: false,
+                    updatedAt: "2026-12-28T20:00:00.000Z",
+                    lastSuccessAt: "2026-12-28T20:00:00.000Z",
+                    lastError: null,
+                  },
+                ],
+              }),
+              sendOpenThreadAlert: (
+                input: Parameters<
+                  DirectPushService.DirectPushService["Service"]["sendOpenThreadAlert"]
+                >[0],
+              ) => {
+                pushCalls.push({ deviceId: input.deviceId, threadId: input.threadId });
+                return Effect.succeed({
+                  deviceId: input.deviceId,
+                  label: "iPhone",
+                  ok: true,
+                  status: 200,
+                  reason: null,
+                  apnsId: "apns-123",
+                });
+              },
+            } as unknown as DirectPushService.DirectPushService["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(ThreadManagement.ThreadManagementService, {
+              getThreadShell: () => Effect.succeed(null),
+            } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(ProjectService.ProjectService, {
+              snapshot: Effect.succeed({ projects: [] }),
+            } as unknown as ProjectService.ProjectService["Service"]),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const remoteOpen = yield* RemoteOpenService.RemoteOpenService;
+
+          // 1. Offline remote MacBook Pro launches via SSH `open "t3-thread://..."`
+          const sshResult = yield* remoteOpen.openThread({
+            deviceId: "laptop",
+            threadId: THREAD_ID,
+          });
+          expect(sshResult.transport).toBe("ssh");
+          expect(executedCommands.at(-1)?.command).toBe("ssh");
+          expect(executedCommands.at(-1)?.args.join(" ")).toContain(
+            `t3-thread://v2/${ENV_ID}/${THREAD_ID}`,
+          );
+
+          // 2. Offline iPhone on Wi-Fi launches via `xcrun devicectl --payload-url`
+          const devicectlResult = yield* remoteOpen.openThread({
+            deviceId: "iphone",
+            threadId: THREAD_ID,
+          });
+          expect(devicectlResult.transport).toBe("devicectl");
+          expect(executedCommands.at(-1)?.command).toBe("xcrun");
+          expect(executedCommands.at(-1)?.args).toContain("--payload-url");
+
+          // 3. Locked / off-Wi-Fi iPhone falls back cleanly to targeted Direct APNs push
+          devicectlExitCode = 1;
+          const pushResult = yield* remoteOpen.openThread({
+            deviceId: "iphone",
+            threadId: THREAD_ID,
+          });
+          expect(pushResult.transport).toBe("direct-push");
+          expect(pushCalls).toEqual([{ deviceId: "apns-iphone-1", threadId: THREAD_ID }]);
+
+          // 4. Active foreground iPhone navigates instantaneously over WebSocket
+          const eventFiber = yield* remoteOpen.streamEvents.pipe(
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* remoteOpen.reportClientActivity(
+            AuthSessionId.make("sess-iphone"),
+            RpcClientId.make(7),
+            {
+              clientId: "mobile-apns-iphone-1",
+              clientKind: "mobile",
+              visible: true,
+              focused: true,
+              recentlyInteracted: true,
+              appState: "active",
+              scopes: [],
+              observedAt: yield* DateTime.now,
+              identity: { formFactor: "phone", os: "iOS", deviceName: "iPhone" },
+            },
+          );
+          const wsResult = yield* remoteOpen.openThread({
+            deviceId: "iphone",
+            threadId: THREAD_ID,
+          });
+          expect(wsResult.transport).toBe("websocket");
+          const events = yield* Fiber.join(eventFiber);
+          expect(events).toHaveLength(1);
+          expect(events[0]?.targetClientIds).toEqual(["mobile-apns-iphone-1"]);
+          expect(events[0]?.threadId).toBe(THREAD_ID);
+        }).pipe(Effect.provide(testLayer));
+      }),
+  );
+});
