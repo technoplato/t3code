@@ -1,0 +1,37 @@
+# python3 .sr4313/mutate-neon2.py c d, run as two concurrent processes (c in a separate clone, d in the checkout), same commit
+# --- group c (249.1s, exit 0) ---
+MUT M06 GREEN exit=0 [unchanged] :: MCP request scope reads a stored gold thread as default while off :: apps/server/src/mcp/McpHttpServer.ts
+    ran: GoldStandardSwitch.test.ts runtimeLayer.test.ts RuntimePolicy.test.ts AgentContextBudget.test.ts ScheduledTaskService.test.ts ThreadImportService.test.ts LegacyV1ThreadImporter.test.ts SubagentProjection.test.ts GoldStan
+    Tests  187 passed (187)
+MUT M07 GREEN exit=0 [unchanged] :: tool visibility needs the switch on :: apps/server/src/mcp/McpInvocationContext.ts
+    ran: GoldStandardSwitch.test.ts runtimeLayer.test.ts RuntimePolicy.test.ts AgentContextBudget.test.ts ScheduledTaskService.test.ts ThreadImportService.test.ts LegacyV1ThreadImporter.test.ts SubagentProjection.test.ts GoldStan
+    Tests  187 passed (187)
+MUT M08 GREEN exit=0 [unchanged] :: tool handler refuses while off :: apps/server/src/mcp/toolkits/goldStandard/handlers.ts
+    ran: GoldStandardSwitch.test.ts runtimeLayer.test.ts RuntimePolicy.test.ts AgentContextBudget.test.ts ScheduledTaskService.test.ts ThreadImportService.test.ts LegacyV1ThreadImporter.test.ts SubagentProjection.test.ts GoldStan
+    Tests  187 passed (187)
+MUT M36 GREEN exit=0 [repaired] :: MCP request scope takes the switch from makeGoldStandardGate :: apps/server/src/mcp/McpHttpServer.ts
+    ran: GoldStandardSwitch.test.ts runtimeLayer.test.ts RuntimePolicy.test.ts AgentContextBudget.test.ts ScheduledTaskService.test.ts ThreadImportService.test.ts LegacyV1ThreadImporter.test.ts SubagentProjection.test.ts GoldStan
+    Tests  187 passed (187)
+RESTORED
+DONE (red lines above mean a builder test caught removing that gate)
+# --- group d (137.5s, exit 0) ---
+MUT M15 RED exit=1 [unchanged] :: a started turn records default, not gold, while off :: apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+    ran: runtimeLayer.test.ts -t #4313|Gold Standard
+    Tests  1 failed | 3 passed | 80 skipped (84)
+    FAIL  |t3| src/orchestration-v2/runtimeLayer.test.ts > ProviderTurnStartService Gold Standard startedModes gate (#4313) > records startedModes.interactionMode default on a thread stored with gold-standard while the build gate is o
+    × records startedModes.interactionMode default on a thread stored with gold-standard while the build gate is off 174ms
+MUT M16 RED exit=1 [unchanged] :: the provider is told default, not gold, while off (runtime policy) :: apps/server/src/orchestration-v2/RuntimePolicy.ts
+    ran: RuntimePolicy.test.ts runtimeLayer.test.ts -t #4313|Gold Standard
+    Tests  2 failed | 3 passed | 86 skipped (91)
+    FAIL  |t3| src/orchestration-v2/RuntimePolicy.test.ts > RuntimePolicyV2 Gold Standard two-key build gate > resolves stored gold-standard interactionMode to default when only settings has goldStandardEnabled true
+    FAIL  |t3| src/orchestration-v2/runtimeLayer.test.ts > ProviderTurnStartService Gold Standard startedModes gate (#4313) > records startedModes.interactionMode default on a thread stored with gold-standard while the build gate is o
+    × records startedModes.interactionMode default on a thread stored with gold-standard while the build gate is off 191ms
+    × resolves stored gold-standard interactionMode to default when only settings has goldStandardEnabled true 7ms
+MUT M22 GREEN exit=0 [unchanged] :: WebSocket getForThread answers off when the service is absent :: apps/server/src/ws.ts
+    ran: GoldStandardSwitch.test.ts runtimeLayer.test.ts RuntimePolicy.test.ts AgentContextBudget.test.ts ScheduledTaskService.test.ts ThreadImportService.test.ts LegacyV1ThreadImporter.test.ts SubagentProjection.test.ts GoldStan
+    Tests  187 passed (187)
+MUT M35 GREEN exit=0 [repaired] :: makeGoldStandardGate is off when settings service is absent :: apps/server/src/goldStandard/GoldStandardGate.ts
+    ran: GoldStandardSwitch.test.ts runtimeLayer.test.ts RuntimePolicy.test.ts AgentContextBudget.test.ts ScheduledTaskService.test.ts ThreadImportService.test.ts LegacyV1ThreadImporter.test.ts SubagentProjection.test.ts GoldStan
+    Tests  187 passed (187)
+RESTORED
+DONE (red lines above mean a builder test caught removing that gate)
