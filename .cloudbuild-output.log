@@ -1,0 +1,60 @@
+From https://github.com/technoplato/t3code
+ * branch                scratch/sr4313-fable2-attack -> FETCH_HEAD
+BASELINE exit=1 total=53 failing=1 :: interactionMode.test.ts ComposerGoldStandardBanner.test.ts GoldStandardSwitch.test.ts new-task-flow-provider.test.tsx thread-task-permissions.test.ts
+    Tests  1 failed | 52 passed (53)
+    baseline-fail: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) all seven GoldStandardService methods refuse while off, MCP scope/visibility/handler enforce the gate, and WS fallback answers off
+MUT M23 RED exit=1 newly-failing=2 :: gate taken out: client send mode falls back to default while off :: packages/client-runtime/src/interactionMode.ts
+    Tests  3 failed | 50 passed (53)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs already on disk)
+    fails: interactionMode.test.ts > interactionMode shared client-runtime logic maps Plan threads back to default on user sends while preserving gold-standard only when enabled (B12)
+MUT M24 RED exit=1 newly-failing=1 :: gate taken out: client toggle does nothing while off :: packages/client-runtime/src/interactionMode.ts
+    Tests  2 failed | 51 passed (53)
+    fails: interactionMode.test.ts > interactionMode shared client-runtime logic derives Gold Standard availability from server settings (off by default)
+MUT M25 RED exit=1 newly-failing=2 :: gate taken out: typed /gold is a plain send while off :: packages/client-runtime/src/interactionMode.ts
+    Tests  3 failed | 50 passed (53)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs already on disk)
+    fails: interactionMode.test.ts > interactionMode shared client-runtime logic never toggles /gold when disabled and resolves cleanly when enabled
+MUT M26 RED exit=1 newly-failing=2 :: gate taken out: no unproved warning while off :: packages/client-runtime/src/interactionMode.ts
+    Tests  3 failed | 50 passed (53)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs already on disk)
+    fails: interactionMode.test.ts > interactionMode shared client-runtime logic flags finished Gold Standard turns as unproved only when enabled and hides badge when off (A3, #4313)
+MUT M27 RED exit=1 newly-failing=3 :: gate taken out: badge hidden while off :: packages/client-runtime/src/interactionMode.ts
+    Tests  4 failed | 49 passed (53)
+    fails: ComposerGoldStandardBanner.test.ts > ComposerGoldStandardBanner server switch gating renders nothing when goldStandardEnabled is off, even for a verified run on disk
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) (c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs already on disk)
+    fails: interactionMode.test.ts > interactionMode shared client-runtime logic flags finished Gold Standard turns as unproved only when enabled and hides badge when off (A3, #4313)
+MUT M27b RED exit=1 newly-failing=1 :: gate taken out: badge hidden when the server answers off (stale client setting) :: packages/client-runtime/src/interactionMode.ts
+    Tests  2 failed | 51 passed (53)
+    fails: ComposerGoldStandardBanner.test.ts > ComposerGoldStandardBanner server switch gating renders nothing when goldStandardEnabled is off, even for a verified run on disk
+MUT M28 RED exit=1 newly-failing=1 :: gate taken out: clients read the setting (isGoldStandardFeatureEnabled) :: packages/client-runtime/src/interactionMode.ts
+    Tests  2 failed | 51 passed (53)
+    fails: interactionMode.test.ts > interactionMode shared client-runtime logic derives Gold Standard availability from server settings (off by default)
+MUT M29 RED exit=1 newly-failing=1 :: gate taken out: clients read the setting (goldStandardEnabledAtom) :: packages/client-runtime/src/state/server.ts
+    Tests  2 failed | 51 passed (53)
+    fails: interactionMode.test.ts > interactionMode shared client-runtime logic goldStandardEnabledAtom reads false until server settings explicitly say true
+MUT M31 GREEN exit=1 newly-failing=0 :: gate taken out: web chat view masks a stored gold mode and hides controls :: apps/web/src/components/ChatView.tsx
+    Tests  1 failed | 52 passed (53)
+MUT M32 GREEN exit=1 newly-failing=0 :: gate taken out: web slash menu has no /gold row while off :: apps/web/src/components/chat/useComposerMenuItems.ts
+    Tests  1 failed | 52 passed (53)
+MUT M33 GREEN exit=1 newly-failing=0 :: gate taken out: mobile thread settings sheet has no Gold Standard row while off :: apps/mobile/src/features/threads/ThreadSettingsSheet.tsx
+    Tests  1 failed | 52 passed (53)
+MUT M34 GREEN exit=1 newly-failing=0 :: gate taken out: mobile-nitro model picker has no Gold Standard row while off :: apps/mobile-nitro/src/features/modelPicker/ModelPicker.tsx
+    Tests  1 failed | 52 passed (53)
+MUT M37 GREEN exit=1 newly-failing=0 :: gate taken out: mobile composer send reads the switch (changed in stage 1) :: apps/mobile/src/state/use-thread-composer-state.ts
+    Tests  1 failed | 52 passed (53)
+MUT M38 GREEN exit=1 newly-failing=0 :: gate taken out: mobile new task send reads the switch (changed in stage 1) :: apps/mobile/src/features/threads/new-task-flow-provider.tsx
+    Tests  1 failed | 52 passed (53)
+MUT M39 GREEN exit=1 newly-failing=0 :: gate taken out: mobile-nitro thread send reads the switch :: apps/mobile-nitro/src/state/threads.ts
+    Tests  1 failed | 52 passed (53)
+MUT M40 GREEN exit=1 newly-failing=0 :: gate taken out: mobile-nitro new chat reads the switch :: apps/mobile-nitro/src/state/newChat.ts
+    Tests  1 failed | 52 passed (53)
+MUT M42 GREEN exit=1 newly-failing=0 :: gate taken out: mobile status strip reads the switch :: apps/mobile/src/features/threads/GoldStandardStatusStrip.tsx
+    Tests  1 failed | 52 passed (53)
+MUT M43 GREEN exit=1 newly-failing=0 :: gate taken out: mobile-nitro status card reads the switch :: apps/mobile-nitro/src/features/thread/GoldStandardStatusCard.tsx
+    Tests  1 failed | 52 passed (53)
+MUT M44 GREEN exit=1 newly-failing=0 :: gate taken out: web command palette entry only while on :: apps/web/src/components/ChatView.tsx
+    Tests  1 failed | 52 passed (53)
+MUT M45 GREEN exit=1 newly-failing=0 :: gate taken out: web permissions menu toggle only while on :: apps/web/src/components/ChatView.tsx
+    Tests  1 failed | 52 passed (53)
+RESTORED
+DONE (red lines above are the expected result of taking a gate out)
