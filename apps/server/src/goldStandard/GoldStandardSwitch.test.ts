@@ -1022,7 +1022,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
                 ManagedPolicy.layerTest({
                   schemaVersion: 1,
                   organization: "Default Gold Policy",
-                  settings: { goldStandardEnabled: { value: true } },
+                  settings: { goldStandardEnabled: { value: true, locked: false } },
                 }),
               ),
               Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),

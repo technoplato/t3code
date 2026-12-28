@@ -485,7 +485,6 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         if (guard && !guard(current)) return toEffectiveTest(current);
         return yield* update(current).pipe(
           Effect.flatMap(normalizeServerSettings),
-          Effect.map(clampGoldStandardTest),
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
           Effect.map(toEffectiveTest),
           Effect.tap((resolved) => PubSub.publish(changesPubSub, resolved)),
