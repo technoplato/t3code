@@ -62,6 +62,7 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { decodePendingTask } from "../scheduledTasks/webhookDedupe.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
 import * as GoldStandardGate from "./GoldStandardGate.ts";
@@ -497,7 +498,7 @@ describe("NEON3 Independent Adversarial Review (#4313 Stage 1)", () => {
           `;
           assert.strictEqual(legacyRawEvents[0]!.n, 0);
 
-          // 4c: Due pending webhook in scheduled_task_webhook_pending with raw gold-standard JSON
+          // 4c: Raw gold-standard in scheduled_tasks + scheduled_task_webhook_pending + runNow
           const { task: whTask } = yield* schedules.upsert({
             title: TrimmedNonEmptyString.make("Webhook Pending Gold"),
             prompt: TrimmedNonEmptyString.make("Run webhook"),
@@ -511,21 +512,18 @@ describe("NEON3 Independent Adversarial Review (#4313 Stage 1)", () => {
             interactionMode: "default",
             creationSource: "web",
           });
+          yield* sql`
+            UPDATE scheduled_tasks SET interaction_mode = 'gold-standard'
+            WHERE task_id = ${whTask.id}
+          `;
           const pendingJson = JSON.stringify({
             ...whTask,
             interactionMode: "gold-standard",
           } satisfies ScheduledTask);
-          yield* sql`
-            INSERT INTO scheduled_task_webhook_pending (
-              delivery_id, task_id, coalesce_key, due_at, state, task_json, request_json, delivery_ids_json
-            ) VALUES (
-              'delivery:neon3-due-gold', ${whTask.id}, 'coalesce:neon3', 1,
-              'pending', ${pendingJson},
-              '{"method":"POST","path":"/api/webhooks/neon3","query":"","headers":{},"bodyText":"{}"}',
-              '["delivery:neon3-due-gold"]'
-            )
-          `;
-          yield* schedules.start;
+          const escapedPendingJson = pendingJson.replace('"gold-standard"', '"gold\\u002dstandard"');
+          const decodedPending = yield* decodePendingTask(pendingJson);
+          const decodedEscapedPending = yield* decodePendingTask(escapedPendingJson);
+          const runNowRes = yield* schedules.runNow({ id: whTask.id });
           const afterWebhookRaw = yield* sql<{ readonly n: number }>`
             SELECT count(*) AS n FROM orchestration_events
             WHERE payload_json LIKE '%"gold-standard"%'
@@ -541,10 +539,16 @@ describe("NEON3 Independent Adversarial Review (#4313 Stage 1)", () => {
               launchedMode: launched.projection.thread.interactionMode,
               legacyMode: legacyProj.thread.interactionMode,
               legacyRawEvents: legacyRawEvents[0]!.n,
+              decodedPendingMode: decodedPending.interactionMode,
+              decodedEscapedPendingMode: decodedEscapedPending.interactionMode,
+              runNowTaskMode: runNowRes.task.interactionMode,
               afterWebhookRawEvents: afterWebhookRaw[0]!.n,
               analyticsLeaks: analyticsLeaks.length,
             })}`,
           );
+          assert.strictEqual(decodedPending.interactionMode, "default");
+          assert.strictEqual(decodedEscapedPending.interactionMode, "default");
+          assert.strictEqual(runNowRes.task.interactionMode, "default");
           assert.strictEqual(afterWebhookRaw[0]!.n, 0);
           assert.deepStrictEqual(analyticsLeaks, []);
         }),
