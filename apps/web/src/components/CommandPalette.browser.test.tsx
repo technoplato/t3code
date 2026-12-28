@@ -1,5 +1,8 @@
+import "~/index.css";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -23,8 +26,10 @@ const entities = vi.hoisted(() => ({
   activeThreadProjection: null as unknown,
   canOperate: false,
   delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
+  historyPreviews: {} as Record<string, OrchestrationV2ThreadHistoryPreview>,
   handleNewThread: vi.fn(async () => undefined),
   forkFromRun: vi.fn<(...args: ReadonlyArray<unknown>) => Promise<unknown>>(async () => null),
+  visitThread: vi.fn<(...args: ReadonlyArray<unknown>) => Promise<unknown>>(async () => null),
   waitForThreadShell: null as ((...args: ReadonlyArray<unknown>) => Promise<boolean>) | null,
   preloadThreadPullRequestsPanel: vi.fn(),
   popOutThread: vi.fn(),
@@ -102,6 +107,17 @@ vi.mock("../state/entities", async (original) => {
         : actual.waitForThreadShell(ref, timeoutMs),
   };
 });
+vi.mock("../state/orchestration", async (original) => {
+  const actual = await original<typeof import("../state/orchestration")>();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    orchestrationEnvironment: {
+      ...actual.orchestrationEnvironment,
+      threadHistoryPreviews: () => Atom.make(() => AsyncResult.success(entities.historyPreviews)),
+    },
+  };
+});
 vi.mock("../state/use-atom-command", async (original) => {
   const actual = await original<typeof import("../state/use-atom-command")>();
   const { threadEnvironment } = await import("../state/threads");
@@ -110,10 +126,12 @@ vi.mock("../state/use-atom-command", async (original) => {
     useAtomCommand: ((command: unknown, options: unknown) =>
       command === threadEnvironment.forkFromRun
         ? entities.forkFromRun
-        : actual.useAtomCommand(
-            command as never,
-            options as never,
-          )) as typeof actual.useAtomCommand,
+        : command === threadEnvironment.visit
+          ? entities.visitThread
+          : actual.useAtomCommand(
+              command as never,
+              options as never,
+            )) as typeof actual.useAtomCommand,
   };
 });
 
@@ -128,8 +146,10 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.activeThreadProjection = state.activeThreadProjection ?? null;
   entities.canOperate = state.canOperate ?? false;
   entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
+  entities.historyPreviews = state.historyPreviews ?? {};
   entities.handleNewThread.mockClear();
   entities.forkFromRun.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  entities.visitThread.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   entities.waitForThreadShell = state.waitForThreadShell ?? null;
   entities.preloadThreadPullRequestsPanel.mockClear();
   entities.popOutThread.mockClear();
@@ -545,5 +565,148 @@ describe("CommandPalette open intents", () => {
     await expect.element(page.getByText("New window")).not.toBeInTheDocument();
     await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
     expect(entities.popOutThread).not.toHaveBeenCalled();
+  });
+
+  it("opens Show unread notifications submenu with project and status filters, scoped mark read, and navigation", async () => {
+    const envId = EnvironmentId.make("local");
+    const t3Project = makeProject("T3 Code");
+    const scribeProject = makeProject("Scribe");
+    const t1 = DateTime.makeUnsafe("2026-12-05T12:00:00.000Z");
+    const t2 = DateTime.makeUnsafe("2026-12-05T12:05:00.000Z");
+    const t3 = DateTime.makeUnsafe("2026-12-05T12:10:00.000Z");
+
+    const baseApproval = makeThreadFixture({
+      environmentId: envId,
+      id: ThreadId.make("thread-approval"),
+      projectId: t3Project.id,
+      title: "Deploy release",
+      branch: "feat/deploy",
+    });
+    const approvalThread: Thread = {
+      ...baseApproval,
+      source: {
+        ...baseApproval.source,
+        branch: "feat/deploy",
+        status: "running",
+        pendingRuntimeRequest: { id: "req-1" as never, kind: "command", createdAt: t3 },
+        latestVisibleMessage: {
+          id: "msg-1" as never,
+          role: "assistant",
+          text: "Approve running deploy script",
+          updatedAt: t3,
+        },
+      },
+    };
+
+    const baseCompleted = makeThreadFixture({
+      environmentId: envId,
+      id: ThreadId.make("thread-completed"),
+      projectId: t3Project.id,
+      title: "Finish refactor",
+    });
+    const completedThread: Thread = {
+      ...baseCompleted,
+      lastVisitedAt: DateTime.formatIso(t1),
+      source: {
+        ...baseCompleted.source,
+        status: "completed",
+        latestRunCompletedAt: t2,
+        lastVisitedAt: t1,
+        latestVisibleMessage: {
+          id: "msg-2" as never,
+          role: "assistant",
+          text: "All tests green.",
+          updatedAt: t2,
+        },
+      },
+    };
+
+    const baseScribeDone = makeThreadFixture({
+      environmentId: envId,
+      id: ThreadId.make("thread-scribe"),
+      projectId: scribeProject.id,
+      title: "Voice Triage",
+    });
+    const scribeDoneThread: Thread = {
+      ...baseScribeDone,
+      lastVisitedAt: DateTime.formatIso(t1),
+      source: {
+        ...baseScribeDone.source,
+        status: "completed",
+        latestRunCompletedAt: t2,
+        lastVisitedAt: t1,
+        latestVisibleMessage: null,
+      },
+    };
+
+    setup({
+      projects: [t3Project, scribeProject],
+      threads: [completedThread, approvalThread, scribeDoneThread],
+      historyPreviews: {
+        "thread-scribe": {
+          role: "assistant",
+          text: "Filed issue #4486 from thread history.",
+          updatedAt: DateTime.formatIso(t2),
+          latestAssistantText: "Filed issue #4486 from thread history.",
+        },
+      },
+    });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ query: "show unread" });
+    const entry = page.getByRole("option", { name: /Show unread notifications/ });
+    await expect.element(entry).toBeVisible();
+    await expect.element(entry.getByText("3 unread")).toBeVisible();
+
+    await userEvent.keyboard("{Enter}");
+    const filters = page.getByTestId("unread-notifications-filters");
+    await expect.element(filters).toBeVisible();
+    await expect.element(page.getByText("Needs attention").first()).toBeVisible();
+    await expect.element(page.getByText("Completed & failed")).toBeVisible();
+    await expect.element(page.getByText(/Filed issue #4486 from thread history\./)).toBeVisible();
+
+    // Filter to Scribe project: only Scribe's completed item stays, and Mark read scopes to 1 shown.
+    await filters.getByRole("button", { name: /Scribe/ }).click();
+    await expect.element(page.getByRole("option", { name: /Voice Triage/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("option", { name: /Deploy release/ }))
+      .not.toBeInTheDocument();
+    const markShownOption = page.getByRole("option", { name: /Mark 1 shown read/ });
+    await expect.element(markShownOption).toBeVisible();
+
+    await markShownOption.click();
+    await vi.waitFor(() => expect(entities.visitThread).toHaveBeenCalledTimes(1));
+    expect(entities.visitThread.mock.calls[0]?.[0]).toMatchObject({
+      environmentId: envId,
+      input: { threadId: ThreadId.make("thread-scribe") },
+    });
+
+    // Reset filters and pick the pending approval thread.
+    await filters.getByRole("button", { name: "Reset" }).click();
+    const approvalOption = page.getByRole("option", { name: /Deploy release/ });
+    await expect.element(approvalOption).toBeVisible();
+    await approvalOption.click();
+    await vi.waitFor(() =>
+      expect(screen.router?.state.location.pathname).toBe("/local/thread-approval"),
+    );
+  });
+
+  it("shows caught-up empty state inside Show unread notifications when nothing is unread", async () => {
+    setup();
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ query: "show unread" });
+    const entry = page.getByRole("option", { name: /Show unread notifications/ });
+    await expect.element(entry).toBeVisible();
+    await expect.element(entry.getByText("All caught up")).toBeVisible();
+
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .element(
+        page.getByText(
+          "All caught up. Threads that finish, fail, or need your input appear here until you read them.",
+        ),
+      )
+      .toBeVisible();
   });
 });
