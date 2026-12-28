@@ -55,7 +55,10 @@ function maskStoredThreadValue<T extends { readonly interactionMode: ProviderInt
 
 function maskStoredAttemptValue<
   T extends {
-    readonly startedModes?: { readonly interactionMode: ProviderInteractionMode } | null | undefined;
+    readonly startedModes?:
+      | { readonly interactionMode: ProviderInteractionMode }
+      | null
+      | undefined;
   },
 >(attempt: T, buildEnabled: boolean): T {
   if (buildEnabled === true || attempt.startedModes?.interactionMode !== "gold-standard") {

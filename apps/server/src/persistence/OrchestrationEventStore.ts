@@ -821,8 +821,12 @@ const makeEventStore = Effect.gen(function* () {
         ? Stream.filterEffect(keepKnownEventTypeRow)
         : Function.identity,
       Stream.mapEffect((row) =>
-        rowToV2StoredEvent(row).pipe(
-          Effect.map((stored) => ({ ...stored, event: storedModes.maskEvent(stored.event) })),
+        (row.payload_json.includes("gold-standard")
+          ? rowToV2StoredEvent(row).pipe(
+              Effect.map((stored) => ({ ...stored, event: storedModes.maskEvent(stored.event) })),
+            )
+          : rowToV2StoredEvent(row)
+        ).pipe(
           Effect.mapError(
             toPersistenceDecodeError("OrchestrationEventStore.readAgentEvents:decode"),
           ),
@@ -962,8 +966,10 @@ const makeEventStore = Effect.gen(function* () {
         ? Stream.filterEffect(keepKnownEventTypeRow)
         : Function.identity,
       Stream.mapEffect((row) =>
-        rowToApplicationStoredEvent(row).pipe(
-          Effect.map(maskStoredApplicationEvent),
+        (row.payload_json.includes("gold-standard")
+          ? rowToApplicationStoredEvent(row).pipe(Effect.map(maskStoredApplicationEvent))
+          : rowToApplicationStoredEvent(row)
+        ).pipe(
           Effect.mapError(
             toPersistenceDecodeError("OrchestrationEventStore.readApplicationEvents:decode"),
           ),

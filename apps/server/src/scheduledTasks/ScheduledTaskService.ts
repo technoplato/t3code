@@ -823,8 +823,9 @@ export const layer = Layer.effect(
       },
     ) =>
       GoldStandardGate.maskStoredInteractionMode(task.interactionMode).pipe(
-        Effect.flatMap((storedInteractionMode) =>
-          sql<{ task_id: string }>`
+        Effect.flatMap(
+          (storedInteractionMode) =>
+            sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
           task_id,
           title,

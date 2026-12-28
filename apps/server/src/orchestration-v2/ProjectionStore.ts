@@ -3178,13 +3178,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return storedModes.maskThread(thread);
     };
     const decodeThreadPayload = (json: string) =>
-      decodeThreadPayloadRaw(json).pipe(Effect.map(trackRawThread));
+      json.includes("gold-standard") || rawGoldThreadIds.size > 0
+        ? decodeThreadPayloadRaw(json).pipe(Effect.map(trackRawThread))
+        : decodeThreadPayloadRaw(json);
     const decodeThreadRow = (row: ThreadPayloadRow) =>
-      decodeThreadPayload(row.payload_json).pipe(
-        Effect.map((thread) => overlayThreadUpdatedAt(thread, row.updated_at)),
+      decodeThreadPayloadRaw(row.payload_json).pipe(
+        Effect.map((thread) =>
+          overlayThreadUpdatedAt(
+            rawGoldThreadIds.size > 0 || thread.interactionMode === "gold-standard"
+              ? trackRawThread(thread)
+              : thread,
+            row.updated_at,
+          ),
+        ),
       );
     const decodeRunAttemptPayload = (json: string) =>
-      decodeRunAttemptPayloadRaw(json).pipe(Effect.map(storedModes.maskAttempt));
+      json.includes("gold-standard")
+        ? decodeRunAttemptPayloadRaw(json).pipe(Effect.map(storedModes.maskAttempt))
+        : decodeRunAttemptPayloadRaw(json);
     const hasRawStoredGoldStandardMode = (threadId: ThreadId) =>
       Effect.sync(() => rawGoldThreadIds.has(threadId));
 

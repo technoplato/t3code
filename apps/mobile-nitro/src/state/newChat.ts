@@ -391,7 +391,10 @@ export async function startNewChat(input: {
     settings: config?.settings,
   });
   if (goldSubmission.kind === "toggle-only") {
-    setComposerInteractionMode({ environmentId, threadId: draft.threadId }, goldSubmission.nextMode);
+    setComposerInteractionMode(
+      { environmentId, threadId: draft.threadId },
+      goldSubmission.nextMode,
+    );
     return { failure: null, queued: false, toggledOnly: true };
   }
   const effectiveText = goldSubmission.text;

@@ -535,9 +535,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         `;
 
         const readEvents = Array.from(
-          yield* eventStore
-            .readAgentEvents({ threadId, afterSequence: 0 })
-            .pipe(Stream.runCollect),
+          yield* eventStore.readAgentEvents({ threadId, afterSequence: 0 }).pipe(Stream.runCollect),
         );
         assert.isAbove(readEvents.length, 0);
         assert.isFalse(JSON.stringify(readEvents).includes("gold-standard"));
@@ -548,7 +546,13 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         );
         assert.isAbove(caughtUp.length, 0);
         assert.isFalse(JSON.stringify(caughtUp).includes("gold-standard"));
-        const firstThreadEvent = caughtUp.find((event) => event.type === "thread.created");
+        const firstThreadEvent = caughtUp.find(
+          (
+            stored,
+          ): stored is typeof stored & {
+            readonly event: Extract<(typeof stored)["event"], { readonly type: "thread.created" }>;
+          } => stored.event.type === "thread.created",
+        );
         assert.isDefined(firstThreadEvent);
         if (firstThreadEvent !== undefined) {
           const latestSeq = yield* eventStore.latestApplicationSequence;
@@ -564,9 +568,12 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
                 {
                   ...firstThreadEvent,
                   sequence: latestSeq + 1,
-                  payload: {
-                    ...firstThreadEvent.payload,
-                    interactionMode: "gold-standard",
+                  event: {
+                    ...firstThreadEvent.event,
+                    payload: {
+                      ...firstThreadEvent.event.payload,
+                      interactionMode: "gold-standard",
+                    },
                   },
                 },
               ]);

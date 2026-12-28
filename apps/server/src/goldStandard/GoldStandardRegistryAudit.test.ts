@@ -96,7 +96,10 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
-import { DispatchModeLimit, type DispatchModeRefusal } from "../orchestration-v2/DispatchModeLimit.ts";
+import {
+  DispatchModeLimit,
+  type DispatchModeRefusal,
+} from "../orchestration-v2/DispatchModeLimit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as OrchestrationHttp from "../orchestration-v2/http.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -272,7 +275,10 @@ class AuditedHttpApi extends HttpApi.make("environment")
 const buildSeededToolArgs = (
   schema:
     | {
-        readonly properties?: Record<string, { readonly type?: string; readonly enum?: ReadonlyArray<string> }>;
+        readonly properties?: Record<
+          string,
+          { readonly type?: string; readonly enum?: ReadonlyArray<string> }
+        >;
         readonly required?: ReadonlyArray<string>;
       }
     | undefined,
@@ -319,7 +325,7 @@ const buildSeededToolArgs = (
 };
 
 describe("Gold Standard registry-driven leak audit", () => {
-  it.effect(
+  it.live(
     "walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry",
     () =>
       Effect.scoped(
@@ -477,7 +483,9 @@ describe("Gold Standard registry-driven leak audit", () => {
           );
 
           const layerVcsStatusAndTasksFor = Layer.mergeAll(
-            VcsStatusBroadcaster.layer.pipe(Layer.provide(VcsStatusBroadcaster.layerAutoPullPolicy)),
+            VcsStatusBroadcaster.layer.pipe(
+              Layer.provide(VcsStatusBroadcaster.layerAutoPullPolicy),
+            ),
             TaskFolders.layer,
           ).pipe(Layer.provideMerge(layerGitWorkflowFor));
 
@@ -805,12 +813,24 @@ describe("Gold Standard registry-driven leak audit", () => {
           // Confirm all 6 tables genuinely contain raw gold-standard before walking any registry.
           const [rawThreads, rawAttempts, rawEvents, rawTasks, rawPending, rawLegacy] =
             yield* Effect.all([
-              sql<{ readonly n: number }>`SELECT count(*) AS n FROM orchestration_v2_projection_threads WHERE interaction_mode = 'gold-standard'`,
-              sql<{ readonly n: number }>`SELECT count(*) AS n FROM orchestration_v2_projection_run_attempts WHERE payload_json LIKE '%"gold-standard"%'`,
-              sql<{ readonly n: number }>`SELECT count(*) AS n FROM orchestration_events WHERE payload_json LIKE '%"gold-standard"%'`,
-              sql<{ readonly n: number }>`SELECT count(*) AS n FROM scheduled_tasks WHERE interaction_mode = 'gold-standard'`,
-              sql<{ readonly n: number }>`SELECT count(*) AS n FROM scheduled_task_webhook_pending WHERE task_json LIKE '%"gold-standard"%'`,
-              sql<{ readonly n: number }>`SELECT count(*) AS n FROM projection_threads WHERE interaction_mode = 'gold-standard'`,
+              sql<{
+                readonly n: number;
+              }>`SELECT count(*) AS n FROM orchestration_v2_projection_threads WHERE interaction_mode = 'gold-standard'`,
+              sql<{
+                readonly n: number;
+              }>`SELECT count(*) AS n FROM orchestration_v2_projection_run_attempts WHERE payload_json LIKE '%"gold-standard"%'`,
+              sql<{
+                readonly n: number;
+              }>`SELECT count(*) AS n FROM orchestration_events WHERE payload_json LIKE '%"gold-standard"%'`,
+              sql<{
+                readonly n: number;
+              }>`SELECT count(*) AS n FROM scheduled_tasks WHERE interaction_mode = 'gold-standard'`,
+              sql<{
+                readonly n: number;
+              }>`SELECT count(*) AS n FROM scheduled_task_webhook_pending WHERE task_json LIKE '%"gold-standard"%'`,
+              sql<{
+                readonly n: number;
+              }>`SELECT count(*) AS n FROM projection_threads WHERE interaction_mode = 'gold-standard'`,
             ]);
           assert.isAtLeast(rawThreads[0]!.n, 2);
           assert.isAtLeast(rawAttempts[0]!.n, 1);
@@ -999,10 +1019,7 @@ describe("Gold Standard registry-driven leak audit", () => {
             Effect.provide(
               Layer.mergeAll(
                 Ws.layerOrchestrationReadWsRpc,
-                RpcAuthorization.layer([
-                  AuthOrchestrationReadScope,
-                  AuthOrchestrationOperateScope,
-                ]),
+                RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
                 RpcInstrumentation.makeRpcInstrumentationLayer({
                   userAgent: undefined,
                   surface: undefined,
@@ -1140,7 +1157,14 @@ describe("Gold Standard registry-driven leak audit", () => {
 
           for (const [groupName, group] of Object.entries(EnvironmentHttpApi.groups)) {
             const endpoints = Object.values(
-              (group as { readonly endpoints: Record<string, { readonly name: string; readonly method: string; readonly path: string }> }).endpoints,
+              (
+                group as {
+                  readonly endpoints: Record<
+                    string,
+                    { readonly name: string; readonly method: string; readonly path: string }
+                  >;
+                }
+              ).endpoints,
             );
             for (const endpoint of endpoints) {
               httpTotal += 1;
@@ -1216,9 +1240,7 @@ describe("Gold Standard registry-driven leak audit", () => {
                   ? response.stream.pipe(
                       Stream.take(1),
                       Stream.runCollect,
-                      Effect.map((chunks) =>
-                        Buffer.concat(Array.from(chunks)).toString("utf8"),
-                      ),
+                      Effect.map((chunks) => Buffer.concat(Array.from(chunks)).toString("utf8")),
                     )
                   : response.text,
               ),

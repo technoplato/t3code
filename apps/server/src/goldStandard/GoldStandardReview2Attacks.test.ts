@@ -2,10 +2,10 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { McpServerName } from "@t3tools/contracts/agentTools";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  AuthSettingsReadScope,
   AuthSettingsWriteScope,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts/auth";
@@ -14,14 +14,10 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
-  IsoDateTime,
-  MessageId,
   NodeId,
   PositiveInt,
   ProjectId,
-  ProviderSessionId,
   ProviderThreadId,
-  ProviderTurnId,
   RunAttemptId,
   RunId,
   ScheduledTaskId,
@@ -30,7 +26,6 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
-  type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadStreamItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -56,7 +51,6 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as RpcTest from "effect/rpc/RpcTest";
@@ -80,7 +74,6 @@ import { makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as PairingGrantStore from "../auth/PairingGrantStore.ts";
 import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
-import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import { runCliWith } from "../binCli.ts";
 import * as CliTheme from "../cli/theme.ts";
@@ -103,7 +96,10 @@ import { ThemeToolkit } from "../mcp/toolkits/theme/tools.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as EventLoopMonitor from "../observability/EventLoopMonitor.ts";
-import { DispatchModeLimit, type DispatchModeRefusal } from "../orchestration-v2/DispatchModeLimit.ts";
+import {
+  DispatchModeLimit,
+  type DispatchModeRefusal,
+} from "../orchestration-v2/DispatchModeLimit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -120,8 +116,6 @@ import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
-import * as ProjectEnrichment from "../project/ProjectEnrichmentService.ts";
-import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
@@ -257,6 +251,14 @@ const makeRealSettingsServerConfigLayer = (
   return miscLayer;
 };
 
+const decodeClientServerSettingsPatch = Schema.decodeUnknownEffect(ClientServerSettingsPatch);
+
+const readEnvVar = (key: string): string | undefined => process.env[key];
+const writeEnvVar = (key: string, value: string | undefined): void => {
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+};
+
 const makeServerConfigClient = (scopes: ReadonlyArray<AuthEnvironmentScope>) => {
   const group = pickWsRpcs([
     WS_METHODS.serverGetConfig,
@@ -274,8 +276,7 @@ const makeServerConfigClient = (scopes: ReadonlyArray<AuthEnvironmentScope>) => 
     settingsClient: { secretReferences: true },
   });
   return RpcTest.makeClient(group).pipe(
-    Effect.provide(handlers),
-    Effect.provide(RpcAuthorization.layer(scopes)),
+    Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
   );
 };
 
@@ -373,16 +374,13 @@ const seedProjectAndGoldThread = Effect.gen(function* () {
 });
 
 describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
-  // ---------------------------------------------------------------------------
-  // PART 1: LOCK ATTACKS (Points 1-3)
-  // ---------------------------------------------------------------------------
+  // Part 1: lock attacks (points 1-3)
   it.live(
     "A1-A5: real ServerSettings + WS getConfig/getSettings/subscribeConfig/updateSettings + ManagedPolicy + file watcher all stay false",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
           const scopes: ReadonlyArray<AuthEnvironmentScope> = [
-            AuthSettingsReadScope,
             AuthSettingsWriteScope,
             AuthOrchestrationReadScope,
             AuthOrchestrationOperateScope,
@@ -455,7 +453,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
               assert.isFalse(rawAfterSave.includes('"goldStandardEnabled": true'));
 
               // A5: wire-level ClientServerSettingsPatch strips goldStandardEnabled AND direct WS/service patch cannot enable
-              const decodedPatch = Schema.decodeUnknownSync(ClientServerSettingsPatch)({
+              const decodedPatch = yield* decodeClientServerSettingsPatch({
                 goldStandardEnabled: true,
                 threadGroupsEnabled: false,
               } as unknown);
@@ -463,10 +461,14 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
               const directService = yield* settings.updateSettings({ goldStandardEnabled: true });
               assert.strictEqual(directService.goldStandardEnabled, false);
               const wsAfterPatch = yield* wsClient[WS_METHODS.serverUpdateSettings]({
-                patch: { goldStandardEnabled: true } as unknown as typeof ClientServerSettingsPatch.Type,
+                patch: {
+                  goldStandardEnabled: true,
+                } as unknown as typeof ClientServerSettingsPatch.Type,
               });
               assert.strictEqual(wsAfterPatch.goldStandardEnabled, false);
-              console.log("[HELD] A1-A3,A5 real ServerSettings + WS config/settings/stream/updateSettings");
+              yield* Effect.log(
+                "[HELD] A1-A3,A5 real ServerSettings + WS config/settings/stream/updateSettings",
+              );
             }).pipe(Effect.provide(makeRealSettingsServerConfigLayer(undefined, "gs-r2-a1-"))),
           );
 
@@ -483,7 +485,9 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
               assert.strictEqual(wsSettings.goldStandardEnabled, false);
               assert.strictEqual(fromDisk.goldStandardEnabled, false);
               assert.strictEqual(afterSave.goldStandardEnabled, false);
-              console.log("[HELD] A4 ManagedPolicy goldStandardEnabled locked true clamped to false");
+              yield* Effect.log(
+                "[HELD] A4 ManagedPolicy goldStandardEnabled locked true clamped to false",
+              );
             }).pipe(
               Effect.provide(
                 makeRealSettingsServerConfigLayer(
@@ -519,7 +523,12 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             version: "0.0.0",
           }).pipe(
             Effect.provide(
-              Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, FetchHttpClient.layer),
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                NetService.layer,
+                FetchHttpClient.layer,
+              ),
             ),
           );
           const afterEnvCli = yield* fs.readFileString(settingsPath);
@@ -559,7 +568,9 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
               .handle("t3_environment_preferences_update", {
                 environmentName: "RenamedByMcp",
                 goldStandardEnabled: true,
-              } as unknown as Parameters<typeof envToolkit.handle<"t3_environment_preferences_update">>[1])
+              } as unknown as Parameters<
+                typeof envToolkit.handle<"t3_environment_preferences_update">
+              >[1])
               .pipe(
                 Stream.unwrap,
                 Stream.run(Sink.last()),
@@ -568,14 +579,14 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
               );
             assert.isFalse(prefRes.isFailure);
             assert.strictEqual((yield* settings.getSettings).goldStandardEnabled, false);
-            assert.isFalse((yield* fs.readFileString(cfg.settingsPath)).includes('"goldStandardEnabled": true'));
+            assert.isFalse(
+              (yield* fs.readFileString(cfg.settingsPath)).includes('"goldStandardEnabled": true'),
+            );
 
             yield* fs.writeFileString(cfg.settingsPath, `{ "goldStandardEnabled": true }\n`);
             const mcpUpdRes = yield* envToolkit
               .handle("t3_mcp_server_update", {
-                name: TrimmedNonEmptyString.make("probe") as unknown as Parameters<
-                  typeof envToolkit.handle<"t3_mcp_server_update">
-                >[1]["name"],
+                name: McpServerName.make("probe"),
                 server: { command: TrimmedNonEmptyString.make("echo"), args: ["ok"] },
               })
               .pipe(
@@ -588,7 +599,9 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             assert.strictEqual((yield* settings.getSettings).goldStandardEnabled, false);
             const afterMcpDisk = yield* fs.readFileString(cfg.settingsPath);
             if (afterMcpDisk.includes('"goldStandardEnabled": true')) {
-              console.log("[A6 DEBUG mcpUpdRes]", JSON.stringify(mcpUpdRes), "disk=", afterMcpDisk);
+              yield* Effect.log(
+                `[A6 DEBUG mcpUpdRes] ${JSON.stringify(mcpUpdRes)} disk=${afterMcpDisk}`,
+              );
             }
             assert.isFalse(afterMcpDisk.includes('"goldStandardEnabled": true'));
 
@@ -606,11 +619,12 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
               );
             assert.isFalse(themeRes.isFailure);
             assert.strictEqual((yield* settings.getSettings).goldStandardEnabled, false);
-            assert.isFalse((yield* fs.readFileString(cfg.settingsPath)).includes('"goldStandardEnabled": true'));
+            assert.isFalse(
+              (yield* fs.readFileString(cfg.settingsPath)).includes('"goldStandardEnabled": true'),
+            );
           }).pipe(
             Effect.provide(
               Layer.mergeAll(
-                mcpRealSettings,
                 ThreadCommandExecutor.layer,
                 EnvironmentTheme.layer.pipe(Layer.provide(mcpRealSettings)),
                 Layer.fresh(McpSignIn.layer).pipe(
@@ -629,24 +643,19 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             "GOLD_STANDARD_BUILD_ENABLED",
             "T3CODE_GOLD_STANDARD_ENABLED",
           ] as const;
-          const prev = new Map(envKeys.map((k) => [k, process.env[k]]));
+          const prev = new Map(envKeys.map((k) => [k, readEnvVar(k)]));
           try {
-            for (const k of envKeys) process.env[k] = "true";
+            for (const k of envKeys) writeEnvVar(k, "true");
             assert.strictEqual(yield* GoldStandardGate.isGoldStandardBuildEnabled, false);
           } finally {
-            for (const [k, v] of prev) {
-              if (v === undefined) delete process.env[k];
-              else process.env[k] = v;
-            }
+            for (const [k, v] of prev) writeEnvVar(k, v);
           }
-          console.log("[HELD] A6-A8 MCP settings tools, CLI writers, and env vars");
+          yield* Effect.log("[HELD] A6-A8 MCP settings tools, CLI writers, and env vars");
         }),
       ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  // ---------------------------------------------------------------------------
-  // PART 2: WHILE-OFF ATTACKS (Point 4)
-  // ---------------------------------------------------------------------------
+  // Part 2: while-off attacks (point 4)
   it.effect(
     "B1-B13: direct HTTP /mcp call to t3_gold_standard by name, OAuth T3-Mode-Limit gold-standard, client-runtime /gold, subagent projection",
     () =>
@@ -802,7 +811,9 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             false,
           );
 
-          console.log("[HELD] B6,B11,B13 HTTP /mcp t3_gold_standard, T3-Mode-Limit, subagent, client-runtime");
+          yield* Effect.log(
+            "[HELD] B6,B11,B13 HTTP /mcp t3_gold_standard, T3-Mode-Limit, subagent, client-runtime",
+          );
         }),
       ).pipe(
         Effect.provide(
@@ -811,9 +822,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
       ),
   );
 
-  // ---------------------------------------------------------------------------
-  // PART 3: STORED-VALUE ATTACKS (Point 8) — PROVING WAYS THROUGH LIVE (RUN!)
-  // ---------------------------------------------------------------------------
+  // Part 3: stored-value attacks (point 8)
   it.effect(
     "WAY 1a/1b/1c (WS client wire): getThreadProjection, subscribeThread, subscribeShell must not send stored gold-standard to clients",
     () => {
@@ -823,7 +832,6 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
         environmentDescriptor: descriptorOf("env:review2-neon3", "Review2"),
       });
       const layerRead = Layer.mergeAll(
-        layerBase,
         OrchestrationEventStore.layer,
         ThreadViewers.layer,
         CommandOutputHub.layer,
@@ -838,8 +846,12 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
           ]);
           const wsClient = yield* RpcTest.makeClient(rpcGroup).pipe(
-            Effect.provide(Ws.layerOrchestrationReadWsRpc),
-            Effect.provide(RpcAuthorization.layer([AuthOrchestrationReadScope])),
+            Effect.provide(
+              Layer.merge(
+                Ws.layerOrchestrationReadWsRpc,
+                RpcAuthorization.layer([AuthOrchestrationReadScope]),
+              ),
+            ),
           );
           const sliceProj = yield* wsClient[ORCHESTRATION_V2_WS_METHODS.getThreadProjection]({
             threadId: goldThreadId,
@@ -872,7 +884,8 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
 
           const observed = {
             getThreadProjectionSliceThreadMode: sliceProj.thread.interactionMode,
-            getThreadProjectionSliceAttemptMode: sliceProj.attempts[0]?.startedModes?.interactionMode,
+            getThreadProjectionSliceAttemptMode:
+              sliceProj.attempts[0]?.startedModes?.interactionMode,
             getThreadProjectionFullThreadMode: fullProj.thread.interactionMode,
             getThreadProjectionFullAttemptMode: fullProj.attempts[0]?.startedModes?.interactionMode,
             getThreadFamilyThreadMode: familyRes.threads.find((t) => t.id === goldThreadId)
@@ -882,7 +895,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
               threadSnap?.projection.attempts[0]?.startedModes?.interactionMode,
             subscribeShellSnapshotThreadMode: shellRow?.interactionMode,
           };
-          console.log("[ATTACK WAY 1a-c OBSERVED]", JSON.stringify(observed));
+          yield* Effect.log(`[ATTACK WAY 1a-c OBSERVED] ${JSON.stringify(observed)}`);
           assert.notStrictEqual(observed.getThreadProjectionSliceThreadMode, "gold-standard");
           assert.notStrictEqual(observed.getThreadProjectionSliceAttemptMode, "gold-standard");
           assert.notStrictEqual(observed.getThreadProjectionFullThreadMode, "gold-standard");
@@ -929,7 +942,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             listInteractionMode: listRow?.interactionMode,
             subscribeListInteractionMode: subRow?.interactionMode,
           };
-          console.log("[ATTACK WAY 1d OBSERVED]", JSON.stringify(observed));
+          yield* Effect.log(`[ATTACK WAY 1d OBSERVED] ${JSON.stringify(observed)}`);
           assert.notStrictEqual(observed.listInteractionMode, "gold-standard");
           assert.notStrictEqual(observed.subscribeListInteractionMode, "gold-standard");
         }),
@@ -994,7 +1007,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             errBMessage: errB.message,
             refusedBInteractionMode: refValB?.interactionMode,
           };
-          console.log("[ATTACK WAY 2 OBSERVED]", JSON.stringify(observed));
+          yield* Effect.log(`[ATTACK WAY 2 OBSERVED] ${JSON.stringify(observed)}`);
           assert.notInclude(observed.errAMessage, "gold-standard");
           assert.notStrictEqual(observed.refusedAInteractionMode, "gold-standard");
           assert.notInclude(observed.errBMessage, "gold-standard");
@@ -1133,7 +1146,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             deleteScheduledTaskError: schedErr.message,
             cancelTaskError: cancelErr.message,
           };
-          console.log("[ATTACK WAY 3 OBSERVED]", JSON.stringify(observed));
+          yield* Effect.log(`[ATTACK WAY 3 OBSERVED] ${JSON.stringify(observed)}`);
           assert.notInclude(observed.deleteScheduledTaskError, "gold-standard");
           assert.notInclude(observed.cancelTaskError, "gold-standard");
         }),
@@ -1163,7 +1176,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             outcome: { outcome: "ok" },
             durationMs: 5,
           });
-          console.log("[ATTACK WAY 4 OBSERVED]", JSON.stringify(props));
+          yield* Effect.log(`[ATTACK WAY 4 OBSERVED] ${JSON.stringify(props)}`);
           assert.notStrictEqual(props[0]?.targetInteractionMode, "gold-standard");
         }),
       ).pipe(Effect.provide(layerBase));
@@ -1211,6 +1224,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             modelSelection: MODEL,
             runtimeMode: "full-access",
             interactionMode: "gold-standard",
+            linkOrigin: undefined,
             messages: [
               {
                 role: "user",
@@ -1259,7 +1273,9 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
           );
           assert.isTrue(Exit.isFailure(schedCreateExit));
 
-          console.log("[HELD] S-HELD GoldStandardService, ThreadImportService, MCP reads, ScheduledTaskService upsert");
+          yield* Effect.log(
+            "[HELD] S-HELD GoldStandardService, ThreadImportService, MCP reads, ScheduledTaskService upsert",
+          );
         }),
       ).pipe(Effect.provide(layerBase));
     },
