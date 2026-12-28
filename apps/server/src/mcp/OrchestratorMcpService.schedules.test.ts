@@ -92,8 +92,12 @@ it.effect(
       const { schedules, id } = yield* fixture;
       const sql = yield* SqlClient.SqlClient;
       yield* sql`UPDATE scheduled_tasks SET interaction_mode = 'gold-standard' WHERE task_id = ${id}`;
+      const rawBefore = yield* sql<{ readonly interaction_mode: string }>`
+        SELECT interaction_mode FROM scheduled_tasks WHERE task_id = ${id}
+      `;
+      expect(rawBefore[0]?.interaction_mode).toBe("gold-standard");
       const before = (yield* schedules.list()).tasks.find((task) => task.id === id);
-      expect(before?.interactionMode).toBe("gold-standard");
+      expect(before?.interactionMode).toBe("default");
 
       const updated = yield* Mcp.OrchestratorMcpService.pipe(
         Effect.flatMap((mcp) =>
@@ -102,6 +106,10 @@ it.effect(
         Effect.provide(Mcp.layer),
       );
       expect(updated.enabled).toBe(false);
+      const rawAfter = yield* sql<{ readonly interaction_mode: string }>`
+        SELECT interaction_mode FROM scheduled_tasks WHERE task_id = ${id}
+      `;
+      expect(rawAfter[0]?.interaction_mode).toBe("default");
       const after = (yield* schedules.list()).tasks.find((task) => task.id === id);
       expect(after?.enabled).toBe(false);
       expect(after?.interactionMode).toBe("default");
@@ -176,6 +184,13 @@ it.effect(
           },
         ],
       });
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET interaction_mode = 'gold-standard',
+            payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+        WHERE thread_id = ${threadId}
+      `;
 
       const listed = yield* Mcp.OrchestratorMcpService.pipe(
         Effect.flatMap((mcp) => mcp.listThreads(client, { projectId })),
@@ -280,6 +295,13 @@ it.effect(
           },
         ],
       });
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET interaction_mode = 'gold-standard',
+            payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+        WHERE thread_id = ${threadId}
+      `;
 
       const threadCaller: McpInvocationScope = {
         environmentId: EnvironmentId.make("schedule-test"),

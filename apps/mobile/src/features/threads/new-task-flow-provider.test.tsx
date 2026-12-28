@@ -607,3 +607,35 @@ it("orders an open project picker by the user's messages at once, and leaves it 
   setProjects([a!, other!]);
   expect(screen.picker().projects).toEqual(["a", "b"]);
 });
+
+it("keeps /gold as a plain default-mode pending message while goldStandardEnabled is off", async () => {
+  using screen = setup();
+  mocks.serverConfig.mockReturnValue({
+    settings: DEFAULT_SERVER_SETTINGS,
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "test-model", name: "Test Model", isCustom: false, capabilities: null }],
+      },
+    ],
+  });
+  await screen.render(true);
+  act(() => {
+    screen.current.setPrompt("/gold");
+    screen.current.setInteractionMode("gold-standard");
+  });
+  const pending = screen.current.buildPendingTaskMessage({
+    threadId: "thread:gold-off",
+    messageId: "msg:gold-off",
+    commandId: "cmd:gold-off",
+    createdAt: "2026-12-28T00:00:00.000Z",
+  });
+  expect(pending).not.toBeNull();
+  expect(pending?.text).toBe("/gold");
+  expect(pending?.interactionMode).toBe("default");
+});

@@ -83,7 +83,11 @@ vi.mock("./threads.ts", () => ({
   composerSettingsAtom: ({ threadId }: { readonly threadId: string }) =>
     threadId === "unsent"
       ? unsentSettings
-      : Atom.make({ modelSelection: { instanceId: "codex", model: "gpt-5" } }),
+      : Atom.make({
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          interactionMode: "gold-standard",
+        }),
+  setComposerInteractionMode: vi.fn(),
   environmentProjects: {
     projectAtom: () =>
       Atom.make({ id: "project", title: "Project", workspaceRoot: "/repo", scripts: [] }),
@@ -241,4 +245,25 @@ it("holds an incoming share until the sent draft is reset, and releases it when 
   const failing = sendNewChat(sent.threadId, () => Promise.reject(new Error("disk full")));
   await newChatSent(sent.threadId);
   await expect(failing).rejects.toThrow("disk full");
+});
+
+it("keeps /gold as a plain default-mode send when goldStandardEnabled is off", async () => {
+  const draft = appAtomRegistry.get(newChatDraftAtom);
+  if (draft === null) throw new Error("no draft");
+  const outcome = await startNewChat({
+    draft: { ...draft, threadId: ThreadId.make("thread") },
+    text: "/gold",
+    attachments: [],
+    currentBranch: "main",
+    isGitRepo: true,
+    tracksGitRepositories: false,
+  });
+  expect(outcome.failure).toBeNull();
+  expect("toggledOnly" in outcome && outcome.toggledOnly).toBe(false);
+  expect(enqueueNewChat).toHaveBeenCalledWith(
+    expect.objectContaining({
+      text: "/gold",
+      interactionMode: "default",
+    }),
+  );
 });

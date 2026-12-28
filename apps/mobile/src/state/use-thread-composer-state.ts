@@ -109,9 +109,9 @@ import {
   useComposerDraftSettings,
 } from "./use-composer-drafts";
 import {
-  isGoldStandardFeatureEnabled,
-  resolveGoldStandardPromptSubmission,
-  resolveUserSendInteractionMode,
+  effectiveThreadInteractionModeForSettings,
+  resolveGoldStandardPromptSubmissionForSettings,
+  resolveUserSendInteractionModeForSettings,
 } from "@t3tools/client-runtime/interaction-mode";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -784,14 +784,13 @@ export function useThreadComposerState(input: {
       return null;
     }
 
-    const goldStandardEnabled = isGoldStandardFeatureEnabled(serverConfig?.settings);
     const goldSubmission =
       beforeDispatch === undefined
-        ? resolveGoldStandardPromptSubmission({
+        ? resolveGoldStandardPromptSubmissionForSettings({
             text,
             currentMode: draft.interactionMode ?? thread.interactionMode,
             hasAttachmentsOrContext: attachments.length > 0 || draft.context !== undefined,
-            goldStandardEnabled,
+            settings: serverConfig?.settings,
           })
         : null;
     if (goldSubmission !== null && goldSubmission.kind === "toggle-only") {
@@ -811,9 +810,9 @@ export function useThreadComposerState(input: {
     const effectiveInteractionMode =
       goldSubmission !== null && goldSubmission.kind === "send"
         ? goldSubmission.interactionMode
-        : resolveUserSendInteractionMode(
+        : resolveUserSendInteractionModeForSettings(
             draft.interactionMode ?? thread.interactionMode,
-            goldStandardEnabled,
+            serverConfig?.settings,
           );
     if (goldSubmission !== null && goldSubmission.kind === "send" && goldSubmission.modeChanged) {
       updateComposerDraftSettings(threadKey, { interactionMode: effectiveInteractionMode });
@@ -1144,7 +1143,10 @@ export function useThreadComposerState(input: {
       attachments: [],
       modelSelection,
       runtimeMode: thread.runtimeMode,
-      interactionMode: thread.interactionMode,
+      interactionMode: effectiveThreadInteractionModeForSettings(
+        thread.interactionMode,
+        serverConfig?.settings,
+      ),
       createdAt: metadata.createdAt,
     });
     return messageId;

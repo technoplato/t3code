@@ -6744,6 +6744,12 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
               },
             ],
           });
+          yield* sql`
+            UPDATE orchestration_v2_projection_threads
+            SET interaction_mode = 'gold-standard',
+                payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+            WHERE thread_id = ${threadId}
+          `;
 
           yield* orchestrator.dispatch({
             type: "queue.resume",
@@ -6992,6 +6998,13 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
               },
             ],
           });
+          const sqlBeforeOpen = yield* SqlClient.SqlClient;
+          yield* sqlBeforeOpen`
+            UPDATE orchestration_v2_projection_threads
+            SET interaction_mode = 'gold-standard',
+                payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+            WHERE thread_id = ${preexistingId}
+          `;
 
           // (c) Thread already saved with gold-standard still opens cleanly while switch is off.
           const opened = yield* orchestrator.getThreadProjection(preexistingId);
@@ -7195,6 +7208,12 @@ it.layer(layerGoldStandardSettingOnlyTest)(
               },
             ],
           });
+          yield* sql`
+            UPDATE orchestration_v2_projection_threads
+            SET interaction_mode = 'gold-standard',
+                payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+            WHERE thread_id = ${threadId}
+          `;
 
           yield* orchestrator.dispatch({
             type: "thread.metadata.update",
@@ -7328,7 +7347,7 @@ it.layer(layerGoldStandardSettingOnlyTest)(
             lastVisitedAt: null,
           };
 
-          // Seeding default -> gold-standard and a brand-new gold attempt must still work for tests.
+          // Every event written while the build gate is off must sanitize gold-standard at the store boundary.
           yield* events.write({
             events: [
               {
@@ -7377,10 +7396,10 @@ it.layer(layerGoldStandardSettingOnlyTest)(
             ],
           });
           const seeded = yield* orchestrator.getThreadProjection(threadId);
-          assert.equal(seeded.thread.interactionMode, "gold-standard");
-          assert.equal(seeded.attempts[0]?.startedModes?.interactionMode, "gold-standard");
+          assert.equal(seeded.thread.interactionMode, "default");
+          assert.equal(seeded.attempts[0]?.startedModes?.interactionMode, "default");
 
-          // Direct EventSink copy-through writes (rollback, recovery, provider ingestor) must sanitize to default.
+          // Direct EventSink writes carrying gold-standard (rollback, recovery, provider ingestor) must sanitize to default.
           yield* events.write({
             events: [
               {
@@ -7389,7 +7408,12 @@ it.layer(layerGoldStandardSettingOnlyTest)(
                 threadId,
                 providerInstanceId: modelSelection.instanceId,
                 occurredAt: now,
-                payload: { ...seeded.thread, title: "Copied after rollback", updatedAt: now },
+                payload: {
+                  ...seeded.thread,
+                  interactionMode: "gold-standard" as const,
+                  title: "Copied after rollback",
+                  updatedAt: now,
+                },
               },
               {
                 id: EventId.make(`${threadId}:copy-unsettled`),
@@ -7397,7 +7421,12 @@ it.layer(layerGoldStandardSettingOnlyTest)(
                 threadId,
                 providerInstanceId: modelSelection.instanceId,
                 occurredAt: now,
-                payload: { ...seeded.thread, settledOverride: null, updatedAt: now },
+                payload: {
+                  ...seeded.thread,
+                  interactionMode: "gold-standard" as const,
+                  settledOverride: null,
+                  updatedAt: now,
+                },
               },
               {
                 id: EventId.make(`${threadId}:copy-attempt-cancelled`),
@@ -7407,7 +7436,12 @@ it.layer(layerGoldStandardSettingOnlyTest)(
                 nodeId: rootNodeId,
                 providerInstanceId: modelSelection.instanceId,
                 occurredAt: now,
-                payload: { ...seeded.attempts[0]!, status: "cancelled", completedAt: now },
+                payload: {
+                  ...seeded.attempts[0]!,
+                  status: "cancelled",
+                  completedAt: now,
+                  startedModes: { runtimeMode: "full-access", interactionMode: "gold-standard" },
+                },
               },
             ],
           });
@@ -7416,11 +7450,6 @@ it.layer(layerGoldStandardSettingOnlyTest)(
             SELECT event_id, event_type
             FROM orchestration_events
             WHERE stream_id = ${threadId}
-              AND event_id IN (
-                ${`${threadId}:copy-metadata`},
-                ${`${threadId}:copy-unsettled`},
-                ${`${threadId}:copy-attempt-cancelled`}
-              )
               AND payload_json LIKE '%"interactionMode":"gold-standard"%'
           `;
           assert.deepEqual(leaked, []);
@@ -7513,7 +7542,6 @@ it.layer(layerGoldTurnStartTest)(
           observedTurnStartSessionModes.length = 0;
           const projects = yield* ProjectService.ProjectService;
           const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const eventSink = yield* EventSink.EventSinkV2;
           const effectWorker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           const projectId = ProjectId.make("gold-turn-start-m15-project");
           const threadId = ThreadId.make("gold-turn-start-m15-thread");
@@ -7551,28 +7579,21 @@ it.layer(layerGoldTurnStartTest)(
             dispatchMode: { type: "start_immediately" },
           });
 
-          // Rewrite the stored thread to gold-standard before ProviderTurnStartService drains the turn.
-          const beforeDrain = yield* orchestrator.getThreadProjection(threadId);
-          const now = yield* DateTime.now;
-          yield* eventSink.write({
-            events: [
-              {
-                id: EventId.make("gold-turn-start-m15-stored-gold"),
-                type: "thread.interaction-mode-updated",
-                threadId,
-                providerInstanceId: beforeDrain.thread.providerInstanceId,
-                occurredAt: now,
-                payload: {
-                  ...beforeDrain.thread,
-                  interactionMode: "gold-standard",
-                  updatedAt: now,
-                },
-              },
-            ],
-          });
+          // Rewrite the stored thread directly in SQLite to gold-standard before ProviderTurnStartService drains the turn.
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`
+            UPDATE orchestration_v2_projection_threads
+            SET interaction_mode = 'gold-standard',
+                payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+            WHERE thread_id = ${threadId}
+          `;
+          const rawBeforeDrain = yield* sql<{ readonly interaction_mode: string }>`
+            SELECT interaction_mode FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+          `;
+          assert.equal(rawBeforeDrain[0]?.interaction_mode, "gold-standard");
           assert.equal(
             (yield* orchestrator.getThreadProjection(threadId)).thread.interactionMode,
-            "gold-standard",
+            "default",
           );
 
           yield* effectWorker.drain();
@@ -7595,6 +7616,7 @@ it.layer(layerGoldTurnStartTest)(
           const projects = yield* ProjectService.ProjectService;
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const events = yield* EventSink.EventSinkV2;
+          const sql = yield* SqlClient.SqlClient;
           const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
           const now = yield* DateTime.now;
           const threadId = ThreadId.make("gold-standard-steer-notice-w5");
@@ -7806,6 +7828,12 @@ it.layer(layerGoldTurnStartTest)(
               },
             ],
           });
+          yield* sql`
+            UPDATE orchestration_v2_projection_threads
+            SET interaction_mode = 'gold-standard',
+                payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+            WHERE thread_id = ${threadId}
+          `;
 
           yield* orchestrator.dispatch({
             type: "message.dispatch",

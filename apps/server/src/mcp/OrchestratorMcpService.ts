@@ -161,7 +161,6 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRouting from "../provider/ProviderRoutingService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   callerThread,
@@ -1182,7 +1181,6 @@ function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
-  goldStandardEnabled = false,
 ): OrchestratorMcpThreadListItem {
   return {
     threadId: shell.id,
@@ -1196,10 +1194,7 @@ function listItemFromShell(
     providerInstanceId: shell.modelSelection.instanceId,
     model: shell.modelSelection.model,
     runtimeMode: shell.runtimeMode,
-    interactionMode:
-      shell.interactionMode === "gold-standard" && !goldStandardEnabled
-        ? "default"
-        : shell.interactionMode,
+    interactionMode: shell.interactionMode,
     linkedPullRequest: shell.linkedPullRequest ?? null,
     ...threadPullRequests(shell.pullRequests),
     ...threadSettlement(shell),
@@ -1312,7 +1307,6 @@ function threadDetail(
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
-  goldStandardEnabled = false,
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
@@ -1330,10 +1324,7 @@ function threadDetail(
     providerInstanceId: projection.thread.modelSelection.instanceId,
     model: projection.thread.modelSelection.model,
     runtimeMode: projection.thread.runtimeMode,
-    interactionMode:
-      projection.thread.interactionMode === "gold-standard" && !goldStandardEnabled
-        ? "default"
-        : projection.thread.interactionMode,
+    interactionMode: projection.thread.interactionMode,
     linkedPullRequest: projection.thread.linkedPullRequest ?? null,
     ...threadDetailPullRequests(projection.thread.pullRequests, firstPage),
     titleRegeneration:
@@ -1739,9 +1730,6 @@ const make = Effect.gen(function* () {
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
-  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
-    Option.some(serverSettings),
-  );
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
 
   const requireProject = (projectId: ProjectId) =>
@@ -1828,15 +1816,11 @@ const make = Effect.gen(function* () {
       } as const;
     }
     const parent = yield* loadCallerRecords(scope.thread.threadId, fields);
-    const effectiveInteractionMode: ProviderInteractionMode =
-      parent.thread.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
-        ? "default"
-        : parent.thread.interactionMode;
     return {
       parent,
       limits: {
         runtimeMode: parent.thread.runtimeMode,
-        interactionMode: effectiveInteractionMode,
+        interactionMode: parent.thread.interactionMode,
       },
     } as const;
   });
@@ -3183,10 +3167,7 @@ const make = Effect.gen(function* () {
           ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
           modelSelection: existing.modelSelection,
           runtimeMode: existing.runtimeMode,
-          interactionMode:
-            existing.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
-              ? "default"
-              : existing.interactionMode,
+          interactionMode: existing.interactionMode,
           createdBy: existing.createdBy,
           creationSource: existing.creationSource,
         };
@@ -4487,13 +4468,8 @@ const make = Effect.gen(function* () {
         }
       }
       const currentThreadId = parent?.thread.id ?? null;
-      const listGoldStandardEnabled = yield* isGoldStandardEnabled;
       const rows = page.map((shell) =>
-        threadListRowFor(
-          scope,
-          projectId,
-          listItemFromShell(scope, shell, nowMs, listGoldStandardEnabled),
-        ),
+        threadListRowFor(scope, projectId, listItemFromShell(scope, shell, nowMs)),
       );
       const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
       // A page cut short for size resumes at the first thread left out.
@@ -4600,7 +4576,6 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
         input.itemId === undefined &&
         (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
-      const readGoldStandardEnabled = yield* isGoldStandardEnabled;
       const thread = threadDetail(
         scope,
         target,
@@ -4609,7 +4584,6 @@ const make = Effect.gen(function* () {
         shell,
         yield* Clock.currentTimeMillis,
         firstPage,
-        readGoldStandardEnabled,
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =

@@ -27,10 +27,17 @@ export function effectiveThreadInteractionMode(
   mode: ProviderInteractionMode | null | undefined,
   goldStandardEnabled = false,
 ): ProviderInteractionMode {
-  if (mode === GOLD_STANDARD_INTERACTION_MODE && !goldStandardEnabled) {
+  if (mode === GOLD_STANDARD_INTERACTION_MODE && goldStandardEnabled !== true) {
     return "default";
   }
   return mode ?? "default";
+}
+
+export function effectiveThreadInteractionModeForSettings(
+  mode: ProviderInteractionMode | null | undefined,
+  settings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined,
+): ProviderInteractionMode {
+  return effectiveThreadInteractionMode(mode, isGoldStandardFeatureEnabled(settings));
 }
 
 export function parseProviderInteractionMode(value: unknown): ProviderInteractionMode | null {
@@ -46,17 +53,31 @@ export function resolveUserSendInteractionMode(
   mode: ProviderInteractionMode | null | undefined,
   goldStandardEnabled = false,
 ): ProviderInteractionMode {
-  return goldStandardEnabled && mode === GOLD_STANDARD_INTERACTION_MODE
+  return goldStandardEnabled === true && mode === GOLD_STANDARD_INTERACTION_MODE
     ? GOLD_STANDARD_INTERACTION_MODE
     : "default";
+}
+
+export function resolveUserSendInteractionModeForSettings(
+  mode: ProviderInteractionMode | null | undefined,
+  settings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined,
+): ProviderInteractionMode {
+  return resolveUserSendInteractionMode(mode, isGoldStandardFeatureEnabled(settings));
 }
 
 export function toggleGoldStandardInteractionMode(
   mode: ProviderInteractionMode | null | undefined,
   goldStandardEnabled = false,
 ): ProviderInteractionMode {
-  if (!goldStandardEnabled) return "default";
+  if (goldStandardEnabled !== true) return "default";
   return mode === "gold-standard" ? "default" : "gold-standard";
+}
+
+export function toggleGoldStandardInteractionModeForSettings(
+  mode: ProviderInteractionMode | null | undefined,
+  settings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined,
+): ProviderInteractionMode {
+  return toggleGoldStandardInteractionMode(mode, isGoldStandardFeatureEnabled(settings));
 }
 
 export interface ParsedGoldStandardCommand {
@@ -131,6 +152,20 @@ export function resolveGoldStandardPromptSubmission(input: {
     interactionMode: GOLD_STANDARD_INTERACTION_MODE,
     modeChanged: input.currentMode !== GOLD_STANDARD_INTERACTION_MODE,
   };
+}
+
+export function resolveGoldStandardPromptSubmissionForSettings(input: {
+  readonly text: string;
+  readonly currentMode: ProviderInteractionMode;
+  readonly hasAttachmentsOrContext: boolean;
+  readonly settings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined;
+}): GoldStandardPromptSubmission {
+  return resolveGoldStandardPromptSubmission({
+    text: input.text,
+    currentMode: input.currentMode,
+    hasAttachmentsOrContext: input.hasAttachmentsOrContext,
+    goldStandardEnabled: isGoldStandardFeatureEnabled(input.settings),
+  });
 }
 
 /**
@@ -215,4 +250,97 @@ export function buildGoldStandardStatusBadge(input: {
     questionsCount: run?.consensusQuestions.length ?? 0,
     violationsCount: run?.violations.length ?? 0,
   };
+}
+
+export function buildGoldStandardStatusBadgeForSettings(input: {
+  readonly interactionMode: ProviderInteractionMode | null | undefined;
+  readonly isRunning: boolean;
+  readonly hasAssistantReply: boolean;
+  readonly run: GoldStandardRunSummary | null | undefined;
+  readonly runStatus?: GoldStandardThreadRunStatus | undefined;
+  readonly settings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined;
+}): GoldStandardStatusBadgeModel {
+  return buildGoldStandardStatusBadge({
+    interactionMode: input.interactionMode,
+    isRunning: input.isRunning,
+    hasAssistantReply: input.hasAssistantReply,
+    run: input.run,
+    runStatus: input.runStatus,
+    goldStandardEnabled: isGoldStandardFeatureEnabled(input.settings),
+  });
+}
+
+/** Single-source derivation of all chat-view Gold Standard controls from server settings. */
+export function deriveGoldStandardChatSurface<
+  TChange extends (mode: ProviderInteractionMode) => void,
+  TToggle extends () => boolean,
+>(input: {
+  readonly settings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly onInteractionModeChange: TChange;
+  readonly onDesktopToggle: TToggle;
+}): {
+  readonly enabled: boolean;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly sendInteractionMode: ProviderInteractionMode;
+  readonly onInteractionModeChange: TChange | undefined;
+  readonly onInteractionModeChangeProp:
+    | { readonly onInteractionModeChange: TChange }
+    | Record<never, never>;
+  readonly handleInteractionModeChangeProp:
+    | { readonly handleInteractionModeChange: TChange }
+    | Record<never, never>;
+  readonly desktopToggleProp: { readonly toggleGoldStandard: TToggle } | Record<never, never>;
+} {
+  const enabled = isGoldStandardFeatureEnabled(input.settings);
+  return {
+    enabled,
+    interactionMode: effectiveThreadInteractionMode(input.interactionMode, enabled),
+    sendInteractionMode: resolveUserSendInteractionMode(input.interactionMode, enabled),
+    onInteractionModeChange: enabled ? input.onInteractionModeChange : undefined,
+    onInteractionModeChangeProp: enabled
+      ? { onInteractionModeChange: input.onInteractionModeChange }
+      : {},
+    handleInteractionModeChangeProp: enabled
+      ? { handleInteractionModeChange: input.onInteractionModeChange }
+      : {},
+    desktopToggleProp: enabled ? { toggleGoldStandard: input.onDesktopToggle } : {},
+  };
+}
+
+/** Single-source derivation of model-picker / settings-sheet Gold Standard controls from server settings. */
+export function deriveGoldStandardPickerControls<
+  TUpdate extends (mode: ProviderInteractionMode) => void,
+>(input: {
+  readonly settings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined;
+  readonly interactionMode: ProviderInteractionMode | null | undefined;
+  readonly onUpdateInteractionMode?: TUpdate | undefined;
+  readonly canUpdate?: boolean | undefined;
+}): {
+  readonly enabled: boolean;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly showInteractionMode: boolean;
+  readonly onUpdateInteractionModeProp:
+    | { readonly onUpdateInteractionMode: TUpdate }
+    | Record<never, never>;
+} {
+  const enabled = isGoldStandardFeatureEnabled(input.settings);
+  const canUpdate = input.canUpdate ?? input.onUpdateInteractionMode !== undefined;
+  return {
+    enabled,
+    interactionMode: enabled ? (input.interactionMode ?? "default") : "default",
+    showInteractionMode: enabled && canUpdate,
+    onUpdateInteractionModeProp:
+      enabled && input.onUpdateInteractionMode !== undefined
+        ? { onUpdateInteractionMode: input.onUpdateInteractionMode }
+        : {},
+  };
+}
+
+/** Single-source derivation of the optional `/gold` slash-menu entry from server settings. */
+export function deriveGoldStandardSlashCommandItems<T>(input: {
+  readonly settings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined;
+  readonly item: T;
+}): ReadonlyArray<T> {
+  return isGoldStandardFeatureEnabled(input.settings) ? [input.item] : [];
 }

@@ -1,7 +1,4 @@
-import {
-  isGoldStandardFeatureEnabled,
-  resolveGoldStandardPromptSubmission,
-} from "@t3tools/client-runtime/interaction-mode";
+import { resolveGoldStandardPromptSubmissionForSettings } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
@@ -54,7 +51,12 @@ import {
   startThreadOutbox,
   threadPendingMessageAtom,
 } from "./threadOutbox.ts";
-import { composerSettingsAtom, environmentProjects, environmentThreadShells } from "./threads.ts";
+import {
+  composerSettingsAtom,
+  environmentProjects,
+  environmentThreadShells,
+  setComposerInteractionMode,
+} from "./threads.ts";
 
 /**
  * The new-thread draft, like apps/mobile's new-task flow: where it runs and on which branch. The
@@ -380,19 +382,19 @@ export async function startNewChat(input: {
     input.isGitRepo !== false &&
     (draft.startFromOrigin ?? projectSettingsOf(config, project).newWorktreesStartFromOrigin);
   // Context chips added to the draft, such as the pull request it starts from.
-  const goldSubmission = resolveGoldStandardPromptSubmission({
+  const goldSubmission = resolveGoldStandardPromptSubmissionForSettings({
     text,
     currentMode: settings.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
     hasAttachmentsOrContext:
       input.attachments.length > 0 || (input.mentions?.records.length ?? 0) > 0,
-    goldStandardEnabled: isGoldStandardFeatureEnabled(config?.settings),
+    settings: config?.settings,
   });
-  const effectiveText = goldSubmission.kind === "send" ? goldSubmission.text : "";
-  const effectiveInteractionMode =
-    goldSubmission.kind === "send" ? goldSubmission.interactionMode : goldSubmission.nextMode;
   if (goldSubmission.kind === "toggle-only") {
-    return { failure: null, queued: false };
+    setComposerInteractionMode({ environmentId, threadId: draft.threadId }, goldSubmission.nextMode);
+    return { failure: null, queued: false, toggledOnly: true };
   }
+  const effectiveText = goldSubmission.text;
+  const effectiveInteractionMode = goldSubmission.interactionMode;
   const chips = takeReviewComments(
     { environmentId, threadId: draft.threadId },
     effectiveText,
@@ -450,7 +452,7 @@ export async function startNewChat(input: {
       void savePreferences({ lastThreadProject: { environmentId, projectId: project.id } });
     }
   }
-  return { failure: null, queued: outcome.queued };
+  return { failure: null, queued: outcome.queued, titleText: effectiveText };
 }
 
 /** Starts the next draft once the sent one has left the screen, so it never shows blank. */

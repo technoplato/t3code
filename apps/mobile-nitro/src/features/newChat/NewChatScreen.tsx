@@ -1,4 +1,3 @@
-import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -46,13 +45,8 @@ import {
 import { projectCloneAtom } from "../../state/projectClones.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
-import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
-import {
-  type ComposerSettings,
-  composerSettingsAtom,
-  setComposerInteractionMode,
-} from "../../state/threads.ts";
+import { useEnvironmentScope } from "../../state/server.ts";
+import { type ComposerSettings, composerSettingsAtom } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
@@ -330,22 +324,6 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   ) => {
     if (submitting) return m(msg("Starting the thread…"));
     if (cloning) return m(msg("Wait for the project clone to finish."));
-    let effectiveTitleText = text;
-    if (threadRef !== null) {
-      const goldSubmission = resolveGoldStandardPromptSubmission({
-        text,
-        currentMode: settings.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
-        hasAttachmentsOrContext: attachments.length > 0 || (mentions?.records.length ?? 0) > 0,
-        goldStandardEnabled: appAtomRegistry.get(
-          serverEnvironment.goldStandardEnabledAtom(threadRef.environmentId),
-        ),
-      });
-      if (goldSubmission.kind === "toggle-only") {
-        setComposerInteractionMode(threadRef, goldSubmission.nextMode);
-        return null;
-      }
-      effectiveTitleText = goldSubmission.text;
-    }
     const ready = environmentId !== null && readEnvironmentReady(environmentId);
     if (ready && branchesResult._tag === "Initial" && project !== null && !isScratchDraft)
       return m(msg("Still reading the project's branches."));
@@ -369,15 +347,20 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         }
         return result.failure;
       }
+      if ("toggledOnly" in result && result.toggledOnly) {
+        setSubmitting(false);
+        return null;
+      }
       if (result.queued || environmentId === null) {
         navigation.goBack();
       } else {
         // The stack holds the replace while the draft's editor keeps the keyboard up.
         dismissKeyboard();
+        const titleText = "titleText" in result ? result.titleText : text;
         navigation.replace("Thread", {
           environmentId,
           threadId: draft.threadId,
-          title: truncate(effectiveTitleText.split("\n")[0]!, 60) || mNow(msg("New thread")),
+          title: truncate(titleText.split("\n")[0]!, 60) || mNow(msg("New thread")),
           subtitle: isScratchDraft ? mNow(msg("No project")) : (project?.title ?? ""),
         });
       }

@@ -7,12 +7,19 @@ import {
   EnvironmentId,
   EventId,
   IsoDateTime,
+  NodeId,
+  PositiveInt,
   ProjectId,
+  ProviderThreadId,
+  RunAttemptId,
+  RunId,
+  ScheduledTaskId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { ClientServerSettingsPatch, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { createGoldStandardRun } from "@t3tools/shared/goldStandard";
 import * as Tool from "effect/ai/Tool";
@@ -33,6 +40,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as InteractionModeHelpers from "../../../../packages/client-runtime/src/interactionMode.ts";
@@ -59,8 +67,10 @@ import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { decodePendingTask, encodePendingTask } from "../scheduledTasks/webhookDedupe.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Ws from "../ws.ts";
 import * as GoldStandardGate from "./GoldStandardGate.ts";
@@ -399,11 +409,190 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
       "GoldStandardBuildGate",
       "clampGoldStandardSettings",
       "isGoldStandardBuildEnabled",
-      "isNonModeThreadCopyEvent",
       "makeGoldStandardGate",
       "makeGoldStandardSettingsClamper",
+      "makeStoredInteractionModeCodec",
+      "maskStoredInteractionMode",
+      "maskStoredScheduledTask",
     ]);
   });
+
+  it.effect(
+    "forged twin Context.Service sharing the GoldStandardBuildGate key cannot enable the build gate (E03)",
+    () =>
+      Effect.gen(function* () {
+        class ForgedBuildGate extends Context.Service<
+          ForgedBuildGate,
+          { readonly enabled: boolean }
+        >()("t3/goldStandard/GoldStandardGate/GoldStandardBuildGate") {}
+        const enabled = yield* GoldStandardGate.isGoldStandardBuildEnabled.pipe(
+          Effect.provide(Layer.succeed(ForgedBuildGate, { enabled: true })),
+        );
+        assert.strictEqual(enabled, false);
+      }),
+  );
+
+  it.effect(
+    "single-source store write and decode gates block and mask gold-standard across events, projections, and webhook pending tasks",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const eventStore = yield* OrchestrationEventStore.OrchestrationEventStore;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const now = DateTime.makeUnsafe("2026-12-27T21:00:00.000Z");
+        const threadId = ThreadId.make("thread:single-source-codec");
+        const runId = RunId.make("run:single-source-codec");
+        const attemptId = RunAttemptId.make("attempt:single-source-codec");
+        const nodeId = NodeId.make("node:single-source-codec");
+        const providerThreadId = ProviderThreadId.make("pt:single-source-codec");
+
+        // 1. Write boundary: OrchestrationEventStore.prepareInsert sanitizes gold-standard events to default.
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:create`),
+              type: "thread.created",
+              threadId,
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              occurredAt: now,
+              payload: {
+                createdBy: "user",
+                creationSource: "web",
+                id: threadId,
+                projectId: ProjectId.make("project:single-source"),
+                title: "Codec test",
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+                runtimeMode: "full-access",
+                interactionMode: "gold-standard",
+                branch: null,
+                worktreePath: null,
+                activeProviderThreadId: null,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: threadId,
+                },
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+                archivedAt: null,
+                deletedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                lastVisitedAt: null,
+              },
+            },
+            {
+              id: EventId.make(`${threadId}:attempt`),
+              type: "run-attempt.updated",
+              threadId,
+              runId,
+              nodeId,
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              occurredAt: now,
+              payload: {
+                id: attemptId,
+                runId,
+                attemptOrdinal: PositiveInt.make(1),
+                rootNodeId: nodeId,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerThreadId,
+                providerTurnId: null,
+                reason: "initial",
+                status: "running",
+                startedAt: now,
+                completedAt: null,
+                startedModes: { runtimeMode: "full-access", interactionMode: "gold-standard" },
+              },
+            },
+          ],
+        });
+        const writtenGold = yield* sql<{ readonly event_id: string }>`
+          SELECT event_id FROM orchestration_events
+          WHERE stream_id = ${threadId} AND payload_json LIKE '%"gold-standard"%'
+        `;
+        assert.deepStrictEqual(writtenGold, []);
+
+        // 2. Decode boundary: raw SQL gold-standard in events, threads, and run attempts decodes as default.
+        yield* sql`
+          UPDATE orchestration_events
+          SET payload_json = replace(payload_json, '"interactionMode":"default"', '"interactionMode":"gold-standard"')
+          WHERE stream_id = ${threadId}
+        `;
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET interaction_mode = 'gold-standard',
+              payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+          WHERE thread_id = ${threadId}
+        `;
+        yield* sql`
+          UPDATE orchestration_v2_projection_run_attempts
+          SET payload_json = json_set(payload_json, '$.startedModes.interactionMode', 'gold-standard')
+          WHERE attempt_id = ${attemptId}
+        `;
+
+        const readEvents = yield* eventStore.readAgentEvents(threadId, 0);
+        assert.isFalse(JSON.stringify(readEvents).includes("gold-standard"));
+        const caughtUp = yield* eventStore.catchUpApplicationEvents({ afterSequence: 0 });
+        assert.isFalse(JSON.stringify(caughtUp.events).includes("gold-standard"));
+
+        const proj = yield* projections.getThreadProjection(threadId);
+        assert.strictEqual(proj.thread.interactionMode, "default");
+        assert.strictEqual(proj.attempts[0]?.startedModes?.interactionMode, "default");
+        const shell = yield* projections.getThreadShell(threadId);
+        assert.strictEqual(shell?.interactionMode, "default");
+        const snapshot = yield* projections.getShellSnapshot();
+        assert.isFalse(JSON.stringify(snapshot).includes("gold-standard"));
+        assert.strictEqual(yield* projections.hasRawStoredGoldStandardMode!(threadId), true);
+
+        // 3. Webhook pending task JSON write & decode boundaries mask gold-standard to default.
+        const pendingTask: ScheduledTask = {
+          id: ScheduledTaskId.make("sched:webhook-pending-gold"),
+          title: TrimmedNonEmptyString.make("Webhook gold task"),
+          prompt: TrimmedNonEmptyString.make("Run safely"),
+          enabled: true,
+          schedule: { type: "webhook", signature: null },
+          projectId: ProjectId.make("project:single-source"),
+          threadId: null,
+          threadMode: "new_thread",
+          sendMode: "queue",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "gold-standard",
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: NOW,
+          updatedAt: NOW,
+          nextRunAt: null,
+          lastRunAt: null,
+          lastRunStatus: "idle",
+          lastRunError: null,
+          runCount: 0,
+        };
+        const encodedPending = yield* encodePendingTask(pendingTask);
+        assert.isFalse(encodedPending.includes("gold-standard"));
+        const rawGoldPending = encodedPending.replace(
+          '"interactionMode":"default"',
+          '"interactionMode":"gold-standard"',
+        );
+        const decodedPending = yield* decodePendingTask(rawGoldPending);
+        assert.strictEqual(decodedPending.interactionMode, "default");
+      }).pipe(
+        Effect.provide(
+          EventSink.layer.pipe(
+            Layer.provideMerge(OrchestrationEventStore.layer),
+            Layer.provideMerge(EventStore.layer),
+            Layer.provideMerge(ProjectionStore.layer),
+            Layer.provideMerge(SqlitePersistence.layerMemory),
+            Layer.provideMerge(NodeCrypto.layer),
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      ),
+  );
 
   it.effect("isGoldStandardBuildEnabled ignores environment variable overrides", () =>
     Effect.scoped(
@@ -594,6 +783,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
             EventSink.layer.pipe(Layer.provideMerge(layerStores), Layer.provide(NodeCrypto.layer)),
           );
           const sink = Context.get(storesCtx, EventSink.EventSinkV2);
+          const sql = Context.get(storesCtx, SqlClient.SqlClient);
           const seededAt = DateTime.makeUnsafe("2026-12-27T21:00:00.000Z");
           yield* sink.write({
             events: [
@@ -614,7 +804,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
                     model: "gpt-5.4",
                   },
                   runtimeMode: "full-access",
-                  interactionMode: "gold-standard",
+                  interactionMode: "default",
                   branch: null,
                   worktreePath: null,
                   activeProviderThreadId: null,
@@ -635,6 +825,12 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
               },
             ],
           });
+          yield* sql`
+            UPDATE orchestration_v2_projection_threads
+            SET interaction_mode = 'gold-standard',
+                payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+            WHERE thread_id = ${THREAD}
+          `;
 
           const registryCtx = yield* Layer.build(layerRegistry);
           const registry = Context.get(registryCtx, McpSessionRegistry.McpSessionRegistry);
@@ -763,13 +959,27 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
   );
 
   it.effect(
-    "subscribeForThread emits no duplicate off frames on unrelated settings updates while build gate is off",
+    "subscribeForThread emits no duplicate off frames and opens zero settings subscriptions while build gate is off",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const dir = yield* fs.makeTempDirectoryScoped({ prefix: "gs-sub-cost-" });
-        const settings = yield* ServerSettings.ServerSettingsService;
-        const service = yield* GoldStandardService.makeGoldStandardService(dir);
+        const realSettings = yield* ServerSettings.ServerSettingsService;
+        let subscribeChangesCalls = 0;
+        const countingSettings: ServerSettings.ServerSettingsService["Service"] = {
+          ...realSettings,
+          get streamChanges() {
+            subscribeChangesCalls += 1;
+            return realSettings.streamChanges;
+          },
+          get subscribeChanges() {
+            subscribeChangesCalls += 1;
+            return realSettings.subscribeChanges;
+          },
+        };
+        const service = yield* GoldStandardService.makeGoldStandardService(dir).pipe(
+          Effect.provideService(ServerSettings.ServerSettingsService, countingSettings),
+        );
         const collected: Array<{ readonly status: string }> = [];
         const fiber = yield* service.subscribeForThread(THREAD).pipe(
           Stream.take(2),
@@ -781,11 +991,12 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           Effect.forkScoped,
         );
         yield* Effect.yieldNow;
-        yield* settings.updateSettings({ threadGroupsEnabled: true });
+        yield* realSettings.updateSettings({ threadGroupsEnabled: true });
         yield* TestClock.adjust(Duration.millis(100));
         yield* Effect.yieldNow;
         assert.strictEqual(collected.length, 1);
         assert.strictEqual(collected[0]?.status, "off");
+        assert.strictEqual(subscribeChangesCalls, 0);
         yield* Fiber.interrupt(fiber);
       }).pipe(
         Effect.scoped,
@@ -794,7 +1005,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
   );
 
   it.effect(
-    "no non-test source file under apps/ or packages/ references GoldStandardBuildGate",
+    "no non-test source file under apps/ or packages/ references GoldStandardBuildGate or bypasses the lock",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -804,7 +1015,6 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         const skipDirs = new Set([
           "node_modules",
           "dist",
-          "build",
           ".git",
           ".turbo",
           ".expo",
@@ -812,9 +1022,13 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           "coverage",
         ]);
         const isTestPath = (rel: string) =>
-          /(?:^|\/)(?:__tests__\/|.*\.test\.[cm]?[jt]sx?$|.*\.spec\.[cm]?[jt]sx?$)/.test(rel);
+          /(?:^|\/)(?:__tests__\/|.*\.test\.[cm]?[jt]sx?$|.*\.spec\.[cm]?[jt]sx?$|.*\.testkit\.[cm]?[jt]sx?$)/.test(
+            rel,
+          );
         const isSourceFile = (name: string) => /\.[cm]?[jt]sx?$/.test(name);
         const gateSelfRel = "apps/server/src/goldStandard/GoldStandardGate.ts";
+        const testImportPattern =
+          /(?:from|import)\s*[(\s]*["'][^"']*(?:__tests__\/|\.(?:test|spec)(?:\.[cm]?[jt]sx?)?)["']/;
         const stack = ["apps", "packages"];
         while (stack.length > 0) {
           const relDir = stack.pop()!;
@@ -825,6 +1039,8 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           for (const entry of entries) {
             if (skipDirs.has(entry)) continue;
             const relPath = `${relDir}/${entry}`;
+            // Only skip top-level package build output dirs (e.g. apps/foo/build), never src/**/build (E01).
+            if (entry === "build" && relPath.split("/").length === 3) continue;
             const absPath = path.join(repoRoot, relPath);
             const info = yield* fs.stat(absPath).pipe(Effect.orElseSucceed(() => null));
             if (info === null) continue;
@@ -834,7 +1050,13 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
             }
             if (!isSourceFile(entry) || isTestPath(relPath) || relPath === gateSelfRel) continue;
             const text = yield* fs.readFileString(absPath).pipe(Effect.orElseSucceed(() => ""));
-            if (text.includes("GoldStandardBuildGate")) {
+            const touchesGateBypass =
+              text.includes("GoldStandardBuildGate") ||
+              text.includes("t3/goldStandard/GoldStandardGate") ||
+              (text.includes("GoldStandard") && text.includes("BuildGate")) ||
+              (/\blayerTest\b/.test(text) && text.includes("GoldStandard")) ||
+              testImportPattern.test(text);
+            if (touchesGateBypass) {
               offenders.push(relPath);
             }
           }

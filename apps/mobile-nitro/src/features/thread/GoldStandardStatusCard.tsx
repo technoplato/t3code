@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { buildGoldStandardStatusBadge } from "@t3tools/client-runtime/interaction-mode";
+import { buildGoldStandardStatusBadgeForSettings } from "@t3tools/client-runtime/interaction-mode";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -21,18 +21,11 @@ interface GoldStandardStatusCardProps {
 
 /** Compact Gold Standard mode & live verification status strip above the Nitro composer (A3, B15). */
 export function GoldStandardStatusCard(props: GoldStandardStatusCardProps) {
-  const goldStandardEnabled = useAtomValue(
-    serverEnvironment.goldStandardEnabledAtom(props.threadRef.environmentId),
-  );
-  if (!goldStandardEnabled) return null;
-  return <GoldStandardStatusCardActive {...props} goldStandardEnabled={goldStandardEnabled} />;
-}
-
-function GoldStandardStatusCardActive(
-  props: GoldStandardStatusCardProps & { readonly goldStandardEnabled: boolean },
-) {
   const m = useMessages();
   const theme = useTheme();
+  const settings = useAtomValue(
+    serverEnvironment.settingsValueAtom(props.threadRef.environmentId),
+  );
   const draftMode = useAtomValue(composerSettingsAtom(props.threadRef)).interactionMode;
   const interactionMode = draftMode ?? props.shellInteractionMode;
   const result = useAtomValue(
@@ -43,13 +36,13 @@ function GoldStandardStatusCardActive(
   );
   const runResult = AsyncResult.getOrElse(result, () => null);
   const run = runResult?.summary ?? null;
-  const badge = buildGoldStandardStatusBadge({
+  const badge = buildGoldStandardStatusBadgeForSettings({
     interactionMode,
     isRunning: props.isRunning,
     hasAssistantReply: props.hasAssistantReply,
     run,
     runStatus: runResult?.status,
-    goldStandardEnabled: props.goldStandardEnabled,
+    settings,
   });
   if (!badge.visible) return null;
 

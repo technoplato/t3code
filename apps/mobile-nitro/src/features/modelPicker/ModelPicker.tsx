@@ -11,7 +11,7 @@ import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  isGoldStandardFeatureEnabled,
+  deriveGoldStandardPickerControls,
   isGoldStandardInteractionMode,
 } from "@t3tools/client-runtime/interaction-mode";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -712,14 +712,13 @@ function ModelPickerContent() {
   const selection = draftTarget ? draftTarget.selection : threadPicks.selection;
   const current = draftTarget ? draftCurrent : threadPicks.current;
   const runtimeMode = draftTarget ? draftTarget.runtimeMode : threadPicks.runtimeMode;
-  const goldStandardEnabled = isGoldStandardFeatureEnabled(config?.settings);
-  const interactionMode: ProviderInteractionMode = !goldStandardEnabled
-    ? "default"
-    : draftTarget
-      ? (draftTarget.interactionMode ?? "default")
-      : threadPicks.interactionMode;
-  const showInteractionMode =
-    goldStandardEnabled && (!draftTarget || draftTarget.onUpdateInteractionMode !== undefined);
+  const goldStandardControls = deriveGoldStandardPickerControls({
+    settings: config?.settings,
+    interactionMode: draftTarget ? draftTarget.interactionMode : threadPicks.interactionMode,
+    canUpdate: !draftTarget || draftTarget.onUpdateInteractionMode !== undefined,
+  });
+  const interactionMode: ProviderInteractionMode = goldStandardControls.interactionMode;
+  const showInteractionMode = goldStandardControls.showInteractionMode;
 
   const favorites = resolveModelPreferences(config?.settings ?? DEFAULT_SERVER_SETTINGS).favorites;
   const providers = config?.providers ?? [];

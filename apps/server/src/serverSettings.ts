@@ -1858,7 +1858,7 @@ const make = Effect.gen(function* () {
           current,
           withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
         );
-        const next = clampGoldStandard(yield* normalizeServerSettings(persisted.settings));
+        const next = yield* normalizeServerSettings(persisted.settings);
         const resolved = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             yield* bumpSecretWriteGeneration;

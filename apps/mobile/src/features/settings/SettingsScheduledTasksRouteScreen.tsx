@@ -1,4 +1,5 @@
 import { getMessages, msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
+import { effectiveThreadInteractionModeForSettings } from "@t3tools/client-runtime/interaction-mode";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { weekdayShortLabel } from "@t3tools/client-runtime/weekday-label";
 import * as Dialog from "../../components/ui/Dialog";
@@ -883,7 +884,10 @@ function TaskForm({
       // Tasks have no mode picker; a mode above the administrator's ceiling is refused.
       runtimeMode:
         clampManagedRuntimeMode(config?.managedPolicy, draft.runtimeMode) ?? draft.runtimeMode,
-      interactionMode: draft.task?.interactionMode ?? "default",
+      interactionMode: effectiveThreadInteractionModeForSettings(
+        draft.task?.interactionMode,
+        config?.settings,
+      ),
       ...(offersGateScripts ? { gateScript: draft.gateScript.trim() || null } : {}),
       creationSource: draft.task?.creationSource ?? "mobile",
     };

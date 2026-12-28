@@ -1,3 +1,4 @@
+import { deriveGoldStandardSlashCommandItems } from "@t3tools/client-runtime/interaction-mode";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { msg, useGT, useMessages } from "gt-react";
 import {
@@ -150,9 +151,7 @@ export function useComposerMenuItems({
   const environmentIdentities = useEnvironmentIdentities();
   const environmentMachines = useEnvironmentMachines();
   const offersMachines = useAtomValue(offersLinkedEnvironmentsAtom(environmentId));
-  const goldStandardEnabled = useAtomValue(
-    serverEnvironment.goldStandardEnabledAtom(environmentId),
-  );
+  const serverSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const workspaceEntries = useComposerPathSearch(
     {
       environmentId,
@@ -340,17 +339,16 @@ export function useComposerMenuItems({
               },
             ] as const)
           : []),
-        ...(goldStandardEnabled
-          ? ([
-              {
-                id: "slash:gold",
-                type: "slash-command",
-                command: "gold",
-                label: "/gold",
-                description: messages(GOLD_COMMAND_DESCRIPTION),
-              },
-            ] as const)
-          : []),
+        ...deriveGoldStandardSlashCommandItems({
+          settings: serverSettings,
+          item: {
+            id: "slash:gold",
+            type: "slash-command" as const,
+            command: "gold" as const,
+            label: "/gold",
+            description: messages(GOLD_COMMAND_DESCRIPTION),
+          },
+        }),
       ] satisfies ReadonlyArray<Extract<ComposerCommandItem, { type: "slash-command" }>>;
       const slashMenuSkills = getProviderSkillsForSlashMenu(
         selectedProviderSkills,

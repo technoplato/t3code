@@ -510,7 +510,7 @@ const decodeRow = Effect.fnUntraced(
       workspaceStrategy,
       modelSelection,
       runtimeMode: row.runtime_mode,
-      interactionMode: row.interaction_mode,
+      interactionMode: yield* GoldStandardGate.maskStoredInteractionMode(row.interaction_mode),
       createdBy: row.created_by,
       creationSource: row.creation_source,
       ...(row.created_from_json === null
@@ -794,6 +794,18 @@ export const layer = Layer.effect(
       return task;
     });
 
+    const hasRawStoredGoldStandardTask = (taskId: ScheduledTaskId) =>
+      sql<{ readonly present: number }>`
+        SELECT 1 AS present
+        FROM scheduled_tasks
+        WHERE task_id = ${taskId} AND interaction_mode = 'gold-standard'
+        LIMIT 1
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.map((rows) => rows.length > 0),
+        Effect.orElseSucceed(() => false),
+      );
+
     // Run transitions own run-state columns; settings saves must not overwrite them.
     // Check existence in the write so edits cannot undo concurrent deletion.
     const saveTask = (
@@ -810,7 +822,9 @@ export const layer = Layer.effect(
         readonly secretChanged: boolean;
       },
     ) =>
-      sql<{ task_id: string }>`
+      GoldStandardGate.maskStoredInteractionMode(task.interactionMode).pipe(
+        Effect.flatMap((storedInteractionMode) =>
+          sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
           task_id,
           title,
@@ -852,7 +866,7 @@ export const layer = Layer.effect(
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
-          ${task.interactionMode},
+          ${storedInteractionMode},
           ${task.createdBy},
           ${task.creationSource},
           ${task.createdFrom === undefined ? null : JSON.stringify(task.createdFrom)},
@@ -913,7 +927,8 @@ export const layer = Layer.effect(
             ELSE scheduled_tasks.webhook_secret
           END
         RETURNING task_id
-      `.pipe(
+      `,
+        ),
         Effect.mapError((cause) =>
           taskError("Could not save schedule task.", { taskId: task.id, cause }),
         ),
@@ -1734,12 +1749,17 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+        const launchGoldStandardEnabled = yield* isGoldStandardEnabled;
+        const rawStoredGoldTask =
+          !launchGoldStandardEnabled && (yield* hasRawStoredGoldStandardTask(active.id));
         const effectiveInteractionMode =
-          active.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
+          (active.interactionMode === "gold-standard" || rawStoredGoldTask) &&
+          !launchGoldStandardEnabled
             ? ("default" as const)
             : active.interactionMode;
         const goldStandardDowngraded =
-          active.interactionMode === "gold-standard" && effectiveInteractionMode === "default";
+          (active.interactionMode === "gold-standard" || rawStoredGoldTask) &&
+          effectiveInteractionMode === "default";
         const dispatch =
           boundThreadId === null
             ? yield* Effect.exit(
@@ -2374,7 +2394,12 @@ export const layer = Layer.effect(
       if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
       let effectiveSaveInteractionMode = input.interactionMode;
       if (input.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)) {
-        if (existingTask === null || existingTask.interactionMode !== "gold-standard") {
+        const existingWasRawGold =
+          existingTask !== null && (yield* hasRawStoredGoldStandardTask(existingTask.id));
+        if (
+          existingTask === null ||
+          (existingTask.interactionMode !== "gold-standard" && !existingWasRawGold)
+        ) {
           return yield* taskError(GOLD_STANDARD_DISABLED_NOTICE, { taskId: id });
         }
         effectiveSaveInteractionMode = "default";

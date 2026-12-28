@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { effectiveThreadInteractionModeForSettings } from "@t3tools/client-runtime/interaction-mode";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   DEFAULT_WEBHOOK_PROMPT,
@@ -37,7 +38,6 @@ import {
   clampManagedRuntimeMode,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts/managedPolicy";
-import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
 import {
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
@@ -745,7 +745,10 @@ function ScheduledTaskEditor(props: {
       runtimeMode:
         clampManagedRuntimeMode(config?.managedPolicy, currentDraft.runtimeMode) ??
         currentDraft.runtimeMode,
-      interactionMode: task?.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+      interactionMode: effectiveThreadInteractionModeForSettings(
+        task?.interactionMode,
+        config?.settings,
+      ),
       ...(offersGateScripts ? { gateScript: currentDraft.gateScript.trim() || null } : {}),
       creationSource: task?.creationSource ?? "mobile",
     };

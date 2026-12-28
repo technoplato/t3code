@@ -62,7 +62,6 @@ import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeFindRemovedWorktree,
@@ -514,9 +513,6 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
-    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
-      Option.some(serverSettings),
-    );
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -3159,11 +3155,6 @@ export const layer: Layer.Layer<
         status: "running",
         startedAt: run.startedAt ?? now,
       };
-      const goldStandardEnabled = yield* isGoldStandardEnabled;
-      const effectiveInteractionMode =
-        projection.thread.interactionMode === "gold-standard" && !goldStandardEnabled
-          ? ("default" as const)
-          : projection.thread.interactionMode;
       const runningAttempt: OrchestrationV2RunAttempt = {
         ...attempt,
         ...(runningProviderThread.nativeThreadRef?.nativeId == null
@@ -3173,7 +3164,7 @@ export const layer: Layer.Layer<
         startedAt: now,
         startedModes: {
           runtimeMode: projection.thread.runtimeMode,
-          interactionMode: effectiveInteractionMode,
+          interactionMode: projection.thread.interactionMode,
         },
       };
       const runningRootNode: OrchestrationV2ExecutionNode = {

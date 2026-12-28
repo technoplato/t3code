@@ -1,5 +1,6 @@
 import { useMessages, msg } from "gt-react";
 
+import { effectiveThreadInteractionModeForSettings } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -108,7 +109,10 @@ export function usePullRequestDraftThread(input: PullRequestDraftThreadInput) {
         threadId: activeDraftSession.threadId,
         createdAt: activeDraftSession.createdAt,
         runtimeMode: activeDraftSession.runtimeMode,
-        interactionMode: activeDraftSession.interactionMode,
+        interactionMode: effectiveThreadInteractionModeForSettings(
+          activeDraftSession.interactionMode,
+          settings,
+        ),
         ...input,
       });
       return activeDraftSession.threadId;

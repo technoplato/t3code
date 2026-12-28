@@ -841,6 +841,12 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
             },
           ],
         });
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET interaction_mode = 'gold-standard',
+              payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+          WHERE thread_id = ${threadId}
+        `;
 
         assert.deepStrictEqual(yield* importer.reconcileShells, {
           importedThreadCount: 1,

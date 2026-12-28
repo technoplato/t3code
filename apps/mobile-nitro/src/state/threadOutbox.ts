@@ -3,6 +3,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { provideAtomRuntime, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { effectiveThreadInteractionModeForSettings } from "@t3tools/client-runtime/interaction-mode";
 import {
   pendingThreadCreationShell,
   resolveThreadOutboxDeliveryAction,
@@ -38,7 +39,7 @@ import { unsentAttachmentsAtom, uploadAttachmentsForSend } from "./composerAttac
 import { environmentShell } from "./environments.ts";
 import { alert } from "../ui/uikit.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { environmentSession, sessionHasScope } from "./server.ts";
+import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
 import { workspaceConnections } from "./threadList.ts";
 import {
   environmentThreadShells,
@@ -364,6 +365,10 @@ async function deliver(chat: QueuedNewChat) {
     const workspace = await pullRequestWorkspace(chat, signal);
     if (workspace === null || signal.aborted) return;
     const isWorktree = workspace.workspaceMode === "worktree";
+    const interactionMode = effectiveThreadInteractionModeForSettings(
+      chat.interactionMode,
+      appAtomRegistry.get(serverEnvironment.settingsValueAtom(chat.environmentId)),
+    );
     const result = await runAtomCommand(
       appAtomRegistry,
       threadEnvironment.startTurn,
@@ -383,14 +388,14 @@ async function deliver(chat: QueuedNewChat) {
           modelSelection: chat.modelSelection,
           titleSeed: chat.title,
           runtimeMode: chat.runtimeMode,
-          interactionMode: chat.interactionMode,
+          interactionMode,
           bootstrap: {
             createThread: {
               projectId: chat.projectId,
               title: chat.title,
               modelSelection: chat.modelSelection,
               runtimeMode: chat.runtimeMode,
-              interactionMode: chat.interactionMode,
+              interactionMode,
               branch: workspace.branch,
               worktreePath: workspace.worktreePath,
               createdAt: chat.createdAt,

@@ -1158,6 +1158,12 @@ it.effect(
           },
         ],
       });
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET interaction_mode = 'gold-standard',
+            payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+        WHERE thread_id = ${threadId}
+      `;
       const told: Array<string> = [];
       const adapter = makeSnapshotAdapter((input) => {
         told.push(input.runtimePolicy.interactionMode);

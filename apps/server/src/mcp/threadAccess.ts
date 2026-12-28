@@ -31,11 +31,9 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -229,20 +227,11 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
       message: "The calling thread was not found.",
     });
   }
-  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
-    yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
-  );
-  const goldEnabled = yield* isGoldStandardEnabled;
-  const effectiveInteractionMode: ProviderInteractionMode =
-    !goldEnabled && caller.interactionMode === "gold-standard" ? "default" : caller.interactionMode;
   return {
     scope,
     threads,
-    caller:
-      effectiveInteractionMode === caller.interactionMode
-        ? caller
-        : { ...caller, interactionMode: effectiveInteractionMode },
-    limits: { runtimeMode: caller.runtimeMode, interactionMode: effectiveInteractionMode },
+    caller,
+    limits: { runtimeMode: caller.runtimeMode, interactionMode: caller.interactionMode },
   } satisfies Caller;
 });
 
@@ -262,16 +251,8 @@ export const assertTargetWithinLimits = Effect.fn("mcp.assertTargetWithinLimits"
   target: Pick<OrchestrationV2ThreadShell, "id" | "runtimeMode" | "interactionMode">,
   client?: McpInvocationContext.McpClientCaller,
 ) {
-  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
-    yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
-  );
-  const goldEnabled = yield* isGoldStandardEnabled;
-  const effectiveLimitsMode: ProviderInteractionMode =
-    !goldEnabled && limits.interactionMode === "gold-standard" ? "default" : limits.interactionMode;
-  const effectiveTargetMode: ProviderInteractionMode =
-    !goldEnabled && target.interactionMode === "gold-standard" ? "default" : target.interactionMode;
   return yield* resolveRuntimeMode(limits.runtimeMode, target.runtimeMode).pipe(
-    Effect.andThen(resolveInteractionMode(effectiveLimitsMode, effectiveTargetMode)),
+    Effect.andThen(resolveInteractionMode(limits.interactionMode, target.interactionMode)),
     Effect.asVoid,
     Effect.mapError(
       (error) =>

@@ -12,7 +12,7 @@ import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  isGoldStandardFeatureEnabled,
+  deriveGoldStandardPickerControls,
   isGoldStandardInteractionMode,
 } from "@t3tools/client-runtime/interaction-mode";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -724,7 +724,11 @@ function ThreadSettingsSessionProvider(
   const workspaceScan =
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
-  const goldStandardEnabled = isGoldStandardFeatureEnabled(settings);
+  const goldStandardControls = deriveGoldStandardPickerControls({
+    settings,
+    interactionMode: props.interactionMode,
+    onUpdateInteractionMode: props.onUpdateInteractionMode,
+  });
   const value = {
     environmentId,
     ...(providerInstanceId ? { providerInstanceId } : {}),
@@ -739,10 +743,8 @@ function ThreadSettingsSessionProvider(
     runtimeMode: compatibleRuntimeMode,
     runtimeModeChoices,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
-    interactionMode: goldStandardEnabled ? (props.interactionMode ?? "default") : "default",
-    ...(goldStandardEnabled && props.onUpdateInteractionMode
-      ? { onUpdateInteractionMode: props.onUpdateInteractionMode }
-      : {}),
+    interactionMode: goldStandardControls.interactionMode,
+    ...goldStandardControls.onUpdateInteractionModeProp,
     displayedDescriptors,
     promptTraits,
     displayedModelSelection: props.selectedModel,

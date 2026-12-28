@@ -29,6 +29,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -434,6 +435,7 @@ const makeLaptop = (
     return {
       links: Context.get(linking, PeerLinks.PeerLinks),
       sink: Context.get(core, EventSink.EventSinkV2),
+      sql: Context.get(core, SqlClient.SqlClient),
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
       handoff: Context.get(here, ThreadHandoff.ThreadHandoff),
@@ -1878,19 +1880,12 @@ it.live(
         yield* linkTo(a.links, b, "full-access");
         yield* seedThread(a, laptopRepo);
 
-        const existing = (yield* a.orchestrator.getThreadProjection(threadId)).thread;
-        yield* a.sink.write({
-          events: [
-            {
-              id: EventId.make("event:handoff-stored-gold"),
-              type: "thread.metadata-updated",
-              threadId,
-              providerInstanceId: existing.providerInstanceId,
-              occurredAt: existing.updatedAt,
-              payload: { ...existing, interactionMode: "gold-standard" },
-            },
-          ],
-        });
+        yield* a.sql`
+          UPDATE orchestration_v2_projection_threads
+          SET interaction_mode = 'gold-standard',
+              payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+          WHERE thread_id = ${threadId}
+        `;
 
         yield* a.handoff.start({ threadId, environmentId: box.environmentId });
         const after = yield* until(

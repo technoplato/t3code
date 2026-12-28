@@ -3,10 +3,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import {
-  effectiveThreadInteractionMode,
-  isGoldStandardFeatureEnabled,
-} from "@t3tools/client-runtime/interaction-mode";
+import { effectiveThreadInteractionModeForSettings } from "@t3tools/client-runtime/interaction-mode";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
@@ -179,10 +176,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     const carryInteractionMode =
       rawCarryInteractionMode === null
         ? null
-        : effectiveThreadInteractionMode(
-            rawCarryInteractionMode,
-            isGoldStandardFeatureEnabled(targetServerSettings),
-          );
+        : effectiveThreadInteractionModeForSettings(rawCarryInteractionMode, targetServerSettings);
     const project = projects.find(
       (candidate) =>
         candidate.id === projectRef.projectId &&
@@ -409,7 +403,10 @@ export function createNewThreadHandler(router: AnyRouter) {
         threadId: latestActiveDraftThread.threadId,
         createdAt: latestActiveDraftThread.createdAt,
         runtimeMode: latestActiveDraftThread.runtimeMode,
-        interactionMode: latestActiveDraftThread.interactionMode,
+        interactionMode: effectiveThreadInteractionModeForSettings(
+          latestActiveDraftThread.interactionMode,
+          targetServerSettings,
+        ),
         ...pickExplicitWorkspaceOptions(options),
       });
       seedPrompt(currentRouteTarget.draftId);

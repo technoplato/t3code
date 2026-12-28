@@ -498,11 +498,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread === undefined || Option.isNone(projections)
         ? undefined
         : yield* projections.value.getThreadShell(limited.thread.threadId).pipe(
-            Effect.map((shell) =>
-              shell?.interactionMode === "gold-standard" && !goldStandard
-                ? ("default" as const)
-                : shell?.interactionMode,
-            ),
+            Effect.map((shell) => shell?.interactionMode),
             Effect.orElseSucceed(() => undefined),
           );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);

@@ -33,8 +33,6 @@ import * as SqlError from "effect/sql/SqlError";
 
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import {
   ProviderTurnAnalytics,
   type ProviderTurnAnalyticsContext,
@@ -308,9 +306,6 @@ export const layer: Layer.Layer<
     const agentScope = yield* AgentScope;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const usageLimitResets = yield* UsageLimitResetFallback;
-    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
-      yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
-    );
     const scope = yield* Effect.scope;
     const completedTurnAnalytics = new Set<string>();
     // Events built here pass the domain schema; events assembled elsewhere (rewind retirements) do not.
@@ -652,17 +647,13 @@ export const layer: Layer.Layer<
               )
                 return [];
               const now = yield* DateTime.now;
-              const sanitizedOffered =
-                offered.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
-                  ? { ...offered, interactionMode: "default" as const }
-                  : offered;
               return [
                 yield* makeDomainEvent(input, {
                   type: existing === null ? "thread.created" : "thread.metadata-updated",
                   threadId: offered.id,
                   payload:
                     existing === null
-                      ? sanitizedOffered
+                      ? offered
                       : {
                           ...existing,
                           title: offered.title,

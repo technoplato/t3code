@@ -1,21 +1,30 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Layer from "effect/Layer";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import {
   buildGoldStandardStatusBadge,
+  buildGoldStandardStatusBadgeForSettings,
+  deriveGoldStandardChatSurface,
+  deriveGoldStandardPickerControls,
+  deriveGoldStandardSlashCommandItems,
   effectiveThreadInteractionMode,
+  effectiveThreadInteractionModeForSettings,
   isGoldStandardFeatureEnabled,
   isGoldStandardInteractionMode,
   isGoldStandardTurnUnproved,
   parseGoldStandardSlashCommand,
   parseProviderInteractionMode,
   resolveGoldStandardPromptSubmission,
+  resolveGoldStandardPromptSubmissionForSettings,
   resolveUserSendInteractionMode,
+  resolveUserSendInteractionModeForSettings,
   toggleGoldStandardInteractionMode,
+  toggleGoldStandardInteractionModeForSettings,
 } from "./interactionMode.ts";
 import { createServerEnvironmentAtoms } from "./state/server.ts";
 
@@ -199,6 +208,135 @@ describe("interactionMode shared client-runtime logic", () => {
     assert.strictEqual(effectiveThreadInteractionMode("plan", false), "plan");
     assert.strictEqual(effectiveThreadInteractionMode("default", false), "default");
     assert.strictEqual(effectiveThreadInteractionMode(null, false), "default");
+  });
+
+  it("rejects non-boolean truthy flags strictly (C4) and derives all UI controls from settings", () => {
+    for (const truthy of ["true", "false", 1, {}, []]) {
+      const coerced = truthy as unknown as boolean;
+      assert.strictEqual(effectiveThreadInteractionMode("gold-standard", coerced), "default");
+      assert.strictEqual(resolveUserSendInteractionMode("gold-standard", coerced), "default");
+      assert.strictEqual(toggleGoldStandardInteractionMode("default", coerced), "default");
+      assert.strictEqual(toggleGoldStandardInteractionMode("gold-standard", coerced), "default");
+    }
+
+    const offSettings = { goldStandardEnabled: false };
+    const onSettings = { goldStandardEnabled: true };
+    const onChange = () => {};
+    const onToggle = () => true;
+
+    assert.strictEqual(
+      effectiveThreadInteractionModeForSettings("gold-standard", offSettings),
+      "default",
+    );
+    assert.strictEqual(
+      resolveUserSendInteractionModeForSettings("gold-standard", offSettings),
+      "default",
+    );
+    assert.strictEqual(toggleGoldStandardInteractionModeForSettings("default", offSettings), "default");
+    assert.deepStrictEqual(
+      resolveGoldStandardPromptSubmissionForSettings({
+        text: "/gold",
+        currentMode: "gold-standard",
+        hasAttachmentsOrContext: false,
+        settings: offSettings,
+      }),
+      { kind: "send", text: "/gold", interactionMode: "default", modeChanged: false },
+    );
+    assert.strictEqual(
+      buildGoldStandardStatusBadgeForSettings({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        run: null,
+        settings: offSettings,
+      }).visible,
+      false,
+    );
+
+    const chatOff = deriveGoldStandardChatSurface({
+      settings: offSettings,
+      interactionMode: "gold-standard",
+      onInteractionModeChange: onChange,
+      onDesktopToggle: onToggle,
+    });
+    assert.strictEqual(chatOff.enabled, false);
+    assert.strictEqual(chatOff.interactionMode, "default");
+    assert.strictEqual(chatOff.sendInteractionMode, "default");
+    assert.strictEqual(chatOff.onInteractionModeChange, undefined);
+    assert.deepStrictEqual(chatOff.onInteractionModeChangeProp, {});
+    assert.deepStrictEqual(chatOff.handleInteractionModeChangeProp, {});
+    assert.deepStrictEqual(chatOff.desktopToggleProp, {});
+
+    const chatOn = deriveGoldStandardChatSurface({
+      settings: onSettings,
+      interactionMode: "gold-standard",
+      onInteractionModeChange: onChange,
+      onDesktopToggle: onToggle,
+    });
+    assert.strictEqual(chatOn.enabled, true);
+    assert.strictEqual(chatOn.interactionMode, "gold-standard");
+    assert.strictEqual(chatOn.sendInteractionMode, "gold-standard");
+    assert.strictEqual(chatOn.onInteractionModeChange, onChange);
+    assert.deepStrictEqual(chatOn.desktopToggleProp, { toggleGoldStandard: onToggle });
+
+    const pickerOff = deriveGoldStandardPickerControls({
+      settings: offSettings,
+      interactionMode: "gold-standard",
+      onUpdateInteractionMode: onChange,
+    });
+    assert.strictEqual(pickerOff.enabled, false);
+    assert.strictEqual(pickerOff.interactionMode, "default");
+    assert.strictEqual(pickerOff.showInteractionMode, false);
+    assert.deepStrictEqual(pickerOff.onUpdateInteractionModeProp, {});
+
+    const pickerOn = deriveGoldStandardPickerControls({
+      settings: onSettings,
+      interactionMode: "gold-standard",
+      onUpdateInteractionMode: onChange,
+    });
+    assert.strictEqual(pickerOn.enabled, true);
+    assert.strictEqual(pickerOn.interactionMode, "gold-standard");
+    assert.strictEqual(pickerOn.showInteractionMode, true);
+    assert.deepStrictEqual(pickerOn.onUpdateInteractionModeProp, {
+      onUpdateInteractionMode: onChange,
+    });
+
+    assert.deepStrictEqual(
+      deriveGoldStandardSlashCommandItems({ settings: offSettings, item: { id: "slash:gold" } }),
+      [],
+    );
+    assert.deepStrictEqual(
+      deriveGoldStandardSlashCommandItems({ settings: onSettings, item: { id: "slash:gold" } }),
+      [{ id: "slash:gold" }],
+    );
+  });
+
+  it("goldStandardThreadRun returns off without opening an RPC subscription while disabled", () => {
+    const envId = EnvironmentId.make("env:gold-sub-gate");
+    const threadId = ThreadId.make("thread:gold-sub-gate");
+    const configAtom = Atom.make<ServerConfig | null>({
+      settings: { goldStandardEnabled: false },
+    } as unknown as ServerConfig);
+    let rpcSubscriptions = 0;
+    const runtime = Object.assign(Atom.runtime(Layer.empty), {
+      atom: () => {
+        rpcSubscriptions += 1;
+        throw new Error("should not subscribe when goldStandardEnabled is false");
+      },
+    }) as unknown as Parameters<typeof createServerEnvironmentAtoms>[0];
+    const serverEnv = createServerEnvironmentAtoms(runtime, {
+      initialConfigValueAtom: () => configAtom,
+    });
+    const registry = AtomRegistry.make();
+
+    const result = registry.get(
+      serverEnv.goldStandardThreadRun({ environmentId: envId, input: { threadId } }),
+    );
+    assert.strictEqual(rpcSubscriptions, 0);
+    assert.strictEqual(AsyncResult.isSuccess(result), true);
+    if (AsyncResult.isSuccess(result)) {
+      assert.deepStrictEqual(result.value, { threadId, status: "off", summary: null });
+    }
   });
 
   it("goldStandardEnabledAtom reads false until server settings explicitly say true", () => {

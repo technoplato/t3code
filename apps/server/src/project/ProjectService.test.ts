@@ -1201,14 +1201,29 @@ it.effect(
               status: "running",
               startedAt: now,
               completedAt: null,
-              startedModes: { runtimeMode: "full-access", interactionMode: "gold-standard" },
+              startedModes: { runtimeMode: "full-access", interactionMode: "default" },
             },
           },
         ],
       });
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET interaction_mode = 'gold-standard',
+            payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+        WHERE thread_id = ${threadId}
+      `;
+      yield* sql`
+        UPDATE orchestration_v2_projection_run_attempts
+        SET payload_json = json_set(payload_json, '$.startedModes.interactionMode', 'gold-standard')
+        WHERE attempt_id = ${attemptId}
+      `;
+      const rawThreadBefore = yield* sql<{ readonly interaction_mode: string }>`
+        SELECT interaction_mode FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+      `;
+      assert.equal(rawThreadBefore[0]?.interaction_mode, "gold-standard");
       assert.equal(
         (yield* projections.getThreadProjection(threadId)).thread.interactionMode,
-        "gold-standard",
+        "default",
       );
 
       yield* service.delete({

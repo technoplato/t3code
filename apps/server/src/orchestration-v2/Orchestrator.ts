@@ -7637,11 +7637,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         createdAt: now,
       })
       .pipe(mapDispatchError(command));
-    // Never write "gold-standard" onto a forked thread while the server switch is off.
-    const targetThread: OrchestrationV2AppThread =
-      plannedTargetThread.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
-        ? { ...plannedTargetThread, interactionMode: "default" }
-        : plannedTargetThread;
+    const targetThread: OrchestrationV2AppThread = plannedTargetThread;
 
     yield* emitEvent({
       type: "thread.created",
@@ -8875,13 +8871,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const dispatchGoldStandardEnabled = yield* isGoldStandardEnabled;
     const goldStandardDowngradedFromContext =
       !dispatchGoldStandardEnabled && (yield* GoldStandardDowngradeNoticeRequested);
-    const goldStandardDowngraded =
+    const hasRawStoredGold =
       !dispatchGoldStandardEnabled &&
       (projection.thread.interactionMode === "gold-standard" ||
-        options?.goldStandardDowngraded === true);
+        (projectionStore.hasRawStoredGoldStandardMode !== undefined &&
+          (yield* projectionStore
+            .hasRawStoredGoldStandardMode(command.threadId)
+            .pipe(Effect.orElseSucceed(() => false)))));
+    const goldStandardDowngraded =
+      !dispatchGoldStandardEnabled &&
+      (hasRawStoredGold || options?.goldStandardDowngraded === true);
     const shouldEmitGoldStandardDowngradeNotice =
       goldStandardDowngraded || goldStandardDowngradedFromContext;
-    if (!dispatchGoldStandardEnabled && projection.thread.interactionMode === "gold-standard") {
+    if (!dispatchGoldStandardEnabled && hasRawStoredGold) {
       const downgradeAt = yield* DateTime.now;
       const downgradedThread: OrchestrationV2AppThread = {
         ...projection.thread,
@@ -12314,7 +12316,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         childMessageCommand,
         events,
         effects,
-        !delegateGoldEnabled && command.interactionMode === "gold-standard"
+        childThread.interactionMode !== command.interactionMode
           ? { goldStandardDowngraded: true }
           : undefined,
       );
@@ -19490,17 +19492,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     switch (command.type) {
       case "thread.create": {
         const { goldStandardDowngraded } = yield* dispatchThreadCreate(command, events);
-        const downgradeNoticeRequested =
-          !(yield* isGoldStandardEnabled) && (yield* GoldStandardDowngradeNoticeRequested);
         const initialMessage = threadCreateInitialMessage(command);
         if (initialMessage !== undefined) {
           cancelUnsettledEffects = yield* dispatchMessage(
             withoutGuestAttribution(initialMessage),
             events,
             effects,
-            goldStandardDowngraded || downgradeNoticeRequested
-              ? { goldStandardDowngraded: true }
-              : undefined,
+            goldStandardDowngraded ? { goldStandardDowngraded: true } : undefined,
           );
         }
         break;

@@ -29,7 +29,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ImportedHistory from "../orchestration-v2/importedHistory.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -156,9 +155,6 @@ const make = Effect.gen(function* () {
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
   const settingsService = yield* ServerSettings.ServerSettingsService;
-  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
-    Option.some(settingsService),
-  );
   const ceiling = settingsService.managedPolicy?.limits?.maxRuntimeMode;
   const importRecentAgentThreads = Effect.fn("importRecentAgentThreadsV2")(function* (
     input: AgentSessionImportInput,
@@ -600,11 +596,6 @@ const make = Effect.gen(function* () {
     });
     // The registry admits this open against sign-in changes, like any other open.
     const adapter = yield* registry.get(thread.modelSelection.instanceId);
-    const openGoldStandardEnabled = yield* isGoldStandardEnabled;
-    const effectiveInteractionMode =
-      thread.interactionMode === "gold-standard" && !openGoldStandardEnabled
-        ? ("default" as const)
-        : thread.interactionMode;
     const snapshot = yield* adapter
       .openSession({
         threadId: input.threadId,
@@ -612,7 +603,7 @@ const make = Effect.gen(function* () {
         modelSelection: thread.modelSelection,
         runtimePolicy: {
           runtimeMode: thread.runtimeMode,
-          interactionMode: effectiveInteractionMode,
+          interactionMode: thread.interactionMode,
           cwd: thread.worktreePath ?? input.workspaceRoot,
         },
         initialNativeThreadId: nativeThreadId,

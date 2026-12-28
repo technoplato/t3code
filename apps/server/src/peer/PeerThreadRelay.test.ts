@@ -31,6 +31,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -162,7 +163,8 @@ const serveBox = <E = never, R = never>(options?: {
     );
     const publish = (event: OrchestrationV2DomainEvent) =>
       eventSink.write({ events: [event] }).pipe(Effect.map((stored) => stored[0]!));
-    return { ...peer, publish, endStream, closed, snapshotSequence };
+    const sql = Context.get(database, SqlClient.SqlClient);
+    return { ...peer, publish, sql, endStream, closed, snapshotSequence };
   });
 
 /** A, holding the link and relaying B's threads to its own clients. */
@@ -551,13 +553,12 @@ it.effect(
     Effect.scoped(
       Effect.gen(function* () {
         const b = yield* serveBox();
-        yield* b.publish({
-          id: EventId.make("event:seed-gold-box"),
-          type: "thread.metadata-updated",
-          threadId: boxThread,
-          occurredAt: DateTime.makeUnsafe(1),
-          payload: { ...boxProjection.thread, interactionMode: "gold-standard" },
-        });
+        yield* b.sql`
+          UPDATE orchestration_v2_projection_threads
+          SET interaction_mode = 'gold-standard',
+              payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+          WHERE thread_id = ${boxThread}
+        `;
         const a = yield* makeLaptop;
         yield* linkTo(a.links, b, "read-only");
 

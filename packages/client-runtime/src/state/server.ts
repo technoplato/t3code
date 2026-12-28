@@ -6,7 +6,8 @@ import {
   thrownErrorMessage,
   withI18nMessage,
 } from "../errors/translatable.ts";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { GoldStandardThreadRunResult } from "@t3tools/contracts/goldStandard";
 import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
@@ -1547,6 +1548,34 @@ export function createServerEnvironmentAtoms<R, E>(
       ).pipe(Atom.withLabel("environment-data:server:workflows:about-everywhere")),
   );
 
+  const rawGoldStandardThreadRun = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:gold-standard:thread-run",
+    tag: WS_METHODS.goldStandardSubscribeForThread,
+  });
+  const goldStandardThreadRunByKey = Atom.family((key: string) => {
+    const split = key.indexOf("\u0000");
+    const environmentId = EnvironmentId.make(key.slice(0, split));
+    const threadId = ThreadId.make(key.slice(split + 1));
+    return Atom.make((get) => {
+      if (!get(goldStandardEnabledAtom(environmentId))) {
+        return AsyncResult.success<GoldStandardThreadRunResult>({
+          threadId,
+          status: "off",
+          summary: null,
+        });
+      }
+      return get(rawGoldStandardThreadRun({ environmentId, input: { threadId } }));
+    }).pipe(
+      Atom.withLabel(
+        `environment-data:server:gold-standard:thread-run:gated:${environmentId}:${threadId}`,
+      ),
+    );
+  });
+  const goldStandardThreadRun = (request: {
+    readonly environmentId: EnvironmentId;
+    readonly input: { readonly threadId: ThreadId };
+  }) => goldStandardThreadRunByKey(`${request.environmentId}\u0000${request.input.threadId}`);
+
   return {
     configValueAtom,
     skillMentionsAtom,
@@ -1795,10 +1824,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:home-widgets:live",
       tag: WS_METHODS.homeWidgetsSubscribe,
     }),
-    goldStandardThreadRun: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:server:gold-standard:thread-run",
-      tag: WS_METHODS.goldStandardSubscribeForThread,
-    }),
+    goldStandardThreadRun,
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
     // allow the server to reuse a recent superset scan; explicit Refresh forces a fresh scan.

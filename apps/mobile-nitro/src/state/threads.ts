@@ -6,7 +6,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { showAlert } from "../ui/uikit.ts";
 import { m } from "../i18n/messages.ts";
 import { msg } from "gt-i18n";
-import { resolveGoldStandardPromptSubmission } from "@t3tools/client-runtime/interaction-mode";
+import { resolveGoldStandardPromptSubmissionForSettings } from "@t3tools/client-runtime/interaction-mode";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
 import {
@@ -417,14 +417,11 @@ export function sendMessage(
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
   const currentInteractionMode =
     settings.interactionMode ?? thread.projection.thread.interactionMode;
-  const goldStandardEnabled = appAtomRegistry.get(
-    serverEnvironment.goldStandardEnabledAtom(input.environmentId),
-  );
-  const goldSubmission = resolveGoldStandardPromptSubmission({
+  const goldSubmission = resolveGoldStandardPromptSubmissionForSettings({
     text: input.text,
     currentMode: currentInteractionMode,
     hasAttachmentsOrContext: (input.attachments ?? []).length > 0 || input.context !== undefined,
-    goldStandardEnabled,
+    settings: appAtomRegistry.get(serverEnvironment.settingsValueAtom(input.environmentId)),
   });
   if (goldSubmission.kind === "toggle-only") {
     setComposerInteractionMode(input, goldSubmission.nextMode);

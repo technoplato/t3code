@@ -4,6 +4,7 @@ import { ScheduledTask, ScheduledTaskError } from "@t3tools/contracts/scheduledT
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import { renderWebhookPrompt, type WebhookRequest } from "./webhookTemplate.ts";
 
 function key(template: string | undefined, request: WebhookRequest): string {
@@ -111,8 +112,12 @@ export const acceptImmediateWebhookDedupe = Effect.fn(
 });
 
 const PendingTaskJson = Schema.fromJsonString(ScheduledTask);
-export const encodePendingTask = Schema.encodeEffect(PendingTaskJson);
-export const decodePendingTask = Schema.decodeUnknownEffect(PendingTaskJson);
+const encodePendingTaskRaw = Schema.encodeEffect(PendingTaskJson);
+const decodePendingTaskRaw = Schema.decodeUnknownEffect(PendingTaskJson);
+export const encodePendingTask = (task: ScheduledTask) =>
+  GoldStandardGate.maskStoredScheduledTask(task).pipe(Effect.flatMap(encodePendingTaskRaw));
+export const decodePendingTask = (json: string) =>
+  decodePendingTaskRaw(json).pipe(Effect.flatMap(GoldStandardGate.maskStoredScheduledTask));
 const PendingRequestJson = Schema.fromJsonString(
   Schema.Struct({
     method: Schema.String,
