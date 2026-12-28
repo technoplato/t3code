@@ -103,7 +103,7 @@ def run_vitest(label, cmd):
         print(f"    (+{len(file_fails) - 40} more file fails)", flush=True)
 
 
-def run_typecheck():
+def run_typecheck(save_path=None):
     env = dict(os.environ)
     env["GOMAXPROCS"] = "2"
     env["GOGC"] = "50"
@@ -123,25 +123,29 @@ def run_typecheck():
         )
     out = ANSI.sub("", proc.stdout + "\n" + proc.stderr)
     lines = [l for l in out.splitlines() if l.strip()]
-    headers = []
-    for i, l in enumerate(lines):
-        if re.search(r"^\s*×\s|Found \d+ error|error TS\d+:", l):
-            loc = ""
-            if i + 1 < len(lines) and ("╭─[" in lines[i + 1] or ",-[" in lines[i + 1]):
-                loc = " @ " + lines[i + 1].strip()
-            headers.append((l.strip() + loc)[:220])
+    if save_path:
+        with open(save_path, "w") as f:
+            f.write("\n".join(lines) + "\n")
+    # Print compact diagnostic summary (exclude timing line)
+    headers = [
+        l.strip()[:220]
+        for l in lines
+        if re.search(r"Found \d+ error|error TS\d+:|^\s*[×✖x]\s|╭─\[|,-\[|\.tsx?:\d+:\d+", l)
+    ]
     print(f"TYPECHECK exit={proc.returncode} total_lines={len(lines)} headers={len(headers)}", flush=True)
-    for h in headers[:160]:
+    for h in headers[:180]:
         print(f"    TC {h}", flush=True)
-    if len(headers) > 160:
-        print(f"    (+{len(headers) - 160} more headers)", flush=True)
-    if not headers and proc.returncode != 0:
-        for l in lines[-30:]:
-            print(f"    TC_TAIL {l[:220]}", flush=True)
+    if len(headers) > 180:
+        print(f"    (+{len(headers) - 180} more headers)", flush=True)
+    if len(headers) <= 2 and proc.returncode != 0:
+        for l in lines[:40]:
+            print(f"    TC_RAW {l[:220]}", flush=True)
+    return lines
 
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "all"
+    save_path = sys.argv[2] if len(sys.argv) > 2 else None
     head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     print(f"RUN_SUITES commit={head} mode={mode}", flush=True)
 
@@ -161,7 +165,7 @@ def main():
             run_vitest(label, cmd)
 
     if mode in ("typecheck", "all"):
-        run_typecheck()
+        run_typecheck(save_path)
 
     print("RUN_SUITES_DONE", flush=True)
     return 0

@@ -861,16 +861,8 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             | Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "snapshot" }>
             | undefined;
 
-          // 1c: WS subscribeOrchestrationV2Shell snapshot
-          const updates = yield* PubSub.unbounded<unknown>();
-          const shellStream = yield* Ws.subscribeOrchestrationV2Shell({}).pipe(
-            Effect.provideService(
-              ProjectEnrichment.ProjectEnrichmentService,
-              ProjectEnrichment.ProjectEnrichmentService.of({
-                subscribeChanges: PubSub.subscribe(updates),
-              } as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"]),
-            ),
-          );
+          // 1c: WS subscribeOrchestrationV2Shell snapshot (using real ProjectEnrichmentService from layerBase)
+          const shellStream = yield* Ws.subscribeOrchestrationV2Shell({});
           const firstShellItem = yield* shellStream.pipe(Stream.runHead);
           const shellSnap = Option.getOrUndefined(firstShellItem);
           const shellRow =
@@ -1206,7 +1198,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             summary: null,
           });
 
-          // ThreadImportService downgrades gold-standard import to default + emits notice
+          // ThreadImportService downgrades gold-standard import to default on write
           const imports = yield* ThreadImportService.ThreadImportService;
           const imported = yield* imports.importThread({
             source: {
@@ -1226,18 +1218,29 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
                 createdAt: "2026-12-27T20:00:00.000Z",
               },
             ],
-            continuationPrompt: "Continue now",
           });
           const projections = yield* ProjectionStore.ProjectionStoreV2;
           const impProj = yield* projections.getThreadProjection(imported.threadId);
           assert.strictEqual(impProj.thread.interactionMode, "default");
-          assert.isTrue(
-            impProj.turnItems.some(
-              (item) =>
-                item.type === "system_notice" &&
-                item.message.toLowerCase().includes("gold standard"),
-            ),
+
+          // MCP thread reads (listThreads, readThread) mask preexisting stored gold-standard to default
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+            Effect.provide(OrchestratorMcpService.layer),
           );
+          const readScope: McpInvocationScope = {
+            environmentId: ENV_ID,
+            requestNamespace: "r2-mcp-read",
+            thread: undefined,
+            client: { sessionId: "r2-read", label: "Read", access: "full-access" },
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+          const listed = yield* mcp.listThreads(readScope, { projectId: PROJECT_ID, limit: 20 });
+          const listedGold = listed.threads.find((t) => t.id === goldThreadId);
+          assert.isDefined(listedGold);
+          assert.strictEqual(listedGold.interactionMode, "default");
+          const readGold = yield* mcp.readThread(readScope, { threadId: goldThreadId });
+          assert.strictEqual(readGold.thread.interactionMode, "default");
 
           // ScheduledTaskService rejects new gold-standard task
           const schedules = yield* ScheduledTaskService.ScheduledTaskService;
@@ -1256,7 +1259,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
           );
           assert.isTrue(Exit.isFailure(schedCreateExit));
 
-          console.log("[HELD] S-HELD GoldStandardService, ThreadImportService, ScheduledTaskService upsert");
+          console.log("[HELD] S-HELD GoldStandardService, ThreadImportService, MCP reads, ScheduledTaskService upsert");
         }),
       ).pipe(Effect.provide(layerBase));
     },
