@@ -33,6 +33,7 @@ import {
   restartInstalledMacApp,
   scheduleDetachedMacAppRestart,
 } from "./lib/mac-app-restart.mjs";
+import { refuseHeldChanges } from "./lib/held-changes.mjs";
 import { ensurePatchedPackages, isIosProjectStale } from "./lib/patched-packages.mjs";
 
 const repoRoot = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
@@ -1480,6 +1481,7 @@ async function runDeployMode(allDevices, selectedDevices, paths, opts) {
 
 async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
   const existingState = readJsonFile(paths.statePath, { devices: {}, artifacts: {} });
+  if (!opts.skipBuild) refuseHeldChanges(repoRoot);
   const revision = resolveGitRevision();
   const buildId = `${new Date().toISOString().replace(/[:.]/g, "-")}_${revision}`;
   const selectedIds = new Set(selectedDevices.map((d) => d.id));
