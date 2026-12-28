@@ -464,6 +464,7 @@ function ChatWithOpenCommandPalette(props: { ran: string[] }) {
     threadFindActive: false,
     composerRef: {
       current: {
+        isModelPickerOpen: () => false,
         toggleModelPicker: () => props.ran.push("modelPicker"),
         openControl: (control) => props.ran.push(control),
       } as Partial<ChatComposerHandle> as ChatComposerHandle,
