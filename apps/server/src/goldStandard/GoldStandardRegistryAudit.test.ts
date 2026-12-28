@@ -1093,6 +1093,7 @@ describe("Gold Standard registry-driven leak audit", () => {
               runRpcEffect(
                 Ws.subscribeOrchestrationV2Shell({}).pipe(
                   Effect.flatMap((stream) => stream.pipe(Stream.take(1), Stream.runCollect)),
+                  Effect.scoped,
                   Effect.provide(Layer.succeedContext(servicesCtx)),
                 ),
               ),

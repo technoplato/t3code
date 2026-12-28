@@ -103,6 +103,32 @@ const preferObjectMapOverItemArray = (branches: ReadonlyArray<Json>): JsonObject
   return objectMap && itemArray ? objectMap : undefined;
 };
 
+const isDisabledGoldStandardBranch = (branch: Json): boolean =>
+  Predicate.isObject(branch) &&
+  (branch.const === "gold-standard" ||
+    (Array.isArray(branch.enum) && branch.enum.length === 1 && branch.enum[0] === "gold-standard"));
+
+/** Removes `gold-standard` from JSON Schema `enum` / `anyOf` / `oneOf` nodes while the build gate is off. */
+export const stripDisabledGoldStandardSchema = <T>(schema: T): T => {
+  if (GOLD_STANDARD_BUILD_ENABLED) return schema;
+  const walk = (node: Json): Json => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!Predicate.isObject(node)) return node;
+    const out: JsonObject = {};
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "enum" && Array.isArray(value)) {
+        out[key] = value.filter((item) => item !== "gold-standard");
+      } else if ((key === "anyOf" || key === "oneOf") && Array.isArray(value)) {
+        out[key] = value.map(walk).filter((branch) => !isDisabledGoldStandardBranch(branch));
+      } else {
+        out[key] = walk(value);
+      }
+    }
+    return out;
+  };
+  return walk(schema) as T;
+};
+
 const compact = (
   schema: Json,
   optional: boolean,
@@ -117,10 +143,6 @@ const compact = (
     if (key === "additionalProperties" && value === true) continue;
     if (SAFE_INTEGER_BOUNDS[key] === value) continue;
     if (isNonStringEnum(key, value)) continue;
-    if (!GOLD_STANDARD_BUILD_ENABLED && key === "enum" && Array.isArray(value)) {
-      result[key] = value.filter((item) => item !== "gold-standard");
-      continue;
-    }
     result[key] =
       key === "properties" && Predicate.isObject(value)
         ? Object.fromEntries(
@@ -139,19 +161,7 @@ const compact = (
   if (Array.isArray(result.anyOf)) {
     const branches = result.anyOf
       .flatMap((branch) => (isBareAnyOf(branch) ? branch.anyOf : [branch]))
-      .filter(
-        (branch) =>
-          !(optional && isNullSchema(branch)) &&
-          !isJsonStringSchema(branch) &&
-          (GOLD_STANDARD_BUILD_ENABLED ||
-            !(
-              Predicate.isObject(branch) &&
-              (branch.const === "gold-standard" ||
-                (Array.isArray(branch.enum) &&
-                  branch.enum.length === 1 &&
-                  branch.enum[0] === "gold-standard"))
-            )),
-      )
+      .filter((branch) => !(optional && isNullSchema(branch)) && !isJsonStringSchema(branch))
       .filter(
         (branch, index, all) =>
           all.findIndex((other) => JSON.stringify(other) === JSON.stringify(branch)) === index,
@@ -186,7 +196,7 @@ const advertiseNullPaths = (ast: SchemaAST.AST, path = ""): ReadonlyArray<string
  */
 export const advertisedJsonSchema = (tool: Tool.Any) => {
   const keepsNull = new Set(advertiseNullPaths(tool.parametersSchema.ast));
-  return compact(Tool.getJsonSchema(tool), false, keepsNull) as ReturnType<
-    typeof Tool.getJsonSchema
-  >;
+  return stripDisabledGoldStandardSchema(
+    compact(Tool.getJsonSchema(tool), false, keepsNull),
+  ) as ReturnType<typeof Tool.getJsonSchema>;
 };
