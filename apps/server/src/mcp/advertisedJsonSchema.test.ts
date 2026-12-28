@@ -2,7 +2,8 @@ import { expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 
-import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
+import { advertisedJsonSchema, stripDisabledGoldStandardSchema } from "./advertisedJsonSchema.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
@@ -148,4 +149,15 @@ it("advertises null for the nested model selection ids t3_thread_import accepts 
     },
     required: ["model"],
   });
+});
+
+it("strips gold-standard including top-level const via the single gate and keeps the compiled constant private", () => {
+  expect("GOLD_STANDARD_BUILD_ENABLED" in GoldStandardGate).toBe(false);
+  expect(stripDisabledGoldStandardSchema({ const: "gold-standard" }, false)).toEqual({ enum: [] });
+  expect(
+    stripDisabledGoldStandardSchema({ type: "string", enum: ["default", "plan", "gold-standard"] }, false),
+  ).toEqual({ type: "string", enum: ["default", "plan"] });
+  expect(
+    stripDisabledGoldStandardSchema({ type: "string", enum: ["default", "plan", "gold-standard"] }, true),
+  ).toEqual({ type: "string", enum: ["default", "plan", "gold-standard"] });
 });

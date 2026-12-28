@@ -57,6 +57,18 @@ describe("t3code/no-test-imports-in-shipping", () => {
   );
 
   rule.invalid(
+    "refuses FLIP2C: shipping file reaching test layer via runtime computed property names",
+    `
+      import * as G from "./goldStandard/GoldStandardGate.ts";
+      const g = G as Record<string, Record<string, (on: boolean) => unknown>>;
+      export const layerOn = g["Gold" + "StandardBuild" + "Gate"]!["layer" + "Test"]!(true);
+    `,
+    (output) => {
+      assert.match(output, /Gold Standard test-only build gate overrides/);
+    },
+  );
+
+  rule.invalid(
     "refuses re-exporting from __tests__/",
     `
       export * from "./__tests__/helper.ts";
