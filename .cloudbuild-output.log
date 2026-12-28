@@ -1,0 +1,26 @@
+SR HEAD 94872fe0236e03e27343da0fb30fb52ed8bc20ba what=focused shard= node=v22.24.0 cpus=4
+SR install exit=0
+
+Run "pnpm approve" to review the packages awaiting approval.
+Done in 15.2s using pnpm v12.26.0
+SR focused-mobile exit=0
+SR focused-mobile LOG Test Files  2 passed (2)
+SR focused-mobile LOG Tests  26 passed (26)
+SR focused-mobile LOG Duration  6.34s (transform 82%, import 12%, environment 3%, setup 1%, tests 1%)
+SR focused-mobile TOTALS suites=4 failedSuites=0 tests=26 passed=26 failed=0 pending=0 todo=0 success=true
+SR focused-mobile FAILCOUNT 0
+SR MISSING apps/web/src/components/chat/ComposerGoldStandardBanner.test.ts
+SR focused-other exit=0
+SR focused-other LOG Test Files  1 passed (1)
+SR focused-other LOG Tests  6 passed (6)
+SR focused-other LOG Duration  261ms (import 47%, transform 28%, setup 23%, tests 2%, worker 1%)
+SR focused-other TOTALS suites=2 failedSuites=0 tests=6 passed=6 failed=0 pending=0 todo=0 success=true
+SR focused-other FAILCOUNT 0
+SR MISSING apps/server/src/goldStandard/GoldStandardSwitch.test.ts
+SR focused-server exit=0
+SR focused-server LOG Test Files  10 passed (10)
+SR focused-server LOG Tests  157 passed (157)
+SR focused-server LOG Duration  48.47s (tests 67%, import 17%, transform 15%, setup 1%)
+SR focused-server TOTALS suites=30 failedSuites=0 tests=157 passed=157 failed=0 pending=0 todo=0 success=true
+SR focused-server FAILCOUNT 0
+SR DONE focused 
