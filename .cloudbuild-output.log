@@ -1,0 +1,20 @@
+SR HEAD 94872fe0236e03e27343da0fb30fb52ed8bc20ba what=server shard=4/4 node=v22.24.0 cpus=4
+SR install exit=0
+
+Run "pnpm approve" to review the packages awaiting approval.
+Done in 14.6s using pnpm v12.26.0
+SR server-4of4 exit=1
+SR server-4of4 LOG Test Files  5 failed | 145 passed (150)
+SR server-4of4 LOG Tests  8 failed | 1766 passed | 16 skipped (1790)
+SR server-4of4 LOG Duration  513.74s (tests 81%, import 14%, transform 4%, setup 1%)
+SR server-4of4 TOTALS suites=316 failedSuites=6 tests=1790 passed=1766 failed=8 pending=16 todo=0 success=false
+SR server-4of4 FAIL apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts :: records a new thread and delegates work without reading the parent's history :: TypeError: statement.stat is not a function
+SR server-4of4 FAIL apps/server/src/peer/PeerLinks.test.ts :: reaches a peer by host name while unseen slow names are held and more names queue :: OrchestratorMcpFailure: The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. The call did not run there.
+SR server-4of4 FAIL apps/server/src/peer/PeerLinks.test.ts :: reaches a peer saved under a host name while other peers' names do not resolve :: OrchestratorMcpFailure: The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. The call did not run there.
+SR server-4of4 FAIL apps/server/src/provider/ProviderInstanceRegistry.test.ts :: ProviderInstanceRegistry — multi-instance codex slice scopes Claude's one-probe fallback to the logged-in organization :: AssertionError: expected { displayName: 'Claude', …(20) } to match object { status: 'warning', …(2) }
+SR server-4of4 FAIL apps/server/src/storageCleanup.test.ts :: removes a task folder's clean worktrees and keeps the one with uncommitted work :: AssertionError: expected [ { kind: 'worktree', …(8) }, …(1) ] to deeply equal [ ObjectContaining{…}, …(1) ]
+SR server-4of4 FAIL apps/server/src/workflows/WorkflowRuntime.test.ts :: a file loads again with the current version of the helpers it imports :: AssertionError: file:///home/user/t3code/apps/server/src/serviceLauncher.ts:705
+SR server-4of4 FAIL apps/server/src/workflows/WorkflowRuntime.test.ts :: a file without imports or exports loads again after it changes :: AssertionError: file:///home/user/t3code/apps/server/src/serviceLauncher.ts:705
+SR server-4of4 FAIL apps/server/src/workflows/WorkflowRuntime.test.ts :: a load that cannot find a helper counts it among the files it imports :: AssertionError: file:///home/user/t3code/apps/server/src/serviceLauncher.ts:705
+SR server-4of4 FAILCOUNT 8
+SR DONE server 4/4
