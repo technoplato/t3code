@@ -7505,8 +7505,10 @@ it.live(
             AuthOrchestrationOperateScope,
             AuthOrchestrationReadScope,
             AuthSettingsWriteScope,
-            AuthSessionId,
           } = yield* Effect.promise(() => import("@t3tools/contracts/auth"));
+          const { AuthSessionId } = yield* Effect.promise(
+            () => import("@t3tools/contracts/baseSchemas"),
+          );
           const { ORCHESTRATION_V2_WS_METHODS } = yield* Effect.promise(
             () => import("@t3tools/contracts/orchestrationDispatch"),
           );
