@@ -7514,6 +7514,9 @@ it.live(
           );
           const Ws = yield* Effect.promise(() => import("../ws.ts"));
           const RpcAuthorization = yield* Effect.promise(() => import("../auth/RpcAuthorization.ts"));
+          const RpcInstrumentation = yield* Effect.promise(
+            () => import("../observability/RpcInstrumentation.ts"),
+          );
           const ThreadLaunchService = yield* Effect.promise(
             () => import("./ThreadLaunchService.ts"),
           );
@@ -7562,6 +7565,12 @@ it.live(
           }).pipe(
             Layer.provide(wsDispatchDeps),
             Layer.merge(RpcAuthorization.layer(wsScopes)),
+            Layer.merge(
+              RpcInstrumentation.makeRpcInstrumentationLayer({
+                userAgent: "sr4313-attack",
+                surface: "web",
+              }),
+            ),
           );
           const wsClient = yield* RpcTest.makeClient(Ws.OrchestrationDispatchWsRpcGroup).pipe(
             Effect.provide(wsRpcLayer),
