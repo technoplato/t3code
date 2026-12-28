@@ -7933,9 +7933,9 @@ it.effect(
     }),
 );
 
-// ---- Review attack tests for #4313 stage 1, reviewer fable3. Scratch branch only, never merge.
-// A passing test means the attack failed. Lines starting SR4313F3 are evidence.
+// Verbatim stage-1 stored-value regression suite from independent review.
 const sr4313f3Evidence = (label: string, value: unknown) => {
+  // oxlint-disable-next-line effecttsgo/global-console -- verbatim reviewer evidence logger
   console.log(`SR4313F3 ${label} ${JSON.stringify(value)}`);
 };
 

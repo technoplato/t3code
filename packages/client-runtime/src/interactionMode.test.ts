@@ -232,7 +232,10 @@ describe("interactionMode shared client-runtime logic", () => {
       resolveUserSendInteractionModeForSettings("gold-standard", offSettings),
       "default",
     );
-    assert.strictEqual(toggleGoldStandardInteractionModeForSettings("default", offSettings), "default");
+    assert.strictEqual(
+      toggleGoldStandardInteractionModeForSettings("default", offSettings),
+      "default",
+    );
     assert.deepStrictEqual(
       resolveGoldStandardPromptSubmissionForSettings({
         text: "/gold",

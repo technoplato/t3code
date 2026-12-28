@@ -6,7 +6,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  AuthSettingsReadScope,
+  AuthSettingsWriteScope,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts/auth";
 import {
@@ -42,7 +42,7 @@ import {
   PEER_LINK_THREAD_ITEM_ROUTE,
   PEER_LINK_THREAD_STREAM_ROUTE,
 } from "@t3tools/contracts/peerLink";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -54,7 +54,6 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
@@ -149,8 +148,8 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as RpcInstrumentation from "../observability/RpcInstrumentation.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { ThreadShareService } from "../share/ThreadShareService.ts";
 import * as SourceControlBuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -183,8 +182,10 @@ const CHILD_THREAD_ID = ThreadId.make("thread:gold-reg-child");
 const PLAN_CALLER_ID = ThreadId.make("thread:gold-reg-plan-caller");
 const LEGACY_THREAD_ID = ThreadId.make("thread:gold-reg-legacy");
 const RUN_ID = RunId.make("run:gold-reg-root");
+const PLAN_RUN_ID = RunId.make("run:gold-reg-plan");
 const ATTEMPT_ID = RunAttemptId.make("attempt:gold-reg-root");
 const NODE_ID = NodeId.make("node:gold-reg-root");
+const PLAN_NODE_ID = NodeId.make("node:gold-reg-plan");
 const CHILD_NODE_ID = NodeId.make("node:gold-reg-child");
 const ITEM_ID = TurnItemId.make("item:gold-reg-root");
 const PROVIDER_THREAD_ID = ProviderThreadId.make("pt:gold-reg-root");
@@ -250,17 +251,6 @@ const layerCloudManagedEndpointRuntime = Layer.succeed(
     tunnelWanted: Stream.empty,
     withLinkStateLock: (effect) => effect,
   }),
-);
-
-const layerNoopThreadShare = Layer.succeed(
-  ThreadShareService,
-  ThreadShareService.of({
-    publish: () => Effect.die("unused"),
-    list: () => Effect.succeed({ shares: [] }),
-    update: () => Effect.die("unused"),
-    revoke: () => Effect.die("unused"),
-    feedback: () => Effect.succeed({ items: [] }),
-  } as unknown as ThreadShareService["Service"]),
 );
 
 const layerPeerLinkAuth = Layer.succeed(
@@ -406,7 +396,6 @@ describe("Gold Standard registry-driven leak audit", () => {
             ProjectionStoreV2.layer,
             PendingSettleScripts.layer,
             ThreadSearch.layer,
-            layerNoopThreadShare,
             PreviewManager.layer,
             PreviewBrowser.layer,
             PreviewAutomationBroker.layer,
@@ -606,7 +595,7 @@ describe("Gold Standard registry-driven leak audit", () => {
                 runId: RUN_ID,
                 providerInstanceId: CODEX,
                 occurredAt: NOW,
-                payload: makeRun(RUN_ID, THREAD_ID, NOW, {
+                payload: makeRun(THREAD_ID, RUN_ID, NOW, {
                   providerInstanceId: CODEX,
                   modelSelection: MODEL,
                   rootNodeId: NODE_ID,
@@ -649,13 +638,19 @@ describe("Gold Standard registry-driven leak audit", () => {
                   id: ITEM_ID,
                   threadId: THREAD_ID,
                   runId: RUN_ID,
-                  runAttemptId: ATTEMPT_ID,
                   nodeId: NODE_ID,
+                  providerThreadId: PROVIDER_THREAD_ID,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
                   ordinal: 1,
-                  type: "assistant_message",
-                  text: "Audit assistant message",
-                  streaming: false,
-                  createdAt: NOW,
+                  type: "command_execution",
+                  status: "completed",
+                  title: "Audit check",
+                  input: "echo audit",
+                  output: "Audit command output",
+                  startedAt: NOW,
+                  completedAt: NOW,
                   updatedAt: NOW,
                 },
               },
@@ -666,6 +661,20 @@ describe("Gold Standard registry-driven leak audit", () => {
                 providerInstanceId: CODEX,
                 occurredAt: NOW,
                 payload: planCallerThread,
+              },
+              {
+                id: EventId.make("audit:plan-run"),
+                type: "run.created",
+                threadId: PLAN_CALLER_ID,
+                runId: PLAN_RUN_ID,
+                providerInstanceId: CODEX,
+                occurredAt: NOW,
+                payload: makeRun(PLAN_CALLER_ID, PLAN_RUN_ID, NOW, {
+                  providerInstanceId: CODEX,
+                  modelSelection: MODEL,
+                  rootNodeId: PLAN_NODE_ID,
+                  status: "running",
+                }),
               },
               {
                 id: EventId.make("audit:child-thread"),
@@ -679,17 +688,29 @@ describe("Gold Standard registry-driven leak audit", () => {
                 id: EventId.make("audit:child-subagent"),
                 type: "subagent.updated",
                 threadId: PLAN_CALLER_ID,
+                runId: PLAN_RUN_ID,
+                nodeId: CHILD_NODE_ID,
                 providerInstanceId: CODEX,
                 occurredAt: NOW,
                 payload: {
                   id: CHILD_NODE_ID,
-                  parentThreadId: PLAN_CALLER_ID,
+                  threadId: PLAN_CALLER_ID,
+                  runId: PLAN_RUN_ID,
+                  parentNodeId: PLAN_NODE_ID,
+                  origin: "app_owned",
+                  createdBy: "agent",
+                  driver: ProviderDriverKind.make("codex"),
+                  providerInstanceId: CODEX,
+                  providerThreadId: null,
                   childThreadId: CHILD_THREAD_ID,
-                  ownership: "app_owned",
-                  role: "general",
+                  nativeTaskRef: null,
+                  prompt: "Audited child prompt",
                   title: "Audited child",
+                  model: "gpt-5.4",
+                  result: null,
                   status: "running",
-                  createdAt: NOW,
+                  startedAt: NOW,
+                  completedAt: null,
                   updatedAt: NOW,
                 },
               },
@@ -815,7 +836,7 @@ describe("Gold Standard registry-driven leak audit", () => {
                       scopes: new Set<AuthEnvironmentScope>([
                         AuthOrchestrationReadScope,
                         AuthOrchestrationOperateScope,
-                        AuthSettingsReadScope,
+                        AuthSettingsWriteScope,
                       ]),
                     }),
                   ),
@@ -829,7 +850,10 @@ describe("Gold Standard registry-driven leak audit", () => {
           yield* HttpRouter.serve(layerMountedHttp, {
             disableListenLog: true,
             disableLogger: true,
-          }).pipe(Layer.build);
+          }).pipe(
+            Layer.provide(Layer.mergeAll(layerPeerLinkAuth, Layer.succeedContext(servicesCtx))),
+            Layer.build,
+          );
 
           const rawHttpClient = yield* HttpClient.HttpClient;
 
@@ -885,7 +909,7 @@ describe("Gold Standard registry-driven leak audit", () => {
                   res.text.pipe(Effect.map((text) => ({ status: res.status, text }))),
                 ),
                 Effect.timeoutOption(Duration.millis(1500)),
-                Effect.catch((err) => Effect.succeed(Option.some({ status: 0, text: String(err) }))),
+                Effect.catch((err) => Effect.succeedSome({ status: 0, text: String(err) })),
               );
 
           const listedToolsResp = yield* callMcpJsonRpc(rootToken, 1, "tools/list", {});
@@ -972,22 +996,37 @@ describe("Gold Standard registry-driven leak audit", () => {
           // ── 4. Registry B: WebSocket RPCs (walked dynamically from WsRpcGroup.requests) ──
           const allWsTags = Array.from(WsRpcGroup.requests.keys());
           const readRpcClient = yield* RpcTest.makeClient(Ws.OrchestrationReadWsRpcGroup).pipe(
-            Effect.provide(Ws.layerOrchestrationReadWsRpc),
             Effect.provide(
-              RpcAuthorization.layer([
-                AuthOrchestrationReadScope,
-                AuthOrchestrationOperateScope,
-              ]),
+              Layer.mergeAll(
+                Ws.layerOrchestrationReadWsRpc,
+                RpcAuthorization.layer([
+                  AuthOrchestrationReadScope,
+                  AuthOrchestrationOperateScope,
+                ]),
+                RpcInstrumentation.makeRpcInstrumentationLayer({
+                  userAgent: undefined,
+                  surface: undefined,
+                }),
+              ).pipe(Layer.provide(Layer.succeedContext(servicesCtx))),
             ),
-            Effect.provide(Layer.succeedContext(servicesCtx)),
           );
           const goldWsHandlers = Ws.makeGoldStandardWsRpcHandlers(Option.some(goldSvc));
 
           const wsCalled: Array<string> = [];
           const wsUnreachableByPrefix = new Map<string, number>();
 
+          type WsProbeOutcome = { readonly failed: boolean; readonly output: unknown };
+          const runRpcEffect = <A, E>(eff: Effect.Effect<A, E>): Effect.Effect<WsProbeOutcome> =>
+            eff.pipe(
+              Effect.timeoutOption(Duration.millis(2000)),
+              Effect.matchCause({
+                onFailure: (cause) => ({ failed: true, output: String(cause) }),
+                onSuccess: (output) => ({ failed: false, output }),
+              }),
+            );
+
           // Dynamic invoker for EVERY RPC registered in Ws.OrchestrationReadWsRpcGroup (zero hardcoded list).
-          const dynamicReadRpcInvokers: Record<string, () => Effect.Effect<unknown, unknown>> = {};
+          const dynamicReadRpcInvokers: Record<string, () => Effect.Effect<WsProbeOutcome>> = {};
           const dynamicReadSeed = {
             threadId: THREAD_ID,
             projectId: PROJECT_ID,
@@ -998,69 +1037,81 @@ describe("Gold Standard registry-driven leak audit", () => {
           for (const rpc of Ws.OrchestrationReadWsRpcGroup.requests.values()) {
             const tag = rpc._tag;
             const callClient = (
-              readRpcClient as unknown as Record<string, (input: unknown) => unknown>
+              readRpcClient as unknown as Record<
+                string,
+                (input: unknown) => Effect.Effect<unknown, Error> | Stream.Stream<unknown, Error>
+              >
             )[tag];
             if (typeof callClient !== "function") continue;
-            const isStream = "stream" in rpc && (rpc as { readonly stream?: boolean }).stream === true;
+            const isStream =
+              "stream" in rpc && (rpc as { readonly stream?: boolean }).stream === true;
             dynamicReadRpcInvokers[tag] = () => {
               const out = callClient(dynamicReadSeed);
-              return isStream
-                ? (out as Stream.Stream<unknown, unknown>).pipe(Stream.take(1), Stream.runCollect)
-                : (out as Effect.Effect<unknown, unknown>);
+              const eff: Effect.Effect<unknown, Error> = isStream
+                ? (out as Stream.Stream<unknown, Error>).pipe(Stream.take(1), Stream.runCollect)
+                : (out as Effect.Effect<unknown, Error>);
+              return runRpcEffect(eff);
             };
           }
 
-          const directWsInvokers: Record<string, () => Effect.Effect<unknown, unknown>> = {
+          const directWsInvokers: Record<string, () => Effect.Effect<WsProbeOutcome>> = {
             ...dynamicReadRpcInvokers,
             [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: () =>
-              threads.readShellSnapshot({ location: "archive" }).pipe(Effect.flatten),
+              runRpcEffect(threads.readShellSnapshot({ location: "archive" }).pipe(Effect.flatten)),
             [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: () =>
-              threads.getThreadLinkMetadata([THREAD_ID]),
+              runRpcEffect(threads.getThreadLinkMetadata([THREAD_ID])),
             [ORCHESTRATION_V2_WS_METHODS.searchThreads]: () =>
-              threadSearch.search({
-                query: TrimmedString.make("Audited"),
-                limit: 20,
-                projectIds: [PROJECT_ID],
-              }),
+              runRpcEffect(
+                threadSearch.search({
+                  query: TrimmedString.make("Audited"),
+                  limit: 20,
+                  projectIds: [PROJECT_ID],
+                }),
+              ),
             [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: () =>
-              Effect.gen(function* () {
-                const refusalRef = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
-                const exitNarrow = yield* orchestrator
-                  .dispatch({
-                    type: "thread.metadata.update",
-                    commandId: CommandId.make("audit:narrow-refusal"),
-                    threadId: THREAD_ID,
-                    title: "Should refuse above mode limit",
-                  })
-                  .pipe(
-                    Effect.provideService(DispatchModeLimit, {
-                      runtimeMode: "approval-required",
-                      interactionMode: "default",
-                      refused: refusalRef,
-                    }),
-                    Effect.exit,
-                  );
-                const exitSetGold = yield* orchestrator
-                  .dispatch({
-                    type: "thread.interaction-mode.set",
-                    commandId: CommandId.make("audit:set-gold-refusal"),
-                    threadId: THREAD_ID,
-                    interactionMode: "gold-standard",
-                  })
-                  .pipe(Effect.exit);
-                const refused = yield* Ref.get(refusalRef);
-                return { exitNarrow, exitSetGold, refused };
-              }),
-            [WS_METHODS.scheduledTasksList]: () => schedules.list(),
+              runRpcEffect(
+                Effect.gen(function* () {
+                  const refusalRef = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
+                  const exitNarrow = yield* orchestrator
+                    .dispatch({
+                      type: "thread.metadata.update",
+                      commandId: CommandId.make("audit:narrow-refusal"),
+                      threadId: THREAD_ID,
+                      title: "Should refuse above mode limit",
+                    })
+                    .pipe(
+                      Effect.provideService(DispatchModeLimit, {
+                        runtimeMode: "approval-required",
+                        interactionMode: "default",
+                        refused: refusalRef,
+                      }),
+                      Effect.exit,
+                    );
+                  const exitSetGold = yield* orchestrator
+                    .dispatch({
+                      type: "thread.interaction-mode.set",
+                      commandId: CommandId.make("audit:set-gold-refusal"),
+                      threadId: THREAD_ID,
+                      interactionMode: "gold-standard",
+                    })
+                    .pipe(Effect.exit);
+                  const refused = yield* Ref.get(refusalRef);
+                  return { exitNarrow, exitSetGold, refused };
+                }),
+              ),
             [WS_METHODS.scheduledTasksSubscribe]: () =>
-              schedules.subscribeList().pipe(Stream.take(1), Stream.runCollect),
-            [WS_METHODS.serverGetSettings]: () => settingsSvc.getSettings,
+              runRpcEffect(schedules.subscribeList().pipe(Stream.take(1), Stream.runCollect)),
+            [WS_METHODS.serverGetSettings]: () => runRpcEffect(settingsSvc.getSettings),
             [WS_METHODS.goldStandardGetForThread]: () =>
-              goldWsHandlers[WS_METHODS.goldStandardGetForThread]({ threadId: THREAD_ID }),
+              runRpcEffect(
+                goldWsHandlers[WS_METHODS.goldStandardGetForThread]({ threadId: THREAD_ID }),
+              ),
             [WS_METHODS.goldStandardSubscribeForThread]: () =>
-              goldWsHandlers[WS_METHODS.goldStandardSubscribeForThread]({
-                threadId: THREAD_ID,
-              }).pipe(Stream.take(1), Stream.runCollect),
+              runRpcEffect(
+                goldWsHandlers[WS_METHODS.goldStandardSubscribeForThread]({
+                  threadId: THREAD_ID,
+                }).pipe(Stream.take(1), Stream.runCollect),
+              ),
           };
 
           for (const tag of allWsTags) {
@@ -1071,13 +1122,13 @@ describe("Gold Standard registry-driven leak audit", () => {
               continue;
             }
             wsCalled.push(tag);
-            const exit = yield* invoker().pipe(
-              Effect.timeoutOption(Duration.millis(2000)),
-              Effect.exit,
-            );
-            inspectOutput(`ws:${tag}`, exit);
-            if (Exit.isFailure(exit)) {
-              capturedRefusals.push({ source: `ws:${tag}`, text: String(exit.cause).slice(0, 200) });
+            const outcome = yield* invoker();
+            inspectOutput(`ws:${tag}`, outcome.output);
+            if (outcome.failed) {
+              capturedRefusals.push({
+                source: `ws:${tag}`,
+                text: String(outcome.output).slice(0, 200),
+              });
             }
           }
 
@@ -1124,7 +1175,7 @@ describe("Gold Standard registry-driven leak audit", () => {
                 ),
                 Effect.timeoutOption(Duration.millis(1500)),
                 Effect.catch((err) =>
-                  Effect.succeed(Option.some({ status: 0, headers: {}, body: String(err) })),
+                  Effect.succeedSome({ status: 0, headers: {}, body: String(err) }),
                 ),
               );
               httpCalled.push(`${endpoint.method} ${endpoint.path}`);
@@ -1172,7 +1223,7 @@ describe("Gold Standard registry-driven leak audit", () => {
                   : response.text,
               ),
               Effect.timeoutOption(Duration.millis(1500)),
-              Effect.catch((err) => Effect.succeed(Option.some(String(err)))),
+              Effect.catch((err) => Effect.succeedSome(String(err))),
             );
             if (Option.isSome(peerOut)) {
               inspectOutput(`http:peer:${peerRoute.route}`, peerOut.value);
@@ -1202,7 +1253,7 @@ describe("Gold Standard registry-driven leak audit", () => {
             refusalsCaptured: capturedRefusals.length,
             leaksFound: leaks.length,
           };
-          console.log(`[GOLD_REGISTRY_AUDIT] ${JSON.stringify(auditSummary)}`);
+          yield* Effect.log(`[GOLD_REGISTRY_AUDIT] ${JSON.stringify(auditSummary)}`);
 
           assert.isAbove(capturedTelemetry.length, 0);
           assert.isAbove(capturedRefusals.length, 0);

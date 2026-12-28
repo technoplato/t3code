@@ -424,9 +424,10 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         class ForgedBuildGate extends Context.Service<
           ForgedBuildGate,
           { readonly enabled: boolean }
+          // oxlint-disable-next-line effecttsgo/deterministic-keys -- intentionally forges GoldStandardBuildGate key to verify runtime brand check
         >()("t3/goldStandard/GoldStandardGate/GoldStandardBuildGate") {}
         const enabled = yield* GoldStandardGate.isGoldStandardBuildEnabled.pipe(
-          Effect.provide(Layer.succeed(ForgedBuildGate, { enabled: true })),
+          Effect.provideService(ForgedBuildGate, { enabled: true }),
         );
         assert.strictEqual(enabled, false);
       }),
@@ -533,12 +534,48 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           WHERE attempt_id = ${attemptId}
         `;
 
-        const readEvents = yield* eventStore
-          .readAgentEvents(threadId, 0)
-          .pipe(Stream.runCollect);
-        assert.isFalse(JSON.stringify(Array.from(readEvents)).includes("gold-standard"));
-        const caughtUp = yield* eventStore.catchUpApplicationEvents({ afterSequence: 0 });
-        assert.isFalse(JSON.stringify(caughtUp.events).includes("gold-standard"));
+        const readEvents = Array.from(
+          yield* eventStore
+            .readAgentEvents({ threadId, afterSequence: 0 })
+            .pipe(Stream.runCollect),
+        );
+        assert.isAbove(readEvents.length, 0);
+        assert.isFalse(JSON.stringify(readEvents).includes("gold-standard"));
+        const caughtUp = Array.from(
+          yield* eventStore
+            .readApplicationEvents({ afterSequence: 0, throughSequence: 100 })
+            .pipe(Stream.runCollect),
+        );
+        assert.isAbove(caughtUp.length, 0);
+        assert.isFalse(JSON.stringify(caughtUp).includes("gold-standard"));
+        const firstThreadEvent = caughtUp.find((event) => event.type === "thread.created");
+        assert.isDefined(firstThreadEvent);
+        if (firstThreadEvent !== undefined) {
+          const latestSeq = yield* eventStore.latestApplicationSequence;
+          const liveEvents = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const pull = yield* Stream.toPull(
+                eventStore.streamApplicationEvents({ afterSequence: 0 }),
+              );
+              const replayed = yield* pull;
+              assert.isAbove(replayed.length, 0);
+              assert.isFalse(JSON.stringify(replayed).includes("gold-standard"));
+              yield* eventStore.publishCommitted([
+                {
+                  ...firstThreadEvent,
+                  sequence: latestSeq + 1,
+                  payload: {
+                    ...firstThreadEvent.payload,
+                    interactionMode: "gold-standard",
+                  },
+                },
+              ]);
+              return yield* pull;
+            }),
+          );
+          assert.isAbove(liveEvents.length, 0);
+          assert.isFalse(JSON.stringify(liveEvents).includes("gold-standard"));
+        }
 
         const proj = yield* projections.getThreadProjection(threadId);
         assert.strictEqual(proj.thread.interactionMode, "default");
@@ -570,7 +607,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           updatedAt: NOW,
           nextRunAt: null,
           lastRunAt: null,
-          lastRunStatus: "idle",
+          lastRunStatus: "never",
           lastRunError: null,
           runCount: 0,
         };

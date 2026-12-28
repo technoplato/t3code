@@ -14,7 +14,9 @@ import { type EnvironmentId, CommandId, MessageId, ThreadId } from "@t3tools/con
 import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import type { ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { resolveGoldStandardPromptSubmissionForSettings } from "@t3tools/client-runtime/interaction-mode";
+import {
+  resolveGoldStandardPromptSubmissionForSettings,
+} from "@t3tools/client-runtime/interaction-mode";
 import {
   type ProviderInteractionMode,
   type RuntimeMode,

@@ -23,9 +23,7 @@ interface GoldStandardStatusCardProps {
 export function GoldStandardStatusCard(props: GoldStandardStatusCardProps) {
   const m = useMessages();
   const theme = useTheme();
-  const settings = useAtomValue(
-    serverEnvironment.settingsValueAtom(props.threadRef.environmentId),
-  );
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.threadRef.environmentId));
   const draftMode = useAtomValue(composerSettingsAtom(props.threadRef)).interactionMode;
   const interactionMode = draftMode ?? props.shellInteractionMode;
   const result = useAtomValue(

@@ -2135,11 +2135,6 @@ const overlayThreadUpdatedAt = <T extends { readonly updatedAt: DateTime.Utc }>(
     : { ...thread, updatedAt };
 };
 
-const decodeThreadRowRaw = (row: ThreadPayloadRow) =>
-  decodeThreadPayloadRaw(row.payload_json).pipe(
-    Effect.map((thread) => overlayThreadUpdatedAt(thread, row.updated_at)),
-  );
-
 const decodePullRequestThreadRow = (row: ThreadPayloadRow) =>
   decodePullRequestThread(row.payload_json).pipe(
     Effect.map((thread) => overlayThreadUpdatedAt(thread, row.updated_at)),
@@ -3176,26 +3171,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
     const storedModes = yield* GoldStandardGate.makeStoredInteractionModeCodec;
+    const rawGoldThreadIds = new Set<ThreadId>();
+    const trackRawThread = (thread: OrchestrationV2AppThread) => {
+      if (thread.interactionMode === "gold-standard") rawGoldThreadIds.add(thread.id);
+      else rawGoldThreadIds.delete(thread.id);
+      return storedModes.maskThread(thread);
+    };
     const decodeThreadPayload = (json: string) =>
-      decodeThreadPayloadRaw(json).pipe(Effect.map(storedModes.maskThread));
+      decodeThreadPayloadRaw(json).pipe(Effect.map(trackRawThread));
     const decodeThreadRow = (row: ThreadPayloadRow) =>
-      decodeThreadRowRaw(row).pipe(Effect.map(storedModes.maskThread));
+      decodeThreadPayload(row.payload_json).pipe(
+        Effect.map((thread) => overlayThreadUpdatedAt(thread, row.updated_at)),
+      );
     const decodeRunAttemptPayload = (json: string) =>
       decodeRunAttemptPayloadRaw(json).pipe(Effect.map(storedModes.maskAttempt));
     const hasRawStoredGoldStandardMode = (threadId: ThreadId) =>
-      sql<{ readonly present: number }>`
-        SELECT 1 AS present
-        FROM orchestration_v2_projection_threads
-        WHERE thread_id = ${threadId}
-          AND (
-            interaction_mode = 'gold-standard'
-            OR json_extract(payload_json, '$.interactionMode') = 'gold-standard'
-          )
-        LIMIT 1
-      `.pipe(
-        Effect.map((rows) => rows.length > 0),
-        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
-      );
+      Effect.sync(() => rawGoldThreadIds.has(threadId));
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -15325,7 +15316,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       searchThreadStream,
       getThreadAttachmentIds: readOnReader(getThreadAttachmentIds),
       isRunShownByLiveFork: readOnReader(isRunShownByLiveFork),
-      hasRawStoredGoldStandardMode: readOnReader(hasRawStoredGoldStandardMode),
+      hasRawStoredGoldStandardMode,
     } satisfies ProjectionStoreV2Shape;
   }),
 );

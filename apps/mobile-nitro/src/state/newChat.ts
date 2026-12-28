@@ -348,7 +348,8 @@ export async function startNewChat(input: {
   readonly tracksGitRepositories: boolean;
 }): Promise<
   | { readonly failure: string; readonly discardDraft?: boolean }
-  | { readonly failure: null; readonly queued: boolean }
+  | { readonly failure: null; readonly queued: false; readonly toggledOnly: true }
+  | { readonly failure: null; readonly queued: boolean; readonly titleText: string }
 > {
   const { draft, text } = input;
   if (draft.environmentId === null || draft.projectId === null) {

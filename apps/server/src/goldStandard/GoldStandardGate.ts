@@ -45,9 +45,10 @@ function maskGoldStandardMode<T extends string>(mode: T, buildEnabled: boolean):
   return buildEnabled !== true && mode === "gold-standard" ? ("default" as T) : mode;
 }
 
-function maskStoredThreadValue<
-  T extends { readonly interactionMode: ProviderInteractionMode },
->(thread: T, buildEnabled: boolean): T {
+function maskStoredThreadValue<T extends { readonly interactionMode: ProviderInteractionMode }>(
+  thread: T,
+  buildEnabled: boolean,
+): T {
   if (buildEnabled === true || thread.interactionMode !== "gold-standard") return thread;
   return { ...thread, interactionMode: "default" as const };
 }
