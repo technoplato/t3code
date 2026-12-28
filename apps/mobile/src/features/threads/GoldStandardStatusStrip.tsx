@@ -13,19 +13,41 @@ import { AppText } from "../../components/ui/AppText";
 import { serverEnvironment } from "../../state/server";
 import { useComposerDraftSettings } from "../../state/use-composer-drafts";
 
-/** Compact Gold Standard mode & live verification status strip above the Mobile composer (A3, B15). */
-export function GoldStandardStatusStrip(props: {
+interface GoldStandardStatusStripProps {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly threadKey: string;
   readonly threadInteractionMode: ProviderInteractionMode;
   readonly isRunning: boolean;
   readonly hasAssistantReply: boolean;
-}) {
-  const m = useMessages();
+}
+
+/** Compact Gold Standard mode & live verification status strip above the Mobile composer (A3, B15). */
+export function GoldStandardStatusStrip(props: GoldStandardStatusStripProps) {
   const goldStandardEnabled = useAtomValue(
     serverEnvironment.goldStandardEnabledAtom(props.environmentId),
   );
+  if (!goldStandardEnabled) {
+    const disabledNotice = goldStandardDisabledFallbackNotice({
+      storedInteractionMode: props.threadInteractionMode,
+      goldStandardEnabled,
+    });
+    if (disabledNotice === null) return null;
+    return (
+      <View className="mx-4 mb-2 px-1">
+        <AppText textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
+          {disabledNotice}
+        </AppText>
+      </View>
+    );
+  }
+  return <GoldStandardStatusStripActive {...props} goldStandardEnabled={goldStandardEnabled} />;
+}
+
+function GoldStandardStatusStripActive(
+  props: GoldStandardStatusStripProps & { readonly goldStandardEnabled: boolean },
+) {
+  const m = useMessages();
   const draftSettings = useComposerDraftSettings(props.threadKey);
   const interactionMode = draftSettings.interactionMode ?? props.threadInteractionMode;
   const result = useAtomValue(
@@ -42,22 +64,9 @@ export function GoldStandardStatusStrip(props: {
     hasAssistantReply: props.hasAssistantReply,
     run,
     runStatus: runResult?.status,
-    goldStandardEnabled,
+    goldStandardEnabled: props.goldStandardEnabled,
   });
-  if (!badge.visible) {
-    const disabledNotice = goldStandardDisabledFallbackNotice({
-      storedInteractionMode: props.threadInteractionMode,
-      goldStandardEnabled,
-    });
-    if (disabledNotice === null) return null;
-    return (
-      <View className="mx-4 mb-2 px-1">
-        <AppText textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
-          {disabledNotice}
-        </AppText>
-      </View>
-    );
-  }
+  if (!badge.visible) return null;
 
   const title = badge.unproved
     ? m(msg("Gold Standard · Unproved"))

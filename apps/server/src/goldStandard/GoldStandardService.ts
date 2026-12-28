@@ -310,6 +310,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     options?.maxReceiptLagSeconds ?? DEFAULT_MAX_RECEIPT_LAG_SECONDS,
   );
 
+  const buildEnabled = yield* GoldStandardGate.isGoldStandardBuildEnabled;
   const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(settingsOption);
 
   const requireGoldStandardEnabled: Effect.Effect<void, OrchestratorMcpFailure> = Effect.flatMap(
@@ -753,8 +754,11 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     return { threadId, status: "on" as const, summary };
   });
 
-  const subscribeForThread: GoldStandardServiceShape["subscribeForThread"] = (threadId) =>
-    Stream.unwrap(
+  const subscribeForThread: GoldStandardServiceShape["subscribeForThread"] = (threadId) => {
+    if (!buildEnabled) {
+      return Stream.make({ threadId, status: "off" as const, summary: null });
+    }
+    return Stream.unwrap(
       Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(changes);
         const runUpdates = Stream.fromSubscription(subscription).pipe(
@@ -769,9 +773,19 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           Stream.merge(runUpdates, settingUpdates).pipe(
             Stream.mapEffect(() => getForThread(threadId)),
           ),
+        ).pipe(
+          Stream.changesWith(
+            (left, right) =>
+              left.status === right.status &&
+              left.summary?.runId === right.summary?.runId &&
+              left.summary?.phase === right.summary?.phase &&
+              left.summary?.verified === right.summary?.verified &&
+              left.summary?.updatedAt === right.summary?.updatedAt,
+          ),
         );
       }),
     );
+  };
 
   return GoldStandardService.of({
     init: Effect.fn("GoldStandardService.init")(function* (scope, input) {

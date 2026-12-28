@@ -468,16 +468,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const writeSemaphore = yield* Semaphore.make(1);
-  const buildEnabled = yield* GoldStandardGate.isGoldStandardBuildEnabled;
+  const clampGoldStandardTest = yield* GoldStandardGate.makeGoldStandardSettingsClamper;
   const toEffectiveTest = (settings: ServerSettings): ServerSettings => {
     const resolved = resolveTextGenerationProvider(settings);
-    return {
-      ...resolved,
-      goldStandardEnabled: GoldStandardGate.isGoldStandardEnabledForSettings(
-        resolved,
-        buildEnabled,
-      ),
-    };
+    return clampGoldStandardTest(resolved);
   };
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(toEffectiveTest));
 
@@ -491,6 +485,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         if (guard && !guard(current)) return toEffectiveTest(current);
         return yield* update(current).pipe(
           Effect.flatMap(normalizeServerSettings),
+          Effect.map(clampGoldStandardTest),
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
           Effect.map(toEffectiveTest),
           Effect.tap((resolved) => PubSub.publish(changesPubSub, resolved)),
@@ -594,12 +589,8 @@ export const readServerSettingsFromDisk = Effect.gen(function* () {
       ),
     ),
   );
-  const buildEnabled = yield* GoldStandardGate.isGoldStandardBuildEnabled;
   const locked = managed.applyLocks(settings);
-  return {
-    ...locked,
-    goldStandardEnabled: GoldStandardGate.isGoldStandardEnabledForSettings(locked, buildEnabled),
-  };
+  return yield* GoldStandardGate.clampGoldStandardSettings(locked);
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 
 type ServerSettingsFileReport =
@@ -1200,20 +1191,15 @@ const make = Effect.gen(function* () {
     providers: managedProviders,
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
-  const goldStandardBuildEnabled = yield* GoldStandardGate.isGoldStandardBuildEnabled;
-  // Locks and build gates are laid over every settings value leaving this service, never persisted.
+  const clampGoldStandard = yield* GoldStandardGate.makeGoldStandardSettingsClamper;
+  // Locks and build gates are laid over every settings value leaving this service; while the
+  // compiled build gate is off, saves also scrub goldStandardEnabled from disk (LG).
   const toEffective = (settings: ServerSettings): ServerSettings => {
     const resolved = resolveTextGenerationProvider(
       managedProviders.applyLimits(managed.applyLocks(settings)),
       managedProviders.isDriverAllowed,
     );
-    return {
-      ...resolved,
-      goldStandardEnabled: GoldStandardGate.isGoldStandardEnabledForSettings(
-        resolved,
-        goldStandardBuildEnabled,
-      ),
-    };
+    return clampGoldStandard(resolved);
   };
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
@@ -1260,13 +1246,22 @@ const make = Effect.gen(function* () {
       settings: ServerSettings,
       skippedProviderInstances: SkippedProviderInstances = EMPTY_SKIPPED_PROVIDER_INSTANCES,
     ) {
-      const stripped = stripDefaultServerSettings(settings, managed.defaults) ?? {};
-      const sparseSettings =
+      const clampedSettings = clampGoldStandard(settings);
+      const stripped = stripDefaultServerSettings(clampedSettings, managed.defaults) ?? {};
+      const keptSparseSettings =
         managed.keepStored === undefined
           ? stripped
-          : managed.keepStored(stripped, settings, yield* readStoredSettings, (key) =>
+          : managed.keepStored(stripped, clampedSettings, yield* readStoredSettings, (key) =>
               ATOMIC_SETTINGS_KEYS.has(key),
             );
+      const sparseSettings =
+        clampedSettings.goldStandardEnabled === false &&
+        "goldStandardEnabled" in keptSparseSettings
+          ? (() => {
+              const { goldStandardEnabled: _dropped, ...rest } = keptSparseSettings;
+              return rest;
+            })()
+          : keptSparseSettings;
       const sparseSettingsJson =
         skippedProviderInstances.ids.length === 0
           ? yield* encodeServerSettingsJson(sparseSettings)
@@ -1845,7 +1840,7 @@ const make = Effect.gen(function* () {
           current,
           withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
         );
-        const next = yield* normalizeServerSettings(persisted.settings);
+        const next = clampGoldStandard(yield* normalizeServerSettings(persisted.settings));
         const resolved = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             yield* bumpSecretWriteGeneration;

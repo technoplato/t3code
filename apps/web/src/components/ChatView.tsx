@@ -931,6 +931,7 @@ export default function ChatView(props: ChatViewProps) {
     return ids;
   })();
   const settings = useEnvironmentSettings(environmentId);
+  const goldStandardEnabled = isGoldStandardFeatureEnabled(settings);
   const clientSettingsHydrated = useClientSettingsHydrated();
   const timestampFormat = settings.timestampFormat;
   const navigate = useNavigate();
@@ -2396,7 +2397,7 @@ export default function ChatView(props: ChatViewProps) {
         threadId: activeThreadId,
         message: { messageId: newMessageId(), role: "user", text, attachments: [] },
         runtimeMode,
-        interactionMode: resolveUserSendInteractionMode(interactionMode),
+        interactionMode: resolveUserSendInteractionMode(interactionMode, goldStandardEnabled),
         dispatchMode: "queue",
       },
     });
@@ -3438,7 +3439,6 @@ export default function ChatView(props: ChatViewProps) {
       : null,
     messages,
   );
-  const goldStandardEnabled = isGoldStandardFeatureEnabled(settings);
   const effectiveInteractionMode = goldStandardEnabled
     ? interactionMode
     : interactionMode === "gold-standard"
@@ -3446,7 +3446,7 @@ export default function ChatView(props: ChatViewProps) {
       : interactionMode;
   const goldStandardRun = useGoldStandardThreadRun(
     environmentId,
-    isServerThread ? activeThreadId : null,
+    goldStandardEnabled && isServerThread ? activeThreadId : null,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const composerBannerItems = (() => {
@@ -5084,7 +5084,7 @@ export default function ChatView(props: ChatViewProps) {
                                 respondingRequestIds={respondingRequestIds}
                                 runtimeMode={runtimeMode}
                                 defaultRuntimeMode={defaultRuntimeMode}
-                                interactionMode={interactionMode}
+                                interactionMode={effectiveInteractionMode}
                                 lockedProvider={modelPickerLockedProvider}
                                 providerStatuses={providerStatuses as ServerProvider[]}
                                 providerCatalogKnown={serverConfig !== null}

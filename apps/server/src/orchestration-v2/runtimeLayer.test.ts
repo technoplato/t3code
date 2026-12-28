@@ -7051,10 +7051,12 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
             .subagents[0]!.childThreadId!;
           const delegatedChild = yield* orchestrator.getThreadProjection(delegatedChildId);
           assert.equal(delegatedChild.thread.interactionMode, "default");
-          // Verify thread.created itself stored default (never written as gold-standard and patched later).
-          assert.deepEqual(
-            delegatedChild.turnItems.filter((item) => item.type === "system_notice"),
-            [],
+          assert.isTrue(
+            delegatedChild.turnItems.some(
+              (item) =>
+                item.type === "system_notice" &&
+                item.message.toLowerCase().includes("gold standard"),
+            ),
           );
           const sql = yield* SqlClient.SqlClient;
           const childCreatedRows = yield* sql<{ readonly payload_json: string }>`

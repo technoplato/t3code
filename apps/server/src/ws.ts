@@ -3548,6 +3548,23 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
+export const makeGoldStandardWsRpcHandlers = (
+  goldStandard: Option.Option<GoldStandardService.GoldStandardService["Service"]>,
+) => ({
+  [WS_METHODS.goldStandardGetForThread]: (input: { readonly threadId: ThreadId }) =>
+    Option.match(goldStandard, {
+      onNone: () =>
+        Effect.succeed({ threadId: input.threadId, status: "off" as const, summary: null }),
+      onSome: (service) => service.getForThread(input.threadId),
+    }),
+  [WS_METHODS.goldStandardSubscribeForThread]: (input: { readonly threadId: ThreadId }) =>
+    Option.match(goldStandard, {
+      onNone: () =>
+        Stream.make({ threadId: input.threadId, status: "off" as const, summary: null }),
+      onSome: (service) => service.subscribeForThread(input.threadId),
+    }),
+});
+
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -4219,18 +4236,7 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
               Effect.andThen(homeWidgets.delete(input.id)),
             ),
-          [WS_METHODS.goldStandardGetForThread]: (input) =>
-            Option.match(goldStandard, {
-              onNone: () =>
-                Effect.succeed({ threadId: input.threadId, status: "off" as const, summary: null }),
-              onSome: (service) => service.getForThread(input.threadId),
-            }),
-          [WS_METHODS.goldStandardSubscribeForThread]: (input) =>
-            Option.match(goldStandard, {
-              onNone: () =>
-                Stream.make({ threadId: input.threadId, status: "off" as const, summary: null }),
-              onSome: (service) => service.subscribeForThread(input.threadId),
-            }),
+          ...makeGoldStandardWsRpcHandlers(goldStandard),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

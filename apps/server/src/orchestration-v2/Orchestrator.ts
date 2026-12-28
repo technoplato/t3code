@@ -2568,7 +2568,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       options: { readonly updateDelegatedCompletionOnly?: boolean } = {},
     ) {
       const withIds = yield* Effect.forEach(events, (event) => makeSystemEvent(event));
-      yield* eventSink.writeWithEffects({ events: withIds, effects, ...options });
+      const goldStandardEnabled = yield* isGoldStandardEnabled;
+      const sanitized = withIds.map((event) =>
+        GoldStandardGate.sanitizeNonModeThreadEventForGoldStandard(event, goldStandardEnabled),
+      );
+      yield* eventSink.writeWithEffects({ events: sanitized, effects, ...options });
     });
 
   const completionDeliveryRun = (
@@ -9790,6 +9794,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         forceRestart: dispatchMode.type === "restart_active",
         loginSubstituted: joinSelection.instanceId !== modelSelection.instanceId,
       });
+      if (goldStandardDowngraded) {
+        const steerNow = yield* DateTime.now;
+        const targetRun = projection.runs.find((run) => run.id === dispatchMode.targetRunId);
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId: dispatchMode.targetRunId,
+          nodeId: targetRun?.rootNodeId ?? null,
+          providerInstanceId: joinSelection.instanceId,
+          occurredAt: steerNow,
+          payload: {
+            id: idAllocator.derive.runSignalTurnItem({
+              runId: dispatchMode.targetRunId,
+              signal: "gold-standard-disabled",
+            }),
+            threadId: command.threadId,
+            runId: dispatchMode.targetRunId,
+            nodeId: targetRun?.rootNodeId ?? null,
+            providerThreadId: targetRun?.providerThreadId ?? null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: (yield* nextTurnItemOrdinal(projection)) + 1,
+            type: "system_notice" as const,
+            status: "completed" as const,
+            title: "Gold Standard mode is off",
+            message: GOLD_STANDARD_DISABLED_NOTICE,
+            startedAt: steerNow,
+            completedAt: steerNow,
+            updatedAt: steerNow,
+          },
+        });
+      }
       return;
     }
 
@@ -12270,7 +12307,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? { type: "start_immediately" }
             : { type: "defer_start", workspaceStrategy: command.workspaceStrategy },
       } satisfies Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
-      yield* dispatchMessage(childMessageCommand, events, effects);
+      yield* dispatchMessage(
+        childMessageCommand,
+        events,
+        effects,
+        !delegateGoldEnabled && command.interactionMode === "gold-standard"
+          ? { goldStandardDowngraded: true }
+          : undefined,
+      );
 
       const childProjection = yield* getProjectionWithPendingEvents(childThreadId, events);
       const childRun = childProjection.runs[0];
@@ -20421,25 +20465,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
+    const commitGoldStandardEnabled = yield* isGoldStandardEnabled;
+    const rawCommitEvents =
+      cancelledTask === undefined
+        ? plan.events
+        : [
+            ...plan.events,
+            yield* makeSystemEvent({
+              type: "subagent.updated",
+              threadId: cancelledTask.threadId,
+              nodeId: cancelledTask.id,
+              occurredAt: cancelledTask.updatedAt,
+              payload: cancelledTask,
+            }).pipe(mapDispatchError(command)),
+          ];
     const committed = yield* eventSink
       .commitCommand({
         commandId: command.commandId,
         threadId: commandThreadId(command),
         commandType: command.type,
         acceptedAt,
-        events:
-          cancelledTask === undefined
-            ? plan.events
-            : [
-                ...plan.events,
-                yield* makeSystemEvent({
-                  type: "subagent.updated",
-                  threadId: cancelledTask.threadId,
-                  nodeId: cancelledTask.id,
-                  occurredAt: cancelledTask.updatedAt,
-                  payload: cancelledTask,
-                }).pipe(mapDispatchError(command)),
-              ],
+        events: rawCommitEvents.map((event) =>
+          GoldStandardGate.sanitizeNonModeThreadEventForGoldStandard(
+            event,
+            commitGoldStandardEnabled,
+          ),
+        ),
         effects: plan.effects,
         ...(plan.cancelUnsettledEffects === undefined
           ? {}

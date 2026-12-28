@@ -560,19 +560,21 @@ const make = Effect.gen(function* () {
       };
       // Later schema additions can require another repair for the same thread.
       const repairId = yield* randomUuidV4;
+      const repairEvent = GoldStandardGate.sanitizeNonModeThreadEventForGoldStandard(
+        {
+          id: EventId.make(
+            `${IMPORT_EVENT_PREFIX}:thread:${row.thread_id}:metadata-repair:${repairId}`,
+          ),
+          type: "thread.metadata-updated",
+          threadId: repaired.id,
+          providerInstanceId: repaired.providerInstanceId,
+          occurredAt: now,
+          payload: repaired,
+        },
+        goldStandardEnabled,
+      );
       yield* eventSink.write({
-        events: [
-          {
-            id: EventId.make(
-              `${IMPORT_EVENT_PREFIX}:thread:${row.thread_id}:metadata-repair:${repairId}`,
-            ),
-            type: "thread.metadata-updated",
-            threadId: repaired.id,
-            providerInstanceId: repaired.providerInstanceId,
-            occurredAt: now,
-            payload: repaired,
-          },
-        ],
+        events: [repairEvent],
       });
       repairedThreadCount += 1;
     }

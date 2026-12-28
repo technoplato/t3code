@@ -45,6 +45,8 @@ import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { importedThreadId } from "../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as GoldStandardGate from "../../goldStandard/GoldStandardGate.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -241,6 +243,8 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(serverSettings);
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -860,7 +864,10 @@ const make = Effect.gen(function* () {
         title: thread.title,
         modelSelection: thread.modelSelection,
         runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
-        interactionMode: thread.interactionMode,
+        interactionMode:
+          thread.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
+            ? ("default" as const)
+            : thread.interactionMode,
         messages: yield* conversation(threadId, subagentReports(subagents, extras)),
         continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),

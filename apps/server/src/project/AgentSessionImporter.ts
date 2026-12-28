@@ -29,6 +29,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ImportedHistory from "../orchestration-v2/importedHistory.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -155,6 +156,9 @@ const make = Effect.gen(function* () {
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
   const settingsService = yield* ServerSettings.ServerSettingsService;
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
+    Option.some(settingsService),
+  );
   const ceiling = settingsService.managedPolicy?.limits?.maxRuntimeMode;
   const importRecentAgentThreads = Effect.fn("importRecentAgentThreadsV2")(function* (
     input: AgentSessionImportInput,
@@ -564,19 +568,24 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const current = yield* pendingThread;
           if (current === null) return 0;
+          const commitGoldStandardEnabled = yield* isGoldStandardEnabled;
+          const metadataEvent = GoldStandardGate.sanitizeNonModeThreadEventForGoldStandard(
+            {
+              id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${input.threadId}:native-history`),
+              type: "thread.metadata-updated",
+              threadId: input.threadId,
+              providerInstanceId: current.thread.providerInstanceId,
+              occurredAt: yield* DateTime.now,
+              payload: { ...current.thread, historyOrigin: "v1_import" },
+            },
+            commitGoldStandardEnabled,
+          );
           yield* eventSink.write({
             events: [
               ...messages.flatMap((message, index) =>
                 messageEvents({ threadId: input.threadId, index, message }),
               ),
-              {
-                id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${input.threadId}:native-history`),
-                type: "thread.metadata-updated",
-                threadId: input.threadId,
-                providerInstanceId: current.thread.providerInstanceId,
-                occurredAt: yield* DateTime.now,
-                payload: { ...current.thread, historyOrigin: "v1_import" },
-              },
+              metadataEvent,
             ],
           });
           return messages.length;
@@ -596,6 +605,11 @@ const make = Effect.gen(function* () {
     });
     // The registry admits this open against sign-in changes, like any other open.
     const adapter = yield* registry.get(thread.modelSelection.instanceId);
+    const openGoldStandardEnabled = yield* isGoldStandardEnabled;
+    const effectiveInteractionMode =
+      thread.interactionMode === "gold-standard" && !openGoldStandardEnabled
+        ? ("default" as const)
+        : thread.interactionMode;
     const snapshot = yield* adapter
       .openSession({
         threadId: input.threadId,
@@ -603,7 +617,7 @@ const make = Effect.gen(function* () {
         modelSelection: thread.modelSelection,
         runtimePolicy: {
           runtimeMode: thread.runtimeMode,
-          interactionMode: thread.interactionMode,
+          interactionMode: effectiveInteractionMode,
           cwd: thread.worktreePath ?? input.workspaceRoot,
         },
         initialNativeThreadId: nativeThreadId,

@@ -30,7 +30,9 @@ import {
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import * as GoldStandardGate from "../../../goldStandard/GoldStandardGate.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -311,11 +313,18 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const {
           projection: { thread },
         } = yield* readThread(input.threadId);
+        const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+        const goldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
+          serverSettings,
+        ).pipe(Effect.flatten);
         return {
           threadId: thread.id,
           modelSelection: thread.modelSelection,
           runtimeMode: thread.runtimeMode,
-          interactionMode: thread.interactionMode,
+          interactionMode:
+            thread.interactionMode === "gold-standard" && !goldStandardEnabled
+              ? ("default" as const)
+              : thread.interactionMode,
         };
       }),
     ),

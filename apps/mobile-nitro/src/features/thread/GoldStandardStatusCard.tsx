@@ -15,18 +15,41 @@ import { composerSettingsAtom } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { useTheme } from "../../ui/theme.ts";
 
-/** Compact Gold Standard mode & live verification status strip above the Nitro composer (A3, B15). */
-export function GoldStandardStatusCard(props: {
+interface GoldStandardStatusCardProps {
   readonly threadRef: ScopedThreadRef;
   readonly shellInteractionMode: ProviderInteractionMode;
   readonly isRunning: boolean;
   readonly hasAssistantReply: boolean;
-}) {
-  const m = useMessages();
+}
+
+/** Compact Gold Standard mode & live verification status strip above the Nitro composer (A3, B15). */
+export function GoldStandardStatusCard(props: GoldStandardStatusCardProps) {
   const theme = useTheme();
   const goldStandardEnabled = useAtomValue(
     serverEnvironment.goldStandardEnabledAtom(props.threadRef.environmentId),
   );
+  if (!goldStandardEnabled) {
+    const disabledNotice = goldStandardDisabledFallbackNotice({
+      storedInteractionMode: props.shellInteractionMode,
+      goldStandardEnabled,
+    });
+    if (disabledNotice === null) return null;
+    return (
+      <View layout={{ paddingHorizontal: 4, paddingVertical: 2 }}>
+        <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
+          {disabledNotice}
+        </Text>
+      </View>
+    );
+  }
+  return <GoldStandardStatusCardActive {...props} goldStandardEnabled={goldStandardEnabled} />;
+}
+
+function GoldStandardStatusCardActive(
+  props: GoldStandardStatusCardProps & { readonly goldStandardEnabled: boolean },
+) {
+  const m = useMessages();
+  const theme = useTheme();
   const draftMode = useAtomValue(composerSettingsAtom(props.threadRef)).interactionMode;
   const interactionMode = draftMode ?? props.shellInteractionMode;
   const result = useAtomValue(
@@ -43,22 +66,9 @@ export function GoldStandardStatusCard(props: {
     hasAssistantReply: props.hasAssistantReply,
     run,
     runStatus: runResult?.status,
-    goldStandardEnabled,
+    goldStandardEnabled: props.goldStandardEnabled,
   });
-  if (!badge.visible) {
-    const disabledNotice = goldStandardDisabledFallbackNotice({
-      storedInteractionMode: props.shellInteractionMode,
-      goldStandardEnabled,
-    });
-    if (disabledNotice === null) return null;
-    return (
-      <View layout={{ paddingHorizontal: 4, paddingVertical: 2 }}>
-        <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
-          {disabledNotice}
-        </Text>
-      </View>
-    );
-  }
+  if (!badge.visible) return null;
 
   const title = badge.unproved
     ? m(msg("Gold Standard · Unproved"))

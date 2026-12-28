@@ -1,4 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import * as Layer from "effect/Layer";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import {
   buildGoldStandardStatusBadge,
@@ -12,6 +17,7 @@ import {
   resolveUserSendInteractionMode,
   toggleGoldStandardInteractionMode,
 } from "./interactionMode.ts";
+import { createServerEnvironmentAtoms } from "./state/server.ts";
 
 describe("interactionMode shared client-runtime logic", () => {
   it("parses all supported interaction modes and rejects unknown strings", () => {
@@ -207,5 +213,30 @@ describe("interactionMode shared client-runtime logic", () => {
         goldStandardEnabled: true,
       }),
     );
+  });
+
+  it("goldStandardEnabledAtom reads false until server settings explicitly say true", () => {
+    const envId = EnvironmentId.make("env:gold-atom-test");
+    const configAtom = Atom.make<ServerConfig | null>(null);
+    const runtime = Atom.runtime(Layer.empty) as unknown as Parameters<
+      typeof createServerEnvironmentAtoms
+    >[0];
+    const serverEnv = createServerEnvironmentAtoms(runtime, {
+      initialConfigValueAtom: () => configAtom,
+    });
+    const registry = AtomRegistry.make();
+    const atom = serverEnv.goldStandardEnabledAtom(envId);
+
+    assert.strictEqual(registry.get(atom), false);
+    registry.set(configAtom, { settings: {} } as unknown as ServerConfig);
+    assert.strictEqual(registry.get(atom), false);
+    registry.set(configAtom, {
+      settings: { goldStandardEnabled: false },
+    } as unknown as ServerConfig);
+    assert.strictEqual(registry.get(atom), false);
+    registry.set(configAtom, {
+      settings: { goldStandardEnabled: true },
+    } as unknown as ServerConfig);
+    assert.strictEqual(registry.get(atom), true);
   });
 });

@@ -117,11 +117,19 @@ export const layerEnforcingCeiling: Layer.Layer<
   RuntimePolicyV2,
   Effect.gen(function* () {
     const base = yield* RuntimePolicyV2;
-    const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
+      Option.some(serverSettings),
+    );
+    const { managedPolicy } = serverSettings;
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolveWithinCeiling")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
-        return yield* base.resolve(input);
+        const resolved = yield* base.resolve(input);
+        if (resolved.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)) {
+          return { ...resolved, interactionMode: "default" as const };
+        }
+        return resolved;
       }),
     });
   }),

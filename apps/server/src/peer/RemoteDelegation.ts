@@ -52,6 +52,8 @@ import {
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -178,6 +180,8 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(serverSettings);
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -363,10 +367,19 @@ const make = Effect.gen(function* () {
         input.runtimeMode === undefined || input.runtimeMode === "inherit"
           ? undefined
           : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode);
+      const goldStandardEnabled = yield* isGoldStandardEnabled;
+      const parentInteractionMode =
+        parent.thread.interactionMode === "gold-standard" && !goldStandardEnabled
+          ? ("default" as const)
+          : parent.thread.interactionMode;
+      const requestedInteractionMode =
+        input.interactionMode === "gold-standard" && !goldStandardEnabled
+          ? ("default" as const)
+          : input.interactionMode;
       const interactionMode =
-        input.interactionMode === undefined || input.interactionMode === "inherit"
+        requestedInteractionMode === undefined || requestedInteractionMode === "inherit"
           ? undefined
-          : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
+          : yield* resolveInteractionMode(parentInteractionMode, requestedInteractionMode);
       const projectId = yield* resolveRemoteProject(
         scope,
         target.environmentId,

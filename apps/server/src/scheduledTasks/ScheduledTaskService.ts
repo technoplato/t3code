@@ -2362,8 +2362,12 @@ export const layer = Layer.effect(
           ? managedRuntimeModeDenial(managedPolicy.summary, input.runtimeMode)
           : undefined;
       if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
+      let effectiveSaveInteractionMode = input.interactionMode;
       if (input.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)) {
-        return yield* taskError(GOLD_STANDARD_DISABLED_NOTICE, { taskId: id });
+        if (existingTask === null || existingTask.interactionMode !== "gold-standard") {
+          return yield* taskError(GOLD_STANDARD_DISABLED_NOTICE, { taskId: id });
+        }
+        effectiveSaveInteractionMode = "default";
       }
       // Keep the existing next_run_at when the schedule itself is untouched:
       // editing a title or prompt must not postpone (or resurrect) a due
@@ -2454,7 +2458,7 @@ export const layer = Layer.effect(
         workspaceStrategy: input.workspaceStrategy,
         modelSelection: input.modelSelection,
         runtimeMode: input.runtimeMode,
-        interactionMode: input.interactionMode,
+        interactionMode: effectiveSaveInteractionMode,
         createdBy: existingTask?.createdBy ?? initial?.createdBy ?? input.createdBy ?? "user",
         creationSource: input.creationSource ?? "web",
         ...(createdFrom === undefined ? {} : { createdFrom }),
