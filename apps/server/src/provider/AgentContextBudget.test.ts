@@ -354,22 +354,6 @@ const codexAdditionalContext = () =>
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
   it.effect(
-    "registers zero Gold Standard MCP tools when only settings has goldStandardEnabled true without the build gate",
-    () =>
-      Effect.gen(function* () {
-        const mcp = yield* McpServer.McpServer;
-        const goldTools = mcp.tools
-          .filter(({ tool }) => tool.name.startsWith("t3_gold_standard"))
-          .map(({ tool }) => tool.name);
-        expect(goldTools).toEqual([]);
-      }).pipe(
-        Effect.provide(
-          makeLayerAdvertisedTools(ServerSettings.layerTest({ goldStandardEnabled: true })),
-        ),
-      ),
-  );
-
-  it.effect(
     "registers zero Gold Standard MCP tools when goldStandardEnabled is off (default) (#4313)",
     () =>
       Effect.gen(function* () {
@@ -434,3 +418,20 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     }),
   );
 });
+
+it.layer(makeLayerAdvertisedTools(ServerSettings.layerTest({ goldStandardEnabled: true })))(
+  "AgentContextBudget Gold Standard two-key build gate",
+  (it) => {
+    it.effect(
+      "registers zero Gold Standard MCP tools when only settings has goldStandardEnabled true without the build gate",
+      () =>
+        Effect.gen(function* () {
+          const mcp = yield* McpServer.McpServer;
+          const goldTools = mcp.tools
+            .filter(({ tool }) => tool.name.startsWith("t3_gold_standard"))
+            .map(({ tool }) => tool.name);
+          expect(goldTools).toEqual([]);
+        }),
+    );
+  },
+);
