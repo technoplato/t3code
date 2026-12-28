@@ -1,0 +1,1324 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+
+ RUN  v5.1.2 /home/user/t3code
+
+stdout | src/preview/ServerBrowser.test.ts > a click on a native select offers its options to the viewer and takes its choice
+[02:03:55.860] ERROR (#4369): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:3075:37
+    at MixedScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+stdout | src/preview/ServerBrowser.test.ts > a select in a same-origin frame is offered where the viewer sees it
+[02:03:55.868] ERROR (#4427): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:3075:37
+    at MixedScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+stdout | src/preview/ServerBrowser.test.ts > a select that page handlers leave empty or unopenable offers no menu
+[02:03:55.873] ERROR (#4485): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:3075:37
+    at MixedScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+stdout | src/preview/ServerBrowser.test.ts > a snapshot's console entries include what the page threw and never caught
+[02:03:55.879] ERROR (#4543): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:3207:39
+    at MixedScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+stdout | src/preview/ServerBrowser.test.ts > a page nobody watches stops painting until an agent or a viewer needs it
+[02:03:56.058] ERROR (#6917): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:4227:41
+    at TrackingScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+stdout | src/preview/ServerBrowser.test.ts > a recording whose encoder crashes mid-take reports the crash instead of a raw Playwright error
+[02:03:56.063] ERROR (#6980): Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+    at /home/user/t3code/apps/server/src/preview/ServerBrowser.test.ts:4324:41
+    at MixedScheduler.<anonymous> (/home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:858:3) {
+  log: [],
+  [cause]: undefined
+}
+
+ ❯ |t3| src/preview/ServerBrowser.test.ts (72 tests | 6 failed) 668ms
+   × a click on a native select offers its options to the viewer and takes its choice 21ms
+   × a select in a same-origin frame is offered where the viewer sees it 6ms
+   × a select that page handlers leave empty or unopenable offers no menu 5ms
+   × a snapshot's console entries include what the page threw and never caught 6ms
+   × a page nobody watches stops painting until an agent or a viewer needs it 6ms
+   × a recording whose encoder crashes mid-take reports the crash instead of a raw Playwright error 5ms
+stdout | src/storageCleanup.test.ts > removes a task folder's clean worktrees and keeps the one with uncommitted work
+[02:04:03.977] INFO (#9231): Running database migrations
+
+stdout | src/storageCleanup.test.ts > removes a task folder's clean worktrees and keeps the one with uncommitted work
+[02:04:04.147] INFO (#9231): Migrations ran successfully {
+  migrations: [
+    '1_OrchestrationEvents',
+    '2_OrchestrationCommandReceipts',
+    '3_CheckpointDiffBlobs',
+    '4_ProviderSessionRuntime',
+    '5_Projections',
+    '6_ProjectionThreadSessionRuntimeModeColumns',
+    '7_ProjectionThreadMessageAttachments',
+    '8_ProjectionThreadActivitySequence',
+    '9_ProviderSessionRuntimeMode',
+    '10_ProjectionThreadsRuntimeMode',
+    '11_OrchestrationThreadCreatedRuntimeMode',
+    '12_ProjectionThreadsInteractionMode',
+    '13_ProjectionThreadProposedPlans',
+    '14_ProjectionThreadProposedPlanImplementation',
+    '15_ProjectionTurnsSourceProposedPlan',
+    '16_CanonicalizeModelSelections',
+    '17_ProjectionThreadsArchivedAt',
+    '18_ProjectionThreadsArchivedAtIndex',
+    '19_ProjectionSnapshotLookupIndexes',
+    '20_AuthAccessManagement',
+    '21_AuthSessionClientMetadata',
+    '22_AuthSessionLastConnectedAt',
+    '23_ProjectionThreadShellSummary',
+    '24_BackfillProjectionThreadShellSummary',
+    '25_CleanupInvalidProjectionPendingApprovals',
+    '26_CanonicalizeModelSelectionOptions',
+    '27_ProviderSessionRuntimeInstanceId',
+    '28_ProjectionThreadSessionInstanceId',
+    '29_ProjectionThreadDetailOrderingIndexes',
+    '30_ProjectionThreadShellArchiveIndexes',
+    '31_AuthAuthorizationScopes',
+    '32_AuthPairingProofKeyThumbprint',
+    '33_ProjectionThreadsSettled',
+    '34_ProjectionThreadsSnoozed',
+    '35_ProjectionThreadTitleRegeneration',
+    '36_ProjectionThreadsPinned',
+    '37_ProjectionTurnsKeysetIndex',
+    '38_ProjectionThreadsPinOrderKey',
+    '39_ProjectionProjectsDefaultThreadEnvMode',
+    '40_ProjectionProjectFaviconPath',
+    '41_AuthSessionClientConnection',
+    '42_ProjectionThreadLinkedPullRequest',
+    '43_ProjectionThreadsUnsettledAt',
+    '44_ClearAutomaticProjectModelDefaults',
+    '45_ProjectionProjectsAutoPull',
+    '46_RepairAutomaticSettlementTimestamps',
+    '47_ProjectionProjectIcon',
+    '48_ProjectionThreadBranchPullRequest',
+    '49_ProjectionThreadsActiveOrderKey',
+    '50_ProjectionThreadPullRequests',
+    '51_ProjectionThreadMessageContext',
+    '52_ProjectionThreadTitleState',
+    '53_PullRequestFilesViewed',
+    '54_ProjectionThreadsAutoSettleDisabledAt',
+    '55_OrchestrationV2',
+    '56_RemoveRedundantProjectionIndexes',
+    '57_ScheduledTaskWebhooks',
+    '58_WebhookRelayDeliveries',
+    '59_McpAppModelContext',
+    '60_ThreadSnapshotWindowIndexes',
+    '61_PullRequestReviewGuides',
+    '62_ThreadFailureLookupIndex',
+    '63_DropUnusedV1Projections',
+    '64_CanonicalizeThreadPullRequestLinks',
+    '65_CodexUsageNativeTurnIndex',
+    '66_RepairClientSettlementTimestamps',
+    '67_WebhookDedupe',
+    '68_ShellStopRequestIndex',
+    '69_ThreadMessageSearch',
+    '70_PeerLinks',
+    '71_PeerLinkFence',
+    '72_WaitingLinkRequestIndex',
+    '73_ActiveTurnItemIndexes',
+    '74_ExcludeAttachmentPlaceholdersFromSearch',
+    '75_SubagentDeliveryState',
+    '76_ProjectionProjectsPinArchive',
+    '77_RepairBooleanSettledOverride',
+    '78_DropOrchestrationEventCorrelationIndex',
+    '79_DelegatedRecoveryIndexes',
+    '80_ScheduledTaskThreadMode',
+    '81_ProjectionMessageSearchText',
+    '82_TurnItemConversationIndex',
+    '83_CommandReadIndexes',
+    '84_LastExecutedRunIndex',
+    '85_TurnItemCounts',
+    '86_QueuedTurnInputIndex',
+    '87_ProjectionProjectsCustomTitle',
+    '88_TurnItemTypeStatusIndex',
+    '89_ShellThreadReadIndexes',
+    '90_AuthConnectDevices',
+    '91_AuthConnectDeniedRequests',
+    '92_QueuedTurnInputIndexJsonValid',
+    '93_ProviderTurnAttemptIndex',
+    '94_TurnItemMessageOrdinalIndex',
+    '95_TurnItemInlineWorkOutput',
+    '96_RepairStaleTitleRegeneration',
+    '97_IssueTrackerBindings',
+    '98_ActiveShellIndexIndexes',
+    '99_BackgroundRecoveryIndexes',
+    '100_TurnStartReadIndexes',
+    ... 83 more items
+  ]
+}
+
+stdout | src/storageCleanup.test.ts > removes a task folder's clean worktrees and keeps the one with uncommitted work
+[02:04:04.580] INFO (#9137): storage cleanup removed task folder { threadId: 'thread-1', removed: 1, kept: 2 }
+
+stdout | src/storageCleanup.test.ts > removes a task folder's clean worktrees and keeps the one with uncommitted work
+[02:04:04.664] INFO (#9137): storage cleanup removed task folder { threadId: 'thread-1', removed: 0, kept: 2 }
+
+stdout | src/storageCleanup.test.ts > removes a task folder's clean worktrees and keeps the one with uncommitted work
+[02:04:04.976] INFO (#9137): storage cleanup removed task folder { threadId: 'thread-1', removed: 2, kept: 0 }
+
+stdout | src/storageCleanup.test.ts > removes a task folder's clean worktrees and keeps the one with uncommitted work
+[02:04:04.998] ERROR (#9060): Error [AssertionError]: expected [ { kind: 'worktree', …(8) }, …(1) ] to deeply equal [ ObjectContaining{…}, …(1) ]
+    at /home/user/t3code/apps/server/src/storageCleanup.test.ts:1303:78 {
+  actual: [
+    {
+      kind: 'worktree',
+      outcome: 'removed',
+      reason: 'Inactive for 230 days',
+      path: '/tmp/storage-cleanup-rY60Yo/worktrees/cleanup-repo-K0WZ87/task-eb4834dbe9a6d879/dist/api',
+      projectPath: '/tmp/cleanup-repo-K0WZ87',
+      threadId: 'thread-1',
+      threadTitle: 'Thread',
+      bytes: 12288,
+      files: null
+    },
+    {
+      kind: 'worktree',
+      outcome: 'removed',
+      reason: 'Inactive for 230 days',
+      path: '/tmp/storage-cleanup-rY60Yo/worktrees/cleanup-repo-K0WZ87/task-eb4834dbe9a6d879',
+      projectPath: '/tmp/cleanup-repo-K0WZ87',
+      threadId: 'thread-1',
+      threadTitle: 'Thread',
+      bytes: 12288,
+      files: null
+    }
+  ],
+  expected: [
+    ObjectContaining {
+      sample: [Object],
+      inverse: false,
+      '$$typeof': Symbol(jest.asymmetricMatcher)
+    },
+    ObjectContaining {
+      sample: [Object],
+      inverse: false,
+      '$$typeof': Symbol(jest.asymmetricMatcher)
+    }
+  ],
+  showDiff: true,
+  operator: 'deepStrictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/storageCleanup.test.ts (182 tests | 1 failed) 33602ms
+   × removes a task folder's clean worktrees and keeps the one with uncommitted work 1114ms
+stdout | src/orchestration-v2/Adapters/AntigravityAdapter.test.ts > AntigravityAdapter work after the prompt ends > settles a silent background command after the post-settle hold timeout
+[02:04:35.085] ERROR (#1098): Error [AssertionError]: expected 'failed' to equal 'completed'
+    at /home/user/t3code/apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.test.ts:1914:14 {
+  actual: 'failed',
+  expected: 'completed',
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+stdout | src/orchestration-v2/Adapters/AntigravityAdapter.test.ts > AntigravityAdapter mid-turn restart recovery > keeps agy running for a wake's command after its hold expires and a follow-up ends
+[02:04:36.059] ERROR (#4685): Error [AssertionError]: expected 'failed' to equal 'completed'
+    at /home/user/t3code/apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.test.ts:3805:16 {
+  actual: 'failed',
+  expected: 'completed',
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/orchestration-v2/Adapters/AntigravityAdapter.test.ts (67 tests | 2 failed) 1445ms
+   ❯ AntigravityAdapter work after the prompt ends (29)
+     × settles a silent background command after the post-settle hold timeout 12ms
+   ❯ AntigravityAdapter mid-turn restart recovery (11)
+     × keeps agy running for a wake's command after its hold expires and a follow-up ends 15ms
+stdout | src/vcs/GitVcsDriver.test.ts > lists the fetch and push URLs of a partial clone remote ({"fetchUrl":"https://github.com/pingdotgg/t3code.git","pushUrl":"git@github.com:octocat/t3code.git","lineEnding":"\n"})
+[02:04:36.905] ERROR (#285): Error [AssertionError]: expected [ { name: 'origin', …(3) } ] to deeply equal [ { name: 'origin', …(3) } ]
+    at /home/user/t3code/apps/server/src/vcs/GitVcsDriver.test.ts:117:14 {
+  actual: [
+    {
+      name: 'origin',
+      url: 'https://github.com/pingdotgg/t3code.git',
+      pushUrl: [Object],
+      isPrimary: true
+    }
+  ],
+  expected: [
+    {
+      name: 'origin',
+      url: 'https://github.com/pingdotgg/t3code.git',
+      pushUrl: [Object],
+      isPrimary: true
+    }
+  ],
+  showDiff: true,
+  operator: 'deepStrictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/vcs/GitVcsDriver.test.ts (110 tests | 1 failed | 1 skipped) 49052ms
+   × lists the fetch and push URLs of a partial clone remote ({"fetchUrl":"https://github.com/pingdotgg/t3code.git","pushUrl":"git@github.com:octocat/t3code.git","lineEnding":"\n"}) 43ms
+stdout | src/provider/Drivers/AntigravityDriver.test.ts > AntigravityDriver > keeps package-managed, wrapped, read-only, and non-standard PATH agy installs manual-only
+[02:05:33.564] ERROR (#1019): Error [AssertionError]: expected { status: 'behind_latest', …(7) } to match object { status: 'behind_latest', …(2) }
+(5 matching properties omitted from actual)
+    at Proxy.<anonymous> (file:///home/user/t3code/node_modules/.pnpm/vitest@5.1.2_@types+node@24.12.4_@vitest+browser-playwright@5.1.2_@vitest+browser-previ_d0fcd667860c2aff9937c0ef41dcbf24/node_modules/vitest/dist/chunks/index.D5jWOaqm.js:1767:10)
+    at Proxy.<anonymous> (file:///home/user/t3code/node_modules/.pnpm/vitest@5.1.2_@types+node@24.12.4_@vitest+browser-playwright@5.1.2_@vitest+browser-previ_d0fcd667860c2aff9937c0ef41dcbf24/node_modules/vitest/dist/chunks/index.D5jWOaqm.js:1659:14)
+    at Proxy.methodWrapper (file:///home/user/t3code/node_modules/.pnpm/chai@6.3.0/node_modules/chai/index.js:1737:25)
+    at /home/user/t3code/apps/server/src/provider/Drivers/AntigravityDriver.test.ts:1080:74 {
+  showDiff: true,
+  expected: { status: 'behind_latest', canUpdate: false, updateCommand: null },
+  actual: {
+    status: 'behind_latest',
+    updateCommand: 'agy update',
+    canUpdate: true
+  },
+  [cause]: undefined
+}
+
+ ❯ |t3| src/provider/Drivers/AntigravityDriver.test.ts (25 tests | 1 failed) 10875ms
+   ❯ AntigravityDriver (25)
+     × keeps package-managed, wrapped, read-only, and non-standard PATH agy installs manual-only 29ms
+stdout | src/provider/ProviderInstanceRegistry.test.ts > ProviderInstanceRegistry — multi-instance codex slice > scopes Claude's one-probe fallback to the logged-in organization
+[02:05:42.960] ERROR (#9481): Error [AssertionError]: expected { displayName: 'Claude', …(20) } to match object { status: 'warning', …(2) }
+(31 matching properties omitted from actual)
+    at Proxy.<anonymous> (file:///home/user/t3code/node_modules/.pnpm/vitest@5.1.2_@types+node@24.12.4_@vitest+browser-playwright@5.1.2_@vitest+browser-previ_d0fcd667860c2aff9937c0ef41dcbf24/node_modules/vitest/dist/chunks/index.D5jWOaqm.js:1767:10)
+    at Proxy.<anonymous> (file:///home/user/t3code/node_modules/.pnpm/vitest@5.1.2_@types+node@24.12.4_@vitest+browser-playwright@5.1.2_@vitest+browser-previ_d0fcd667860c2aff9937c0ef41dcbf24/node_modules/vitest/dist/chunks/index.D5jWOaqm.js:1659:14)
+    at Proxy.methodWrapper (file:///home/user/t3code/node_modules/.pnpm/chai@6.3.0/node_modules/chai/index.js:1737:25)
+    at /home/user/t3code/apps/server/src/provider/ProviderInstanceRegistry.test.ts:738:31 {
+  showDiff: true,
+  expected: {
+    status: 'warning',
+    auth: {
+      status: 'authenticated',
+      email: 'account-b@example.com',
+      workspaceId: 'org-b'
+    },
+    message: 'Claude Agent CLI failed while checking account status.'
+  },
+  actual: {
+    status: 'ready',
+    auth: {
+      status: 'authenticated',
+      email: 'account-b@example.com',
+      workspaceId: 'org-b'
+    },
+    message: 'Claude Code v2.1.219 is too old for Claude Fable 5.1. Upgrade to v2.1.257 or newer to access it.'
+  },
+  [cause]: undefined
+}
+
+ ❯ |t3| src/provider/ProviderInstanceRegistry.test.ts (29 tests | 1 failed) 5857ms
+   ❯ ProviderInstanceRegistry — multi-instance codex slice (22)
+     × scopes Claude's one-probe fallback to the logged-in organization 471ms
+stdout | src/provider/AntigravityProvider.test.ts > Antigravity provider snapshots > never publishes the previous account's limits under a new session email
+[02:05:45.745] ERROR (#265): Error [AssertionError]: expected { …(2) } to be undefined
+    at /home/user/t3code/apps/server/src/provider/AntigravityProvider.test.ts:910:57 {
+  actual: { checkedAt: '2026-10-09T12:00:00.000Z', windows: [ [Object] ] },
+  expected: undefined,
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/provider/AntigravityProvider.test.ts (20 tests | 1 failed) 142ms
+   ❯ Antigravity provider snapshots (17)
+     × never publishes the previous account's limits under a new session email 11ms
+stdout | src/provider/antigravityAuthSupport.test.ts > Antigravity profile preparation > ignores inherited server AGY_CLI_FORCE_FILE_TOKEN_STORAGE so Keychain instances stay on Keychain unless explicitly overridden or file-backed
+[02:05:47.267] ERROR (#505): Error [AssertionError]: expected '1' to be undefined
+    at /home/user/t3code/apps/server/src/provider/antigravityAuthSupport.test.ts:1020:11 {
+  actual: '1',
+  expected: undefined,
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/provider/antigravityAuthSupport.test.ts (25 tests | 3 failed) 1144ms
+   ❯ Antigravity process environment (2)
+     × runs `agy acp` with an isolated profile without changing the base environment 10ms
+     × passes only the configured method's credential and keeps the GCP pair out of the environment 1ms
+   ❯ Antigravity profile preparation (15)
+     × ignores inherited server AGY_CLI_FORCE_FILE_TOKEN_STORAGE so Keychain instances stay on Keychain unless explicitly overridden or file-backed 33ms
+ ❯ |t3| src/preview/ServerBrowserPage.test.ts (28 tests | 23 skipped) 27ms
+ ❯ |t3| src/cli/pair.test.ts (17 tests | 1 failed) 243111ms
+   ❯ t3 pair (8)
+     × publishes an IPv6-only server through Tailscale Serve when pairing 240129ms
+stdout | src/peer/PeerLinks.test.ts > reaches a peer saved under a host name while other peers' names do not resolve
+[02:09:58.068] ERROR (#7197): OrchestratorMcpFailure: The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. The call did not run there. Retry once in a moment; if it fails again, tell the user instead of retrying.
+    at /home/user/t3code/apps/server/src/peer/PeerMcpClient.ts:93:22
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async VitestModuleEvaluator._runInlinedModule (file:///home/user/t3code/node_modules/.pnpm/vitest@5.1.2_@types+node@24.12.4_@vitest+browser-playwright@5.1.2_@vitest+browser-previ_d0fcd667860c2aff9937c0ef41dcbf24/node_modules/vitest/dist/module-evaluator.js:261:4)
+    at async VitestModuleRunner.directRequest (file:///home/user/t3code/node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1581:64)
+    at async VitestModuleRunner.cachedRequest (file:///home/user/t3code/node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1492:73)
+    at async /home/user/t3code/apps/server/src/peer/PeerForwarding.ts:36:1
+    at async VitestModuleEvaluator._runInlinedModule (file:///home/user/t3code/node_modules/.pnpm/vitest@5.1.2_@types+node@24.12.4_@vitest+browser-playwright@5.1.2_@vitest+browser-previ_d0fcd667860c2aff9937c0ef41dcbf24/node_modules/vitest/dist/module-evaluator.js:261:4)
+    at async VitestModuleRunner.directRequest (file:///home/user/t3code/node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1581:64)
+    at async VitestModuleRunner.cachedRequest (file:///home/user/t3code/node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1492:73)
+    at async /home/user/t3code/apps/server/src/mcp/McpToolAccess.ts:26:1
+    at PeerMcpClient.call (/home/user/t3code/apps/server/src/peer/PeerLinks.test.ts:103:10)
+    at PeerMcpClient.call (definition) (/home/user/t3code/apps/server/src/peer/PeerMcpClient.ts:249:57) {
+  _tag: 'OrchestratorMcpFailure',
+  code: 'orchestration_error',
+  [cause]: undefined
+}
+
+stdout | src/peer/PeerLinks.test.ts > reaches a peer by host name while unseen slow names are held and more names queue
+[02:09:58.463] ERROR (#8518): OrchestratorMcpFailure: The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. The call did not run there. Retry once in a moment; if it fails again, tell the user instead of retrying.
+    at /home/user/t3code/apps/server/src/peer/PeerMcpClient.ts:93:22
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async VitestModuleEvaluator._runInlinedModule (file:///home/user/t3code/node_modules/.pnpm/vitest@5.1.2_@types+node@24.12.4_@vitest+browser-playwright@5.1.2_@vitest+browser-previ_d0fcd667860c2aff9937c0ef41dcbf24/node_modules/vitest/dist/module-evaluator.js:261:4)
+    at async VitestModuleRunner.directRequest (file:///home/user/t3code/node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1581:64)
+    at async VitestModuleRunner.cachedRequest (file:///home/user/t3code/node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1492:73)
+    at async /home/user/t3code/apps/server/src/peer/PeerForwarding.ts:36:1
+    at async VitestModuleEvaluator._runInlinedModule (file:///home/user/t3code/node_modules/.pnpm/vitest@5.1.2_@types+node@24.12.4_@vitest+browser-playwright@5.1.2_@vitest+browser-previ_d0fcd667860c2aff9937c0ef41dcbf24/node_modules/vitest/dist/module-evaluator.js:261:4)
+    at async VitestModuleRunner.directRequest (file:///home/user/t3code/node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1581:64)
+    at async VitestModuleRunner.cachedRequest (file:///home/user/t3code/node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1492:73)
+    at async /home/user/t3code/apps/server/src/mcp/McpToolAccess.ts:26:1
+    at PeerMcpClient.call (/home/user/t3code/apps/server/src/peer/PeerLinks.test.ts:103:10)
+    at PeerMcpClient.call (definition) (/home/user/t3code/apps/server/src/peer/PeerMcpClient.ts:249:57) {
+  _tag: 'OrchestratorMcpFailure',
+  code: 'orchestration_error',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/peer/PeerLinks.test.ts (12 tests | 2 failed) 5482ms
+   × reaches a peer saved under a host name while other peers' names do not resolve 387ms
+   × reaches a peer by host name while unseen slow names are held and more names queue 393ms
+stdout | src/policy/ManagedPolicy.test.ts > ManagedPolicy.load > covers every manageable setting, limit, and driver in the current policy baseline
+[02:10:02.075] ERROR (#70): Error [AssertionError]: Add newly manageable settings to apps/server/src/policy/fixtures/current.json so future releases stay backwards-compatible.: expected [ 'completionPushOnlyFrom', …(5) ] to deeply equal []
+    at /home/user/t3code/apps/server/src/policy/ManagedPolicy.test.ts:590:16 {
+  actual: [
+    'completionPushOnlyFrom',
+    'exportClientView',
+    'modelRouting',
+    'threadNavigationHistory',
+    'threadScrollPositions',
+    'usageLimitAccounts'
+  ],
+  expected: [],
+  showDiff: true,
+  operator: 'deepStrictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/policy/ManagedPolicy.test.ts (13 tests | 1 failed) 118ms
+   ❯ ManagedPolicy.load (13)
+     × covers every manageable setting, limit, and driver in the current policy baseline 11ms
+stdout | src/cli/uninstall.test.ts > t3 uninstall command > removes a pre-recording install's command when run through npx
+[02:10:02.690] ERROR (#38): Error [AssertionError]: expected true to be false
+    at /home/user/t3code/apps/server/src/cli/uninstall.test.ts:150:16 {
+  actual: true,
+  expected: false,
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/cli/uninstall.test.ts (4 tests | 1 failed | 1 skipped) 108ms
+   ❯ t3 uninstall command (2)
+     × removes a pre-recording install's command when run through npx 23ms
+stdout | src/cli/doctor.test.ts > doctor --dry-run leaves the data directory and uploads alone
+[02:10:03.581] ERROR (#1): Error [AssertionError]: expected false to be true
+    at /home/user/t3code/apps/server/src/cli/doctor.test.ts:140:12 {
+  actual: false,
+  expected: true,
+  showDiff: true,
+  operator: 'strictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/cli/doctor.test.ts (4 tests | 1 failed) 650ms
+   × doctor --dry-run leaves the data directory and uploads alone 76ms
+stdout | src/cli/theme.test.ts > t3 theme > restores the previous theme when a re-publish fails to set
+[02:10:04.798] ERROR (#217): [Error: Unknown error: undefined]
+
+ ❯ |t3| src/cli/theme.test.ts (8 tests | 1 failed) 84ms
+   ❯ t3 theme (8)
+     × restores the previous theme when a re-publish fails to set 10ms
+stdout | src/outboundHttp.test.ts > trustSystemCertificates > trusts a system-only CA via Node TLS
+[02:10:05.191] ERROR (#10): Error [HttpClientError]: Transport error (GET https://127.0.0.1:41719/)
+    at catch (file:///home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/http/FetchHttpClient.js:127:21)
+    at file:///home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:868:40
+    at GET {
+  reason: {
+    request: {
+      _id: 'HttpClientRequest',
+      method: 'GET',
+      url: 'https://127.0.0.1:41719/'
+    },
+    cause: [TypeError: fetch failed] { [cause]: [Error] },
+    _tag: 'TransportError'
+  },
+  _tag: 'HttpClientError',
+  '~effect/http/HttpClientError': '~effect/http/HttpClientError',
+  [cause]: [Error [TypeError]: fetch failed] {
+    [cause]: Error: self-signed certificate; if the root CA is installed locally, try running Node.js with --use-system-ca
+        at TLSSocket.onConnectSecure (node:internal/tls/wrap:1886:34)
+        at TLSSocket.emit (node:events:514:20)
+        at TLSSocket._finishInit (node:internal/tls/wrap:1310:8)
+        at ssl.onhandshakedone (node:internal/tls/wrap:1091:12) {
+      code: 'DEPTH_ZERO_SELF_SIGNED_CERT',
+      [cause]: undefined
+    }
+  }
+}
+
+stdout | src/outboundHttp.test.ts > trustSystemCertificates > trusts a system-only CA via the HTTP/1.1 proxy dispatcher
+[02:10:05.212] ERROR (#15): Error [HttpClientError]: Transport error (GET https://127.0.0.1:41719/)
+    at catch (file:///home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/http/FetchHttpClient.js:127:21)
+    at file:///home/user/t3code/node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/dist/internal/effect.js:868:40
+    at GET {
+  reason: {
+    request: {
+      _id: 'HttpClientRequest',
+      method: 'GET',
+      url: 'https://127.0.0.1:41719/'
+    },
+    cause: [TypeError: fetch failed] { [cause]: [Error] },
+    _tag: 'TransportError'
+  },
+  _tag: 'HttpClientError',
+  '~effect/http/HttpClientError': '~effect/http/HttpClientError',
+  [cause]: [Error [TypeError]: fetch failed] {
+    [cause]: Error: self-signed certificate; if the root CA is installed locally, try running Node.js with --use-system-ca
+        at TLSSocket.onConnectSecure (node:internal/tls/wrap:1886:34)
+        at TLSSocket.emit (node:events:514:20)
+        at TLSSocket._finishInit (node:internal/tls/wrap:1310:8)
+        at ssl.onhandshakedone (node:internal/tls/wrap:1091:12) {
+      code: 'DEPTH_ZERO_SELF_SIGNED_CERT',
+      [cause]: undefined
+    }
+  }
+}
+
+ ❯ |t3| src/outboundHttp.test.ts (7 tests | 2 failed) 115ms
+   ❯ trustSystemCertificates (4)
+     × trusts a system-only CA via Node TLS 21ms
+     × trusts a system-only CA via the HTTP/1.1 proxy dispatcher 19ms
+stdout | src/resourceTelemetry/DesktopTelemetryReceiver.test.ts > DesktopTelemetryReceiver > updates live TLS trust when shell certificates arrive after startup
+[02:10:05.739] ERROR (#1): Error [AssertionError]: expected [ Array(1) ] to deeply equal [ …(3) ]
+    at /home/user/t3code/apps/server/src/resourceTelemetry/DesktopTelemetryReceiver.test.ts:48:66 {
+  actual: [
+    '17:93:92:7A:06:14:54:97:89:AD:CE:2F:8F:34:F7:F0:B6:6D:0F:3A:E3:A3:B8:4D:21:EC:15:DB:BA:4F:AD:C7'
+  ],
+  expected: [
+    '17:93:92:7A:06:14:54:97:89:AD:CE:2F:8F:34:F7:F0:B6:6D:0F:3A:E3:A3:B8:4D:21:EC:15:DB:BA:4F:AD:C7',
+    '3C:5F:81:FE:A5:FA:B8:2C:64:BF:A2:EA:EC:AF:CD:E8:E0:77:FC:86:20:A7:CA:E5:37:16:3D:F3:6E:DB:F3:78',
+    '6C:61:DA:C3:A2:DE:F0:31:50:6B:E0:36:D2:A6:FE:40:19:94:FB:D1:3D:F9:C8:D4:66:59:92:74:C4:46:EC:98'
+  ],
+  showDiff: true,
+  operator: 'deepStrictEqual',
+  [cause]: undefined
+}
+
+ ❯ |t3| src/resourceTelemetry/DesktopTelemetryReceiver.test.ts (4 tests | 1 failed) 29ms
+   ❯ DesktopTelemetryReceiver (4)
+     × updates live TLS trust when shell certificates arrive after startup 25ms
+ ❯ |t3| src/environment/PrivateNetworkListener.test.ts (1 test | 1 failed) 240188ms
+   ❯ PrivateNetworkListener (1)
+     × hands connections to the server, and ends them once it stops listening 240187ms
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |t3| src/preview/ServerBrowserPage.test.ts > server browser element refs
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowserPage.test.ts:132:30
+    130|
+    131|   beforeAll(async () => {
+    132|     browser = await chromium.launch({ headless: true });
+       |                              ^
+    133|   });
+    134|   afterAll(async () => {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/26]⎯
+
+ FAIL  |t3| src/preview/ServerBrowserPage.test.ts > server browser snapshot screenshot
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowserPage.test.ts:532:30
+    530|   beforeAll(async () => {
+    531|     // ServerBrowserContexts launches with these, and the capture scal…
+    532|     browser = await chromium.launch({
+       |                              ^
+    533|       headless: true,
+    534|       args: ["--disable-gpu", "--force-device-scale-factor=2"],
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/26]⎯
+
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 27 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |t3| src/outboundHttp.test.ts > trustSystemCertificates > trusts a system-only CA via Node TLS
+ FAIL  |t3| src/outboundHttp.test.ts > trustSystemCertificates > trusts a system-only CA via the HTTP/1.1 proxy dispatcher
+HttpClientError: Transport error (GET https://127.0.0.1:41719/)
+ ❯ catch ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/http/FetchHttpClient.ts:145:11
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1241:42
+ ❯ ~effect/Utils/internal ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/Utils.ts:198:14
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1241:23
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1115:12
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+
+Caused by: TypeError: fetch failed
+Caused by: Error: self-signed certificate; if the root CA is installed locally, try running Node.js with --use-system-ca
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/26]⎯
+
+ FAIL  |t3| src/storageCleanup.test.ts > removes a task folder's clean worktrees and keeps the one with uncommitted work
+AssertionError: expected [ { kind: 'worktree', …(8) }, …(1) ] to deeply equal [ ObjectContaining{…}, …(1) ]
+
+- Expected
++ Received
+
+@@ -1,22 +1,22 @@
+  [
+    {
+      "bytes": 12288,
+      "files": null,
+      "kind": "worktree",
+-     "outcome": "kept",
++     "outcome": "removed",
+      "path": "/tmp/storage-cleanup-rY60Yo/worktrees/cleanup-repo-K0WZ87/task-eb4834dbe9a6d879/dist/api",
+      "projectPath": "/tmp/cleanup-repo-K0WZ87",
+      "reason": "Inactive for 230 days",
+      "threadId": "thread-1",
+      "threadTitle": "Thread",
+    },
+    {
+      "bytes": 12288,
+      "files": null,
+      "kind": "worktree",
+-     "outcome": "kept",
++     "outcome": "removed",
+      "path": "/tmp/storage-cleanup-rY60Yo/worktrees/cleanup-repo-K0WZ87/task-eb4834dbe9a6d879",
+      "projectPath": "/tmp/cleanup-repo-K0WZ87",
+      "reason": "Inactive for 230 days",
+      "threadId": "thread-1",
+      "threadTitle": "Thread",
+
+ ❯ src/storageCleanup.test.ts:1303:78
+    1301|       const second = yield* service.runNow;
+    1302|
+    1303|       expect(second.entries.filter((entry) => entry.path?.startsWith(r…
+       |                                                                              ^
+    1304|         [`${root}/dist/api`, root].map((path) =>
+    1305|           expect.objectContaining({ path, outcome: "kept" }),
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ FiberImpl.succeedWith ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:802:30
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1588:38
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/26]⎯
+
+ FAIL  |t3| src/cli/doctor.test.ts > doctor --dry-run leaves the data directory and uploads alone
+AssertionError: expected false to be true
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/cli/doctor.test.ts:140:12
+    138|     );
+    139|
+    140|     assert.isTrue(yield* fs.exists(upload));
+       |            ^
+    141|     assert.deepEqual(yield* fs.readDirectory(baseDir), ["userdata"]);
+    142|     assert.deepEqual((yield* fs.readDirectory(stateDir)).toSorted(), [
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/26]⎯
+
+ FAIL  |t3| src/cli/pair.test.ts > t3 pair > publishes an IPv6-only server through Tailscale Serve when pairing
+TestTimeoutError: Test timed out in 120000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+ ❯ src/cli/pair.test.ts:117:6
+    115|
+    116| describe("t3 pair", () => {
+    117|   it.effect("publishes an IPv6-only server through Tailscale Serve whe…
+       |      ^
+    118|     withDescriptorServer(
+    119|       (origin) =>
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/26]⎯
+
+ FAIL  |t3| src/cli/pair.test.ts > t3 pair > publishes an IPv6-only server through Tailscale Serve when pairing
+ FAIL  |t3| src/environment/PrivateNetworkListener.test.ts > PrivateNetworkListener > hands connections to the server, and ends them once it stops listening
+HookTimeoutError: Hook timed out in 120000ms.
+If this is a long-running hook, pass a timeout value as the last argument or configure it globally with "hookTimeout".
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/26]⎯
+
+ FAIL  |t3| src/cli/theme.test.ts > t3 theme > restores the previous theme when a re-publish fails to set
+Unknown Error: undefined
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/26]⎯
+
+ FAIL  |t3| src/cli/uninstall.test.ts > t3 uninstall command > removes a pre-recording install's command when run through npx
+AssertionError: expected true to be false
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ src/cli/uninstall.test.ts:150:16
+    148|
+    149|         assert.isFalse(yield* fs.exists(path.join(baseDir, "runtime"))…
+    150|         assert.isFalse(yield* fs.exists(path.join(baseDir, "userdata")…
+       |                ^
+    151|         assert.isFalse(yield* fs.readLink(launcher).pipe(Effect.isSucc…
+    152|       }),
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/26]⎯
+
+ FAIL  |t3| src/environment/PrivateNetworkListener.test.ts > PrivateNetworkListener > hands connections to the server, and ends them once it stops listening
+TestTimeoutError: Test timed out in 120000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+ ❯ src/environment/PrivateNetworkListener.test.ts:30:6
+     28|
+     29| describe("PrivateNetworkListener", () => {
+     30|   it.live("hands connections to the server, and ends them once it stop…
+       |      ^
+     31|     Effect.gen(function* () {
+     32|       const server = yield* listenOnIpv6Loopback;
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/26]⎯
+
+ FAIL  |t3| src/policy/ManagedPolicy.test.ts > ManagedPolicy.load > covers every manageable setting, limit, and driver in the current policy baseline
+AssertionError: Add newly manageable settings to apps/server/src/policy/fixtures/current.json so future releases stay backwards-compatible.: expected [ 'completionPushOnlyFrom', …(5) ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   "completionPushOnlyFrom",
++   "exportClientView",
++   "modelRouting",
++   "threadNavigationHistory",
++   "threadScrollPositions",
++   "usageLimitAccounts",
++ ]
+
+ ❯ src/policy/ManagedPolicy.test.ts:590:16
+    588|         ].toSorted();
+    589|         const missingSettings = manageableTopLevelKeys.filter((key) =>…
+    590|         assert.deepEqual(
+       |                ^
+    591|           missingSettings,
+    592|           [],
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[11/26]⎯
+
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a click on a native select offers its options to the viewer and takes its choice
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a select in a same-origin frame is offered where the viewer sees it
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a select that page handlers leave empty or unopenable offers no menu
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowser.test.ts:3075:37
+    3073|   Effect.gen(function* () {
+    3074|     const chromiumBrowser = yield* Effect.acquireRelease(
+    3075|       Effect.promise(() => chromium.launch({ headless: true })),
+       |                                     ^
+    3076|       (launched) => Effect.promise(() => launched.close()),
+    3077|     );
+ ❯ MixedScheduler.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1219:5
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1283:38
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+ ❯ ReadFileContext.callback ../../node_modules/.pnpm/@effect+platform-node-shared@4.2.0_patch_hash=393050df0c8016bd28dd54bd330bd658ad48bc1a7_2d663f3df402fa8721f61c1ed4c96949/node_modules/@effect/platform-node-shared/src/NodeFileSystem.ts:549:11
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[12/26]⎯
+
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a snapshot's console entries include what the page threw and never caught
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowser.test.ts:3207:39
+    3205|     Effect.gen(function* () {
+    3206|       const chromiumBrowser = yield* Effect.acquireRelease(
+    3207|         Effect.promise(() => chromium.launch({ headless: true })),
+       |                                       ^
+    3208|         (launched) => Effect.promise(() => launched.close()),
+    3209|       );
+ ❯ MixedScheduler.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1219:5
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1283:38
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+ ❯ ReadFileContext.callback ../../node_modules/.pnpm/@effect+platform-node-shared@4.2.0_patch_hash=393050df0c8016bd28dd54bd330bd658ad48bc1a7_2d663f3df402fa8721f61c1ed4c96949/node_modules/@effect/platform-node-shared/src/NodeFileSystem.ts:549:11
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[13/26]⎯
+
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a page nobody watches stops painting until an agent or a viewer needs it
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowser.test.ts:4227:41
+    4225|       Effect.gen(function* () {
+    4226|         const chromiumBrowser = yield* Effect.acquireRelease(
+    4227|           Effect.promise(() => chromium.launch({ headless: true })),
+       |                                         ^
+    4228|           (launched) => Effect.promise(() => launched.close()),
+    4229|         );
+ ❯ TrackingScheduler.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1219:5
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1283:38
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+ ❯ ReadFileContext.callback ../../node_modules/.pnpm/@effect+platform-node-shared@4.2.0_patch_hash=393050df0c8016bd28dd54bd330bd658ad48bc1a7_2d663f3df402fa8721f61c1ed4c96949/node_modules/@effect/platform-node-shared/src/NodeFileSystem.ts:549:11
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[14/26]⎯
+
+ FAIL  |t3| src/preview/ServerBrowser.test.ts > a recording whose encoder crashes mid-take reports the crash instead of a raw Playwright error
+Error: browserType.launch: Executable doesn't exist at /opt/pw-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     pnpm exec playwright install                           ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+ ❯ src/preview/ServerBrowser.test.ts:4324:41
+    4322|       Effect.gen(function* () {
+    4323|         const chromiumBrowser = yield* Effect.acquireRelease(
+    4324|           Effect.promise(() => chromium.launch({ headless: true })),
+       |                                         ^
+    4325|           (launched) => Effect.promise(() => launched.close()),
+    4326|         );
+ ❯ MixedScheduler.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1219:5
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1283:38
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+ ❯ ReadFileContext.callback ../../node_modules/.pnpm/@effect+platform-node-shared@4.2.0_patch_hash=393050df0c8016bd28dd54bd330bd658ad48bc1a7_2d663f3df402fa8721f61c1ed4c96949/node_modules/@effect/platform-node-shared/src/NodeFileSystem.ts:549:11
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[15/26]⎯
+
+ FAIL  |t3| src/provider/AntigravityProvider.test.ts > Antigravity provider snapshots > never publishes the previous account's limits under a new session email
+AssertionError: expected { …(2) } to be undefined
+
+- Expected:
+undefined
+
++ Received:
+{
+  "checkedAt": "2026-10-09T12:00:00.000Z",
+  "windows": [
+    {
+      "id": "5h",
+      "kind": "session",
+      "label": "Session",
+      "usedPercent": 75,
+    },
+  ],
+}
+
+ ❯ src/provider/AntigravityProvider.test.ts:910:57
+    908|       yield* TestClock.adjust(0);
+    909|       yield* Deferred.succeed(check, initializeResult);
+    910|       expect((yield* Fiber.join(changed))?.usageLimits).toBeUndefined(…
+       |                                                         ^
+    911|       expect((yield* fresh)?.auth.email).toBe(email);
+    912|     }),
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1103:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[16/26]⎯
+
+ FAIL  |t3| src/provider/ProviderInstanceRegistry.test.ts > ProviderInstanceRegistry — multi-instance codex slice > scopes Claude's one-probe fallback to the logged-in organization
+AssertionError: expected { displayName: 'Claude', …(20) } to match object { status: 'warning', …(2) }
+(31 matching properties omitted from actual)
+
+- Expected
++ Received
+
+@@ -2,8 +2,8 @@
+    "auth": {
+      "email": "account-b@example.com",
+      "status": "authenticated",
+      "workspaceId": "org-b",
+    },
+-   "message": "Claude Agent CLI failed while checking account status.",
+-   "status": "warning",
++   "message": "Claude Code v2.1.219 is too old for Claude Fable 5.1. Upgrade to v2.1.257 or newer to access it.",
++   "status": "ready",
+  }
+
+ ❯ src/provider/ProviderInstanceRegistry.test.ts:738:31
+    736|       // Same-organization repeated inconclusive probe failures drop s…
+    737|       // while retaining previously confirmed auth metadata so loaded …
+    738|       expect(repeatedFailure).toMatchObject({
+       |                               ^
+    739|         status: "warning",
+    740|         auth: { status: "authenticated", email: "account-b@example.com…
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ FiberImpl.succeedWith ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:802:30
+ ❯ ContImpl.mapCont [as ~effect/Effect/successCont] ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1692:16
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[17/26]⎯
+
+ FAIL  |t3| src/provider/antigravityAuthSupport.test.ts > Antigravity process environment > runs `agy acp` with an isolated profile without changing the base environment
+AssertionError: expected { command: '/usr/bin/agy', …(4) } to deeply equal { command: '/usr/bin/agy', …(4) }
+
+- Expected
++ Received
+
+@@ -9,11 +9,10 @@
+    "command": "/usr/bin/agy",
+    "cwd": "/project",
+    "env": {
+      "AGY_ACP_FORCE_FILE_STORAGE": "1",
+      "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+-     "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1",
+      "BROWSER": "managed-browser-helper",
+      "CUSTOM_SETTING": "keep-this",
+      "ELECTRON_RUN_AS_NODE": "1",
+      "GEMINI_HOME": "/t3/userdata/providers/antigravity/profile",
+      "HOME": "/home/developer",
+
+ ❯ src/provider/antigravityAuthSupport.test.ts:89:19
+     87|
+     88|     expect(baseEnv).toEqual(original);
+     89|     expect(spawn).toEqual({
+       |                   ^
+     90|       command: "/usr/bin/agy",
+     91|       args: ["acp", "--gemini-dir", profile.geminiHome, "--app-data-di…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[18/26]⎯
+
+ FAIL  |t3| src/provider/antigravityAuthSupport.test.ts > Antigravity process environment > passes only the configured method's credential and keeps the GCP pair out of the environment
+AssertionError: expected undefined to be '1' // Object.is equality
+
+- Expected:
+"1"
+
++ Received:
+undefined
+
+ ❯ src/provider/antigravityAuthSupport.test.ts:162:55
+    160|     });
+    161|     expect(personal.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
+    162|     expect(personal.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+       |                                                       ^
+    163|   });
+    164| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[19/26]⎯
+
+ FAIL  |t3| src/provider/antigravityAuthSupport.test.ts > Antigravity profile preparation > ignores inherited server AGY_CLI_FORCE_FILE_TOKEN_STORAGE so Keychain instances stay on Keychain unless explicitly overridden or file-backed
+AssertionError: expected '1' to be undefined
+
+- Expected:
+undefined
+
++ Received:
+"1"
+
+ ❯ src/provider/antigravityAuthSupport.test.ts:1020:11
+    1018|             undefined,
+    1019|           ).AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+    1020|         ).toBeUndefined();
+       |           ^
+    1021|
+    1022|         // An instance's own configured environment override still ena…
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[20/26]⎯
+
+ FAIL  |t3| src/resourceTelemetry/DesktopTelemetryReceiver.test.ts > DesktopTelemetryReceiver > updates live TLS trust when shell certificates arrive after startup
+AssertionError: expected [ Array(1) ] to deeply equal [ …(3) ]
+
+- Expected
++ Received
+
+  [
+    "17:93:92:7A:06:14:54:97:89:AD:CE:2F:8F:34:F7:F0:B6:6D:0F:3A:E3:A3:B8:4D:21:EC:15:DB:BA:4F:AD:C7",
+-   "3C:5F:81:FE:A5:FA:B8:2C:64:BF:A2:EA:EC:AF:CD:E8:E0:77:FC:86:20:A7:CA:E5:37:16:3D:F3:6E:DB:F3:78",
+-   "6C:61:DA:C3:A2:DE:F0:31:50:6B:E0:36:D2:A6:FE:40:19:94:FB:D1:3D:F9:C8:D4:66:59:92:74:C4:46:EC:98",
+  ]
+
+ ❯ src/resourceTelemetry/DesktopTelemetryReceiver.test.ts:48:66
+     46|       expect(environment.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING).toBe(…
+     47|       yield* applySnapshot(message);
+     48|       expect(fingerprints(NodeTls.getCACertificates("default"))).toEqu…
+       |                                                                  ^
+     49|         fingerprints([baseline, extra, replacement]),
+     50|       );
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[21/26]⎯
+
+ FAIL  |t3| src/peer/PeerLinks.test.ts > reaches a peer saved under a host name while other peers' names do not resolve
+ FAIL  |t3| src/peer/PeerLinks.test.ts > reaches a peer by host name while unseen slow names are held and more names queue
+OrchestratorMcpFailure: The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. The call did not run there. Retry once in a moment; if it fails again, tell the user instead of retrying.
+ ❯ src/peer/PeerMcpClient.ts:93:22
+     91|     }),
+     92|   /** The peer answered the reachability check, then no session starte…
+     93|   sessionNotStarted: new OrchestratorMcpFailure({
+       |                      ^
+     94|     code: "orchestration_error",
+     95|     message: `The linked environment answered a reachability check, th…
+ ❯ VitestModuleRunner.directRequest ../../node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1581:64
+ ❯ VitestModuleRunner.cachedRequest ../../node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1492:73
+ ❯ src/peer/PeerForwarding.ts:36:1
+ ❯ VitestModuleRunner.directRequest ../../node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1581:64
+ ❯ VitestModuleRunner.cachedRequest ../../node_modules/.pnpm/@voidzero-dev+vite-plus-core@8.4.0_@types+node@24.12.4_@volar+typescript@2.4.28_typescr_c8d6ea8ba2e9808d49c30998518f3017/node_modules/@voidzero-dev/vite-plus-core/dist/vite/node/module-runner.js:1492:73
+ ❯ src/mcp/McpToolAccess.ts:26:1
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[22/26]⎯
+
+ FAIL  |t3| src/vcs/GitVcsDriver.test.ts > lists the fetch and push URLs of a partial clone remote ({"fetchUrl":"https://github.com/pingdotgg/t3code.git","pushUrl":"git@github.com:octocat/t3code.git","lineEnding":"\n"})
+AssertionError: expected [ { name: 'origin', …(3) } ] to deeply equal [ { name: 'origin', …(3) } ]
+
+- Expected
++ Received
+
+@@ -3,10 +3,10 @@
+      "isPrimary": true,
+      "name": "origin",
+      "pushUrl": {
+        "_id": "Option",
+        "_tag": "Some",
+-       "value": "git@github.com:octocat/t3code.git",
++       "value": "https://github.com/octocat/t3code.git",
+      },
+      "url": "https://github.com/pingdotgg/t3code.git",
+    },
+  ]
+
+ ❯ src/vcs/GitVcsDriver.test.ts:117:14
+    115|
+    116|       const result = yield* driver.listRemotes(cwd);
+    117|       assert.deepEqual(result.remotes, [
+       |              ^
+    118|         {
+    119|           name: "origin",
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[23/26]⎯
+
+ FAIL  |t3| src/orchestration-v2/Adapters/AntigravityAdapter.test.ts > AntigravityAdapter work after the prompt ends > settles a silent background command after the post-settle hold timeout
+AssertionError: expected 'failed' to equal 'completed'
+
+Expected: "completed"
+Received: "failed"
+
+ ❯ src/orchestration-v2/Adapters/AntigravityAdapter.test.ts:1914:14
+    1912|       yield* TestClock.adjust("11 minutes");
+    1913|       const terminal = yield* turn.awaitTerminal();
+    1914|       assert.equal(terminal.status, "completed");
+       |              ^
+    1915|       assert.isNull(terminal.failure);
+    1916|       assert.lengthOf(agy.offers, 0);
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ Array.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:815:12
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[24/26]⎯
+
+ FAIL  |t3| src/orchestration-v2/Adapters/AntigravityAdapter.test.ts > AntigravityAdapter mid-turn restart recovery > keeps agy running for a wake's command after its hold expires and a follow-up ends
+AssertionError: expected 'failed' to equal 'completed'
+
+Expected: "completed"
+Received: "failed"
+
+ ❯ src/orchestration-v2/Adapters/AntigravityAdapter.test.ts:3805:16
+    3803|         yield* agy.send(AGY_USAGE);
+    3804|         yield* TestClock.adjust("31 minutes");
+    3805|         assert.equal((yield* wake.awaitTerminal()).status, "completed"…
+       |                ^
+    3806|
+    3807|         const followUp = yield* agy.thread.startTurn("is the build don…
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:665:23
+ ❯ ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:648:23
+ ❯ FiberImpl.evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:646:29
+ ❯ Array.<anonymous> ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1287:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[25/26]⎯
+
+ FAIL  |t3| src/provider/Drivers/AntigravityDriver.test.ts > AntigravityDriver > keeps package-managed, wrapped, read-only, and non-standard PATH agy installs manual-only
+AssertionError: expected { status: 'behind_latest', …(7) } to match object { status: 'behind_latest', …(2) }
+(5 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "canUpdate": false,
++   "canUpdate": true,
+    "status": "behind_latest",
+-   "updateCommand": null,
++   "updateCommand": "agy update",
+  }
+
+ ❯ src/provider/Drivers/AntigravityDriver.test.ts:1080:74
+    1078|         };
+    1079|         yield* h.instance.snapshot.refresh;
+    1080|         expect((yield* h.instance.snapshot.getSnapshot).versionAdvisor…
+       |                                                                          ^
+    1081|           status: "behind_latest",
+    1082|           canUpdate: false,
+ ❯ ~effect/Effect/successCont ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1587:28
+ ❯ FiberImpl.succeedWith ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:802:30
+ ❯ ContImpl.mapCont [as ~effect/Effect/successCont] ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:1692:16
+ ❯ ~effect/Effect/evaluate ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/core.ts:609:30
+ ❯ FiberImpl.runLoop ../../node_modules/.pnpm/effect@4.2.0_patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea/node_modules/effect/src/internal/effect.ts:741:43
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[26/26]⎯
+
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 2 unhandled errors during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯⎯ Uncaught Exception ⎯⎯⎯⎯⎯
+Error: listen EAFNOSUPPORT: address family not supported ::1
+ ❯ Server.setupListenHandle [as _listen2] node:net:2370:21
+ ❯ listenInCluster node:net:2506:12
+ ❯ node:net:2735:7
+ ❯ process.processTicksAndRejections node:internal/process/task_queues:90:21
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { code: 'EAFNOSUPPORT', errno: -97, syscall: 'listen', address: '::1' }
+This error originated in "apps/server/src/cli/pair.test.ts" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.
+The last test to run before this error was "publishes an IPv6-only server through Tailscale Serve when pairing". This means either:
+- the error was thrown while Vitest was running this test, or
+- the error was thrown after the test completed, and this was the most recent test at that point.
+
+⎯⎯⎯⎯⎯ Uncaught Exception ⎯⎯⎯⎯⎯
+Error: listen EAFNOSUPPORT: address family not supported ::1
+ ❯ Server.setupListenHandle [as _listen2] node:net:2370:21
+ ❯ listenInCluster node:net:2506:12
+ ❯ node:net:2735:7
+ ❯ process.processTicksAndRejections node:internal/process/task_queues:90:21
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { code: 'EAFNOSUPPORT', errno: -97, syscall: 'listen', address: '::1' }
+This error originated in "apps/server/src/environment/PrivateNetworkListener.test.ts" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.
+The last test to run before this error was "hands connections to the server, and ends them once it stops listening". This means either:
+- the error was thrown while Vitest was running this test, or
+- the error was thrown after the test completed, and this was the most recent test at that point.
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+
+
+ Test Files  18 failed (18)
+      Tests  27 failed | 576 passed | 25 skipped (628)
+     Errors  2 errors
+   Start at  02:03:52
+   Duration  613.95s (tests 97%, import 2%, transform 1%)
+
