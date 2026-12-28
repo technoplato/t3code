@@ -1,4 +1,3 @@
-import { effectiveThreadInteractionModeForSettings } from "@t3tools/client-runtime/interaction-mode";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
@@ -1925,10 +1924,7 @@ function ScheduledTaskEditorForm({
       runtimeMode:
         clampManagedRuntimeMode(environment?.serverConfig?.managedPolicy, draft.runtimeMode) ??
         draft.runtimeMode,
-      interactionMode: effectiveThreadInteractionModeForSettings(
-        draft.interactionMode,
-        environment?.serverConfig?.settings,
-      ),
+      interactionMode: draft.interactionMode,
       ...(offersGateScripts ? { gateScript: draft.gateScript.trim() || null } : {}),
       creationSource: "web",
     };

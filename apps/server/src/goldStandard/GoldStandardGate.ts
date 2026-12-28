@@ -7,10 +7,10 @@ import * as Option from "effect/Option";
 import { readGoldStandardBuildEnabled } from "./goldStandardBuildGate.prod.ts";
 
 /**
- * Compiled build-time gate for Gold Standard mode.
+ * Compiled build-time gate for Gold Standard mode (module-private: compiler-enforced single reader).
  * Stays false until Gold Standard passes independent review and a reviewed rollout.
  */
-export const GOLD_STANDARD_BUILD_ENABLED = false;
+const GOLD_STANDARD_BUILD_ENABLED = false;
 
 /** Reads the compiled build gate (shipping builds always resolve to GOLD_STANDARD_BUILD_ENABLED). */
 export const isGoldStandardBuildEnabled: Effect.Effect<boolean> = readGoldStandardBuildEnabled(

@@ -1,3 +1,4 @@
+import { applyGoldStandardMenuToggle } from "@t3tools/client-runtime/interaction-mode";
 import { copySnapshot } from "./copySnapshot";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -2718,14 +2719,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         return;
       }
       if (item.command === "gold") {
-        if (props.handleInteractionModeChange === undefined) return;
         const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
           expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
         });
         if (applied) {
           setComposerHighlightedItemId(null);
-          const nextMode = props.interactionMode === "gold-standard" ? "default" : "gold-standard";
-          props.handleInteractionModeChange(nextMode);
+          applyGoldStandardMenuToggle({
+            interactionMode: props.interactionMode,
+            onChange: props.handleInteractionModeChange,
+          });
         }
         return;
       }

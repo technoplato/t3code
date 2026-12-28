@@ -1,4 +1,5 @@
 import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
+import { withGoldStandardClientBuildEnabled } from "../../../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
@@ -266,4 +267,25 @@ it("keeps /gold as a plain default-mode send when goldStandardEnabled is off", a
       interactionMode: "default",
     }),
   );
+
+  // Key 2 proof (M40): even with client build gate enabled, server settings off still keeps /gold plain.
+  enqueueNewChat.mockClear();
+  await withGoldStandardClientBuildEnabled(true, async () => {
+    const outcomeKey2 = await startNewChat({
+      draft: { ...draft, threadId: ThreadId.make("thread-key2") },
+      text: "/gold",
+      attachments: [],
+      currentBranch: "main",
+      isGitRepo: true,
+      tracksGitRepositories: false,
+    });
+    expect(outcomeKey2.failure).toBeNull();
+    expect("toggledOnly" in outcomeKey2 && outcomeKey2.toggledOnly).toBe(false);
+    expect(enqueueNewChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "/gold",
+        interactionMode: "default",
+      }),
+    );
+  });
 });

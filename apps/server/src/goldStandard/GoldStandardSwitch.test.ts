@@ -403,13 +403,20 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     },
   );
 
-  it("compiled GOLD_STANDARD_BUILD_ENABLED constant stays false until a reviewed rollout", () => {
-    assert.strictEqual(GoldStandardGate.GOLD_STANDARD_BUILD_ENABLED, false);
-  });
+  it.effect(
+    "compiled GOLD_STANDARD_BUILD_ENABLED constant is private and build gate stays false until a reviewed rollout",
+    () =>
+      Effect.gen(function* () {
+        assert.strictEqual(
+          "GOLD_STANDARD_BUILD_ENABLED" in (GoldStandardGate as Record<string, unknown>),
+          false,
+        );
+        assert.strictEqual(yield* GoldStandardGate.isGoldStandardBuildEnabled, false);
+      }),
+  );
 
   it("GoldStandardGate exposes no caller-supplied buildEnabled override or unallowlisted exports", () => {
     assert.deepStrictEqual(Object.keys(GoldStandardGate).sort(), [
-      "GOLD_STANDARD_BUILD_ENABLED",
       "clampGoldStandardSettings",
       "isGoldStandardBuildEnabled",
       "makeGoldStandardGate",
@@ -1153,15 +1160,22 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
             const isDevScript = /(?:^|\/)scripts\//.test(relPath);
             const importsGateModule =
               /(?:GoldStandardGate|goldStandardBuildGate|goldStandardClientBuildGate)/.test(text);
-            const gateNamespaces = Array.from(
-              text.matchAll(
-                /import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+["'][^"']*(?:GoldStandardGate|goldStandardBuildGate|goldStandardClientBuildGate)[^"']*["']/g,
+            const gateNamespaces = new Set(
+              Array.from(
+                text.matchAll(
+                  /import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+["'][^"']*(?:GoldStandardGate|goldStandardBuildGate|goldStandardClientBuildGate)[^"']*["']/g,
+                ),
+                (m) => m[1]!,
               ),
-              (m) => m[1]!,
             );
-            const probesGateNamespace = gateNamespaces.some((ns) =>
+            for (const aliasMatch of text.matchAll(
+              /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\b/g,
+            )) {
+              if (gateNamespaces.has(aliasMatch[2]!)) gateNamespaces.add(aliasMatch[1]!);
+            }
+            const probesGateNamespace = Array.from(gateNamespaces).some((ns) =>
               new RegExp(
-                `(?:Object\\.(?:values|entries|keys|getOwnPropertyNames)|Reflect\\.ownKeys)\\s*\\(\\s*${ns}\\b`,
+                `(?:(?:Object\\.(?:values|entries|keys|getOwnPropertyNames)|Reflect\\.ownKeys)\\s*\\(\\s*${ns}\\b|\\b${ns}\\s*\\[)`,
               ).test(text),
             );
             const touchesGateBypass =
@@ -1201,20 +1215,21 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
 
         // Shipping prod readers unconditionally return false even if the testkit layer is provided.
         assert.strictEqual(
-          yield* readProdGoldStandardBuildEnabled(
-            GoldStandardGate.GOLD_STANDARD_BUILD_ENABLED,
-          ).pipe(
+          yield* readProdGoldStandardBuildEnabled(false).pipe(
             Effect.provide(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
           ),
           false,
         );
-        assert.strictEqual(InteractionModeHelpers.GOLD_STANDARD_CLIENT_BUILD_ENABLED, false);
         assert.strictEqual(
-          readGoldStandardClientBuildEnabled(
-            InteractionModeHelpers.GOLD_STANDARD_CLIENT_BUILD_ENABLED,
-          ),
+          "GOLD_STANDARD_CLIENT_BUILD_ENABLED" in
+            (InteractionModeHelpers as Record<string, unknown>),
           false,
         );
+        assert.strictEqual(
+          InteractionModeHelpers.isGoldStandardFeatureEnabled({ goldStandardEnabled: true }),
+          false,
+        );
+        assert.strictEqual(readGoldStandardClientBuildEnabled(false), false);
 
         // Guard verification: removing the oxlint rule or pack plugin breaks this test immediately.
         const rootViteConfig = yield* fs.readFileString(path.join(repoRoot, "vite.config.ts"));
@@ -1313,7 +1328,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     "enables Gold Standard only when BOTH GoldStandardBuildGate.layerTest(true) AND settings.goldStandardEnabled true are active",
     () =>
       Effect.gen(function* () {
-        assert.strictEqual(GoldStandardGate.GOLD_STANDARD_BUILD_ENABLED, false);
+        assert.strictEqual(yield* GoldStandardGate.isGoldStandardBuildEnabled, false);
         const fs = yield* FileSystem.FileSystem;
         const dir = yield* fs.makeTempDirectoryScoped({ prefix: "gs-two-key-truth-" });
 

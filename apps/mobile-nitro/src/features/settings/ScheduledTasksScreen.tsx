@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { effectiveThreadInteractionModeForSettings } from "@t3tools/client-runtime/interaction-mode";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   DEFAULT_WEBHOOK_PROMPT,
@@ -745,10 +744,7 @@ function ScheduledTaskEditor(props: {
       runtimeMode:
         clampManagedRuntimeMode(config?.managedPolicy, currentDraft.runtimeMode) ??
         currentDraft.runtimeMode,
-      interactionMode: effectiveThreadInteractionModeForSettings(
-        task?.interactionMode,
-        config?.settings,
-      ),
+      interactionMode: task?.interactionMode ?? "default",
       ...(offersGateScripts ? { gateScript: currentDraft.gateScript.trim() || null } : {}),
       creationSource: task?.creationSource ?? "mobile",
     };

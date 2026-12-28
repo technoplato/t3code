@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { buildGoldStandardStatusBadge } from "@t3tools/client-runtime/interaction-mode";
+import { buildGoldStandardStatusBadgeForRun } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -32,13 +32,12 @@ export function GoldStandardStatusStrip(props: GoldStandardStatusStripProps) {
   );
   const runResult = AsyncResult.getOrElse(result, () => null);
   const run = runResult?.summary ?? null;
-  const badge = buildGoldStandardStatusBadge({
+  const badge = buildGoldStandardStatusBadgeForRun({
     interactionMode,
     isRunning: props.isRunning,
     hasAssistantReply: props.hasAssistantReply,
     run,
     runStatus: runResult?.status,
-    goldStandardEnabled: runResult !== null && runResult.status !== "off",
   });
   if (!badge.visible) return null;
 

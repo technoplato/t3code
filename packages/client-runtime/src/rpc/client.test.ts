@@ -31,6 +31,7 @@ import {
   RpcPermissionGuard,
   requestInSession,
   runStream,
+  runStreamInSession,
   subscribe,
   refreshVcsBranch,
 } from "./client.ts";
@@ -528,56 +529,74 @@ it.effect(
           sent.push(input);
           return Effect.succeed({ ok: true });
         },
+        [WS_METHODS.cloudInstallRelayClient]: (input: unknown) => {
+          sent.push(input);
+          return Stream.empty;
+        },
       } as unknown as WsRpcProtocolClient;
       const activeSession = session(client);
+      const { activeSession: activeSessionRef } = yield* makeHarness();
+      const subSupervisor = { ...supervisor, session: activeSessionRef };
 
-      const provideTestRpc = <A, E, R>(
-        eff: Effect.Effect<
-          A,
-          E,
-          R | EnvironmentSupervisor.EnvironmentSupervisor | RpcPermissionGuard
-        >,
+      const provideTestRpc = <A, E>(
+        eff: Effect.Effect<A, E, EnvironmentSupervisor.EnvironmentSupervisor>,
       ) =>
         eff.pipe(
           Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
           Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
         );
 
-      yield* requestInSession(
-        activeSession,
-        ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
-        {
-          type: "thread.turn.start",
-          interactionMode: "gold-standard",
-        } as unknown as Parameters<
-          typeof requestInSession<typeof ORCHESTRATION_V2_WS_METHODS.dispatchCommand>
-        >[2],
-      ).pipe(provideTestRpc);
+      yield* requestInSession(activeSession, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+        type: "thread.turn.start",
+        interactionMode: "gold-standard",
+      } as unknown as Parameters<
+        typeof requestInSession<typeof ORCHESTRATION_V2_WS_METHODS.dispatchCommand>
+      >[2]).pipe(provideTestRpc);
 
-      yield* requestInSession(
-        activeSession,
-        WS_METHODS.scheduledTasksUpsert,
-        {
-          id: "task:wire-gate",
-          interactionMode: "gold-standard",
-        } as unknown as Parameters<typeof requestInSession<typeof WS_METHODS.scheduledTasksUpsert>>[2],
-      ).pipe(provideTestRpc);
+      yield* requestInSession(activeSession, WS_METHODS.scheduledTasksUpsert, {
+        id: "task:wire-gate",
+        interactionMode: "gold-standard",
+      } as unknown as Parameters<
+        typeof requestInSession<typeof WS_METHODS.scheduledTasksUpsert>
+      >[2]).pipe(provideTestRpc);
 
-      yield* requestInSession(
-        activeSession,
-        ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
-        {
-          type: "thread.turn.start",
-          interactionMode: "plan",
-        } as unknown as Parameters<
-          typeof requestInSession<typeof ORCHESTRATION_V2_WS_METHODS.dispatchCommand>
-        >[2],
-      ).pipe(provideTestRpc);
+      yield* requestInSession(activeSession, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+        type: "thread.turn.start",
+        interactionMode: "plan",
+      } as unknown as Parameters<
+        typeof requestInSession<typeof ORCHESTRATION_V2_WS_METHODS.dispatchCommand>
+      >[2]).pipe(provideTestRpc);
+
+      yield* runStreamInSession(activeSession, WS_METHODS.cloudInstallRelayClient, {
+        interactionMode: "gold-standard",
+      } as unknown as Parameters<
+        typeof runStreamInSession<typeof WS_METHODS.cloudInstallRelayClient>
+      >[2]).pipe(Stream.runDrain, provideTestRpc);
+
+      const subSent: Array<unknown> = [];
+      const subClient = {
+        [ORCHESTRATION_V2_WS_METHODS.searchThreadStream]: (input: unknown) => {
+          subSent.push(input);
+          return Stream.make({ ok: true });
+        },
+      } as unknown as WsRpcProtocolClient;
+      yield* SubscriptionRef.set(activeSessionRef, Option.some(session(subClient)));
+      yield* subscribe(ORCHESTRATION_V2_WS_METHODS.searchThreadStream, {
+        interactionMode: "gold-standard",
+      } as unknown as Parameters<
+        typeof subscribe<typeof ORCHESTRATION_V2_WS_METHODS.searchThreadStream>
+      >[1]).pipe(
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, subSupervisor),
+      );
 
       expect(sent).toEqual([
         { type: "thread.turn.start", interactionMode: "default" },
         { id: "task:wire-gate", interactionMode: "default" },
         { type: "thread.turn.start", interactionMode: "plan" },
+        { interactionMode: "default" },
       ]);
+      expect(subSent).toEqual([{ interactionMode: "default" }]);
     }),
 );

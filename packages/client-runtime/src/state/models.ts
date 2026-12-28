@@ -26,6 +26,7 @@ import { mSource, msg, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
+import { maskInboundThreadInteractionMode } from "../interactionMode.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 
 export interface EnvironmentProject extends OrchestrationProjectShell {
@@ -397,7 +398,7 @@ export function presentThreadShell(
     providerInstanceId: thread.providerInstanceId,
     modelSelection: thread.modelSelection,
     runtimeMode: thread.runtimeMode,
-    interactionMode: thread.interactionMode,
+    interactionMode: maskInboundThreadInteractionMode(thread.interactionMode),
     branch: thread.branch,
     worktreePath: thread.worktreePath,
     pullRequests,

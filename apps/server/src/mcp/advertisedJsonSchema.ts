@@ -2,8 +2,6 @@ import * as Predicate from "effect/Predicate";
 import * as SchemaAST from "effect/SchemaAST";
 import * as Tool from "effect/ai/Tool";
 
-import { GOLD_STANDARD_BUILD_ENABLED } from "../goldStandard/GoldStandardGate.ts";
-
 declare module "effect/Schema" {
   namespace Annotations {
     interface Annotations {
@@ -108,12 +106,15 @@ const isDisabledGoldStandardBranch = (branch: Json): boolean =>
   (branch.const === "gold-standard" ||
     (Array.isArray(branch.enum) && branch.enum.length === 1 && branch.enum[0] === "gold-standard"));
 
-/** Removes `gold-standard` from JSON Schema `enum` / `anyOf` / `oneOf` nodes while the build gate is off. */
-export const stripDisabledGoldStandardSchema = <T>(schema: T): T => {
-  if (GOLD_STANDARD_BUILD_ENABLED) return schema;
+/** Removes `gold-standard` from JSON Schema `const` / `enum` / `anyOf` / `oneOf` nodes unless enabled by the single gate. */
+export const stripDisabledGoldStandardSchema = <T>(schema: T, goldStandardEnabled = false): T => {
+  if (goldStandardEnabled === true) return schema;
   const walk = (node: Json): Json => {
     if (Array.isArray(node)) return node.map(walk);
     if (!Predicate.isObject(node)) return node;
+    if (node.const === "gold-standard") {
+      return { enum: [] };
+    }
     const out: JsonObject = {};
     for (const [key, value] of Object.entries(node)) {
       if (key === "enum" && Array.isArray(value)) {
@@ -194,9 +195,10 @@ const advertiseNullPaths = (ast: SchemaAST.AST, path = ""): ReadonlyArray<string
  * properties lose their `null` branch unless annotated `advertiseNull`. Tagged unions become one
  * object, array-or-object maps the object map. Decoding still uses the full schema.
  */
-export const advertisedJsonSchema = (tool: Tool.Any) => {
+export const advertisedJsonSchema = (tool: Tool.Any, goldStandardEnabled = false) => {
   const keepsNull = new Set(advertiseNullPaths(tool.parametersSchema.ast));
   return stripDisabledGoldStandardSchema(
     compact(Tool.getJsonSchema(tool), false, keepsNull),
+    goldStandardEnabled,
   ) as ReturnType<typeof Tool.getJsonSchema>;
 };

@@ -749,8 +749,14 @@ const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.U
  * `delegate_task`'s `target`, where a dropped key runs the task on another model. Other nested objects stay
  * lenient: the advertised schema merges tagged unions, so strict decoding would reject keys agents were shown.
  */
-const advertisedArgumentsOnly = (tool: Tool.Any) => {
-  const { properties } = advertisedJsonSchema(tool);
+const readGoldStandardSchemaEnabled = Effect.gen(function* () {
+  const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const gate = yield* GoldStandardGate.makeGoldStandardGate(settings);
+  return yield* gate;
+});
+
+const advertisedArgumentsOnly = (tool: Tool.Any, goldStandardEnabled = false) => {
+  const { properties } = advertisedJsonSchema(tool, goldStandardEnabled);
   const accepted = new Set(Predicate.isObject(properties) ? Object.keys(properties) : []);
   const acceptedText = [...accepted].join(", ") || "none";
   const targetSchema =
@@ -782,11 +788,12 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
 /** Decode with the advertised JSON codec, which permits null for optional fields that the raw schema rejects. */
 const decodeAsAdvertised = <Tools extends Record<string, Tool.Any>>(
   toolkit: Toolkit.Toolkit<Tools>,
+  goldStandardEnabled = false,
 ): Toolkit.Toolkit<Tools> =>
   Toolkit.make(
     ...Object.values(toolkit.tools).map((tool) =>
       tool.setParameters(
-        advertisedArgumentsOnly(tool).pipe(
+        advertisedArgumentsOnly(tool, goldStandardEnabled).pipe(
           Schema.decodeTo(Schema.toCodecJson(tool.parametersSchema)),
         ),
       ),
@@ -850,13 +857,14 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
   const saveServices = yield* Effect.context<
     ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
   >();
-  const built = yield* decodeAsAdvertised(PreviewSnapshotToolkit);
+  const goldStandardEnabled = yield* readGoldStandardSchemaEnabled;
+  const built = yield* decodeAsAdvertised(PreviewSnapshotToolkit, goldStandardEnabled);
   const tool = PreviewSnapshotTool;
   yield* server.addTool({
     tool: new McpSchema.Tool({
       name: tool.name,
       description: Tool.getDescription(tool),
-      inputSchema: advertisedJsonSchema(tool),
+      inputSchema: advertisedJsonSchema(tool, goldStandardEnabled),
       annotations: {
         ...Context.getOption(tool.annotations, Tool.Title).pipe(
           Option.map((title) => ({ title })),
@@ -1054,11 +1062,12 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
   failureText: string | ((error: E) => string),
 ) {
   const server = yield* McpServer.McpServer;
+  const goldStandardEnabled = yield* readGoldStandardSchemaEnabled;
   yield* server.addTool({
     tool: new McpSchema.Tool({
       name: tool.name,
       description: Tool.getDescription(tool),
-      inputSchema: advertisedJsonSchema(tool),
+      inputSchema: advertisedJsonSchema(tool, goldStandardEnabled),
       annotations: {
         ...Context.getOption(tool.annotations, Tool.Title).pipe(
           Option.map((title) => ({ title })),
@@ -1115,7 +1124,10 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
 const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreenshot")(function* () {
   const devices = yield* DeviceService.DeviceService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
-  const built = yield* decodeAsAdvertised(DeviceScreenshotToolkit);
+  const built = yield* decodeAsAdvertised(
+    DeviceScreenshotToolkit,
+    yield* readGoldStandardSchemaEnabled,
+  );
   yield* registerImageTool(
     DeviceScreenshotTool,
     (payload) =>
@@ -1147,7 +1159,7 @@ const isDeviceToolError = Schema.is(DeviceToolError);
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
   const htmlRender = yield* HtmlRender.HtmlRender;
   const threads = yield* ThreadManagementService.ThreadManagementService;
-  const built = yield* decodeAsAdvertised(HtmlPreviewToolkit);
+  const built = yield* decodeAsAdvertised(HtmlPreviewToolkit, yield* readGoldStandardSchemaEnabled);
   yield* registerImageTool(
     HtmlPreviewTool,
     (payload) =>
@@ -1567,7 +1579,11 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
   A,
   E,
   R,
->(toolkit: Toolkit.Toolkit<Tools>, registration: Effect.Effect<A, E, R>) {
+>(
+  toolkit: Toolkit.Toolkit<Tools>,
+  registration: Effect.Effect<A, E, R>,
+  goldStandardEnabled = false,
+) {
   const server = yield* McpServer.McpServer;
   const tools: Record<string, Tool.Any> = toolkit.tools;
   const advertisingServer = McpServer.McpServer.of({
@@ -1581,11 +1597,14 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
               ...options,
               tool: new McpSchema.Tool({
                 ...options.tool,
-                inputSchema: advertisedJsonSchema(tool),
+                inputSchema: advertisedJsonSchema(tool, goldStandardEnabled),
                 ...(options.tool.outputSchema === undefined
                   ? {}
                   : {
-                      outputSchema: stripDisabledGoldStandardSchema(options.tool.outputSchema),
+                      outputSchema: stripDisabledGoldStandardSchema(
+                        options.tool.outputSchema,
+                        goldStandardEnabled,
+                      ),
                     }),
               }),
             },
@@ -1621,7 +1640,13 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
       withToolResultCapture(
         withToolSpans(
           withClientInput(
-            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+            Effect.flatMap(readGoldStandardSchemaEnabled, (goldStandardEnabled) =>
+              withAdvertisedSchemas(
+                toolkit,
+                McpServer.registerToolkit(decodeAsAdvertised(toolkit, goldStandardEnabled)),
+                goldStandardEnabled,
+              ),
+            ),
           ),
         ),
       ),

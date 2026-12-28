@@ -45,8 +45,6 @@ import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import {
   deriveGoldStandardChatSurface,
-  effectiveThreadInteractionModeForSettings,
-  resolveUserSendInteractionModeForSettings,
   toggleGoldStandardInteractionModeForSettings,
 } from "@t3tools/client-runtime/interaction-mode";
 import {
@@ -2396,7 +2394,7 @@ export default function ChatView(props: ChatViewProps) {
         threadId: activeThreadId,
         message: { messageId: newMessageId(), role: "user", text, attachments: [] },
         runtimeMode,
-        interactionMode: resolveUserSendInteractionModeForSettings(interactionMode, settings),
+        interactionMode: interactionMode === "plan" ? "default" : interactionMode,
         dispatchMode: "queue",
       },
     });
@@ -3448,12 +3446,11 @@ export default function ChatView(props: ChatViewProps) {
       serverProjection?.messages.some((message) => message.role === "assistant") ?? false;
     const goldStandardBanner = goldStandardBannerItem(
       {
-        interactionMode: effectiveThreadInteractionModeForSettings(interactionMode, settings),
+        interactionMode,
         isRunning: isWorking,
         hasAssistantReply,
         run: goldStandardRun.summary,
         runStatus: goldStandardRun.status,
-        settings,
       },
       messages,
     );

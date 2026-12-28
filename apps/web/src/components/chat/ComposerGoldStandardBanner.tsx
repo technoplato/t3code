@@ -1,7 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  buildGoldStandardStatusBadge,
-  buildGoldStandardStatusBadgeForSettings,
+  buildGoldStandardStatusBadgeForRun,
   type GoldStandardStatusBadgeModel,
 } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -11,7 +10,6 @@ import type {
   GoldStandardThreadRunStatus,
 } from "@t3tools/contracts/goldStandard";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
-import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg } from "gt-react";
@@ -106,22 +104,10 @@ export function goldStandardBannerItem(
     readonly hasAssistantReply: boolean;
     readonly run: GoldStandardRunSummary | null;
     readonly runStatus?: GoldStandardThreadRunStatus | undefined;
-    readonly goldStandardEnabled?: boolean | undefined;
-    readonly settings?: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined;
   },
   resolve: MessageResolver = mSource,
 ): ComposerBannerStackItem | null {
-  const badge =
-    input.settings !== undefined
-      ? buildGoldStandardStatusBadgeForSettings({
-          interactionMode: input.interactionMode,
-          isRunning: input.isRunning,
-          hasAssistantReply: input.hasAssistantReply,
-          run: input.run,
-          runStatus: input.runStatus,
-          settings: input.settings,
-        })
-      : buildGoldStandardStatusBadge(input);
+  const badge = buildGoldStandardStatusBadgeForRun(input);
   if (!badge.visible) return null;
   // Don't clutter an untouched draft before the first Gold run starts unless a run exists or turn ended unproved.
   if (input.run === null && !badge.unproved) return null;

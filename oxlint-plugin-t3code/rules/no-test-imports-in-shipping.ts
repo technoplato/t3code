@@ -101,6 +101,17 @@ export default defineRule({
           importedGateModule = true;
         }
       },
+      VariableDeclarator(node) {
+        if (node.id.type !== "Identifier" || node.init === null) return;
+        const init = unwrapExpression(node.init);
+        if (
+          Option.isSome(init) &&
+          init.value.type === "Identifier" &&
+          gateNamespaces.has(init.value.name)
+        ) {
+          gateNamespaces.add(node.id.name);
+        }
+      },
       ForInStatement(node) {
         const right = unwrapExpression(node.right);
         if (
@@ -112,6 +123,17 @@ export default defineRule({
         }
       },
       MemberExpression(node) {
+        if (node.computed) {
+          const obj = unwrapExpression(node.object);
+          if (
+            Option.isSome(obj) &&
+            obj.value.type === "Identifier" &&
+            gateNamespaces.has(obj.value.name)
+          ) {
+            context.report({ node, message: GATE_LOOKUP_MESSAGE });
+            return;
+          }
+        }
         const propertyName = Option.getOrUndefined(getPropertyName(node.property));
         if (propertyName === undefined) return;
         if (FORBIDDEN_ALWAYS_LOOKUPS.has(propertyName)) {

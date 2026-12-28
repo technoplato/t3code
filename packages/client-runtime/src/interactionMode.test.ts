@@ -8,11 +8,14 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { withGoldStandardClientBuildEnabled } from "../testkit/goldStandardClientBuildGate.ts";
 import { readGoldStandardClientBuildEnabled } from "./goldStandardClientBuildGate.prod.ts";
+import * as InteractionModeModule from "./interactionMode.ts";
 import {
-  GOLD_STANDARD_CLIENT_BUILD_ENABLED,
+  applyGoldStandardMenuToggle,
   buildGoldStandardStatusBadge,
+  buildGoldStandardStatusBadgeForRun,
   buildGoldStandardStatusBadgeForSettings,
   deriveGoldStandardChatSurface,
+  deriveGoldStandardCommandPaletteItems,
   deriveGoldStandardPickerControls,
   deriveGoldStandardSlashCommandItems,
   effectiveThreadInteractionMode,
@@ -20,15 +23,19 @@ import {
   isGoldStandardFeatureEnabled,
   isGoldStandardInteractionMode,
   isGoldStandardTurnUnproved,
+  maskInboundThreadInteractionMode,
   parseGoldStandardSlashCommand,
   parseProviderInteractionMode,
   resolveGoldStandardPromptSubmission,
   resolveGoldStandardPromptSubmissionForSettings,
   resolveUserSendInteractionMode,
   resolveUserSendInteractionModeForSettings,
+  sanitizeGoldStandardRpcInput,
   toggleGoldStandardInteractionMode,
   toggleGoldStandardInteractionModeForSettings,
 } from "./interactionMode.ts";
+import { presentThreadShell } from "./state/models.ts";
+import { v2ThreadShell } from "./state/orchestrationV2TestFixtures.ts";
 import { createServerEnvironmentAtoms } from "./state/server.ts";
 
 describe("interactionMode shared client-runtime logic", () => {
@@ -41,7 +48,10 @@ describe("interactionMode shared client-runtime logic", () => {
   });
 
   it("derives Gold Standard availability from BOTH the client build gate and server settings (W-D)", () => {
-    assert.strictEqual(GOLD_STANDARD_CLIENT_BUILD_ENABLED, false);
+    assert.strictEqual(
+      "GOLD_STANDARD_CLIENT_BUILD_ENABLED" in (InteractionModeModule as Record<string, unknown>),
+      false,
+    );
     assert.strictEqual(readGoldStandardClientBuildEnabled(false), false);
     // With client build gate false (shipping default), even an older server sending true stays off.
     assert.strictEqual(isGoldStandardFeatureEnabled(null), false);
@@ -432,6 +442,116 @@ describe("interactionMode shared client-runtime logic", () => {
         settings: { goldStandardEnabled: true },
       } as unknown as ServerConfig);
       assert.strictEqual(enabledRegistry.get(enabledAtom), true);
+    });
+  });
+
+  it("single-source client-runtime constructors guard inbound models, outbound RPC payloads, badges, palette, and slash toggle", () => {
+    assert.strictEqual(maskInboundThreadInteractionMode("gold-standard"), "default");
+    assert.strictEqual(maskInboundThreadInteractionMode("plan"), "plan");
+    const presented = presentThreadShell(EnvironmentId.make("env:inbound-mask"), {
+      ...v2ThreadShell,
+      id: ThreadId.make("thread:older-server-gold"),
+      interactionMode: "gold-standard",
+    });
+    assert.strictEqual(presented.interactionMode, "default");
+    assert.deepStrictEqual(
+      sanitizeGoldStandardRpcInput({
+        command: { type: "thread.create", interactionMode: "gold-standard" },
+        nested: [{ interactionMode: "gold-standard" }, { interactionMode: "plan" }],
+      }),
+      {
+        command: { type: "thread.create", interactionMode: "default" },
+        nested: [{ interactionMode: "default" }, { interactionMode: "plan" }],
+      },
+    );
+    assert.strictEqual(
+      buildGoldStandardStatusBadgeForRun({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        run: null,
+        runStatus: "on",
+      }).visible,
+      false,
+    );
+    assert.deepStrictEqual(
+      deriveGoldStandardCommandPaletteItems({
+        toggleGoldStandard: () => true,
+        item: { value: "action:toggle-gold-standard" },
+      }),
+      [],
+    );
+    let toggled: string | null = null;
+    assert.strictEqual(
+      applyGoldStandardMenuToggle({
+        interactionMode: "default",
+        onChange: (mode) => {
+          toggled = mode;
+        },
+      }),
+      false,
+    );
+    assert.isNull(toggled);
+
+    withGoldStandardClientBuildEnabled(true, () => {
+      assert.strictEqual(maskInboundThreadInteractionMode("gold-standard"), "gold-standard");
+      assert.deepStrictEqual(sanitizeGoldStandardRpcInput({ interactionMode: "gold-standard" }), {
+        interactionMode: "gold-standard",
+      });
+      assert.strictEqual(
+        buildGoldStandardStatusBadgeForRun({
+          interactionMode: "gold-standard",
+          isRunning: false,
+          hasAssistantReply: true,
+          run: null,
+          runStatus: "on",
+        }).visible,
+        true,
+      );
+      assert.strictEqual(
+        buildGoldStandardStatusBadgeForRun({
+          interactionMode: "gold-standard",
+          isRunning: false,
+          hasAssistantReply: true,
+          run: null,
+          runStatus: "off",
+        }).visible,
+        false,
+      );
+      assert.strictEqual(
+        buildGoldStandardStatusBadgeForRun({
+          interactionMode: "gold-standard",
+          isRunning: false,
+          hasAssistantReply: true,
+          run: null,
+          runStatus: undefined,
+        }).visible,
+        false,
+      );
+      assert.deepStrictEqual(
+        deriveGoldStandardCommandPaletteItems({
+          toggleGoldStandard: () => true,
+          item: { value: "action:toggle-gold-standard" },
+        }),
+        [{ value: "action:toggle-gold-standard" }],
+      );
+      assert.deepStrictEqual(
+        deriveGoldStandardCommandPaletteItems({
+          toggleGoldStandard: undefined,
+          item: { value: "action:toggle-gold-standard" },
+        }),
+        [],
+      );
+      assert.strictEqual(
+        applyGoldStandardMenuToggle({
+          interactionMode: "default",
+          onChange: (mode) => {
+            toggled = mode;
+          },
+        }),
+        true,
+      );
+      assert.strictEqual(toggled, "gold-standard");
     });
   });
 });

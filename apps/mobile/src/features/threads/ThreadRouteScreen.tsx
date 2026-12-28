@@ -1,8 +1,4 @@
 import * as Dialog from "../../components/ui/Dialog";
-import {
-  effectiveThreadInteractionModeForSettings,
-  isGoldStandardFeatureEnabled,
-} from "@t3tools/client-runtime/interaction-mode";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -1202,9 +1198,6 @@ function ThreadRouteContent(
       queueHeld: composer.queueHeld,
       runtimeMode: composer.runtimeMode ?? selectedThread.runtimeMode,
       interactionMode: composer.interactionMode ?? selectedThread.interactionMode,
-      goldStandardEnabled: isGoldStandardFeatureEnabled(
-        routeEnvironmentRuntime?.serverConfig?.settings,
-      ),
       modelSelection: composer.modelSelection,
       messageId: MessageId.make(uuidv4()),
       createdAt: new Date().toISOString(),
@@ -1488,10 +1481,7 @@ function ThreadRouteContent(
           uploadedAttachments: setupMessage.attachments,
           modelSelection: selectedThread.modelSelection,
           runtimeMode: selectedThread.runtimeMode,
-          interactionMode: effectiveThreadInteractionModeForSettings(
-            selectedThread.interactionMode,
-            routeEnvironmentRuntime?.serverConfig?.settings,
-          ),
+          interactionMode: selectedThread.interactionMode,
           workspaceMode: "local",
           branch: null,
           worktreePath: null,

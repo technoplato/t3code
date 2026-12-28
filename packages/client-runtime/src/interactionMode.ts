@@ -12,13 +12,62 @@ export const GOLD_STANDARD_INTERACTION_MODE: ProviderInteractionMode = "gold-sta
 export const GOLD_STANDARD_SLASH_COMMAND = "/gold";
 
 /**
- * Compiled client build-time gate for Gold Standard mode.
+ * Compiled client build-time gate for Gold Standard mode (module-private: compiler-enforced).
  * Stays false across web, desktop, mobile, and mobile-nitro until reviewed rollout.
  */
-export const GOLD_STANDARD_CLIENT_BUILD_ENABLED = false;
+const GOLD_STANDARD_CLIENT_BUILD_ENABLED = false;
 
 function isClientBuildGoldStandardEnabled(): boolean {
   return readGoldStandardClientBuildEnabled(GOLD_STANDARD_CLIENT_BUILD_ENABLED) === true;
+}
+
+/**
+ * Single inbound model-layer guard for all clients: while the client build gate is false,
+ * any thread interactionMode reported as `"gold-standard"` by an older server is masked to `"default"`.
+ */
+export function maskInboundThreadInteractionMode(
+  mode: ProviderInteractionMode | null | undefined,
+): ProviderInteractionMode {
+  return effectiveThreadInteractionMode(mode, isClientBuildGoldStandardEnabled());
+}
+
+function sanitizeRpcValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map((item) => {
+      const sanitized = sanitizeRpcValue(item);
+      if (sanitized !== item) changed = true;
+      return sanitized;
+    });
+    return changed ? next : value;
+  }
+  if (value === null || typeof value !== "object") return value;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const record = value as Record<string, unknown>;
+  let changed = false;
+  let out: Record<string, unknown> | null = null;
+  for (const [key, entry] of Object.entries(record)) {
+    const sanitized =
+      key === "interactionMode" && entry === GOLD_STANDARD_INTERACTION_MODE
+        ? "default"
+        : sanitizeRpcValue(entry);
+    if (sanitized !== entry) {
+      if (out === null) out = { ...record };
+      out[key] = sanitized;
+      changed = true;
+    }
+  }
+  return changed && out !== null ? out : value;
+}
+
+/**
+ * Single outbound RPC wire guard shared by web, desktop, mobile, and mobile-nitro:
+ * while the client build gate is false, no RPC payload leaves the client with `interactionMode: "gold-standard"`.
+ */
+export function sanitizeGoldStandardRpcInput<T>(input: T): T {
+  if (isClientBuildGoldStandardEnabled()) return input;
+  return sanitizeRpcValue(input) as T;
 }
 
 /**
@@ -275,6 +324,23 @@ export function buildGoldStandardStatusBadge(input: {
   };
 }
 
+export function buildGoldStandardStatusBadgeForRun(input: {
+  readonly interactionMode: ProviderInteractionMode | null | undefined;
+  readonly isRunning: boolean;
+  readonly hasAssistantReply: boolean;
+  readonly run: GoldStandardRunSummary | null | undefined;
+  readonly runStatus?: GoldStandardThreadRunStatus | undefined;
+}): GoldStandardStatusBadgeModel {
+  return buildGoldStandardStatusBadge({
+    interactionMode: input.interactionMode,
+    isRunning: input.isRunning,
+    hasAssistantReply: input.hasAssistantReply,
+    run: input.run,
+    runStatus: input.runStatus,
+    goldStandardEnabled: input.runStatus === "on",
+  });
+}
+
 export function buildGoldStandardStatusBadgeForSettings(input: {
   readonly interactionMode: ProviderInteractionMode | null | undefined;
   readonly isRunning: boolean;
@@ -366,4 +432,24 @@ export function deriveGoldStandardSlashCommandItems<T>(input: {
   readonly item: T;
 }): ReadonlyArray<T> {
   return isGoldStandardFeatureEnabled(input.settings) ? [input.item] : [];
+}
+
+/** Single-source derivation of the optional Command Palette Gold Standard toggle item. */
+export function deriveGoldStandardCommandPaletteItems<T>(input: {
+  readonly toggleGoldStandard: (() => boolean) | undefined;
+  readonly item: T;
+}): ReadonlyArray<T> {
+  return isClientBuildGoldStandardEnabled() && input.toggleGoldStandard !== undefined
+    ? [input.item]
+    : [];
+}
+
+/** Single-source handler for selecting `/gold` from a composer menu without view-layer conditionals. */
+export function applyGoldStandardMenuToggle(input: {
+  readonly interactionMode: ProviderInteractionMode | null | undefined;
+  readonly onChange: ((mode: ProviderInteractionMode) => void) | undefined;
+}): boolean {
+  if (!isClientBuildGoldStandardEnabled() || input.onChange === undefined) return false;
+  input.onChange(toggleGoldStandardInteractionMode(input.interactionMode, true));
+  return true;
 }

@@ -90,6 +90,7 @@ import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import {
   DispatchModeLimit,
@@ -97,6 +98,7 @@ import {
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as OrchestrationHttp from "../orchestration-v2/http.ts";
+import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -106,6 +108,7 @@ import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
+import { encodeThreadHistoryCursor } from "../orchestration-v2/threadHistoryPaging.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
@@ -131,6 +134,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
+import * as ProjectHttp from "../project/http.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -139,6 +143,7 @@ import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as PullRequestHttp from "../pullRequest/http.ts";
 import * as PullRequestProviderRegistry from "../pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestReadCache from "../pullRequest/PullRequestReadCache.ts";
 import * as PullRequestReviewGuideService from "../pullRequest/PullRequestReviewGuideService.ts";
@@ -146,7 +151,9 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { decodePendingTask } from "../scheduledTasks/webhookDedupe.ts";
 import * as RpcInstrumentation from "../observability/RpcInstrumentation.ts";
+import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlBuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
@@ -265,7 +272,9 @@ const layerPeerLinkAuth = Layer.succeed(
 
 class AuditedHttpApi extends HttpApi.make("environment")
   .add(EnvironmentHttpApi.groups.orchestration)
-  .add(EnvironmentHttpApi.groups.metadata) {}
+  .add(EnvironmentHttpApi.groups.metadata)
+  .add(EnvironmentHttpApi.groups.projects)
+  .add(EnvironmentHttpApi.groups.pullRequests) {}
 
 const buildSeededToolArgs = (
   schema:
@@ -709,9 +718,6 @@ const UNREACHABLE_HTTP_ROUTES: Readonly<Record<string, string>> = {
   ),
   ...excludeAll(
     [
-      "GET /api/projects",
-      "POST /api/projects/mutate",
-      "POST /api/pull-requests/diff",
       "POST /api/preview/open",
       "POST /api/peer-link/client-pairing",
       "POST /api/hooks/:hookId/:token",
@@ -719,7 +725,7 @@ const UNREACHABLE_HTTP_ROUTES: Readonly<Record<string, string>> = {
       "PATCH /api/hooks/:hookId/:token",
       "GET /api/hooks/:hookId/:token",
     ],
-    "Requires ProjectClone/PR/Preview/PeerPairing/WebhookRelay layers outside audit harness.",
+    "Requires Preview/PeerPairing/WebhookRelay layers outside audit harness.",
   ),
   ...excludeAll(
     [
@@ -1214,59 +1220,92 @@ describe("Gold Standard registry-driven leak audit", () => {
           });
           const createdSchedule = createdScheduleResult.task;
 
-          // Raw SQL write of gold-standard into ALL 6 storage tables.
-          yield* sql`
-            UPDATE orchestration_v2_projection_threads
-            SET interaction_mode = 'gold-standard',
-                payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
-            WHERE thread_id IN (${THREAD_ID}, ${CHILD_THREAD_ID})
-          `;
-          yield* sql`
-            UPDATE orchestration_v2_projection_run_attempts
-            SET payload_json = json_set(payload_json, '$.startedModes.interactionMode', 'gold-standard')
-            WHERE attempt_id = ${ATTEMPT_ID}
-          `;
-          yield* sql`
-            UPDATE orchestration_events
-            SET payload_json = replace(payload_json, '"interactionMode":"default"', '"interactionMode":"gold-standard"')
-            WHERE stream_id IN (${THREAD_ID}, ${CHILD_THREAD_ID})
-          `;
-          yield* sql`
-            UPDATE scheduled_tasks
-            SET interaction_mode = 'gold-standard'
-            WHERE task_id = ${createdSchedule.id}
-          `;
           const pendingTaskJson = JSON.stringify({
             ...createdSchedule,
             interactionMode: "gold-standard",
           } satisfies ScheduledTask);
-          yield* sql`
-            INSERT INTO scheduled_task_webhook_pending (
-              delivery_id, task_id, coalesce_key, due_at, state, task_json, request_json, delivery_ids_json
-            ) VALUES (
-              'delivery:audit-gold', ${createdSchedule.id}, 'coalesce:audit', 9999999999999,
-              'pending', ${pendingTaskJson},
-              '{"method":"POST","path":"/api/webhooks/audit","query":"","headers":{},"bodyText":"{}"}',
-              '["delivery:audit-gold"]'
-            )
-          `;
-          yield* sql`
-            INSERT INTO projection_projects (
-              project_id, title, workspace_root, scripts_json, created_at, updated_at
-            ) VALUES (
-              'project:gold-reg-legacy', 'Legacy Project', '/tmp/legacy', '[]', ${ISO_NOW}, ${ISO_NOW}
-            )
-          `;
-          yield* sql`
-            INSERT INTO projection_threads (
-              thread_id, project_id, title, model_selection_json, runtime_mode,
-              interaction_mode, created_at, updated_at
-            ) VALUES (
-              ${LEGACY_THREAD_ID}, 'project:gold-reg-legacy', 'Legacy Gold Thread',
-              '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'gold-standard',
-              ${ISO_NOW}, ${ISO_NOW}
-            )
-          `;
+          const reseedRawGoldStandardRows = Effect.gen(function* () {
+            yield* sql`
+              UPDATE orchestration_v2_projection_threads
+              SET interaction_mode = 'gold-standard',
+                  payload_json = json_set(payload_json, '$.interactionMode', 'gold-standard')
+              WHERE thread_id IN (${THREAD_ID}, ${CHILD_THREAD_ID})
+            `;
+            yield* sql`
+              UPDATE orchestration_v2_projection_run_attempts
+              SET payload_json = json_set(payload_json, '$.startedModes.interactionMode', 'gold-standard')
+              WHERE attempt_id = ${ATTEMPT_ID}
+            `;
+            yield* sql`
+              UPDATE orchestration_events
+              SET payload_json = replace(payload_json, '"interactionMode":"default"', '"interactionMode":"gold-standard"')
+              WHERE stream_id IN (${THREAD_ID}, ${CHILD_THREAD_ID})
+            `;
+            yield* sql`
+              UPDATE scheduled_tasks
+              SET interaction_mode = 'gold-standard'
+              WHERE task_id = ${createdSchedule.id}
+            `;
+            yield* sql`
+              INSERT OR REPLACE INTO scheduled_task_webhook_pending (
+                delivery_id, task_id, coalesce_key, due_at, state, task_json, request_json, delivery_ids_json
+              ) VALUES (
+                'delivery:audit-gold', ${createdSchedule.id}, 'coalesce:audit', 1,
+                'pending', ${pendingTaskJson},
+                '{"method":"POST","path":"/api/webhooks/audit","query":"","headers":{},"bodyText":"{}"}',
+                '["delivery:audit-gold"]'
+              )
+            `;
+            yield* sql`
+              INSERT OR IGNORE INTO projection_projects (
+                project_id, title, workspace_root, scripts_json, created_at, updated_at
+              ) VALUES (
+                'project:gold-reg-legacy', 'Legacy Project', '/tmp/legacy', '[]', ${ISO_NOW}, ${ISO_NOW}
+              )
+            `;
+            yield* sql`
+              INSERT OR REPLACE INTO projection_threads (
+                thread_id, project_id, title, model_selection_json, runtime_mode,
+                interaction_mode, created_at, updated_at
+              ) VALUES (
+                ${LEGACY_THREAD_ID}, 'project:gold-reg-legacy', 'Legacy Gold Thread',
+                '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'gold-standard',
+                ${ISO_NOW}, ${ISO_NOW}
+              )
+            `;
+          });
+          const assertRawGoldStandardRowsPresent = (stage: string) =>
+            Effect.gen(function* () {
+              const [rawThreads, rawAttempts, rawEvents, rawTasks, rawPending, rawLegacy] =
+                yield* Effect.all([
+                  sql<{
+                    readonly n: number;
+                  }>`SELECT count(*) AS n FROM orchestration_v2_projection_threads WHERE interaction_mode = 'gold-standard'`,
+                  sql<{
+                    readonly n: number;
+                  }>`SELECT count(*) AS n FROM orchestration_v2_projection_run_attempts WHERE payload_json LIKE '%"gold-standard"%'`,
+                  sql<{
+                    readonly n: number;
+                  }>`SELECT count(*) AS n FROM orchestration_events WHERE payload_json LIKE '%"gold-standard"%'`,
+                  sql<{
+                    readonly n: number;
+                  }>`SELECT count(*) AS n FROM scheduled_tasks WHERE interaction_mode = 'gold-standard'`,
+                  sql<{
+                    readonly n: number;
+                  }>`SELECT count(*) AS n FROM scheduled_task_webhook_pending WHERE task_json LIKE '%"gold-standard"%' AND due_at <= 1`,
+                  sql<{
+                    readonly n: number;
+                  }>`SELECT count(*) AS n FROM projection_threads WHERE interaction_mode = 'gold-standard'`,
+                ]);
+              assert.isAtLeast(rawThreads[0]!.n, 2, `${stage}: raw projection_threads wiped`);
+              assert.isAtLeast(rawAttempts[0]!.n, 1, `${stage}: raw projection_run_attempts wiped`);
+              assert.isAtLeast(rawEvents[0]!.n, 2, `${stage}: raw orchestration_events wiped`);
+              assert.isAtLeast(rawTasks[0]!.n, 1, `${stage}: raw scheduled_tasks wiped`);
+              assert.isAtLeast(rawPending[0]!.n, 1, `${stage}: raw webhook_pending wiped`);
+              assert.isAtLeast(rawLegacy[0]!.n, 1, `${stage}: raw legacy projection_threads wiped`);
+            });
+
+          yield* reseedRawGoldStandardRows;
 
           // Preexisting verified Gold Standard run file on disk.
           const gsDir = path.join(config.stateDir, "gold-standard");
@@ -1283,42 +1322,75 @@ describe("Gold Standard registry-driven leak audit", () => {
             JSON.stringify({ ...seededRun, phase: "verified" }),
           );
 
-          // Confirm all 6 tables genuinely contain raw gold-standard before walking any registry.
-          const [rawThreads, rawAttempts, rawEvents, rawTasks, rawPending, rawLegacy] =
-            yield* Effect.all([
-              sql<{
-                readonly n: number;
-              }>`SELECT count(*) AS n FROM orchestration_v2_projection_threads WHERE interaction_mode = 'gold-standard'`,
-              sql<{
-                readonly n: number;
-              }>`SELECT count(*) AS n FROM orchestration_v2_projection_run_attempts WHERE payload_json LIKE '%"gold-standard"%'`,
-              sql<{
-                readonly n: number;
-              }>`SELECT count(*) AS n FROM orchestration_events WHERE payload_json LIKE '%"gold-standard"%'`,
-              sql<{
-                readonly n: number;
-              }>`SELECT count(*) AS n FROM scheduled_tasks WHERE interaction_mode = 'gold-standard'`,
-              sql<{
-                readonly n: number;
-              }>`SELECT count(*) AS n FROM scheduled_task_webhook_pending WHERE task_json LIKE '%"gold-standard"%'`,
-              sql<{
-                readonly n: number;
-              }>`SELECT count(*) AS n FROM projection_threads WHERE interaction_mode = 'gold-standard'`,
-            ]);
-          assert.isAtLeast(rawThreads[0]!.n, 2);
-          assert.isAtLeast(rawAttempts[0]!.n, 1);
-          assert.isAtLeast(rawEvents[0]!.n, 2);
-          assert.isAtLeast(rawTasks[0]!.n, 1);
-          assert.isAtLeast(rawPending[0]!.n, 1);
-          assert.isAtLeast(rawLegacy[0]!.n, 1);
+          yield* assertRawGoldStandardRowsPresent("initial-seed");
 
-          // ── 2. Mount live HTTP + MCP server over the SAME raw-SQL-seeded store ──
+          const outsideToken = "audit-outside-caller-token";
+          const linkedToken = "audit-linked-caller-token";
+          const allAuditCapabilities = new Set([
+            "preview" as const,
+            "orchestration" as const,
+            "worktree" as const,
+            "device" as const,
+            "pull-requests" as const,
+            "issues" as const,
+            "background-wait" as const,
+          ]);
+          const layerAuditMcpClientAuth = Layer.succeed(McpHttpServer.McpClientAuthenticator)({
+            authenticate: (request) => {
+              const auth = request.headers.authorization;
+              if (auth === `Bearer ${outsideToken}`) {
+                return Effect.succeed({
+                  environmentId: envId,
+                  requestNamespace: "audit-outside",
+                  thread: undefined,
+                  client: {
+                    sessionId: "audit-outside-session",
+                    label: "audit-outside",
+                    access: "full-access" as const,
+                  },
+                  capabilities: allAuditCapabilities,
+                  issuedAt: 1,
+                });
+              }
+              if (auth === `Bearer ${linkedToken}`) {
+                return Effect.succeed({
+                  environmentId: envId,
+                  requestNamespace: "audit-linked",
+                  thread: undefined,
+                  client: {
+                    sessionId: "audit-linked-session",
+                    label: "audit-linked",
+                    access: "full-access" as const,
+                    linked: true as const,
+                  },
+                  capabilities: allAuditCapabilities,
+                  issuedAt: 1,
+                });
+              }
+              return Effect.undefined;
+            },
+          });
+          const layerAuditStartup = Layer.succeed(ServerRuntimeStartup.ServerRuntimeStartup, {
+            awaitCommandReady: Effect.void,
+            markHttpListening: Effect.void,
+            enqueueCommand: (eff) => eff,
+          });
+
+          // ── 2. Mount live HTTP + full MCP server (tools + tool_search + milestone events) ──
           const layerMountedHttp = Layer.mergeAll(
-            McpHttpServer.layerMcpTransport(McpHttpServer.layerTools),
+            McpHttpServer.layerMcpTransport(
+              Layer.mergeAll(
+                McpHttpServer.layerTools,
+                McpHttpServer.layerToolSearch,
+                McpHttpServer.layerMilestoneEvents,
+              ).pipe(Layer.provide(ToolFailures.layer)),
+            ).pipe(Layer.provide(layerAuditMcpClientAuth)),
             LinkThreadHttp.layer,
             HttpApiBuilder.layer(AuditedHttpApi).pipe(
               Layer.provide(OrchestrationHttp.layer),
               Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
+              Layer.provide(ProjectHttp.layer.pipe(Layer.provide(layerAuditStartup))),
+              Layer.provide(PullRequestHttp.layer),
               Layer.provide(
                 Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
                   effect.pipe(
@@ -1376,146 +1448,110 @@ describe("Gold Standard registry-driven leak audit", () => {
 
           const rawHttpClient = yield* HttpClient.HttpClient;
 
-          // ── 3. Registry A: MCP Tools (dynamic tools/list -> tools/call under root & plan tokens) ──
-          const rootIssued = yield* sessions.issue({
-            threadId: THREAD_ID,
-            providerInstanceId: CODEX,
-            capabilities: new Set(["orchestration"]),
-          });
-          const planIssued = yield* sessions.issue({
-            threadId: PLAN_CALLER_ID,
-            providerInstanceId: CODEX,
-            capabilities: new Set(["orchestration"]),
-          });
-          const rootToken = rootIssued.config.authorizationHeader.slice("Bearer ".length);
-          const planToken = planIssued.config.authorizationHeader.slice("Bearer ".length);
-
-          const callMcpJsonRpc = (
-            token: string,
-            id: number,
-            method: string,
-            params: Record<string, unknown>,
-            toolName?: string,
-          ) =>
-            rawHttpClient
-              .pipe(HttpClient.mapRequest(HttpClientRequest.bearerToken(token)))
-              .post("/mcp", {
-                headers: {
-                  accept: "application/json, text/event-stream",
-                  "mcp-method": method,
-                  ...(toolName ? { "mcp-name": toolName } : {}),
-                  "mcp-protocol-version": "2026-07-28",
-                },
-                body: HttpBody.text(
-                  JSON.stringify({
-                    jsonrpc: "2.0",
-                    id,
-                    method,
-                    params: {
-                      ...params,
-                      _meta: {
-                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                        "io.modelcontextprotocol/clientCapabilities": {},
-                        "io.modelcontextprotocol/clientInfo": { name: "audit", version: "1.0.0" },
-                      },
-                    },
-                  }),
-                  "application/json",
-                ),
-              })
-              .pipe(
-                Effect.flatMap((res) =>
-                  res.text.pipe(Effect.map((text) => ({ status: res.status, text }))),
-                ),
-                Effect.timeoutOption(Duration.millis(1500)),
-                Effect.catch((err) => Effect.succeedSome({ status: 0, text: String(err) })),
-              );
-
-          const listedToolsResp = yield* callMcpJsonRpc(rootToken, 1, "tools/list", {});
-          assert.isTrue(Option.isSome(listedToolsResp));
-          const listedText = Option.getOrThrow(listedToolsResp).text;
-          inspectOutput("mcp:tools/list", listedText);
-          const listedJson = JSON.parse(listedText) as {
-            readonly result?: {
-              readonly tools?: ReadonlyArray<{
-                readonly name: string;
-                readonly description?: string;
-                readonly inputSchema?: {
-                  readonly properties?: Record<
+          // ── 3. Registry A: HTTP Routes FIRST on proven-raw SQLite rows (no prior MCP writes) ──
+          yield* assertRawGoldStandardRowsPresent("before-http");
+          const httpCalled = new Set<string>();
+          const allHttpKeys = new Set<string>();
+          for (const group of Object.values(EnvironmentHttpApi.groups)) {
+            const endpoints = Object.values(
+              (
+                group as {
+                  readonly endpoints: Record<
                     string,
-                    { readonly type?: string; readonly enum?: ReadonlyArray<string> }
+                    { readonly method: string; readonly path: string }
                   >;
-                  readonly required?: ReadonlyArray<string>;
-                };
-              }>;
-            };
-          };
-          const advertisedTools = listedJson.result?.tools ?? [];
-          assert.isAbove(advertisedTools.length, 20);
-          assert.isUndefined(
-            advertisedTools.find((tool) => tool.name.startsWith("t3_gold_standard")),
-          );
-
-          let mcpRpcId = 10;
-          let mcpCalledCount = 0;
-          const mcpCalledNames = new Set<string>();
-          const mcpSkipped: Array<string> = [];
-          for (const tool of advertisedTools) {
-            if (tool.name in UNREACHABLE_MCP_TOOLS) {
-              mcpSkipped.push(tool.name);
+                }
+              ).endpoints,
+            );
+            for (const endpoint of endpoints) {
+              allHttpKeys.add(`${endpoint.method} ${endpoint.path}`);
+            }
+          }
+          const validHistoryCursor = encodeThreadHistoryCursor({
+            snapshotSequence: 0,
+            sourceThreadId: THREAD_ID,
+            sourceItemId: ITEM_ID,
+            position: 0,
+            inclusive: true,
+          });
+          let historyWithCursorStatus = 0;
+          for (const route of registeredHttpRoutes) {
+            const key = `${route.method} ${route.path}`;
+            allHttpKeys.add(key);
+            if (route.path === "/mcp" && route.method === "POST") {
+              httpCalled.add(key);
               continue;
             }
-            const args = buildSeededToolArgs(tool.inputSchema, envId);
-            for (const [callerLabel, token] of [
-              ["root", rootToken],
-              ["plan", planToken],
-            ] as const) {
-              const callResp = yield* callMcpJsonRpc(
-                token,
-                mcpRpcId++,
-                "tools/call",
-                { name: tool.name, arguments: args },
-                tool.name,
-              );
-              if (Option.isSome(callResp)) {
-                mcpCalledCount += 1;
-                mcpCalledNames.add(tool.name);
-                inspectOutput(`mcp:${tool.name}:${callerLabel}`, callResp.value.text);
-                if (
-                  callResp.value.text.includes('"isError":true') ||
-                  callResp.value.text.includes('"error":')
-                ) {
-                  capturedRefusals.push({
-                    source: `mcp:${tool.name}:${callerLabel}`,
-                    text: callResp.value.text.slice(0, 200),
-                  });
-                }
+            const method = (route.method === "*" ? "GET" : route.method) as
+              | "GET"
+              | "POST"
+              | "PUT"
+              | "PATCH"
+              | "DELETE";
+            let resolvedPath = route.path
+              .replace(":threadId", THREAD_ID)
+              .replace(":projectId", PROJECT_ID)
+              .replace(":itemId", ITEM_ID);
+            if (route.path.startsWith("/api/links/") || route.path.startsWith("/api/peer/")) {
+              resolvedPath = `${resolvedPath}?thread=${encodeURIComponent(THREAD_ID)}&item=${encodeURIComponent(ITEM_ID)}&cursor=${encodeURIComponent(validHistoryCursor)}`;
+            } else if (route.path.includes("history")) {
+              resolvedPath = `${resolvedPath}?cursor=${encodeURIComponent(validHistoryCursor)}`;
+            }
+            const isStreamRoute = route.path.includes("stream") || route.path === "/mcp";
+            const req = HttpClientRequest.make(method)(resolvedPath).pipe(
+              HttpClientRequest.setHeader(
+                ORCHESTRATION_PROTOCOL_HEADER,
+                ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+              ),
+            );
+            const res = yield* rawHttpClient.execute(req).pipe(
+              Effect.flatMap((response) => {
+                const contentType = response.headers["content-type"] ?? "";
+                const readBody =
+                  isStreamRoute || contentType.includes("text/event-stream")
+                    ? response.stream.pipe(
+                        Stream.take(1),
+                        Stream.runCollect,
+                        Effect.map((chunks) => Buffer.concat(Array.from(chunks)).toString("utf8")),
+                      )
+                    : response.text;
+                return readBody.pipe(
+                  Effect.map((body) => ({
+                    status: response.status,
+                    headers: response.headers,
+                    body,
+                  })),
+                );
+              }),
+              Effect.timeoutOption(Duration.millis(1500)),
+              Effect.catch((err) =>
+                Effect.succeedSome({ status: 0, headers: {}, body: String(err) }),
+              ),
+            );
+            httpCalled.add(key);
+            if (Option.isSome(res)) {
+              if (route.path.includes("history")) {
+                historyWithCursorStatus = res.value.status;
               }
+              inspectOutput(`http:${key}`, res.value);
             }
           }
+          assert.notStrictEqual(
+            historyWithCursorStatus,
+            400,
+            "LinkThreadHttp historyRoute must be invoked with a cursor parameter",
+          );
           assertRegistryCoverage(
-            "mcp",
-            advertisedTools.map((tool) => tool.name),
-            mcpCalledNames,
-            UNREACHABLE_MCP_TOOLS,
+            "http",
+            Array.from(allHttpKeys),
+            httpCalled,
+            UNREACHABLE_HTTP_ROUTES,
           );
-          // Explicit call to the unregistered Gold Standard tool to capture refusal text.
-          const explicitGoldCall = yield* callMcpJsonRpc(
-            rootToken,
-            mcpRpcId++,
-            "tools/call",
-            { name: "t3_gold_standard", arguments: { action: "status", runId: "gs:audit" } },
-            "t3_gold_standard",
-          );
-          if (Option.isSome(explicitGoldCall)) {
-            inspectOutput("mcp:t3_gold_standard:explicit", explicitGoldCall.value.text);
-            capturedRefusals.push({
-              source: "mcp:t3_gold_standard:explicit",
-              text: explicitGoldCall.value.text.slice(0, 200),
-            });
-          }
+          yield* assertRawGoldStandardRowsPresent("after-http");
 
           // ── 4. Registry B: WebSocket RPCs (walked dynamically from WsRpcGroup.requests) ──
+          yield* reseedRawGoldStandardRows;
+          yield* assertRawGoldStandardRowsPresent("before-ws");
           const allWsTags = Array.from(WsRpcGroup.requests.keys());
           const readRpcClient = yield* RpcTest.makeClient(Ws.OrchestrationReadWsRpcGroup).pipe(
             Effect.provide(
@@ -1572,7 +1608,7 @@ describe("Gold Standard registry-driven leak audit", () => {
             };
           }
 
-          const directWsInvokers: Record<string, () => Effect.Effect<WsProbeOutcome>> = {
+          const readOnlyWsInvokers: Record<string, () => Effect.Effect<WsProbeOutcome>> = {
             ...dynamicReadRpcInvokers,
             [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: () =>
               runRpcEffect(threads.readShellSnapshot({ location: "archive" }).pipe(Effect.flatten)),
@@ -1611,6 +1647,23 @@ describe("Gold Standard registry-driven leak audit", () => {
                   projectIds: [PROJECT_ID],
                 }),
               ),
+            [WS_METHODS.scheduledTasksSubscribe]: () =>
+              runRpcEffect(schedules.subscribeList().pipe(Stream.take(1), Stream.runCollect)),
+            [WS_METHODS.scheduledTasksListWebhookDeliveries]: () =>
+              runRpcEffect(schedules.listWebhookDeliveries({ id: SCHEDULED_TASK_ID })),
+            [WS_METHODS.serverGetSettings]: () => runRpcEffect(settingsSvc.getSettings),
+            [WS_METHODS.goldStandardGetForThread]: () =>
+              runRpcEffect(
+                goldWsHandlers[WS_METHODS.goldStandardGetForThread]({ threadId: THREAD_ID }),
+              ),
+            [WS_METHODS.goldStandardSubscribeForThread]: () =>
+              runRpcEffect(
+                goldWsHandlers[WS_METHODS.goldStandardSubscribeForThread]({
+                  threadId: THREAD_ID,
+                }).pipe(Stream.take(1), Stream.runCollect),
+              ),
+          };
+          const mutatingWsInvokers: Record<string, () => Effect.Effect<WsProbeOutcome>> = {
             [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: () =>
               runRpcEffect(
                 Effect.gen(function* () {
@@ -1642,8 +1695,6 @@ describe("Gold Standard registry-driven leak audit", () => {
                   return { exitNarrow, exitSetGold, refused };
                 }),
               ),
-            [WS_METHODS.scheduledTasksSubscribe]: () =>
-              runRpcEffect(schedules.subscribeList().pipe(Stream.take(1), Stream.runCollect)),
             [WS_METHODS.scheduledTasksUpsert]: () =>
               runRpcEffect(
                 schedules.upsert({
@@ -1663,25 +1714,26 @@ describe("Gold Standard registry-driven leak audit", () => {
               runRpcEffect(schedules.setEnabled({ id: SCHEDULED_TASK_ID, enabled: true })),
             [WS_METHODS.scheduledTasksRotateWebhookToken]: () =>
               runRpcEffect(schedules.rotateWebhookToken({ id: SCHEDULED_TASK_ID })),
-            [WS_METHODS.scheduledTasksListWebhookDeliveries]: () =>
-              runRpcEffect(schedules.listWebhookDeliveries({ id: SCHEDULED_TASK_ID })),
-            [WS_METHODS.serverGetSettings]: () => runRpcEffect(settingsSvc.getSettings),
             [WS_METHODS.serverUpdateSettings]: () =>
               runRpcEffect(settingsSvc.updateSettings({ threadGroupsEnabled: false })),
-            [WS_METHODS.goldStandardGetForThread]: () =>
-              runRpcEffect(
-                goldWsHandlers[WS_METHODS.goldStandardGetForThread]({ threadId: THREAD_ID }),
-              ),
-            [WS_METHODS.goldStandardSubscribeForThread]: () =>
-              runRpcEffect(
-                goldWsHandlers[WS_METHODS.goldStandardSubscribeForThread]({
-                  threadId: THREAD_ID,
-                }).pipe(Stream.take(1), Stream.runCollect),
-              ),
           };
 
           for (const tag of allWsTags) {
-            const invoker = directWsInvokers[tag];
+            const invoker = readOnlyWsInvokers[tag];
+            if (invoker === undefined) continue;
+            wsCalled.add(tag);
+            const outcome = yield* invoker();
+            inspectOutput(`ws:${tag}`, outcome.output);
+            if (outcome.failed) {
+              capturedRefusals.push({
+                source: `ws:${tag}`,
+                text: String(outcome.output).slice(0, 200),
+              });
+            }
+          }
+          yield* assertRawGoldStandardRowsPresent("after-ws-read");
+          for (const tag of allWsTags) {
+            const invoker = mutatingWsInvokers[tag];
             if (invoker === undefined) continue;
             wsCalled.add(tag);
             const outcome = yield* invoker();
@@ -1695,89 +1747,211 @@ describe("Gold Standard registry-driven leak audit", () => {
           }
           assertRegistryCoverage("ws", allWsTags, wsCalled, UNREACHABLE_WS_METHODS);
 
-          // ── 5. Registry C: HTTP Routes (live HttpRouter + full EnvironmentHttpApi, bidirectional) ──
-          const httpCalled = new Set<string>();
-          const allHttpKeys = new Set<string>();
-          for (const group of Object.values(EnvironmentHttpApi.groups)) {
-            const endpoints = Object.values(
-              (
-                group as {
-                  readonly endpoints: Record<
-                    string,
-                    { readonly method: string; readonly path: string }
-                  >;
-                }
-              ).endpoints,
+          // ── 5. Registry C: MCP Tools across ALL 4 caller kinds (root, plan, outside, linked) ──
+          yield* reseedRawGoldStandardRows;
+          yield* assertRawGoldStandardRowsPresent("before-mcp-read");
+          const rootIssued = yield* sessions.issue({
+            threadId: THREAD_ID,
+            providerInstanceId: CODEX,
+            capabilities: new Set(["orchestration"]),
+          });
+          const planIssued = yield* sessions.issue({
+            threadId: PLAN_CALLER_ID,
+            providerInstanceId: CODEX,
+            capabilities: new Set(["orchestration"]),
+          });
+          const rootToken = rootIssued.config.authorizationHeader.slice("Bearer ".length);
+          const planToken = planIssued.config.authorizationHeader.slice("Bearer ".length);
+
+          const callMcpJsonRpc = (
+            token: string,
+            id: number,
+            method: string,
+            params: Record<string, unknown>,
+            toolName?: string,
+          ) =>
+            rawHttpClient
+              .pipe(HttpClient.mapRequest(HttpClientRequest.bearerToken(token)))
+              .post("/mcp", {
+                headers: {
+                  accept: "application/json, text/event-stream",
+                  "mcp-method": method,
+                  ...(toolName ? { "mcp-name": toolName } : {}),
+                  "mcp-protocol-version": "2026-07-28",
+                },
+                body: HttpBody.text(
+                  JSON.stringify({
+                    jsonrpc: "2.0",
+                    id,
+                    method,
+                    params: {
+                      ...params,
+                      _meta: {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                        "io.modelcontextprotocol/clientInfo": { name: "audit", version: "1.0.0" },
+                      },
+                    },
+                  }),
+                  "application/json",
+                ),
+              })
+              .pipe(
+                Effect.flatMap((res) =>
+                  res.text.pipe(Effect.map((text) => ({ status: res.status, text }))),
+                ),
+                Effect.timeoutOption(Duration.millis(1500)),
+                Effect.catch((err) => Effect.succeedSome({ status: 0, text: String(err) })),
+              );
+
+          type AdvertisedMcpTool = {
+            readonly name: string;
+            readonly description?: string;
+            readonly annotations?: { readonly readOnlyHint?: boolean };
+            readonly inputSchema?: {
+              readonly properties?: Record<
+                string,
+                { readonly type?: string; readonly enum?: ReadonlyArray<string> }
+              >;
+              readonly required?: ReadonlyArray<string>;
+            };
+          };
+          const callers = [
+            ["root", rootToken],
+            ["plan", planToken],
+            ["outside", outsideToken],
+            ["linked", linkedToken],
+          ] as const;
+          const toolsByName = new Map<string, AdvertisedMcpTool>();
+          const callersByTool = new Map<string, Array<readonly [string, string]>>();
+          const mcpAdvertisedByCaller: Record<string, number> = {};
+          let mcpRpcId = 1;
+          for (const [callerLabel, token] of callers) {
+            const resp = yield* callMcpJsonRpc(token, mcpRpcId++, "tools/list", {});
+            assert.isTrue(Option.isSome(resp), `tools/list failed for caller ${callerLabel}`);
+            const text = Option.getOrThrow(resp).text;
+            inspectOutput(`mcp:tools/list:${callerLabel}`, text);
+            const parsed = JSON.parse(text) as {
+              readonly result?: { readonly tools?: ReadonlyArray<AdvertisedMcpTool> };
+            };
+            const list = parsed.result?.tools ?? [];
+            mcpAdvertisedByCaller[callerLabel] = list.length;
+            assert.isAbove(list.length, 0, `expected advertised tools for caller ${callerLabel}`);
+            assert.isUndefined(
+              list.find((tool) => tool.name.startsWith("t3_gold_standard")),
+              `t3_gold_standard advertised to caller ${callerLabel}`,
             );
-            for (const endpoint of endpoints) {
-              allHttpKeys.add(`${endpoint.method} ${endpoint.path}`);
+            for (const tool of list) {
+              if (!toolsByName.has(tool.name)) {
+                toolsByName.set(tool.name, tool);
+                callersByTool.set(tool.name, []);
+              }
+              callersByTool.get(tool.name)!.push([callerLabel, token]);
             }
           }
-          for (const route of registeredHttpRoutes) {
-            const key = `${route.method} ${route.path}`;
-            allHttpKeys.add(key);
-            // POST /mcp is already exercised 170+ times via JSON-RPC above.
-            if (route.path === "/mcp" && route.method === "POST") {
-              httpCalled.add(key);
-              continue;
-            }
-            const method = (route.method === "*" ? "GET" : route.method) as
-              | "GET"
-              | "POST"
-              | "PUT"
-              | "PATCH"
-              | "DELETE";
-            let resolvedPath = route.path
-              .replace(":threadId", THREAD_ID)
-              .replace(":projectId", PROJECT_ID)
-              .replace(":itemId", ITEM_ID);
-            if (route.path.startsWith("/api/peer/")) {
-              resolvedPath = `${resolvedPath}?thread=${encodeURIComponent(THREAD_ID)}&item=${encodeURIComponent(ITEM_ID)}`;
-            }
-            const isStreamRoute = route.path.includes("stream") || route.path === "/mcp";
-            const req = HttpClientRequest.make(method)(resolvedPath).pipe(
-              HttpClientRequest.setHeader(
-                ORCHESTRATION_PROTOCOL_HEADER,
-                ORCHESTRATION_PROTOCOL_VERSION_TEXT,
-              ),
-            );
-            const res = yield* rawHttpClient.execute(req).pipe(
-              Effect.flatMap((response) => {
-                const contentType = response.headers["content-type"] ?? "";
-                const readBody =
-                  isStreamRoute || contentType.includes("text/event-stream")
-                    ? response.stream.pipe(
-                        Stream.take(1),
-                        Stream.runCollect,
-                        Effect.map((chunks) => Buffer.concat(Array.from(chunks)).toString("utf8")),
-                      )
-                    : response.text;
-                return readBody.pipe(
-                  Effect.map((body) => ({
-                    status: response.status,
-                    headers: response.headers,
-                    body,
-                  })),
-                );
-              }),
-              Effect.timeoutOption(Duration.millis(1500)),
-              Effect.catch((err) =>
-                Effect.succeedSome({ status: 0, headers: {}, body: String(err) }),
-              ),
-            );
-            httpCalled.add(key);
-            if (Option.isSome(res)) {
-              inspectOutput(`http:${key}`, res.value);
-            }
+          // Also list milestone events as the outside caller (layerMilestoneEvents).
+          const milestoneEventsResp = yield* callMcpJsonRpc(
+            outsideToken,
+            mcpRpcId++,
+            "events/list",
+            {},
+          );
+          if (Option.isSome(milestoneEventsResp)) {
+            inspectOutput("mcp:events/list:outside", milestoneEventsResp.value.text);
           }
-          assertRegistryCoverage(
-            "http",
-            Array.from(allHttpKeys),
-            httpCalled,
-            UNREACHABLE_HTTP_ROUTES,
+
+          const advertisedTools = Array.from(toolsByName.values());
+          assert.isAbove(advertisedTools.length, 20);
+          const readOnlyTools = advertisedTools.filter(
+            (tool) => tool.annotations?.readOnlyHint === true,
+          );
+          const otherTools = advertisedTools.filter(
+            (tool) => tool.annotations?.readOnlyHint !== true,
           );
 
-          // ── 6. Scan every collected telemetry event and refusal text ──
+          let mcpCalledCount = 0;
+          const mcpCalledNames = new Set<string>();
+          const mcpSkipped: Array<string> = [];
+          const runMcpToolBatch = (batch: ReadonlyArray<AdvertisedMcpTool>) =>
+            Effect.gen(function* () {
+              for (const tool of batch) {
+                if (tool.name in UNREACHABLE_MCP_TOOLS) {
+                  if (!mcpSkipped.includes(tool.name)) mcpSkipped.push(tool.name);
+                  continue;
+                }
+                const args = buildSeededToolArgs(tool.inputSchema, envId);
+                for (const [callerLabel, token] of callersByTool.get(tool.name) ?? []) {
+                  const callResp = yield* callMcpJsonRpc(
+                    token,
+                    mcpRpcId++,
+                    "tools/call",
+                    { name: tool.name, arguments: args },
+                    tool.name,
+                  );
+                  if (Option.isSome(callResp)) {
+                    mcpCalledCount += 1;
+                    mcpCalledNames.add(tool.name);
+                    inspectOutput(`mcp:${tool.name}:${callerLabel}`, callResp.value.text);
+                    if (
+                      callResp.value.text.includes('"isError":true') ||
+                      callResp.value.text.includes('"error":')
+                    ) {
+                      capturedRefusals.push({
+                        source: `mcp:${tool.name}:${callerLabel}`,
+                        text: callResp.value.text.slice(0, 200),
+                      });
+                    }
+                  }
+                }
+              }
+            });
+
+          yield* runMcpToolBatch(readOnlyTools);
+          yield* assertRawGoldStandardRowsPresent("after-mcp-read");
+
+          // ── 6. Direct execution of due pending webhook decode & LegacyV1ThreadImporter ──
+          const dueRows = yield* sql<{ readonly task_json: string }>`
+            SELECT task_json FROM scheduled_task_webhook_pending WHERE due_at <= 1
+          `;
+          assert.isAtLeast(dueRows.length, 1);
+          const decodedDuePending = yield* decodePendingTask(dueRows[0]!.task_json);
+          assert.strictEqual(decodedDuePending.interactionMode, "default");
+          inspectOutput("due-webhook-pending:decode", decodedDuePending);
+
+          const legacyImporter = Context.get(
+            servicesCtx,
+            LegacyV1ThreadImporter.LegacyV1ThreadImporter,
+          );
+          const reconciled = yield* legacyImporter.reconcileShells;
+          inspectOutput("legacy-v1:reconcileShells", reconciled);
+          const importedLegacyProj = yield* threads.getThreadProjection(LEGACY_THREAD_ID);
+          inspectOutput("legacy-v1:projection", importedLegacyProj);
+
+          yield* runMcpToolBatch(otherTools);
+
+          assertRegistryCoverage(
+            "mcp",
+            advertisedTools.map((tool) => tool.name),
+            mcpCalledNames,
+            UNREACHABLE_MCP_TOOLS,
+          );
+          // Explicit call to the unregistered Gold Standard tool to capture refusal text.
+          const explicitGoldCall = yield* callMcpJsonRpc(
+            rootToken,
+            mcpRpcId++,
+            "tools/call",
+            { name: "t3_gold_standard", arguments: { action: "status", runId: "gs:audit" } },
+            "t3_gold_standard",
+          );
+          if (Option.isSome(explicitGoldCall)) {
+            inspectOutput("mcp:t3_gold_standard:explicit", explicitGoldCall.value.text);
+            capturedRefusals.push({
+              source: "mcp:t3_gold_standard:explicit",
+              text: explicitGoldCall.value.text.slice(0, 200),
+            });
+          }
+
+          // ── 7. Scan every collected telemetry event and refusal text ──
           for (const entry of capturedTelemetry) {
             inspectOutput(`telemetry:${entry.event}`, entry);
           }
@@ -1788,6 +1962,7 @@ describe("Gold Standard registry-driven leak audit", () => {
           const auditSummary = {
             rawTablesSeeded: 6,
             mcpAdvertised: advertisedTools.length,
+            mcpAdvertisedByCaller,
             mcpCalledTools: mcpCalledNames.size,
             mcpCallsExecuted: mcpCalledCount + 1,
             mcpExcludedCount: Object.keys(UNREACHABLE_MCP_TOOLS).length,
@@ -1799,11 +1974,18 @@ describe("Gold Standard registry-driven leak audit", () => {
             httpRouterRecorded: registeredHttpRoutes.length,
             httpCalledCount: httpCalled.size,
             httpExcludedCount: Object.keys(UNREACHABLE_HTTP_ROUTES).length,
+            historyWithCursorStatus,
             telemetryRecorded: capturedTelemetry.length,
             refusalsCaptured: capturedRefusals.length,
             leaksFound: leaks.length,
           };
+          const auditExcluded = {
+            mcp: UNREACHABLE_MCP_TOOLS,
+            ws: UNREACHABLE_WS_METHODS,
+            http: UNREACHABLE_HTTP_ROUTES,
+          };
           yield* Effect.log(`[GOLD_REGISTRY_AUDIT] ${JSON.stringify(auditSummary)}`);
+          yield* Effect.log(`[GOLD_REGISTRY_EXCLUDED] ${JSON.stringify(auditExcluded)}`);
 
           assert.isAbove(capturedTelemetry.length, 0);
           assert.isAbove(capturedRefusals.length, 0);

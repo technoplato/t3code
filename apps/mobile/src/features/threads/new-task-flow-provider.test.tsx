@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { withGoldStandardClientBuildEnabled } from "../../../../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -638,4 +639,16 @@ it("keeps /gold as a plain default-mode pending message while goldStandardEnable
   expect(pending).not.toBeNull();
   expect(pending?.text).toBe("/gold");
   expect(pending?.interactionMode).toBe("default");
+
+  // Key 2 proof (M38): even with client build gate enabled, server settings off still keeps /gold plain.
+  withGoldStandardClientBuildEnabled(true, () => {
+    const pendingKey2 = screen.current.buildPendingTaskMessage({
+      threadId: "thread:gold-off-key2",
+      messageId: "msg:gold-off-key2",
+      commandId: "cmd:gold-off-key2",
+      createdAt: "2026-12-28T00:00:00.000Z",
+    });
+    expect(pendingKey2?.text).toBe("/gold");
+    expect(pendingKey2?.interactionMode).toBe("default");
+  });
 });

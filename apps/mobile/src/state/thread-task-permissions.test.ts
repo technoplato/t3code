@@ -1,4 +1,5 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { withGoldStandardClientBuildEnabled } from "../../../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts";
 import {
   EnvironmentId,
   MessageId,
@@ -979,6 +980,19 @@ describe("mobile handoff preview and submission", () => {
         interactionMode: "default",
       }),
     );
+
+    // Key 2 proof (M37): even with client build gate enabled, server settings off still keeps /gold plain.
+    state.enqueue.mockClear();
+    await withGoldStandardClientBuildEnabled(true, async () => {
+      const composerKey2 = useThreadComposerState(NO_SIDE_CHATS);
+      expect(await composerKey2.onSendMessage()).toBe("message");
+      expect(state.enqueue).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          text: "/gold",
+          interactionMode: "default",
+        }),
+      );
+    });
     state.thread.interactionMode = "default";
   });
 });

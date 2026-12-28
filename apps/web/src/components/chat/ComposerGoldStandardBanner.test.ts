@@ -27,7 +27,7 @@ const VERIFIED_SUMMARY = {
 };
 
 describe("ComposerGoldStandardBanner server switch gating", () => {
-  it("renders nothing when goldStandardEnabled is off, even for a verified run on disk", () => {
+  it("renders nothing when runStatus is off or missing, even for a verified run on disk", () => {
     assert.isNull(
       goldStandardBannerItem({
         interactionMode: "gold-standard",
@@ -43,7 +43,6 @@ describe("ComposerGoldStandardBanner server switch gating", () => {
         hasAssistantReply: true,
         run: VERIFIED_SUMMARY,
         runStatus: "off",
-        goldStandardEnabled: true,
       }),
     );
   });
@@ -56,7 +55,6 @@ describe("ComposerGoldStandardBanner server switch gating", () => {
         hasAssistantReply: true,
         run: VERIFIED_SUMMARY,
         runStatus: "on",
-        goldStandardEnabled: true,
       }),
     );
     withGoldStandardClientBuildEnabled(true, () => {
@@ -66,7 +64,6 @@ describe("ComposerGoldStandardBanner server switch gating", () => {
         hasAssistantReply: true,
         run: VERIFIED_SUMMARY,
         runStatus: "on",
-        goldStandardEnabled: true,
       });
       assert.isNotNull(item);
       assert.strictEqual(item!.id, "gold-standard-status");

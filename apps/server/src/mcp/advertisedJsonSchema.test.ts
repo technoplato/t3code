@@ -155,9 +155,15 @@ it("strips gold-standard including top-level const via the single gate and keeps
   expect("GOLD_STANDARD_BUILD_ENABLED" in GoldStandardGate).toBe(false);
   expect(stripDisabledGoldStandardSchema({ const: "gold-standard" }, false)).toEqual({ enum: [] });
   expect(
-    stripDisabledGoldStandardSchema({ type: "string", enum: ["default", "plan", "gold-standard"] }, false),
+    stripDisabledGoldStandardSchema(
+      { type: "string", enum: ["default", "plan", "gold-standard"] },
+      false,
+    ),
   ).toEqual({ type: "string", enum: ["default", "plan"] });
   expect(
-    stripDisabledGoldStandardSchema({ type: "string", enum: ["default", "plan", "gold-standard"] }, true),
+    stripDisabledGoldStandardSchema(
+      { type: "string", enum: ["default", "plan", "gold-standard"] },
+      true,
+    ),
   ).toEqual({ type: "string", enum: ["default", "plan", "gold-standard"] });
 });

@@ -1,3 +1,4 @@
+import { deriveGoldStandardCommandPaletteItems } from "@t3tools/client-runtime/interaction-mode";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -2156,18 +2157,21 @@ function OpenCommandPaletteDialog(props: {
         getDesktopChatControl()?.toggleTerminal();
       },
     });
-    if (getDesktopChatControl()?.toggleGoldStandard !== undefined) {
-      actionItems.push({
-        kind: "action",
-        value: "action:toggle-gold-standard",
-        searchTerms: ["gold standard", "gold", "verify", "audit", "interaction mode", "toggle"],
-        title: gt`Toggle Gold Standard mode`,
-        icon: <BadgeCheckIcon className={ITEM_ICON_CLASS} />,
-        run: async () => {
-          getDesktopChatControl()?.toggleGoldStandard?.();
+    actionItems.push(
+      ...deriveGoldStandardCommandPaletteItems({
+        toggleGoldStandard: getDesktopChatControl()?.toggleGoldStandard,
+        item: {
+          kind: "action" as const,
+          value: "action:toggle-gold-standard",
+          searchTerms: ["gold standard", "gold", "verify", "audit", "interaction mode", "toggle"],
+          title: gt`Toggle Gold Standard mode`,
+          icon: <BadgeCheckIcon className={ITEM_ICON_CLASS} />,
+          run: async () => {
+            getDesktopChatControl()?.toggleGoldStandard?.();
+          },
         },
-      });
-    }
+      }),
+    );
     actionItems.push({
       kind: "action",
       value: "action:open-thread-diff",

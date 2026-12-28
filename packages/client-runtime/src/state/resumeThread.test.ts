@@ -3,6 +3,7 @@ import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";
 
+import { withGoldStandardClientBuildEnabled } from "../../testkit/goldStandardClientBuildGate.ts";
 import { resumeThread } from "./resumeThread.ts";
 
 const runId = RunId.make("run-limited");
@@ -107,5 +108,18 @@ describe("resumeThread", () => {
     ]);
     expect(storedGold.calls[0]?.input).toMatchObject({ interactionMode: "default" });
     expect(storedGold.calls[1]?.input).toMatchObject({ interactionMode: "default" });
+
+    // Key 2 proof (G11): even with client build gate enabled, goldStandardEnabled false still downgrades.
+    await withGoldStandardClientBuildEnabled(true, async () => {
+      const key2 = setup();
+      await resumeThread({
+        ...key2.base,
+        interactionMode: "gold-standard",
+        goldStandardEnabled: false,
+        resumableRunId: runId,
+        queueHeld: false,
+      });
+      expect(key2.calls[0]?.input).toMatchObject({ interactionMode: "default" });
+    });
   });
 });

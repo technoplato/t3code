@@ -3180,8 +3180,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       if (rawGoldThreadIds.size > 0) rawGoldThreadIds.delete(thread.id);
       return thread;
     };
-    const decodeThreadPayload = (json: string) =>
-      decodeThreadPayloadRaw(json).pipe(Effect.map(trackRawThread));
     const decodeThreadRow = (row: ThreadPayloadRow) =>
       decodeThreadPayloadRaw(row.payload_json).pipe(
         Effect.map((thread) => overlayThreadUpdatedAt(trackRawThread(thread), row.updated_at)),
@@ -8073,7 +8071,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             name: "threads",
             id: "thread_id",
             decode: (payload: string, entityId: string) =>
-              decodeThreadPayload(payload).pipe(
+              decodeThreadPayloadRaw(payload).pipe(
                 Effect.tap((thread) =>
                   Effect.sync(() => {
                     if (thread.forkedFrom?.type !== "run") return;
