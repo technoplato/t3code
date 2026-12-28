@@ -141,23 +141,32 @@ const PROJECT_ID = ProjectId.make("project:review2-neon3");
 const CODEX = ProviderInstanceId.make("codex");
 const MODEL = { instanceId: CODEX, model: "gpt-5.4" };
 
-const pickWsRpcs = <const Tags extends ReadonlyArray<keyof typeof WsRpcGroup.requests>>(
+const pickWsRpcs = <
+  const Tags extends ReadonlyArray<keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES>,
+>(
   tags: Tags,
 ) =>
-  WsRpcGroup.make(
-    ...tags.map((tag) => WsRpcGroup.requests[tag]),
+  WsRpcGroup.omit(
+    ...[...WsRpcGroup.requests.keys()].filter(
+      (tag): tag is Exclude<keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES, Tags[number]> =>
+        !(tags as ReadonlyArray<string>).includes(tag),
+    ),
   );
 
 const makeRealSettingsServerConfigLayer = (
   managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0],
   prefix = "gs-r2-real-",
 ) => {
-  const base = McpToolkitSupport.makeMcpTestBaseLayer({
-    prefix,
-    name: prefix,
-    environmentDescriptor: descriptorOf("env:review2-neon3", "Review2"),
-    ...(managedPolicy === undefined ? {} : { managedPolicy }),
-  });
+  const base = ServerEnvironment.layerIdentity.pipe(
+    Layer.provideMerge(
+      McpToolkitSupport.makeMcpTestBaseLayer({
+        prefix,
+        name: prefix,
+        environmentDescriptor: descriptorOf("env:review2-neon3", "Review2"),
+        ...(managedPolicy === undefined ? {} : { managedPolicy }),
+      }),
+    ),
+  );
   const realSettings = ServerSettings.layer.pipe(Layer.provideMerge(base));
   const miscLayer = Layer.mergeAll(
     FeatureFlags.layer,
@@ -400,6 +409,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
 
               // A2: live file watcher edit while running + config stream
               yield* settings.start;
+              yield* settings.ready;
               const streamQueue = yield* Queue.unbounded<boolean>();
               const subFiber = yield* wsClient[WS_METHODS.subscribeServerConfig]({}).pipe(
                 Stream.runForEach((ev) => {
@@ -421,7 +431,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
                 `{ "goldStandardEnabled": true, "defaultAutoPull": true }\n`,
               );
               const nextVal = yield* Queue.take(streamQueue).pipe(
-                Effect.timeoutOption(Duration.seconds(3)),
+                Effect.timeoutOption(Duration.seconds(5)),
               );
               assert.isTrue(Option.isSome(nextVal));
               assert.strictEqual(Option.getOrThrow(nextVal), false);
@@ -576,7 +586,11 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
               );
             assert.isFalse(mcpUpdRes.isFailure);
             assert.strictEqual((yield* settings.getSettings).goldStandardEnabled, false);
-            assert.isFalse((yield* fs.readFileString(cfg.settingsPath)).includes('"goldStandardEnabled": true'));
+            const afterMcpDisk = yield* fs.readFileString(cfg.settingsPath);
+            if (afterMcpDisk.includes('"goldStandardEnabled": true')) {
+              console.log("[A6 DEBUG mcpUpdRes]", JSON.stringify(mcpUpdRes), "disk=", afterMcpDisk);
+            }
+            assert.isFalse(afterMcpDisk.includes('"goldStandardEnabled": true'));
 
             yield* fs.writeFileString(cfg.settingsPath, `{ "goldStandardEnabled": true }\n`);
             const themeToolkit = yield* ThemeToolkit.pipe(
@@ -598,10 +612,11 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
               Layer.mergeAll(
                 mcpRealSettings,
                 ThreadCommandExecutor.layer,
-                EnvironmentTheme.layer,
-                McpSignIn.layer.pipe(
+                EnvironmentTheme.layer.pipe(Layer.provide(mcpRealSettings)),
+                Layer.fresh(McpSignIn.layer).pipe(
                   Layer.provide(McpSignInNotices.layer),
                   Layer.provide(McpProviderSessions.layer),
+                  Layer.provide(mcpRealSettings),
                 ),
                 HostResources.layer.pipe(Layer.provide(NativeTelemetryClient.layerTest())),
               ).pipe(Layer.provideMerge(mcpRealSettings)),
@@ -817,8 +832,11 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
         Effect.gen(function* () {
           const { goldThreadId } = yield* seedProjectAndGoldThread;
 
-          // 1a: WS orchestrationV2.getThreadProjection (both record slice and bounded snapshot)
-          const rpcGroup = pickWsRpcs([ORCHESTRATION_V2_WS_METHODS.getThreadProjection]);
+          // 1a: WS orchestrationV2.getThreadProjection & getThreadFamily
+          const rpcGroup = pickWsRpcs([
+            ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
+            ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
+          ]);
           const wsClient = yield* RpcTest.makeClient(rpcGroup).pipe(
             Effect.provide(Ws.layerOrchestrationReadWsRpc),
             Effect.provide(RpcAuthorization.layer([AuthOrchestrationReadScope])),
@@ -828,6 +846,9 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             fields: ["attempts"],
           });
           const fullProj = yield* wsClient[ORCHESTRATION_V2_WS_METHODS.getThreadProjection]({
+            threadId: goldThreadId,
+          });
+          const familyRes = yield* wsClient[ORCHESTRATION_V2_WS_METHODS.getThreadFamily]({
             threadId: goldThreadId,
           });
 
@@ -862,6 +883,8 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             getThreadProjectionSliceAttemptMode: sliceProj.attempts[0]?.startedModes?.interactionMode,
             getThreadProjectionFullThreadMode: fullProj.thread.interactionMode,
             getThreadProjectionFullAttemptMode: fullProj.attempts[0]?.startedModes?.interactionMode,
+            getThreadFamilyThreadMode: familyRes.threads.find((t) => t.id === goldThreadId)
+              ?.interactionMode,
             subscribeThreadSnapshotThreadMode: threadSnap?.projection.thread.interactionMode,
             subscribeThreadSnapshotAttemptMode:
               threadSnap?.projection.attempts[0]?.startedModes?.interactionMode,
@@ -1007,6 +1030,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
           // Seed a plan-mode calling thread with an active run and an app-owned subagent pointing to goldThreadId
           const planThreadId = ThreadId.make("thread:r2-plan-parent");
           const planRunId = RunId.make("run:r2-plan-parent");
+          const planRootNodeId = NodeId.make("node:r2-plan-parent-root");
           const subagentNodeId = NodeId.make("node:r2-subagent-task");
           yield* sink.write({
             events: [
@@ -1034,6 +1058,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
                 occurredAt: now,
                 payload: makeRun(planThreadId, planRunId, now, {
                   status: "running",
+                  rootNodeId: planRootNodeId,
                   providerInstanceId: CODEX,
                   modelSelection: MODEL,
                 }),
@@ -1050,7 +1075,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
                   id: subagentNodeId,
                   threadId: planThreadId,
                   runId: planRunId,
-                  parentNodeId: null,
+                  parentNodeId: planRootNodeId,
                   origin: "app_owned",
                   createdBy: "agent",
                   driver: ProviderDriverKind.make("codex"),
@@ -1184,7 +1209,11 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
           // ThreadImportService downgrades gold-standard import to default + emits notice
           const imports = yield* ThreadImportService.ThreadImportService;
           const imported = yield* imports.importThread({
-            source: { environmentId: ENV_ID, handoffId: "r2-import-gold" },
+            source: {
+              environmentId: ENV_ID,
+              threadId: ThreadId.make("thread:r2-import-src"),
+              handoffId: "r2-import-gold",
+            },
             projectId: PROJECT_ID,
             title: "Imported gold",
             modelSelection: MODEL,

@@ -104,16 +104,38 @@ def run_vitest(label, cmd):
 
 
 def run_typecheck():
-    proc = subprocess.run(["pnpm", "exec", "effect-tsgo", "vp", "check"], capture_output=True, text=True)
+    env = dict(os.environ)
+    env["GOMAXPROCS"] = "2"
+    env["GOGC"] = "50"
+    env["RAYON_NUM_THREADS"] = "2"
+    proc = subprocess.run(
+        ["pnpm", "exec", "effect-tsgo", "vp", "check"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if proc.returncode in (137, -9):
+        proc = subprocess.run(
+            ["pnpm", "exec", "effect-tsgo", "vp", "check"],
+            capture_output=True,
+            text=True,
+            env={**env, "GOMAXPROCS": "1", "RAYON_NUM_THREADS": "1", "GOGC": "25"},
+        )
     out = ANSI.sub("", proc.stdout + "\n" + proc.stderr)
     lines = [l for l in out.splitlines() if l.strip()]
-    diag = [l for l in lines if re.search(r"error TS\d+:|×\s|error\[|Found \d+ error", l)]
-    print(f"TYPECHECK exit={proc.returncode} total_lines={len(lines)} diag_lines={len(diag)}", flush=True)
-    for l in diag[:120]:
-        print(f"    TC {l[:220]}", flush=True)
-    if len(diag) > 120:
-        print(f"    (+{len(diag) - 120} more diag lines)", flush=True)
-    if not diag and proc.returncode != 0:
+    headers = []
+    for i, l in enumerate(lines):
+        if re.search(r"^\s*×\s|Found \d+ error|error TS\d+:", l):
+            loc = ""
+            if i + 1 < len(lines) and ("╭─[" in lines[i + 1] or ",-[" in lines[i + 1]):
+                loc = " @ " + lines[i + 1].strip()
+            headers.append((l.strip() + loc)[:220])
+    print(f"TYPECHECK exit={proc.returncode} total_lines={len(lines)} headers={len(headers)}", flush=True)
+    for h in headers[:160]:
+        print(f"    TC {h}", flush=True)
+    if len(headers) > 160:
+        print(f"    (+{len(headers) - 160} more headers)", flush=True)
+    if not headers and proc.returncode != 0:
         for l in lines[-30:]:
             print(f"    TC_TAIL {l[:220]}", flush=True)
 
