@@ -9797,7 +9797,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (goldStandardDowngraded) {
         const steerNow = yield* DateTime.now;
         const targetRun = projection.runs.find((run) => run.id === dispatchMode.targetRunId);
-        yield* emit(events, command)({
+        const emitSteerEvent = emit(events, command);
+        yield* emitSteerEvent({
           type: "turn-item.updated",
           threadId: command.threadId,
           runId: dispatchMode.targetRunId,

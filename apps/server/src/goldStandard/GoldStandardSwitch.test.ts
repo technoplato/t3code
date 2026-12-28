@@ -50,6 +50,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import * as GoldStandardHandlers from "../mcp/toolkits/goldStandard/handlers.ts";
 import { GoldStandardToolkit } from "../mcp/toolkits/goldStandard/tools.ts";
@@ -67,6 +68,15 @@ import * as GoldStandardService from "./GoldStandardService.ts";
 
 const NOW = IsoDateTime.make("2026-12-27T21:00:00.000Z");
 const THREAD = ThreadId.make("thread:gold-switch-test");
+
+const readGoldBuildEnv = (): string | undefined => process.env.T3CODE_GOLD_STANDARD_BUILD;
+const writeGoldBuildEnv = (value: string | undefined): void => {
+  if (value === undefined) {
+    delete process.env.T3CODE_GOLD_STANDARD_BUILD;
+  } else {
+    process.env.T3CODE_GOLD_STANDARD_BUILD = value;
+  }
+};
 
 const SCOPE: McpInvocationScope = {
   environmentId: EnvironmentId.make("env:test"),
@@ -405,19 +415,21 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
     ]);
   });
 
-  it("isGoldStandardBuildEnabled ignores environment variable overrides", () => {
-    const prev = process.env.T3CODE_GOLD_STANDARD_BUILD;
-    try {
-      process.env.T3CODE_GOLD_STANDARD_BUILD = "1";
-      assert.strictEqual(Effect.runSync(GoldStandardGate.isGoldStandardBuildEnabled), false);
-    } finally {
-      if (prev === undefined) {
-        delete process.env.T3CODE_GOLD_STANDARD_BUILD;
-      } else {
-        process.env.T3CODE_GOLD_STANDARD_BUILD = prev;
-      }
-    }
-  });
+  it.effect("isGoldStandardBuildEnabled ignores environment variable overrides", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const prev = readGoldBuildEnv();
+            writeGoldBuildEnv("1");
+            return prev;
+          }),
+          (prev) => Effect.sync(() => writeGoldBuildEnv(prev)),
+        );
+        assert.strictEqual(yield* GoldStandardGate.isGoldStandardBuildEnabled, false);
+      }),
+    ),
+  );
 
   it.effect(
     "makeGoldStandardGate enforces the compiled build key independently, fails closed without settings, and has no env/argv escape hatches",
@@ -426,11 +438,18 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
 
-        // L04: unclamped settings returning true MUST still yield false while compiled build key is false.
+        // L04: compiled build key false MUST short-circuit without reading settings at all.
+        let settingsReads = 0;
         const unclampedGate = yield* GoldStandardGate.makeGoldStandardGate(
-          Option.some({ getSettings: Effect.succeed({ goldStandardEnabled: true }) }),
+          Option.some({
+            getSettings: Effect.sync(() => {
+              settingsReads += 1;
+              return { goldStandardEnabled: true };
+            }),
+          }),
         );
         assert.strictEqual(yield* unclampedGate, false);
+        assert.strictEqual(settingsReads, 0);
 
         // M35: absent settings service MUST fail closed even when test build gate is true.
         const noneGate = yield* GoldStandardGate.makeGoldStandardGate(Option.none()).pipe(
@@ -500,9 +519,9 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
             ),
           ),
         );
-        const stubThreads = ThreadManagementService.ThreadManagementService.of(
-          {} as ThreadManagementService.ThreadManagementService["Service"],
-        );
+        const stubThreads = ThreadManagementService.ThreadManagementService.of({
+          getThreadShell: (id: ThreadId) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
+        } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
         const builtGoldToolkit = yield* GoldStandardToolkit.pipe(
           Effect.provide(McpToolAccess.HandlersLayer.layer(GoldStandardHandlers.layer)),
         );

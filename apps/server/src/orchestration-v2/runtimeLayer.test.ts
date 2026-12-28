@@ -7023,6 +7023,19 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
           });
           const afterSend = yield* orchestrator.getThreadProjection(preexistingId);
           assert.equal(afterSend.thread.interactionMode, "default");
+          const sqlBeforeDelegate = yield* SqlClient.SqlClient;
+          const modeUpdatedRows = yield* sqlBeforeDelegate<{ readonly payload_json: string }>`
+            SELECT payload_json
+            FROM orchestration_events
+            WHERE stream_id = ${preexistingId}
+              AND event_type = 'thread.interaction-mode-updated'
+          `;
+          assert.isAtLeast(modeUpdatedRows.length, 1);
+          assert.equal(
+            (JSON.parse(modeUpdatedRows.at(-1)!.payload_json) as { interactionMode?: string })
+              .interactionMode,
+            "default",
+          );
           const downgradeNotice = afterSend.turnItems.find(
             (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
               item.type === "system_notice",
