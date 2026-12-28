@@ -7596,10 +7596,7 @@ it.layer(layerGoldTurnStartTest)(
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const events = yield* EventSink.EventSinkV2;
           const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-          const fs = yield* FileSystem.FileSystem;
-          const steerWorkspace = yield* fs.makeTempDirectoryScoped({ prefix: "gold-steer-" });
           const now = yield* DateTime.now;
-          const projectId = ProjectId.make("gold-standard-steer-project");
           const threadId = ThreadId.make("gold-standard-steer-notice-w5");
           const sessionId = ProviderSessionId.make(`session:${threadId}`);
           const providerThreadId = ProviderThreadId.make(`provider-thread:${threadId}`);
@@ -7607,19 +7604,25 @@ it.layer(layerGoldTurnStartTest)(
           const rootNodeId = NodeId.make(`node:${threadId}`);
           const attemptId = RunAttemptId.make(`attempt:${threadId}`);
           const providerTurnId = ProviderTurnId.make(`turn:${threadId}`);
+          const existingProject = yield* projects.getByWorkspaceRoot(process.cwd());
+          const projectId = Option.isSome(existingProject)
+            ? existingProject.value.id
+            : ProjectId.make("gold-standard-steer-project");
 
-          yield* projects.create({
-            commandId: CommandId.make(`${threadId}:project-create`),
-            projectId,
-            title: "Steered gold project",
-            workspaceRoot: steerWorkspace,
-          });
+          if (Option.isNone(existingProject)) {
+            yield* projects.create({
+              commandId: CommandId.make(`${threadId}:project-create`),
+              projectId,
+              title: "Steered gold project",
+              workspaceRoot: process.cwd(),
+            });
+          }
           yield* providerSessions.open({
             threadId,
             providerSessionId: sessionId,
             modelSelection,
             runtimePolicy: {
-              cwd: steerWorkspace,
+              cwd: process.cwd(),
               runtimeMode: "full-access",
               interactionMode: "default",
             },
