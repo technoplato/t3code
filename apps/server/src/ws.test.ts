@@ -4998,9 +4998,11 @@ it.live(
           WS_METHODS.subscribeServerConfig,
           WS_METHODS.serverUpdateSettings,
         ]);
+        const baseServices = layerServerConfigRpcServices("sr4313-ws-attack").pipe(
+          Layer.provideMerge(layerConfigSources),
+        );
         const services = Layer.mergeAll(
-          layerConfigSources,
-          layerServerConfigRpcServices("sr4313-ws-attack"),
+          baseServices,
           Layer.succeed(ServerSettings.ServerSettingsService, realSettings),
           Layer.succeed(ProviderRegistry.ProviderRegistry, {
             getProviders: Effect.succeed([]),

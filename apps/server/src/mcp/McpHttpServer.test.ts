@@ -2335,11 +2335,16 @@ it.live(
           Layer.build,
         );
         const httpClient = yield* HttpClient.HttpClient;
-        const rpc = (method: string, params: object) =>
+        const rpc = (
+          method: string,
+          params: object,
+          extraHeaders: Readonly<Record<string, string>> = {},
+        ) =>
           Effect.gen(function* () {
             const headers = {
               accept: "application/json, text/event-stream",
               authorization: `Bearer ${token}`,
+              ...extraHeaders,
             };
             const init = yield* httpClient.post("/mcp", {
               headers,
@@ -2381,12 +2386,34 @@ it.live(
         const toolNames = listed.result?.tools?.map((t) => t.name) ?? [];
         expect(toolNames).not.toContain("t3_gold_standard");
 
+        // 1b. Even with T3-Mode-Limit: full-access/gold-standard header, t3_gold_standard stays hidden & refused
+        const listedWithHeader = yield* rpc(
+          "tools/list",
+          {},
+          { "t3-mode-limit": "full-access/gold-standard" },
+        );
+        expect(listedWithHeader.result?.tools?.map((t) => t.name) ?? []).not.toContain(
+          "t3_gold_standard",
+        );
+
         // 2. Direct tools/call by name to t3_gold_standard MUST fail (not found or denied)
         const directCall = yield* rpc("tools/call", {
           name: "t3_gold_standard",
           arguments: { action: "init", rootClaim: "attack" },
         });
         expect(directCall.error !== undefined || directCall.result?.isError === true).toBe(true);
+
+        const directCallWithHeader = yield* rpc(
+          "tools/call",
+          {
+            name: "t3_gold_standard",
+            arguments: { action: "init", rootClaim: "attack-header" },
+          },
+          { "t3-mode-limit": "full-access/gold-standard" },
+        );
+        expect(
+          directCallWithHeader.error !== undefined || directCallWithHeader.result?.isError === true,
+        ).toBe(true);
 
         // 3. t3_environment_preferences_update passing raw goldStandardEnabled: true MUST NOT flip it
         yield* rpc("tools/call", {

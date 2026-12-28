@@ -7499,6 +7499,95 @@ it.live(
           const childId = (yield* orchestrator.getThreadProjection(tSeed)).subagents[0]!.childThreadId!;
           assert.equal((yield* orchestrator.getThreadProjection(childId)).thread.interactionMode, "default");
 
+          // 5. Direct WebSocket RPC (orchestration.v2.dispatchCommand) naming gold-standard
+          const RpcTest = yield* Effect.promise(() => import("effect/unstable/rpc/RpcTest"));
+          const {
+            AuthOrchestrationOperateScope,
+            AuthOrchestrationReadScope,
+            AuthSettingsWriteScope,
+            AuthSessionId,
+          } = yield* Effect.promise(() => import("@t3tools/contracts/auth"));
+          const { ORCHESTRATION_V2_WS_METHODS } = yield* Effect.promise(
+            () => import("@t3tools/contracts/orchestrationDispatch"),
+          );
+          const Ws = yield* Effect.promise(() => import("../ws.ts"));
+          const RpcAuthorization = yield* Effect.promise(() => import("../auth/RpcAuthorization.ts"));
+          const ThreadLaunchService = yield* Effect.promise(
+            () => import("./ThreadLaunchService.ts"),
+          );
+          const ServerRuntimeStartup = yield* Effect.promise(
+            () => import("../serverRuntimeStartup.ts"),
+          );
+          const AnalyticsService = yield* Effect.promise(
+            () => import("../telemetry/AnalyticsService.ts"),
+          );
+          const DocumentText = yield* Effect.promise(() => import("../provider/DocumentText.ts"));
+          const wsScopes = [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+            AuthSettingsWriteScope,
+          ];
+          const wsDispatchDeps = Layer.mergeAll(
+            Layer.succeed(
+              ThreadLaunchService.ThreadLaunchService,
+              {} as unknown as ThreadLaunchService.ThreadLaunchService["Service"],
+            ),
+            Layer.succeed(
+              ServerRuntimeStartup.ServerRuntimeStartup,
+              {
+                enqueueCommand: <A, E, R>(eff: Effect.Effect<A, E, R>) => eff,
+              } as unknown as ServerRuntimeStartup.ServerRuntimeStartup["Service"],
+            ),
+            Layer.succeed(
+              AnalyticsService.AnalyticsService,
+              {
+                record: () => Effect.void,
+              } as unknown as AnalyticsService.AnalyticsService["Service"],
+            ),
+            Layer.succeed(
+              DocumentText.DocumentText,
+              {} as unknown as DocumentText.DocumentText["Service"],
+            ),
+          );
+          const wsRpcLayer = Ws.layerOrchestrationDispatchWsRpc({
+            currentSession: {
+              sessionId: AuthSessionId.make("sr4313-ws-dispatch"),
+              subject: "sr4313-ws-dispatch",
+              method: "browser-session-cookie",
+              scopes: [...wsScopes],
+            },
+            clientAnalyticsProps: {},
+          }).pipe(
+            Layer.provide(wsDispatchDeps),
+            Layer.merge(RpcAuthorization.layer(wsScopes)),
+          );
+          const wsClient = yield* RpcTest.makeClient(Ws.OrchestrationDispatchWsRpcGroup).pipe(
+            Effect.provide(wsRpcLayer),
+          );
+          const tWs = ThreadId.make("sr4313-atk-ws-create");
+          yield* wsClient[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+            type: "thread.create",
+            commandId: CommandId.make(`${tWs}:create`),
+            threadId: tWs,
+            projectId: queueResumeDisabledInstanceProjectId,
+            title: "WS gold attack",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "gold-standard",
+            branch: null,
+            worktreePath: process.cwd(),
+          });
+          assert.equal((yield* orchestrator.getThreadProjection(tWs)).thread.interactionMode, "default");
+
+          const wsSetErr = yield* wsClient[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+            type: "thread.interaction-mode.set",
+            commandId: CommandId.make(`${tWs}:set-gold`),
+            threadId: tWs,
+            interactionMode: "gold-standard",
+          }).pipe(Effect.flip);
+          assert.isDefined(wsSetErr);
+          assert.equal((yield* orchestrator.getThreadProjection(tWs)).thread.interactionMode, "default");
+
           // Verify zero non-seed thread.created rows wrote gold-standard in SQLite
           const goldCreated = yield* sql<{ readonly stream_id: string }>`
             SELECT stream_id FROM orchestration_events
@@ -7507,7 +7596,14 @@ it.live(
               AND json_extract(payload_json, '$.interactionMode') = 'gold-standard'
           `;
           assert.deepEqual(goldCreated, []);
-        }).pipe(Effect.provide(attackLayer));
+        }).pipe(
+          Effect.provide(
+            attackLayer.pipe(
+              Layer.provideMerge(layerServerConfig),
+              Layer.provideMerge(layerPlatformTest),
+            ),
+          ),
+        );
       }),
     ),
 );

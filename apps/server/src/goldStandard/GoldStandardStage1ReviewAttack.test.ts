@@ -22,6 +22,7 @@ import { createGoldStandardRun } from "@t3tools/shared/goldStandard";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -369,7 +370,10 @@ describe("SR4313_ATTACK: independent Stage 1 lock attacks", () => {
           );
           yield* Effect.sleep(Duration.millis(50));
           yield* settingsSvc.updateSettings({ threadGroupsEnabled: true });
-          const joined = yield* fiber.await.pipe(Effect.timeoutOption(Duration.millis(400)));
+          const joined = yield* Fiber.await(fiber).pipe(
+            Effect.timeoutOption(Duration.millis(400)),
+          );
+          yield* Fiber.interrupt(fiber);
           // Log cost observation explicitly so review captures RUN evidence
           console.log(
             `SR4313_COST_PROBE subscribeForThread_emissions_after_unrelated_save=${emitted.length} timedOut=${Option.isNone(joined)} statuses=${emitted.map((e) => e.status).join(",")}`,
@@ -508,6 +512,18 @@ describe("SR4313_ATTACK: independent Stage 1 lock attacks", () => {
         storedInteractionMode: "default",
         goldStandardEnabled: false,
       }),
+    );
+  });
+
+  it("A13: exported isGoldStandardEnabledForSettings accepts caller-supplied buildEnabled=true without GoldStandardBuildGate", () => {
+    assert.strictEqual(GoldStandardGate.GOLD_STANDARD_BUILD_ENABLED, false);
+    assert.strictEqual(
+      GoldStandardGate.isGoldStandardEnabledForSettings({ goldStandardEnabled: true }),
+      false,
+    );
+    assert.strictEqual(
+      GoldStandardGate.isGoldStandardEnabledForSettings({ goldStandardEnabled: true }, true),
+      true,
     );
   });
 });
