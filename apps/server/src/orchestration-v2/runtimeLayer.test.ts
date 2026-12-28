@@ -7510,7 +7510,7 @@ it.live(
             () => import("@t3tools/contracts/baseSchemas"),
           );
           const { ORCHESTRATION_V2_WS_METHODS } = yield* Effect.promise(
-            () => import("@t3tools/contracts/orchestrationDispatch"),
+            () => import("@t3tools/contracts/orchestrationV2"),
           );
           const Ws = yield* Effect.promise(() => import("../ws.ts"));
           const RpcAuthorization = yield* Effect.promise(() => import("../auth/RpcAuthorization.ts"));
