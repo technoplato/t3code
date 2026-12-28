@@ -1,3 +1,4 @@
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -251,8 +252,14 @@ export const assertTargetWithinLimits = Effect.fn("mcp.assertTargetWithinLimits"
   target: Pick<OrchestrationV2ThreadShell, "id" | "runtimeMode" | "interactionMode">,
   client?: McpInvocationContext.McpClientCaller,
 ) {
+  const effectiveLimitsMode = yield* GoldStandardGate.maskStoredInteractionMode(
+    limits.interactionMode,
+  );
+  const effectiveTargetMode = yield* GoldStandardGate.maskStoredInteractionMode(
+    target.interactionMode,
+  );
   return yield* resolveRuntimeMode(limits.runtimeMode, target.runtimeMode).pipe(
-    Effect.andThen(resolveInteractionMode(limits.interactionMode, target.interactionMode)),
+    Effect.andThen(resolveInteractionMode(effectiveLimitsMode, effectiveTargetMode)),
     Effect.asVoid,
     Effect.mapError(
       (error) =>

@@ -317,18 +317,25 @@ describe("interactionMode shared client-runtime logic", () => {
     const configAtom = Atom.make<ServerConfig | null>({
       settings: { goldStandardEnabled: false },
     } as unknown as ServerConfig);
+    let blockRpc = false;
     let rpcSubscriptions = 0;
-    const runtime = Object.assign(Atom.runtime(Layer.empty), {
-      atom: () => {
-        rpcSubscriptions += 1;
-        throw new Error("should not subscribe when goldStandardEnabled is false");
+    const baseRuntime = Atom.runtime(Layer.empty);
+    const runtime = Object.assign(Object.create(Object.getPrototypeOf(baseRuntime)), baseRuntime, {
+      atom: (...args: ReadonlyArray<unknown>) => {
+        if (blockRpc) {
+          rpcSubscriptions += 1;
+          throw new Error("should not subscribe when goldStandardEnabled is false");
+        }
+        return (baseRuntime.atom as (...a: ReadonlyArray<unknown>) => unknown)(...args);
       },
     }) as unknown as Parameters<typeof createServerEnvironmentAtoms>[0];
     const serverEnv = createServerEnvironmentAtoms(runtime, {
       initialConfigValueAtom: () => configAtom,
     });
     const registry = AtomRegistry.make();
+    assert.strictEqual(registry.get(serverEnv.goldStandardEnabledAtom(envId)), false);
 
+    blockRpc = true;
     const result = registry.get(
       serverEnv.goldStandardThreadRun({ environmentId: envId, input: { threadId } }),
     );

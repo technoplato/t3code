@@ -344,5 +344,12 @@ it.effect(
       ).pipe(Effect.flip);
       expect(refusal.message).not.toContain("gold-standard");
       expect(refusal.message).toContain("full-access/default");
+
+      const limitsRefusal = yield* ThreadAccess.assertTargetWithinLimits(
+        { runtimeMode: "approval-required", interactionMode: "gold-standard" },
+        { id: threadId, runtimeMode: "full-access", interactionMode: "default" },
+      ).pipe(Effect.flip);
+      expect(limitsRefusal.message).not.toContain("gold-standard");
+      expect(limitsRefusal.message).toContain("approval-required/default");
     }).pipe(Effect.provide(layerCore)),
 );

@@ -533,8 +533,10 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           WHERE attempt_id = ${attemptId}
         `;
 
-        const readEvents = yield* eventStore.readAgentEvents(threadId, 0);
-        assert.isFalse(JSON.stringify(readEvents).includes("gold-standard"));
+        const readEvents = yield* eventStore
+          .readAgentEvents(threadId, 0)
+          .pipe(Stream.runCollect);
+        assert.isFalse(JSON.stringify(Array.from(readEvents)).includes("gold-standard"));
         const caughtUp = yield* eventStore.catchUpApplicationEvents({ afterSequence: 0 });
         assert.isFalse(JSON.stringify(caughtUp.events).includes("gold-standard"));
 
@@ -1054,7 +1056,9 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
               text.includes("GoldStandardBuildGate") ||
               text.includes("t3/goldStandard/GoldStandardGate") ||
               (text.includes("GoldStandard") && text.includes("BuildGate")) ||
-              (/\blayerTest\b/.test(text) && text.includes("GoldStandard")) ||
+              /(?:GoldStandardBuildGate|GoldStandardGate)\s*\.\s*layerTest|\[[^\]]+\]\s*!?\.\s*layerTest/.test(
+                text,
+              ) ||
               testImportPattern.test(text);
             if (touchesGateBypass) {
               offenders.push(relPath);

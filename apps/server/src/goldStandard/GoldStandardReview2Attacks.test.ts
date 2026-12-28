@@ -1236,7 +1236,7 @@ describe("Stage 1 Review 2 Attacks (neon3, #4313)", () => {
             issuedAt: 1,
           };
           const listed = yield* mcp.listThreads(readScope, { projectId: PROJECT_ID, limit: 20 });
-          const listedGold = listed.threads.find((t) => t.id === goldThreadId);
+          const listedGold = listed.threads.find((t) => t.threadId === goldThreadId);
           assert.isDefined(listedGold);
           assert.strictEqual(listedGold.interactionMode, "default");
           const readGold = yield* mcp.readThread(readScope, { threadId: goldThreadId });

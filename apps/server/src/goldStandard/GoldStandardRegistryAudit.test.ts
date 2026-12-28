@@ -516,6 +516,7 @@ describe("Gold Standard registry-driven leak audit", () => {
             ThreadIssueService.layer,
             GoldStandardService.layer,
             PullRequestSyncReactor.layer,
+            RuntimeLayer.layerEventSink,
           ).pipe(Layer.provideMerge(layerPeerForwardingFor));
 
           const servicesCtx = yield* Layer.build(layerFullServices);
