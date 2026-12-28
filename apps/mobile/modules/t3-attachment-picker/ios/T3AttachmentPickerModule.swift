@@ -110,6 +110,37 @@ public final class T3AttachmentPickerModule: Module {
         view.isExpanded = expanded
       }
     }
+    View(T3PhotoGridDragView.self) {
+      ViewName("PhotoGridDrag")
+      Events("onDragSelect")
+      Prop("dragEnabled") { (view: T3PhotoGridDragView, enabled: Bool) in
+        view.dragEnabled = enabled
+      }
+      Prop("columns") { (view: T3PhotoGridDragView, columns: Int) in
+        view.columns = columns
+      }
+      Prop("tileSize") { (view: T3PhotoGridDragView, tileSize: Double) in
+        view.tileSize = tileSize
+      }
+      Prop("gap") { (view: T3PhotoGridDragView, gap: Double) in
+        view.gap = gap
+      }
+      Prop("leadingCount") { (view: T3PhotoGridDragView, leadingCount: Int) in
+        view.leadingCount = leadingCount
+      }
+      Prop("photoCount") { (view: T3PhotoGridDragView, photoCount: Int) in
+        view.photoCount = photoCount
+      }
+      Prop("contentInsetLeft") { (view: T3PhotoGridDragView, inset: Double) in
+        view.contentInsetLeft = inset
+      }
+      Prop("contentInsetTop") { (view: T3PhotoGridDragView, inset: Double) in
+        view.contentInsetTop = inset
+      }
+      Prop("bottomAutoScrollInset") { (view: T3PhotoGridDragView, inset: Double) in
+        view.bottomAutoScrollInset = inset
+      }
+    }
   }
 
   @MainActor

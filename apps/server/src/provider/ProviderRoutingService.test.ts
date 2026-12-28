@@ -19,12 +19,38 @@ import * as ProviderRouting from "./ProviderRoutingService.ts";
 import * as ProviderRegistryMock from "./testUtils/providerRegistryMock.ts";
 
 const CLAUDE = ProviderDriverKind.make("claudeAgent");
+const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
 
 const CLAUDE_MODELS: ServerProvider["models"] = [
   { slug: "claude-opus-5-6", name: "Claude Opus 5.6", isCustom: false, capabilities: null },
   { slug: "claude-fable-5-2", name: "Claude Fable 5.2", isCustom: false, capabilities: null },
   { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5", isCustom: false, capabilities: null },
 ];
+
+const ANTIGRAVITY_MODELS: ServerProvider["models"] = [
+  { slug: "gemini-4-neon", name: "Gemini Neon", isCustom: false, capabilities: null },
+  { slug: "gemini-4-carbon", name: "Gemini Carbon", isCustom: false, capabilities: null },
+  { slug: "gemini-4-hydrogen", name: "Gemini Hydrogen", isCustom: false, capabilities: null },
+  { slug: "claude-opus-5-5", name: "Claude Opus 5.5", isCustom: false, capabilities: null },
+];
+
+function makeAntigravityProvider(id: string, overrides?: Partial<ServerProvider>): ServerProvider {
+  return {
+    instanceId: ProviderInstanceId.make(id),
+    driver: ANTIGRAVITY,
+    displayName: id,
+    enabled: true,
+    installed: true,
+    version: "1.6.0",
+    status: "ready",
+    auth: { status: "authenticated", type: "oauth-personal", label: "Google account" },
+    checkedAt: "2026-12-27T21:54:00.000Z",
+    models: ANTIGRAVITY_MODELS,
+    slashCommands: [],
+    skills: [],
+    ...overrides,
+  };
+}
 
 function makeClaudeProvider(id: string, overrides?: Partial<ServerProvider>): ServerProvider {
   return {
@@ -550,5 +576,98 @@ it.layer(NodeServices.layer)("ProviderRoutingService", (it) => {
         assert.strictEqual(yield* loginFor("claude-opus-5-6"), "claude_a");
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "scopes Antigravity usage_limit cooldowns per model and drops legacy whole-instance Antigravity cooldowns on boot",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateFilePath = yield* makeTempStateFile;
+        const now = yield* DateTime.now;
+        const nowMs = DateTime.toEpochMillis(now);
+        const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 2 }));
+
+        // Seed a legacy whole-instance Antigravity cooldown alongside a valid Claude cooldown.
+        yield* fs.writeFileString(
+          stateFilePath,
+          JSON.stringify({
+            version: 1,
+            cooldowns: {
+              antigravity_2: { untilMs: nowMs + 3_600_000, reason: "usage_limit" },
+              claude_a: { untilMs: nowMs + 3_600_000, reason: "usage_limit" },
+            },
+            creditProbes: {},
+          }),
+        );
+
+        const agyH22 = makeAntigravityProvider("antigravity_2");
+        const agySl = makeAntigravityProvider("antigravity_sl");
+        const claudeA = makeClaudeProvider("claude_a");
+        const providers = [agyH22, agySl, claudeA];
+        const layer = makeRoutingLayer({
+          providers,
+          providerInstances: {
+            antigravity_2: { driver: ANTIGRAVITY, enabled: true },
+            antigravity_sl: { driver: ANTIGRAVITY, enabled: true },
+            claude_a: { driver: CLAUDE, enabled: true },
+          },
+          stateFilePath,
+          probeCreditLane: () => Effect.succeed({ status: "ok" as const }),
+        });
+
+        yield* Effect.gen(function* () {
+          const routing = yield* ProviderRouting.ProviderRoutingService;
+
+          // Legacy whole-instance Antigravity cooldown is purged on startup; Claude's stays intact.
+          const bootDecorated = yield* routing.decorateProviders(providers);
+          assert.strictEqual(
+            bootDecorated.find((p) => p.instanceId === "antigravity_2")?.routingState,
+            undefined,
+          );
+          assert.strictEqual(
+            bootDecorated.find((p) => p.instanceId === "claude_a")?.routingState?.cooldownReason,
+            "usage_limit",
+          );
+          const persistedAfterBoot = JSON.parse(yield* fs.readFileString(stateFilePath)) as {
+            cooldowns: Record<string, unknown>;
+          };
+          assert.isUndefined(persistedAfterBoot.cooldowns["antigravity_2"]);
+          assert.isDefined(persistedAfterBoot.cooldowns["claude_a"]);
+
+          // A 3P Claude usage_limit on antigravity_2 cools down only claude-opus-5-5, never Gemini.
+          yield* routing.recordLimitHit({
+            instanceId: agyH22.instanceId,
+            model: "claude-opus-5-5",
+            resetAt,
+            reason: "usage_limit",
+          });
+          // An unnamed usage_limit on Antigravity must not block the whole login either.
+          yield* routing.recordLimitHit({
+            instanceId: agyH22.instanceId,
+            resetAt,
+            reason: "usage_limit",
+          });
+
+          const decorated = yield* routing.decorateProviders([agyH22, agySl]);
+          const h22State = decorated.find((p) => p.instanceId === "antigravity_2")?.routingState;
+          assert.isUndefined(h22State?.cooldownUntil);
+          assert.isUndefined(h22State?.cooldownReason);
+          assert.strictEqual(h22State?.modelCooldowns?.["claude-opus-5-5"]?.reason, "usage_limit");
+
+          const geminiChoice = yield* routing.resolveModelSelection({
+            modelSelection: { instanceId: agyH22.instanceId, model: "gemini-4-neon" },
+            preferStickyInstanceId: agyH22.instanceId,
+          });
+          assert.strictEqual(geminiChoice.modelSelection.instanceId, "antigravity_2");
+
+          const opusChoice = yield* routing.resolveModelSelection({
+            modelSelection: { instanceId: agyH22.instanceId, model: "claude-opus-5-5" },
+            driverKind: ANTIGRAVITY,
+            preferStickyInstanceId: agyH22.instanceId,
+          });
+          assert.strictEqual(opusChoice.modelSelection.instanceId, "antigravity_sl");
+        }).pipe(Effect.provide(layer));
+      }),
   );
 });

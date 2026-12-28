@@ -11,6 +11,7 @@ import {
   gridForWidth,
   initialGridFrame,
   limitedAccessCardCopy,
+  shouldBeginPhotoDragSelection,
   shouldShowLimitedAccessCard,
   type FeedPhoto,
   type PhotoSheetTile,
@@ -34,7 +35,12 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
-import { PhotoThumbnail, SheetDetents, chooseMorePhotos } from "../../native/attachmentPicker";
+import {
+  PhotoGridDrag,
+  PhotoThumbnail,
+  SheetDetents,
+  chooseMorePhotos,
+} from "../../native/attachmentPicker";
 import { ActionTile, SecretTile } from "./ActionTile";
 import { PersistentCameraStage } from "./CameraStage";
 import type { AttachmentSession } from "./useAttachmentSession";
@@ -356,11 +362,83 @@ function PhotoGridBody(props: {
   const { session, tiles, columns, side } = props;
   const listRef = useRef<LegendListRef>(null);
   const [scrollY] = useState(() => new Animated.Value(0));
+  const dragEnabled = shouldBeginPhotoDragSelection({
+    limit: session.limit,
+    isBusy: session.isBusy,
+    photoCount: session.photos.length,
+  });
+  const leadingCount = Math.max(0, tiles.length - session.photos.length);
+  const bottomAutoScrollInset = props.hasFoot
+    ? props.footBottom + FOOT_HEIGHT + 16
+    : props.footBottom;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls to reveal freshly captured photo tile at the front of recents
   useEffect(() => {
     if (session.captureCount > 0) listRef.current?.scrollToOffset({ offset: 0, animated: true });
   }, [session.captureCount]);
+
+  const list = (
+    <LegendList
+      ref={listRef}
+      renderScrollComponent={NativeScrollView}
+      data={tiles}
+      extraData={session}
+      numColumns={columns}
+      estimatedItemSize={Math.max(96, Math.round(side))}
+      keyExtractor={(tile) => (typeof tile === "string" ? tile : tile.id)}
+      renderItem={({ item }) => {
+        if (item === CAMERA_TILE) {
+          return (
+            <View
+              style={{ width: side, height: side }}
+              accessible={false}
+              importantForAccessibility="no"
+            />
+          );
+        }
+        if (item === ACTIONS_TILE) {
+          return (
+            <ActionTile
+              side={side}
+              canScan={session.canScan}
+              allowFiles={session.request.allowFiles}
+              disabled={session.isBusy}
+              onScan={session.scanDocument}
+              onFiles={session.chooseFiles}
+            />
+          );
+        }
+        if (item === SECRET_TILE) {
+          return <SecretTile side={side} disabled={session.isBusy} onPress={session.openSecret} />;
+        }
+        return (
+          <PhotoTile
+            photo={item}
+            side={side}
+            order={session.limit === 1 ? null : session.selection.indexOf(item.id) + 1}
+            onPress={session.select}
+          />
+        );
+      }}
+      ListFooterComponent={
+        props.showLimitedCard ? (
+          <LimitedAccessCard hasLibrary={session.photoActions.includes("library")} />
+        ) : undefined
+      }
+      onScroll={({ nativeEvent }) => {
+        scrollY.setValue(nativeEvent.contentOffset.y);
+      }}
+      scrollEventThrottle={16}
+      onEndReached={session.loadMorePhotos}
+      onEndReachedThreshold={1.5}
+      columnWrapperStyle={{ gap: GAP }}
+      contentContainerStyle={{
+        paddingTop: GAP,
+        paddingBottom: bottomAutoScrollInset,
+      }}
+      contentInsetAdjustmentBehavior="never"
+    />
+  );
 
   return (
     <>
@@ -371,68 +449,33 @@ function PhotoGridBody(props: {
           props.onGridLayout(nativeEvent.layout.y, nativeEvent.layout.width);
         }}
       >
-        <LegendList
-          ref={listRef}
-          renderScrollComponent={NativeScrollView}
-          data={tiles}
-          extraData={session}
-          numColumns={columns}
-          estimatedItemSize={Math.max(96, Math.round(side))}
-          keyExtractor={(tile) => (typeof tile === "string" ? tile : tile.id)}
-          renderItem={({ item }) => {
-            if (item === CAMERA_TILE) {
-              return (
-                <View
-                  style={{ width: side, height: side }}
-                  accessible={false}
-                  importantForAccessibility="no"
-                />
-              );
-            }
-            if (item === ACTIONS_TILE) {
-              return (
-                <ActionTile
-                  side={side}
-                  canScan={session.canScan}
-                  allowFiles={session.request.allowFiles}
-                  disabled={session.isBusy}
-                  onScan={session.scanDocument}
-                  onFiles={session.chooseFiles}
-                />
-              );
-            }
-            if (item === SECRET_TILE) {
-              return (
-                <SecretTile side={side} disabled={session.isBusy} onPress={session.openSecret} />
-              );
-            }
-            return (
-              <PhotoTile
-                photo={item}
-                side={side}
-                order={session.limit === 1 ? null : session.selection.indexOf(item.id) + 1}
-                onPress={session.select}
-              />
-            );
-          }}
-          ListFooterComponent={
-            props.showLimitedCard ? (
-              <LimitedAccessCard hasLibrary={session.photoActions.includes("library")} />
-            ) : undefined
-          }
-          onScroll={({ nativeEvent }) => {
-            scrollY.setValue(nativeEvent.contentOffset.y);
-          }}
-          scrollEventThrottle={16}
-          onEndReached={session.loadMorePhotos}
-          onEndReachedThreshold={1.5}
-          columnWrapperStyle={{ gap: GAP }}
-          contentContainerStyle={{
-            paddingTop: GAP,
-            paddingBottom: props.hasFoot ? props.footBottom + FOOT_HEIGHT + 16 : props.footBottom,
-          }}
-          contentInsetAdjustmentBehavior="never"
-        />
+        {PhotoGridDrag ? (
+          <PhotoGridDrag
+            style={styles.dragHost}
+            dragEnabled={dragEnabled}
+            columns={columns}
+            tileSize={side}
+            gap={GAP}
+            leadingCount={leadingCount}
+            photoCount={session.photos.length}
+            contentInsetLeft={0}
+            contentInsetTop={GAP}
+            bottomAutoScrollInset={bottomAutoScrollInset}
+            onDragSelect={({ nativeEvent }) => {
+              if (nativeEvent.phase === "began") {
+                session.beginDragSelect(nativeEvent.anchorIndex, nativeEvent.currentIndex);
+              } else if (nativeEvent.phase === "changed") {
+                session.updateDragSelect(nativeEvent.currentIndex);
+              } else {
+                session.endDragSelect();
+              }
+            }}
+          >
+            {list}
+          </PhotoGridDrag>
+        ) : (
+          list
+        )}
       </View>
       <PersistentCameraStage
         session={session}
@@ -519,6 +562,7 @@ export function PhotoSheet(props: { readonly session: AttachmentSession }) {
 
 const styles = StyleSheet.create({
   detents: { position: "absolute", width: 0, height: 0 },
+  dragHost: { flex: 1 },
   header: {
     paddingTop: HEADER_TOP,
     paddingBottom: HEADER_BOTTOM,

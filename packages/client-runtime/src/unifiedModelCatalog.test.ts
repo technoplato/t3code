@@ -573,4 +573,179 @@ describe("buildUnifiedModelCatalog", () => {
     expect(spentOpus.availableAccountCount).toBe(0);
     expect(spentOpus.allExhausted).toBe(true);
   });
+
+  it("keeps Gemini pooled totals intact when an Antigravity account has a 3P model cooldown and caps Fable on weekly-exhausted Claude accounts", () => {
+    const nowMs = Date.parse("2026-12-28T02:59:00.000Z");
+    const agySl: ServerProvider = {
+      ...provider({
+        id: "antigravity_sl",
+        driver: ANTIGRAVITY,
+        models: [
+          { slug: "gemini-4-neon", name: "Gemini Neon" },
+          { slug: "gemini-4-carbon", name: "Gemini Carbon" },
+          { slug: "gemini-4-hydrogen", name: "Gemini Hydrogen" },
+        ],
+      }),
+      displayName: "antigravity-sl",
+      auth: { status: "authenticated", type: "oauth-personal", label: "Google account" },
+      usageLimits: {
+        checkedAt: "2026-12-28T02:54:46.079Z",
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Session",
+            usedPercent: 90,
+            resetsAt: "2026-12-28T02:55:00.000Z",
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 70,
+            resetsAt: "2026-12-31T17:38:22.000Z",
+          },
+        ],
+      },
+    };
+    const agyH22: ServerProvider = {
+      ...provider({
+        id: "antigravity_2",
+        driver: ANTIGRAVITY,
+        models: [
+          { slug: "gemini-4-neon", name: "Gemini Neon" },
+          { slug: "gemini-4-carbon", name: "Gemini Carbon" },
+          { slug: "gemini-4-hydrogen", name: "Gemini Hydrogen" },
+          { slug: "claude-opus-5-5", name: "Claude Opus 5.5" },
+        ],
+      }),
+      displayName: "antigravity-h22",
+      auth: { status: "authenticated", type: "oauth-personal", label: "Google account" },
+      usageLimits: {
+        checkedAt: "2026-12-28T02:54:46.051Z",
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Session",
+            usedPercent: 4,
+            resetsAt: "2026-12-28T06:30:02.000Z",
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 39,
+            resetsAt: "2027-01-02T21:52:47.000Z",
+          },
+          {
+            id: "3p-5h",
+            kind: "session",
+            label: "Claude and GPT session",
+            usedPercent: 100,
+            resetsAt: "2026-12-28T04:01:31.000Z",
+          },
+        ],
+      },
+      routingState: {
+        modelCooldowns: {
+          "claude-opus-5-5": {
+            until: "2026-12-28T04:01:31.000Z",
+            reason: "usage_limit",
+          },
+        },
+      },
+    };
+    const claudeWeeklyExhausted: ServerProvider = {
+      ...provider({
+        id: "claude_sl",
+        driver: CLAUDE,
+        models: [
+          { slug: "claude-opus-5-6", name: "Claude Opus 5.6" },
+          { slug: "claude-fable-5-2", name: "Claude Fable 5.2" },
+        ],
+      }),
+      auth: { status: "authenticated", type: "Claude Ultra", label: "Claude Ultra Subscription" },
+      usageLimits: {
+        checkedAt: "2026-12-28T02:58:10.749Z",
+        windows: [
+          {
+            id: "seven_day",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 100,
+            resetsAt: "2027-01-01T10:00:00.000Z",
+          },
+          {
+            id: "seven_day_fable",
+            kind: "weekly",
+            label: "Fable",
+            usedPercent: 39,
+            resetsAt: "2027-01-01T10:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const claudeLd: ServerProvider = {
+      ...provider({
+        id: "claude_ld",
+        driver: CLAUDE,
+        models: [
+          { slug: "claude-opus-5-6", name: "Claude Opus 5.6" },
+          { slug: "claude-fable-5-2", name: "Claude Fable 5.2" },
+        ],
+      }),
+      auth: { status: "authenticated", type: "Claude Ultra", label: "Claude Ultra Subscription" },
+      usageLimits: {
+        checkedAt: "2026-12-28T02:58:10.861Z",
+        windows: [
+          {
+            id: "seven_day",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 50,
+            resetsAt: "2027-01-02T08:00:00.000Z",
+          },
+          {
+            id: "seven_day_fable",
+            kind: "weekly",
+            label: "Fable",
+            usedPercent: 90,
+            resetsAt: "2027-01-02T08:00:00.000Z",
+          },
+        ],
+      },
+    };
+
+    const catalog = buildUnifiedModelCatalog({
+      providers: [agySl, agyH22, claudeWeeklyExhausted, claudeLd],
+      settings: {
+        modelRouting: DEFAULT_SERVER_SETTINGS.modelRouting,
+        providerInstances: {
+          [agySl.instanceId]: { driver: ANTIGRAVITY, enabled: true },
+          [agyH22.instanceId]: { driver: ANTIGRAVITY, enabled: true },
+          [claudeWeeklyExhausted.instanceId]: { driver: CLAUDE, enabled: true },
+          [claudeLd.instanceId]: { driver: CLAUDE, enabled: true },
+        },
+        projectSettingsOverrides: {},
+        providerModelPreferences: {},
+      },
+      projectId: null,
+      nowMs,
+    });
+
+    const google = catalog.groups.find((group) => group.driverKind === ANTIGRAVITY)!;
+    expect(google.remainingPercentSum).toBe(91);
+    for (const slug of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]) {
+      const entry = google.models.find((model) => model.slug === slug)!;
+      expect(entry.remainingPercentSum).toBe(91);
+      expect(entry.availableAccountCount).toBe(2);
+    }
+
+    const anthropic = catalog.groups.find((group) => group.driverKind === CLAUDE)!;
+    expect(anthropic.remainingPercentSum).toBe(50);
+    expect(
+      anthropic.models.find((model) => model.slug === "claude-fable-5-2")?.remainingPercentSum,
+    ).toBe(10);
+  });
 });
