@@ -1,0 +1,24 @@
+SR HEAD 88298f610abb0f6ef45b46d4b34def41b82574ea what=focused shard= node=v22.24.0 cpus=4
+SR install exit=0
+
+Run "pnpm approve" to review the packages awaiting approval.
+Done in 19s using pnpm v12.26.0
+SR focused-mobile exit=0
+SR focused-mobile LOG Test Files  2 passed (2)
+SR focused-mobile LOG Tests  26 passed (26)
+SR focused-mobile LOG Duration  8.40s (transform 83%, import 12%, environment 3%, setup 1%, tests 1%)
+SR focused-mobile TOTALS suites=4 failedSuites=0 tests=26 passed=26 failed=0 pending=0 todo=0 success=true
+SR focused-mobile FAILCOUNT 0
+SR focused-other exit=0
+SR focused-other LOG Test Files  2 passed (2)
+SR focused-other LOG Tests  10 passed (10)
+SR focused-other LOG Duration  5.24s (transform 75%, import 22%, setup 3%)
+SR focused-other TOTALS suites=4 failedSuites=0 tests=10 passed=10 failed=0 pending=0 todo=0 success=true
+SR focused-other FAILCOUNT 0
+SR focused-server exit=0
+SR focused-server LOG Test Files  11 passed (11)
+SR focused-server LOG Tests  177 passed (177)
+SR focused-server LOG Duration  69.60s (tests 69%, import 16%, transform 14%, setup 1%)
+SR focused-server TOTALS suites=36 failedSuites=0 tests=177 passed=177 failed=0 pending=0 todo=0 success=true
+SR focused-server FAILCOUNT 0
+SR DONE focused 
