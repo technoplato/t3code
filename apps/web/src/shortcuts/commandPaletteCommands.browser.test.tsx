@@ -5,11 +5,14 @@ import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../test/render";
 import { useCommandPaletteMount, useCommandPaletteStore } from "../commandPaletteStore";
 import { useThemeEditorStore } from "../components/settings/themeEditorStore";
+import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { installCommandPaletteCommands } from "./commandPaletteCommands";
 
 const keybindings = compileResolvedKeybindingsConfig([
   { key: "mod+k", command: "commandPalette.toggle" },
   { key: "mod+alt+shift+t", command: "themeEditor.toggle" },
+  { key: "mod+alt+p", command: "theme.projectSelect" },
+  { key: "mod+alt+shift+p", command: "theme.projectToggle" },
   { key: "mod+u", command: "usage.open" },
 ]);
 
@@ -49,5 +52,25 @@ describe("command palette shortcuts", () => {
 
     await screen.rerender(<div />);
     expect(useCommandPaletteStore.getState().open).toBe(false);
+  });
+
+  it("opens the project theme picker and toggles project themes on their shortcuts", async () => {
+    setup();
+    __setClientSettingsForTests({ projectThemesEnabled: true });
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(<MountedPalette />, { router: "/" });
+    using commands = new DisposableStack();
+    commands.defer(
+      installCommandPaletteCommands(screen.router!, { keybindings: () => keybindings }),
+    );
+
+    await userEvent.keyboard("{Control>}{Alt>}p{/Alt}{/Control}");
+    expect(useCommandPaletteStore.getState().open).toBe(true);
+    expect(useCommandPaletteStore.getState().openIntent).toEqual({
+      kind: "change-project-theme",
+    });
+
+    await userEvent.keyboard("{Control>}{Alt>}{Shift>}p{/Shift}{/Alt}{/Control}");
+    expect(getClientSettings().projectThemesEnabled).toBe(false);
   });
 });

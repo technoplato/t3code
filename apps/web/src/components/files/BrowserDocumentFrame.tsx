@@ -77,6 +77,7 @@ import { toastManager } from "../ui/toast";
  * changes a thread.
  */
 const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
+  "window.new",
   "commandPalette.toggle",
   "filePicker.toggle",
   "projectSearch.toggle",
@@ -95,6 +96,9 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "navigation.history",
   "thread.previous",
   "thread.next",
+  "thread.cycleThinking",
+  "thread.toggleToolCalls",
+  "thread.toggleInlinePreviews",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
   ...MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 ]);

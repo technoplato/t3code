@@ -1,4 +1,5 @@
 import { EDITORS, EditorId, REMOTE_CAPABLE_EDITOR_IDS } from "@t3tools/contracts/editor";
+import { KeybindingShortcut } from "@t3tools/contracts/keybindings";
 import {
   ContextMenuItemSchema,
   ContextMenuSource,
@@ -38,6 +39,7 @@ import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
 import * as DesktopPrimaryPaste from "../../app/DesktopPrimaryPaste.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopShellEnvironment from "../../shell/DesktopShellEnvironment.ts";
+import * as DesktopApplicationMenu from "../../window/DesktopApplicationMenu.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as DesktopWslBackend from "../../wsl/DesktopWslBackend.ts";
 import * as DesktopWslEnvironment from "../../wsl/DesktopWslEnvironment.ts";
@@ -655,6 +657,16 @@ export const openWindow = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.window.openWindow")(function* (input) {
     const desktopWindow = yield* DesktopWindow.DesktopWindow;
     yield* desktopWindow.openNewWindow({ initialHashPath: input?.path }).pipe(Effect.asVoid);
+  }),
+});
+
+export const setNewWindowShortcut = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.SET_NEW_WINDOW_SHORTCUT_CHANNEL,
+  payload: Schema.NullOr(KeybindingShortcut),
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.setNewWindowShortcut")(function* (shortcut) {
+    const applicationMenu = yield* DesktopApplicationMenu.DesktopApplicationMenu;
+    yield* applicationMenu.setNewWindowShortcut(shortcut);
   }),
 });
 

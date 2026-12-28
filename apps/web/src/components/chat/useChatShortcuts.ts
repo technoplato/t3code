@@ -117,6 +117,7 @@ function sideChatOwnerFor(target: EventTarget | null): Element | null {
 /** Menu-opening composer shortcuts that can hand off cleanly from an open command palette. */
 const PALETTE_HANDOFF_MENU_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "modelPicker.toggle",
+  "composer.attach",
   "composer.host",
   "composer.effort",
   "composer.mode",

@@ -2,6 +2,7 @@ import { mSource } from "gt-react";
 import { assert, describe, expect, it } from "vite-plus/test";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import {
+  DEFAULT_RESOLVED_KEYBINDINGS,
   compileResolvedKeybindingsConfig,
   parseKeybindingShortcut,
 } from "@t3tools/shared/keybindings";
@@ -12,6 +13,7 @@ import {
   buildKeybindingRows,
   buildWhenVariableOptions,
   filterKeybindingRows,
+  groupKeybindingRows,
   keybindingConflictLabels,
   keybindingFromKeyboardEvent,
   parseWhenExpressionDraft,
@@ -353,5 +355,42 @@ describe("KeybindingsSettings.logic", () => {
         when: "",
       }),
     ).toEqual(["Chat: New Local"]);
+  });
+
+  it("includes Window: New in Navigation without conflicts and surfaces custom commands", () => {
+    const rows = buildKeybindingRows(DEFAULT_RESOLVED_KEYBINDINGS, "MacIntel");
+    const newWindowRow = rows.find((row) => row.command === "window.new");
+    assert(newWindowRow);
+    expect(newWindowRow.key).toBe("mod+alt+shift+n");
+    expect(newWindowRow.conflicts).toEqual([]);
+
+    const navigationGroup = groupKeybindingRows(rows).find((group) => group.id === "navigation");
+    expect(navigationGroup?.rows.map((row) => row.command)).toContain("window.new");
+    expect(navigationGroup?.rows.map((row) => row.command)).toContain("sidebar.toggleSelection");
+
+    const newMatches = filterKeybindingRows(rows, "new", undefined, "MacIntel").map(
+      (row) => row.command,
+    );
+    expect(newMatches).toContain("window.new");
+    expect(newMatches).toContain("thread.openInNewWindow");
+
+    for (const command of [
+      "thread.openInNewWindow",
+      "thread.fork",
+      "thread.rename",
+      "thread.artifacts",
+      "thread.share",
+      "thread.manageShares",
+      "thread.cycleThinking",
+      "thread.toggleToolCalls",
+      "thread.toggleInlinePreviews",
+      "theme.projectSelect",
+      "theme.projectToggle",
+      "sidebar.toggleSelection",
+      "composer.attach",
+    ] as const) {
+      const row = rows.find((candidate) => candidate.command === command);
+      expect(row?.isUnassigned, command).toBe(true);
+    }
   });
 });

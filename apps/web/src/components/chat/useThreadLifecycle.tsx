@@ -1,4 +1,4 @@
-import { type M, msg, useGT, useMessages } from "gt-react";
+import { type M, msg, select, useGT, useMessages } from "gt-react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import {
   errorDisplayMessage,
@@ -31,12 +31,15 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
   type BackgroundWorkStopRequest,
   isBackgroundWorkStopPending,
 } from "@t3tools/client-runtime/state/thread-execution";
+import { openRenameThreadPalette } from "../../commandPaletteBus";
+import { useForkThread } from "../../hooks/useForkThread";
 import { useMarkThreadVisited, useThreadActions } from "../../hooks/useThreadActions";
 import { settleAndAdvance } from "../../settleAndAdvance";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
@@ -48,6 +51,7 @@ import { type SetStateAction, useRef, useState } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
+  settlePromise,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
@@ -61,6 +65,11 @@ import { newMessageId } from "~/lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { getClientSettings } from "../../hooks/useSettings";
 import { eventDocument, useOwnerWindow } from "../../lib/ownerWindow";
+import { canOpenThreadInNewWindow, openThreadInNewWindow } from "../../lib/openThreadInNewWindow";
+import {
+  handleThreadWorkLogMenuAction,
+  readThreadWorkLogMenuState,
+} from "../../lib/threadWorkLogMenu";
 import { popOutThread, useReturnToMainWindow } from "../../threadPopoutActions";
 import { threadPopoutsSupported } from "../../threadPopoutStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "../../composerDraftStore";
@@ -98,6 +107,8 @@ import * as Atom from "effect/reactivity/Atom";
 import { environmentThreadDetails } from "../../state/threads";
 import { type SideThreadOpenIntent, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
+import { openThreadArtifactsDialog } from "./threadArtifactsDialogState";
+import { openThreadShareDialog, openThreadShareManager } from "./threadShareDialogState";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
 const RELATED_THREAD_SHELL_WAIT_MS = 1_000;
 
@@ -218,6 +229,9 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const view = useOwnerWindow();
   const router = useRouter();
   const { settleThread, pinThread, confirmAndUnpinThread, markThreadUnread } = useThreadActions();
+  const { canFork: canForkActiveThread, forkThread: forkActiveThread } = useForkThread(
+    activeThreadShell ?? null,
+  );
   const returnToMainWindow = useReturnToMainWindow();
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const canTriageThread = !useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
@@ -831,6 +845,120 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       if (event.repeat) return;
       if (returnToMainWindow) returnToMainWindow();
       else popOutThread(activeThreadRef, messages);
+    },
+    "thread.openInNewWindow": ({ event }) => {
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (!canOpenThreadInNewWindow() || !activeThreadShell || !activeThreadRef) return false;
+      if (event.repeat) return;
+      void settlePromise(() => openThreadInNewWindow(activeThreadRef)).then(
+        toastThreadActionFailure(messages(msg("Failed to open window"))),
+      );
+    },
+    "thread.fork": ({ event }) => {
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (!canOperateThread || !canForkActiveThread || !activeThreadShell || !activeThreadRef)
+        return false;
+      if (event.repeat) return;
+      void forkActiveThread();
+    },
+    "thread.rename": ({ event }) => {
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (!canOperateThread || !activeThreadShell || !activeThreadRef) return false;
+      if (event.repeat) return;
+      openRenameThreadPalette({
+        environmentId: activeThreadRef.environmentId,
+        threadId: activeThreadRef.threadId,
+        title: activeThreadShell.title,
+      });
+    },
+    "thread.artifacts": ({ event }) => {
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (!activeThreadShell || !activeThreadRef) return false;
+      if (event.repeat) return;
+      openThreadArtifactsDialog(activeThreadRef);
+    },
+    "thread.share": ({ event }) => {
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (!activeThreadShell || !activeThreadRef) return false;
+      if (event.repeat) return;
+      openThreadShareDialog(activeThreadRef);
+    },
+    "thread.manageShares": ({ event }) => {
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (!activeThreadShell || !activeThreadRef) return false;
+      if (event.repeat) return;
+      openThreadShareManager(activeThreadRef);
+    },
+    "thread.cycleThinking": ({ event }) => {
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (!activeThreadRef) return false;
+      const thinking = readThreadWorkLogMenuState(activeThreadRef).thinkingMenu;
+      if (!thinking) return false;
+      if (event.repeat) return;
+      const order: ReadonlyArray<ThinkingVisibility> = ["expanded", "collapsed", "hidden"];
+      const next = order[(order.indexOf(thinking.effective) + 1) % order.length]!;
+      handleThreadWorkLogMenuAction(`thinking:thread:${next}`, activeThreadRef);
+      toastManager.add({
+        id: "thread-thinking-cycle",
+        title: messages(
+          msg`${select(
+            { state: next },
+            {
+              expanded: "Thinking: Expanded",
+              collapsed: "Thinking: Collapsed",
+              other: "Thinking: Hidden",
+            },
+          )}`,
+        ),
+        timeout: 1500,
+      });
+    },
+    "thread.toggleToolCalls": ({ event }) => {
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (!activeThreadRef) return false;
+      const toolCalls = readThreadWorkLogMenuState(activeThreadRef).toolCallsMenu;
+      if (!toolCalls) return false;
+      if (event.repeat) return;
+      const nextExpanded = !toolCalls.effectiveExpanded;
+      handleThreadWorkLogMenuAction(
+        nextExpanded ? "tool-calls:thread:expanded" : "tool-calls:thread:collapsed",
+        activeThreadRef,
+      );
+      toastManager.add({
+        id: "thread-tool-calls-toggle",
+        title: nextExpanded
+          ? messages(msg("Tool calls: Expanded"))
+          : messages(msg("Tool calls: Collapsed")),
+        timeout: 1500,
+      });
+    },
+    "thread.toggleInlinePreviews": ({ event }) => {
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (!activeThreadRef) return false;
+      const inlineAssets = readThreadWorkLogMenuState(activeThreadRef).inlineAssetsMenu;
+      if (!inlineAssets) return false;
+      if (event.repeat) return;
+      const nextExpanded = !inlineAssets.effectiveExpanded;
+      handleThreadWorkLogMenuAction(
+        nextExpanded ? "inline-assets:thread:expanded" : "inline-assets:thread:collapsed",
+        activeThreadRef,
+      );
+      toastManager.add({
+        id: "thread-inline-previews-toggle",
+        title: nextExpanded
+          ? messages(msg("Inline previews: Thumbnails"))
+          : messages(msg("Inline previews: Links only")),
+        timeout: 1500,
+      });
     },
     "thread.regenerateTitle": ({ event }) => {
       if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)

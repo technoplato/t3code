@@ -6,6 +6,7 @@ import "~/index.css";
 import { act, render, stubGlobal } from "../../test/render";
 import { SidebarFooter, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "./ui/sidebar";
 import { __setClientSettingsForTests } from "../hooks/useSettings";
+import { useThreadSelectionStore } from "../threadSelectionStore";
 
 vi.mock(import("../state/server"), async (original) => {
   const actual = await original();
@@ -13,6 +14,8 @@ vi.mock(import("../state/server"), async (original) => {
   const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "mod+b", command: "sidebar.toggle", when: "!terminalFocus" },
+    { key: "mod+alt+shift+n", command: "window.new" },
+    { key: "mod+alt+s", command: "sidebar.toggleSelection" },
   ]);
   return { ...actual, primaryServerKeybindingsAtom: Atom.make(keybindings) };
 });
@@ -122,4 +125,38 @@ it("disables macOS window dragging in native fullscreen and restores it on exit"
   expect(region()).not.toBe("drag");
   await act(() => setFullscreen(false));
   expect(region()).toBe("drag");
+});
+
+it("handles window.new, syncs it to the desktop menu, and toggles sidebar multi-select", async () => {
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  const openWindow = vi.fn(async () => undefined);
+  const setNewWindowShortcut = vi.fn(async () => undefined);
+  using _bridge = stubGlobal("desktopBridge", {
+    openWindow,
+    setNewWindowShortcut,
+    onMenuAction: () => () => {},
+  });
+  useThreadSelectionStore.getState().clearSelection();
+
+  await using screen = await render(
+    <AppSidebarLayout>
+      <button type="button">Focus target</button>
+    </AppSidebarLayout>,
+  );
+
+  await vi.waitFor(() =>
+    expect(setNewWindowShortcut).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "n", modKey: true, altKey: true, shiftKey: true }),
+    ),
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "Focus target" }));
+  await userEvent.keyboard("{Control>}{Alt>}{Shift>}n{/Shift}{/Alt}{/Control}");
+  expect(openWindow).toHaveBeenCalledTimes(1);
+
+  await userEvent.keyboard("{Control>}{Alt>}s{/Alt}{/Control}");
+  expect(useThreadSelectionStore.getState().selectionMode).toBe(true);
+
+  await userEvent.keyboard("{Control>}{Alt>}s{/Alt}{/Control}");
+  expect(useThreadSelectionStore.getState().selectionMode).toBe(false);
 });

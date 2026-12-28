@@ -2,14 +2,17 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
 import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
+import type { KeybindingShortcut } from "@t3tools/contracts/keybindings";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import * as DesktopState from "../app/DesktopState.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
@@ -40,8 +43,115 @@ export class DesktopApplicationMenu extends Context.Service<
   DesktopApplicationMenu,
   {
     readonly configure: Effect.Effect<void>;
+    readonly setNewWindowShortcut: (shortcut: KeybindingShortcut | null) => Effect.Effect<void>;
   }
 >()("@t3tools/desktop/window/DesktopApplicationMenu") {}
+
+const MENU_ACCELERATOR_KEYS: Readonly<Record<string, string>> = {
+  " ": "Space",
+  tab: "Tab",
+  enter: "Return",
+  escape: "Escape",
+  backspace: "Backspace",
+  delete: "Delete",
+  home: "Home",
+  end: "End",
+  pageup: "PageUp",
+  pagedown: "PageDown",
+  insert: "Insert",
+  arrowup: "Up",
+  arrowdown: "Down",
+  arrowleft: "Left",
+  arrowright: "Right",
+  "+": "Plus",
+};
+
+const RESERVED_MENU_ACCELERATORS = new Set([
+  "CmdOrCtrl+,",
+  "CmdOrCtrl+Q",
+  "CmdOrCtrl+W",
+  "CmdOrCtrl+R",
+  "CmdOrCtrl+Shift+R",
+  "CmdOrCtrl+Shift+V",
+  "CmdOrCtrl+0",
+  "CmdOrCtrl+=",
+  "CmdOrCtrl+Plus",
+  "CmdOrCtrl+Shift+=",
+  "CmdOrCtrl+-",
+  "CmdOrCtrl+C",
+  "CmdOrCtrl+V",
+  "CmdOrCtrl+X",
+  "CmdOrCtrl+A",
+  "CmdOrCtrl+Z",
+  "CmdOrCtrl+Shift+Z",
+  "CmdOrCtrl+Alt+I",
+  "CmdOrCtrl+Shift+I",
+]);
+
+function sameShortcut(left: KeybindingShortcut | null, right: KeybindingShortcut | null): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return (
+    left.key === right.key &&
+    left.modKey === right.modKey &&
+    left.metaKey === right.metaKey &&
+    left.ctrlKey === right.ctrlKey &&
+    left.altKey === right.altKey &&
+    left.shiftKey === right.shiftKey
+  );
+}
+
+/** Converts a user keybinding into an Electron menu accelerator, skipping bare or menu-reserved chords. */
+export function keybindingShortcutToElectronMenuAccelerator(
+  shortcut: KeybindingShortcut,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if (!shortcut.modKey && !shortcut.metaKey && !shortcut.ctrlKey && !shortcut.altKey) {
+    return undefined;
+  }
+  const key = shortcut.key.toLowerCase();
+  const keyToken =
+    MENU_ACCELERATOR_KEYS[key] ??
+    (/^[a-z0-9]$/.test(key)
+      ? key.toUpperCase()
+      : /^f([1-9]|1\d|2[0-4])$/.test(key)
+        ? key.toUpperCase()
+        : /^[-=[\]\\;',./`]$/.test(key)
+          ? key
+          : undefined);
+  if (keyToken === undefined) return undefined;
+
+  const isMac = platform === "darwin";
+  const parts: string[] = [];
+  if (shortcut.modKey) parts.push("CmdOrCtrl");
+  if (shortcut.metaKey) parts.push(isMac ? "Command" : "Super");
+  if (shortcut.ctrlKey) parts.push("Control");
+  if (shortcut.altKey) parts.push("Alt");
+  if (shortcut.shiftKey) parts.push("Shift");
+  parts.push(keyToken);
+
+  const normalizedParts: string[] = [];
+  const primary = shortcut.modKey || (isMac ? shortcut.metaKey : shortcut.ctrlKey);
+  if (primary) normalizedParts.push("CmdOrCtrl");
+  if (isMac ? shortcut.ctrlKey : shortcut.metaKey) {
+    normalizedParts.push(isMac ? "Control" : "Super");
+  }
+  if (shortcut.altKey) normalizedParts.push("Alt");
+  if (shortcut.shiftKey) normalizedParts.push("Shift");
+  normalizedParts.push(keyToken);
+  const normalized = normalizedParts.join("+");
+  if (
+    RESERVED_MENU_ACCELERATORS.has(normalized) ||
+    (isMac &&
+      (normalized === "CmdOrCtrl+H" ||
+        normalized === "CmdOrCtrl+Alt+H" ||
+        normalized === "CmdOrCtrl+M"))
+  ) {
+    return undefined;
+  }
+
+  return parts.join("+");
+}
 
 type DesktopApplicationMenuRuntimeServices =
   | DesktopUpdates.DesktopUpdates
@@ -212,6 +322,10 @@ export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronApp = yield* ElectronApp.ElectronApp;
   const clientSettings = yield* Effect.serviceOption(DesktopClientSettings.DesktopClientSettings);
+  const desktopState = yield* Effect.serviceOption(DesktopState.DesktopState);
+  let newWindowShortcut: KeybindingShortcut | null = null;
+  let newWindowAccelerator: string | undefined;
+  let configuredOnce = false;
   const context = yield* Effect.context<DesktopApplicationMenuRuntimeServices>();
   const runPromise = Effect.runPromiseWith(context);
   const runFork = Effect.runForkWith(context);
@@ -310,7 +424,7 @@ export const make = Effect.gen(function* () {
         submenu: [
           {
             label: m(msg("New Window")),
-            accelerator: "CmdOrCtrl+Alt+N",
+            ...(newWindowAccelerator ? { accelerator: newWindowAccelerator } : {}),
             click: newWindowClick,
           },
           { type: "separator" as const },
@@ -496,6 +610,7 @@ export const make = Effect.gen(function* () {
     );
 
     yield* electronMenu.setApplicationMenu(template);
+    configuredOnce = true;
   }).pipe(Effect.withSpan("desktop.menu.configure"));
 
   // Load the saved language before the first build so the menu never starts in English.
@@ -506,6 +621,30 @@ export const make = Effect.gen(function* () {
       yield* applyLanguage(saved.value.language).pipe(
         Effect.provideService(ElectronApp.ElectronApp, electronApp),
       );
+    }
+  });
+
+  const setNewWindowShortcut = Effect.fn("desktop.menu.setNewWindowShortcut")(function* (
+    shortcut: KeybindingShortcut | null,
+  ) {
+    const accelerator =
+      shortcut === null
+        ? undefined
+        : keybindingShortcutToElectronMenuAccelerator(shortcut, environment.platform);
+    const effectiveShortcut = accelerator === undefined ? null : shortcut;
+    if (
+      accelerator === newWindowAccelerator &&
+      sameShortcut(effectiveShortcut, newWindowShortcut)
+    ) {
+      return;
+    }
+    newWindowShortcut = effectiveShortcut;
+    newWindowAccelerator = accelerator;
+    if (Option.isSome(desktopState) && desktopState.value.newWindowMenuShortcut) {
+      yield* Ref.set(desktopState.value.newWindowMenuShortcut, effectiveShortcut);
+    }
+    if (configuredOnce) {
+      yield* configure;
     }
   });
 
@@ -522,6 +661,7 @@ export const make = Effect.gen(function* () {
         }),
       ),
     ),
+    setNewWindowShortcut,
   });
 });
 

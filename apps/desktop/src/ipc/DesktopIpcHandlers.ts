@@ -65,6 +65,7 @@ import {
   pasteAsText,
   probeRemoteEditors,
   openWindow,
+  setNewWindowShortcut,
   revealWindow,
   allowThreadPopout,
   revealThreadPopout,
@@ -198,6 +199,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(appleSpeechTranscribe);
   yield* ipc.handle(pasteAsText);
   yield* ipc.handle(openWindow);
+  yield* ipc.handle(setNewWindowShortcut);
   yield* ipc.handle(revealWindow);
   yield* ipc.handle(allowThreadPopout);
   yield* ipc.handle(revealThreadPopout);

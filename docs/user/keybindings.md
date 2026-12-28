@@ -100,7 +100,12 @@ The last matching rule in `keybindings.json` wins, even across different command
 ## Commands with special behavior
 
 - `thread.stop` (`Escape`): Interrupts the running turn when no dialog, menu, Find bar, or text input (except an empty composer) has focus.
+- `window.new` (`mod+alt+shift+n`): Opens a new app window (also reflected in desktop's **File → New Window** menu).
 - `thread.popout` (desktop only) opens the thread in its own window or returns it to the main window. Enable **Settings → Labs → Thread pop-out windows** and assign a shortcut to use it.
+- `thread.openInNewWindow` (unbound by default): Opens the focused thread in a new full app window.
+- `thread.fork` / `thread.rename` / `thread.artifacts` / `thread.share` / `thread.manageShares` (unbound by default): Fork, rename, browse artifacts & media, or share the focused thread.
+- `thread.cycleThinking` / `thread.toggleToolCalls` / `thread.toggleInlinePreviews` (unbound by default): Cycle thinking visibility or toggle tool calls and inline previews for the focused thread.
+- `theme.projectSelect` / `theme.projectToggle` / `sidebar.toggleSelection` / `composer.attach` (unbound by default): Pick or toggle per-project window themes, toggle sidebar multi-select mode, or open the composer attachment popover.
 - `thread.regenerateTitle`: Regenerates the focused thread's title (unbound by default).
 - `thread.previousTurn` / `thread.nextTurn` (unbound by default): Jumps to the previous or next prompt in the open thread, like the minimap arrows.
 - `thread.toggleRead` (unbound by default): Marks the focused thread's latest result read or unread.

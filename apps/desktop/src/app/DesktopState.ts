@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import type { KeybindingShortcut } from "@t3tools/contracts/keybindings";
 import type { DatabaseMigrationProgress } from "@t3tools/contracts/server";
 
 import type { BackendStartupFailure } from "../backend/DesktopBackendManager.ts";
@@ -24,6 +25,8 @@ export class DesktopState extends Context.Service<
     readonly canInstallUpdates: Ref.Ref<boolean>;
     readonly primaryBackendStartup: SubscriptionRef.SubscriptionRef<PrimaryBackendStartup>;
     readonly databaseMigrationProgress: Ref.Ref<DatabaseMigrationProgress | null>;
+    /** Effective shortcut mirrored onto File -> New Window so keydowns still go to the renderer. */
+    readonly newWindowMenuShortcut: Ref.Ref<KeybindingShortcut | null>;
   }
 >()("@t3tools/desktop/app/DesktopState") {}
 
@@ -34,6 +37,7 @@ const make = Effect.all({
   canInstallUpdates: Ref.make(false),
   primaryBackendStartup: SubscriptionRef.make<PrimaryBackendStartup>({ _tag: "Starting" }),
   databaseMigrationProgress: Ref.make<DatabaseMigrationProgress | null>(null),
+  newWindowMenuShortcut: Ref.make<KeybindingShortcut | null>(null),
 });
 
 export const layer = Layer.effect(DesktopState, make);

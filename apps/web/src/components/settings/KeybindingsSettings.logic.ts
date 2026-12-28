@@ -272,6 +272,7 @@ const KEYBINDING_GROUPS = [
     id: "navigation",
     title: msg("Navigation"),
     prefixes: [
+      "window",
       "navigation",
       "sidebar",
       "rightPanel",
@@ -563,6 +564,7 @@ export function buildKeybindingCommandOptions(
 }
 
 const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
+  "window.new": msg("Window: New"),
   "workspace.focusNext": msg("Focus Next Workspace Area"),
   "workspace.focusPrevious": msg("Focus Previous Workspace Area"),
   "composer.sendAlternate": msg("Composer: Opposite Queue or Steer Action"),
@@ -576,6 +578,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "thread.recent.next": msg("Recent Threads: Next"),
   "thread.recent.previous": msg("Recent Threads: Previous"),
   "sidebar.toggle": msg("Sidebar: Toggle"),
+  "sidebar.toggleSelection": msg("Sidebar: Toggle Multi-Select Mode"),
   "navigation.back": msg("Navigation: Back"),
   "navigation.forward": msg("Navigation: Forward"),
   "navigation.history": msg("Navigation: Thread History"),
@@ -603,9 +606,12 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "projectSearch.toggle": msg("Project Search: Toggle"),
   "usage.open": msg("Usage: Toggle"),
   "theme.select": msg("Theme: Select"),
+  "theme.projectSelect": msg("Theme: Select Project Theme"),
+  "theme.projectToggle": msg("Theme: Toggle Project Themes"),
   "appearance.cycle": msg("Appearance: Cycle"),
   "themeEditor.toggle": msg("Theme Editor: Toggle"),
   "composer.stash": msg("Composer: Stash"),
+  "composer.attach": msg("Composer: Attach Files & Media"),
   "composer.host": msg("Composer: Host"),
   "composer.cycleHost": msg("Composer: Cycle Host"),
   "composer.effort": msg("Composer: Effort"),
@@ -634,6 +640,15 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "thread.settle": msg("Thread: Settle"),
   "thread.pin": msg("Thread: Pin"),
   "thread.popout": msg("Thread: Pop Out into Window"),
+  "thread.openInNewWindow": msg("Thread: Open in New Window"),
+  "thread.fork": msg("Thread: Fork"),
+  "thread.rename": msg("Thread: Rename"),
+  "thread.artifacts": msg("Thread: Artifacts & Media"),
+  "thread.share": msg("Thread: Share Link"),
+  "thread.manageShares": msg("Thread: Manage Shared Links"),
+  "thread.cycleThinking": msg("Thread: Cycle Thinking Visibility"),
+  "thread.toggleToolCalls": msg("Thread: Toggle Tool Calls"),
+  "thread.toggleInlinePreviews": msg("Thread: Toggle Inline Previews"),
   "thread.regenerateTitle": msg("Thread: Regenerate Title"),
   "thread.undo": msg("Thread: Undo"),
 };

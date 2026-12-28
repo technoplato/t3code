@@ -47,6 +47,7 @@ import {
 } from "./settings/ThemePreviewCircles";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
+export const PROJECT_THEME_CURRENT_GROUP = "project-theme:current";
 const PROJECT_THEME_ANY_GROUP = "project-theme:any";
 export const PROJECT_THEME_PICK_GROUP_PREFIX = "project-theme:pick:";
 export const PROJECT_THEME_OPTION_VALUE_PREFIX = "project-theme-option:";
@@ -329,6 +330,7 @@ export function useCommandPaletteThemeItems(options?: {
         title: gt`Project theme: ${{ project: activeConfigurableGroup.displayName }}`,
         icon: <SwatchBookIcon className={ITEM_ICON_CLASS} />,
         addonIcon: <SwatchBookIcon className={ADDON_ICON_CLASS} />,
+        shortcutCommand: "theme.projectSelect",
         groups: buildThemePickerGroupsForProject(activeConfigurableGroup, true),
       }
     : null;
@@ -348,6 +350,7 @@ export function useCommandPaletteThemeItems(options?: {
           title: gt`Set theme for a project…`,
           icon: <SwatchBookIcon className={ITEM_ICON_CLASS} />,
           addonIcon: <SwatchBookIcon className={ADDON_ICON_CLASS} />,
+          ...(activeConfigurableGroup === null ? { shortcutCommand: "theme.projectSelect" } : {}),
           groups: [
             {
               value: PROJECT_THEME_ANY_GROUP,
@@ -421,6 +424,7 @@ export function useCommandPaletteThemeItems(options?: {
     ],
     title: projectThemesEnabled ? gt`Turn off project themes` : gt`Turn on project themes`,
     icon: <SwatchBookIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "theme.projectToggle",
     run: () => updateClientSettings({ projectThemesEnabled: !projectThemesEnabled }),
   };
 
@@ -428,6 +432,9 @@ export function useCommandPaletteThemeItems(options?: {
     groupValue: string | undefined,
   ): ReadonlyArray<CommandPaletteGroup> | null => {
     if (!groupValue) return null;
+    if (groupValue === PROJECT_THEME_CURRENT_GROUP) {
+      return currentProjectThemeItem?.groups ?? setThemeForProjectItem?.groups ?? null;
+    }
     if (groupValue === PROJECT_THEME_ANY_GROUP) {
       return setThemeForProjectItem?.groups ?? null;
     }

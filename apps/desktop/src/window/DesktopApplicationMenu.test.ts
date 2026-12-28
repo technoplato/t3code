@@ -5,8 +5,10 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 
 import type { DesktopUpdateCheckResult, DesktopUpdateState } from "@t3tools/contracts/ipc";
+import type { KeybindingShortcut } from "@t3tools/contracts/keybindings";
 import * as Electron from "electron";
 import { vi } from "vite-plus/test";
 
@@ -20,6 +22,7 @@ import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import * as DesktopCustomFrontend from "../app/DesktopCustomFrontend.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+import * as DesktopState from "../app/DesktopState.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopApplicationMenu from "./DesktopApplicationMenu.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
@@ -433,5 +436,117 @@ describe("DesktopApplicationMenu", () => {
       });
       assert.include(`${dialog.title ?? ""} ${dialog.message} ${dialog.detail ?? ""}`, "0.1.7");
     }),
+  );
+
+  it.effect(
+    "syncs the File -> New Window accelerator dynamically without hardcoding Alt+Mod+N",
+    () =>
+      Effect.gen(function* () {
+        const selectedAction = yield* Deferred.make<string>();
+        const templates: Array<readonly Electron.MenuItemConstructorOptions[]> = [];
+        const newWindowMenuShortcut = yield* Ref.make<KeybindingShortcut | null>(null);
+        const layerMenu = Layer.effect(
+          ElectronMenu.ElectronMenu,
+          ElectronMenu.make.pipe(
+            Effect.map((menu) => ({
+              ...menu,
+              setApplicationMenu: (template: readonly Electron.MenuItemConstructorOptions[]) =>
+                Effect.sync(() => {
+                  templates.push(template);
+                }),
+            })),
+          ),
+        ).pipe(Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")));
+
+        const run = Effect.gen(function* () {
+          const menu = yield* DesktopApplicationMenu.DesktopApplicationMenu;
+          yield* menu.configure;
+
+          const findNewWindow = (template: readonly Electron.MenuItemConstructorOptions[]) => {
+            const fileMenu = template.find((item) => item.label === "File");
+            if (!Array.isArray(fileMenu?.submenu)) throw new Error("Missing File menu");
+            return fileMenu.submenu.find((item) => item.label === "New Window");
+          };
+
+          assert.isUndefined(findNewWindow(templates.at(-1)!)?.accelerator);
+          assert.isNull(yield* Ref.get(newWindowMenuShortcut));
+
+          const customShortcut: KeybindingShortcut = {
+            key: "n",
+            modKey: true,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: true,
+            shiftKey: false,
+          };
+          yield* menu.setNewWindowShortcut(customShortcut);
+          assert.equal(findNewWindow(templates.at(-1)!)?.accelerator, "CmdOrCtrl+Alt+N");
+          assert.deepEqual(yield* Ref.get(newWindowMenuShortcut), customShortcut);
+
+          // Unassigning clears both the menu glyph and the passthrough matcher.
+          yield* menu.setNewWindowShortcut(null);
+          assert.isUndefined(findNewWindow(templates.at(-1)!)?.accelerator);
+          assert.isNull(yield* Ref.get(newWindowMenuShortcut));
+
+          // Bare keys and reserved menu chords are never attached to the native menu.
+          assert.isUndefined(
+            DesktopApplicationMenu.keybindingShortcutToElectronMenuAccelerator(
+              {
+                key: "n",
+                modKey: false,
+                metaKey: false,
+                ctrlKey: false,
+                altKey: false,
+                shiftKey: false,
+              },
+              "darwin",
+            ),
+          );
+          assert.isUndefined(
+            DesktopApplicationMenu.keybindingShortcutToElectronMenuAccelerator(
+              {
+                key: "q",
+                modKey: true,
+                metaKey: false,
+                ctrlKey: false,
+                altKey: false,
+                shiftKey: false,
+              },
+              "darwin",
+            ),
+          );
+        }).pipe(
+          Effect.provide(
+            DesktopApplicationMenu.layer.pipe(
+              Layer.provideMerge(layerMenu),
+              Layer.provideMerge(DesktopCustomFrontend.layer),
+              Layer.provideMerge(layerDesktopWindow(selectedAction)),
+              Layer.provideMerge(DesktopAppSettings.layerTest()),
+              Layer.provideMerge(
+                Layer.succeed(DesktopState.DesktopState, {
+                  newWindowMenuShortcut,
+                } as DesktopState.DesktopState["Service"]),
+              ),
+              Layer.provideMerge(ElectronShell.layer),
+              Layer.provideMerge(NodeServices.layer),
+              Layer.provideMerge(
+                ElectronWindow.layer.pipe(
+                  Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+                ),
+              ),
+              Layer.provideMerge(layerDesktopUpdates({})),
+              Layer.provideMerge(layerElectronDialog({})),
+              Layer.provideMerge(layerElectronApp),
+              Layer.provideMerge(
+                DesktopEnvironment.layer({ ...environmentInput, platform: "darwin" }).pipe(
+                  Layer.provide(Layer.mergeAll(NodeServices.layer, DesktopConfig.layerTest({}))),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        yield* run;
+      }),
   );
 });

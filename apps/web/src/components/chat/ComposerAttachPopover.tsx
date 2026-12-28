@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   attachmentAddLabel,
   buildDesktopAttachTiles,
@@ -20,8 +21,10 @@ import {
 } from "lucide-react";
 import { type DragEvent, useEffect, useRef, useState } from "react";
 
+import { shortcutLabelForCommand } from "~/keybindings";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
+import { primaryServerKeybindingsAtom } from "~/state/server";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -205,6 +208,8 @@ export function ComposerAttachPopover(props: {
   const gt = useGT();
   const m = useMessages();
   const ownerWindow = useOwnerWindow();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const attachShortcutLabel = shortcutLabelForCommand(keybindings, "composer.attach");
   const composerFloatingLayerProps = useComposerMenuProps();
   const [open, setOpen] = useState(false);
   const [recentMedia, setRecentMedia] = useState<readonly DesktopRecentMediaItem[]>([]);
@@ -361,12 +366,17 @@ export function ComposerAttachPopover(props: {
                 size="icon-sm"
                 onPointerDown={(event) => event.preventDefault()}
                 aria-label={triggerLabel}
+                data-composer-shortcut="composer.attach"
                 data-testid="composer-attach-trigger"
               />
             }
           />
         }
-        label={triggerLabel}
+        label={
+          attachShortcutLabel
+            ? gt`${{ label: triggerLabel }} (${{ shortcut: attachShortcutLabel }})`
+            : triggerLabel
+        }
       >
         {/* The clip's weight sits in its upper loop; 1px down reads as centered on the row. */}
         <PaperclipIcon className="translate-y-px" />

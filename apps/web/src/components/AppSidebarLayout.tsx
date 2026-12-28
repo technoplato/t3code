@@ -26,13 +26,16 @@ import {
 } from "../hooks/showThreadUndoNotice";
 import { getLocalStorageItem, removeLocalStorageItem } from "../hooks/useLocalStorage";
 import {
+  effectiveShortcutsForCommand,
   isRichTextBoldShortcut,
   isSidebarToggleShortcut,
   resolveShortcutCommand,
+  shortcutContextForCommand,
   shortcutLabelForCommand,
 } from "../keybindings";
 import { isEditableFocused } from "../lib/editableFocus";
 import { registerDesktopSidebarControl } from "../lib/desktopControlBridge";
+import { canOpenNewWindow, openNewWindow } from "../lib/openThreadInNewWindow";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { closeOpenModelPickers, isModelPickerOpen } from "../modelPickerVisibility";
@@ -77,6 +80,7 @@ import {
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
+import { useThreadSelectionStore } from "../threadSelectionStore";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
@@ -162,43 +166,96 @@ function readRoutePanelsOpen(router: AnyRouter) {
 }
 
 export function registerNavigationHistoryCommands(router: AnyRouter): () => void {
-  return registerCommands(
-    {
-      "navigation.back": (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        closeThreadHistoryMenu();
-        closeOpenModelPickers();
-        markThreadSwitchIntent("back-forward");
-        window.history.back();
+  const toggleHistory = () => {
+    if (isCommandPaletteOpen() || useCommandPaletteStore.getState().open) {
+      flushSync(() => closeCommandPaletteWithoutReturnFocus());
+    }
+    toggleThreadHistoryMenu("shortcut");
+  };
+  const disposers = [
+    registerCommands(
+      {
+        "navigation.back": (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          closeThreadHistoryMenu();
+          closeOpenModelPickers();
+          markThreadSwitchIntent("back-forward");
+          window.history.back();
+        },
+        "navigation.forward": (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          closeThreadHistoryMenu();
+          closeOpenModelPickers();
+          markThreadSwitchIntent("back-forward");
+          window.history.forward();
+        },
+        "navigation.history": (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.repeat) return;
+          toggleHistory();
+        },
       },
-      "navigation.forward": (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        closeThreadHistoryMenu();
-        closeOpenModelPickers();
-        markThreadSwitchIntent("back-forward");
-        window.history.forward();
+      {
+        capture: true,
+        when: (event) => !isKeybindingCaptureTarget(event),
+        context: () => ({
+          ...readRoutePanelsOpen(router),
+          usagePageOpen: readUsagePageOpen(router),
+        }),
       },
-      "navigation.history": (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (event.repeat) return;
-        if (isCommandPaletteOpen() || useCommandPaletteStore.getState().open) {
-          flushSync(() => closeCommandPaletteWithoutReturnFocus());
-        }
-        toggleThreadHistoryMenu("shortcut");
+    ),
+    registerMenuAction("navigation.history", toggleHistory),
+  ];
+  return () => {
+    for (const dispose of disposers) dispose();
+  };
+}
+
+function registerWindowAndSidebarCommands(router: AnyRouter): () => void {
+  const disposers = [
+    registerCommands(
+      {
+        "window.new": (event) => {
+          if (!canOpenNewWindow()) return false;
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.repeat) return;
+          void openNewWindow();
+        },
+        "sidebar.toggleSelection": (event) => {
+          if (isAppModalPage(router.state.location.pathname) || isCommandPaletteOpen()) {
+            return false;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.repeat) return;
+          const selection = useThreadSelectionStore.getState();
+          if (selection.selectionMode || selection.selectedThreadKeys.size > 0) {
+            selection.clearSelection();
+          } else {
+            selection.enterSelectionMode();
+          }
+        },
       },
-    },
-    {
-      capture: true,
-      when: (event) => !isKeybindingCaptureTarget(event),
-      context: () => ({
-        ...readRoutePanelsOpen(router),
-        usagePageOpen: readUsagePageOpen(router),
-      }),
-    },
-  );
+      {
+        capture: true,
+        when: (event) => !isKeybindingCaptureTarget(event),
+        context: () => ({
+          ...readRoutePanelsOpen(router),
+          usagePageOpen: readUsagePageOpen(router),
+        }),
+      },
+    ),
+    registerMenuAction("window.new", () => {
+      if (canOpenNewWindow()) void openNewWindow();
+    }),
+  ];
+  return () => {
+    for (const dispose of disposers) dispose();
+  };
 }
 
 // Capture phase, so F6 also leaves widgets that swallow keys, such as the terminal.
@@ -331,6 +388,7 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
   const disposers = [
     registerThreadUndoCommands(router, readSidebarVisible),
     registerNavigationHistoryCommands(router),
+    registerWindowAndSidebarCommands(router),
     registerWorkspaceFocusCommands(router),
     registerPullRequestsEscapeCommand(router),
     registerMenuAction("open-settings", () => {
@@ -356,6 +414,17 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   const shortcutLabel = shortcutLabelForCommand(keybindings, "sidebar.toggle", {
     context: { usagePageOpen },
   });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the configured window.new shortcut to the native Electron File -> New Window menu
+  useEffect(() => {
+    const sync = window.desktopBridge?.setNewWindowShortcut;
+    if (typeof sync !== "function") return;
+    const shortcut =
+      effectiveShortcutsForCommand(keybindings, "window.new", {
+        context: shortcutContextForCommand(keybindings, "window.new"),
+      })[0] ?? null;
+    void sync(shortcut).catch(() => undefined);
+  }, [keybindings]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener that toggles the sidebar on its shortcut
   useEffect(() => {

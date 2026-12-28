@@ -1,4 +1,5 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { matchesKeybindingShortcut } from "@t3tools/shared/keybindingMatching";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -1101,7 +1102,28 @@ export const make = Effect.gen(function* () {
       }
       popout.webContents.setWindowOpenHandler(openWebLink);
       // A focused pop-out must not let the quit shortcut skip its confirmation.
-      popout.webContents.on("before-input-event", quitShortcutHandler);
+      popout.webContents.on("before-input-event", (event, input) => {
+        quitShortcutHandler(event, input);
+        if (popout.isDestroyed()) return;
+        const menuNewWindowShortcut = desktopState.newWindowMenuShortcut
+          ? Ref.getUnsafe(desktopState.newWindowMenuShortcut)
+          : null;
+        popout.webContents.setIgnoreMenuShortcuts(
+          menuNewWindowShortcut !== null &&
+            matchesKeybindingShortcut(
+              {
+                key: input.key,
+                code: input.code,
+                metaKey: input.meta,
+                ctrlKey: input.control,
+                shiftKey: input.shift,
+                altKey: input.alt,
+              },
+              menuNewWindowShortcut,
+              environment.platform === "darwin" ? "MacIntel" : environment.platform,
+            ),
+        );
+      });
       if (isWsl) WslImagePaste.trackWslImagePaste(popout.webContents);
       // The document must stay the empty one the app draws into.
       popout.webContents.on("will-navigate", (event, url) => {
@@ -1162,13 +1184,31 @@ export const make = Effect.gen(function* () {
       quitShortcutHandler(event, input);
       if (window.isDestroyed()) return;
       altMenuTap?.onKey(input);
-      // Cmd/Ctrl+W reaches the renderer; DevTools uses the native menu shortcut.
-      window.webContents.setIgnoreMenuShortcuts(
+      // Cmd/Ctrl+W and the user-bound File -> New Window shortcut reach the renderer so
+      // when-clauses and keybinding capture stay authoritative while the menu shows the chord.
+      const isCmdW =
         (environment.platform === "darwin" ? input.meta : input.control) &&
-          !input.alt &&
-          !input.shift &&
-          input.key.toLowerCase() === "w",
-      );
+        !input.alt &&
+        !input.shift &&
+        input.key.toLowerCase() === "w";
+      const menuNewWindowShortcut = desktopState.newWindowMenuShortcut
+        ? Ref.getUnsafe(desktopState.newWindowMenuShortcut)
+        : null;
+      const isMenuNewWindowShortcut =
+        menuNewWindowShortcut !== null &&
+        matchesKeybindingShortcut(
+          {
+            key: input.key,
+            code: input.code,
+            metaKey: input.meta,
+            ctrlKey: input.control,
+            shiftKey: input.shift,
+            altKey: input.alt,
+          },
+          menuNewWindowShortcut,
+          environment.platform === "darwin" ? "MacIntel" : environment.platform,
+        );
+      window.webContents.setIgnoreMenuShortcuts(isCmdW || isMenuNewWindowShortcut);
       // A held Cmd/Ctrl+W closes one tab or terminal, not each one behind it.
       if (input.type !== "keyDown" || !input.isAutoRepeat) return;
       const modifier = environment.platform === "darwin" ? input.meta : input.control;

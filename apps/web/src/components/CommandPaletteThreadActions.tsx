@@ -15,11 +15,10 @@ import {
   type CurrentThreadPaletteItemDescriptor,
 } from "@t3tools/client-runtime/state/thread-command-palette-actions";
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
-import { resolveLatestThreadForkTarget } from "@t3tools/client-runtime/state/thread-workflows";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { useNavigate } from "@tanstack/react-router";
+import type { KeybindingCommand } from "@t3tools/contracts/keybindings";
 import { msg, useMessages } from "gt-react";
 import {
   AlarmClockIcon,
@@ -46,10 +45,10 @@ import {
   Trash2Icon,
   WrenchIcon,
 } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
-import { openRenameThreadPalette } from "../commandPaletteBus";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
+import { useForkThread } from "../hooks/useForkThread";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useClientSettings } from "../hooks/useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "../hooks/useThreadActions";
@@ -58,21 +57,16 @@ import {
   handleThreadWorkLogMenuAction,
   readThreadWorkLogMenuState,
 } from "../lib/threadWorkLogMenu";
-import { newThreadId } from "../lib/utils";
 import { readLocalApi } from "../localApi";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
-  useThreadProjection,
-  waitForThreadShell,
 } from "../state/entities";
 import { useEnvironmentScope } from "../state/session";
 import { threadEnvironment } from "../state/threads";
-import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadInlineAssetsStore } from "../threadInlineAssetsStore";
-import { buildThreadRouteParams } from "../threadRoutes";
 import { useThreadThinkingStore } from "../threadThinkingStore";
 import { useThreadToolCallStore } from "../threadToolCallStore";
 import type { SidebarThreadSummary } from "../types";
@@ -83,6 +77,7 @@ import {
   type CommandPaletteGroup,
   type CommandPaletteSubmenuItem,
 } from "./CommandPalette.logic";
+import { THREAD_ACTION_SHORTCUTS } from "./threadActionMenu.logic";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { pickSnoozePreset, resolveSnoozePresets } from "./Sidebar.snooze";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
@@ -95,6 +90,13 @@ const CURRENT_THREAD_SUBMENU_GROUP_PREFIXES = [
   "thread-inline-assets",
   "thread-auto-settle",
 ] as const;
+
+const CURRENT_THREAD_PALETTE_SHORTCUTS: Partial<
+  Record<CurrentThreadPaletteActionId, KeybindingCommand>
+> = {
+  ...THREAD_ACTION_SHORTCUTS,
+  fork: "thread.fork",
+};
 
 function createFailureToast(resolve: ReturnType<typeof useMessages>) {
   return (title: string, error: unknown) => {
@@ -178,13 +180,10 @@ export function useCommandPaletteCurrentThreadItems(
   const messages = useMessages();
   const m = messages;
   const failureToast = createFailureToast(m);
-  const navigate = useNavigate();
   const [openedAt] = useState(() => new Date());
-  const [isForking, setIsForking] = useState(false);
-  const isForkingRef = useRef(false);
-  const activeThreadRef =
-    activeThread === null ? null : scopeThreadRef(activeThread.environmentId, activeThread.id);
-  const activeThreadProjection = useThreadProjection(activeThreadRef);
+  const { canFork, isForking, forkThread } = useForkThread(activeThread, {
+    ...(options?.onClosePalette ? { onFailure: options.onClosePalette } : {}),
+  });
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
@@ -216,9 +215,6 @@ export function useCommandPaletteCurrentThreadItems(
     turnThreadIntoProject,
   } = useThreadActions();
   const handleNewThread = useNewThreadHandler();
-  const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
-    reportFailure: false,
-  });
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -255,20 +251,11 @@ export function useCommandPaletteCurrentThreadItems(
   const workLogMenu = readThreadWorkLogMenuState(threadRef);
   const isRegeneratingTitle = activeThread.titleRegeneration != null;
   const workspacePath = activeThread.worktreePath ?? options?.activeProjectCwd ?? null;
-  const forkTarget =
-    activeThreadProjection !== null
-      ? resolveLatestThreadForkTarget(activeThreadProjection.projection)
-      : activeThread.forkedFrom?.type === "run"
-        ? {
-            sourceThreadId: activeThread.forkedFrom.threadId,
-            runId: activeThread.forkedFrom.runId,
-          }
-        : null;
 
   const descriptors = buildCurrentThreadPaletteActions(
     {
       canOperate,
-      canFork: forkTarget !== null,
+      canFork,
       canRename: options?.onStartRenameThread !== undefined,
       canOpenInNewWindow: canOpenThreadInNewWindow(),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
@@ -308,59 +295,7 @@ export function useCommandPaletteCurrentThreadItems(
 
   const executeAction = async (actionId: CurrentThreadPaletteActionId) => {
     if (actionId === "fork") {
-      if (forkTarget === null || isForkingRef.current) return;
-      isForkingRef.current = true;
-      setIsForking(true);
-      try {
-        const targetThreadId = newThreadId();
-        const targetThreadRef = scopeThreadRef(threadRef.environmentId, targetThreadId);
-        const defaultTitle = `${activeThread.title} fork`;
-        const result = await forkThreadFromRun({
-          environmentId: threadRef.environmentId,
-          input: {
-            sourceThreadId: forkTarget.sourceThreadId,
-            targetThreadId,
-            runId: forkTarget.runId,
-            title: defaultTitle,
-          },
-        });
-        if (result._tag === "Failure") {
-          if (!isAtomCommandInterrupted(result)) {
-            failureToast(m(msg("Failed to fork thread")), squashAtomCommandFailure(result));
-          }
-          options?.onClosePalette?.();
-          return;
-        }
-        const targetThreadReady = await waitForThreadShell(targetThreadRef);
-        if (!targetThreadReady) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: m(msg("Failed to open forked thread")),
-              description: m(
-                msg(
-                  "The fork was created, but its thread data did not reach this client. Reconnect and try opening it from the sidebar.",
-                ),
-              ),
-            }),
-          );
-          options?.onClosePalette?.();
-          return;
-        }
-        await navigate({
-          to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(targetThreadRef),
-        });
-        const forkedTitle = readThreadShell(targetThreadRef)?.title ?? defaultTitle;
-        openRenameThreadPalette({
-          environmentId: targetThreadRef.environmentId,
-          threadId: targetThreadRef.threadId,
-          title: forkedTitle,
-        });
-      } finally {
-        isForkingRef.current = false;
-        setIsForking(false);
-      }
+      await forkThread();
       return;
     }
     if (handleThreadWorkLogMenuAction(actionId, threadRef)) {
@@ -533,26 +468,30 @@ export function useCommandPaletteCurrentThreadItems(
 
   const mapAction = (
     descriptor: CurrentThreadPaletteActionDescriptor,
-  ): CommandPaletteActionItem => ({
-    kind: "action",
-    value: `action:current-thread:${descriptor.id}`,
-    title: descriptor.title,
-    ...(descriptor.nestedTitle ? { nestedTitle: descriptor.nestedTitle } : {}),
-    ...(descriptor.detail ? { description: descriptor.detail } : {}),
-    searchTerms: descriptor.searchTerms,
-    icon: renderPaletteIcon(descriptor.icon, ITEM_ICON_CLASS),
-    ...(descriptor.id === "rename" || descriptor.id === "fork" ? { keepOpen: true } : {}),
-    ...(descriptor.disabled || (descriptor.id === "fork" && isForking) ? { disabled: true } : {}),
-    ...(descriptor.checked !== undefined ? { checked: descriptor.checked } : {}),
-    ...(descriptor.checked
-      ? {
-          titleTrailingContent: (
-            <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
-          ),
-        }
-      : {}),
-    run: () => executeAction(descriptor.id),
-  });
+  ): CommandPaletteActionItem => {
+    const shortcutCommand = CURRENT_THREAD_PALETTE_SHORTCUTS[descriptor.id];
+    return {
+      kind: "action",
+      value: `action:current-thread:${descriptor.id}`,
+      title: descriptor.title,
+      ...(descriptor.nestedTitle ? { nestedTitle: descriptor.nestedTitle } : {}),
+      ...(descriptor.detail ? { description: descriptor.detail } : {}),
+      searchTerms: descriptor.searchTerms,
+      icon: renderPaletteIcon(descriptor.icon, ITEM_ICON_CLASS),
+      ...(shortcutCommand ? { shortcutCommand } : {}),
+      ...(descriptor.id === "rename" || descriptor.id === "fork" ? { keepOpen: true } : {}),
+      ...(descriptor.disabled || (descriptor.id === "fork" && isForking) ? { disabled: true } : {}),
+      ...(descriptor.checked !== undefined ? { checked: descriptor.checked } : {}),
+      ...(descriptor.checked
+        ? {
+            titleTrailingContent: (
+              <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+            ),
+          }
+        : {}),
+      run: () => executeAction(descriptor.id),
+    };
+  };
 
   const mapDescriptor = (
     descriptor: CurrentThreadPaletteItemDescriptor,

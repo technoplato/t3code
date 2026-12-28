@@ -1240,6 +1240,8 @@ export interface DesktopBridge {
   revealWindow: () => Promise<void>;
   /** Open a new desktop window, optionally starting at an in-app route path. */
   openWindow?: (options?: { readonly path?: string }) => Promise<void>;
+  /** Syncs the active `window.new` shortcut to the native File -> New Window menu item. */
+  setNewWindowShortcut?: (shortcut: KeybindingShortcut | null) => Promise<void>;
   /**
    * A thread pop-out is an empty window this page draws into. The main process refuses
    * `window.open`, so this lets the next `window.open("about:blank", name)` through.

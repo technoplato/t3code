@@ -93,6 +93,7 @@ import {
   PinOffIcon,
   PlugIcon,
   SlidersHorizontalIcon,
+  SwatchBookIcon,
   SquarePenIcon,
   TerminalIcon,
   TextSearchIcon,
@@ -295,10 +296,12 @@ import { useCommandPaletteCurrentThreadItems } from "./CommandPaletteThreadActio
 import {
   parseProjectThemePreviewItemValue,
   PROJECT_THEME_APP_OPTION_TOKEN,
+  PROJECT_THEME_CURRENT_GROUP,
   PROJECT_THEME_OPTION_VALUE_PREFIX,
   PROJECT_THEME_PICK_GROUP_PREFIX,
   useCommandPaletteThemeItems,
 } from "./CommandPaletteThemeItems";
+import { canOpenNewWindow, openNewWindow } from "../lib/openThreadInNewWindow";
 import { clearProjectThemePreview, setProjectThemePreview } from "../windowTheme";
 import { useCommandPaletteSettingsItems } from "./CommandPaletteSettingsItems";
 import {
@@ -367,6 +370,13 @@ function openIntentView(
       return {
         addonIcon: <PaletteIcon className={ADDON_ICON_CLASS} />,
         groups: [{ value: "themes", label: resolve(msg("Change theme")), items: [] }],
+      };
+    case "change-project-theme":
+      return {
+        addonIcon: <SwatchBookIcon className={ADDON_ICON_CLASS} />,
+        groups: [
+          { value: PROJECT_THEME_CURRENT_GROUP, label: resolve(msg("Project theme")), items: [] },
+        ],
       };
     case "rename-thread":
     case "search":
@@ -900,10 +910,14 @@ function OpenCommandPaletteDialog(props: {
       projectThemeSavingRef.current = false;
     },
   });
-  const activeProjectThemePickerKey = currentView?.groups[0]?.value.startsWith(
+  const activeProjectThemeGroupValue =
+    currentView?.groups[0]?.value === PROJECT_THEME_CURRENT_GROUP
+      ? currentProjectThemeItem?.groups[0]?.value
+      : currentView?.groups[0]?.value;
+  const activeProjectThemePickerKey = activeProjectThemeGroupValue?.startsWith(
     PROJECT_THEME_PICK_GROUP_PREFIX,
   )
-    ? currentView.groups[0].value.slice(PROJECT_THEME_PICK_GROUP_PREFIX.length)
+    ? activeProjectThemeGroupValue.slice(PROJECT_THEME_PICK_GROUP_PREFIX.length)
     : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest project names and assignments readable from the highlight subscription
   useEffect(() => {
@@ -1851,6 +1865,18 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (canOpenNewWindow()) {
+    actionItems.push({
+      kind: "action",
+      value: "action:new-window",
+      searchTerms: ["new window", "window", "open window", "multi-window"],
+      title: gt`New window`,
+      icon: <AppWindowIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "window.new",
+      run: () => openNewWindow(),
+    });
+  }
+
   if (triageEnvironmentId !== null && canTriage) {
     actionItems.push({
       kind: "action",
@@ -2081,6 +2107,7 @@ function OpenCommandPaletteDialog(props: {
       ],
       title: gt`Artifacts & Media`,
       icon: <LayersIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "thread.artifacts",
       run: async () => {
         openThreadArtifactsDialog(threadRef);
       },
@@ -2101,6 +2128,7 @@ function OpenCommandPaletteDialog(props: {
       ],
       title: gt`Share link`,
       icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "thread.share",
       run: async () => {
         openThreadShareDialog(threadRef);
       },
@@ -2111,6 +2139,7 @@ function OpenCommandPaletteDialog(props: {
       searchTerms: ["share", "manage", "revoke", "kill", "links", "threads"],
       title: gt`Manage shared links`,
       icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "thread.manageShares",
       run: async () => {
         openThreadShareManager(threadRef);
       },

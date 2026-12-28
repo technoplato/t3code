@@ -11,6 +11,7 @@ import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/Comman
 import { toggleThemeEditorForTheme } from "../components/settings/themeEditorStore";
 import { closeThreadHistoryMenu } from "../components/sidebar/threadHistoryMenuStore";
 import { toastManager } from "../components/ui/toast";
+import { getClientSettings, updateClientSettings } from "../hooks/useSettings";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import { closeOpenModelPickers } from "../modelPickerVisibility";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
@@ -101,6 +102,24 @@ export function installCommandPaletteCommands(
         consume(event);
         if (event.repeat) return;
         dispatchCommandPalette({ _tag: "OpenChangeTheme" });
+      },
+      "theme.projectSelect": (event) => {
+        consume(event);
+        if (event.repeat) return;
+        dispatchCommandPalette({ _tag: "OpenChangeProjectTheme" });
+      },
+      "theme.projectToggle": (event) => {
+        consume(event);
+        if (event.repeat) return;
+        const nextEnabled = !getClientSettings().projectThemesEnabled;
+        updateClientSettings({ projectThemesEnabled: nextEnabled });
+        toastManager.add({
+          id: "project-themes-toggle",
+          title: nextEnabled
+            ? m(msg("Project themes turned on"))
+            : m(msg("Project themes turned off")),
+          timeout: 1500,
+        });
       },
       "themeEditor.toggle": (event) => {
         consume(event);

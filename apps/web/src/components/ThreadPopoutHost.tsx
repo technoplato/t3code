@@ -14,6 +14,7 @@ import { useCustomThemes } from "../hooks/useCustomThemes";
 import { useEnvironmentThemeDefinitions } from "../hooks/useEnvironmentTheme";
 import { syncDesktopWindowChrome } from "../hooks/useTheme";
 import { OwnerWindowContext } from "../lib/ownerWindow";
+import { canOpenNewWindow, openNewWindow } from "../lib/openThreadInNewWindow";
 import { resolveWindowChrome } from "../themePalette";
 import { usePopoutWindowTheme, WindowThemeContext } from "../windowTheme";
 import { moveWorkspaceFocus, startWorkspaceFocusIn } from "../lib/workspaceFocus";
@@ -76,6 +77,7 @@ const MAIN_WINDOW_COMMANDS = [
   "commandPalette.toggle",
   "filePicker.toggle",
   "projectSearch.toggle",
+  "navigation.history",
   "chat.new",
   "chat.newLocal",
   "chat.newWithoutProject",
@@ -100,6 +102,12 @@ function startPopoutWindow(view: Window): () => void {
     event.preventDefault();
     event.stopPropagation();
     dispatchPreviewAction("toggle-panel", view);
+  };
+  commands["window.new"] = (event) => {
+    if (!canOpenNewWindow()) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) void openNewWindow();
   };
   const moveFocus = (direction: 1 | -1) => (event: KeyboardEvent) => {
     if (event.isComposing) return false;
