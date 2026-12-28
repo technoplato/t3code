@@ -788,4 +788,74 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
         assert.equal(imported.thread.interactionMode, "default");
       }),
   );
+
+  it.effect(
+    "downgrades preexisting gold-standard interactionMode to default during metadata repair pass while off",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
+        const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("thread:legacy-gold-repair-w2");
+        const seedEventId = EventId.make(`${threadId}:seed-gold`);
+
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id, title, workspace_root, scripts_json, created_at, updated_at
+          ) VALUES (
+            'project:legacy-gold-repair', 'Legacy gold repair', '/tmp/legacy-gold-repair', '[]',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id, project_id, title, model_selection_json, runtime_mode,
+            interaction_mode, created_at, updated_at, pinned_at, pin_order_key, active_order_key
+          ) VALUES (
+            ${threadId}, 'project:legacy-gold-repair', 'Legacy gold repair',
+            '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'default',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+            '2026-01-02T00:00:00.000Z', 'm', 'az'
+          )
+        `;
+        yield* importer.reconcileShells;
+        yield* maintenance.rebuild;
+        const shellProjection = yield* projections.getThreadProjection(threadId);
+        const storedGold = {
+          ...shellProjection.thread,
+          interactionMode: "gold-standard" as const,
+        };
+        delete storedGold.pinnedAt;
+        delete storedGold.activeOrderKey;
+        yield* eventSink.write({
+          events: [
+            {
+              id: seedEventId,
+              type: "thread.metadata-updated",
+              threadId,
+              providerInstanceId: storedGold.providerInstanceId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T00:00:00.000Z"),
+              payload: storedGold,
+            },
+          ],
+        });
+
+        assert.deepStrictEqual(yield* importer.reconcileShells, {
+          importedThreadCount: 1,
+          importedMessageCount: 0,
+        });
+        const repaired = yield* projections.getThreadProjection(threadId);
+        assert.equal(repaired.thread.interactionMode, "default");
+        const goldRepairRows = yield* sql<{ readonly event_id: string }>`
+          SELECT event_id
+          FROM orchestration_events
+          WHERE stream_id = ${threadId}
+            AND event_id != ${seedEventId}
+            AND payload_json LIKE '%"interactionMode":"gold-standard"%'
+        `;
+        assert.deepStrictEqual(goldRepairRows, []);
+      }),
+  );
 });

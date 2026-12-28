@@ -7130,6 +7130,144 @@ it.layer(layerGoldStandardSettingOnlyTest)(
           assert.instanceOf(modeSetErr, Orchestrator.OrchestratorDispatchError);
         }),
     );
+
+    it.effect(
+      "non-mode mutations on a preexisting gold-standard thread never write gold-standard events while off",
+      () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const events = yield* EventSink.EventSinkV2;
+          const sql = yield* SqlClient.SqlClient;
+          const now = yield* DateTime.now;
+          const threadId = ThreadId.make("gold-standard-non-mode-mutations-w1");
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}:seed-created`),
+                type: "thread.created",
+                threadId,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  createdBy: "user",
+                  creationSource: "web",
+                  id: threadId,
+                  projectId: queueResumeDisabledInstanceProjectId,
+                  title: "Preexisting gold thread",
+                  providerInstanceId: modelSelection.instanceId,
+                  modelSelection,
+                  runtimeMode: "full-access",
+                  interactionMode: "gold-standard",
+                  branch: null,
+                  worktreePath: process.cwd(),
+                  activeProviderThreadId: null,
+                  lineage: {
+                    parentThreadId: null,
+                    relationshipToParent: null,
+                    rootThreadId: threadId,
+                  },
+                  forkedFrom: null,
+                  createdAt: now,
+                  updatedAt: now,
+                  archivedAt: null,
+                  deletedAt: null,
+                  settledOverride: null,
+                  settledAt: null,
+                  lastVisitedAt: null,
+                },
+              },
+            ],
+          });
+
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`${threadId}:rename`),
+            threadId,
+            title: "Renamed while off",
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.pin",
+            commandId: CommandId.make(`${threadId}:pin`),
+            threadId,
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make(`${threadId}:runtime`),
+            threadId,
+            runtimeMode: "auto-accept-edits",
+          });
+
+          const newGoldRows = yield* sql<{
+            readonly event_id: string;
+            readonly event_type: string;
+            readonly payload_json: string;
+          }>`
+            SELECT event_id, event_type, payload_json
+            FROM orchestration_events
+            WHERE stream_id = ${threadId}
+              AND event_id != ${`${threadId}:seed-created`}
+              AND payload_json LIKE '%"interactionMode":"gold-standard"%'
+          `;
+          assert.deepEqual(newGoldRows, []);
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.interactionMode,
+            "default",
+          );
+        }),
+    );
+
+    it.effect(
+      "emits a plain system_notice when delegated_task.request downgrades gold-standard while off",
+      () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const parentId = ThreadId.make("gold-standard-delegate-notice-w5");
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${parentId}:create`),
+            threadId: parentId,
+            projectId: queueResumeDisabledInstanceProjectId,
+            title: "Parent thread",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: process.cwd(),
+            initialMessage: {
+              messageId: MessageId.make(`${parentId}:msg`),
+              text: "Start parent run.",
+              attachments: [],
+            },
+          });
+          const parent = yield* orchestrator.getThreadProjection(parentId);
+          const run = parent.runs.find((candidate) => candidate.rootNodeId !== null)!;
+          yield* orchestrator.dispatch({
+            type: "delegated_task.request",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make(`${parentId}:delegate`),
+            parentThreadId: parentId,
+            parentRunId: run.id,
+            parentNodeId: run.rootNodeId!,
+            task: "Child requested in gold-standard while off.",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "gold-standard",
+            completionWake: "settled_only",
+          });
+          const childId = (yield* orchestrator.getThreadProjection(parentId)).subagents[0]!
+            .childThreadId!;
+          const child = yield* orchestrator.getThreadProjection(childId);
+          const notice = child.turnItems.find(
+            (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
+              item.type === "system_notice",
+          );
+          assert.isDefined(notice);
+          assert.include(notice!.message.toLowerCase(), "gold standard");
+        }),
+    );
   },
 );
 

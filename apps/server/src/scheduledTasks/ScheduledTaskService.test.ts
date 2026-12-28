@@ -1914,6 +1914,27 @@ it.effect(
         })}`;
         yield* service.runNow({ id: ScheduledTaskId.make("task:gold-preexisting") });
         assert.deepEqual(yield* Ref.get(launchedModes), ["default"]);
+
+        // Settings UI echoes existing task.interactionMode on edit/disable; must succeed and downgrade to default.
+        const edited = yield* service.upsert({
+          id: ScheduledTaskId.make("task:gold-preexisting"),
+          requireExisting: true,
+          title: "Preexisting gold task (disabled)",
+          prompt: "Run downgraded",
+          enabled: false,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: ProjectId.make("project:gold-sched"),
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "gold-standard",
+        });
+        assert.equal(edited.task.enabled, false);
+        assert.equal(edited.task.interactionMode, "default");
+        const remainingGoldRows = yield* sql<{ readonly task_id: string }>`
+          SELECT task_id FROM scheduled_tasks WHERE interaction_mode = 'gold-standard'
+        `;
+        assert.deepEqual(remainingGoldRows, []);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

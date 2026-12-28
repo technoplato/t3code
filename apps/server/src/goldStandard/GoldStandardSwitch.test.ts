@@ -8,6 +8,7 @@ import { ClientServerSettingsPatch, DEFAULT_SERVER_SETTINGS } from "@t3tools/con
 import { createGoldStandardRun } from "@t3tools/shared/goldStandard";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -401,6 +402,39 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         }).pipe(Effect.provide(makeRealSettingsLayer()));
       }).pipe(Effect.provide(platform));
     },
+  );
+
+  it.live(
+    "subscribeForThread emits no duplicate off frames on unrelated settings updates while build gate is off",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "gs-sub-cost-" });
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const service = yield* GoldStandardService.makeGoldStandardService(dir);
+        const collected: Array<{ readonly status: string }> = [];
+        const fiber = yield* service
+          .subscribeForThread(THREAD)
+          .pipe(
+            Stream.take(2),
+            Stream.runForEach((entry) =>
+              Effect.sync(() => {
+                collected.push(entry);
+              }),
+            ),
+            Effect.forkScoped,
+          );
+        yield* Effect.sleep(Duration.millis(50));
+        yield* settings.updateSettings({ threadGroupsEnabled: true });
+        yield* Effect.sleep(Duration.millis(100));
+        assert.strictEqual(collected.length, 1);
+        assert.strictEqual(collected[0]?.status, "off");
+        yield* Fiber.interrupt(fiber);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(ServerSettings.layerTest({})),
+        Effect.provide(NodeServices.layer),
+      ),
   );
 
   it.effect(

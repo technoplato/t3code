@@ -382,5 +382,37 @@ it.layer(layerWithPolicy(undefined, { settings: { goldStandardEnabled: true } })
           assert.equal(resolved.interactionMode, "default");
         }),
     );
+
+    it.effect(
+      "layerEnforcingCeiling downgrades gold-standard interactionMode to default while build gate is off",
+      () =>
+        Effect.gen(function* () {
+          const basePolicy = Layer.succeed(RuntimePolicy.RuntimePolicyV2, {
+            resolve: ({ thread }) =>
+              Effect.succeed({
+                runtimeMode: thread.runtimeMode,
+                interactionMode: thread.interactionMode,
+                cwd: thread.worktreePath ?? "/work",
+              }),
+          });
+          const policy = yield* RuntimePolicy.RuntimePolicyV2.pipe(
+            Effect.provide(
+              RuntimePolicy.layerEnforcingCeiling.pipe(
+                Layer.provide(basePolicy),
+                Layer.provide(ServerSettings.layerTest({ goldStandardEnabled: true })),
+              ),
+            ),
+          );
+          const resolved = yield* policy.resolve({
+            thread: makeThread({
+              now: yield* DateTime.now,
+              worktreePath: "/work",
+              interactionMode: "gold-standard",
+            }),
+            modelSelection,
+          });
+          assert.equal(resolved.interactionMode, "default");
+        }),
+    );
   },
 );
