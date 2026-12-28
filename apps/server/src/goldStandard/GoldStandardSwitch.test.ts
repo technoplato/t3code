@@ -1,13 +1,18 @@
 // Server-side `goldStandardEnabled` switch tests: off by default, non-client-mutable, fail-closed.
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ClientServerSettingsPatch, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { createGoldStandardRun } from "@t3tools/shared/goldStandard";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 
 import * as InteractionModeHelpers from "../../../../packages/client-runtime/src/interactionMode.ts";
 import {
@@ -16,8 +21,12 @@ import {
   resolveGoldStandardPromptSubmission,
   resolveUserSendInteractionMode,
 } from "../../../../packages/client-runtime/src/interactionMode.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GoldStandardService from "./GoldStandardService.ts";
 
@@ -219,4 +228,138 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
       fallbackNoticeFn!({ storedInteractionMode: "gold-standard", goldStandardEnabled: true }),
     );
   });
+
+  it.effect(
+    "ignores hand-edited settings.json, managed policy locks, and layerTest true while compiled build gate is off",
+    () => {
+      const platform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+      const makeRealSettingsLayer = (policyLayer = ManagedPolicy.layerTest()) =>
+        ServerSettings.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(policyLayer),
+          Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+          Layer.provideMerge(
+            Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "gs-two-key-edit-" })),
+          ),
+        );
+
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+
+        // 1. Hand-editing settings.json before server start must still read false and refuse runs.
+        yield* Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const runDir = yield* fs.makeTempDirectoryScoped({ prefix: "gs-two-key-start-" });
+          yield* fs.writeFileString(config.settingsPath, `{ "goldStandardEnabled": true }\n`);
+
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          const atStart = yield* settingsService.getSettings;
+          assert.strictEqual(atStart.goldStandardEnabled, false);
+
+          const fromDisk = yield* ServerSettings.readServerSettingsFromDisk;
+          assert.strictEqual(fromDisk.goldStandardEnabled, false);
+
+          const service = yield* GoldStandardService.makeGoldStandardService(runDir);
+          const initErr = yield* service
+            .init(SCOPE, { runId: "gs:file-edit-start", rootClaim: "Should stay blocked" })
+            .pipe(Effect.flip);
+          assert.strictEqual(initErr.code, "capability_denied");
+          const threadRun = yield* service.getForThread(THREAD);
+          assert.strictEqual(threadRun.status, "off");
+          assert.isNull(threadRun.summary);
+        }).pipe(Effect.provide(makeRealSettingsLayer()));
+
+        // 2. Writing settings.json followed by an unrelated save must still leave goldStandardEnabled false.
+        yield* Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          assert.strictEqual((yield* settingsService.getSettings).goldStandardEnabled, false);
+          yield* fs.writeFileString(config.settingsPath, `{ "goldStandardEnabled": true }\n`);
+          const afterSave = yield* settingsService.updateSettings({ threadGroupsEnabled: true });
+          assert.strictEqual(afterSave.goldStandardEnabled, false);
+          assert.strictEqual((yield* settingsService.getSettings).goldStandardEnabled, false);
+        }).pipe(Effect.provide(makeRealSettingsLayer()));
+
+        // 3. Even a ManagedPolicy locking goldStandardEnabled: true cannot bypass the compiled build gate.
+        const lockedTruePolicy = yield* ManagedPolicy.fromDocument("/test/policy.json", {
+          version: 1,
+          organization: "Test Org",
+          settings: {
+            goldStandardEnabled: { value: true, locked: true },
+          },
+        });
+        yield* Effect.gen(function* () {
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          assert.strictEqual((yield* settingsService.getSettings).goldStandardEnabled, false);
+          const fromDisk = yield* ServerSettings.readServerSettingsFromDisk;
+          assert.strictEqual(fromDisk.goldStandardEnabled, false);
+        }).pipe(
+          Effect.provide(
+            makeRealSettingsLayer(Layer.succeed(ManagedPolicy.ManagedPolicy, lockedTruePolicy)),
+          ),
+        );
+
+        // 4. ServerSettings.layerTest({ goldStandardEnabled: true }) alone without the test build-gate layer stays off.
+        const testDir = yield* fs.makeTempDirectoryScoped({ prefix: "gs-two-key-test-" });
+        yield* Effect.gen(function* () {
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          assert.strictEqual((yield* settingsService.getSettings).goldStandardEnabled, false);
+          const service = yield* GoldStandardService.makeGoldStandardService(testDir);
+          const initErr = yield* service
+            .init(SCOPE, { runId: "gs:layer-test-only", rootClaim: "Needs both keys" })
+            .pipe(Effect.flip);
+          assert.strictEqual(initErr.code, "capability_denied");
+          const created = yield* fs.exists(
+            path.join(testDir, `${GoldStandardService.safeRunBasename("gs:layer-test-only")}.json`),
+          );
+          assert.isFalse(created);
+        }).pipe(Effect.provide(ServerSettings.layerTest({ goldStandardEnabled: true })));
+      }).pipe(Effect.provide(platform));
+    },
+  );
+
+  it.live(
+    "running settings file watcher never emits goldStandardEnabled true after a hand edit while build gate is off",
+    () => {
+      const platform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+      const realSettingsLayer = ServerSettings.layer.pipe(
+        Layer.provide(ServerSecretStore.layer),
+        Layer.provide(ManagedPolicy.layerTest()),
+        Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+        Layer.provideMerge(
+          Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "gs-two-key-watch-" })),
+        ),
+      );
+      return Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* ServerSettings.ServerSettingsService;
+        yield* service.start;
+        const changes = yield* service.subscribeChanges;
+        yield* fs.writeFileString(config.settingsPath, `{ "goldStandardEnabled": true }\n`);
+        const emittedTrue = yield* changes.pipe(
+          Stream.filter((settings) => settings.goldStandardEnabled === true),
+          Stream.runHead,
+          Effect.timeoutOption(Duration.millis(500)),
+        );
+        assert.isTrue(Option.isNone(emittedTrue));
+        assert.strictEqual((yield* service.getSettings).goldStandardEnabled, false);
+      }).pipe(Effect.scoped, Effect.provide(realSettingsLayer), Effect.provide(platform));
+    },
+  );
+
+  it.effect("user documentation states Gold Standard mode is not available in this build", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const docPath = path.resolve(import.meta.dirname, "../../../../docs/user/gold-standard.md");
+      const content = yield* fs.readFileString(docPath);
+      assert.match(content, /not available in this build/i);
+      assert.isFalse(
+        content.includes("type `/gold`"),
+        "docs/user/gold-standard.md must not instruct users to activate Gold Standard via /gold while disabled",
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

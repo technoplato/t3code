@@ -6889,6 +6889,68 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
             })
             .pipe(Effect.flip);
           assert.instanceOf(modeSetErr, Orchestrator.OrchestratorDispatchError);
+
+          // thread.create without initialMessage must also store default on its own (no message rewrite masking).
+          const emptyThreadId = ThreadId.make("gold-standard-create-only-thread");
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${emptyThreadId}:create`),
+            threadId: emptyThreadId,
+            projectId: queueResumeDisabledInstanceProjectId,
+            title: "Gold create only",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "gold-standard",
+            branch: null,
+            worktreePath: process.cwd(),
+          });
+          const createdOnly = yield* orchestrator.getThreadProjection(emptyThreadId);
+          assert.equal(createdOnly.thread.interactionMode, "default");
+        }),
+    );
+
+    it.effect(
+      "ignores settings goldStandardEnabled true in thread.create and interaction-mode.set without the compiled build gate",
+      () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* Effect.acquireUseRelease(
+            settings.updateSettings({ goldStandardEnabled: true }),
+            () =>
+              Effect.gen(function* () {
+                const threadId = ThreadId.make("gold-standard-setting-only-thread");
+                yield* orchestrator.dispatch({
+                  type: "thread.create",
+                  createdBy: "user",
+                  creationSource: "web",
+                  commandId: CommandId.make(`${threadId}:create`),
+                  threadId,
+                  projectId: queueResumeDisabledInstanceProjectId,
+                  title: "Gold setting only create",
+                  modelSelection,
+                  runtimeMode: "full-access",
+                  interactionMode: "gold-standard",
+                  branch: null,
+                  worktreePath: process.cwd(),
+                });
+                const created = yield* orchestrator.getThreadProjection(threadId);
+                assert.equal(created.thread.interactionMode, "default");
+
+                const modeSetErr = yield* orchestrator
+                  .dispatch({
+                    type: "thread.interaction-mode.set",
+                    commandId: CommandId.make(`${threadId}:set-gold`),
+                    threadId,
+                    interactionMode: "gold-standard",
+                  })
+                  .pipe(Effect.flip);
+                assert.instanceOf(modeSetErr, Orchestrator.OrchestratorDispatchError);
+              }),
+            () => settings.updateSettings({ goldStandardEnabled: false }).pipe(Effect.ignore),
+          );
         }),
     );
 
