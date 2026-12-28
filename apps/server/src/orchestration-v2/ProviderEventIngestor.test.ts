@@ -254,7 +254,7 @@ describe("ProviderEventIngestor progress writes", () => {
 });
 
 describe("ProviderEventIngestor usage limits", () => {
-  const limitHitFor = (limitWindow: { readonly kind: "weekly"; readonly modelScoped?: true }) =>
+  const limitHitFor = (limitWindow?: { readonly kind: "weekly"; readonly modelScoped?: true }) =>
     Effect.gen(function* () {
       yield* createThread;
       const now = yield* DateTime.now;
@@ -310,7 +310,7 @@ describe("ProviderEventIngestor usage limits", () => {
               code: "api_error_429",
               retryable: true,
               resetAt: "2026-12-25T07:00:00.000Z",
-              limitWindow,
+              ...(limitWindow !== undefined ? { limitWindow } : {}),
             },
             threadDisposition: "reusable",
           },
@@ -329,6 +329,14 @@ describe("ProviderEventIngestor usage limits", () => {
       const hit = yield* limitHitFor({ kind: "weekly", modelScoped: true });
       assert.equal(hit?.model, "claude-fable-5-2");
       assert.equal(hit?.modelScoped, true);
+    }),
+  );
+
+  it.effect("passes the run's model without modelScoped when the failure omits limitWindow", () =>
+    Effect.gen(function* () {
+      const hit = yield* limitHitFor(undefined);
+      assert.equal(hit?.model, "claude-fable-5-2");
+      assert.isUndefined(hit?.modelScoped);
     }),
   );
 

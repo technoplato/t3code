@@ -634,14 +634,27 @@ export function summarizePooledQuotaForModel(input: {
     if (windows.length === 0) continue;
     reportingInstanceIds.add(provider.instanceId);
 
+    // Claude's overall weekly cap blocks model-scoped sub-caps (like Fable) even without a cooldown.
+    const claudeSharedWeeklyExhausted =
+      provider.driver === "claudeAgent" &&
+      readableLimits.windows.some((window) => {
+        if (window.id !== "seven_day") return false;
+        const resetMs = parseResetMs(window.resetsAt);
+        const resetPassed = resetMs !== null && resetMs <= input.nowMs;
+        return !resetPassed && Math.max(0, Math.min(100, window.usedPercent)) >= 100;
+      });
+
     for (const window of windows) {
       const resetMs = parseResetMs(window.resetsAt);
       const resetPassed = resetMs !== null && resetMs <= input.nowMs;
-      const usedPercent = cooldownLimited
-        ? 100
-        : resetPassed
-          ? 0
-          : Math.max(0, Math.min(100, window.usedPercent));
+      const blockedBySharedWeekly =
+        claudeSharedWeeklyExhausted && window.id.startsWith(CLAUDE_SCOPED_WINDOW_PREFIX);
+      const usedPercent =
+        cooldownLimited || blockedBySharedWeekly
+          ? 100
+          : resetPassed
+            ? 0
+            : Math.max(0, Math.min(100, window.usedPercent));
       const remainingPercent = 100 - usedPercent;
       const key = provider.driver === "codex" ? window.kind : `${window.kind}:${window.id}`;
       const list = byWindowKey.get(key);

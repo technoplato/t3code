@@ -403,8 +403,20 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     });
 
   const initialNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  const initialSettings = yield* serverSettings.getSettings.pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  const isAntigravityInstanceId = (
+    instanceId: string,
+    settings:
+      | { readonly providerInstances: Readonly<Record<string, ProviderInstanceConfig>> }
+      | undefined,
+  ) =>
+    settings?.providerInstances[instanceId]?.driver === ANTIGRAVITY_DRIVER ||
+    instanceId === String(ANTIGRAVITY_DRIVER);
   const initialCooldowns = new Map<string, RuntimeCooldown>();
   const initialCreditProbes = new Map<ProviderInstanceId, CreditProbeRecord>();
+  let droppedLegacyAntigravityCooldown = false;
 
   if (stateFilePath !== undefined) {
     const rawState = yield* fs.readFileString(stateFilePath).pipe(Effect.orElseSucceed(() => ""));
@@ -412,9 +424,17 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       rawState.trim().length > 0 ? decodePersistedRoutingState(rawState) : Option.none();
     if (Option.isSome(decodedState)) {
       for (const [key, entry] of Object.entries(decodedState.value.cooldowns)) {
-        if (entry.untilMs > initialNowMs) {
-          initialCooldowns.set(key, entry);
+        if (entry.untilMs <= initialNowMs) continue;
+        // Antigravity meters Gemini and 3P models in separate buckets, never whole-instance.
+        if (
+          !key.includes("\0") &&
+          entry.reason === "usage_limit" &&
+          isAntigravityInstanceId(key, initialSettings)
+        ) {
+          droppedLegacyAntigravityCooldown = true;
+          continue;
         }
+        initialCooldowns.set(key, entry);
       }
       for (const [instanceId, entry] of Object.entries(decodedState.value.creditProbes)) {
         initialCreditProbes.set(ProviderInstanceId.make(instanceId), entry);
@@ -480,6 +500,10 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     }),
   );
 
+  if (droppedLegacyAntigravityCooldown) {
+    yield* persistState;
+  }
+
   const pruneCooldowns = Effect.fn("ProviderRoutingService.pruneCooldowns")(function* (
     nowMs: number,
   ) {
@@ -501,10 +525,16 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   const recordLimitHit: ProviderRoutingServiceShape["recordLimitHit"] = Effect.fn(
     "ProviderRoutingService.recordLimitHit",
   )(function* (input) {
-    // Without the model's name, blocking the whole login would be wrong; its next failure names it.
-    if (input.modelScoped === true && !input.model) return;
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    const configuredDriver = settings?.providerInstances[input.instanceId]?.driver;
+    const driver =
+      configuredDriver ??
+      (String(input.instanceId) === String(ANTIGRAVITY_DRIVER)
+        ? ANTIGRAVITY_DRIVER
+        : (yield* providerRegistry.getProviders.pipe(Effect.orElseSucceed(() => []))).find(
+            (provider) => provider.instanceId === input.instanceId,
+          )?.driver);
     const tier =
       settings !== undefined
         ? resolveInstanceRoutingTier(
@@ -516,6 +546,11 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
         : "subscription";
     const effectiveReason =
       tier === "credits" && input.reason === "usage_limit" ? "credit_exhausted" : input.reason;
+    const modelScoped =
+      input.modelScoped === true ||
+      (driver === ANTIGRAVITY_DRIVER && effectiveReason === "usage_limit");
+    // Without the model's name, blocking the whole login would be wrong; its next failure names it.
+    if (modelScoped && !input.model) return;
     const creditCooldownMs = (settings?.modelRouting.apiCreditsCooldownMinutes ?? 60) * 60 * 1000;
     const parsedReset = parseIsoMs(input.resetAt);
     const defaultDurationMs =
@@ -527,7 +562,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     const untilMs =
       parsedReset !== null && parsedReset > nowMs ? parsedReset : nowMs + defaultDurationMs;
     const key =
-      (effectiveReason === "model_unsupported" || input.modelScoped === true) && input.model
+      (effectiveReason === "model_unsupported" || modelScoped) && input.model
         ? cooldownLookupKey(input.instanceId, input.model)
         : cooldownLookupKey(input.instanceId);
     yield* Ref.update(cooldownsRef, (current) => {
@@ -1444,7 +1479,12 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
         );
         const excluded = tier === "excluded";
         const cooldown = cooldowns.get(cooldownLookupKey(provider.instanceId)) ?? null;
-        const activeCooldown = cooldown && cooldown.untilMs > nowMs ? cooldown : null;
+        const activeCooldown =
+          cooldown &&
+          cooldown.untilMs > nowMs &&
+          !(provider.driver === ANTIGRAVITY_DRIVER && cooldown.reason === "usage_limit")
+            ? cooldown
+            : null;
         const creditBlocked = tier === "credits" && isCreditLaneBlocked(provider.instanceId);
         const quota =
           tier === "credits"
@@ -1529,7 +1569,11 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
 
       const wholeCooldown = cooldowns.get(cooldownLookupKey(provider.instanceId));
       const activeWholeCooldown =
-        wholeCooldown !== undefined && wholeCooldown.untilMs > nowMs ? wholeCooldown : undefined;
+        wholeCooldown !== undefined &&
+        wholeCooldown.untilMs > nowMs &&
+        !(provider.driver === ANTIGRAVITY_DRIVER && wholeCooldown.reason === "usage_limit")
+          ? wholeCooldown
+          : undefined;
 
       const modelPrefix = `${provider.instanceId}\0`;
       let modelCooldowns: Record<string, ServerProviderRoutingModelCooldown> | undefined;
