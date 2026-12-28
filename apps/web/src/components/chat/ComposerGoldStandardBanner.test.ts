@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
 
+import { withGoldStandardClientBuildEnabled } from "../../../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts";
 import { goldStandardBannerItem } from "./ComposerGoldStandardBanner";
 
 const VERIFIED_SUMMARY = {
@@ -47,16 +48,28 @@ describe("ComposerGoldStandardBanner server switch gating", () => {
     );
   });
 
-  it("renders the verified banner only when goldStandardEnabled is on and server status is on", () => {
-    const item = goldStandardBannerItem({
-      interactionMode: "gold-standard",
-      isRunning: false,
-      hasAssistantReply: true,
-      run: VERIFIED_SUMMARY,
-      runStatus: "on",
-      goldStandardEnabled: true,
+  it("renders nothing without client build gate even if an older server reports on, and renders when both keys are on", () => {
+    assert.isNull(
+      goldStandardBannerItem({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        run: VERIFIED_SUMMARY,
+        runStatus: "on",
+        goldStandardEnabled: true,
+      }),
+    );
+    withGoldStandardClientBuildEnabled(true, () => {
+      const item = goldStandardBannerItem({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        run: VERIFIED_SUMMARY,
+        runStatus: "on",
+        goldStandardEnabled: true,
+      });
+      assert.isNotNull(item);
+      assert.strictEqual(item!.id, "gold-standard-status");
     });
-    assert.isNotNull(item);
-    assert.strictEqual(item!.id, "gold-standard-status");
   });
 });

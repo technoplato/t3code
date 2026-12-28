@@ -633,6 +633,21 @@ export default defineConfig({
         rules: { "t3code/no-frame-waits-in-browser-tests": "error" },
       },
       {
+        // Prevent shipping modules from importing test/testkit modules or probing Gold Standard test gates.
+        files: [
+          "apps/*/src/**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
+          "packages/*/src/**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
+        ],
+        excludeFiles: [
+          "**/*.{test,spec,story,testkit,test-support}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
+          "**/__tests__/**",
+          "**/testUtils/**",
+          "**/testing/**",
+          "**/test/**",
+        ],
+        rules: { "t3code/no-test-imports-in-shipping": "error" },
+      },
+      {
         files: ["apps/**/src/**", "packages/**/src/**"],
         rules: { "t3code/no-dom-test-environment": "error" },
       },

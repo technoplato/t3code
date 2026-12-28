@@ -6,7 +6,10 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import { withGoldStandardClientBuildEnabled } from "../testkit/goldStandardClientBuildGate.ts";
+import { readGoldStandardClientBuildEnabled } from "./goldStandardClientBuildGate.prod.ts";
 import {
+  GOLD_STANDARD_CLIENT_BUILD_ENABLED,
   buildGoldStandardStatusBadge,
   buildGoldStandardStatusBadgeForSettings,
   deriveGoldStandardChatSurface,
@@ -37,18 +40,42 @@ describe("interactionMode shared client-runtime logic", () => {
     assert.strictEqual(parseProviderInteractionMode(null), null);
   });
 
-  it("derives Gold Standard availability from server settings (off by default)", () => {
+  it("derives Gold Standard availability from BOTH the client build gate and server settings (W-D)", () => {
+    assert.strictEqual(GOLD_STANDARD_CLIENT_BUILD_ENABLED, false);
+    assert.strictEqual(readGoldStandardClientBuildEnabled(false), false);
+    // With client build gate false (shipping default), even an older server sending true stays off.
     assert.strictEqual(isGoldStandardFeatureEnabled(null), false);
     assert.strictEqual(isGoldStandardFeatureEnabled({ goldStandardEnabled: false }), false);
-    assert.strictEqual(isGoldStandardFeatureEnabled({ goldStandardEnabled: true }), true);
-    assert.strictEqual(toggleGoldStandardInteractionMode("default", false), "default");
-    assert.strictEqual(toggleGoldStandardInteractionMode("gold-standard", false), "default");
+    assert.strictEqual(isGoldStandardFeatureEnabled({ goldStandardEnabled: true }), false);
+    assert.strictEqual(toggleGoldStandardInteractionMode("default", true), "default");
+    assert.strictEqual(resolveUserSendInteractionMode("gold-standard", true), "default");
+    assert.strictEqual(effectiveThreadInteractionMode("gold-standard", true), "default");
+    assert.strictEqual(
+      buildGoldStandardStatusBadge({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        run: null,
+        goldStandardEnabled: true,
+      }).visible,
+      false,
+    );
+    // With client build gate enabled in testkit, server setting still gates availability.
+    withGoldStandardClientBuildEnabled(true, () => {
+      assert.strictEqual(isGoldStandardFeatureEnabled(null), false);
+      assert.strictEqual(isGoldStandardFeatureEnabled({ goldStandardEnabled: false }), false);
+      assert.strictEqual(isGoldStandardFeatureEnabled({ goldStandardEnabled: true }), true);
+      assert.strictEqual(toggleGoldStandardInteractionMode("default", false), "default");
+      assert.strictEqual(toggleGoldStandardInteractionMode("gold-standard", false), "default");
+    });
   });
 
-  it("toggles cleanly between default and gold-standard when enabled", () => {
-    assert.strictEqual(toggleGoldStandardInteractionMode("default", true), "gold-standard");
-    assert.strictEqual(toggleGoldStandardInteractionMode(null, true), "gold-standard");
-    assert.strictEqual(toggleGoldStandardInteractionMode("gold-standard", true), "default");
+  it("toggles cleanly between default and gold-standard when both keys are enabled", () => {
+    withGoldStandardClientBuildEnabled(true, () => {
+      assert.strictEqual(toggleGoldStandardInteractionMode("default", true), "gold-standard");
+      assert.strictEqual(toggleGoldStandardInteractionMode(null, true), "gold-standard");
+      assert.strictEqual(toggleGoldStandardInteractionMode("gold-standard", true), "default");
+    });
     assert.strictEqual(isGoldStandardInteractionMode("gold-standard"), true);
     assert.strictEqual(isGoldStandardInteractionMode("default"), false);
   });
@@ -63,266 +90,276 @@ describe("interactionMode shared client-runtime logic", () => {
   });
 
   it("never toggles /gold when disabled and resolves cleanly when enabled", () => {
-    assert.deepStrictEqual(
-      resolveGoldStandardPromptSubmission({
-        text: "/gold",
-        currentMode: "default",
-        hasAttachmentsOrContext: false,
-      }),
-      { kind: "send", text: "/gold", interactionMode: "default", modeChanged: false },
-    );
-    assert.deepStrictEqual(
-      resolveGoldStandardPromptSubmission({
-        text: "/gold",
-        currentMode: "default",
-        hasAttachmentsOrContext: false,
-        goldStandardEnabled: true,
-      }),
-      { kind: "toggle-only", nextMode: "gold-standard" },
-    );
-    assert.deepStrictEqual(
-      resolveGoldStandardPromptSubmission({
-        text: "  /gold   verify all verifiers  ",
-        currentMode: "default",
-        hasAttachmentsOrContext: false,
-        goldStandardEnabled: true,
-      }),
-      {
-        kind: "send",
-        text: "verify all verifiers",
-        interactionMode: "gold-standard",
-        modeChanged: true,
-      },
-    );
-    assert.deepStrictEqual(
-      resolveGoldStandardPromptSubmission({
-        text: "plain message",
-        currentMode: "gold-standard",
-        hasAttachmentsOrContext: false,
-        goldStandardEnabled: true,
-      }),
-      {
-        kind: "send",
-        text: "plain message",
-        interactionMode: "gold-standard",
-        modeChanged: false,
-      },
-    );
+    withGoldStandardClientBuildEnabled(true, () => {
+      assert.deepStrictEqual(
+        resolveGoldStandardPromptSubmission({
+          text: "/gold",
+          currentMode: "default",
+          hasAttachmentsOrContext: false,
+        }),
+        { kind: "send", text: "/gold", interactionMode: "default", modeChanged: false },
+      );
+      assert.deepStrictEqual(
+        resolveGoldStandardPromptSubmission({
+          text: "/gold",
+          currentMode: "default",
+          hasAttachmentsOrContext: false,
+          goldStandardEnabled: true,
+        }),
+        { kind: "toggle-only", nextMode: "gold-standard" },
+      );
+      assert.deepStrictEqual(
+        resolveGoldStandardPromptSubmission({
+          text: "  /gold   verify all verifiers  ",
+          currentMode: "default",
+          hasAttachmentsOrContext: false,
+          goldStandardEnabled: true,
+        }),
+        {
+          kind: "send",
+          text: "verify all verifiers",
+          interactionMode: "gold-standard",
+          modeChanged: true,
+        },
+      );
+      assert.deepStrictEqual(
+        resolveGoldStandardPromptSubmission({
+          text: "plain message",
+          currentMode: "gold-standard",
+          hasAttachmentsOrContext: false,
+          goldStandardEnabled: true,
+        }),
+        {
+          kind: "send",
+          text: "plain message",
+          interactionMode: "gold-standard",
+          modeChanged: false,
+        },
+      );
+    });
   });
 
   it("maps Plan threads back to default on user sends while preserving gold-standard only when enabled (B12)", () => {
-    assert.strictEqual(resolveUserSendInteractionMode("plan", true), "default");
-    assert.strictEqual(resolveUserSendInteractionMode("default", true), "default");
-    assert.strictEqual(resolveUserSendInteractionMode(null, true), "default");
-    assert.strictEqual(resolveUserSendInteractionMode("gold-standard", true), "gold-standard");
-    assert.strictEqual(resolveUserSendInteractionMode("gold-standard", false), "default");
+    withGoldStandardClientBuildEnabled(true, () => {
+      assert.strictEqual(resolveUserSendInteractionMode("plan", true), "default");
+      assert.strictEqual(resolveUserSendInteractionMode("default", true), "default");
+      assert.strictEqual(resolveUserSendInteractionMode(null, true), "default");
+      assert.strictEqual(resolveUserSendInteractionMode("gold-standard", true), "gold-standard");
+      assert.strictEqual(resolveUserSendInteractionMode("gold-standard", false), "default");
+    });
   });
 
   it("flags finished Gold Standard turns as unproved only when enabled and hides badge when off (A3, #4313)", () => {
-    assert.strictEqual(
-      isGoldStandardTurnUnproved({
-        interactionMode: "gold-standard",
-        isRunning: false,
-        hasAssistantReply: true,
-        runPhase: null,
-        goldStandardEnabled: false,
-      }),
-      false,
-    );
-    assert.strictEqual(
-      buildGoldStandardStatusBadge({
-        interactionMode: "gold-standard",
-        isRunning: false,
-        hasAssistantReply: true,
-        run: null,
-        goldStandardEnabled: false,
-      }).visible,
-      false,
-    );
-    assert.strictEqual(
-      isGoldStandardTurnUnproved({
-        interactionMode: "gold-standard",
-        isRunning: false,
-        hasAssistantReply: true,
-        runPhase: null,
-        goldStandardEnabled: true,
-      }),
-      true,
-    );
-    assert.strictEqual(
-      isGoldStandardTurnUnproved({
-        interactionMode: "gold-standard",
-        isRunning: false,
-        hasAssistantReply: true,
-        runPhase: "decomposing",
-        goldStandardEnabled: true,
-      }),
-      true,
-    );
-    assert.strictEqual(
-      isGoldStandardTurnUnproved({
-        interactionMode: "gold-standard",
-        isRunning: false,
-        hasAssistantReply: true,
-        runPhase: "verified",
-        goldStandardEnabled: true,
-      }),
-      false,
-    );
-    assert.strictEqual(
-      isGoldStandardTurnUnproved({
-        interactionMode: "gold-standard",
-        isRunning: true,
-        hasAssistantReply: true,
-        runPhase: "decomposing",
-        goldStandardEnabled: true,
-      }),
-      false,
-    );
-    assert.strictEqual(
-      isGoldStandardTurnUnproved({
-        interactionMode: "default",
-        isRunning: false,
-        hasAssistantReply: true,
-        runPhase: null,
-        goldStandardEnabled: true,
-      }),
-      false,
-    );
-    // Turning Gold mode off on a thread while the server switch is on must NOT hide an existing unverified run warning (A3)
-    assert.strictEqual(
-      isGoldStandardTurnUnproved({
-        interactionMode: "default",
-        isRunning: false,
-        hasAssistantReply: true,
-        runPhase: "decomposing",
-        goldStandardEnabled: true,
-      }),
-      true,
-    );
+    withGoldStandardClientBuildEnabled(true, () => {
+      assert.strictEqual(
+        isGoldStandardTurnUnproved({
+          interactionMode: "gold-standard",
+          isRunning: false,
+          hasAssistantReply: true,
+          runPhase: null,
+          goldStandardEnabled: false,
+        }),
+        false,
+      );
+      assert.strictEqual(
+        buildGoldStandardStatusBadge({
+          interactionMode: "gold-standard",
+          isRunning: false,
+          hasAssistantReply: true,
+          run: null,
+          goldStandardEnabled: false,
+        }).visible,
+        false,
+      );
+      assert.strictEqual(
+        isGoldStandardTurnUnproved({
+          interactionMode: "gold-standard",
+          isRunning: false,
+          hasAssistantReply: true,
+          runPhase: null,
+          goldStandardEnabled: true,
+        }),
+        true,
+      );
+      assert.strictEqual(
+        isGoldStandardTurnUnproved({
+          interactionMode: "gold-standard",
+          isRunning: false,
+          hasAssistantReply: true,
+          runPhase: "decomposing",
+          goldStandardEnabled: true,
+        }),
+        true,
+      );
+      assert.strictEqual(
+        isGoldStandardTurnUnproved({
+          interactionMode: "gold-standard",
+          isRunning: false,
+          hasAssistantReply: true,
+          runPhase: "verified",
+          goldStandardEnabled: true,
+        }),
+        false,
+      );
+      assert.strictEqual(
+        isGoldStandardTurnUnproved({
+          interactionMode: "gold-standard",
+          isRunning: true,
+          hasAssistantReply: true,
+          runPhase: "decomposing",
+          goldStandardEnabled: true,
+        }),
+        false,
+      );
+      assert.strictEqual(
+        isGoldStandardTurnUnproved({
+          interactionMode: "default",
+          isRunning: false,
+          hasAssistantReply: true,
+          runPhase: null,
+          goldStandardEnabled: true,
+        }),
+        false,
+      );
+      // Turning Gold mode off on a thread while the server switch is on must NOT hide an existing unverified run warning (A3)
+      assert.strictEqual(
+        isGoldStandardTurnUnproved({
+          interactionMode: "default",
+          isRunning: false,
+          hasAssistantReply: true,
+          runPhase: "decomposing",
+          goldStandardEnabled: true,
+        }),
+        true,
+      );
+    });
   });
 
   it("downgrades gold-standard to default while off and preserves plan in effectiveThreadInteractionMode", () => {
-    assert.strictEqual(effectiveThreadInteractionMode("gold-standard", false), "default");
-    assert.strictEqual(effectiveThreadInteractionMode("gold-standard", true), "gold-standard");
-    assert.strictEqual(effectiveThreadInteractionMode("plan", false), "plan");
-    assert.strictEqual(effectiveThreadInteractionMode("default", false), "default");
-    assert.strictEqual(effectiveThreadInteractionMode(null, false), "default");
+    withGoldStandardClientBuildEnabled(true, () => {
+      assert.strictEqual(effectiveThreadInteractionMode("gold-standard", false), "default");
+      assert.strictEqual(effectiveThreadInteractionMode("gold-standard", true), "gold-standard");
+      assert.strictEqual(effectiveThreadInteractionMode("plan", false), "plan");
+      assert.strictEqual(effectiveThreadInteractionMode("default", false), "default");
+      assert.strictEqual(effectiveThreadInteractionMode(null, false), "default");
+    });
   });
 
   it("rejects non-boolean truthy flags strictly (C4) and derives all UI controls from settings", () => {
-    for (const truthy of ["true", "false", 1, {}, []]) {
-      const coerced = truthy as unknown as boolean;
-      assert.strictEqual(effectiveThreadInteractionMode("gold-standard", coerced), "default");
-      assert.strictEqual(resolveUserSendInteractionMode("gold-standard", coerced), "default");
-      assert.strictEqual(toggleGoldStandardInteractionMode("default", coerced), "default");
-      assert.strictEqual(toggleGoldStandardInteractionMode("gold-standard", coerced), "default");
-    }
+    withGoldStandardClientBuildEnabled(true, () => {
+      for (const truthy of ["true", "false", 1, {}, []]) {
+        const coerced = truthy as unknown as boolean;
+        assert.strictEqual(effectiveThreadInteractionMode("gold-standard", coerced), "default");
+        assert.strictEqual(resolveUserSendInteractionMode("gold-standard", coerced), "default");
+        assert.strictEqual(toggleGoldStandardInteractionMode("default", coerced), "default");
+        assert.strictEqual(toggleGoldStandardInteractionMode("gold-standard", coerced), "default");
+      }
 
-    const offSettings = { goldStandardEnabled: false };
-    const onSettings = { goldStandardEnabled: true };
-    const onChange = () => {};
-    const onToggle = () => true;
+      const offSettings = { goldStandardEnabled: false };
+      const onSettings = { goldStandardEnabled: true };
+      const onChange = () => {};
+      const onToggle = () => true;
 
-    assert.strictEqual(
-      effectiveThreadInteractionModeForSettings("gold-standard", offSettings),
-      "default",
-    );
-    assert.strictEqual(
-      resolveUserSendInteractionModeForSettings("gold-standard", offSettings),
-      "default",
-    );
-    assert.strictEqual(
-      toggleGoldStandardInteractionModeForSettings("default", offSettings),
-      "default",
-    );
-    assert.deepStrictEqual(
-      resolveGoldStandardPromptSubmissionForSettings({
-        text: "/gold",
-        currentMode: "gold-standard",
-        hasAttachmentsOrContext: false,
+      assert.strictEqual(
+        effectiveThreadInteractionModeForSettings("gold-standard", offSettings),
+        "default",
+      );
+      assert.strictEqual(
+        resolveUserSendInteractionModeForSettings("gold-standard", offSettings),
+        "default",
+      );
+      assert.strictEqual(
+        toggleGoldStandardInteractionModeForSettings("default", offSettings),
+        "default",
+      );
+      assert.deepStrictEqual(
+        resolveGoldStandardPromptSubmissionForSettings({
+          text: "/gold",
+          currentMode: "gold-standard",
+          hasAttachmentsOrContext: false,
+          settings: offSettings,
+        }),
+        { kind: "send", text: "/gold", interactionMode: "default", modeChanged: false },
+      );
+      assert.strictEqual(
+        buildGoldStandardStatusBadgeForSettings({
+          interactionMode: "gold-standard",
+          isRunning: false,
+          hasAssistantReply: true,
+          run: null,
+          settings: offSettings,
+        }).visible,
+        false,
+      );
+      assert.strictEqual(
+        buildGoldStandardStatusBadge({
+          interactionMode: "gold-standard",
+          isRunning: false,
+          hasAssistantReply: true,
+          run: null,
+          runStatus: "off",
+          goldStandardEnabled: true,
+        }).visible,
+        false,
+      );
+
+      const chatOff = deriveGoldStandardChatSurface({
         settings: offSettings,
-      }),
-      { kind: "send", text: "/gold", interactionMode: "default", modeChanged: false },
-    );
-    assert.strictEqual(
-      buildGoldStandardStatusBadgeForSettings({
         interactionMode: "gold-standard",
-        isRunning: false,
-        hasAssistantReply: true,
-        run: null,
+        onInteractionModeChange: onChange,
+        onDesktopToggle: onToggle,
+      });
+      assert.strictEqual(chatOff.enabled, false);
+      assert.strictEqual(chatOff.interactionMode, "default");
+      assert.strictEqual(chatOff.sendInteractionMode, "default");
+      assert.strictEqual(chatOff.onInteractionModeChange, undefined);
+      assert.deepStrictEqual(chatOff.onInteractionModeChangeProp, {});
+      assert.deepStrictEqual(chatOff.handleInteractionModeChangeProp, {});
+      assert.deepStrictEqual(chatOff.desktopToggleProp, {});
+
+      const chatOn = deriveGoldStandardChatSurface({
+        settings: onSettings,
+        interactionMode: "gold-standard",
+        onInteractionModeChange: onChange,
+        onDesktopToggle: onToggle,
+      });
+      assert.strictEqual(chatOn.enabled, true);
+      assert.strictEqual(chatOn.interactionMode, "gold-standard");
+      assert.strictEqual(chatOn.sendInteractionMode, "gold-standard");
+      assert.strictEqual(chatOn.onInteractionModeChange, onChange);
+      assert.deepStrictEqual(chatOn.desktopToggleProp, { toggleGoldStandard: onToggle });
+
+      const pickerOff = deriveGoldStandardPickerControls({
         settings: offSettings,
-      }).visible,
-      false,
-    );
-    assert.strictEqual(
-      buildGoldStandardStatusBadge({
         interactionMode: "gold-standard",
-        isRunning: false,
-        hasAssistantReply: true,
-        run: null,
-        runStatus: "off",
-        goldStandardEnabled: true,
-      }).visible,
-      false,
-    );
+        onUpdateInteractionMode: onChange,
+      });
+      assert.strictEqual(pickerOff.enabled, false);
+      assert.strictEqual(pickerOff.interactionMode, "default");
+      assert.strictEqual(pickerOff.showInteractionMode, false);
+      assert.deepStrictEqual(pickerOff.onUpdateInteractionModeProp, {});
 
-    const chatOff = deriveGoldStandardChatSurface({
-      settings: offSettings,
-      interactionMode: "gold-standard",
-      onInteractionModeChange: onChange,
-      onDesktopToggle: onToggle,
-    });
-    assert.strictEqual(chatOff.enabled, false);
-    assert.strictEqual(chatOff.interactionMode, "default");
-    assert.strictEqual(chatOff.sendInteractionMode, "default");
-    assert.strictEqual(chatOff.onInteractionModeChange, undefined);
-    assert.deepStrictEqual(chatOff.onInteractionModeChangeProp, {});
-    assert.deepStrictEqual(chatOff.handleInteractionModeChangeProp, {});
-    assert.deepStrictEqual(chatOff.desktopToggleProp, {});
+      const pickerOn = deriveGoldStandardPickerControls({
+        settings: onSettings,
+        interactionMode: "gold-standard",
+        onUpdateInteractionMode: onChange,
+      });
+      assert.strictEqual(pickerOn.enabled, true);
+      assert.strictEqual(pickerOn.interactionMode, "gold-standard");
+      assert.strictEqual(pickerOn.showInteractionMode, true);
+      assert.deepStrictEqual(pickerOn.onUpdateInteractionModeProp, {
+        onUpdateInteractionMode: onChange,
+      });
 
-    const chatOn = deriveGoldStandardChatSurface({
-      settings: onSettings,
-      interactionMode: "gold-standard",
-      onInteractionModeChange: onChange,
-      onDesktopToggle: onToggle,
+      assert.deepStrictEqual(
+        deriveGoldStandardSlashCommandItems({ settings: offSettings, item: { id: "slash:gold" } }),
+        [],
+      );
+      assert.deepStrictEqual(
+        deriveGoldStandardSlashCommandItems({ settings: onSettings, item: { id: "slash:gold" } }),
+        [{ id: "slash:gold" }],
+      );
     });
-    assert.strictEqual(chatOn.enabled, true);
-    assert.strictEqual(chatOn.interactionMode, "gold-standard");
-    assert.strictEqual(chatOn.sendInteractionMode, "gold-standard");
-    assert.strictEqual(chatOn.onInteractionModeChange, onChange);
-    assert.deepStrictEqual(chatOn.desktopToggleProp, { toggleGoldStandard: onToggle });
-
-    const pickerOff = deriveGoldStandardPickerControls({
-      settings: offSettings,
-      interactionMode: "gold-standard",
-      onUpdateInteractionMode: onChange,
-    });
-    assert.strictEqual(pickerOff.enabled, false);
-    assert.strictEqual(pickerOff.interactionMode, "default");
-    assert.strictEqual(pickerOff.showInteractionMode, false);
-    assert.deepStrictEqual(pickerOff.onUpdateInteractionModeProp, {});
-
-    const pickerOn = deriveGoldStandardPickerControls({
-      settings: onSettings,
-      interactionMode: "gold-standard",
-      onUpdateInteractionMode: onChange,
-    });
-    assert.strictEqual(pickerOn.enabled, true);
-    assert.strictEqual(pickerOn.interactionMode, "gold-standard");
-    assert.strictEqual(pickerOn.showInteractionMode, true);
-    assert.deepStrictEqual(pickerOn.onUpdateInteractionModeProp, {
-      onUpdateInteractionMode: onChange,
-    });
-
-    assert.deepStrictEqual(
-      deriveGoldStandardSlashCommandItems({ settings: offSettings, item: { id: "slash:gold" } }),
-      [],
-    );
-    assert.deepStrictEqual(
-      deriveGoldStandardSlashCommandItems({ settings: onSettings, item: { id: "slash:gold" } }),
-      [{ id: "slash:gold" }],
-    );
   });
 
   it("goldStandardThreadRun returns off without opening an RPC subscription while disabled", () => {
@@ -360,9 +397,11 @@ describe("interactionMode shared client-runtime logic", () => {
     }
   });
 
-  it("goldStandardEnabledAtom reads false until server settings explicitly say true", () => {
+  it("goldStandardEnabledAtom requires BOTH client build gate and server setting true", () => {
     const envId = EnvironmentId.make("env:gold-atom-test");
-    const configAtom = Atom.make<ServerConfig | null>(null);
+    const configAtom = Atom.make<ServerConfig | null>({
+      settings: { goldStandardEnabled: true },
+    } as unknown as ServerConfig);
     const runtime = Atom.runtime(Layer.empty) as unknown as Parameters<
       typeof createServerEnvironmentAtoms
     >[0];
@@ -372,16 +411,27 @@ describe("interactionMode shared client-runtime logic", () => {
     const registry = AtomRegistry.make();
     const atom = serverEnv.goldStandardEnabledAtom(envId);
 
+    // Without client build gate, even an older server sending goldStandardEnabled: true yields false.
     assert.strictEqual(registry.get(atom), false);
-    registry.set(configAtom, { settings: {} } as unknown as ServerConfig);
-    assert.strictEqual(registry.get(atom), false);
-    registry.set(configAtom, {
-      settings: { goldStandardEnabled: false },
-    } as unknown as ServerConfig);
-    assert.strictEqual(registry.get(atom), false);
-    registry.set(configAtom, {
-      settings: { goldStandardEnabled: true },
-    } as unknown as ServerConfig);
-    assert.strictEqual(registry.get(atom), true);
+
+    withGoldStandardClientBuildEnabled(true, () => {
+      const enabledEnv = createServerEnvironmentAtoms(runtime, {
+        initialConfigValueAtom: () => configAtom,
+      });
+      const enabledAtom = enabledEnv.goldStandardEnabledAtom(envId);
+      const enabledRegistry = AtomRegistry.make();
+      enabledRegistry.set(configAtom, null);
+      assert.strictEqual(enabledRegistry.get(enabledAtom), false);
+      enabledRegistry.set(configAtom, { settings: {} } as unknown as ServerConfig);
+      assert.strictEqual(enabledRegistry.get(enabledAtom), false);
+      enabledRegistry.set(configAtom, {
+        settings: { goldStandardEnabled: false },
+      } as unknown as ServerConfig);
+      assert.strictEqual(enabledRegistry.get(enabledAtom), false);
+      enabledRegistry.set(configAtom, {
+        settings: { goldStandardEnabled: true },
+      } as unknown as ServerConfig);
+      assert.strictEqual(enabledRegistry.get(enabledAtom), true);
+    });
   });
 });

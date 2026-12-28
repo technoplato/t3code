@@ -89,9 +89,42 @@ const { projects: _rootTestProjects, ...baseTestConfig } = baseConfig.test ?? {}
 // Workspace cache configuration is invalid on a package config.
 const { run: _rootRunConfig, ...basePackageConfig } = baseConfig;
 
+const goldStandardTestGatePath = NodePath.join(
+  import.meta.dirname,
+  "testkit/goldStandardBuildGate.ts",
+);
+const goldStandardProdGatePath = NodePath.join(
+  import.meta.dirname,
+  "src/goldStandard/goldStandardBuildGate.prod.ts",
+);
+const forbiddenShippingTestModulePattern =
+  /(?:^|\/)(?:testkit|__tests__|testUtils)\/|\.(?:test|spec|testkit|test-support)\.[cm]?[jt]sx?$/;
+
 export default mergeConfig(
   { ...basePackageConfig, test: baseTestConfig },
   defineConfig({
+    ...(process.env.VITEST === "true"
+      ? {
+          plugins: [
+            {
+              name: "t3code:vitest-gold-standard-gate",
+              enforce: "pre",
+              resolveId(source, importer) {
+                if (!importer) return null;
+                if (
+                  source.endsWith("goldStandardBuildGate.prod.ts") &&
+                  NodePath.resolve(NodePath.dirname(importer), source) ===
+                    goldStandardProdGatePath &&
+                  NodePath.basename(importer) === "GoldStandardGate.ts"
+                ) {
+                  return goldStandardTestGatePath;
+                }
+                return null;
+              },
+            },
+          ],
+        }
+      : {}),
     run: {
       tasks: {
         build: {
@@ -103,6 +136,26 @@ export default mergeConfig(
     },
     pack: {
       plugins: [
+        {
+          // Refuse bundling any test/testkit module or GoldStandardBuildGate test layer.
+          name: "t3code:forbid-gold-standard-test-gate",
+          resolveId(source, importer) {
+            const normalized = source.replaceAll("\\", "/");
+            if (forbiddenShippingTestModulePattern.test(normalized)) {
+              this.error(
+                `Shipping bundle must not import test/testkit module "${source}" (from ${importer ?? "entry"}).`,
+              );
+            }
+            return null;
+          },
+          load(id) {
+            const normalized = id.replaceAll("\\", "/");
+            if (forbiddenShippingTestModulePattern.test(normalized)) {
+              this.error(`Shipping bundle must not load test/testkit module "${id}".`);
+            }
+            return null;
+          },
+        },
         {
           // Every server module reads its version from this manifest import.
           name: "t3code:build-version",

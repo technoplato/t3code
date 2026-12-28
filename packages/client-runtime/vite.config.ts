@@ -1,7 +1,39 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vitest config resolves local test-only gate redirect.
+import * as NodePath from "node:path";
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 
+const clientProdGatePath = NodePath.join(
+  import.meta.dirname,
+  "src/goldStandardClientBuildGate.prod.ts",
+);
+const clientTestGatePath = NodePath.join(
+  import.meta.dirname,
+  "testkit/goldStandardClientBuildGate.ts",
+);
+
 export default defineConfig({
+  ...(process.env.VITEST === "true"
+    ? {
+        plugins: [
+          {
+            name: "t3code:vitest-gold-standard-client-gate",
+            enforce: "pre",
+            resolveId(source, importer) {
+              if (!importer) return null;
+              if (
+                source.endsWith("goldStandardClientBuildGate.prod.ts") &&
+                NodePath.resolve(NodePath.dirname(importer), source) === clientProdGatePath &&
+                NodePath.basename(importer) === "interactionMode.ts"
+              ) {
+                return clientTestGatePath;
+              }
+              return null;
+            },
+          },
+        ],
+      }
+    : {}),
   run: {
     tasks: {
       test: {

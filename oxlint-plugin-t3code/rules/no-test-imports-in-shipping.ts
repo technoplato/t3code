@@ -1,0 +1,124 @@
+import { defineRule } from "@oxlint/plugins";
+import * as Option from "effect/Option";
+
+import { getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
+
+const FORBIDDEN_TEST_SPECIFIER =
+  /(?:^|\/)(?:testkit|__tests__|testUtils)\/|\.(?:test|spec|testkit|test-support)(?:\.[cm]?[jt]sx?)?$/u;
+
+const FORBIDDEN_GATE_LOOKUPS = new Set([
+  "GoldStandardBuildGate",
+  "layerTest",
+  "withGoldStandardClientBuildEnabled",
+]);
+
+const TEST_IMPORT_MESSAGE =
+  "Shipping files must not import or re-export test, testkit, or __tests__ modules.";
+
+const GATE_LOOKUP_MESSAGE =
+  "Shipping files must not probe or reference Gold Standard test-only build gate overrides.";
+
+const literalString = (node: unknown): Option.Option<string> =>
+  Option.flatMap(unwrapExpression(node), (expression) => {
+    if (expression.type === "Literal" && typeof expression.value === "string") {
+      return Option.some(expression.value);
+    }
+    if (expression.type === "TemplateLiteral" && expression.expressions.length === 0) {
+      return Option.fromNullishOr(expression.quasis[0]?.value.cooked);
+    }
+    return Option.none();
+  });
+
+const isForbiddenSpecifier = (source: Option.Option<string>) =>
+  Option.isSome(source) && FORBIDDEN_TEST_SPECIFIER.test(source.value.replaceAll("\\", "/"));
+
+const isGateNamespaceName = (source: Option.Option<string>) =>
+  Option.isSome(source) &&
+  /(?:GoldStandardGate|goldStandardBuildGate|goldStandardClientBuildGate)(?:\.[cm]?[jt]s)?$/u.test(
+    source.value.replaceAll("\\", "/"),
+  );
+
+export default defineRule({
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        "Disallow importing test/testkit modules or probing Gold Standard test-only gates from shipping code.",
+    },
+  },
+  create(context) {
+    const gateNamespaces = new Set<string>();
+    return {
+      ImportDeclaration(node) {
+        if (node.importKind === "type") return;
+        const source = literalString(node.source);
+        if (isForbiddenSpecifier(source)) {
+          context.report({ node, message: TEST_IMPORT_MESSAGE });
+          return;
+        }
+        if (isGateNamespaceName(source)) {
+          for (const specifier of node.specifiers) {
+            if (specifier.type === "ImportNamespaceSpecifier") {
+              gateNamespaces.add(specifier.local.name);
+            } else if (
+              specifier.type === "ImportSpecifier" &&
+              specifier.importKind !== "type" &&
+              FORBIDDEN_GATE_LOOKUPS.has(Option.getOrElse(getPropertyName(specifier.imported), () => ""))
+            ) {
+              context.report({ node: specifier, message: GATE_LOOKUP_MESSAGE });
+            }
+          }
+        }
+      },
+      ExportNamedDeclaration(node) {
+        if (node.source === null || node.exportKind === "type") return;
+        if (isForbiddenSpecifier(literalString(node.source))) {
+          context.report({ node, message: TEST_IMPORT_MESSAGE });
+        }
+      },
+      ExportAllDeclaration(node) {
+        if (node.exportKind === "type") return;
+        if (isForbiddenSpecifier(literalString(node.source))) {
+          context.report({ node, message: TEST_IMPORT_MESSAGE });
+        }
+      },
+      ImportExpression(node) {
+        if (isForbiddenSpecifier(literalString(node.source))) {
+          context.report({ node, message: TEST_IMPORT_MESSAGE });
+        }
+      },
+      MemberExpression(node) {
+        const propertyName = Option.getOrUndefined(getPropertyName(node.property));
+        if (propertyName !== undefined && FORBIDDEN_GATE_LOOKUPS.has(propertyName)) {
+          context.report({ node, message: GATE_LOOKUP_MESSAGE });
+        }
+      },
+      CallExpression(node) {
+        if (
+          isIdentifier(node.callee, "require") &&
+          node.arguments.length === 1 &&
+          isForbiddenSpecifier(literalString(node.arguments[0]))
+        ) {
+          context.report({ node, message: TEST_IMPORT_MESSAGE });
+          return;
+        }
+        if (
+          node.callee.type === "MemberExpression" &&
+          isIdentifier(node.callee.object, "Object") &&
+          node.arguments.length >= 1
+        ) {
+          const method = Option.getOrUndefined(getPropertyName(node.callee.property));
+          const arg = unwrapExpression(node.arguments[0]);
+          if (
+            (method === "values" || method === "entries" || method === "getOwnPropertyNames") &&
+            Option.isSome(arg) &&
+            arg.value.type === "Identifier" &&
+            gateNamespaces.has(arg.value.name)
+          ) {
+            context.report({ node, message: GATE_LOOKUP_MESSAGE });
+          }
+        }
+      },
+    };
+  },
+});

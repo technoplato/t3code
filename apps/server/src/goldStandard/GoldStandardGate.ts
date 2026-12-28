@@ -1,10 +1,10 @@
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerSettings } from "@t3tools/contracts/settings";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+
+import { readGoldStandardBuildEnabled } from "./goldStandardBuildGate.prod.ts";
 
 /**
  * Compiled build-time gate for Gold Standard mode.
@@ -12,24 +12,9 @@ import * as Option from "effect/Option";
  */
 export const GOLD_STANDARD_BUILD_ENABLED = false;
 
-const BUILD_GATE_BRAND = Symbol("GoldStandardBuildGate.brand");
-
-export class GoldStandardBuildGate extends Context.Service<
-  GoldStandardBuildGate,
-  { readonly enabled: boolean; readonly [BUILD_GATE_BRAND]: true }
->()("t3/goldStandard/GoldStandardGate/GoldStandardBuildGate") {
-  /** Test-only layer to exercise the "on" branch alongside settings.goldStandardEnabled. */
-  static readonly layerTest = (enabled: boolean) =>
-    Layer.succeed(GoldStandardBuildGate, { enabled, [BUILD_GATE_BRAND]: true });
-}
-
-/** Reads the compiled build gate (overridable only via GoldStandardBuildGate.layerTest). */
-export const isGoldStandardBuildEnabled: Effect.Effect<boolean> = Effect.map(
-  Effect.serviceOption(GoldStandardBuildGate),
-  (gate) =>
-    Option.isSome(gate) && gate.value[BUILD_GATE_BRAND] === true
-      ? gate.value.enabled
-      : GOLD_STANDARD_BUILD_ENABLED,
+/** Reads the compiled build gate (shipping builds always resolve to GOLD_STANDARD_BUILD_ENABLED). */
+export const isGoldStandardBuildEnabled: Effect.Effect<boolean> = readGoldStandardBuildEnabled(
+  GOLD_STANDARD_BUILD_ENABLED,
 );
 
 /** Module-private two-key check so callers outside this file cannot pass a buildEnabled override. */
@@ -82,28 +67,24 @@ function maskStoredEventValue(
     readonly interactionMode?: unknown;
     readonly startedModes?: { readonly interactionMode?: unknown } | null | undefined;
   };
-  if (payload.interactionMode === "gold-standard") {
-    return {
-      ...event,
-      payload: {
-        ...event.payload,
-        interactionMode: "default" as const,
-      },
-    } as OrchestrationV2DomainEvent;
-  }
-  if (payload.startedModes?.interactionMode === "gold-standard") {
-    return {
-      ...event,
-      payload: {
-        ...event.payload,
-        startedModes: {
-          ...payload.startedModes,
-          interactionMode: "default" as const,
-        },
-      },
-    } as OrchestrationV2DomainEvent;
-  }
-  return event;
+  const hasTopMode = payload.interactionMode === "gold-standard";
+  const hasAttemptMode = payload.startedModes?.interactionMode === "gold-standard";
+  if (!hasTopMode && !hasAttemptMode) return event;
+  return {
+    ...event,
+    payload: {
+      ...event.payload,
+      ...(hasTopMode ? { interactionMode: "default" as const } : {}),
+      ...(hasAttemptMode
+        ? {
+            startedModes: {
+              ...payload.startedModes,
+              interactionMode: "default" as const,
+            },
+          }
+        : {}),
+    },
+  } as OrchestrationV2DomainEvent;
 }
 
 export interface StoredInteractionModeCodec {

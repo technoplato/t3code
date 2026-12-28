@@ -1,3 +1,4 @@
+import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 
 import react from "@vitejs/plugin-react";
@@ -87,8 +88,34 @@ const buildSourcemap: boolean | "hidden" =
       ? "hidden"
       : true;
 
+const clientProdGatePath = NodePath.resolve(
+  import.meta.dirname,
+  "../../packages/client-runtime/src/goldStandardClientBuildGate.prod.ts",
+);
+const clientTestGatePath = NodePath.resolve(
+  import.meta.dirname,
+  "../../packages/client-runtime/testkit/goldStandardClientBuildGate.ts",
+);
+
 const unitTestProject = {
   extends: true,
+  plugins: [
+    {
+      name: "t3code:vitest-web-gold-standard-client-gate",
+      enforce: "pre",
+      resolveId(source: string, importer: string | undefined) {
+        if (!importer) return null;
+        if (
+          source.endsWith("goldStandardClientBuildGate.prod.ts") &&
+          NodePath.resolve(NodePath.dirname(importer), source) === clientProdGatePath &&
+          NodePath.basename(importer) === "interactionMode.ts"
+        ) {
+          return clientTestGatePath;
+        }
+        return null;
+      },
+    },
+  ],
   resolve: { alias: [{ find: /^gt-react$/, replacement: "gt-react/testing" }] },
   test: {
     name: "unit",

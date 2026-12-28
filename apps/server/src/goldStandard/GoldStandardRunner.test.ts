@@ -33,19 +33,19 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
+import * as GoldStandardBuildGateTestkit from "../../testkit/goldStandardBuildGate.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import { GoldStandardToolkit } from "../mcp/toolkits/goldStandard/tools.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GoldStandardGate from "./GoldStandardGate.ts";
 import * as GoldStandardRunner from "./GoldStandardRunner.ts";
 import * as GoldStandardService from "./GoldStandardService.ts";
 
 const layerGoldStandardTest = Layer.mergeAll(
   NodeServices.layer,
   ServerSettings.layerTest({ goldStandardEnabled: true }).pipe(
-    Layer.provideMerge(GoldStandardGate.GoldStandardBuildGate.layerTest(true)),
+    Layer.provideMerge(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
   ),
 );
 

@@ -6,14 +6,29 @@ import {
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 
+import { readGoldStandardClientBuildEnabled } from "./goldStandardClientBuildGate.prod.ts";
+
 export const GOLD_STANDARD_INTERACTION_MODE: ProviderInteractionMode = "gold-standard";
 export const GOLD_STANDARD_SLASH_COMMAND = "/gold";
 
-/** Single client-side derivation from the server-only `goldStandardEnabled` setting (default off). */
+/**
+ * Compiled client build-time gate for Gold Standard mode.
+ * Stays false across web, desktop, mobile, and mobile-nitro until reviewed rollout.
+ */
+export const GOLD_STANDARD_CLIENT_BUILD_ENABLED = false;
+
+function isClientBuildGoldStandardEnabled(): boolean {
+  return readGoldStandardClientBuildEnabled(GOLD_STANDARD_CLIENT_BUILD_ENABLED) === true;
+}
+
+/**
+ * Single two-key client derivation across web, desktop, mobile, and mobile-nitro:
+ * requires BOTH this client build's compiled constant AND the server setting.
+ */
 export function isGoldStandardFeatureEnabled(
   settings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined,
 ): boolean {
-  return settings?.goldStandardEnabled === true;
+  return isClientBuildGoldStandardEnabled() && settings?.goldStandardEnabled === true;
 }
 
 export function isGoldStandardInteractionMode(
@@ -27,7 +42,10 @@ export function effectiveThreadInteractionMode(
   mode: ProviderInteractionMode | null | undefined,
   goldStandardEnabled = false,
 ): ProviderInteractionMode {
-  if (mode === GOLD_STANDARD_INTERACTION_MODE && goldStandardEnabled !== true) {
+  if (
+    mode === GOLD_STANDARD_INTERACTION_MODE &&
+    !(isClientBuildGoldStandardEnabled() && goldStandardEnabled === true)
+  ) {
     return "default";
   }
   return mode ?? "default";
@@ -53,7 +71,9 @@ export function resolveUserSendInteractionMode(
   mode: ProviderInteractionMode | null | undefined,
   goldStandardEnabled = false,
 ): ProviderInteractionMode {
-  return goldStandardEnabled === true && mode === GOLD_STANDARD_INTERACTION_MODE
+  return isClientBuildGoldStandardEnabled() &&
+    goldStandardEnabled === true &&
+    mode === GOLD_STANDARD_INTERACTION_MODE
     ? GOLD_STANDARD_INTERACTION_MODE
     : "default";
 }
@@ -69,7 +89,7 @@ export function toggleGoldStandardInteractionMode(
   mode: ProviderInteractionMode | null | undefined,
   goldStandardEnabled = false,
 ): ProviderInteractionMode {
-  if (goldStandardEnabled !== true) return "default";
+  if (!(isClientBuildGoldStandardEnabled() && goldStandardEnabled === true)) return "default";
   return mode === "gold-standard" ? "default" : "gold-standard";
 }
 
@@ -121,7 +141,7 @@ export function resolveGoldStandardPromptSubmission(input: {
   readonly hasAttachmentsOrContext: boolean;
   readonly goldStandardEnabled?: boolean | undefined;
 }): GoldStandardPromptSubmission {
-  const enabled = input.goldStandardEnabled === true;
+  const enabled = isClientBuildGoldStandardEnabled() && input.goldStandardEnabled === true;
   const sendMode = resolveUserSendInteractionMode(input.currentMode, enabled);
   if (!enabled) {
     return {
@@ -180,7 +200,7 @@ export function isGoldStandardTurnUnproved(input: {
   readonly runPhase: GoldStandardPhase | null | undefined;
   readonly goldStandardEnabled?: boolean | undefined;
 }): boolean {
-  if (input.goldStandardEnabled !== true) return false;
+  if (!(isClientBuildGoldStandardEnabled() && input.goldStandardEnabled === true)) return false;
   const hasUnverifiedRun =
     input.runPhase !== null && input.runPhase !== undefined && input.runPhase !== "verified";
   if (input.isRunning) return false;
@@ -225,7 +245,10 @@ export function buildGoldStandardStatusBadge(input: {
   readonly runStatus?: GoldStandardThreadRunStatus | undefined;
   readonly goldStandardEnabled?: boolean | undefined;
 }): GoldStandardStatusBadgeModel {
-  if (input.goldStandardEnabled !== true || input.runStatus === "off") {
+  if (
+    !(isClientBuildGoldStandardEnabled() && input.goldStandardEnabled === true) ||
+    input.runStatus === "off"
+  ) {
     return HIDDEN_GOLD_STANDARD_BADGE;
   }
   const isGold = input.interactionMode === GOLD_STANDARD_INTERACTION_MODE;

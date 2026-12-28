@@ -8,6 +8,7 @@ import {
 } from "../errors/translatable.ts";
 import { EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { GoldStandardThreadRunResult } from "@t3tools/contracts/goldStandard";
+import { isGoldStandardFeatureEnabled } from "../interactionMode.ts";
 import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
@@ -1230,9 +1231,9 @@ export function createServerEnvironmentAtoms<R, E>(
       Atom.withLabel(`environment-data:server:thread-groups-enabled:${environmentId}`),
     ),
   );
-  /** Whether the environment's server-only Gold Standard switch is on. Off until its config loads. */
+  /** Whether Gold Standard is enabled by BOTH this client build's gate AND the server switch. */
   const goldStandardEnabledAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) => get(settingsValueAtom(environmentId))?.goldStandardEnabled === true).pipe(
+    Atom.make((get) => isGoldStandardFeatureEnabled(get(settingsValueAtom(environmentId)))).pipe(
       Atom.withLabel(`environment-data:server:gold-standard-enabled:${environmentId}`),
     ),
   );

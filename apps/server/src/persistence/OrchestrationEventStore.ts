@@ -435,8 +435,11 @@ function toPersistenceSqlOrDecodeError(sqlOperation: string, decodeOperation: st
 const makeEventStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const storedModes = yield* GoldStandardGate.makeStoredInteractionModeCodec;
-  const maskStoredApplicationEvent = (item: ApplicationStoredEvent): ApplicationStoredEvent =>
-    "event" in item ? { ...item, event: storedModes.maskEvent(item.event) } : item;
+  const maskStoredApplicationEvent = (item: ApplicationStoredEvent): ApplicationStoredEvent => {
+    if (!("event" in item)) return item;
+    const masked = storedModes.maskEvent(item.event);
+    return masked === item.event ? item : { ...item, event: masked };
+  };
   const committedEvents = yield* PubSub.unbounded<ApplicationStoredEvent>();
   const shellChanges = makeShellChangeLog();
   // Recorded before this run appends: a cursor from the previous run is good up to here, and one
@@ -821,12 +824,11 @@ const makeEventStore = Effect.gen(function* () {
         ? Stream.filterEffect(keepKnownEventTypeRow)
         : Function.identity,
       Stream.mapEffect((row) =>
-        (row.payload_json.includes("gold-standard")
-          ? rowToV2StoredEvent(row).pipe(
-              Effect.map((stored) => ({ ...stored, event: storedModes.maskEvent(stored.event) })),
-            )
-          : rowToV2StoredEvent(row)
-        ).pipe(
+        rowToV2StoredEvent(row).pipe(
+          Effect.map((stored) => {
+            const masked = storedModes.maskEvent(stored.event);
+            return masked === stored.event ? stored : { ...stored, event: masked };
+          }),
           Effect.mapError(
             toPersistenceDecodeError("OrchestrationEventStore.readAgentEvents:decode"),
           ),
@@ -966,10 +968,8 @@ const makeEventStore = Effect.gen(function* () {
         ? Stream.filterEffect(keepKnownEventTypeRow)
         : Function.identity,
       Stream.mapEffect((row) =>
-        (row.payload_json.includes("gold-standard")
-          ? rowToApplicationStoredEvent(row).pipe(Effect.map(maskStoredApplicationEvent))
-          : rowToApplicationStoredEvent(row)
-        ).pipe(
+        rowToApplicationStoredEvent(row).pipe(
+          Effect.map(maskStoredApplicationEvent),
           Effect.mapError(
             toPersistenceDecodeError("OrchestrationEventStore.readApplicationEvents:decode"),
           ),

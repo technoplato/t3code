@@ -37,11 +37,6 @@ import {
   EnvironmentHttpApi,
 } from "@t3tools/contracts/environmentHttp";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
-import {
-  PEER_LINK_THREAD_HISTORY_ROUTE,
-  PEER_LINK_THREAD_ITEM_ROUTE,
-  PEER_LINK_THREAD_STREAM_ROUTE,
-} from "@t3tools/contracts/peerLink";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
@@ -324,7 +319,484 @@ const buildSeededToolArgs = (
   return args;
 };
 
+const excludeAll = (
+  entries: ReadonlyArray<string>,
+  reason: string,
+): Record<string, string> => Object.fromEntries(entries.map((entry) => [entry, reason]));
+
+/**
+ * Bidirectional registry coverage check (W-B):
+ * - Every registered method MUST be called OR explicitly excluded with a reason.
+ * - Every excluded entry MUST still exist in the live registry and NOT have been called.
+ */
+const assertRegistryCoverage = (
+  kind: "mcp" | "ws" | "http",
+  registered: ReadonlyArray<string>,
+  called: ReadonlySet<string>,
+  excluded: Readonly<Record<string, string>>,
+): void => {
+  const registeredSet = new Set(registered);
+  const unaccounted = registered.filter((name) => !called.has(name) && !(name in excluded));
+  const stale = Object.keys(excluded).filter((name) => !registeredSet.has(name));
+  const overlap = Object.keys(excluded).filter((name) => called.has(name));
+  assert.deepStrictEqual(
+    unaccounted,
+    [],
+    `Unaccounted ${kind} methods neither called nor excluded: ${JSON.stringify(unaccounted)}`,
+  );
+  assert.deepStrictEqual(
+    stale,
+    [],
+    `Stale ${kind} exclusions no longer in live registry: ${JSON.stringify(stale)}`,
+  );
+  assert.deepStrictEqual(
+    overlap,
+    [],
+    `Overlapping ${kind} exclusions that were already called: ${JSON.stringify(overlap)}`,
+  );
+};
+
+const UNREACHABLE_MCP_TOOLS: Readonly<Record<string, string>> = {
+  request_secret: "Blocks waiting for interactive user secret prompt outside headless audit.",
+  send_to_user: "Sends interactive user-facing chat prompt outside headless audit.",
+};
+
+const UNREACHABLE_WS_METHODS: Readonly<Record<string, string>> = {
+  ...excludeAll(
+    [
+      "orchestration.getTurnDiff",
+      "orchestration.getFullThreadDiff",
+      "orchestration.searchThread",
+      "orchestration.searchThreadStream",
+      "orchestration.getWorktreeThreadIds",
+      "orchestration.getWorkflowScript",
+      "orchestration.getNativeChildWork",
+      "orchestration.stopWorkflow",
+      "orchestration.stopSubtasks",
+      "orchestration.forceStopThread",
+      "orchestration.launchThread",
+      "orchestration.subscribePromptSuggestion",
+    ],
+    "Requires live git diff, provider runtime, workflow runner, or prompt suggestion service.",
+  ),
+  ...excludeAll(
+    [
+      "projects.listEntries",
+      "projects.listIgnoredFiles",
+      "projects.readFile",
+      "projects.searchContents",
+      "projects.searchEntries",
+      "projects.writeFile",
+      "projects.mutate",
+      "projects.ensureScratch",
+      "projects.createNew",
+      "projects.createFromThread",
+      "threads.moveWorkspace",
+      "shell.openInEditor",
+      "filesystem.browse",
+      "filesystem.getMetadata",
+      "workspace.listFolders",
+      "workspace.scanFolders",
+      "workspace.taskFolder",
+      "workspace.addTaskFolderRepository",
+      "workspace.layoutCommands",
+      "workspace.approveLayoutCommands",
+    ],
+    "Requires host filesystem/editor/workspace services outside in-memory audit harness.",
+  ),
+  ...excludeAll(
+    [
+      "agentSessions.scan",
+      "agentSessions.import",
+      "assets.createUrl",
+      "assets.persistChatAttachments",
+      "attachments.createUploadUrl",
+      "attachments.delete",
+      "mcpApps.callTool",
+      "mcpApps.toolInfo",
+      "mcpApps.readResource",
+      "mcpApps.updateModelContext",
+      "mcpGateway.servers",
+      "mcpGateway.serverIcons",
+      "mcpGateway.signIn.start",
+      "mcpGateway.signIn.complete",
+      "mcpGateway.signOut",
+    ],
+    "Requires local agent session scanner, asset/attachment storage, or external MCP gateway.",
+  ),
+  ...excludeAll(
+    [
+      "provider.uploadFeedback",
+      "provider.mcpSignIn.start",
+      "provider.mcpSignIn.complete",
+      "provider.auth.start",
+      "provider.consumeResetCredit",
+      "provider.auth.complete",
+      "provider.chatgpt.reconnect-profile",
+      "provider.chatgpt.import-profile",
+      "provider.chatgpt.handoff.subscribe",
+      "provider.auth.respond",
+      "provider.auth.cancel",
+      "provider.auth.removeMethod",
+      "provider.auth.logout",
+      "provider.auth.subscribe",
+      "provider.install.start",
+      "provider.install.cancel",
+      "provider.install.subscribe",
+      "provider.install.remove",
+    ],
+    "Requires external provider auth, OAuth, ChatGPT profile, or package installer runtime.",
+  ),
+  ...excludeAll(
+    [
+      "vcs.pull",
+      "vcs.refreshStatus",
+      "vcs.refreshBranch",
+      "vcs.listRefs",
+      "vcs.createWorktree",
+      "vcs.removeWorktree",
+      "vcs.createRef",
+      "vcs.switchRef",
+      "vcs.init",
+      "git.runStackedAction",
+      "git.resolvePullRequest",
+      "git.preparePullRequestThread",
+      "review.getBranchCommits",
+      "review.getDiffPreview",
+      "review.getDiffFileContents",
+      "subscribeVcsStatus",
+      "subscribeVcsBranch",
+      "subscribeWorktreeSetup",
+      "worktreeSetup.cancel",
+      "projectClone.start",
+      "projectClone.cancel",
+      "projectClone.retry",
+      "subscribeProjectClones",
+      "sourceControl.lookupRepository",
+      "sourceControl.cloneRepository",
+      "sourceControl.publishRepository",
+      "sourceControl.publishHost",
+      "sourceControl.signInStart",
+      "sourceControl.signInWait",
+      "sourceControl.signInCancel",
+      "sourceControl.appAccess",
+      "sourceControl.starred",
+      "sourceControl.star",
+    ],
+    "Requires live git repository, remote forge, or worktree/clone background subsystem.",
+  ),
+  ...excludeAll(
+    [
+      "terminal.open",
+      "terminal.attach",
+      "terminal.observe",
+      "terminal.write",
+      "terminal.resize",
+      "terminal.clear",
+      "terminal.close",
+      "subscribeTerminalMetadata",
+      "preview.open",
+      "preview.resize",
+      "preview.adjust",
+      "preview.close",
+      "preview.list",
+      "preview.clearProfile",
+      "preview.reportProfiles",
+      "preview.reportStatus",
+      "preview.stopLocalServer",
+      "subscribePreviewEvents",
+      "subscribeHtmlPreviewTheme",
+      "device.configure",
+      "device.list",
+      "device.testHost",
+      "device.easAccount",
+      "device.simlockIdentity",
+      "device.open",
+      "device.close",
+      "device.shutdown",
+      "device.detail",
+      "device.action",
+      "subscribeDeviceState",
+    ],
+    "Requires PTY terminal, Chromium preview browser, or DeviceHub simulator runtime.",
+  ),
+  ...excludeAll(
+    [
+      "server.probe",
+      "server.getConfig",
+      "server.getNpmRelease",
+      "server.refreshProviders",
+      "tools.list",
+      "tools.agentMcpServers",
+      "server.getProviderRuntimeModeLimits",
+      "server.updateProvider",
+      "server.updateServer",
+      "server.updateServerWithProgress",
+      "server.commitDesktopUpdate",
+      "server.upsertKeybinding",
+      "server.removeKeybinding",
+      "server.runStorageCleanup",
+      "server.getStorageCleanupReport",
+      "server.getModelRoutingStatus",
+      "server.runModelRoutingAction",
+      "server.getDatabaseStorage",
+      "server.reclaimDatabaseSpace",
+      "server.discoverSourceControl",
+      "server.checkSecretSource",
+      "server.searchAcpRegistry",
+      "server.prepareAcpRegistryAgent",
+      "server.uninstallAcpRegistryManagedBinary",
+      "server.acceptAcpRegistryUrlAuth",
+      "server.listAcpRegistrySessions",
+      "server.importAcpRegistrySession",
+      "server.deleteAcpRegistrySession",
+      "server.listAcpRegistryProviders",
+      "server.setAcpRegistryProvider",
+      "server.disableAcpRegistryProvider",
+      "server.logoutAcpRegistry",
+      "server.getTraceDiagnostics",
+      "server.getProcessDiagnostics",
+      "server.getHostResources",
+      "server.getProcessResourceHistory",
+      "server.getResourceTelemetryHistory",
+      "server.retryResourceTelemetry",
+      "server.checkOtlpEndpoint",
+      "server.setTelemetryTier",
+      "server.reportClientError",
+      "server.listTextGeneratorModels",
+      "server.prepareTriage",
+      "server.signalProcess",
+      "server.reportClientActivity",
+      "server.getUsageSummary",
+      "server.refreshUsageRates",
+      "subscribeDiscoveredLocalServers",
+      "subscribeServerConfig",
+      "subscribeServerLifecycle",
+      "subscribeAuthAccess",
+      "subscribeResourceTelemetry",
+    ],
+    "Requires host lifecycle, ACP registry, updater, keybindings, or OS telemetry services.",
+  ),
+  ...excludeAll(
+    [
+      "peerLinks.list",
+      "peerLinks.names",
+      "peerLinks.link",
+      "peerLinks.unlink",
+      "peerLinks.answerRequest",
+      "peerLinks.subscribeThread",
+      "peerLinks.threadHistoryPage",
+      "peerLinks.threadItem",
+      "peerLinks.pairClient",
+      "peerLinks.pairLink",
+      "threadHandoff.options",
+      "threadHandoff.start",
+      "threadHandoff.cancel",
+      "threadHandoff.adopt",
+      "cloud.getRelayClientStatus",
+      "cloud.installRelayClient",
+      "workflows.subscribe",
+      "workflows.counts",
+      "workflows.get",
+      "workflows.about",
+      "workflows.answer",
+      "workflows.resume",
+      "workflows.cancel",
+      "workflows.getDefinition",
+      "workflows.saveDefinition",
+      "workflows.deleteDefinition",
+      "homeWidgets.subscribe",
+      "homeWidgets.delete",
+      "homeWidgets.applyEdits",
+      "scheduledTasks.delete",
+      "scheduledTasks.runNow",
+      "scheduledTasks.getWebhookDelivery",
+      "secrets.answerRequest",
+      "secrets.storePasted",
+      "agentFeedback.answerRequest",
+      "guestShare.create",
+      "threadShare.publish",
+      "threadShare.list",
+      "threadShare.update",
+      "threadShare.revoke",
+      "threadShare.feedback",
+    ],
+    "Requires external peer link, relay, workflow engine, secret prompt, or share service.",
+  ),
+  ...excludeAll(
+    [
+      "pullRequests.list",
+      "pullRequests.listStats",
+      "pullRequests.filterOptions",
+      "pullRequests.summary",
+      "pullRequests.routing",
+      "pullRequests.routingIdentity",
+      "pullRequests.stack",
+      "pullRequests.linkedThreads",
+      "pullRequests.detail",
+      "pullRequests.preview",
+      "pullRequests.checks",
+      "pullRequests.activity",
+      "pullRequests.artifacts",
+      "pullRequests.reviewGuide",
+      "pullRequests.generateReviewGuide",
+      "pullRequests.threadComments",
+      "pullRequests.diffFileContents",
+      "pullRequests.filesViewed",
+      "pullRequests.changeBreakdown",
+      "pullRequests.setFilesViewed",
+      "pullRequests.runAction",
+      "pullRequests.update",
+      "pullRequests.comment",
+      "pullRequests.updateComment",
+      "pullRequests.submitReview",
+      "pullRequests.replyToThread",
+      "pullRequests.setThreadResolution",
+      "pullRequests.setReaction",
+      "pullRequests.invalidate",
+      "pullRequests.reportState",
+      "pullRequests.subscribeRefreshes",
+      "pullRequests.subscribeLinkedThreadRefreshes",
+      "pullRequests.reviewerCandidates",
+      "pullRequests.requestReviewers",
+      "pullRequests.labelCandidates",
+      "pullRequests.setLabels",
+      "issues.list",
+      "issues.detail",
+      "issues.summaries",
+      "issues.comments",
+      "issues.templates",
+      "issues.candidates",
+      "issues.create",
+      "issues.comment",
+      "issues.update",
+      "issues.setState",
+      "issues.react",
+      "issues.linkedThreads",
+      "issueTrackers.list",
+      "issueTrackers.connect",
+      "issueTrackers.bindProject",
+    ],
+    "Requires external GitHub/Linear/Jira forge API credentials outside headless audit.",
+  ),
+};
+
+const UNREACHABLE_HTTP_ROUTES: Readonly<Record<string, string>> = {
+  ...excludeAll(
+    [
+      "GET /api/auth/session",
+      "POST /api/auth/browser-session",
+      "POST /oauth/token",
+      "POST /api/auth/websocket-ticket",
+      "POST /api/auth/websocket-ticket/:use",
+      "POST /api/auth/pairing-token",
+      "POST /api/auth/pairing-links/revoke",
+      "POST /api/auth/clients/revoke",
+      "POST /api/auth/connect-devices/approve",
+      "POST /api/auth/connect-devices/revoke",
+      "POST /api/auth/clients/revoke-others",
+      "GET /.well-known/oauth-protected-resource",
+      "GET /.well-known/oauth-protected-resource/mcp",
+      "GET /.well-known/oauth-authorization-server",
+      "POST /oauth/mcp/register",
+      "GET /oauth/mcp/authorize",
+      "POST /oauth/mcp/approval",
+      "POST /oauth/mcp/decision",
+      "POST /oauth/mcp/token",
+      "POST /oauth/mcp/revoke",
+    ],
+    "Auth/OAuth session endpoints require AuthHttp/McpOAuth layers; never read stored modes.",
+  ),
+  ...excludeAll(
+    [
+      "GET /api/projects",
+      "POST /api/projects/mutate",
+      "POST /api/pull-requests/diff",
+      "POST /api/preview/open",
+      "POST /api/peer-link/client-pairing",
+      "POST /api/hooks/:hookId/:token",
+      "PUT /api/hooks/:hookId/:token",
+      "PATCH /api/hooks/:hookId/:token",
+      "GET /api/hooks/:hookId/:token",
+    ],
+    "Requires ProjectClone/PR/Preview/PeerPairing/WebhookRelay layers outside audit harness.",
+  ),
+  ...excludeAll(
+    [
+      "GET /api/voice/synthesis/:provider/models",
+      "POST /api/voice/synthesis/:provider/stream",
+      "POST /api/voice/synthesis/timings",
+      "POST /api/voice/synthesis/math",
+      "POST /api/voice/synthesis/local/prepare",
+      "POST /api/voice/synthesis/local/models/download",
+      "POST /api/voice/synthesis/local/models/cancel",
+      "POST /api/voice/synthesis/local/models/link",
+      "POST /api/voice/synthesis/local/models/remove",
+      "GET /api/voice/cloud/keys",
+      "POST /api/voice/cloud/:provider/key",
+      "POST /api/voice/cloud/openrouter/sign-in",
+      "POST /api/voice/cloud/openrouter/sign-in/code",
+      "POST /api/voice/cloud/openrouter/sign-in/status",
+      "GET /api/voice/cloud/openrouter/callback",
+      "GET /api/voice/cloud/openrouter/models",
+      "POST /api/voice/cloud/:provider/transcribe",
+      "GET /api/voice/status",
+      "POST /api/voice/models/prepare",
+      "POST /api/voice/models/unload",
+      "GET /api/voice/models",
+      "POST /api/voice/models/download",
+      "POST /api/voice/models/select",
+      "POST /api/voice/models/cancel",
+      "POST /api/voice/models/remove",
+      "POST /api/voice/models/link",
+      "POST /api/voice/acceleration",
+      "POST /api/voice/model-unload-timeout",
+      "POST /api/voice/transcribe",
+      "POST /api/voice/post-process",
+    ],
+    "Speech synthesis/transcription endpoints require external/local voice model runtimes.",
+  ),
+  ...excludeAll(
+    [
+      "POST /api/connect/link-proof",
+      "POST /api/connect/relay-config",
+      "GET /api/connect/link-state",
+      "POST /api/connect/reachability",
+      "POST /api/connect/unlink",
+      "POST /api/connect/preferences",
+      "POST /api/connect/live-activity-preference",
+      "POST /api/t3-connect/health",
+      "POST /api/t3-connect/mint-credential",
+      "POST /api/v1/push/devices/register",
+      "POST /api/v1/push/live-activities/register",
+      "POST /api/v1/push/devices/unregister",
+      "GET /api/v1/push/status",
+      "POST /api/v1/push/test",
+    ],
+    "T3 Connect relay and APNs/FCM push endpoints require cloud relay/push credentials.",
+  ),
+};
+
 describe("Gold Standard registry-driven leak audit", () => {
+  it("enforces bidirectional registry coverage (unaccounted method or stale exclusion fails red)", () => {
+    assertRegistryCoverage("ws", ["a", "b"], new Set(["a"]), { b: "excluded" });
+    assert.throws(
+      () => assertRegistryCoverage("ws", ["a", "b", "c"], new Set(["a"]), { b: "excluded" }),
+      /Unaccounted ws methods/,
+    );
+    assert.throws(
+      () =>
+        assertRegistryCoverage("http", ["GET /a"], new Set(["GET /a"]), {
+          "GET /gone": "stale",
+        }),
+      /Stale http exclusions/,
+    );
+    assert.throws(
+      () => assertRegistryCoverage("mcp", ["tool_a"], new Set(["tool_a"]), { tool_a: "dup" }),
+      /Overlapping mcp exclusions/,
+    );
+  });
+
   it.live(
     "walks live MCP, WS, and HTTP registries over raw-SQL gold-standard storage and leaks nothing in responses, refusals, or telemetry",
     () =>
@@ -868,7 +1340,36 @@ describe("Gold Standard registry-driven leak audit", () => {
             Layer.provide(layerPeerLinkAuth),
             Layer.provide(Layer.succeedContext(servicesCtx)),
           );
-          yield* HttpRouter.serve(layerMountedHttp, {
+          // Record every HTTP route registered on the live HttpRouter (zero handwritten peer route list).
+          const registeredHttpRoutes: Array<{ readonly method: string; readonly path: string }> =
+            [];
+          const recordingHttpRouterLayer = Layer.effect(
+            HttpRouter.HttpRouter,
+            Effect.map(HttpRouter.HttpRouter, (inner) => {
+              const wrap = (
+                router: HttpRouter.HttpRouter,
+                prefix = "",
+              ): HttpRouter.HttpRouter => ({
+                ...router,
+                prefixed: (next) => wrap(router.prefixed(next), `${prefix}${next}`),
+                add: (method, routePath, handler, options) => {
+                  registeredHttpRoutes.push({ method, path: `${prefix}${routePath}` });
+                  return router.add(method, routePath, handler, options);
+                },
+                addAll: (routes) => {
+                  for (const route of routes) {
+                    registeredHttpRoutes.push({
+                      method: route.method,
+                      path: `${prefix}${route.path}`,
+                    });
+                  }
+                  return router.addAll(routes);
+                },
+              });
+              return wrap(inner);
+            }),
+          );
+          yield* HttpRouter.serve(layerMountedHttp.pipe(Layer.provide(recordingHttpRouterLayer)), {
             disableListenLog: true,
             disableLogger: true,
           }).pipe(
@@ -958,16 +1459,12 @@ describe("Gold Standard registry-driven leak audit", () => {
             advertisedTools.find((tool) => tool.name.startsWith("t3_gold_standard")),
           );
 
-          const mcpSkipInteractive = new Set([
-            "t3_background_wait",
-            "request_secret",
-            "send_to_user",
-          ]);
           let mcpRpcId = 10;
           let mcpCalledCount = 0;
+          const mcpCalledNames = new Set<string>();
           const mcpSkipped: Array<string> = [];
           for (const tool of advertisedTools) {
-            if (mcpSkipInteractive.has(tool.name)) {
+            if (tool.name in UNREACHABLE_MCP_TOOLS) {
               mcpSkipped.push(tool.name);
               continue;
             }
@@ -985,6 +1482,7 @@ describe("Gold Standard registry-driven leak audit", () => {
               );
               if (Option.isSome(callResp)) {
                 mcpCalledCount += 1;
+                mcpCalledNames.add(tool.name);
                 inspectOutput(`mcp:${tool.name}:${callerLabel}`, callResp.value.text);
                 if (
                   callResp.value.text.includes('"isError":true') ||
@@ -998,6 +1496,12 @@ describe("Gold Standard registry-driven leak audit", () => {
               }
             }
           }
+          assertRegistryCoverage(
+            "mcp",
+            advertisedTools.map((tool) => tool.name),
+            mcpCalledNames,
+            UNREACHABLE_MCP_TOOLS,
+          );
           // Explicit call to the unregistered Gold Standard tool to capture refusal text.
           const explicitGoldCall = yield* callMcpJsonRpc(
             rootToken,
@@ -1030,8 +1534,7 @@ describe("Gold Standard registry-driven leak audit", () => {
           );
           const goldWsHandlers = Ws.makeGoldStandardWsRpcHandlers(Option.some(goldSvc));
 
-          const wsCalled: Array<string> = [];
-          const wsUnreachableByPrefix = new Map<string, number>();
+          const wsCalled = new Set<string>();
 
           type WsProbeOutcome = { readonly failed: boolean; readonly output: unknown };
           const runRpcEffect = <A, E>(eff: Effect.Effect<A, E>): Effect.Effect<WsProbeOutcome> =>
@@ -1082,6 +1585,12 @@ describe("Gold Standard registry-driven leak audit", () => {
               ),
             [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: () =>
               runRpcEffect(threads.getThreadLinkMetadata([THREAD_ID])),
+            [ORCHESTRATION_V2_WS_METHODS.getThreadTitles]: () =>
+              runRpcEffect(threads.getThreadTitles([THREAD_ID])),
+            [ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPreviews]: () =>
+              runRpcEffect(threads.getThreadHistoryPreviews([THREAD_ID])),
+            [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: () =>
+              runRpcEffect(threads.getTurnItem({ threadId: THREAD_ID, itemId: ITEM_ID })),
             [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: () =>
               runRpcEffect(
                 Ws.subscribeOrchestrationV2Thread({ threadId: THREAD_ID }).pipe(
@@ -1138,7 +1647,30 @@ describe("Gold Standard registry-driven leak audit", () => {
               ),
             [WS_METHODS.scheduledTasksSubscribe]: () =>
               runRpcEffect(schedules.subscribeList().pipe(Stream.take(1), Stream.runCollect)),
+            [WS_METHODS.scheduledTasksUpsert]: () =>
+              runRpcEffect(
+                schedules.upsert({
+                  id: ScheduledTaskId.make("task:audit-refused"),
+                  title: "Audit refused gold schedule",
+                  prompt: "Must refuse while off",
+                  enabled: true,
+                  schedule: { type: "interval", everyMs: 60_000 },
+                  projectId: PROJECT_ID,
+                  workspaceStrategy: { type: "root" },
+                  modelSelection: { instanceId: CODEX, model: "gpt-5.4" },
+                  runtimeMode: "full-access",
+                  interactionMode: "gold-standard",
+                }),
+              ),
+            [WS_METHODS.scheduledTasksSetEnabled]: () =>
+              runRpcEffect(schedules.setEnabled({ id: SCHEDULED_TASK_ID, enabled: true })),
+            [WS_METHODS.scheduledTasksRotateWebhookToken]: () =>
+              runRpcEffect(schedules.rotateWebhookToken({ id: SCHEDULED_TASK_ID })),
+            [WS_METHODS.scheduledTasksListWebhookDeliveries]: () =>
+              runRpcEffect(schedules.listWebhookDeliveries({ taskId: SCHEDULED_TASK_ID })),
             [WS_METHODS.serverGetSettings]: () => runRpcEffect(settingsSvc.getSettings),
+            [WS_METHODS.serverUpdateSettings]: () =>
+              runRpcEffect(settingsSvc.updateSettings({ threadGroupsEnabled: false })),
             [WS_METHODS.goldStandardGetForThread]: () =>
               runRpcEffect(
                 goldWsHandlers[WS_METHODS.goldStandardGetForThread]({ threadId: THREAD_ID }),
@@ -1153,12 +1685,8 @@ describe("Gold Standard registry-driven leak audit", () => {
 
           for (const tag of allWsTags) {
             const invoker = directWsInvokers[tag];
-            if (invoker === undefined) {
-              const prefix = tag.split(".")[0] ?? tag;
-              wsUnreachableByPrefix.set(prefix, (wsUnreachableByPrefix.get(prefix) ?? 0) + 1);
-              continue;
-            }
-            wsCalled.push(tag);
+            if (invoker === undefined) continue;
+            wsCalled.add(tag);
             const outcome = yield* invoker();
             inspectOutput(`ws:${tag}`, outcome.output);
             if (outcome.failed) {
@@ -1168,109 +1696,89 @@ describe("Gold Standard registry-driven leak audit", () => {
               });
             }
           }
+          assertRegistryCoverage("ws", allWsTags, wsCalled, UNREACHABLE_WS_METHODS);
 
-          // ── 5. Registry C: HTTP Routes (walked dynamically from EnvironmentHttpApi + LinkThreadHttp) ──
-          let httpTotal = 0;
-          const httpCalled: Array<string> = [];
-          const httpUnreachableByGroup = new Map<string, number>();
-          const mountedHttpGroups = new Set(["orchestration", "metadata"]);
-
-          for (const [groupName, group] of Object.entries(EnvironmentHttpApi.groups)) {
+          // ── 5. Registry C: HTTP Routes (live HttpRouter + full EnvironmentHttpApi, bidirectional) ──
+          const httpCalled = new Set<string>();
+          const allHttpKeys = new Set<string>();
+          for (const group of Object.values(EnvironmentHttpApi.groups)) {
             const endpoints = Object.values(
               (
                 group as {
                   readonly endpoints: Record<
                     string,
-                    { readonly name: string; readonly method: string; readonly path: string }
+                    { readonly method: string; readonly path: string }
                   >;
                 }
               ).endpoints,
             );
             for (const endpoint of endpoints) {
-              httpTotal += 1;
-              if (!mountedHttpGroups.has(groupName)) {
-                httpUnreachableByGroup.set(
-                  groupName,
-                  (httpUnreachableByGroup.get(groupName) ?? 0) + 1,
-                );
-                continue;
-              }
-              const resolvedPath = endpoint.path
-                .replace(":threadId", THREAD_ID)
-                .replace(":projectId", PROJECT_ID)
-                .replace(":itemId", ITEM_ID);
-              const req = HttpClientRequest.make(endpoint.method as "GET" | "POST")(
-                resolvedPath,
-              ).pipe(
-                HttpClientRequest.setHeader(
-                  ORCHESTRATION_PROTOCOL_HEADER,
-                  ORCHESTRATION_PROTOCOL_VERSION_TEXT,
-                ),
-              );
-              const res = yield* rawHttpClient.execute(req).pipe(
-                Effect.flatMap((response) =>
-                  response.text.pipe(
-                    Effect.map((body) => ({
-                      status: response.status,
-                      headers: response.headers,
-                      body,
-                    })),
-                  ),
-                ),
-                Effect.timeoutOption(Duration.millis(1500)),
-                Effect.catch((err) =>
-                  Effect.succeedSome({ status: 0, headers: {}, body: String(err) }),
-                ),
-              );
-              httpCalled.push(`${endpoint.method} ${endpoint.path}`);
-              if (Option.isSome(res)) {
-                inspectOutput(`http:${endpoint.method}:${endpoint.path}`, res.value);
-              }
+              allHttpKeys.add(`${endpoint.method} ${endpoint.path}`);
             }
           }
-
-          // Standalone LinkThreadHttp peer routes (all 3 routes).
-          const peerRoutes: ReadonlyArray<{
-            readonly route: string;
-            readonly url: string;
-            readonly sse: boolean;
-          }> = [
-            {
-              route: PEER_LINK_THREAD_STREAM_ROUTE,
-              url: `${PEER_LINK_THREAD_STREAM_ROUTE}?thread=${encodeURIComponent(THREAD_ID)}`,
-              sse: true,
-            },
-            {
-              route: PEER_LINK_THREAD_HISTORY_ROUTE,
-              url: `${PEER_LINK_THREAD_HISTORY_ROUTE}?thread=${encodeURIComponent(THREAD_ID)}`,
-              sse: false,
-            },
-            {
-              route: PEER_LINK_THREAD_ITEM_ROUTE,
-              url: `${PEER_LINK_THREAD_ITEM_ROUTE}?thread=${encodeURIComponent(THREAD_ID)}&item=${encodeURIComponent(ITEM_ID)}`,
-              sse: false,
-            },
-          ];
-          for (const peerRoute of peerRoutes) {
-            httpTotal += 1;
-            httpCalled.push(`GET ${peerRoute.route}`);
-            const peerOut = yield* rawHttpClient.get(peerRoute.url).pipe(
-              Effect.flatMap((response) =>
-                peerRoute.sse
-                  ? response.stream.pipe(
-                      Stream.take(1),
-                      Stream.runCollect,
-                      Effect.map((chunks) => Buffer.concat(Array.from(chunks)).toString("utf8")),
-                    )
-                  : response.text,
+          for (const route of registeredHttpRoutes) {
+            const key = `${route.method} ${route.path}`;
+            allHttpKeys.add(key);
+            // POST /mcp is already exercised 170+ times via JSON-RPC above.
+            if (route.path === "/mcp" && route.method === "POST") {
+              httpCalled.add(key);
+              continue;
+            }
+            const method = (route.method === "*" ? "GET" : route.method) as
+              | "GET"
+              | "POST"
+              | "PUT"
+              | "PATCH"
+              | "DELETE";
+            let resolvedPath = route.path
+              .replace(":threadId", THREAD_ID)
+              .replace(":projectId", PROJECT_ID)
+              .replace(":itemId", ITEM_ID);
+            if (route.path.startsWith("/api/peer/")) {
+              resolvedPath = `${resolvedPath}?thread=${encodeURIComponent(THREAD_ID)}&item=${encodeURIComponent(ITEM_ID)}`;
+            }
+            const isStreamRoute = route.path.includes("stream") || route.path === "/mcp";
+            const req = HttpClientRequest.make(method)(resolvedPath).pipe(
+              HttpClientRequest.setHeader(
+                ORCHESTRATION_PROTOCOL_HEADER,
+                ORCHESTRATION_PROTOCOL_VERSION_TEXT,
               ),
-              Effect.timeoutOption(Duration.millis(1500)),
-              Effect.catch((err) => Effect.succeedSome(String(err))),
             );
-            if (Option.isSome(peerOut)) {
-              inspectOutput(`http:peer:${peerRoute.route}`, peerOut.value);
+            const res = yield* rawHttpClient.execute(req).pipe(
+              Effect.flatMap((response) => {
+                const contentType = response.headers["content-type"] ?? "";
+                const readBody =
+                  isStreamRoute || contentType.includes("text/event-stream")
+                    ? response.stream.pipe(
+                        Stream.take(1),
+                        Stream.runCollect,
+                        Effect.map((chunks) => Buffer.concat(Array.from(chunks)).toString("utf8")),
+                      )
+                    : response.text;
+                return readBody.pipe(
+                  Effect.map((body) => ({
+                    status: response.status,
+                    headers: response.headers,
+                    body,
+                  })),
+                );
+              }),
+              Effect.timeoutOption(Duration.millis(1500)),
+              Effect.catch((err) =>
+                Effect.succeedSome({ status: 0, headers: {}, body: String(err) }),
+              ),
+            );
+            httpCalled.add(key);
+            if (Option.isSome(res)) {
+              inspectOutput(`http:${key}`, res.value);
             }
           }
+          assertRegistryCoverage(
+            "http",
+            Array.from(allHttpKeys),
+            httpCalled,
+            UNREACHABLE_HTTP_ROUTES,
+          );
 
           // ── 6. Scan every collected telemetry event and refusal text ──
           for (const entry of capturedTelemetry) {
@@ -1283,14 +1791,17 @@ describe("Gold Standard registry-driven leak audit", () => {
           const auditSummary = {
             rawTablesSeeded: 6,
             mcpAdvertised: advertisedTools.length,
+            mcpCalledTools: mcpCalledNames.size,
             mcpCallsExecuted: mcpCalledCount + 1,
+            mcpExcludedCount: Object.keys(UNREACHABLE_MCP_TOOLS).length,
             mcpSkipped,
             wsRegistryTotal: allWsTags.length,
-            wsCalledCount: wsCalled.length,
-            wsUnreachableByPrefix: Object.fromEntries(wsUnreachableByPrefix),
-            httpRegistryTotal: httpTotal,
-            httpCalledCount: httpCalled.length,
-            httpUnreachableByGroup: Object.fromEntries(httpUnreachableByGroup),
+            wsCalledCount: wsCalled.size,
+            wsExcludedCount: Object.keys(UNREACHABLE_WS_METHODS).length,
+            httpRegistryTotal: allHttpKeys.size,
+            httpRouterRecorded: registeredHttpRoutes.length,
+            httpCalledCount: httpCalled.size,
+            httpExcludedCount: Object.keys(UNREACHABLE_HTTP_ROUTES).length,
             telemetryRecorded: capturedTelemetry.length,
             refusalsCaptured: capturedRefusals.length,
             leaksFound: leaks.length,

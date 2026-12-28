@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { buildGoldStandardStatusBadgeForSettings } from "@t3tools/client-runtime/interaction-mode";
+import { buildGoldStandardStatusBadge } from "@t3tools/client-runtime/interaction-mode";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -22,7 +22,6 @@ interface GoldStandardStatusStripProps {
 /** Compact Gold Standard mode & live verification status strip above the Mobile composer (A3, B15). */
 export function GoldStandardStatusStrip(props: GoldStandardStatusStripProps) {
   const m = useMessages();
-  const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const draftSettings = useComposerDraftSettings(props.threadKey);
   const interactionMode = draftSettings.interactionMode ?? props.threadInteractionMode;
   const result = useAtomValue(
@@ -33,13 +32,13 @@ export function GoldStandardStatusStrip(props: GoldStandardStatusStripProps) {
   );
   const runResult = AsyncResult.getOrElse(result, () => null);
   const run = runResult?.summary ?? null;
-  const badge = buildGoldStandardStatusBadgeForSettings({
+  const badge = buildGoldStandardStatusBadge({
     interactionMode,
     isRunning: props.isRunning,
     hasAssistantReply: props.hasAssistantReply,
     run,
     runStatus: runResult?.status,
-    settings,
+    goldStandardEnabled: runResult !== null && runResult.status !== "off",
   });
   if (!badge.visible) return null;
 

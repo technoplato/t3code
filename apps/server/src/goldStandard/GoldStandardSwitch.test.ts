@@ -43,6 +43,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import { readGoldStandardClientBuildEnabled } from "../../../../packages/client-runtime/src/goldStandardClientBuildGate.prod.ts";
 import * as InteractionModeHelpers from "../../../../packages/client-runtime/src/interactionMode.ts";
 import {
   buildGoldStandardStatusBadge,
@@ -50,9 +51,11 @@ import {
   resolveGoldStandardPromptSubmission,
   resolveUserSendInteractionMode,
 } from "../../../../packages/client-runtime/src/interactionMode.ts";
+import * as GoldStandardBuildGateTestkit from "../../testkit/goldStandardBuildGate.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { resolveInteractionMode } from "../mcp/delegatedTaskModes.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
@@ -73,6 +76,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { decodePendingTask, encodePendingTask } from "../scheduledTasks/webhookDedupe.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Ws from "../ws.ts";
+import { readGoldStandardBuildEnabled as readProdGoldStandardBuildEnabled } from "./goldStandardBuildGate.prod.ts";
 import * as GoldStandardGate from "./GoldStandardGate.ts";
 import * as GoldStandardService from "./GoldStandardService.ts";
 
@@ -689,12 +693,12 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
 
         // M35: absent or failing settings service MUST fail closed even when test build gate is true.
         const noneGate = yield* GoldStandardGate.makeGoldStandardGate(Option.none()).pipe(
-          Effect.provide(GoldStandardGate.GoldStandardBuildGate.layerTest(true)),
+          Effect.provide(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
         );
         assert.strictEqual(yield* noneGate, false);
         const failingGate = yield* GoldStandardGate.makeGoldStandardGate(
           Option.some({ getSettings: Effect.fail("settings-read-failed") }),
-        ).pipe(Effect.provide(GoldStandardGate.GoldStandardBuildGate.layerTest(true)));
+        ).pipe(Effect.provide(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)));
         assert.strictEqual(yield* failingGate, false);
 
         // L08 & L11: GoldStandardGate.ts reads no env/argv nor ships an enabled: true layer.
@@ -763,7 +767,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         const enabledService = yield* GoldStandardService.makeGoldStandardService(dir).pipe(
           Effect.provide(
             ServerSettings.layerTest({ goldStandardEnabled: true }).pipe(
-              Layer.provideMerge(GoldStandardGate.GoldStandardBuildGate.layerTest(true)),
+              Layer.provideMerge(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
             ),
           ),
         );
@@ -1108,14 +1112,14 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           ".vite",
           "coverage",
         ]);
-        const isTestPath = (rel: string) =>
-          /(?:^|\/)(?:__tests__\/|.*\.test\.[cm]?[jt]sx?$|.*\.spec\.[cm]?[jt]sx?$|.*\.testkit\.[cm]?[jt]sx?$)/.test(
+        const isTestOrConfigPath = (rel: string) =>
+          /(?:^|\/)(?:__tests__\/|testkit\/|testUtils\/|testing\/|stories\/|replays\/|benchmarks\/|vite\.config\.[cm]?[jt]s$|.*\.test\.[cm]?[jt]sx?$|.*\.spec\.[cm]?[jt]sx?$|.*\.testkit\.[cm]?[jt]sx?$|.*\.test-support\.[cm]?[jt]sx?$)/.test(
             rel,
           );
         const isSourceFile = (name: string) => /\.[cm]?[jt]sx?$/.test(name);
         const gateSelfRel = "apps/server/src/goldStandard/GoldStandardGate.ts";
         const testImportPattern =
-          /(?:from|import)\s*[(\s]*["'][^"']*(?:__tests__\/[^"']*|\.(?:test|spec)(?:\.[cm]?[jt]sx?)?)["']/;
+          /(?:from|import)\s*[(\s]*["'][^"']*(?:(?:testkit|__tests__|testUtils)\/[^"']*|\.(?:test|spec|testkit|test-support)(?:\.[cm]?[jt]sx?)?)["']/;
         const stack = ["apps", "packages"];
         while (stack.length > 0) {
           const relDir = stack.pop()!;
@@ -1135,15 +1139,16 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
               stack.push(relPath);
               continue;
             }
-            if (!isSourceFile(entry) || isTestPath(relPath) || relPath === gateSelfRel) continue;
+            if (!isSourceFile(entry) || isTestOrConfigPath(relPath) || relPath === gateSelfRel) {
+              continue;
+            }
             const text = yield* fs.readFileString(absPath).pipe(Effect.orElseSucceed(() => ""));
             const touchesGateBypass =
               text.includes("GoldStandardBuildGate") ||
               text.includes("t3/goldStandard/GoldStandardGate") ||
+              text.includes("withGoldStandardClientBuildEnabled") ||
               (text.includes("GoldStandard") && text.includes("BuildGate")) ||
-              /(?:GoldStandardBuildGate|GoldStandardGate)\s*\.\s*layerTest|\[[^\]]+\]\s*!?\.\s*layerTest/.test(
-                text,
-              ) ||
+              /\blayerTest\b/.test(text) ||
               testImportPattern.test(text);
             if (touchesGateBypass) {
               offenders.push(relPath);
@@ -1151,6 +1156,53 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
           }
         }
         assert.deepStrictEqual(offenders, []);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "shipping gate modules expose zero test-only override layers and build/lint guards stay active (W-C, W-D, G08)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const repoRoot = path.resolve(import.meta.dirname, "../../../..");
+
+        // W-C (W2): Object.values(GoldStandardGate) exposes no layerTest or GoldStandardBuildGate.
+        for (const exported of Object.values(GoldStandardGate)) {
+          const rec = exported as { readonly layerTest?: unknown } | null | undefined;
+          assert.strictEqual(typeof rec?.layerTest, "undefined");
+        }
+        assert.strictEqual(
+          "GoldStandardBuildGate" in (GoldStandardGate as Record<string, unknown>),
+          false,
+        );
+
+        // Shipping prod readers unconditionally return false even if the testkit layer is provided.
+        assert.strictEqual(
+          yield* readProdGoldStandardBuildEnabled(GoldStandardGate.GOLD_STANDARD_BUILD_ENABLED).pipe(
+            Effect.provide(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
+          ),
+          false,
+        );
+        assert.strictEqual(InteractionModeHelpers.GOLD_STANDARD_CLIENT_BUILD_ENABLED, false);
+        assert.strictEqual(
+          readGoldStandardClientBuildEnabled(
+            InteractionModeHelpers.GOLD_STANDARD_CLIENT_BUILD_ENABLED,
+          ),
+          false,
+        );
+
+        // Guard verification: removing the oxlint rule or pack plugin breaks this test immediately.
+        const rootViteConfig = yield* fs.readFileString(path.join(repoRoot, "vite.config.ts"));
+        assert.include(rootViteConfig, '"t3code/no-test-imports-in-shipping": "error"');
+        const serverViteConfig = yield* fs.readFileString(
+          path.join(repoRoot, "apps/server/vite.config.ts"),
+        );
+        assert.include(serverViteConfig, 'name: "t3code:forbid-gold-standard-test-gate"');
+
+        // W-F (G08): delegated children of a gold-standard parent inherit "default", never "gold-standard".
+        assert.strictEqual(yield* resolveInteractionMode("gold-standard", undefined), "default");
+        assert.strictEqual(yield* resolveInteractionMode("gold-standard", "inherit"), "default");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -1254,7 +1306,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         }).pipe(
           Effect.provide(
             ServerSettings.layerTest({ goldStandardEnabled: false }).pipe(
-              Layer.provideMerge(GoldStandardGate.GoldStandardBuildGate.layerTest(true)),
+              Layer.provideMerge(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
             ),
           ),
         );
@@ -1271,7 +1323,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         }).pipe(
           Effect.provide(
             ServerSettings.layerTest({ goldStandardEnabled: true }).pipe(
-              Layer.provideMerge(GoldStandardGate.GoldStandardBuildGate.layerTest(true)),
+              Layer.provideMerge(GoldStandardBuildGateTestkit.GoldStandardBuildGate.layerTest(true)),
             ),
           ),
         );

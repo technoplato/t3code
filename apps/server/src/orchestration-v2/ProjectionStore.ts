@@ -3172,30 +3172,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const digests = yield* Digest.Digest;
     const storedModes = yield* GoldStandardGate.makeStoredInteractionModeCodec;
     const rawGoldThreadIds = new Set<ThreadId>();
-    const trackRawThread = (thread: OrchestrationV2AppThread) => {
-      if (thread.interactionMode === "gold-standard") rawGoldThreadIds.add(thread.id);
-      else rawGoldThreadIds.delete(thread.id);
-      return storedModes.maskThread(thread);
+    const trackRawThread = (thread: OrchestrationV2AppThread, rawColumnMode?: string) => {
+      if (thread.interactionMode === "gold-standard" || rawColumnMode === "gold-standard") {
+        rawGoldThreadIds.add(thread.id);
+        return storedModes.maskThread(thread);
+      }
+      if (rawGoldThreadIds.size > 0) rawGoldThreadIds.delete(thread.id);
+      return thread;
     };
     const decodeThreadPayload = (json: string) =>
-      json.includes("gold-standard") || rawGoldThreadIds.size > 0
-        ? decodeThreadPayloadRaw(json).pipe(Effect.map(trackRawThread))
-        : decodeThreadPayloadRaw(json);
+      decodeThreadPayloadRaw(json).pipe(Effect.map(trackRawThread));
     const decodeThreadRow = (row: ThreadPayloadRow) =>
       decodeThreadPayloadRaw(row.payload_json).pipe(
         Effect.map((thread) =>
-          overlayThreadUpdatedAt(
-            rawGoldThreadIds.size > 0 || thread.interactionMode === "gold-standard"
-              ? trackRawThread(thread)
-              : thread,
-            row.updated_at,
-          ),
+          overlayThreadUpdatedAt(trackRawThread(thread, row.interaction_mode), row.updated_at),
         ),
       );
     const decodeRunAttemptPayload = (json: string) =>
-      json.includes("gold-standard")
-        ? decodeRunAttemptPayloadRaw(json).pipe(Effect.map(storedModes.maskAttempt))
-        : decodeRunAttemptPayloadRaw(json);
+      decodeRunAttemptPayloadRaw(json).pipe(Effect.map(storedModes.maskAttempt));
     const hasRawStoredGoldStandardMode = (threadId: ThreadId) =>
       Effect.sync(() => rawGoldThreadIds.has(threadId));
 

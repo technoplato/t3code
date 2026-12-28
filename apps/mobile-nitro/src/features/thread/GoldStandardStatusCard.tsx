@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { buildGoldStandardStatusBadgeForSettings } from "@t3tools/client-runtime/interaction-mode";
+import { buildGoldStandardStatusBadge } from "@t3tools/client-runtime/interaction-mode";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -23,7 +23,6 @@ interface GoldStandardStatusCardProps {
 export function GoldStandardStatusCard(props: GoldStandardStatusCardProps) {
   const m = useMessages();
   const theme = useTheme();
-  const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.threadRef.environmentId));
   const draftMode = useAtomValue(composerSettingsAtom(props.threadRef)).interactionMode;
   const interactionMode = draftMode ?? props.shellInteractionMode;
   const result = useAtomValue(
@@ -34,13 +33,13 @@ export function GoldStandardStatusCard(props: GoldStandardStatusCardProps) {
   );
   const runResult = AsyncResult.getOrElse(result, () => null);
   const run = runResult?.summary ?? null;
-  const badge = buildGoldStandardStatusBadgeForSettings({
+  const badge = buildGoldStandardStatusBadge({
     interactionMode,
     isRunning: props.isRunning,
     hasAssistantReply: props.hasAssistantReply,
     run,
     runStatus: runResult?.status,
-    settings,
+    goldStandardEnabled: runResult !== null && runResult.status !== "off",
   });
   if (!badge.visible) return null;
 
