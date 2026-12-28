@@ -7910,3 +7910,181 @@ it.effect(
       }).pipe(Effect.provide(layer));
     }),
 );
+
+// ---- Review attack tests for #4313 stage 1, reviewer fable3. Scratch branch only, never merge.
+// A passing test means the attack failed. Lines starting SR4313F3 are evidence.
+const sr4313f3Evidence = (label: string, value: unknown) => {
+  console.log(`SR4313F3 ${label} ${JSON.stringify(value)}`);
+};
+
+it.layer(Layer.fresh(layerGoldStandardSettingOnlyTest))("SR4313F3 stored value (#4313 stage 1)", (it) => {
+  const seedThread = (threadId: ThreadId, interactionMode: "default" | "gold-standard") =>
+    Effect.gen(function* () {
+      const events = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const thread = {
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        id: threadId,
+        projectId: queueResumeDisabledInstanceProjectId,
+        title: "SR4313F3 stored before this build",
+        providerInstanceId: modelSelection.instanceId,
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode,
+        branch: null,
+        worktreePath: process.cwd(),
+        activeProviderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        deletedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+      };
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:seed-created`),
+            type: "thread.created",
+            threadId,
+            providerInstanceId: modelSelection.instanceId,
+            occurredAt: now,
+            payload: thread,
+          },
+        ],
+      });
+      return thread;
+    });
+
+  it.effect("SR4313F3 B1 what a client is handed for a thread stored in the mode", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("sr4313f3-b1-stored-gold");
+      yield* seedThread(threadId, "gold-standard");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const shell = yield* orchestrator.getThreadShell(threadId);
+      const snapshot = yield* orchestrator.getShellSnapshot();
+      const inSnapshot = JSON.stringify(snapshot).includes('"interactionMode":"gold-standard"');
+      sr4313f3Evidence("B1 getThreadProjection thread.interactionMode", projection.thread.interactionMode);
+      sr4313f3Evidence("B1 getThreadShell interactionMode", shell?.interactionMode ?? null);
+      sr4313f3Evidence("B1 getShellSnapshot carries the mode", inSnapshot);
+      assert.notEqual(projection.thread.interactionMode, "gold-standard");
+      assert.notEqual(shell?.interactionMode, "gold-standard");
+      assert.isFalse(inSnapshot);
+    }),
+  );
+
+  it.effect("SR4313F3 B2 a stale copy written after the first sanitized copy", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("sr4313f3-b2-stale-copy");
+      yield* seedThread(threadId, "gold-standard");
+      const staleRead = (yield* orchestrator.getThreadProjection(threadId)).thread;
+      sr4313f3Evidence("B2 both writers read", staleRead.interactionMode);
+      const copy = (id: string, title: string) => ({
+        id: EventId.make(`${threadId}:${id}`),
+        type: "thread.metadata-updated" as const,
+        threadId,
+        providerInstanceId: modelSelection.instanceId,
+        occurredAt: now,
+        payload: { ...staleRead, title, updatedAt: now },
+      });
+      yield* events.write({ events: [copy("copy-1", "first writer")] });
+      const afterFirst = (yield* orchestrator.getThreadProjection(threadId)).thread.interactionMode;
+      yield* events.write({ events: [copy("copy-2", "second writer, stale read")] });
+      const afterSecond = (yield* orchestrator.getThreadProjection(threadId)).thread.interactionMode;
+      const rows = yield* sql<{ readonly event_id: string; readonly mode: string | null }>`
+        SELECT event_id, json_extract(payload_json, '$.interactionMode') AS mode
+        FROM orchestration_events
+        WHERE stream_id = ${threadId}
+        ORDER BY rowid
+      `;
+      sr4313f3Evidence("B2 stored after first copy", afterFirst);
+      sr4313f3Evidence("B2 stored after second (stale) copy", afterSecond);
+      sr4313f3Evidence("B2 event log", rows);
+      assert.equal(afterFirst, "default");
+      assert.equal(afterSecond, "default");
+      assert.deepEqual(
+        rows.filter((row) => row.event_id !== `${threadId}:seed-created` && row.mode === "gold-standard"),
+        [],
+      );
+    }),
+  );
+
+  it.effect("SR4313F3 B3 a copy event carrying the mode onto a thread never stored in it", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("sr4313f3-b3-default-thread");
+      const thread = yield* seedThread(threadId, "default");
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:copy-gold`),
+            type: "thread.metadata-updated",
+            threadId,
+            providerInstanceId: modelSelection.instanceId,
+            occurredAt: now,
+            payload: { ...thread, interactionMode: "gold-standard" as const, updatedAt: now },
+          },
+        ],
+      });
+      const stored = (yield* orchestrator.getThreadProjection(threadId)).thread.interactionMode;
+      sr4313f3Evidence("B3 stored after a gold copy onto a default thread", stored);
+      assert.equal(stored, "default");
+    }),
+  );
+
+  it.effect("SR4313F3 B4 a turn on a thread stored in the mode, and its fork", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("sr4313f3-b4-turn");
+      yield* seedThread(threadId, "gold-standard");
+      const sent = yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:send`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:msg`),
+          text: "Run this turn in the stored mode.",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "start_immediately" },
+        } as never)
+        .pipe(Effect.exit);
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      sr4313f3Evidence("B4 dispatch exit", sent._tag);
+      sr4313f3Evidence("B4 thread mode after the turn", after.thread.interactionMode);
+      sr4313f3Evidence(
+        "B4 attempts startedModes",
+        after.attempts.map((attempt) => attempt.startedModes?.interactionMode ?? null),
+      );
+      sr4313f3Evidence(
+        "B4 notices",
+        after.turnItems.filter((item) => item.type === "system_notice").map((item) => item.message),
+      );
+      const written = yield* sql<{ readonly event_type: string }>`
+        SELECT event_type FROM orchestration_events
+        WHERE stream_id = ${threadId}
+          AND event_id != ${`${threadId}:seed-created`}
+          AND payload_json LIKE '%"interactionMode":"gold-standard"%'
+      `;
+      sr4313f3Evidence("B4 events after the seed that name the mode", written);
+      assert.notEqual(after.thread.interactionMode, "gold-standard");
+      assert.isFalse(
+        after.attempts.some((attempt) => attempt.startedModes?.interactionMode === "gold-standard"),
+      );
+      assert.deepEqual(written, []);
+    }),
+  );
+});
