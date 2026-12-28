@@ -1,0 +1,17 @@
+install-exit=0
+BASELINE exit=0 total=177 failing=0 :: GoldStandardSwitch.test.ts runtimeLayer.test.ts AgentContextBudget.test.ts ScheduledTaskService.test.ts ThreadImportService.test.ts LegacyV1ThreadImporter.test.ts SubagentProjection.test.ts GoldStandardService.test.ts GoldStandardRunner.test.ts GoldStandardPass3Exploits.test.ts RuntimePolicy.test.ts
+    Tests  177 passed (177)
+MUT L05 RED exit=1 newly-failing=2 :: gate taken out: real settings service hands out the stored value :: apps/server/src/serverSettings.ts
+    Tests  2 failed | 175 passed (177)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) ignores hand-edited settings.json, managed policy locks, and layerTest true while compiled build gate is off
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) running settings file watcher never emits goldStandardEnabled true after a hand edit while build gate is off
+MUT L06 RED exit=1 newly-failing=1 :: gate taken out: readServerSettingsFromDisk hands out the stored value :: apps/server/src/serverSettings.ts
+    Tests  1 failed | 176 passed (177)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) ignores hand-edited settings.json, managed policy locks, and layerTest true while compiled build gate is off
+MUT L07 RED exit=1 newly-failing=1 :: gate taken out: test settings service hands out the stored value :: apps/server/src/serverSettings.ts
+    Tests  1 failed | 176 passed (177)
+    fails: GoldStandardSwitch.test.ts > Gold Standard server switch — off by default (#4313) ignores hand-edited settings.json, managed policy locks, and layerTest true while compiled build gate is off
+MUT L08 GREEN exit=0 newly-failing=0 :: gate taken out: the build reader also takes an environment variable :: apps/server/src/goldStandard/GoldStandardGate.ts
+    Tests  177 passed (177)
+RESTORED
+DONE (red lines above are the expected result of taking a gate out)
