@@ -1,0 +1,24 @@
+{
+ "schema_version": 1,
+ "run_id": "cb-20261228-022323-f2b2d9",
+ "thread_id": "mcp:37b1f767-f729-4e53-a26a-724e95bd0db4",
+ "event": "finished",
+ "status": "passed",
+ "ok": true,
+ "repo": "technoplato/t3code",
+ "branch": "fix/gold-standard-switch-stage1-4313",
+ "commit": "687ab5cec9873fbbe993c70ae45510c20e973eb8",
+ "command": "pnpm exec vp test run apps/mobile/src/features/threads/new-task-flow-provider.test.tsx apps/mobile/src/state/thread-task-permissions.test.ts",
+ "exit_code": 0,
+ "duration_s": 6.81,
+ "summary": "PASS: 2 test files, 26 tests passed, 0 failed. Dependencies installed first (root and mobile workspaces only), not counted in duration.",
+ "tail_lines": [
+  "note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.",
+  " RUN  v5.1.2 /home/user/t3code",
+  " Test Files  2 passed (2)",
+  "      Tests  26 passed (26)",
+  "   Start at  02:25:06",
+  "   Duration  5.90s (transform 82%, import 12%, environment 3%, tests 1%, setup 1%)"
+ ],
+ "timestamp": "2026-12-28T02:25:26Z"
+}
