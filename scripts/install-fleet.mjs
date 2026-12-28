@@ -33,6 +33,7 @@ import {
   restartInstalledMacApp,
   scheduleDetachedMacAppRestart,
 } from "./lib/mac-app-restart.mjs";
+import { ensurePatchedPackages, isIosProjectStale } from "./lib/patched-packages.mjs";
 
 const repoRoot = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const mobileRoot = NodePath.join(repoRoot, "apps", "mobile");
@@ -846,7 +847,12 @@ function buildMobileIosRelease({
   const workspacePath = NodePath.join(mobileIosRoot, "T3Code.xcworkspace");
   const pbxprojPath = NodePath.join(mobileIosRoot, "T3Code.xcodeproj", "project.pbxproj");
 
-  if (cleanPrebuild || !NodeFS.existsSync(workspacePath)) {
+  ensurePatchedPackages(repoRoot);
+  if (
+    cleanPrebuild ||
+    !NodeFS.existsSync(workspacePath) ||
+    isIosProjectStale(repoRoot, mobileIosRoot)
+  ) {
     console.log("[fleet] Running Expo iOS prebuild + pod install...");
     const prebuildEnv = {
       ...process.env,

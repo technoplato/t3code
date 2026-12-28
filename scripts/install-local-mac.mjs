@@ -15,6 +15,7 @@ import {
   restartInstalledMacApp,
   scheduleDetachedMacAppRestart,
 } from "./lib/mac-app-restart.mjs";
+import { ensurePatchedPackages } from "./lib/patched-packages.mjs";
 
 const cliArgs = process.argv.slice(2);
 const repoRoot = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
@@ -217,6 +218,7 @@ function hasM5q() {
 }
 
 if (!skipBuild) {
+  ensurePatchedPackages(repoRoot);
   const desktopBuildArgs = [
     "scripts/build-desktop-artifact.ts",
     "--platform",
