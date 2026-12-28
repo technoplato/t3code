@@ -151,6 +151,34 @@ case "$what" in
     echo "SR check tail:"
     printf '%s\n' "$clean" | tail -n 40 | cut -c1-260
     ;;
+  checklist)
+    timeout --signal=KILL 2400 pnpm exec effect-tsgo vp check > "$out/check.log" 2>&1
+    echo "SR checklist exit=$?"
+    python3 - "$out/check.log" <<'PY'
+import re, sys
+text = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[1], errors="replace").read())
+lines = text.split("\n")
+found = [l.strip() for l in lines if re.search(r"Found \d+ errors?", l)]
+print("SR checklist found:", found[-1] if found else "none")
+rows = []
+rule = None
+for l in lines:
+    m = re.match(r"^\s*\S\s+([A-Za-z0-9_-]+\([^)]+\)):\s*(.*)$", l)
+    if m:
+        rule = (m.group(1), m.group(2)[:70])
+        continue
+    m = re.match(r"^\s*,-\[([^\]]+)\]", l)
+    if m and rule:
+        loc = m.group(1)
+        f = re.sub(r":\d+:\d+$", "", loc)
+        rows.append((rule[0], f, loc, rule[1]))
+        rule = None
+print("SR checklist rows=%d" % len(rows))
+for r in sorted(rows):
+    kind = "TYPE" if re.search(r"\(TS\d+\)", r[0]) else "LINT"
+    print("SRC %s %s %s :: %s" % (kind, r[0], r[2], r[3]))
+PY
+    ;;
   *)
     echo "usage: suite.sh focused | server <i/n> | mobile | extra | check"
     exit 2
