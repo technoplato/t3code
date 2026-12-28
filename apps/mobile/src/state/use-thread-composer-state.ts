@@ -85,7 +85,6 @@ import {
 import { selectPendingAcknowledgedMessages } from "../features/threads/pending-thread-feed";
 import { threadAllowsProviderSwitch } from "./thread-provider-switching";
 import { appAtomRegistry } from "./atom-registry";
-import { serverEnvironment } from "./server";
 import type { SideChatMessage } from "../features/threads/useStartSideChat";
 import {
   composerAttachmentUploadBlockReason,
@@ -110,6 +109,7 @@ import {
   useComposerDraftSettings,
 } from "./use-composer-drafts";
 import {
+  isGoldStandardFeatureEnabled,
   resolveGoldStandardPromptSubmission,
   resolveUserSendInteractionMode,
 } from "@t3tools/client-runtime/interaction-mode";
@@ -784,9 +784,7 @@ export function useThreadComposerState(input: {
       return null;
     }
 
-    const goldStandardEnabled = appAtomRegistry.get(
-      serverEnvironment.goldStandardEnabledAtom(thread.environmentId),
-    );
+    const goldStandardEnabled = isGoldStandardFeatureEnabled(serverConfig?.settings);
     const goldSubmission =
       beforeDispatch === undefined
         ? resolveGoldStandardPromptSubmission({

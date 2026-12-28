@@ -53,6 +53,7 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GoldStandardGate from "./GoldStandardGate.ts";
 import * as GoldStandardRunner from "./GoldStandardRunner.ts";
 
 const decodeRunStateJson = Schema.decodeUnknownSync(Schema.fromJsonString(GoldStandardRunState));
@@ -193,8 +194,6 @@ export interface GoldStandardServiceOptions {
   readonly verifyWitnessThread?: WitnessThreadLookup | undefined;
   readonly runner?: GoldStandardRunner.GoldStandardRunnerShape | undefined;
   readonly maxReceiptLagSeconds?: number | undefined;
-  /** Explicit override for unit tests; production derives exclusively from ServerSettings.goldStandardEnabled. */
-  readonly enabled?: boolean | undefined;
 }
 
 export interface GoldStandardServiceShape {
@@ -311,16 +310,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     options?.maxReceiptLagSeconds ?? DEFAULT_MAX_RECEIPT_LAG_SECONDS,
   );
 
-  // Fail closed: off by default unless server setting `goldStandardEnabled` is explicitly true.
-  const isGoldStandardEnabled =
-    options?.enabled !== undefined
-      ? Effect.succeed(options.enabled)
-      : Option.isSome(settingsOption)
-        ? settingsOption.value.getSettings.pipe(
-            Effect.map((settings) => settings.goldStandardEnabled === true),
-            Effect.orElseSucceed(() => false),
-          )
-        : Effect.succeed(false);
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(settingsOption);
 
   const requireGoldStandardEnabled: Effect.Effect<void, OrchestratorMcpFailure> = Effect.flatMap(
     isGoldStandardEnabled,

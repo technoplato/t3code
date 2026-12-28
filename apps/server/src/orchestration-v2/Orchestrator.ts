@@ -297,6 +297,7 @@ import {
 import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
@@ -2081,6 +2082,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
+    Option.some(serverSettings),
+  );
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -5108,7 +5112,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.group !== undefined && settings.threadGroupsEnabled ? command.group : undefined;
     // Never persist "gold-standard" while the server switch is off.
     const goldStandardDowngraded =
-      !settings.goldStandardEnabled && command.interactionMode === "gold-standard";
+      command.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled);
     const effectiveInteractionMode = goldStandardDowngraded ? "default" : command.interactionMode;
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
@@ -6283,7 +6287,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.type === "thread.interaction-mode.set" &&
       command.interactionMode === "gold-standard" &&
-      !(yield* serverSettings.getSettings.pipe(Effect.orDie)).goldStandardEnabled
+      !(yield* isGoldStandardEnabled)
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -7633,7 +7637,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(mapDispatchError(command));
     // Never write "gold-standard" onto a forked thread while the server switch is off.
     const targetThread: OrchestrationV2AppThread =
-      !forkSettings.goldStandardEnabled && plannedTargetThread.interactionMode === "gold-standard"
+      plannedTargetThread.interactionMode === "gold-standard" && !(yield* isGoldStandardEnabled)
         ? { ...plannedTargetThread, interactionMode: "default" }
         : plannedTargetThread;
 
@@ -8866,8 +8870,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
-    const dispatchGoldStandardEnabled =
-      (yield* serverSettings.getSettings.pipe(Effect.orDie)).goldStandardEnabled === true;
+    const dispatchGoldStandardEnabled = yield* isGoldStandardEnabled;
     const goldStandardDowngraded =
       !dispatchGoldStandardEnabled &&
       (projection.thread.interactionMode === "gold-standard" ||
@@ -12121,8 +12124,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.title === undefined ? {} : { title: command.title }),
         ordinal: (yield* subagentCount(command.parentThreadId)) + 1,
       });
-      const delegateGoldEnabled =
-        (yield* serverSettings.getSettings.pipe(Effect.orDie)).goldStandardEnabled === true;
+      const delegateGoldEnabled = yield* isGoldStandardEnabled;
       const childThread: OrchestrationV2AppThread = {
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,

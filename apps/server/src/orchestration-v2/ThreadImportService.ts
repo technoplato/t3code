@@ -26,6 +26,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
@@ -120,12 +121,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const crypto = yield* Digest.Digest;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-  const isGoldStandardEnabled = Option.isSome(serverSettings)
-    ? serverSettings.value.getSettings.pipe(
-        Effect.map((settings) => settings.goldStandardEnabled === true),
-        Effect.orElseSucceed(() => false),
-      )
-    : Effect.succeed(false);
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(serverSettings);
   const imports = yield* KeyedLock.make<ThreadId>();
 
   const historyEvents = (

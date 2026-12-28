@@ -37,6 +37,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as EventSink from "../EventSink.ts";
+import * as GoldStandardGate from "../../goldStandard/GoldStandardGate.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 
@@ -358,12 +359,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const eventSink = yield* EventSink.EventSinkV2;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-  const isGoldStandardEnabled = Option.isSome(serverSettings)
-    ? serverSettings.value.getSettings.pipe(
-        Effect.map((settings) => settings.goldStandardEnabled === true),
-        Effect.orElseSucceed(() => false),
-      )
-    : Effect.succeed(false);
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(serverSettings);
   const transcriptImports = yield* KeyedLock.make<ThreadId>();
 
   // The sink commits the message and turn item together. A reservation can survive a

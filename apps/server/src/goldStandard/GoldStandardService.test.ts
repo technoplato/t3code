@@ -5,11 +5,21 @@ import type { DecisionRouteVote, ScoutReport } from "@t3tools/contracts/goldStan
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as GoldStandardGate from "./GoldStandardGate.ts";
 import * as GoldStandardRunner from "./GoldStandardRunner.ts";
 import * as GoldStandardService from "./GoldStandardService.ts";
+
+const layerGoldStandardTest = Layer.mergeAll(
+  NodeServices.layer,
+  ServerSettings.layerTest({ goldStandardEnabled: true }).pipe(
+    Layer.provideMerge(GoldStandardGate.GoldStandardBuildGate.layerTest(true)),
+  ),
+);
 
 const NOW = IsoDateTime.make("2026-12-27T19:00:00.000Z");
 
@@ -181,7 +191,6 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-runner-" });
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
           runner: makeFakeRunner({ failFirstRoot: true }),
-          enabled: true,
         });
 
         const init = yield* service.init(SCOPE, {
@@ -267,15 +276,13 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         assert.isAtLeast(receiptLines.length, 6);
 
         // Fresh service reloads from disk AND serves getForThread for WS clients (A3)
-        const reloaded = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
-          enabled: true,
-        });
+        const reloaded = yield* GoldStandardService.makeGoldStandardService(tmpDir);
         const status = yield* reloaded.status(SCOPE, { runId: "gs-e2e" });
         assert.strictEqual(status.run.phase, "verified");
         const wsSummary = yield* reloaded.getForThread(SCOPE.thread!.threadId);
         assert.strictEqual(wsSummary.summary?.verified, true);
         assert.strictEqual(wsSummary.summary?.verifiedCells, 3);
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerGoldStandardTest)),
   );
 
   it.effect(
@@ -286,7 +293,6 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-scope-" });
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
           runner: makeFakeRunner(),
-          enabled: true,
         });
         const otherScope: McpInvocationScope = {
           ...SCOPE,
@@ -325,9 +331,7 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
         assert.strictEqual(forgeDenied.code, "capability_denied");
 
         // Fresh instance reloads x:y and x_y without filename collision (B13)
-        const reloaded = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
-          enabled: true,
-        });
+        const reloaded = yield* GoldStandardService.makeGoldStandardService(tmpDir);
         const colon = yield* reloaded.status(SCOPE, { runId: "x:y" });
         const underscore = yield* reloaded.status(otherScope, { runId: "x_y" });
         assert.strictEqual(colon.run.cells["cell:root"]?.claim, "Colon run");
@@ -362,6 +366,6 @@ describe("GoldStandardService (T3-driven runner, ownership, receipts, WS summari
           picked.map((m) => m.model),
           ["claude-fable-5-2", "gemini-4-carbon", "gemini-4-neon"],
         );
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerGoldStandardTest)),
   );
 });

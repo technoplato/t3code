@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
@@ -143,6 +144,9 @@ export const layerFromProjectStore: Layer.Layer<
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
+      Option.some(serverSettings),
+    );
     const { managedPolicy } = serverSettings;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
     return RuntimePolicyV2.of({
@@ -178,10 +182,7 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
-        const goldStandardEnabled = yield* serverSettings.getSettings.pipe(
-          Effect.map((settings) => settings.goldStandardEnabled === true),
-          Effect.orElseSucceed(() => false),
-        );
+        const goldStandardEnabled = yield* isGoldStandardEnabled;
         const effectiveInteractionMode =
           input.thread.interactionMode === "gold-standard" && !goldStandardEnabled
             ? ("default" as const)

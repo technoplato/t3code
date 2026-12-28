@@ -63,6 +63,7 @@ import {
   isModelSelectionProviderEnabled,
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
+import * as GoldStandardGate from "./goldStandard/GoldStandardGate.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
@@ -467,7 +468,18 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const writeSemaphore = yield* Semaphore.make(1);
-  const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
+  const buildEnabled = yield* GoldStandardGate.isGoldStandardBuildEnabled;
+  const toEffectiveTest = (settings: ServerSettings): ServerSettings => {
+    const resolved = resolveTextGenerationProvider(settings);
+    return {
+      ...resolved,
+      goldStandardEnabled: GoldStandardGate.isGoldStandardEnabledForSettings(
+        resolved,
+        buildEnabled,
+      ),
+    };
+  };
+  const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(toEffectiveTest));
 
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
@@ -476,11 +488,11 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const current = yield* Ref.get(currentSettingsRef);
-        if (guard && !guard(current)) return resolveTextGenerationProvider(current);
+        if (guard && !guard(current)) return toEffectiveTest(current);
         return yield* update(current).pipe(
           Effect.flatMap(normalizeServerSettings),
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
-          Effect.map(resolveTextGenerationProvider),
+          Effect.map(toEffectiveTest),
           Effect.tap((resolved) => PubSub.publish(changesPubSub, resolved)),
         );
       }),
@@ -582,7 +594,12 @@ export const readServerSettingsFromDisk = Effect.gen(function* () {
       ),
     ),
   );
-  return managed.applyLocks(settings);
+  const buildEnabled = yield* GoldStandardGate.isGoldStandardBuildEnabled;
+  const locked = managed.applyLocks(settings);
+  return {
+    ...locked,
+    goldStandardEnabled: GoldStandardGate.isGoldStandardEnabledForSettings(locked, buildEnabled),
+  };
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 
 type ServerSettingsFileReport =
@@ -1183,12 +1200,21 @@ const make = Effect.gen(function* () {
     providers: managedProviders,
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
-  // Locks are laid over every settings value that leaves this service, never persisted.
-  const toEffective = (settings: ServerSettings) =>
-    resolveTextGenerationProvider(
+  const goldStandardBuildEnabled = yield* GoldStandardGate.isGoldStandardBuildEnabled;
+  // Locks and build gates are laid over every settings value leaving this service, never persisted.
+  const toEffective = (settings: ServerSettings): ServerSettings => {
+    const resolved = resolveTextGenerationProvider(
       managedProviders.applyLimits(managed.applyLocks(settings)),
       managedProviders.isDriverAllowed,
     );
+    return {
+      ...resolved,
+      goldStandardEnabled: GoldStandardGate.isGoldStandardEnabledForSettings(
+        resolved,
+        goldStandardBuildEnabled,
+      ),
+    };
+  };
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();

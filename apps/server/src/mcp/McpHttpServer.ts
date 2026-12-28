@@ -43,6 +43,7 @@ import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
@@ -346,20 +347,24 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     { error: "linked_environments_off", message: linksDisabled },
     { status: 403, headers: { "cache-control": "no-store" } },
   );
-  const settingsFlags = serverSettings.getSettings.pipe(
-    Effect.map((settings) => ({
-      agentFeedback: settings.agentFeedback.mode,
-      workflows: settings.workflowsEnabled,
-      threadGroups: settings.threadGroupsEnabled,
-      goldStandard: settings.goldStandardEnabled,
-    })),
-    Effect.orElseSucceed(() => ({
-      agentFeedback: "off" as const,
-      workflows: false,
-      threadGroups: false,
-      goldStandard: false,
-    })),
+  const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(
+    Option.some(serverSettings),
   );
+  const settingsFlags = Effect.all({
+    base: serverSettings.getSettings.pipe(
+      Effect.map((settings) => ({
+        agentFeedback: settings.agentFeedback.mode,
+        workflows: settings.workflowsEnabled,
+        threadGroups: settings.threadGroupsEnabled,
+      })),
+      Effect.orElseSucceed(() => ({
+        agentFeedback: "off" as const,
+        workflows: false,
+        threadGroups: false,
+      })),
+    ),
+    goldStandard: isGoldStandardEnabled,
+  }).pipe(Effect.map(({ base, goldStandard }) => ({ ...base, goldStandard })));
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
@@ -1684,16 +1689,12 @@ const layerScribeTailToolkit = toolkitRegistration(
   ScribeTailHandlers.layer,
 ).pipe(Layer.provide(ScribeTailService.layer.pipe(Layer.provide(OrchestratorMcpService.layer))));
 
-// Server-only kill switch: register zero Gold Standard MCP tools while goldStandardEnabled is off.
+// Server-only two-key kill switch: register zero Gold Standard MCP tools while disabled.
 const layerGoldStandardToolkit = Layer.unwrap(
   Effect.gen(function* () {
     const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-    const enabled = Option.isSome(settings)
-      ? yield* settings.value.getSettings.pipe(
-          Effect.map((current) => current.goldStandardEnabled === true),
-          Effect.orElseSucceed(() => false),
-        )
-      : false;
+    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(settings);
+    const enabled = yield* isGoldStandardEnabled;
     return enabled
       ? toolkitRegistration(GoldStandardToolkit, GoldStandardHandlers.layer)
       : Layer.empty;

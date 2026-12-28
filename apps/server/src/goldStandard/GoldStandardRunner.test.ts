@@ -37,8 +37,17 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import { GoldStandardToolkit } from "../mcp/toolkits/goldStandard/tools.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as GoldStandardGate from "./GoldStandardGate.ts";
 import * as GoldStandardRunner from "./GoldStandardRunner.ts";
 import * as GoldStandardService from "./GoldStandardService.ts";
+
+const layerGoldStandardTest = Layer.mergeAll(
+  NodeServices.layer,
+  ServerSettings.layerTest({ goldStandardEnabled: true }).pipe(
+    Layer.provideMerge(GoldStandardGate.GoldStandardBuildGate.layerTest(true)),
+  ),
+);
 
 const NOW = IsoDateTime.make("2026-12-27T21:00:00.000Z");
 const PARENT_THREAD_ID = ThreadId.make("thread:gold-runner-parent");
@@ -398,7 +407,6 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
           runner,
-          enabled: true,
         });
 
         yield* service.init(SCOPE, { runId: "s1-silent", rootClaim: "Complete A, B, C" });
@@ -422,7 +430,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
             (r) => !r.composite && !r.constituentA && !r.constituentB,
           ),
         );
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerGoldStandardTest)),
   );
 
   it.effect(
@@ -437,7 +445,6 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
           runner,
-          enabled: true,
         });
 
         yield* service.init(SCOPE, { runId: "s2-inject", rootClaim: "Complete A, B, C" });
@@ -464,7 +471,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         });
         assert.strictEqual(evaluated.verdict._tag, "MitosisRequired");
         assert.strictEqual(evaluated.summary.verified, false);
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerGoldStandardTest)),
   );
 
   it.effect(
@@ -520,7 +527,6 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
           runner,
-          enabled: true,
         });
 
         yield* service.init(SCOPE, { runId: "s8-quote", rootClaim: "Complete A, B, C" });
@@ -540,7 +546,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           const dataIdx = child.prompt.indexOf("\n<candidate_data>\n");
           assert.isAbove(dataIdx, instrIdx);
         }
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerGoldStandardTest)),
   );
 
   it.effect(
@@ -563,9 +569,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         assert.notInclude(toolFields, "receipts");
 
         // Without a live T3 runner, service refuses understand, evaluate, and audit (no self-certification)
-        const serviceNoRunner = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
-          enabled: true,
-        });
+        const serviceNoRunner = yield* GoldStandardService.makeGoldStandardService(tmpDir);
         yield* serviceNoRunner.init(SCOPE, { runId: "s3-norunner", rootClaim: "Test" });
 
         const uErr = yield* serviceNoRunner
@@ -582,7 +586,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           .audit(SCOPE, { runId: "s3-norunner" })
           .pipe(Effect.flip);
         assert.strictEqual(aErr.code, "orchestration_error");
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerGoldStandardTest)),
   );
 
   it.effect(
@@ -611,7 +615,6 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
           runner,
-          enabled: true,
         });
 
         yield* service.init(SCOPE, { runId: "s4-run-1", rootClaim: "Complete A, B, C" });
@@ -633,7 +636,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         assert.strictEqual(threadSummary.summary?.runId, "s4-run-1");
         assert.strictEqual(threadSummary.summary?.verified, false);
         assert.strictEqual(threadSummary.summary?.mitosisCells, 1);
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerGoldStandardTest)),
   );
 
   it.effect(
@@ -680,7 +683,6 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
           runner,
-          enabled: true,
         });
 
         yield* service.init(SCOPE, { runId: "s6-race", rootClaim: "Complete A, B, C" });
@@ -710,7 +712,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           (r1._tag === "Success" && r2._tag === "Failure") ||
             (r2._tag === "Success" && r1._tag === "Failure"),
         );
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerGoldStandardTest)),
   );
 
   it.live(
@@ -725,7 +727,6 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
           runner,
-          enabled: true,
         });
 
         const init = yield* service.init(SCOPE, { runId: "s7-rcpt", rootClaim: "Receipts test" });
@@ -800,7 +801,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const auditRes = runAuditOfAuditing(tamperedRun, { now: NOW });
         assert.strictEqual(auditRes.report.receiptsFresh, false);
         assert.strictEqual(auditRes.report.passed, false);
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerGoldStandardTest)),
   );
 
   it.effect(
@@ -878,7 +879,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         );
         const service = yield* GoldStandardService.makeGoldStandardService(
           path.join(tmpDir, "runs"),
-          { runner, enabled: true },
+          { runner },
         );
 
         const init = yield* service.init(SCOPE, {
@@ -932,7 +933,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           badIdeaAudit.report.violations.some((v) => v.includes("ownerRef")),
           `Expected ownerRef violation, got: ${badIdeaAudit.report.violations.join("; ")}`,
         );
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerGoldStandardTest)),
   );
 
   it.effect(
@@ -953,7 +954,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         );
         const singleService = yield* GoldStandardService.makeGoldStandardService(
           path.join(tmpDir, "single"),
-          { runner: singleRunner, enabled: true },
+          { runner: singleRunner },
         );
         yield* singleService.init(SCOPE, { runId: "n11-single", rootClaim: "Single family test" });
         const singleErr = yield* singleService
@@ -990,7 +991,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         );
         const rubberService = yield* GoldStandardService.makeGoldStandardService(
           path.join(tmpDir, "rubber"),
-          { runner: rubberRunner, enabled: true },
+          { runner: rubberRunner },
         );
         yield* rubberService.init(SCOPE, { runId: "n8-rubber", rootClaim: "Rubber stamp test" });
         const rubberEval = yield* rubberService.evaluate(SCOPE, {
@@ -1054,7 +1055,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         );
         const ccService = yield* GoldStandardService.makeGoldStandardService(
           path.join(tmpDir, "claude-codex"),
-          { runner: ccRunner, enabled: true },
+          { runner: ccRunner },
         );
 
         yield* ccService.init(SCOPE, { runId: "n11-cc", rootClaim: "Implement A, B, and C" });
@@ -1095,7 +1096,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const unreadableRunDir = path.join(tmpDir, "unreadable");
         const unreadableService = yield* GoldStandardService.makeGoldStandardService(
           unreadableRunDir,
-          { runner: ccRunner, enabled: true },
+          { runner: ccRunner },
         );
         yield* unreadableService.init(SCOPE, { runId: "n7-unreadable", rootClaim: "Unreadable" });
         yield* unreadableService.understand(SCOPE, { runId: "n7-unreadable" });
@@ -1128,7 +1129,6 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         });
         const cachedService = yield* GoldStandardService.makeGoldStandardService(
           path.join(tmpDir, "claude-codex"),
-          { enabled: true },
         ).pipe(Effect.provide(countingFsLayer));
         for (let i = 0; i < 5; i += 1) {
           const miss = yield* cachedService.getForThread(ThreadId.make(`thread:never-gold-${i}`));
@@ -1151,6 +1151,6 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           ],
         });
         assert.strictEqual(noResp._tag, "MitosisRequired");
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(layerGoldStandardTest)),
   );
 });

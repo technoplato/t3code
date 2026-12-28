@@ -77,6 +77,7 @@ import {
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as GoldStandardGate from "../goldStandard/GoldStandardGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -595,12 +596,7 @@ export const layer = Layer.effect(
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-    const isGoldStandardEnabled = Option.isSome(serverSettings)
-      ? serverSettings.value.getSettings.pipe(
-          Effect.map((settings) => settings.goldStandardEnabled === true),
-          Effect.orElseSucceed(() => false),
-        )
-      : Effect.succeed(false);
+    const isGoldStandardEnabled = yield* GoldStandardGate.makeGoldStandardGate(serverSettings);
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.

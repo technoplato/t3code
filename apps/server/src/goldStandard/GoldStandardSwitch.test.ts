@@ -28,6 +28,7 @@ import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GoldStandardGate from "./GoldStandardGate.ts";
 import * as GoldStandardService from "./GoldStandardService.ts";
 
 const NOW = IsoDateTime.make("2026-12-27T21:00:00.000Z");
@@ -361,5 +362,50 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         "docs/user/gold-standard.md must not instruct users to activate Gold Standard via /gold while disabled",
       );
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enables Gold Standard only when BOTH GoldStandardBuildGate.layerTest(true) AND settings.goldStandardEnabled true are active",
+    () =>
+      Effect.gen(function* () {
+        assert.strictEqual(GoldStandardGate.GOLD_STANDARD_BUILD_ENABLED, false);
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "gs-two-key-truth-" });
+
+        // (build=true via test layer, setting=false default) -> STILL OFF
+        yield* Effect.gen(function* () {
+          const settings = yield* ServerSettings.ServerSettingsService;
+          assert.strictEqual((yield* settings.getSettings).goldStandardEnabled, false);
+          const service = yield* GoldStandardService.makeGoldStandardService(dir);
+          const err = yield* service
+            .init(SCOPE, { runId: "gs:build-only", rootClaim: "Needs setting too" })
+            .pipe(Effect.flip);
+          assert.strictEqual(err.code, "capability_denied");
+          assert.strictEqual((yield* service.getForThread(THREAD)).status, "off");
+        }).pipe(
+          Effect.provide(
+            ServerSettings.layerTest({ goldStandardEnabled: false }).pipe(
+              Layer.provideMerge(GoldStandardGate.GoldStandardBuildGate.layerTest(true)),
+            ),
+          ),
+        );
+
+        // (build=true via test layer, setting=true) -> ON, and toggling setting back to false turns it OFF live
+        yield* Effect.gen(function* () {
+          const settings = yield* ServerSettings.ServerSettingsService;
+          assert.strictEqual((yield* settings.getSettings).goldStandardEnabled, true);
+          const service = yield* GoldStandardService.makeGoldStandardService(dir);
+          assert.strictEqual((yield* service.getForThread(THREAD)).status, "on");
+          yield* settings.updateSettings({ goldStandardEnabled: false });
+          assert.strictEqual((yield* settings.getSettings).goldStandardEnabled, false);
+          assert.strictEqual((yield* service.getForThread(THREAD)).status, "off");
+        }).pipe(
+          Effect.provide(
+            ServerSettings.layerTest({ goldStandardEnabled: true }).pipe(
+              Layer.provideMerge(GoldStandardGate.GoldStandardBuildGate.layerTest(true)),
+            ),
+          ),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
