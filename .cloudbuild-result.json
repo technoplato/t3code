@@ -1,0 +1,32 @@
+{
+ "schema_version": 1,
+ "run_id": "cb-20261228-002327-abbe00",
+ "thread_id": "mcp:37b1f767-f729-4e53-a26a-724e95bd0db4",
+ "event": "finished",
+ "status": "passed",
+ "ok": true,
+ "repo": "technoplato/t3code",
+ "branch": "feat/gold-standard-pass4-on-custom-4313",
+ "commit": "60922740ce87b115c61b20bab00261d30e9bdfd8",
+ "command": "python3 -c '\nimport pathlib, subprocess, sys\nmuts = [\n  (\"F1\", [(\"apps/server/src/goldStandard/GoldStandardService.ts\", \"if (!constantTimeHexEqual(envelope.sealHmac, expectedSeal)) {\", \"if (false && !constantTimeHexEqual(envelope.sealHmac, expectedSeal)) {\")], \"F1 \"),\n  (\"F2\", [(\"apps/server/src/goldStandard/GoldStandardService.ts\", \"rootSummary: input.rootSummary,\", \"rootSummary: input.rootSummary, ...({ predicateA: (input as Record<string, unknown>).predicateA } as object),\"), (\"packages/shared/src/goldStandard.ts\", \"predicateA: DEFAULT_GOLD_STANDARD_PREDICATE_A,\", \"predicateA: ((input as Record<string, unknown>).predicateA as string | undefined) ?? DEFAULT_GOLD_STANDARD_PREDICATE_A,\")], \"F2 \"),\n  (\"F3\", [(\"apps/server/src/goldStandard/GoldStandardService.ts\", \"const summary = yield* summarizeWithLiveSourceCheck(active);\", \"const summary = summarizeGoldStandardRun(active);\")], \"F3 \"),\n  (\"F4\", [(\"apps/server/src/goldStandard/GoldStandardRunner.ts\", \"if (forbidden.has(JSON.stringify(parsed))) return null;\", \"if (false && forbidden.has(JSON.stringify(parsed))) return null;\")], \"F4 \"),\n  (\"F5\", [(\"apps/server/src/goldStandard/GoldStandardRunner.ts\", \"if (jsonCandidate === null) return null;\", \"if (jsonCandidate === null) jsonCandidate = scanBalancedJsonObjects(trimmed)[0] ?? null;\\n  if (jsonCandidate === null) return null;\")], \"F5 \"),\n  (\"F6\", [(\"apps/server/src/goldStandard/GoldStandardRunner.ts\", \"globalThis.crypto.getRandomValues(out);\", \"out[0] = 0; out[1] = 0; out[2] = 0;\")], \"F6 \"),\n  (\"F7\", [(\"apps/server/src/goldStandard/GoldStandardService.ts\", \"prepared.lastFailedAuditTargetDigest !== null &&\", \"false && prepared.lastFailedAuditTargetDigest !== null &&\")], \"F7 \"),\n  (\"F8\", [(\"packages/shared/src/goldStandard.ts\", \"let receiptsFresh = receiptsCount > 0 && externalReceipts.length > 0;\", \"let receiptsFresh = true;\")], \"F8 \"),\n  (\"F9\", [(\"apps/server/src/goldStandard/GoldStandardRunner.ts\", \"excludeModels: judgeModels.size > 0 ? judgeModels : undefined,\", \"excludeModels: undefined,\")], \"F9 \"),\n  (\"F10\", [(\"apps/server/src/mcp/OrchestratorMcpService.ts\", \"if (allowSealedVerifier || scope.thread === undefined || !isSealedVerifierThread(target)) {\", \"if (true || allowSealedVerifier || scope.thread === undefined || !isSealedVerifierThread(target)) {\")], \"F10:\"),\n  (\"F11\", [(\"apps/server/src/goldStandard/GoldStandardRunner.ts\", \"msg.scheduledTaskId === undefined &&\", \"true &&\")], \"F11 \"),\n  (\"F12\", [(\"packages/shared/src/goldStandard.ts\", \"if (openQuestions.length > 0) {\\n    violations.push(\", \"if (false && openQuestions.length > 0) {\\n    violations.push(\")], \"F12 \"),\n  (\"F13\", [(\"packages/shared/src/goldStandard.ts\", \"rootSummary: root?.summary ?? \\\"\\\",\", \"rootSummary: \\\"\\\",\")], \"F13 \"),\n]\ncaught = 0; missed = 0\nfor name, edits, filt in muts:\n  backups = {}\n  try:\n    for rel, old, new in edits:\n      p = pathlib.Path(rel)\n      backups.setdefault(rel, p.read_text())\n      cur = p.read_text()\n      assert old in cur, f\"needle missing for {name} in {rel}\"\n      p.write_text(cur.replace(old, new, 1))\n    r = subprocess.run([\"pnpm\", \"exec\", \"vp\", \"test\", \"run\", \"apps/server/src/goldStandard/GoldStandardPass4Exploits.test.ts\", \"-t\", filt], capture_output=True, text=True)\n    if r.returncode != 0:\n      caught += 1; print(f\"MUTANT {name}: KILLED (expected non-zero exit {r.returncode})\")\n    else:\n      missed += 1; print(f\"MUTANT {name}: SURVIVED\")\n  finally:\n    for rel, orig in backups.items():\n      pathlib.Path(rel).write_text(orig)\nprint(f\"SHARD1 SUMMARY: caught={caught} missed={missed}\")\nsys.exit(0 if missed == 0 and caught == len(muts) else 1)\n'",
+ "exit_code": 0,
+ "duration_s": 45.19,
+ "summary": "All 13 mutants (F1-F13) killed, 0 survived. Unmutated baseline: 14/14 tests pass, and each of the 13 filters selects exactly 1 passing test.",
+ "tail_lines": [
+  "MUTANT F1: KILLED (expected non-zero exit 1)",
+  "MUTANT F2: KILLED (expected non-zero exit 1)",
+  "MUTANT F3: KILLED (expected non-zero exit 1)",
+  "MUTANT F4: KILLED (expected non-zero exit 1)",
+  "MUTANT F5: KILLED (expected non-zero exit 1)",
+  "MUTANT F6: KILLED (expected non-zero exit 1)",
+  "MUTANT F7: KILLED (expected non-zero exit 1)",
+  "MUTANT F8: KILLED (expected non-zero exit 1)",
+  "MUTANT F9: KILLED (expected non-zero exit 1)",
+  "MUTANT F10: KILLED (expected non-zero exit 1)",
+  "MUTANT F11: KILLED (expected non-zero exit 1)",
+  "MUTANT F12: KILLED (expected non-zero exit 1)",
+  "MUTANT F13: KILLED (expected non-zero exit 1)",
+  "SHARD1 SUMMARY: caught=13 missed=0"
+ ],
+ "timestamp": "2026-12-28T00:27:20Z"
+}
