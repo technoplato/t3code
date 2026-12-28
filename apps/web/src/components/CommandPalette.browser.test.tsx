@@ -375,7 +375,7 @@ describe("CommandPalette open intents", () => {
 
     const input = page.getByPlaceholder("Search commands, projects, and threads...");
     await userEvent.fill(input, "artifacts");
-    await expect.element(page.getByRole("option", { name: /Artifacts & Media/ })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: /^Artifacts & Media/ })).toBeVisible();
 
     await userEvent.fill(input, "share link");
     await expect.element(page.getByRole("option", { name: /^Share link/ })).toBeVisible();
@@ -473,7 +473,7 @@ describe("CommandPalette open intents", () => {
     expect(entities.preloadThreadPullRequestsPanel).toHaveBeenCalled();
   });
 
-  it("preloads the linked items panel when ArrowDown after typing highlights its row", async () => {
+  it("preloads the linked items panel when keyboard navigation after typing highlights its row", async () => {
     setupThreadWithLinkedPullRequest();
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
@@ -481,7 +481,13 @@ describe("CommandPalette open intents", () => {
     await userEvent.fill(page.getByRole("combobox"), "linked");
     const option = page.getByRole("option", { name: /Show linked items/ });
     await expect.element(option).toBeVisible();
+    await expect.element(option).toHaveAttribute("data-active", "true");
+    await expect.element(page.getByRole("option").nth(1)).toBeVisible();
+
     await userEvent.keyboard("{ArrowDown}");
+    await expect.element(option).not.toHaveAttribute("data-active");
+    entities.preloadThreadPullRequestsPanel.mockClear();
+    await userEvent.keyboard("{ArrowUp}");
 
     await expect.element(option).toHaveAttribute("data-highlighted");
     expect(entities.preloadThreadPullRequestsPanel).toHaveBeenCalled();

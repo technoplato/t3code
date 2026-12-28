@@ -20,6 +20,7 @@ import { render } from "../../../test/render";
 import {
   dispatchCommandPalette,
   useCommandPaletteMount,
+  useCommandPalettePopupMount,
   useCommandPaletteStore,
 } from "../../commandPaletteStore";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -438,6 +439,15 @@ it("runs right panel commands from inside a side chat pane, but not thread comma
   expect(ran).toEqual(["toggle", "close", "toggle"]);
 });
 
+function OpenCommandPalettePopupStub() {
+  useCommandPalettePopupMount();
+  return (
+    <div data-command-palette="true">
+      <input aria-label="Palette search" />
+    </div>
+  );
+}
+
 function ChatWithOpenCommandPalette(props: { ran: string[] }) {
   useCommandPaletteMount();
   const open = useCommandPaletteStore((state) => state.open);
@@ -445,6 +455,7 @@ function ChatWithOpenCommandPalette(props: { ran: string[] }) {
     enabled: true,
     keybindings: [
       ctrl("m", "modelPicker.toggle", true),
+      ctrl("a", "composer.attach", true),
       ctrl("e", "composer.effort", true),
       ctrl("x", "thread.stop", true),
     ],
@@ -464,11 +475,7 @@ function ChatWithOpenCommandPalette(props: { ran: string[] }) {
     },
     fallback: () => undefined,
   });
-  return open ? (
-    <div data-command-palette="true">
-      <input aria-label="Palette search" />
-    </div>
-  ) : null;
+  return open ? <OpenCommandPalettePopupStub /> : null;
 }
 
 it("closes the command palette when a composer menu shortcut is pressed, while still blocking thread actions", async () => {
@@ -487,6 +494,13 @@ it("closes the command palette when a composer menu shortcut is pressed, while s
 
   await userEvent.keyboard("{Control>}{Shift>}M{/Shift}{/Control}");
   expect(ran).toEqual(["modelPicker"]);
+  expect(useCommandPaletteStore.getState().open).toBe(false);
+
+  dispatchCommandPalette({ _tag: "ToggleMode", mode: "command" });
+  await expect.element(input).toBeVisible();
+  await userEvent.click(input);
+  await userEvent.keyboard("{Control>}{Shift>}A{/Shift}{/Control}");
+  expect(ran).toEqual(["modelPicker", "composer.attach"]);
   expect(useCommandPaletteStore.getState().open).toBe(false);
 });
 

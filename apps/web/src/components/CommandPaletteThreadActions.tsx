@@ -181,9 +181,10 @@ export function useCommandPaletteCurrentThreadItems(
   const m = messages;
   const failureToast = createFailureToast(m);
   const [openedAt] = useState(() => new Date());
-  const { canFork, isForking, forkThread } = useForkThread(activeThread, {
-    ...(options?.onClosePalette ? { onFailure: options.onClosePalette } : {}),
-  });
+  const { canFork, isForking, forkThread } = useForkThread(
+    activeThread,
+    options?.onClosePalette ? { onFailure: options.onClosePalette } : undefined,
+  );
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);

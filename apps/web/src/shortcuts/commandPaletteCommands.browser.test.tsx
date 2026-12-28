@@ -1,3 +1,4 @@
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -22,6 +23,7 @@ function MountedPalette() {
 }
 
 function setup() {
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
   useThemeEditorStore.setState(useThemeEditorStore.getInitialState(), true);
 }
@@ -56,7 +58,7 @@ describe("command palette shortcuts", () => {
 
   it("opens the project theme picker and toggles project themes on their shortcuts", async () => {
     setup();
-    __setClientSettingsForTests({ projectThemesEnabled: true });
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, projectThemesEnabled: true });
     using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     await using screen = await render(<MountedPalette />, { router: "/" });
     using commands = new DisposableStack();
