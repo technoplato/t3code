@@ -134,6 +134,13 @@ case "$what" in
       apps/server/src/provider/AgentContextBudget.test.ts \
       apps/server/src/orchestration-v2/runtimeLayer.test.ts \
       packages/client-runtime/src/Sr4313Fable2Client.test.ts \
+      apps/server/src/project/AgentSessionImporter.test.ts \
+      -t sr4313f2
+    ;;
+  attackimporter)
+    export SR_VERBOSE=1
+    run_vitest attackimporter "$root" \
+      apps/server/src/project/AgentSessionImporter.test.ts \
       -t sr4313f2
     ;;
   check)

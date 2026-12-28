@@ -1136,3 +1136,67 @@ it.effect("imports under a policy ceiling in the project's default, kept under t
     expect((yield* runtimeOf(threadId))?.runtimeMode).toBe("auto-accept-edits");
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
+
+// sr4313f2 (review probe, scratch only): a thread stored with the mode by an
+// earlier build, whose native history is still pending, is opened read-only.
+it.effect("sr4313f2 I1: native history import tells the adapter a stored mode", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const threadId = yield* seedOwner(candidate(CODEX_MODEL_SELECTION, "sr4313f2-stored-gold"));
+    const { thread } = yield* projections.getThreadRecords(threadId, []);
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:sr4313f2-gold`),
+          type: "thread.metadata-updated",
+          threadId,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: { ...thread, interactionMode: "gold-standard" },
+        },
+      ],
+    });
+    const stored = (yield* projections.getThreadRecords(threadId, [])).thread.interactionMode;
+    const told: Array<string> = [];
+    const adapter = makeSnapshotAdapter((input) => {
+      told.push(String(input.runtimePolicy.interactionMode));
+      return Effect.succeed(
+        makeSnapshotRuntime(input, ({ providerThread }) =>
+          Effect.succeed({
+            providerThread,
+            providerTurns: [],
+            runtimeRequests: [],
+            messages: [
+              {
+                createdBy: "user" as const,
+                creationSource: "provider" as const,
+                id: MessageId.make("replayed:sr4313f2-stored-gold"),
+                threadId,
+                runId: null,
+                nodeId: null,
+                role: "user" as const,
+                text: "Fix the build",
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ],
+          }),
+        ),
+      );
+    });
+    const importer = yield* makeImporter([], Effect.void, () => Effect.succeed(adapter));
+    const imported = yield* importer.importNativeHistory({
+      threadId,
+      workspaceRoot: "/workspace/project",
+    });
+    const after = (yield* projections.getThreadRecords(threadId, [])).thread;
+    console.log(
+      `SRF2 I1 stored=${stored} told=${JSON.stringify(told)} imported=${imported} afterMode=${after.interactionMode} afterOrigin=${after.historyOrigin}`,
+    );
+    expect(stored).toBe("gold-standard");
+    expect(told).toEqual(["default"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
