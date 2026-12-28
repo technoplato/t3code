@@ -1,0 +1,14 @@
+MUTANT m01: KILLED (expected non-zero exit 1)
+MUTANT m02: KILLED (expected non-zero exit 1)
+MUTANT m03: KILLED (expected non-zero exit 1)
+MUTANT m04: KILLED (expected non-zero exit 1)
+MUTANT m05: KILLED (expected non-zero exit 1)
+MUTANT m06: KILLED (expected non-zero exit 1)
+MUTANT m16: SURVIVED
+MUTANT m17: SURVIVED
+MUTANT m20: KILLED (expected non-zero exit 1)
+MUTANT m22: KILLED (expected non-zero exit 1)
+MUTANT m23: KILLED (expected non-zero exit 1)
+MUTANT m24: KILLED (expected non-zero exit 1)
+MUTANT m26: KILLED (expected non-zero exit 1)
+SHARD2 SUMMARY: caught=11 missed=2
