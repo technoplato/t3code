@@ -126,6 +126,10 @@ case "$what" in
     run_vitest provider-core "$root/packages/provider-core" --config ../../vite.config.ts --dir .
     run_vitest mobile-nitro "$root" apps/mobile-nitro
     ;;
+  webunit)
+    run_vitest web-unit "$root/apps/web" --project unit
+    run_vitest contracts "$root/packages/contracts"
+    ;;
   attack)
     export SR_VERBOSE=1
     run_vitest attack "$root" \
