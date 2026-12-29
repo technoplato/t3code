@@ -42,6 +42,17 @@ NS_ASSUME_NONNULL_BEGIN
  */
 - (void)applyBlockSlotsJSON:(NSString *)json NS_SWIFT_NAME(applyBlockSlotsJSON(_:));
 
+/**
+ * Draggable file-link metadata by URL as JSON (`{"file:///...": {"fileName": "doc.pdf", "mimeType": "application/pdf"}}`).
+ */
+- (void)applyDraggableLinksJSON:(NSString *)json NS_SWIFT_NAME(applyDraggableLinksJSON(_:));
+
+/** Completes a pending `onRequestDragURL` request (`url` empty on failure). */
+- (void)completeDragURLRequest:(NSString *)requestId
+                           url:(NSString *)url
+                  errorMessage:(NSString *)errorMessage
+    NS_SWIFT_NAME(completeDragURLRequest(_:url:errorMessage:));
+
 - (CGSize)measuredSizeForWidth:(CGFloat)width NS_SWIFT_NAME(measuredSize(forWidth:));
 /** The width the text needs when laid out in `width`; `width` itself for anything but plain text. */
 - (CGFloat)contentWidthForWidth:(CGFloat)width NS_SWIFT_NAME(contentWidth(forWidth:));
@@ -66,6 +77,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onLinkPress)(NSString *url);
 /** An item of a link's own menu (`applyLinkMenusJSON:`) chosen, by its id. */
 @property (nonatomic, copy, nullable) void (^onLinkMenuAction)(NSString *url, NSString *itemId);
+/** Requests a signed download URL when the user lifts a draggable file-link pill. */
+@property (nonatomic, copy, nullable) void (^onRequestDragURL)(NSString *requestId, NSString *url);
 /** An image tapped; without it, images are not tappable. */
 @property (nonatomic, copy, nullable) void (^onImagePress)(NSString *url);
 /** A GFM task-list checkbox toggled. */

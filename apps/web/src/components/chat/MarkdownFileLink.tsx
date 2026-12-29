@@ -49,6 +49,7 @@ interface MarkdownFileLinkProps {
   spoken: boolean;
   copyMarkdown: string;
   theme: "light" | "dark";
+  cwd?: string | undefined;
   threadRef?: ScopedThreadRef | undefined;
   onOpen?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
   onOpenInPanel: (panelPath: string, isDirectory: boolean) => void;
@@ -81,6 +82,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   spoken,
   copyMarkdown,
   theme,
+  cwd,
   threadRef,
   onOpen,
   onOpenInPanel,
@@ -98,8 +100,14 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
 }: MarkdownFileLinkProps) {
   const m = useMessages();
   const gt = useGT();
-  const nativeDrag = useNativeFileDrag(environmentId, resolveDragPath);
   const isDirectory = useFileMetadata(environmentId, iconPath)?.kind === "directory";
+  const nativeDrag = useNativeFileDrag(environmentId, resolveDragPath, {
+    fileName: label,
+    pathHint: iconPath,
+    threadId: threadRef?.threadId,
+    cwd,
+    disabled: isDirectory || isAppBundle,
+  });
   const handleOpenInEditor = () => {
     if (!onOpen) {
       return;
@@ -486,6 +494,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.spoken === next.spoken &&
     previous.copyMarkdown === next.copyMarkdown &&
     previous.theme === next.theme &&
+    previous.cwd === next.cwd &&
     previous.threadRef === next.threadRef &&
     previous.isAppBundle === next.isAppBundle &&
     previous.onOpen === next.onOpen &&

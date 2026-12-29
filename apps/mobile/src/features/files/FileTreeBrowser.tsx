@@ -1,4 +1,7 @@
+import { inferFileDragMimeType } from "@t3tools/client-runtime/media-actions";
+import { NativeDraggableMedia } from "../../native/NativeDraggableMedia";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { useMobileDragUriResolver } from "../../native/dragUriResolver";
 import { Button } from "../../components/ui/Button";
 import { LegendList } from "@legendapp/list/react-native";
 import type { ProjectEntry } from "@t3tools/contracts/project";
@@ -50,6 +53,7 @@ const FileTreeRow = memo(function FileTreeRow(props: {
   readonly selected: boolean;
   readonly expanded: boolean;
   readonly loading: boolean;
+  readonly dragResolverId: string | null;
   readonly handlers: FileTreeRowHandlers;
 }) {
   const { path, name, kind, handlers } = props;
@@ -78,6 +82,15 @@ const FileTreeRow = memo(function FileTreeRow(props: {
       )}
       style={{ paddingLeft: 8 + props.depth * 18 }}
     >
+      {kind === "file" && props.dragResolverId !== null ? (
+        <NativeDraggableMedia
+          resolverId={props.dragResolverId}
+          dragTarget={path}
+          fileName={name}
+          mimeType={inferFileDragMimeType({ fileName: name, path })}
+          cornerRadius={12}
+        />
+      ) : null}
       {kind === "directory" ? (
         <SymbolView
           name={props.expanded ? "chevron.down" : "chevron.right"}
@@ -126,12 +139,14 @@ export function FileTreeBrowser(props: {
   readonly loadingDirectories: ReadonlySet<string>;
   readonly onLoadDirectory: (path: string, retry?: boolean) => void;
   readonly onPreviewFile?: (path: string) => void;
+  readonly onResolveFileDragUri?: (path: string) => Promise<string | null>;
   readonly onRefresh: () => void;
   readonly onSelectFile: (path: string) => void;
   readonly bottomPadding?: number;
 }) {
   const { expandedPaths, setExpandedPaths } = props;
   const gt = useGT();
+  const dragResolverId = useMobileDragUriResolver(props.onResolveFileDragUri);
   const [pendingSelection, setPendingSelection] = useState<{
     readonly path: string;
     readonly selectedPathAtPress: string | null;
@@ -243,11 +258,12 @@ export function FileTreeBrowser(props: {
           : expandedPaths.has(item.node.path)
       }
       loading={loadingDirectories.has(item.node.path)}
+      dragResolverId={dragResolverId}
       handlers={rowHandlers}
     />
   );
 
-  const extraData = { expandedPaths, loadingDirectories, selectedPath };
+  const extraData = { expandedPaths, loadingDirectories, selectedPath, dragResolverId };
 
   // Keep the list as direct screen content so UIKit can apply header insets.
   return (

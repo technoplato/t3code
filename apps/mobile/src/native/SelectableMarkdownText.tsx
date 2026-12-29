@@ -14,6 +14,7 @@ import { useUniwindTheme } from "../lib/useUniwindTheme";
 export type {
   MarkdownFileContextMenu,
   MarkdownFileContextMenuAction,
+  MarkdownFileDragTarget,
   MarkdownImageRenderer,
   MarkdownImageRequest,
   MarkdownImageSourceResolver,
@@ -71,6 +72,11 @@ export function SelectableMarkdownText(props: SelectableMarkdownTextProps) {
                 } else props.onFileContextMenuAction?.(href, actionId);
               }
             : props.onFileContextMenuAction
+        }
+        resolveFileDrag={
+          hasCitations && props.resolveFileDrag
+            ? (href) => (parseAssistantCitationHref(href) ? null : props.resolveFileDrag?.(href))
+            : props.resolveFileDrag
         }
       />
       {citation ? (

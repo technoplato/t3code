@@ -63,5 +63,22 @@ describe("resolveMobileMediaDragMeta", () => {
       fileName: "notes.md",
       mimeType: "text/markdown",
     });
+    expect(
+      resolveMobileMediaDragMeta({
+        path: "apps/mobile/src/features/threads/ThreadFeed.tsx:120:4",
+      }),
+    ).toEqual({
+      fileName: "ThreadFeed.tsx",
+      mimeType: "text/plain",
+    });
+    expect(
+      resolveMobileMediaDragMeta({
+        fileName: "bundle.zip",
+        path: "/Users/blackflag/Records/bundle.zip",
+      }),
+    ).toEqual({
+      fileName: "bundle.zip",
+      mimeType: "application/zip",
+    });
   });
 });

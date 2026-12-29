@@ -48,6 +48,7 @@ private constructor(
   private var onLinkPressListener: Callback<(url: String) -> Unit>? = null
 
   override var url: String = ""
+  override var title: String = ""
   override var password: String = ""
   override var initialPage: Double = 1.0
 

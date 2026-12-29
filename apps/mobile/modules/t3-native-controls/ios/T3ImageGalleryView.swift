@@ -56,6 +56,8 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
   private var isLayingOut = false
   private var isProgrammaticScroll = false
   private weak var linkedPopGesture: UIGestureRecognizer?
+  private weak var attachedDragHost: UIView?
+  private var galleryDragInteraction: UIDragInteraction?
   private static let pageGap: CGFloat = 16
   private static let fetchWindowRadius = 2
   private static let decodeWindowRadius = 1
@@ -90,21 +92,72 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
 
   deinit {
     MainActor.assumeIsolated {
+      detachGalleryDragInteraction()
       teardownAllPages()
     }
   }
 
+  override func willMove(toSuperview newSuperview: UIView?) {
+    if newSuperview == nil || newSuperview !== superview {
+      detachGalleryDragInteraction()
+    }
+    super.willMove(toSuperview: newSuperview)
+  }
+
+  override func didMoveToSuperview() {
+    super.didMoveToSuperview()
+    syncGalleryDragInteraction()
+  }
+
+  override func willMove(toWindow newWindow: UIWindow?) {
+    if newWindow == nil {
+      detachGalleryDragInteraction()
+    }
+    super.willMove(toWindow: newWindow)
+  }
+
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    syncGalleryDragInteraction()
     if window != nil {
       linkInteractivePopGesture()
+      DispatchQueue.main.async { [weak self] in
+        self?.syncGalleryDragInteraction()
+      }
     } else {
       linkedPopGesture = nil
     }
   }
 
+  private func detachGalleryDragInteraction() {
+    if let interaction = galleryDragInteraction, let host = attachedDragHost {
+      host.removeInteraction(interaction)
+    }
+    galleryDragInteraction = nil
+    attachedDragHost = nil
+  }
+
+  private func syncGalleryDragInteraction() {
+    guard window != nil else {
+      detachGalleryDragInteraction()
+      return
+    }
+    let host = T3DragInteractionHostResolver.resolveHost(startingFrom: self)
+    if attachedDragHost !== host {
+      detachGalleryDragInteraction()
+      let interaction = UIDragInteraction(delegate: self)
+      interaction.isEnabled = true
+      host.addInteraction(interaction)
+      attachedDragHost = host
+      galleryDragInteraction = interaction
+    } else {
+      galleryDragInteraction?.isEnabled = true
+    }
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
+    syncGalleryDragInteraction()
     if window != nil && linkedPopGesture == nil {
       linkInteractivePopGesture()
     }
@@ -228,9 +281,6 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
         page.onZoomStateChanged = { [weak self] in
           self?.updatePagerZoomLock()
         }
-        let dragInteraction = UIDragInteraction(delegate: self)
-        dragInteraction.isEnabled = true
-        page.imageView.addInteraction(dragInteraction)
         mountedPages[index] = page
         pager.addSubview(page)
       }
@@ -403,14 +453,15 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
     itemsForBeginning session: any UIDragSession
   ) -> [UIDragItem] {
     guard let page = mountedPages[currentPage],
-          interaction.view === page.imageView,
           !page.isZoomed,
+          !page.imageView.bounds.isEmpty,
+          page.imageView.bounds.insetBy(dx: -8, dy: -8).contains(session.location(in: page.imageView)),
           urls.indices.contains(currentPage)
     else {
       return []
     }
     let raw = urls[currentPage]
-    guard !raw.isEmpty, let url = URL(string: raw) else { return [] }
+    guard !raw.isEmpty, let url = parseT3DragURL(raw) else { return [] }
     let fileName = currentPage < names.count ? names[currentPage] : nil
     return [T3MediaDragItemProvider.makeDragItem(url: url, fileName: fileName, mimeType: nil)]
   }
@@ -420,12 +471,15 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
     previewForLifting item: UIDragItem,
     session: any UIDragSession
   ) -> UITargetedDragPreview? {
-    guard let imageView = interaction.view, imageView.window != nil, !imageView.bounds.isEmpty else {
+    guard let page = mountedPages[currentPage],
+          page.imageView.window != nil,
+          !page.imageView.bounds.isEmpty
+    else {
       return nil
     }
     let parameters = UIDragPreviewParameters()
     parameters.backgroundColor = .clear
-    return UITargetedDragPreview(view: imageView, parameters: parameters)
+    return UITargetedDragPreview(view: page.imageView, parameters: parameters)
   }
 
   func dragInteraction(

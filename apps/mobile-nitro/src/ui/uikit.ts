@@ -453,3 +453,61 @@ export function hideVoicePill(): void {
   native ??= new T3UIKit();
   native.hideVoicePill();
 }
+
+export type NitroLazyMediaDragUrlResolver = (target: string) => Promise<string | null>;
+
+const mediaDragUrlResolvers = new Map<string, NitroLazyMediaDragUrlResolver>();
+let mediaDragHandlerInstalled = false;
+
+function syncMediaDragUrlHandler(): void {
+  if (Platform.OS !== "ios") return;
+  native ??= new T3UIKit();
+  if (mediaDragUrlResolvers.size === 0) {
+    if (mediaDragHandlerInstalled) {
+      native.setMediaDragUrlHandler(undefined);
+      mediaDragHandlerInstalled = false;
+    }
+    return;
+  }
+  if (mediaDragHandlerInstalled) return;
+  mediaDragHandlerInstalled = true;
+  native.setMediaDragUrlHandler((requestId, resolverId, target) => {
+    const uikit = (native ??= new T3UIKit());
+    const resolver = mediaDragUrlResolvers.get(resolverId);
+    if (!resolver) {
+      uikit.completeMediaDragUrl(requestId, "", "Drag resolver is no longer mounted.");
+      return;
+    }
+    void resolver(target)
+      .then(
+        (url) =>
+          uikit.completeMediaDragUrl(
+            requestId,
+            url?.trim() ?? "",
+            url ? "" : "Unable to mint asset URL for drag.",
+          ),
+        (error: unknown) =>
+          uikit.completeMediaDragUrl(
+            requestId,
+            "",
+            error instanceof Error ? error.message : "Unable to resolve drag URL.",
+          ),
+      )
+      .catch(() => undefined);
+  });
+}
+
+export function registerNitroMediaDragUrlResolver(
+  resolverId: string,
+  resolver: NitroLazyMediaDragUrlResolver,
+): () => void {
+  if (Platform.OS !== "ios") return () => {};
+  mediaDragUrlResolvers.set(resolverId, resolver);
+  syncMediaDragUrlHandler();
+  return () => {
+    if (mediaDragUrlResolvers.get(resolverId) === resolver) {
+      mediaDragUrlResolvers.delete(resolverId);
+      syncMediaDragUrlHandler();
+    }
+  };
+}

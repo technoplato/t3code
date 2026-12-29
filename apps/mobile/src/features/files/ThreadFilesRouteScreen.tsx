@@ -1,4 +1,7 @@
-import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
+import {
+  buildFileDragAssetResource,
+  formatFilePathForClipboard,
+} from "@t3tools/client-runtime/media-actions";
 import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import {
   deriveSiblingImages,
@@ -55,7 +58,7 @@ import { useMediaActions } from "../../state/mediaActions";
 import { type MediaActionsSource } from "../../lib/mediaActionsSource";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
-import { useFreshAssetUrl, useUnloadedAssetUrl } from "../../state/assets";
+import { refreshAssetUrl, useFreshAssetUrl, useUnloadedAssetUrl } from "../../state/assets";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentConnection } from "../../state/presentation";
 import { projectEnvironment } from "../../state/projects";
@@ -620,6 +623,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
       <ThreadFileNavigatorPane
         cwd={cwd}
         environmentId={environmentId}
+        threadId={threadId}
         projectName={projectName}
         selectedPath={null}
         onSelectFile={handleSelectFile}
@@ -702,6 +706,14 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
           searchTruncated={entriesQuery.searchTruncated}
           selectedPath={entriesQuery.selectedPath}
           onPreviewFile={handlePreviewFile}
+          onResolveFileDragUri={async (path) => {
+            const resource = buildFileDragAssetResource({
+              path: resolveWorkspaceFilePath(cwd, projectPanelPath(path)),
+              threadId,
+              cwd,
+            });
+            return resource === null ? null : await refreshAssetUrl(environmentId, resource);
+          }}
           onRefresh={entriesQuery.refresh}
           onSelectFile={(path) => {
             entriesQuery.selectPath(path);
@@ -813,16 +825,13 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
         })
       : null,
   );
-  const siblingImages = useMemo(
-    () =>
-      siblingQuery !== null && relativePath !== null
-        ? deriveSiblingImages(siblingEntriesQuery.data?.entries ?? [], relativePath, {
-            includeSvg: false,
-            hostDirectory: siblingQuery.isHostPath ? siblingQuery.parentDir : null,
-          })
-        : { items: [], index: 0, matchedInEntries: false },
-    [relativePath, siblingEntriesQuery.data?.entries, siblingQuery],
-  );
+  const siblingImages =
+    siblingQuery !== null && relativePath !== null
+      ? deriveSiblingImages(siblingEntriesQuery.data?.entries ?? [], relativePath, {
+          includeSvg: false,
+          hostDirectory: siblingQuery.isHostPath ? siblingQuery.parentDir : null,
+        })
+      : { items: [], index: 0, matchedInEntries: false };
   // Once the active folder listing confirms this sibling is a file, swiping to it must not
   // fall back to the metadata LoadingScreen (which would unmount the inline pager and close fullscreen).
   const isKnownSiblingImageFile =
@@ -1088,6 +1097,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       <ThreadFileNavigatorPane
         cwd={directoryPath ?? cwd}
         environmentId={environmentId}
+        threadId={threadId}
         projectName={directoryPath ?? projectName}
         selectedPath={
           directoryPath === null && relativePath !== null ? projectEntryPath(relativePath) : null
@@ -1337,6 +1347,14 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             searchResultPaths={entriesQuery.searchResultPaths}
             searchTruncated={entriesQuery.searchTruncated}
             selectedPath={entriesQuery.selectedPath}
+            onResolveFileDragUri={async (path) => {
+              const resource = buildFileDragAssetResource({
+                path: resolveWorkspaceFilePath(directoryPath, projectPanelPath(path)),
+                threadId,
+                cwd,
+              });
+              return resource === null ? null : await refreshAssetUrl(environmentId, resource);
+            }}
             onRefresh={entriesQuery.refresh}
             onSelectFile={(path) => {
               entriesQuery.selectPath(path);

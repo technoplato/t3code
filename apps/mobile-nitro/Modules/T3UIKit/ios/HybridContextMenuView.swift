@@ -18,6 +18,30 @@ final class HybridContextMenuView: HybridContextMenuViewSpec {
     didSet { view.menuTitle = menuTitle }
   }
 
+  var dragUrl: String = "" {
+    didSet { view.dragUrl = dragUrl }
+  }
+
+  var dragResolverId: String = "" {
+    didSet { view.dragResolverId = dragResolverId }
+  }
+
+  var dragTarget: String = "" {
+    didSet { view.dragTarget = dragTarget }
+  }
+
+  var dragFileName: String = "" {
+    didSet { view.dragFileName = dragFileName }
+  }
+
+  var dragMimeType: String = "" {
+    didSet { view.dragMimeType = dragMimeType }
+  }
+
+  var dragCornerRadius: Double = 16 {
+    didSet { view.dragCornerRadius = CGFloat(dragCornerRadius) }
+  }
+
   func setItemProvider(provider: (any Callback<(), [MenuItem]>)?) throws {
     view.itemProvider = provider
   }
@@ -28,25 +52,52 @@ final class HybridContextMenuView: HybridContextMenuViewSpec {
 }
 
 /// Long press opens a context menu that lifts this view itself, like @react-native-menu/menu's
-/// `shouldOpenOnLongPress`. The menu is built when it opens, from the items at that moment.
-final class ContextMenuHostView: UIView, UIContextMenuInteractionDelegate {
+/// `shouldOpenOnLongPress`. Co-locates `UIDragInteraction` on the exact same `UIView` so direct
+/// Split View drags and drag-out-of-context-menu work seamlessly without click-to-open.
+final class ContextMenuHostView: UIView, UIContextMenuInteractionDelegate, UIDragInteractionDelegate {
   var items: [MenuItem] = [] {
     didSet { if items.isEmpty { interaction?.dismissMenu() } }
   }
   var menuTitle = ""
+  var dragUrl = "" { didSet { if dragUrl != oldValue { syncDragEnabled() } } }
+  var dragResolverId = "" { didSet { if dragResolverId != oldValue { syncDragEnabled() } } }
+  var dragTarget = "" { didSet { if dragTarget != oldValue { syncDragEnabled() } } }
+  var dragFileName = ""
+  var dragMimeType = ""
+  var dragCornerRadius: CGFloat = 16
   var itemProvider: (any Callback<(), [MenuItem]>)?
   var onSelect: (any Callback<(String), Void>)?
   private var interaction: UIContextMenuInteraction?
+  private var dragInteraction: UIDragInteraction?
+  private var activePrestageTasks: [Task<URL, Error>] = []
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     let interaction = UIContextMenuInteraction(delegate: self)
     addInteraction(interaction)
     self.interaction = interaction
+
+    let drag = UIDragInteraction(delegate: self)
+    drag.isEnabled = false
+    addInteraction(drag)
+    self.dragInteraction = drag
   }
 
   required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    syncDragEnabled()
+  }
+
+  private func hasDragSource() -> Bool {
+    parseT3MediaDragURL(dragUrl) != nil || (!dragResolverId.isEmpty && !dragTarget.isEmpty)
+  }
+
+  private func syncDragEnabled() {
+    dragInteraction?.isEnabled = window != nil && hasDragSource()
   }
 
   func contextMenuInteraction(
@@ -81,8 +132,68 @@ final class ContextMenuHostView: UIView, UIContextMenuInteractionDelegate {
   private func targetedPreview() -> UITargetedPreview? {
     guard window != nil else { return nil }
     let parameters = UIPreviewParameters()
-    parameters.visiblePath = UIBezierPath(roundedRect: bounds, cornerRadius: 16)
+    let radius = dragCornerRadius > 0 ? dragCornerRadius : 16
+    parameters.visiblePath = UIBezierPath(roundedRect: bounds, cornerRadius: radius)
     return UITargetedPreview(view: self, parameters: parameters)
+  }
+
+  // MARK: UIDragInteractionDelegate
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    itemsForBeginning session: any UIDragSession
+  ) -> [UIDragItem] {
+    guard let built = T3MediaDragItemProvider.makeLazyDragItem(
+      immediateURL: parseT3MediaDragURL(dragUrl),
+      resolverId: dragResolverId.isEmpty ? nil : dragResolverId,
+      dragTarget: dragTarget.isEmpty ? nil : dragTarget,
+      fileName: dragFileName.isEmpty ? nil : dragFileName,
+      mimeType: dragMimeType.isEmpty ? nil : dragMimeType
+    ) else {
+      return []
+    }
+    activePrestageTasks.append(built.prestageTask)
+    return [built.item]
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    previewForLifting item: UIDragItem,
+    session: any UIDragSession
+  ) -> UITargetedDragPreview? {
+    guard window != nil, !bounds.isEmpty else { return nil }
+    let parameters = UIDragPreviewParameters()
+    parameters.backgroundColor = .clear
+    let radius = dragCornerRadius > 0 ? dragCornerRadius : 16
+    parameters.visiblePath = UIBezierPath(roundedRect: bounds, cornerRadius: radius)
+    return UITargetedDragPreview(view: self, parameters: parameters)
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    session: any UIDragSession,
+    didEndWith operation: UIDropOperation
+  ) {
+    if operation == .cancel || operation == .forbidden {
+      for task in activePrestageTasks {
+        task.cancel()
+      }
+    }
+    activePrestageTasks.removeAll()
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    sessionAllowsMoveOperation session: any UIDragSession
+  ) -> Bool {
+    false
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    sessionIsRestrictedToDraggingApplication session: any UIDragSession
+  ) -> Bool {
+    false
   }
 }
 

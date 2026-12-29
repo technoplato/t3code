@@ -266,7 +266,7 @@ function AttachmentContent(props: {
           ) : viewer === "image" ? (
             <FittedImage url={url} />
           ) : viewer === "pdf" ? (
-            <PdfFilePreview url={url} />
+            <PdfFilePreview url={url} title={attachment.name} />
           ) : viewer === "video" ? (
             <VideoFilePreview
               url={url}

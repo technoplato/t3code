@@ -35,12 +35,18 @@ export declare class T3MarkdownView extends View {
   linkMenusJson: string;
   /** Active block slot heights as JSON (`{ [slotId]: heightPt }`); empty string disables slots. */
   blockSlotsJson: string;
+  /** Draggable file-link metadata by URL as JSON (`{ [url]: { fileName, mimeType? } }`). */
+  draggableLinksJson: string;
   /** Called when the content height changed without a prop change, such as an image loading. */
   setOnLayoutInvalidated(listener?: () => void): void;
   /** A link tapped, or opened from the default menu; without a listener, web links open in Safari. */
   setOnLinkPress(listener?: (url: string) => void): void;
   /** An item of a link's own long-press menu (`linkMenusJson`) was chosen. */
   setOnLinkMenuAction(listener?: (url: string, id: string) => void): void;
+  /** Requests a signed download URL when the user lifts a draggable file-link pill. */
+  setOnRequestDragUrl(listener?: (requestId: string, url: string) => void): void;
+  /** Completes a pending `setOnRequestDragUrl` request (`url` empty on failure). */
+  completeDragUrl(requestId: string, url: string, errorMessage: string): void;
   citationText(): string;
   setOnCite(label: string, listener?: (text: string, start: number, end: number) => void): void;
   /** An image the renderer draws itself was tapped. */

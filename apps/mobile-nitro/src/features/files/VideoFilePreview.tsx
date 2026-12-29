@@ -286,12 +286,13 @@ function VideoActionBar(props: {
 function MaybeMediaMenu(props: {
   readonly url: string;
   readonly media: UrlMediaInfo | undefined;
+  readonly cornerRadius?: number | undefined;
   readonly children: ReactNode;
 }) {
   return props.media === undefined ? (
     props.children
   ) : (
-    <MediaMenu url={props.url} media={props.media}>
+    <MediaMenu url={props.url} media={props.media} cornerRadius={props.cornerRadius}>
       {props.children}
     </MediaMenu>
   );
@@ -376,7 +377,7 @@ function VideoFile(
       lone?.height ?? Math.round(Math.max(160, Math.min(360, 320 / Math.max(aspect, 0.5))));
     return (
       // Long press keeps Save, Share and Open in Safari reachable when playback fails too.
-      <MaybeMediaMenu url={props.url} media={props.media}>
+      <MaybeMediaMenu url={props.url} media={props.media} cornerRadius={radius}>
         <View layout={{ width: "100%" }}>
           {error !== null ? (
             <View

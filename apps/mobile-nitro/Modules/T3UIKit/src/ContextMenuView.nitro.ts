@@ -30,6 +30,12 @@ export declare class ContextMenuView extends View {
   public constructor();
   items: MenuItem[];
   menuTitle: string;
+  dragUrl: string;
+  dragResolverId: string;
+  dragTarget: string;
+  dragFileName: string;
+  dragMimeType: string;
+  dragCornerRadius: number;
   setItemProvider(provider: (() => MenuItem[]) | undefined): void;
   setOnSelect(listener: ((id: string) => void) | undefined): void;
 }

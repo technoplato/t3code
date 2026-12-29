@@ -23,6 +23,12 @@ private constructor(
 ) : HybridContextMenuViewSpec(), NativeView, ViewOperations by nativeState {
   override var items: Array<MenuItem> = emptyArray()
   override var menuTitle: String = ""
+  override var dragUrl: String = ""
+  override var dragResolverId: String = ""
+  override var dragTarget: String = ""
+  override var dragFileName: String = ""
+  override var dragMimeType: String = ""
+  override var dragCornerRadius: Double = 16.0
 
   private var itemProvider: Callback<() -> Array<MenuItem>>? = null
   private var onSelectListener: Callback<(id: String) -> Unit>? = null

@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import { buildFileDragAssetResource } from "@t3tools/client-runtime/media-actions";
 import {
   disambiguateInlinePreviewLabels,
   extractInlinePreviewLinks,
@@ -287,11 +288,14 @@ function InlineMarkdownThumbnailTile(props: {
       input: { cwd: props.workspaceRoot, relativePath },
     }),
   );
-  const fileAsset = useAssetUrlState(props.environmentId, {
-    _tag: "workspace-file",
-    threadId: props.threadId,
-    path: props.link.path,
-  });
+  const fileAsset = useAssetUrlState(
+    props.environmentId,
+    buildFileDragAssetResource({
+      path: relativePath,
+      threadId: props.threadId,
+      cwd: props.workspaceRoot,
+    }),
+  );
   const dragUri = fileAsset._tag === "Success" ? fileAsset.url : null;
 
   const failed = AsyncResult.isFailure(fileResult);

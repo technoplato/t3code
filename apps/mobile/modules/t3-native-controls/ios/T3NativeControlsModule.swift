@@ -22,7 +22,23 @@ public final class T3NativeControlsModule: Module {
   @MainActor private static var consumedLaunchURL: String?
 
   public func definition() -> ModuleDefinition {
-    Events("videoPlaybackChange", "appIntentNavigate", "filePreviewPageChange")
+    Events("videoPlaybackChange", "appIntentNavigate", "filePreviewPageChange", "requestDragUri")
+    OnCreate {
+      Task { [weak self] in
+        await T3DragURLRequestRegistry.shared.setDispatcher { [weak self] requestId, resolverId, target in
+          DispatchQueue.main.async {
+            self?.sendEvent(
+              "requestDragUri",
+              [
+                "requestId": requestId,
+                "resolverId": resolverId,
+                "target": target,
+              ]
+            )
+          }
+        }
+      }
+    }
     Constants {
       let sceneManifest =
         Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
@@ -104,12 +120,23 @@ public final class T3NativeControlsModule: Module {
     View(T3DraggableMediaView.self) {
       ViewName("DraggableMedia")
       Prop("uri") { (view: T3DraggableMediaView, value: String?) in view.uri = value }
+      Prop("resolverId") { (view: T3DraggableMediaView, value: String?) in view.resolverId = value }
+      Prop("dragTarget") { (view: T3DraggableMediaView, value: String?) in view.dragTarget = value }
       Prop("fileName") { (view: T3DraggableMediaView, value: String?) in view.fileName = value }
       Prop("mimeType") { (view: T3DraggableMediaView, value: String?) in view.mimeType = value }
       Prop("dragEnabled") { (view: T3DraggableMediaView, value: Bool) in view.dragEnabled = value }
       Prop("cornerRadius") { (view: T3DraggableMediaView, value: Double) in
         view.cornerRadius = CGFloat(value)
       }
+    }
+
+    View(T3MarkdownLinkDragView.self) {
+      ViewName("MarkdownLinkDrag")
+      Prop("resolverId") { (view: T3MarkdownLinkDragView, value: String?) in view.resolverId = value }
+      Prop("links") { (view: T3MarkdownLinkDragView, value: [String: [String: String]]?) in
+        view.links = value ?? [:]
+      }
+      Prop("dragEnabled") { (view: T3MarkdownLinkDragView, value: Bool) in view.dragEnabled = value }
     }
 
     View(T3HeaderTitleMenuView.self) {
@@ -249,7 +276,18 @@ public final class T3NativeControlsModule: Module {
       if self.imageViewer?.identifier == identifier { self.imageViewer?.update(index: index, url: url) }
     }.runOnQueue(.main)
 
+    AsyncFunction("completeDragUriRequest") { (requestId: String, uri: String?, errorMessage: String?) in
+      await T3DragURLRequestRegistry.shared.completeRequest(
+        requestId: requestId,
+        uri: uri,
+        errorMessage: errorMessage
+      )
+    }
+
     OnDestroy {
+      Task {
+        await T3DragURLRequestRegistry.shared.setDispatcher(nil)
+      }
       T3AppIntentNavigationStore.shared.stopListening(owner: self)
       let presentation = self.videoPresentation
       let file = self.filePresentation

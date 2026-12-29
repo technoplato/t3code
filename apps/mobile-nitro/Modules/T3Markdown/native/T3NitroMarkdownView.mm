@@ -9,6 +9,7 @@
 #import "ENRMFeatureFlags.h"
 #import "ENRMImageAttachment.h"
 #import "ENRMLinkContextMenus.h"
+#import "ENRMLinkPillAttachment.h"
 #import "ENRMLinkPillText.h"
 #import "ENRMLinkRegexConfig.h"
 #import "ENRMMarkdownParser.h"
@@ -16,6 +17,7 @@
 #import "ENRMSpoilerTapUtils.h"
 #import "ENRMStreamingEffects.h"
 #import "ENRMStreamingPacer.h"
+#import "ENRMTableIOSGridView.h"
 #import "ENRMTextInteractionUtils.h"
 #import "ENRMTextRenderer.h"
 #import "ENRMVisibleArea.h"
@@ -40,7 +42,9 @@
 #if ENRICHED_MARKDOWN_VIDEO
 #import "ENRMVideoContainerView.h"
 #endif
+#import <CommonCrypto/CommonDigest.h>
 #import <React/RCTUtils.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <os/signpost.h>
 #include <vector>
 
@@ -492,7 +496,409 @@ static const NSUInteger kT3BlockViewPoolLimit = 3;
 
 @end
 
-@interface T3NitroMarkdownView () <ENRMImageLayoutObserver, UITextViewDelegate, ENRMLinkContextMenuSource>
+@interface T3NitroPillDragPreviewPayload : NSObject
+@property (nonatomic, weak) UIView *containerView;
+@property (nonatomic, assign) CGRect pillFrame;
+@property (nonatomic, strong, nullable) UIImage *pillImage;
+@property (nonatomic, assign) CGFloat cornerRadius;
+@end
+
+@implementation T3NitroPillDragPreviewPayload
+@end
+
+typedef void (^T3NitroDragStagedCallback)(NSURL *_Nullable stagedURL, NSError *_Nullable error);
+
+static const long long kT3MaxDragMediaBytes = 150LL * 1024LL * 1024LL;
+
+static void T3PruneMarkdownDragDirectory(NSURL *rootDir, NSString *preservingSlot)
+{
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSArray<NSURLResourceKey> *keys = @[ NSURLContentModificationDateKey, NSURLIsDirectoryKey ];
+  NSArray<NSURL *> *subdirs = [fm contentsOfDirectoryAtURL:rootDir
+                                includingPropertiesForKeys:keys
+                                                   options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                     error:nil];
+  if (subdirs.count == 0) {
+    return;
+  }
+  NSMutableArray<NSDictionary *> *entries = [NSMutableArray arrayWithCapacity:subdirs.count];
+  long long totalBytes = 0;
+  for (NSURL *subdir in subdirs) {
+    NSArray<NSURL *> *children = [fm contentsOfDirectoryAtURL:subdir
+                                   includingPropertiesForKeys:@[ NSURLFileSizeKey, NSURLContentModificationDateKey ]
+                                                      options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                        error:nil];
+    NSURL *file = children.firstObject;
+    if (file == nil) {
+      [fm removeItemAtURL:subdir error:nil];
+      continue;
+    }
+    NSNumber *sizeNum = nil;
+    NSDate *modDate = nil;
+    [file getResourceValue:&sizeNum forKey:NSURLFileSizeKey error:nil];
+    [file getResourceValue:&modDate forKey:NSURLContentModificationDateKey error:nil];
+    long long size = sizeNum.longLongValue;
+    totalBytes += size;
+    [entries addObject:@{
+      @"slot" : subdir.lastPathComponent ?: @"",
+      @"dir" : subdir,
+      @"size" : @(size),
+      @"date" : modDate ?: NSDate.distantPast,
+    }];
+  }
+  const NSUInteger maxEntries = 24;
+  const long long maxBytes = kT3MaxDragMediaBytes;
+  if (entries.count <= maxEntries && totalBytes <= maxBytes) {
+    return;
+  }
+  [entries sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+    return [(NSDate *)a[@"date"] compare:(NSDate *)b[@"date"]];
+  }];
+  NSUInteger remaining = entries.count;
+  for (NSDictionary *entry in entries) {
+    if (remaining <= maxEntries && totalBytes <= maxBytes) {
+      break;
+    }
+    if ([entry[@"slot"] isEqualToString:preservingSlot]) {
+      continue;
+    }
+    [fm removeItemAtURL:entry[@"dir"] error:nil];
+    totalBytes -= [(NSNumber *)entry[@"size"] longLongValue];
+    remaining--;
+  }
+}
+
+static UTType *T3ResolveDragUTType(NSString *_Nullable fileName, NSString *_Nullable mimeType)
+{
+  NSString *cleanMime = [[[mimeType componentsSeparatedByString:@";"].firstObject
+      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+  if (cleanMime.length > 0) {
+    if ([cleanMime isEqualToString:@"image/svg+xml"]) return UTTypeSVG;
+    if ([cleanMime isEqualToString:@"application/pdf"]) return UTTypePDF;
+    if ([cleanMime isEqualToString:@"image/gif"]) return UTTypeGIF;
+    if ([cleanMime isEqualToString:@"image/png"]) return UTTypePNG;
+    if ([cleanMime isEqualToString:@"image/jpeg"] || [cleanMime isEqualToString:@"image/jpg"]) return UTTypeJPEG;
+    if ([cleanMime isEqualToString:@"text/markdown"] || [cleanMime isEqualToString:@"text/x-markdown"]) {
+      return [UTType typeWithFilenameExtension:@"md"] ?: UTTypePlainText;
+    }
+    UTType *byMime = [UTType typeWithMIMEType:cleanMime];
+    if (byMime != nil && ![byMime isEqual:UTTypeData]) {
+      return byMime;
+    }
+  }
+  NSString *ext = fileName.pathExtension.lowercaseString;
+  if (ext.length > 0) {
+    UTType *byExt = [UTType typeWithFilenameExtension:ext];
+    if (byExt != nil) {
+      return byExt;
+    }
+  }
+  return UTTypeData;
+}
+
+static NSString *T3SanitizeDragFileName(NSString *_Nullable rawName, UTType *utType)
+{
+  NSString *candidate = rawName.lastPathComponent;
+  if (candidate.length == 0) {
+    candidate = @"File";
+  }
+  NSMutableString *cleaned = [NSMutableString stringWithCapacity:candidate.length];
+  NSCharacterSet *control = NSCharacterSet.controlCharacterSet;
+  for (NSUInteger i = 0; i < candidate.length; i++) {
+    unichar ch = [candidate characterAtIndex:i];
+    if ([control characterIsMember:ch] || ch == '/' || ch == '\\' || ch == ':') {
+      [cleaned appendString:@"_"];
+    } else {
+      [cleaned appendFormat:@"%C", ch];
+    }
+  }
+  NSCharacterSet *trimSet =
+      [NSCharacterSet.whitespaceAndNewlineCharacterSet mutableCopy];
+  [(NSMutableCharacterSet *)trimSet addCharactersInString:@"."];
+  NSString *trimmed = [cleaned stringByTrimmingCharactersInSet:trimSet];
+  if (trimmed.length == 0) {
+    trimmed = @"File";
+  }
+  NSString *ext = trimmed.pathExtension;
+  if (ext.length == 0 && utType.preferredFilenameExtension.length > 0) {
+    return [NSString stringWithFormat:@"%@.%@", trimmed, utType.preferredFilenameExtension];
+  }
+  return trimmed;
+}
+
+static NSString *T3DragSlotHash(NSString *raw)
+{
+  NSData *data = [raw dataUsingEncoding:NSUTF8StringEncoding];
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+  NSMutableString *hex = [NSMutableString stringWithCapacity:32];
+  for (int i = 0; i < 16; i++) {
+    [hex appendFormat:@"%02x", digest[i]];
+  }
+  return hex;
+}
+
+@interface T3NitroMarkdownDragStager : NSObject
+- (instancetype)initWithLinkURL:(NSString *)linkURL
+                       fileName:(NSString *)fileName
+                         utType:(UTType *)utType
+                    resolveHost:(void (^)(void (^)(NSURL *_Nullable, NSError *_Nullable)))resolveHost;
+- (void)loadStagedFile:(T3NitroDragStagedCallback)completion;
+- (void)cancel;
+@end
+
+@implementation T3NitroMarkdownDragStager {
+  NSString *_linkURL;
+  NSString *_fileName;
+  UTType *_utType;
+  void (^_resolveHost)(void (^)(NSURL *_Nullable, NSError *_Nullable));
+  dispatch_queue_t _queue;
+  NSURL *_stagedURL;
+  BOOL _inFlight;
+  BOOL _cancelled;
+  NSURLSessionDownloadTask *_downloadTask;
+  NSMutableArray<T3NitroDragStagedCallback> *_waiters;
+}
+
+- (instancetype)initWithLinkURL:(NSString *)linkURL
+                       fileName:(NSString *)fileName
+                         utType:(UTType *)utType
+                    resolveHost:(void (^)(void (^)(NSURL *_Nullable, NSError *_Nullable)))resolveHost
+{
+  if (self = [super init]) {
+    _linkURL = [linkURL copy];
+    _fileName = [fileName copy];
+    _utType = utType;
+    _resolveHost = [resolveHost copy];
+    _queue = dispatch_queue_create("com.t3tools.t3markdown.dragstage", DISPATCH_QUEUE_SERIAL);
+    _waiters = [NSMutableArray array];
+  }
+  return self;
+}
+
+- (void)loadStagedFile:(T3NitroDragStagedCallback)completion
+{
+  dispatch_async(_queue, ^{
+    if (self->_stagedURL != nil && [NSFileManager.defaultManager fileExistsAtPath:self->_stagedURL.path]) {
+      completion(self->_stagedURL, nil);
+      return;
+    }
+    if (self->_cancelled) {
+      self->_cancelled = NO;
+    }
+    [self->_waiters addObject:[completion copy]];
+    if (self->_inFlight) {
+      return;
+    }
+    self->_inFlight = YES;
+    [self startStaging];
+  });
+}
+
+- (void)startStaging
+{
+  void (^resolveHost)(void (^)(NSURL *_Nullable, NSError *_Nullable)) = _resolveHost;
+  if (resolveHost == nil) {
+    [self finishWithURL:nil error:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnsupportedURL userInfo:nil]];
+    return;
+  }
+  __weak T3NitroMarkdownDragStager *weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    resolveHost(^(NSURL *_Nullable remoteURL, NSError *_Nullable error) {
+      T3NitroMarkdownDragStager *strongSelf = weakSelf;
+      if (strongSelf == nil) {
+        return;
+      }
+      if (remoteURL == nil) {
+        [strongSelf finishWithURL:nil
+                            error:error ?: [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorBadURL userInfo:nil]];
+        return;
+      }
+      [strongSelf stageResolvedURL:remoteURL];
+    });
+  });
+}
+
+- (void)stageResolvedURL:(NSURL *)remoteURL
+{
+  dispatch_async(_queue, ^{
+    if (self->_cancelled) {
+      [self finishWithURL:nil
+                    error:[NSError errorWithDomain:NSCocoaErrorDomain code:NSUserCancelledError userInfo:nil]];
+      return;
+    }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *rootDir = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+        URLByAppendingPathComponent:@"t3-media-drag"
+                        isDirectory:YES];
+    [fm createDirectoryAtURL:rootDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *slot = T3DragSlotHash([NSString stringWithFormat:@"%@|%@", remoteURL.absoluteString, self->_fileName]);
+    NSURL *slotDir = [rootDir URLByAppendingPathComponent:slot isDirectory:YES];
+    NSURL *destination = [slotDir URLByAppendingPathComponent:self->_fileName isDirectory:NO];
+    if ([fm fileExistsAtPath:destination.path]) {
+      [self finishWithURL:destination error:nil];
+      return;
+    }
+    [fm removeItemAtURL:slotDir error:nil];
+    [fm createDirectoryAtURL:slotDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    if (remoteURL.isFileURL) {
+      NSDictionary<NSFileAttributeKey, id> *attrs = [fm attributesOfItemAtPath:remoteURL.path error:nil];
+      NSNumber *fileSize = attrs[NSFileSize];
+      if (fileSize != nil && fileSize.longLongValue > kT3MaxDragMediaBytes) {
+        [fm removeItemAtURL:slotDir error:nil];
+        [self finishWithURL:nil
+                      error:[NSError errorWithDomain:NSURLErrorDomain
+                                                code:NSURLErrorDataLengthExceedsMaximum
+                                            userInfo:nil]];
+        return;
+      }
+      NSError *copyError = nil;
+      if ([fm copyItemAtURL:remoteURL toURL:destination error:&copyError]) {
+        T3PruneMarkdownDragDirectory(rootDir, slot);
+        [self finishWithURL:destination error:nil];
+      } else {
+        [fm removeItemAtURL:slotDir error:nil];
+        [self finishWithURL:nil error:copyError];
+      }
+      return;
+    }
+
+    if ([[remoteURL.scheme lowercaseString] isEqualToString:@"data"]) {
+      NSData *data = [NSData dataWithContentsOfURL:remoteURL];
+      if (data == nil) {
+        [fm removeItemAtURL:slotDir error:nil];
+        [self finishWithURL:nil
+                      error:[NSError errorWithDomain:NSURLErrorDomain
+                                                code:NSURLErrorCannotDecodeRawData
+                                            userInfo:nil]];
+        return;
+      }
+      if ((long long)data.length > kT3MaxDragMediaBytes) {
+        [fm removeItemAtURL:slotDir error:nil];
+        [self finishWithURL:nil
+                      error:[NSError errorWithDomain:NSURLErrorDomain
+                                                code:NSURLErrorDataLengthExceedsMaximum
+                                            userInfo:nil]];
+        return;
+      }
+      NSError *writeError = nil;
+      if ([data writeToURL:destination options:NSDataWritingAtomic error:&writeError]) {
+        T3PruneMarkdownDragDirectory(rootDir, slot);
+        [self finishWithURL:destination error:nil];
+      } else {
+        [fm removeItemAtURL:slotDir error:nil];
+        [self finishWithURL:nil error:writeError];
+      }
+      return;
+    }
+
+    NSString *scheme = [remoteURL.scheme lowercaseString];
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) {
+      [fm removeItemAtURL:slotDir error:nil];
+      [self finishWithURL:nil
+                    error:[NSError errorWithDomain:NSURLErrorDomain
+                                              code:NSURLErrorUnsupportedURL
+                                          userInfo:nil]];
+      return;
+    }
+
+    __weak T3NitroMarkdownDragStager *weakSelf = self;
+    NSURLSessionDownloadTask *task =
+        [NSURLSession.sharedSession downloadTaskWithURL:remoteURL
+                                      completionHandler:^(NSURL *_Nullable location, NSURLResponse *_Nullable response,
+                                                          NSError *_Nullable error) {
+                                        T3NitroMarkdownDragStager *strongSelf = weakSelf;
+                                        if (strongSelf == nil) {
+                                          [fm removeItemAtURL:slotDir error:nil];
+                                          return;
+                                        }
+                                        if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+                                          NSInteger status = ((NSHTTPURLResponse *)response).statusCode;
+                                          if (status < 200 || status >= 300) {
+                                            if (location != nil) {
+                                              [fm removeItemAtURL:location error:nil];
+                                            }
+                                            [fm removeItemAtURL:slotDir error:nil];
+                                            [strongSelf finishWithURL:nil
+                                                                error:[NSError errorWithDomain:NSURLErrorDomain
+                                                                                          code:NSURLErrorBadServerResponse
+                                                                                      userInfo:nil]];
+                                            return;
+                                          }
+                                        }
+                                        if (location == nil || error != nil) {
+                                          [fm removeItemAtURL:slotDir error:nil];
+                                          [strongSelf finishWithURL:nil error:error];
+                                          return;
+                                        }
+                                        NSDictionary<NSFileAttributeKey, id> *dlAttrs =
+                                            [fm attributesOfItemAtPath:location.path error:nil];
+                                        NSNumber *dlSize = dlAttrs[NSFileSize];
+                                        if (dlSize != nil && dlSize.longLongValue > kT3MaxDragMediaBytes) {
+                                          [fm removeItemAtURL:location error:nil];
+                                          [fm removeItemAtURL:slotDir error:nil];
+                                          [strongSelf finishWithURL:nil
+                                                              error:[NSError errorWithDomain:NSURLErrorDomain
+                                                                                        code:NSURLErrorDataLengthExceedsMaximum
+                                                                                    userInfo:nil]];
+                                          return;
+                                        }
+                                        NSError *moveError = nil;
+                                        [fm removeItemAtURL:destination error:nil];
+                                        if ([fm moveItemAtURL:location toURL:destination error:&moveError]) {
+                                          T3PruneMarkdownDragDirectory(rootDir, slot);
+                                          [strongSelf finishWithURL:destination error:nil];
+                                        } else {
+                                          [fm removeItemAtURL:slotDir error:nil];
+                                          [strongSelf finishWithURL:nil error:moveError];
+                                        }
+                                      }];
+    self->_downloadTask = task;
+    [task resume];
+  });
+}
+
+- (void)finishWithURL:(NSURL *_Nullable)url error:(NSError *_Nullable)error
+{
+  dispatch_async(_queue, ^{
+    self->_inFlight = NO;
+    self->_downloadTask = nil;
+    if (url != nil && !self->_cancelled) {
+      self->_stagedURL = url;
+    }
+    NSArray<T3NitroDragStagedCallback> *waiters = [self->_waiters copy];
+    [self->_waiters removeAllObjects];
+    for (T3NitroDragStagedCallback callback in waiters) {
+      callback(url, error);
+    }
+  });
+}
+
+- (void)cancel
+{
+  dispatch_async(_queue, ^{
+    self->_cancelled = YES;
+    self->_inFlight = NO;
+    [self->_downloadTask cancel];
+    self->_downloadTask = nil;
+    NSArray<T3NitroDragStagedCallback> *waiters = [self->_waiters copy];
+    [self->_waiters removeAllObjects];
+    if (waiters.count > 0) {
+      NSError *cancelError = [NSError errorWithDomain:NSCocoaErrorDomain
+                                                 code:NSUserCancelledError
+                                             userInfo:nil];
+      for (T3NitroDragStagedCallback callback in waiters) {
+        callback(nil, cancelError);
+      }
+    }
+  });
+}
+
+@end
+
+@interface T3NitroMarkdownView () <ENRMImageLayoutObserver, UITextViewDelegate, ENRMLinkContextMenuSource,
+                                   UIDragInteractionDelegate>
 @end
 
 @implementation T3NitroMarkdownView {
@@ -509,6 +915,11 @@ static const NSUInteger kT3BlockViewPoolLimit = 3;
   NSDictionary<NSString *, NSNumber *> *_blockSlotHeights;
   ENRMBlockSlotRevealController *_blockSlotReveal;
   NSString *_lastEmittedBlockSlotsLayoutJSON;
+  NSString *_draggableLinksJSON;
+  NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *_draggableLinks;
+  NSMapTable<UIView *, UIDragInteraction *> *_attachedDragInteractions;
+  NSMutableDictionary<NSString *, void (^)(NSURL *_Nullable, NSError *_Nullable)> *_pendingDragURLRequests;
+  NSMutableArray<T3NitroMarkdownDragStager *> *_activeDragStagers;
   StyleConfig *_config;
   ENRMDynamicBlockProps *_dynamicBlockProps;
   ENRMLinkContextMenus *_linkMenus;
@@ -670,6 +1081,11 @@ static void T3UpdateNestedViewports(UIView *view, ENRMVisibleArea *area, BOOL fo
     _linkMenusJSON = @"";
     _linkMenuItemIds = @{};
     _blockSlotsJSON = @"";
+    _draggableLinksJSON = @"";
+    _draggableLinks = @{};
+    _attachedDragInteractions = [NSMapTable weakToStrongObjectsMapTable];
+    _pendingDragURLRequests = [NSMutableDictionary dictionary];
+    _activeDragStagers = [NSMutableArray array];
     _parser = [[ENRMMarkdownParser alloc] init];
     _flags = [ENRMMd4cFlags defaultFlags];
     _flags.admonitions = NO;
@@ -869,10 +1285,12 @@ static void T3VisitQuoteText(NSArray<UIView *> *views, id<UITextViewDelegate> de
     video.dynamicProps = _dynamicBlockProps;
   }
 #endif
+  [self syncDragInteractionsForSubtree:view];
 }
 
 - (void)detachSegmentView:(UIView *)view
 {
+  [self detachDragInteractionsInSubtree:view];
   [view removeFromSuperview];
   if ([view isKindOfClass:[EnrichedMarkdownInternalText class]]) {
     EnrichedMarkdownInternalText *text = (EnrichedMarkdownInternalText *)view;
@@ -1012,6 +1430,9 @@ static void T3VisitQuoteText(NSArray<UIView *> *views, id<UITextViewDelegate> de
                               table.config = strongSelf->_config;
                             }
                             [table applyTableNode:segment.tableSegment.tableNode];
+                            if (strongSelf != nil) {
+                              [strongSelf syncDragInteractionsForSubtree:table];
+                            }
                             if (strongSelf != nil && [strongSelf fadesArrivals]) {
                               [table animateNewRowsFromPreviousCount:previousRows duration:0.20];
                               [table animateColumnWidthsFrom:previousWidths duration:0.25];
@@ -1103,6 +1524,7 @@ static void T3VisitQuoteText(NSArray<UIView *> *views, id<UITextViewDelegate> de
                             [view applyBlockquoteNode:segment.blockquoteSegment.blockquoteNode
                                       taskIndexOffset:segment.blockquoteSegment.taskIndexOffset];
                             T3VisitQuoteText(view.segmentViews, strongSelf);
+                            [strongSelf syncDragInteractionsForSubtree:view];
                             [strongSelf animateBlockViewIfNeeded:view];
                             return view;
                           }
@@ -1115,6 +1537,9 @@ static void T3VisitQuoteText(NSArray<UIView *> *views, id<UITextViewDelegate> de
                             [quote applyBlockquoteNode:segment.blockquoteSegment.blockquoteNode
                                        taskIndexOffset:segment.blockquoteSegment.taskIndexOffset];
                             T3VisitQuoteText(quote.segmentViews, strongSelf);
+                            if (strongSelf != nil) {
+                              [strongSelf syncDragInteractionsForSubtree:quote];
+                            }
                           }]];
 
   [handlers addObject:[ENRMSegmentViewHandler handlerWithKind:ENRMSegmentKindBlockSlot
@@ -1628,6 +2053,440 @@ static void T3AppendCitationText(NSArray<UIView *> *views, NSMutableString *text
   }
 }
 
+- (void)setOnRequestDragURL:(void (^)(NSString *requestId, NSString *url))onRequestDragURL
+{
+  _onRequestDragURL = [onRequestDragURL copy];
+  [self syncAllDragInteractions];
+}
+
+- (void)applyDraggableLinksJSON:(NSString *)json
+{
+  NSString *nextJSON = json ?: @"";
+  if ([_draggableLinksJSON isEqualToString:nextJSON]) {
+    return;
+  }
+  _draggableLinksJSON = [nextJSON copy];
+  NSMutableDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *parsedMap = [NSMutableDictionary dictionary];
+  if (_draggableLinksJSON.length > 0) {
+    id parsed = T3ParseJSON(_draggableLinksJSON);
+    if ([parsed isKindOfClass:[NSDictionary class]]) {
+      [(NSDictionary *)parsed enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL *stop) {
+        if (![key isKindOfClass:[NSString class]] || ![value isKindOfClass:[NSDictionary class]]) {
+          return;
+        }
+        NSString *fileName = T3String(((NSDictionary *)value)[@"fileName"]);
+        NSString *mimeType = T3String(((NSDictionary *)value)[@"mimeType"]);
+        if (fileName.length > 0) {
+          parsedMap[(NSString *)key] = mimeType.length > 0 ? @{@"fileName" : fileName, @"mimeType" : mimeType}
+                                                           : @{@"fileName" : fileName};
+        }
+      }];
+    }
+  }
+  _draggableLinks = [parsedMap copy];
+  [self syncAllDragInteractions];
+}
+
+- (void)completeDragURLRequest:(NSString *)requestId url:(NSString *)url errorMessage:(NSString *)errorMessage
+{
+  void (^ finish)(void) = ^{
+    void (^callback)(NSURL *_Nullable, NSError *_Nullable) = self->_pendingDragURLRequests[requestId];
+    if (callback == nil) {
+      return;
+    }
+    [self->_pendingDragURLRequests removeObjectForKey:requestId];
+    NSString *trimmed = [url stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSURL *parsedURL = nil;
+    if (trimmed.length > 0) {
+      if ([trimmed hasPrefix:@"/"]) {
+        parsedURL = [NSURL fileURLWithPath:trimmed];
+      } else if ([[trimmed lowercaseString] hasPrefix:@"data:"]) {
+        parsedURL = [NSURL URLWithString:trimmed];
+      } else {
+        NSRange hashRange = [trimmed rangeOfString:@"#"];
+        NSString *clean =
+            hashRange.location != NSNotFound ? [trimmed substringToIndex:hashRange.location] : trimmed;
+        if (clean.length > 0) {
+          NSURL *candidate = [NSURL URLWithString:clean];
+          if (candidate.scheme.length > 0) {
+            parsedURL = candidate;
+          } else if ([clean hasPrefix:@"/"]) {
+            parsedURL = [NSURL fileURLWithPath:clean];
+          }
+        }
+      }
+    }
+    if (parsedURL != nil) {
+      callback(parsedURL, nil);
+    } else {
+      NSString *msg = errorMessage.length > 0 ? errorMessage : @"Unable to resolve drag URL.";
+      callback(nil, [NSError errorWithDomain:NSURLErrorDomain
+                                        code:NSURLErrorBadURL
+                                    userInfo:@{NSLocalizedDescriptionKey : msg}]);
+    }
+  };
+  if (NSThread.isMainThread) {
+    finish();
+  } else {
+    dispatch_async(dispatch_get_main_queue(), finish);
+  }
+}
+
+- (void)collectDragInteractiveViewsInView:(UIView *)root into:(NSMutableArray<UIView *> *)result
+{
+  if ([root isKindOfClass:[EnrichedMarkdownInternalText class]]) {
+    UITextView *textView = ((EnrichedMarkdownInternalText *)root).textView;
+    if (textView != nil) {
+      [result addObject:textView];
+    }
+    return;
+  }
+  if ([root isKindOfClass:[ENRMMarkdownTextView class]] || [root isKindOfClass:[ENRMTableIOSGridView class]]) {
+    [result addObject:root];
+    return;
+  }
+  if ([root isKindOfClass:[ENRMBlockquoteContainerView class]]) {
+    for (UIView *sub in ((ENRMBlockquoteContainerView *)root).segmentViews) {
+      [self collectDragInteractiveViewsInView:sub into:result];
+    }
+    return;
+  }
+  for (UIView *sub in root.subviews) {
+    [self collectDragInteractiveViewsInView:sub into:result];
+  }
+}
+
+- (void)syncDragInteractionsForSubtree:(UIView *)root
+{
+  BOOL enabled = _draggableLinks.count > 0 && _onRequestDragURL != nil;
+  NSMutableArray<UIView *> *targets = [NSMutableArray array];
+  [self collectDragInteractiveViewsInView:root into:targets];
+  for (UIView *target in targets) {
+    UIDragInteraction *existing = [_attachedDragInteractions objectForKey:target];
+    if (enabled) {
+      if (existing == nil) {
+        UIDragInteraction *interaction = [[UIDragInteraction alloc] initWithDelegate:self];
+        interaction.enabled = YES;
+        [target addInteraction:interaction];
+        [_attachedDragInteractions setObject:interaction forKey:target];
+      } else {
+        existing.enabled = YES;
+      }
+    } else if (existing != nil) {
+      [target removeInteraction:existing];
+      [_attachedDragInteractions removeObjectForKey:target];
+    }
+  }
+}
+
+- (void)detachDragInteractionsInSubtree:(UIView *)root
+{
+  NSMutableArray<UIView *> *targets = [NSMutableArray array];
+  [self collectDragInteractiveViewsInView:root into:targets];
+  for (UIView *target in targets) {
+    UIDragInteraction *existing = [_attachedDragInteractions objectForKey:target];
+    if (existing != nil) {
+      [target removeInteraction:existing];
+      [_attachedDragInteractions removeObjectForKey:target];
+    }
+  }
+}
+
+- (void)syncAllDragInteractions
+{
+  if (_draggableLinks.count == 0 || _onRequestDragURL == nil) {
+    NSEnumerator<UIView *> *enumerator = [_attachedDragInteractions keyEnumerator];
+    UIView *target = nil;
+    while ((target = [enumerator nextObject]) != nil) {
+      UIDragInteraction *interaction = [_attachedDragInteractions objectForKey:target];
+      if (interaction != nil) {
+        [target removeInteraction:interaction];
+      }
+    }
+    [_attachedDragInteractions removeAllObjects];
+    return;
+  }
+  for (UIView *segment in _segmentViews) {
+    [self syncDragInteractionsForSubtree:segment];
+  }
+}
+
+#pragma mark - UIDragInteractionDelegate
+
+static CGRect T3PillGlyphFrame(UITextView *textView, NSUInteger characterIndex)
+{
+  NSLayoutManager *layoutManager = textView.layoutManager;
+  NSUInteger glyph = [layoutManager glyphIndexForCharacterAtIndex:characterIndex];
+  CGSize size = [layoutManager attachmentSizeForGlyphAtIndex:glyph];
+  if (size.width <= 0 || size.height <= 0) {
+    return CGRectZero;
+  }
+  CGRect line = [layoutManager lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL];
+  CGPoint location = [layoutManager locationForGlyphAtIndex:glyph];
+  UIEdgeInsets inset = textView.textContainerInset;
+  return CGRectMake(inset.left + line.origin.x + location.x,
+                    inset.top + line.origin.y + location.y - size.height,
+                    size.width,
+                    size.height);
+}
+
+static UIImage *_Nullable T3RenderedPillImage(ENRMLinkPillAttachment *pill,
+                                              CGRect pillFrame,
+                                              UITextView *textView,
+                                              NSUInteger characterIndex)
+{
+  if (pill.lifted) {
+    for (UIView *subview in [textView.subviews reverseObjectEnumerator]) {
+      if ([subview isKindOfClass:[UIImageView class]] && CGRectIntersectsRect(subview.frame, pillFrame)) {
+        UIImage *image = ((UIImageView *)subview).image;
+        if (image != nil) {
+          return image;
+        }
+      }
+    }
+  }
+  return [pill imageForBounds:CGRectMake(0, 0, pillFrame.size.width, pillFrame.size.height)
+                textContainer:textView.textContainer
+               characterIndex:characterIndex];
+}
+
+static UIImage *_Nullable T3SnapshotSubrect(UIView *view, CGRect rect)
+{
+  if (CGRectIsEmpty(rect) || !CGRectIntersectsRect(view.bounds, rect)) {
+    return nil;
+  }
+  UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+  format.opaque = NO;
+  UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:rect.size format:format];
+  return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+    CGContextTranslateCTM(ctx.CGContext, -rect.origin.x, -rect.origin.y);
+    [view drawViewHierarchyInRect:view.bounds afterScreenUpdates:NO];
+  }];
+}
+
+- (NSArray<UIDragItem *> *)dragInteraction:(UIDragInteraction *)interaction
+                  itemsForBeginningSession:(id<UIDragSession>)session
+{
+  if (_draggableLinks.count == 0 || _onRequestDragURL == nil || interaction.view == nil) {
+    return @[];
+  }
+  UIView *hostView = interaction.view;
+  CGPoint point = [session locationInView:hostView];
+  NSString *linkURL = nil;
+  CGRect pillRect = CGRectZero;
+  UIImage *pillImage = nil;
+  CGFloat cornerRadius = 6.0;
+
+  if ([hostView isKindOfClass:[UITextView class]]) {
+    UITextView *textView = (UITextView *)hostView;
+    if (textView.selectedRange.length > 1 || textView.textStorage.length == 0) {
+      return @[];
+    }
+    UIEdgeInsets inset = textView.textContainerInset;
+    CGPoint adjusted = CGPointMake(point.x - inset.left, point.y - inset.top);
+    NSUInteger charIndex = [textView.layoutManager characterIndexForPoint:adjusted
+                                                          inTextContainer:textView.textContainer
+                                 fractionOfDistanceBetweenInsertionPoints:NULL];
+    if (charIndex >= textView.textStorage.length) {
+      return @[];
+    }
+    id attachment = [textView.textStorage attribute:NSAttachmentAttributeName atIndex:charIndex effectiveRange:NULL];
+    if (![attachment isKindOfClass:[ENRMLinkPillAttachment class]]) {
+      return @[];
+    }
+    CGRect frame = T3PillGlyphFrame(textView, charIndex);
+    if (CGRectIsEmpty(frame) || !CGRectContainsPoint(CGRectInset(frame, -2.0, -2.0), point)) {
+      return @[];
+    }
+    id rawLink = [textView.textStorage attribute:@"linkURL" atIndex:charIndex effectiveRange:NULL];
+    if (![rawLink isKindOfClass:[NSString class]]) {
+      return @[];
+    }
+    ENRMLinkPillAttachment *pill = (ENRMLinkPillAttachment *)attachment;
+    linkURL = (NSString *)rawLink;
+    pillRect = frame;
+    pillImage = T3RenderedPillImage(pill, frame, textView, charIndex);
+    cornerRadius = pill.cornerRadius > 0 ? pill.cornerRadius : 6.0;
+  } else if ([hostView isKindOfClass:[ENRMTableIOSGridView class]]) {
+    ENRMTableIOSItemHit *hit = [((ENRMTableIOSGridView *)hostView) linkAtPoint:point];
+    if (hit == nil || CGRectIsEmpty(hit.frame) || !CGRectContainsPoint(CGRectInset(hit.frame, -2.0, -2.0), point)) {
+      return @[];
+    }
+    linkURL = hit.url;
+    pillRect = hit.frame;
+    pillImage = T3SnapshotSubrect(hostView, hit.frame);
+    cornerRadius = 6.0;
+  } else {
+    return @[];
+  }
+
+  NSDictionary<NSString *, NSString *> *meta = linkURL != nil ? _draggableLinks[linkURL] : nil;
+  if (meta == nil) {
+    return @[];
+  }
+
+  NSString *rawFileName = meta[@"fileName"];
+  NSString *mimeType = meta[@"mimeType"];
+  UTType *primaryType = T3ResolveDragUTType(rawFileName, mimeType);
+  NSString *resolvedName = T3SanitizeDragFileName(rawFileName, primaryType);
+  NSString *stem = [resolvedName stringByDeletingPathExtension];
+
+  __weak T3NitroMarkdownView *weakSelf = self;
+  T3NitroMarkdownDragStager *stager = [[T3NitroMarkdownDragStager alloc]
+      initWithLinkURL:linkURL
+             fileName:resolvedName
+               utType:primaryType
+          resolveHost:^(void (^done)(NSURL *_Nullable, NSError *_Nullable)) {
+            __block BOOL settled = NO;
+            void (^settleOnce)(NSURL *_Nullable, NSError *_Nullable) =
+                ^(NSURL *_Nullable resolvedURL, NSError *_Nullable resolveError) {
+                  void (^apply)(void) = ^{
+                    if (settled) {
+                      return;
+                    }
+                    settled = YES;
+                    done(resolvedURL, resolveError);
+                  };
+                  if (NSThread.isMainThread) {
+                    apply();
+                  } else {
+                    dispatch_async(dispatch_get_main_queue(), apply);
+                  }
+                };
+            T3NitroMarkdownView *strongSelf = weakSelf;
+            if (strongSelf == nil || strongSelf.onRequestDragURL == nil) {
+              settleOnce(nil, [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil]);
+              return;
+            }
+            NSString *requestId = NSUUID.UUID.UUIDString;
+            strongSelf->_pendingDragURLRequests[requestId] = [settleOnce copy];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+              T3NitroMarkdownView *owner = weakSelf;
+              if (owner != nil) {
+                [owner->_pendingDragURLRequests removeObjectForKey:requestId];
+              }
+              settleOnce(nil, [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil]);
+            });
+            strongSelf.onRequestDragURL(requestId, linkURL);
+          }];
+
+  // Pre-stage on lift so bytes stream while dragging across Split View.
+  [stager loadStagedFile:^(NSURL *_Nullable stagedURL, NSError *_Nullable error) {
+    (void)stagedURL;
+    (void)error;
+  }];
+  [_activeDragStagers addObject:stager];
+
+  NSItemProvider *provider = [[NSItemProvider alloc] init];
+  provider.suggestedName = stem.length > 0 ? stem : resolvedName;
+
+  [provider registerFileRepresentationForTypeIdentifier:primaryType.identifier
+                                            fileOptions:0
+                                             visibility:NSItemProviderRepresentationVisibilityAll
+                                            loadHandler:^NSProgress *_Nullable(
+                                                void (^completionHandler)(NSURL *_Nullable, BOOL, NSError *_Nullable)) {
+                                              NSProgress *progress = [NSProgress progressWithTotalUnitCount:100];
+                                              progress.cancellationHandler = ^{ [stager cancel]; };
+                                              [stager loadStagedFile:^(NSURL *_Nullable staged, NSError *_Nullable err) {
+                                                if (staged != nil) {
+                                                  progress.completedUnitCount = 100;
+                                                  completionHandler(staged, NO, nil);
+                                                } else {
+                                                  completionHandler(nil, NO, err);
+                                                }
+                                              }];
+                                              return progress;
+                                            }];
+
+  BOOL isImage = [primaryType conformsToType:UTTypeImage];
+  BOOL isText = [primaryType conformsToType:UTTypeText];
+  BOOL isPdf = [primaryType conformsToType:UTTypePDF];
+  BOOL isVideoOrAudio = [primaryType conformsToType:UTTypeAudiovisualContent] || [primaryType conformsToType:UTTypeAudio];
+  if (!isPdf && !isVideoOrAudio && (isImage || isText)) {
+    [provider registerDataRepresentationForTypeIdentifier:primaryType.identifier
+                                               visibility:NSItemProviderRepresentationVisibilityAll
+                                              loadHandler:^NSProgress *_Nullable(
+                                                  void (^completionHandler)(NSData *_Nullable, NSError *_Nullable)) {
+                                                NSProgress *progress = [NSProgress progressWithTotalUnitCount:100];
+                                                progress.cancellationHandler = ^{ [stager cancel]; };
+                                                [stager loadStagedFile:^(NSURL *_Nullable staged, NSError *_Nullable err) {
+                                                  if (staged == nil) {
+                                                    completionHandler(nil, err);
+                                                    return;
+                                                  }
+                                                  NSError *readErr = nil;
+                                                  NSData *bytes = [NSData dataWithContentsOfURL:staged
+                                                                                        options:NSDataReadingMappedIfSafe
+                                                                                          error:&readErr];
+                                                  if (bytes != nil) {
+                                                    progress.completedUnitCount = 100;
+                                                  }
+                                                  completionHandler(bytes, readErr);
+                                                }];
+                                                return progress;
+                                              }];
+  }
+
+  UIDragItem *item = [[UIDragItem alloc] initWithItemProvider:provider];
+  T3NitroPillDragPreviewPayload *payload = [[T3NitroPillDragPreviewPayload alloc] init];
+  payload.containerView = hostView;
+  payload.pillFrame = pillRect;
+  payload.pillImage = pillImage;
+  payload.cornerRadius = cornerRadius;
+  item.localObject = payload;
+  return @[ item ];
+}
+
+- (nullable UITargetedDragPreview *)dragInteraction:(UIDragInteraction *)interaction
+                                  previewForLiftingItem:(UIDragItem *)item
+                                                session:(id<UIDragSession>)session
+{
+  if (![item.localObject isKindOfClass:[T3NitroPillDragPreviewPayload class]]) {
+    return nil;
+  }
+  T3NitroPillDragPreviewPayload *payload = (T3NitroPillDragPreviewPayload *)item.localObject;
+  UIView *container = payload.containerView;
+  if (container == nil || container.window == nil || CGRectIsEmpty(payload.pillFrame)) {
+    return nil;
+  }
+  UIImageView *previewView =
+      [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, payload.pillFrame.size.width, payload.pillFrame.size.height)];
+  previewView.image = payload.pillImage;
+  previewView.contentMode = UIViewContentModeScaleAspectFit;
+  previewView.backgroundColor = UIColor.secondarySystemBackgroundColor;
+  UIDragPreviewParameters *parameters = [[UIDragPreviewParameters alloc] init];
+  parameters.backgroundColor = UIColor.secondarySystemBackgroundColor;
+  parameters.visiblePath = [UIBezierPath bezierPathWithRoundedRect:previewView.bounds
+                                                      cornerRadius:MAX(4.0, payload.cornerRadius)];
+  UIDragPreviewTarget *target = [[UIDragPreviewTarget alloc]
+      initWithContainer:container
+                 center:CGPointMake(CGRectGetMidX(payload.pillFrame), CGRectGetMidY(payload.pillFrame))];
+  return [[UITargetedDragPreview alloc] initWithView:previewView parameters:parameters target:target];
+}
+
+- (void)dragInteraction:(UIDragInteraction *)interaction
+                session:(id<UIDragSession>)session
+     didEndWithOperation:(UIDropOperation)operation
+{
+  if (operation == UIDropOperationCancel || operation == UIDropOperationForbidden) {
+    for (T3NitroMarkdownDragStager *stager in _activeDragStagers) {
+      [stager cancel];
+    }
+  }
+  [_activeDragStagers removeAllObjects];
+}
+
+- (BOOL)dragInteraction:(UIDragInteraction *)interaction sessionAllowsMoveOperation:(id<UIDragSession>)session
+{
+  return NO;
+}
+
+- (BOOL)dragInteraction:(UIDragInteraction *)interaction
+    sessionIsRestrictedToDraggingApplication:(id<UIDragSession>)session
+{
+  return NO;
+}
+
 - (void)applyStyleJSON:(NSString *)json
 {
   _styleJSON = [json copy];
@@ -1845,6 +2704,7 @@ static void T3AppendCitationText(NSArray<UIView *> *views, NSMutableString *text
     }
   }];
   os_signpost_interval_end(log, signpost, "Markdown reconcile views");
+  [self syncAllDragInteractions];
   _needsSegmentViewportSync = YES;
   [self setNeedsLayout];
 }
@@ -2047,6 +2907,16 @@ static void T3AppendCitationText(NSArray<UIView *> *views, NSMutableString *text
     [layer removeObserver:self forKeyPath:@"position" context:kT3MarkdownGeometryContext];
     [layer removeObserver:self forKeyPath:@"bounds" context:kT3MarkdownGeometryContext];
     [layer removeObserver:self forKeyPath:@"hidden" context:kT3MarkdownGeometryContext];
+  }
+  NSArray<void (^)(NSURL *_Nullable, NSError *_Nullable)> *pendingCallbacks =
+      [_pendingDragURLRequests.allValues copy];
+  [_pendingDragURLRequests removeAllObjects];
+  [_activeDragStagers removeAllObjects];
+  if (pendingCallbacks.count > 0) {
+    NSError *cancelError = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil];
+    for (void (^callback)(NSURL *_Nullable, NSError *_Nullable) in pendingCallbacks) {
+      callback(nil, cancelError);
+    }
   }
   if (NSThread.isMainThread) {
     [self stashCurrentSegmentsInWarmCache];

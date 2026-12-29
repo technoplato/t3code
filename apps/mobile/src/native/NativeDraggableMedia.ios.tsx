@@ -4,7 +4,9 @@ import type { ViewProps } from "react-native";
 import type { NativeDraggableMediaProps } from "./NativeDraggableMedia";
 
 type NativeDraggableMediaViewProps = ViewProps & {
-  readonly uri: string | null;
+  readonly uri?: string | null | undefined;
+  readonly resolverId?: string | null | undefined;
+  readonly dragTarget?: string | null | undefined;
   readonly fileName?: string | undefined;
   readonly mimeType?: string | undefined;
   readonly dragEnabled?: boolean | undefined;
@@ -22,10 +24,16 @@ function resolveDraggableMediaView() {
 const NativeView = resolveDraggableMediaView();
 
 export function NativeDraggableMedia(props: NativeDraggableMediaProps) {
-  if (!NativeView || !props.uri || props.dragEnabled === false) return null;
+  const hasDirectUri = Boolean(props.uri);
+  const hasLazySource = Boolean(props.resolverId) && Boolean(props.dragTarget);
+  if (!NativeView || props.dragEnabled === false || (!hasDirectUri && !hasLazySource)) {
+    return null;
+  }
   return (
     <NativeView
-      uri={props.uri}
+      uri={props.uri ?? null}
+      resolverId={props.resolverId ?? undefined}
+      dragTarget={props.dragTarget ?? undefined}
       fileName={props.fileName}
       mimeType={props.mimeType}
       dragEnabled={props.dragEnabled ?? true}

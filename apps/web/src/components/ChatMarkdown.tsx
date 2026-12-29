@@ -1307,6 +1307,7 @@ function useChatMarkdownState(
         spoken={spoken}
         copyMarkdown={copyMarkdown}
         theme={resolvedTheme}
+        cwd={cwd}
         threadRef={threadRef}
         onOpen={
           canOpenApp

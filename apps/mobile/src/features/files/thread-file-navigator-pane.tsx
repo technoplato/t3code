@@ -1,7 +1,9 @@
+import { buildFileDragAssetResource } from "@t3tools/client-runtime/media-actions";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
+import { refreshAssetUrl } from "../../state/assets";
 import { environmentSession } from "../../state/session";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { AppBar } from "../../components/ui/AppBar";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useGT, useMessages } from "gt-react-native";
@@ -12,12 +14,14 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentConnection } from "../../state/presentation";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { FileTreeBrowser } from "./FileTreeBrowser";
+import { resolveWorkspaceFilePath } from "./filePath";
 import { useFileTreeEntries } from "./useFileTreeEntries";
 import { preloadWorkspaceFileContents } from "./preload-workspace-file";
 
 export function ThreadFileNavigatorPane(props: {
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
+  readonly threadId?: ThreadId | null;
   readonly projectName: string;
   readonly selectedPath: string | null;
   readonly onSelectFile: (path: string) => void;
@@ -80,6 +84,20 @@ export function ThreadFileNavigatorPane(props: {
       searchTruncated={entriesQuery.searchTruncated}
       selectedPath={props.selectedPath ?? entriesQuery.selectedPath}
       onPreviewFile={handlePreviewFile}
+      onResolveFileDragUri={
+        canReadFiles
+          ? async (relativePath) => {
+              const resource = buildFileDragAssetResource({
+                path: resolveWorkspaceFilePath(props.cwd, projectPanelPath(relativePath)),
+                threadId: props.threadId,
+                cwd: props.cwd,
+              });
+              return resource === null
+                ? null
+                : await refreshAssetUrl(props.environmentId, resource);
+            }
+          : undefined
+      }
       onRefresh={entriesQuery.refresh}
       onSelectFile={(path) => {
         entriesQuery.selectPath(path);

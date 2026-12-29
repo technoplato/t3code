@@ -118,6 +118,12 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
   override fun onActivityDetached() {
     AndroidHitchMonitor.detach()
   }
+
+  override fun setMediaDragUrlHandler(
+    handler: Callback<(requestId: String, resolverId: String, target: String) -> Unit>?,
+  ) = Unit
+
+  override fun completeMediaDragUrl(requestId: String, url: String, errorMessage: String) = Unit
   override fun dismiss() {
     mainHandler.post {
       val activity = runCatching { AndroidHost.activity }.getOrNull() ?: return@post

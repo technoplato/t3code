@@ -13,6 +13,9 @@ final class HybridPdfView: HybridPdfViewSpec {
   var gestureRecognizers: [any HybridGestureRecognizerSpec] = []
 
   var url: String = ""
+  var title: String = "" {
+    didSet { view.documentTitle = title }
+  }
   var password: String = ""
   var initialPage: Double = 1
 
@@ -20,6 +23,7 @@ final class HybridPdfView: HybridPdfViewSpec {
   private var appliedPassword = ""
 
   func afterUpdate() throws {
+    view.documentTitle = title
     if url != loadedURL {
       loadedURL = url
       appliedPassword = password
@@ -47,12 +51,16 @@ final class HybridPdfView: HybridPdfViewSpec {
   }
 }
 
-final class PdfHostView: UIView, PDFViewDelegate {
+final class PdfHostView: UIView, PDFViewDelegate, UIDragInteractionDelegate {
   private let pdfView = PDFView()
+  private let dragHandle = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+  private let dragHandleIcon = UIImageView()
   private var downloadTask: URLSessionDataTask?
   private var lockedDocument: PDFDocument?
+  private var currentSourceURL: URL?
   private var loadGeneration: UInt64 = 0
 
+  var documentTitle = ""
   var onLoadEnd: (any Callback<(Double), Void>)?
   var onPasswordRequired: (any Callback<(Bool), Void>)?
   var onError: (any Callback<(String), Void>)?
@@ -67,6 +75,28 @@ final class PdfHostView: UIView, PDFViewDelegate {
     pdfView.backgroundColor = .clear
     pdfView.delegate = self
     addSubview(pdfView)
+
+    // Dedicated floating drag pill so dragging out to Split View never fights PDFKit scroll or text selection.
+    dragHandle.clipsToBounds = true
+    dragHandle.layer.cornerRadius = 18
+    dragHandle.layer.cornerCurve = .continuous
+    dragHandle.layer.borderWidth = 0.5
+    dragHandle.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+    dragHandle.isHidden = true
+    dragHandle.isAccessibilityElement = true
+    dragHandle.accessibilityTraits = .button
+    dragHandle.accessibilityLabel = "Drag PDF"
+
+    let symbolConfig = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+    dragHandleIcon.image = UIImage(systemName: "doc.on.doc", withConfiguration: symbolConfig)
+    dragHandleIcon.tintColor = .label
+    dragHandleIcon.contentMode = .center
+    dragHandle.contentView.addSubview(dragHandleIcon)
+
+    let dragInteraction = UIDragInteraction(delegate: self)
+    dragInteraction.isEnabled = true
+    dragHandle.addInteraction(dragInteraction)
+    addSubview(dragHandle)
   }
 
   required init?(coder: NSCoder) {
@@ -80,17 +110,27 @@ final class PdfHostView: UIView, PDFViewDelegate {
   override func layoutSubviews() {
     super.layoutSubviews()
     pdfView.frame = bounds
+    let handleSize: CGFloat = 36
+    let topOffset = max(safeAreaInsets.top, 8) + 8
+    let x = effectiveUserInterfaceLayoutDirection == .rightToLeft
+      ? max(12, safeAreaInsets.left + 12)
+      : bounds.width - max(12, safeAreaInsets.right + 12) - handleSize
+    dragHandle.frame = CGRect(x: x, y: topOffset, width: handleSize, height: handleSize)
+    dragHandleIcon.frame = dragHandle.contentView.bounds
   }
 
   func load(urlString: String, password: String, initialPage: Int) {
     downloadTask?.cancel()
     downloadTask = nil
     lockedDocument = nil
+    currentSourceURL = nil
     pdfView.document = nil
+    dragHandle.isHidden = true
     loadGeneration &+= 1
     let generation = loadGeneration
 
-    guard !urlString.isEmpty, let url = URL(string: urlString) else { return }
+    guard !urlString.isEmpty, let url = parseT3MediaDragURL(urlString) ?? URL(string: urlString) else { return }
+    currentSourceURL = url
 
     if url.isFileURL {
       DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -160,6 +200,7 @@ final class PdfHostView: UIView, PDFViewDelegate {
   private func present(document: PDFDocument, initialPage: Int) {
     pdfView.document = document
     pdfView.autoScales = true
+    dragHandle.isHidden = currentSourceURL == nil
     let count = document.pageCount
     if count > 0 {
       let targetIndex = max(0, min(count - 1, initialPage - 1))
@@ -178,5 +219,49 @@ final class PdfHostView: UIView, PDFViewDelegate {
     if let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
       UIApplication.shared.open(url)
     }
+  }
+
+  // MARK: UIDragInteractionDelegate
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    itemsForBeginning session: any UIDragSession
+  ) -> [UIDragItem] {
+    guard pdfView.document != nil, let url = currentSourceURL else { return [] }
+    let trimmedTitle = documentTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fileName = trimmedTitle.isEmpty ? "Document.pdf" : trimmedTitle
+    return [
+      T3MediaDragItemProvider.makeDragItem(
+        url: url,
+        fileName: fileName,
+        mimeType: "application/pdf"
+      ),
+    ]
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    previewForLifting item: UIDragItem,
+    session: any UIDragSession
+  ) -> UITargetedDragPreview? {
+    guard dragHandle.window != nil, !dragHandle.bounds.isEmpty else { return nil }
+    let parameters = UIDragPreviewParameters()
+    parameters.backgroundColor = .clear
+    parameters.visiblePath = UIBezierPath(roundedRect: dragHandle.bounds, cornerRadius: 18)
+    return UITargetedDragPreview(view: dragHandle, parameters: parameters)
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    sessionAllowsMoveOperation session: any UIDragSession
+  ) -> Bool {
+    false
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    sessionIsRestrictedToDraggingApplication session: any UIDragSession
+  ) -> Bool {
+    false
   }
 }

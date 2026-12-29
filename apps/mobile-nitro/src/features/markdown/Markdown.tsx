@@ -26,6 +26,7 @@ interface NativeMarkdownProps extends SharedViewProps {
   styleJson?: string;
   linksJson?: string;
   linkMenusJson?: string;
+  draggableLinksJson?: string;
   hugsContent?: boolean;
   preserveSoftBreaks?: boolean;
   literalMath?: boolean;
@@ -51,6 +52,9 @@ const NativeMarkdown = registerView("T3MarkdownView", () => new T3MarkdownView()
   },
   linkMenusJson: (view, linkMenusJson) => {
     view.linkMenusJson = linkMenusJson ?? "";
+  },
+  draggableLinksJson: (view, draggableLinksJson) => {
+    view.draggableLinksJson = draggableLinksJson ?? "";
   },
   hugsContent: (view, hugsContent) => {
     view.hugsContent = hugsContent ?? false;
@@ -154,6 +158,10 @@ export interface MarkdownProps {
   readonly onCite?: ((text: string, start: number, end: number) => void) | undefined;
   /** An item of a link's own menu chosen, by its id. */
   readonly onLinkMenuAction?: (url: string, id: string) => void;
+  /** Draggable file-link metadata by URL as JSON (`{ [url]: { fileName, mimeType? } }`). */
+  readonly draggableLinksJson?: string;
+  /** Resolves a signed download URL when the user lifts a draggable file-link pill on iOS. */
+  readonly onResolveDragUrl?: ((url: string) => Promise<string | null>) | undefined;
   /** More `linksJson` entries for this document (thread and mention chips), ahead of its file links. */
   readonly linksJson?: string;
   /** Where the text is drawn, when not on the thread's canvas. */
@@ -208,6 +216,8 @@ export const Markdown = memo(function Markdown(props: MarkdownProps) {
         streaming={props.streaming}
         onLinkPress={props.onLinkPress}
         linkMenusJson={props.linkMenusJson}
+        draggableLinksJson={props.draggableLinksJson}
+        onResolveDragUrl={props.onResolveDragUrl}
         onCite={props.onCite}
         onLinkMenuAction={props.onLinkMenuAction}
         linksJson={props.linksJson}
@@ -238,6 +248,8 @@ export const Markdown = memo(function Markdown(props: MarkdownProps) {
             streaming={props.streaming === true && index === parts.length - 1}
             onLinkPress={props.onLinkPress}
             linkMenusJson={props.linkMenusJson}
+            draggableLinksJson={props.draggableLinksJson}
+            onResolveDragUrl={props.onResolveDragUrl}
             citationGroup={citationGroup}
             partIndex={index}
             onLinkMenuAction={props.onLinkMenuAction}
@@ -261,6 +273,8 @@ const MarkdownText = memo(function MarkdownText(props: {
   readonly streaming?: boolean | undefined;
   readonly onLinkPress?: ((url: string) => void) | undefined;
   readonly linkMenusJson?: string | undefined;
+  readonly draggableLinksJson?: string | undefined;
+  readonly onResolveDragUrl?: ((url: string) => Promise<string | null>) | undefined;
   /** Set on the text parts of a split message, which cite across their siblings. */
   readonly citationGroup?: CitationGroup | undefined;
   readonly partIndex?: number | undefined;
@@ -293,6 +307,7 @@ const MarkdownText = memo(function MarkdownText(props: {
     onCite,
     onLinkPress,
     onLinkMenuAction,
+    onResolveDragUrl,
     onImagePress,
     onTaskListItemPress,
     onBlockSlotsLayout,
@@ -321,6 +336,26 @@ const MarkdownText = memo(function MarkdownText(props: {
       if (onLinkMenuAction !== undefined) {
         view.setOnLinkMenuAction(onLinkMenuAction);
       }
+      if (onResolveDragUrl !== undefined) {
+        view.setOnRequestDragUrl((requestId, url) => {
+          void onResolveDragUrl(url)
+            .then(
+              (resolved) =>
+                view.completeDragUrl(
+                  requestId,
+                  resolved?.trim() ?? "",
+                  resolved ? "" : "Unable to mint asset URL for drag.",
+                ),
+              (error: unknown) =>
+                view.completeDragUrl(
+                  requestId,
+                  "",
+                  error instanceof Error ? error.message : "Unable to resolve drag URL.",
+                ),
+            )
+            .catch(() => undefined);
+        });
+      }
       if (imagePress !== undefined) {
         view.setOnImagePress(imagePress);
       }
@@ -335,6 +370,7 @@ const MarkdownText = memo(function MarkdownText(props: {
         if (cite) view.setOnCite("", undefined);
         view.setOnLinkPress(undefined);
         view.setOnLinkMenuAction(undefined);
+        view.setOnRequestDragUrl(undefined);
         view.setOnImagePress(undefined);
         view.setOnTaskListItemPress(undefined);
         view.setOnBlockSlotsLayout(undefined);
@@ -347,6 +383,7 @@ const MarkdownText = memo(function MarkdownText(props: {
       onCite,
       onLinkPress,
       onLinkMenuAction,
+      onResolveDragUrl,
       imagePress,
       onTaskListItemPress,
       onBlockSlotsLayout,
@@ -357,6 +394,7 @@ const MarkdownText = memo(function MarkdownText(props: {
       styleJson={styleJson}
       linksJson={linksJson}
       linkMenusJson={props.linkMenusJson ?? ""}
+      draggableLinksJson={props.draggableLinksJson ?? ""}
       hugsContent={props.variant === "userBubble"}
       // apps/mobile's `preserveSoftBreaks`: a line break the user typed stays a line break.
       preserveSoftBreaks={props.variant === "userBubble"}

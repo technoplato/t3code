@@ -580,6 +580,24 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
       MainActor.assumeIsolated { VoicePillView.hide() }
     }
   }
+
+  func setMediaDragUrlHandler(
+    handler: (any Callback<(String, String, String), Void>)?
+  ) throws {
+    Task {
+      await T3MediaDragURLRegistry.shared.setHandler(handler)
+    }
+  }
+
+  func completeMediaDragUrl(requestId: String, url: String, errorMessage: String) throws {
+    Task {
+      await T3MediaDragURLRegistry.shared.completeRequest(
+        requestId: requestId,
+        urlString: url,
+        errorMessage: errorMessage
+      )
+    }
+  }
 }
 
 /// Tints search field carets with the theme, live ones included; UIKit's default is the system tint.

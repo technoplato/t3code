@@ -9,7 +9,12 @@ import type {
 import { markdownImageSizeKey } from "@t3tools/shared/markdownLinks";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
-import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
+import {
+  buildFileDragAssetResource,
+  formatFilePathForClipboard,
+  inferFileDragMimeType,
+  sanitizeFileDragName,
+} from "@t3tools/client-runtime/media-actions";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import {
   findLatestTurnChangingFile,
@@ -86,6 +91,7 @@ import { imageLoaderFor, svgImageLoaderFor } from "../../ui/RemoteImage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { shareFile, shareUrl, showAlert } from "../../ui/uikit.ts";
 import { openLocalPreview } from "../browser/openLocalPreview.ts";
+import { MediaMenu } from "../files/FilePreviews.tsx";
 import { openImagePreview } from "../files/openImagePreview.ts";
 import { VideoFilePreview } from "../files/VideoFilePreview.tsx";
 import { forgeMediaUri } from "../forge/forgeMediaSource.ts";
@@ -636,6 +642,39 @@ function threadLinkMenusJson(
   return menus.length === 0 ? "" : JSON.stringify(menus);
 }
 
+function threadDraggableLinksJson(
+  markdown: string,
+  threadRef: ScopedThreadRef,
+  directory: string | null,
+  workspaceRoot: string | null,
+): string {
+  const urls = markdownLinkUrls(markdown);
+  if (urls.size === 0) return "";
+  const tunnelOff = readEnvironmentPreviewTunnelOff(threadRef.environmentId);
+  const appOrigins = readEnvironmentAppOrigins(threadRef.environmentId);
+  const homeDirectory = environmentHomeDirectory(threadRef.environmentId);
+  const draggable: Record<string, { readonly fileName: string; readonly mimeType?: string }> = {};
+  let count = 0;
+  for (const url of urls) {
+    const target = messageLinkTarget(url, tunnelOff, appOrigins);
+    const paths = fileLinkPaths(target, directory, workspaceRoot, homeDirectory);
+    const candidatePath = paths?.fullPath ?? paths?.relativePath;
+    if (
+      !candidatePath ||
+      candidatePath.endsWith("/") ||
+      candidatePath.endsWith("\\") ||
+      /\.app$/i.test(candidatePath)
+    ) {
+      continue;
+    }
+    const fileName = sanitizeFileDragName({ path: candidatePath });
+    const mimeType = inferFileDragMimeType({ fileName, path: candidatePath });
+    draggable[url] = mimeType ? { fileName, mimeType } : { fileName };
+    count += 1;
+  }
+  return count === 0 ? "" : JSON.stringify(draggable);
+}
+
 function runLinkMenuAction(
   id: string,
   url: string,
@@ -839,6 +878,8 @@ function InlineResolvedMarkdown(props: {
   readonly onLinkPress: (url: string) => void;
   readonly onCite?: MessageMarkdownProps["onCite"];
   readonly linkMenusJson: string;
+  readonly draggableLinksJson: string;
+  readonly onResolveDragUrl: ((url: string) => Promise<string | null>) | undefined;
   readonly onLinkMenuAction: (url: string, id: string) => void;
   readonly linksJson?: string | undefined;
   readonly variant?: MarkdownStyleVariant | undefined;
@@ -885,6 +926,8 @@ function InlineResolvedMarkdown(props: {
         streaming={props.streaming}
         onLinkPress={props.onLinkPress}
         linkMenusJson={props.linkMenusJson}
+        draggableLinksJson={props.draggableLinksJson}
+        onResolveDragUrl={props.onResolveDragUrl}
         onCite={props.onCite}
         onLinkMenuAction={props.onLinkMenuAction}
         linksJson={props.linksJson}
@@ -1104,6 +1147,49 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
     }
     return joinLinksJson(JSON.stringify(videoLinks.aliases.map((url) => ({ url, items }))), links);
   }, [hasLinkMenus, text, videoLinks, threadRef, directory, workspaceRoot, checkpoints, m]);
+  const draggableLinksJson = useMemo(
+    () =>
+      Platform.OS === "ios" &&
+      (text.includes("](") || text.includes("/") || text.includes("`") || text.includes(":\\"))
+        ? threadDraggableLinksJson(videoLinks?.text ?? text, threadRef, directory, workspaceRoot)
+        : "",
+    [text, videoLinks, threadRef, directory, workspaceRoot],
+  );
+  const onResolveDragUrl = useMemo(() => {
+    if (draggableLinksJson === "") return undefined;
+    return async (url: string): Promise<string | null> => {
+      const tunnelOff = readEnvironmentPreviewTunnelOff(threadRef.environmentId);
+      const appOrigins = readEnvironmentAppOrigins(threadRef.environmentId);
+      const target = messageLinkTarget(url, tunnelOff, appOrigins);
+      if (target.kind !== "file") return null;
+      const path =
+        directory === null ? target.path : resolveMarkdownLinkPath(target.path, directory);
+      const currentWorkspaceRoot = threadWorkspaceRoot(threadRef) ?? workspaceRoot;
+      const homeDirectory = environmentHomeDirectory(threadRef.environmentId);
+      const paths = threadFilePaths(path, currentWorkspaceRoot, homeDirectory);
+      const lookup = startReplyFileLookup(
+        threadRef,
+        props.reply,
+        path,
+        directory,
+        currentWorkspaceRoot,
+      );
+      const found = lookup === null ? null : await lookup;
+      const resolvedPath =
+        found ??
+        paths?.fullPath ??
+        (currentWorkspaceRoot !== null && paths?.relativePath != null
+          ? resolveWorkspaceFilePath(paths.relativePath, currentWorkspaceRoot)
+          : (paths?.relativePath ?? null));
+      if (resolvedPath === null) return null;
+      const resource = buildFileDragAssetResource({
+        path: resolvedPath,
+        threadId: props.reply?.sourceThreadId ?? threadRef.threadId,
+        cwd: currentWorkspaceRoot,
+      });
+      return resource === null ? null : await refreshAssetUrl(threadRef.environmentId, resource);
+    };
+  }, [draggableLinksJson, threadRef, directory, workspaceRoot, props.reply]);
   const onLinkMenuAction = useCallback(
     (url: string, id: string) => {
       const target = videoLinks?.targets.get(url);
@@ -1202,6 +1288,8 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
         inlineAssets={inlineAssets}
         onLinkPress={openInlineLink}
         linkMenusJson={linkMenusJson}
+        draggableLinksJson={draggableLinksJson}
+        onResolveDragUrl={onResolveDragUrl}
         onCite={props.onCite}
         onLinkMenuAction={onLinkMenuAction}
         linksJson={props.linksJson}
@@ -1220,6 +1308,8 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
       streaming={props.streaming}
       onLinkPress={openInlineLink}
       linkMenusJson={linkMenusJson}
+      draggableLinksJson={draggableLinksJson}
+      onResolveDragUrl={onResolveDragUrl}
       onCite={props.onCite}
       onLinkMenuAction={onLinkMenuAction}
       linksJson={props.linksJson}
@@ -1491,33 +1581,50 @@ function EnvironmentMessageImage(props: {
     );
   }
 
+  const pressable = (
+    <Pressable
+      onPress={() =>
+        openImageInPreview(
+          props.navigation,
+          props.environmentId,
+          props.gallery,
+          props.sourceUrl,
+          {
+            title: props.title,
+            resource: props.resource,
+          },
+          thumbnail.current,
+        )
+      }
+    >
+      <Image
+        ref={(view: NativeView | null) => {
+          thumbnail.current = view;
+        }}
+        image={loader}
+        resizeMode="contain"
+        layout={size}
+        style={{ background: theme.codeBackground, cornerRadius: 10 }}
+      />
+    </Pressable>
+  );
+
   return (
     <View layout={IMAGE_BLOCK_LAYOUT}>
-      <Pressable
-        onPress={() =>
-          openImageInPreview(
-            props.navigation,
-            props.environmentId,
-            props.gallery,
-            props.sourceUrl,
-            {
-              title: props.title,
-              resource: props.resource,
-            },
-            thumbnail.current,
-          )
-        }
-      >
-        <Image
-          ref={(view: NativeView | null) => {
-            thumbnail.current = view;
+      {url === null ? (
+        pressable
+      ) : (
+        <MediaMenu
+          url={url}
+          media={{
+            name: props.title,
+            mimeType: inferFileDragMimeType({ fileName: props.title, url }),
           }}
-          image={loader}
-          resizeMode="contain"
-          layout={size}
-          style={{ background: theme.codeBackground, cornerRadius: 10 }}
-        />
-      </Pressable>
+          cornerRadius={10}
+        >
+          {pressable}
+        </MediaMenu>
+      )}
       <ImageCaption alt={props.alt} />
     </View>
   );
@@ -1597,33 +1704,42 @@ function DirectMessageImage(props: {
   const loader = props.svg ? svgImageLoaderFor(effectiveUrl) : imageLoaderFor(effectiveUrl);
   return (
     <View layout={IMAGE_BLOCK_LAYOUT}>
-      <Pressable
-        onPress={() =>
-          openImageInPreview(
-            props.navigation,
-            props.environmentId,
-            props.gallery,
-            props.sourceUrl,
-            {
-              title: props.title,
-              ...(props.forgeResource !== undefined && resolved.proxied
-                ? { resource: props.forgeResource }
-                : { uri: effectiveUrl }),
-            },
-            thumbnail.current,
-          )
-        }
+      <MediaMenu
+        url={effectiveUrl}
+        media={{
+          name: props.title,
+          mimeType: inferFileDragMimeType({ fileName: props.title, url: effectiveUrl }),
+        }}
+        cornerRadius={10}
       >
-        <Image
-          ref={(view: NativeView | null) => {
-            thumbnail.current = view;
-          }}
-          image={loader}
-          resizeMode="contain"
-          layout={size}
-          style={{ background: theme.codeBackground, cornerRadius: 10 }}
-        />
-      </Pressable>
+        <Pressable
+          onPress={() =>
+            openImageInPreview(
+              props.navigation,
+              props.environmentId,
+              props.gallery,
+              props.sourceUrl,
+              {
+                title: props.title,
+                ...(props.forgeResource !== undefined && resolved.proxied
+                  ? { resource: props.forgeResource }
+                  : { uri: effectiveUrl }),
+              },
+              thumbnail.current,
+            )
+          }
+        >
+          <Image
+            ref={(view: NativeView | null) => {
+              thumbnail.current = view;
+            }}
+            image={loader}
+            resizeMode="contain"
+            layout={size}
+            style={{ background: theme.codeBackground, cornerRadius: 10 }}
+          />
+        </Pressable>
+      </MediaMenu>
       <ImageCaption alt={props.alt} />
     </View>
   );

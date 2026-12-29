@@ -40,7 +40,10 @@ import {
 
 import { joinHostPath } from "./filePath";
 import { isMarkdownPreviewFile } from "./filePreviewMode";
-import { createFileTreeDragMentionController } from "./fileTreeDragMention";
+import {
+  createFileTreeDragMentionController,
+  createFileTreeWarmDownloadCache,
+} from "./fileTreeDragMention";
 import {
   areAllDirectoriesExpanded,
   coalesceReentrantCalls,
@@ -54,6 +57,7 @@ import { loadFileAncestors } from "./loadFileAncestors";
 import { useDirectoryEntries } from "./useDirectoryEntries";
 import { useFileCopy } from "./useFileCopy";
 import { useFileDownload } from "./useFileDownload";
+import { useFileUrl } from "./useFileUrl";
 import { useProjectPathSearch } from "~/state/queries";
 import type { FileTabMode } from "~/rightPanelStore";
 import { isMacPlatform } from "~/lib/utils";
@@ -209,6 +213,8 @@ export default function FileBrowserPanel({
   const fileContextMenu = useFileContextMenu(environmentId);
   const downloadFile = useFileDownload(environmentId);
   const copyFile = useFileCopy(environmentId);
+  const fileUrl = useFileUrl(environmentId);
+  const [downloadCache] = useState(createFileTreeWarmDownloadCache);
   const {
     entries: directoryEntries,
     load,
@@ -371,7 +377,14 @@ export default function FileBrowserPanel({
 
   const loadingDirectoriesRef = useRef(loadingDirectories);
   const revalidateDirectory = useStableCallback(revalidate);
-  const dragMention = createFileTreeDragMentionController({ mentionPath: panelPath });
+  const dragMention = createFileTreeDragMentionController({
+    mentionPath: panelPath,
+    cacheScope: `${environmentId}\u0000${cwd}`,
+    downloadCache,
+    resolveDownloadUrl: fileUrl
+      ? (treeFilePath) => fileUrl(cwd, panelPath(treeFilePath.replace(/\/$/, "")))
+      : undefined,
+  });
   const { model } = useFileTree({
     composition: {
       contextMenu: {
@@ -720,8 +733,11 @@ export default function FileBrowserPanel({
           source: contextMenuSourceOf(event),
         };
       }}
+      // Warm single-file signed download URLs before dragstart without touching directories.
+      onPointerDownCapture={(event) => dragMention.handlePointerDown(event.nativeEvent)}
       // Capture dragstart before the tree selects the row so selection sees the drag flag.
       onDragStartCapture={(event) => dragMention.handleDragStart(event.nativeEvent)}
+      onDragStart={(event) => dragMention.handleDragStartBubble(event.nativeEvent)}
       onDragEnd={() => dragMention.handleDragEnd((path) => model.getItem(path)?.deselect())}
       onWheel={stopFollowingReveal}
       onPointerDown={stopFollowingReveal}

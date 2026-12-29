@@ -451,4 +451,12 @@ export declare class T3UIKit extends HybridObject {
 
   /** Animates the active presented sheet to its full height detent. */
   expandActiveSheet(): void;
+
+  /** Registers the JS handler that mints signed asset URLs on demand for lazy media/file drags. */
+  setMediaDragUrlHandler(
+    handler: ((requestId: string, resolverId: string, target: string) => void) | undefined,
+  ): void;
+
+  /** Completes a pending `setMediaDragUrlHandler` request (`url` empty on failure). */
+  completeMediaDragUrl(requestId: string, url: string, errorMessage: string): void;
 }

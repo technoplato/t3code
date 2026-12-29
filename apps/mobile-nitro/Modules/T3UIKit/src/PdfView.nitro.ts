@@ -10,6 +10,8 @@ export declare class PdfView extends View {
   public constructor();
   /** Remote signed URL or local `file://` URI to render. */
   url: string;
+  /** Optional display filename used when dragging the PDF out to another app. */
+  title: string;
   /** Optional password to unlock an encrypted PDF. */
   password: string;
   /** 1-based page number to open at (clamped to document bounds). */

@@ -445,7 +445,7 @@ function AssetFile(
               })}
         />
       ) : props.view === "pdf" ? (
-        <PdfFilePreview url={url} />
+        <PdfFilePreview url={url} title={props.title} />
       ) : props.view === "video" ? (
         <VideoFilePreview url={url} media={{ name: props.title }} />
       ) : props.view === "audio" ? (

@@ -71,6 +71,12 @@ export interface MarkdownLinkCustomization {
   readonly chip?: { readonly accent?: string; readonly tintsIcon: boolean };
 }
 
+export interface MarkdownFileDragTarget {
+  readonly fileName: string;
+  readonly mimeType?: string | undefined;
+  readonly resolveUri: () => Promise<string | null>;
+}
+
 export interface SelectableMarkdownTextProps {
   readonly markdown: string;
   readonly userMessage?: boolean;
@@ -88,6 +94,7 @@ export interface SelectableMarkdownTextProps {
   }) => void;
   readonly fileContextMenu?: (href: string) => MarkdownFileContextMenu | undefined;
   readonly onFileContextMenuAction?: (href: string, actionId: string) => void;
+  readonly resolveFileDrag?: (href: string) => MarkdownFileDragTarget | null | undefined;
   readonly linkCustomization?: (href: string) => MarkdownLinkCustomization | undefined;
   readonly contextClipboardFragment?: string;
   readonly renderImage?: MarkdownImageRenderer;

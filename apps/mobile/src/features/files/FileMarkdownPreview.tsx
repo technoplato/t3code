@@ -1,3 +1,8 @@
+import {
+  buildFileDragAssetResource,
+  inferFileDragMimeType,
+  sanitizeFileDragName,
+} from "@t3tools/client-runtime/media-actions";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { resolveMobileMarkdownMediaSource } from "../../lib/markdownMediaSource";
@@ -34,6 +39,7 @@ import { useMarkdownImageSource } from "../../native/useMarkdownImageSource";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import {
   SelectableMarkdownText,
+  type MarkdownFileDragTarget,
   type MarkdownImageRenderer,
   type NativeMarkdownTextStyle,
 } from "../../native/SelectableMarkdownText";
@@ -43,6 +49,7 @@ import {
   resolveWorkspaceFilePath,
 } from "./filePath";
 import { SourceFileSurface } from "./SourceFileSurface";
+import { refreshAssetUrl } from "../../state/assets";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 
@@ -272,6 +279,41 @@ export function FileMarkdownPreview(props: {
   const onLinkPress = (href: string) => {
     if (!openMedia(href)) void tryOpenWebLink(href, "markdown-link");
   };
+  const resolveFileDrag = props.captured
+    ? undefined
+    : (href: string): MarkdownFileDragTarget | null => {
+        const fileLink = resolveMarkdownLinkPresentation(href);
+        if (fileLink.kind !== "file") return null;
+        const target = resolveMarkdownFileLinkPath(
+          props.cwd,
+          markdownDirectory,
+          fileLink.path,
+          appAtomRegistry.get(serverEnvironment.configValueAtom(props.environmentId))
+            ?.homeDirectory,
+        );
+        if (
+          target === null ||
+          target.endsWith("/") ||
+          target.endsWith("\\") ||
+          /\.app$/i.test(target)
+        ) {
+          return null;
+        }
+        const resolvedPath = resolveWorkspaceFilePath(props.cwd, target);
+        const fileName = sanitizeFileDragName({ path: resolvedPath });
+        return {
+          fileName,
+          mimeType: inferFileDragMimeType({ fileName, path: resolvedPath }),
+          resolveUri: async () => {
+            const resource = buildFileDragAssetResource({
+              path: resolvedPath,
+              threadId: props.threadId,
+              cwd: props.cwd,
+            });
+            return resource === null ? null : await refreshAssetUrl(props.environmentId, resource);
+          },
+        };
+      };
 
   const refreshControl = props.onRefresh ? (
     <RefreshControl refreshing={isPullRefreshing} onRefresh={() => void handlePullToRefresh()} />
@@ -292,6 +334,7 @@ export function FileMarkdownPreview(props: {
         )
       }
       onLinkPress={onLinkPress}
+      resolveFileDrag={resolveFileDrag}
       renderImage={renderImage}
       resolveImageSource={resolveImageSource}
       onImagePress={onImagePress}

@@ -4,6 +4,7 @@ import { registerView, type SharedViewProps, viewPropsSetters } from "nitro-ui-r
 
 interface NativePdfProps extends SharedViewProps {
   url?: string;
+  title?: string;
   password?: string;
   initialPage?: number;
 }
@@ -19,6 +20,9 @@ const NativePdfViewHost = registerView("PdfView", () => new NativePdfView(), {
   url: (view, value) => {
     view.url = value ?? "";
   },
+  title: (view, value) => {
+    view.title = value ?? "";
+  },
   password: (view, value) => {
     view.password = value ?? "";
   },
@@ -29,6 +33,7 @@ const NativePdfViewHost = registerView("PdfView", () => new NativePdfView(), {
 
 export interface PdfViewProps extends Pick<SharedViewProps, "layout" | "style"> {
   readonly url: string;
+  readonly title?: string | undefined;
   readonly password?: string;
   readonly initialPage?: number;
   readonly onLoadEnd?: (pageCount: number) => void;
@@ -61,6 +66,7 @@ export function PdfView(props: PdfViewProps) {
       layout={props.layout}
       style={props.style}
       url={props.url}
+      title={props.title ?? ""}
       password={props.password ?? ""}
       initialPage={props.initialPage ?? 1}
       ref={attach}

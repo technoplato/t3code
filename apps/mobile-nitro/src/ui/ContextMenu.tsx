@@ -2,9 +2,17 @@ import { ContextMenuView, type MenuItem } from "app-t3uikit";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { registerView, type SharedViewProps, viewPropsSetters } from "nitro-ui-renderer";
 
+import type { NitroMediaDragConfig } from "./DraggableMedia.tsx";
+
 interface NativeProps extends SharedViewProps {
   items?: MenuItem[];
   menuTitle?: string;
+  dragUrl?: string;
+  dragResolverId?: string;
+  dragTarget?: string;
+  dragFileName?: string;
+  dragMimeType?: string;
+  dragCornerRadius?: number;
 }
 
 declare module "nitro-ui-renderer" {
@@ -20,6 +28,24 @@ const NativeContextMenu = registerView("ContextMenuView", () => new ContextMenuV
   },
   menuTitle: (view, value) => {
     view.menuTitle = value ?? "";
+  },
+  dragUrl: (view, value) => {
+    view.dragUrl = value ?? "";
+  },
+  dragResolverId: (view, value) => {
+    view.dragResolverId = value ?? "";
+  },
+  dragTarget: (view, value) => {
+    view.dragTarget = value ?? "";
+  },
+  dragFileName: (view, value) => {
+    view.dragFileName = value ?? "";
+  },
+  dragMimeType: (view, value) => {
+    view.dragMimeType = value ?? "";
+  },
+  dragCornerRadius: (view, value) => {
+    view.dragCornerRadius = value ?? 16;
   },
 });
 
@@ -66,11 +92,12 @@ export function ContextMenu(
   props: Omit<SharedViewProps, "children"> & {
     readonly items: ReadonlyArray<MenuEntry> | (() => ReadonlyArray<MenuEntry>);
     readonly title?: string;
+    readonly drag?: NitroMediaDragConfig | undefined;
     readonly onSelect: (id: string) => void;
     readonly children?: ReactNode;
   },
 ) {
-  const { items, title, onSelect, ...viewProps } = props;
+  const { items, title, drag, onSelect, ...viewProps } = props;
   const handler = useRef(onSelect);
   const provider = useRef(items);
   const lazy = typeof items === "function";
@@ -95,11 +122,18 @@ export function ContextMenu(
     },
     [lazy],
   );
+  const dragEnabled = drag !== undefined && drag.dragEnabled !== false;
   return (
     <NativeContextMenu
       {...viewProps}
       {...(lazy ? {} : { items: flattenMenu(items) })}
       menuTitle={title ?? ""}
+      dragUrl={dragEnabled ? (drag.url ?? "") : ""}
+      dragResolverId={dragEnabled ? (drag.resolverId ?? "") : ""}
+      dragTarget={dragEnabled ? (drag.dragTarget ?? "") : ""}
+      dragFileName={dragEnabled ? (drag.fileName ?? "") : ""}
+      dragMimeType={dragEnabled ? (drag.mimeType ?? "") : ""}
+      dragCornerRadius={drag?.cornerRadius ?? 16}
       ref={ref}
     />
   );

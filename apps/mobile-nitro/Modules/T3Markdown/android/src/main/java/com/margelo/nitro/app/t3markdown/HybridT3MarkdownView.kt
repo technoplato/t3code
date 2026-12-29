@@ -157,6 +157,7 @@ private constructor(
     }
 
   override var blockSlotsJson: String = ""
+  override var draggableLinksJson: String = ""
 
   override fun setOnLayoutInvalidated(listener: Callback<() -> Unit>?) {
     onLayoutInvalidatedListener = listener
@@ -169,6 +170,10 @@ private constructor(
   override fun setOnLinkMenuAction(listener: Callback<(url: String, id: String) -> Unit>?) {
     onLinkMenuActionListener = listener
   }
+
+  override fun setOnRequestDragUrl(listener: Callback<(requestId: String, url: String) -> Unit>?) = Unit
+
+  override fun completeDragUrl(requestId: String, url: String, errorMessage: String) = Unit
 
   override fun citationText(): String = container.citationText()
 

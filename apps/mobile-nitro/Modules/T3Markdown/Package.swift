@@ -151,6 +151,7 @@ let package = Package(
         .linkedFramework("ImageIO"),
         .linkedFramework("AVKit"),
         .linkedFramework("AVFoundation"),
+        .linkedFramework("UniformTypeIdentifiers"),
       ]
     ),
     .target(

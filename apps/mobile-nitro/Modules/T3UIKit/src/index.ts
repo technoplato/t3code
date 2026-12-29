@@ -28,6 +28,7 @@ export { MenuButton } from "./MenuButton.nitro";
 export { ModalScreen } from "./ModalScreen.nitro";
 export { QrScannerView } from "./QrScannerView.nitro";
 export { ContextMenuView, type MenuItem } from "./ContextMenuView.nitro";
+export { DraggableMediaView } from "./DraggableMediaView.nitro";
 export { SecureTextFieldView } from "./SecureTextFieldView.nitro";
 export { SegmentedControlView } from "./SegmentedControlView.nitro";
 export { SwipeActionsView, type SwipeAction } from "./SwipeActionsView.nitro";

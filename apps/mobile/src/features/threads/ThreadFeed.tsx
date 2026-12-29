@@ -1,3 +1,8 @@
+import {
+  buildFileDragAssetResource,
+  inferFileDragMimeType,
+  sanitizeFileDragName,
+} from "@t3tools/client-runtime/media-actions";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { useAtomValue } from "@effect/atom-react";
@@ -256,6 +261,7 @@ import { hasWideMarkdownBlock } from "../../lib/wideMarkdownBlocks";
 import {
   SelectableMarkdownText,
   type MarkdownFileContextMenu,
+  type MarkdownFileDragTarget,
   type MarkdownImageRenderer,
   type MarkdownImageSourceResolver,
   type MarkdownLinkCustomization,
@@ -400,7 +406,12 @@ import {
 } from "@t3tools/client-runtime/state/thread-traversal";
 import { ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
-import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
+import {
+  assetEnvironment,
+  refreshAssetUrl,
+  useAssetUrl,
+  useRefreshAssetUrl,
+} from "../../state/assets";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import {
   environmentSession,
@@ -1124,39 +1135,71 @@ function MessageAttachmentFile(props: {
           mimeType: attachment.mimeType,
         } as const);
   const dragUri = useAssetUrl(props.environmentId, dragResource);
+  const disabled = props.available === false || opening || httpBaseUrl === null;
+  const attachmentMenuActions = disabled
+    ? []
+    : [
+        {
+          id: "open",
+          title: gt({ context: "verb, opens a file" })`Open`,
+          ...(Platform.OS === "ios" ? { image: "doc" } : {}),
+        },
+        {
+          id: "share",
+          title: gt({ context: "verb, opens the system share sheet" })`Share`,
+          ...(Platform.OS === "ios" ? { image: "square.and.arrow.up" } : {}),
+        },
+      ];
   if (inlineKind) {
+    const inlineCard = (
+      <View>
+        <NativeDraggableMedia
+          uri={dragUri}
+          fileName={attachment.name}
+          mimeType={attachment.mimeType}
+          dragEnabled={!disabled && dragUri !== null}
+          cornerRadius={12}
+        />
+        <ThreadInlineFilePreview
+          key={attachment.id}
+          source={{
+            kind: "document",
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            environmentId: props.environmentId,
+            resource: {
+              _tag: "attachment",
+              attachmentId: attachment.id,
+              fileName: attachment.name,
+              mimeType: attachment.mimeType,
+              disposition: "inline",
+            },
+          }}
+          sizeBytes={attachment.sizeBytes}
+          voiceDuration={voiceMessageDuration(attachment)}
+          onOpen={openAttachment}
+          onPlaybackStart={props.onPlaybackStart}
+          onLongPress={Platform.OS === "ios" ? undefined : () => shareFile(sourceIdentifier)}
+        />
+      </View>
+    );
     return (
       <PresentationSource identifier={sourceIdentifier}>
-        <View>
-          <NativeDraggableMedia
-            uri={dragUri}
-            fileName={attachment.name}
-            mimeType={attachment.mimeType}
-            dragEnabled={dragUri !== null}
-            cornerRadius={12}
-          />
-          <ThreadInlineFilePreview
-            key={attachment.id}
-            source={{
-              kind: "document",
-              name: attachment.name,
-              mimeType: attachment.mimeType,
-              environmentId: props.environmentId,
-              resource: {
-                _tag: "attachment",
-                attachmentId: attachment.id,
-                fileName: attachment.name,
-                mimeType: attachment.mimeType,
-                disposition: "inline",
-              },
+        {Platform.OS === "ios" && attachmentMenuActions.length > 0 ? (
+          <Menu
+            shouldOpenOnLongPress
+            title={attachment.name}
+            actions={attachmentMenuActions}
+            onPressAction={({ nativeEvent }) => {
+              if (nativeEvent.event === "open") openAttachment();
+              else if (nativeEvent.event === "share") shareFile(sourceIdentifier);
             }}
-            sizeBytes={attachment.sizeBytes}
-            voiceDuration={voiceMessageDuration(attachment)}
-            onOpen={openAttachment}
-            onPlaybackStart={props.onPlaybackStart}
-            onLongPress={() => shareFile(sourceIdentifier)}
-          />
-        </View>
+          >
+            {inlineCard}
+          </Menu>
+        ) : (
+          inlineCard
+        )}
       </PresentationSource>
     );
   }
@@ -1172,7 +1215,47 @@ function MessageAttachmentFile(props: {
     );
   }
 
-  const disabled = props.available === false || opening || httpBaseUrl === null;
+  const cardPressable = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt`Open ${{ name: attachment.name }}`}
+      accessibilityValue={{ text: `${fileTypeLabel}, ${sizeLabel}` }}
+      accessibilityState={{ disabled, busy: opening }}
+      disabled={disabled}
+      className="min-w-0 flex-1 flex-row items-center gap-3 p-3 active:bg-subtle"
+      onLongPress={Platform.OS === "ios" ? undefined : () => shareFile(sourceIdentifier)}
+      onPress={openAttachment}
+    >
+      <NativeDraggableMedia
+        uri={dragUri}
+        fileName={attachment.name}
+        mimeType={attachment.mimeType}
+        dragEnabled={!disabled && dragUri !== null}
+        cornerRadius={12}
+      />
+      <View className="h-12 w-10 shrink-0 items-center justify-center rounded-lg bg-subtle">
+        {opening ? (
+          <AppActivityIndicator size="small" />
+        ) : (
+          <PierreEntryIcon path={attachment.name} kind="file" size={26} />
+        )}
+      </View>
+      <View className="min-w-0 flex-1 gap-1">
+        <Text className="font-t3-medium text-sm text-foreground" numberOfLines={2}>
+          {attachment.name}
+        </Text>
+        <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+          {fileTypeLabel} · {sizeLabel}
+        </Text>
+      </View>
+      <SymbolView
+        name="chevron.right"
+        size={12}
+        tintColorClassName="accent-foreground-muted"
+        type="monochrome"
+      />
+    </Pressable>
+  );
   return (
     <PresentationSource
       identifier={sourceIdentifier}
@@ -1180,45 +1263,22 @@ function MessageAttachmentFile(props: {
       style={{ width: 280, maxWidth: "100%" }}
     >
       <View className="min-w-0 flex-row items-center overflow-hidden rounded-xl border border-border bg-card">
-        <NativeDraggableMedia
-          uri={dragUri}
-          fileName={attachment.name}
-          mimeType={attachment.mimeType}
-          dragEnabled={!disabled && dragUri !== null}
-          cornerRadius={12}
-        />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt`Open ${{ name: attachment.name }}`}
-          accessibilityValue={{ text: `${fileTypeLabel}, ${sizeLabel}` }}
-          accessibilityState={{ disabled, busy: opening }}
-          disabled={disabled}
-          className="min-w-0 flex-1 flex-row items-center gap-3 p-3 active:bg-subtle"
-          onLongPress={() => shareFile(sourceIdentifier)}
-          onPress={openAttachment}
-        >
-          <View className="h-12 w-10 shrink-0 items-center justify-center rounded-lg bg-subtle">
-            {opening ? (
-              <AppActivityIndicator size="small" />
-            ) : (
-              <PierreEntryIcon path={attachment.name} kind="file" size={26} />
-            )}
-          </View>
-          <View className="min-w-0 flex-1 gap-1">
-            <Text className="font-t3-medium text-sm text-foreground" numberOfLines={2}>
-              {attachment.name}
-            </Text>
-            <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-              {fileTypeLabel} · {sizeLabel}
-            </Text>
-          </View>
-          <SymbolView
-            name="chevron.right"
-            size={12}
-            tintColorClassName="accent-foreground-muted"
-            type="monochrome"
-          />
-        </Pressable>
+        {Platform.OS === "ios" && attachmentMenuActions.length > 0 ? (
+          <Menu
+            shouldOpenOnLongPress
+            title={attachment.name}
+            style={{ flex: 1, minWidth: 0 }}
+            actions={attachmentMenuActions}
+            onPressAction={({ nativeEvent }) => {
+              if (nativeEvent.event === "open") openAttachment();
+              else if (nativeEvent.event === "share") shareFile(sourceIdentifier);
+            }}
+          >
+            {cardPressable}
+          </Menu>
+        ) : (
+          cardPressable
+        )}
         {props.standaloneFile ? (
           <Pressable
             accessibilityRole="button"
@@ -1585,6 +1645,10 @@ interface MarkdownLinkHandlers {
     actionId: string,
     reply?: MarkdownLinkReply,
   ) => void;
+  readonly resolveFileDrag?: (
+    href: string,
+    reply?: MarkdownLinkReply,
+  ) => MarkdownFileDragTarget | null | undefined;
   /** `withGallery` pages the image through its message's images; the feed's viewer sits outside that scope. */
   readonly onImagePress?: (
     href: string,
@@ -1734,10 +1798,14 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   const withGallery = useFilePreviewGallery();
   const checkpoints = useFileLinkCheckpoints(props.markdown, props.linkHandlers, props.reply);
   const onImagePress = props.linkHandlers.onImagePress;
+  const resolveFileDrag = props.linkHandlers.resolveFileDrag;
   const linkHandlers: MarkdownLinkHandlers = {
     ...props.linkHandlers,
     fileContextMenu: (href) => props.linkHandlers.fileContextMenu(href, checkpoints, props.reply),
     ...(onImagePress ? { onImagePress: (href: string) => onImagePress(href, withGallery) } : {}),
+    ...(resolveFileDrag
+      ? { resolveFileDrag: (href: string) => resolveFileDrag(href, props.reply) }
+      : {}),
     onLinkPress: (href) => props.linkHandlers.onLinkPress(href, props.reply),
     onFileContextMenuAction: (href, actionId) =>
       props.linkHandlers.onFileContextMenuAction(href, actionId, props.reply),
@@ -4787,6 +4855,59 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     onImagePress: (href, withGallery) => onMarkdownLinkPress(href, true, undefined, withGallery),
     resolveImageSource,
     windowsDrivePaths,
+    resolveFileDrag: (href, reply) => {
+      if (
+        enrichedSkillReference(href, props.skills) ||
+        resolveLinkedThread(href) ||
+        parseWorkflowRunHref(href) ||
+        deviceLoopbackUrl(href)
+      ) {
+        return null;
+      }
+      const presentation = resolveMarkdownLinkPresentation(href);
+      if (presentation.kind !== "file") return null;
+      const target = resolveFileChipTarget(href, props.workspaceRoot, readHomeDirectory());
+      const candidatePath = target?.fullPath ?? target?.relativePath;
+      if (
+        !candidatePath ||
+        candidatePath.endsWith("/") ||
+        candidatePath.endsWith("\\") ||
+        /\.app$/i.test(candidatePath)
+      ) {
+        return null;
+      }
+      const fileName = sanitizeFileDragName({ path: candidatePath });
+      return {
+        fileName,
+        mimeType: inferFileDragMimeType({ fileName, path: candidatePath }),
+        resolveUri: async () => {
+          const initialPath = resolveFileLinkPath(
+            props.workspaceRoot,
+            presentation.path,
+            readHomeDirectory(),
+          );
+          if (initialPath === null) return null;
+          const controller = new AbortController();
+          const found = await findFileLinkTarget(
+            presentation.path,
+            initialPath,
+            controller.signal,
+            reply,
+          );
+          const resolvedPath =
+            props.workspaceRoot && !isAbsolutePath(found)
+              ? resolveWorkspaceFilePath(props.workspaceRoot, found)
+              : found;
+          const ownerThreadId = reply?.sourceThreadId ?? props.threadId;
+          const resource = buildFileDragAssetResource({
+            path: resolvedPath,
+            threadId: ownerThreadId,
+            cwd: props.workspaceRoot,
+          });
+          return resource === null ? null : await refreshAssetUrl(props.environmentId, resource);
+        },
+      };
+    },
     ...(detailRef
       ? {
           checkpointSummariesAtom: (reply) =>

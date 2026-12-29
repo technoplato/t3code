@@ -14,9 +14,17 @@ import {
   type TextSelectionMenuConfig,
 } from "react-native-enriched-markdown";
 import { codeFenceRenderer } from "./codeBlockMarkdown";
+import { useMobileDragUriResolver } from "./dragUriResolver";
 import { HighlightedCodeBlock } from "./HighlightedCodeBlock";
 import { MermaidCodeBlock } from "./MermaidCodeBlock";
-import type { SelectableMarkdownTextProps } from "./SelectableMarkdownText.types";
+import {
+  NativeMarkdownLinkDrag,
+  type NativeMarkdownDraggableLinkMeta,
+} from "./NativeMarkdownLinkDrag";
+import type {
+  MarkdownFileDragTarget,
+  SelectableMarkdownTextProps,
+} from "./SelectableMarkdownText.types";
 
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { Menu } from "../components/ui/Menu";
@@ -304,6 +312,29 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     : parsedLinkUrls;
   const { linkVariants, linkPillContent } = useEnrichedLinkVariants(linkUrls, props, fileHrefs);
   const linkRecognition = useMemo(() => ({ text: textLinkRegex ?? undefined }), [textLinkRegex]);
+  const { resolveFileDrag } = props;
+  const draggableFileLinks = useMemo(() => {
+    const byHref = new Map<string, MarkdownFileDragTarget>();
+    const nativeLinks: Record<string, NativeMarkdownDraggableLinkMeta> = {};
+    if (Platform.OS === "ios" && resolveFileDrag) {
+      for (const url of linkUrls) {
+        if (enrichedModelReference(url, props.models)) continue;
+        const target = resolveFileDrag(url);
+        if (!target) continue;
+        byHref.set(url, target);
+        nativeLinks[url] = {
+          fileName: target.fileName,
+          mimeType: target.mimeType,
+        };
+      }
+    }
+    return { byHref, nativeLinks };
+  }, [linkUrls, props.models, resolveFileDrag]);
+  const dragResolverId = useMobileDragUriResolver(
+    draggableFileLinks.byHref.size > 0
+      ? async (href) => (await draggableFileLinks.byHref.get(href)?.resolveUri()) ?? null
+      : null,
+  );
   const [activeMenu, setActiveMenu] = useState<{
     url: string;
     menu: NonNullable<ReturnType<NonNullable<typeof props.fileContextMenu>>>;
@@ -438,6 +469,12 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
           marginBottom: props.marginBottom,
         }}
       >
+        {dragResolverId !== null ? (
+          <NativeMarkdownLinkDrag
+            resolverId={dragResolverId}
+            links={draggableFileLinks.nativeLinks}
+          />
+        ) : null}
         <EnrichedMarkdownText
           markdown={markdown}
           markdownStyle={markdownStyle}

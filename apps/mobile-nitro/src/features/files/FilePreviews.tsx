@@ -518,12 +518,20 @@ function inferredImageMimeType(title: string, url: string | null): string {
 export function MediaMenu(props: {
   readonly url: string;
   readonly media: UrlMediaInfo;
+  readonly cornerRadius?: number | undefined;
   readonly children: ReactNode;
 }) {
   const m = useMessages();
   const actions = () => urlMenuItems(props.url, m, props.media);
   return (
     <ContextMenu
+      drag={{
+        url: props.url,
+        fileName: props.media.name,
+        mimeType:
+          props.media.mimeType ?? inferMediaMimeType(props.media.name, props.url) ?? undefined,
+        cornerRadius: props.cornerRadius ?? 12,
+      }}
       items={() =>
         actions().map((action) => ({
           id: action.id,

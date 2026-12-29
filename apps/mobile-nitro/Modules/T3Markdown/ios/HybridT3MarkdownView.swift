@@ -107,6 +107,13 @@ final class HybridT3MarkdownView: HybridT3MarkdownViewSpec {
     }
   }
 
+  var draggableLinksJson: String = "" {
+    didSet {
+      guard draggableLinksJson != oldValue else { return }
+      view.applyDraggableLinksJSON(draggableLinksJson)
+    }
+  }
+
   func setOnLayoutInvalidated(listener: (any Callback<(), Void>)?) throws {
     layoutListener = listener
   }
@@ -117,6 +124,16 @@ final class HybridT3MarkdownView: HybridT3MarkdownViewSpec {
 
   func setOnLinkMenuAction(listener: (any Callback<(String, String), Void>)?) throws {
     view.onLinkMenuAction = listener.map { listener in { url, id in listener.callAndForget(url, id) } }
+  }
+
+  func setOnRequestDragUrl(listener: (any Callback<(String, String), Void>)?) throws {
+    view.onRequestDragURL = listener.map { listener in
+      { requestId, url in listener.callAndForget(requestId, url) }
+    }
+  }
+
+  func completeDragUrl(requestId: String, url: String, errorMessage: String) throws {
+    view.completeDragURLRequest(requestId, url: url, errorMessage: errorMessage)
   }
 
   func citationText() throws -> String {

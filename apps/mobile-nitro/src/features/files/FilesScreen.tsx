@@ -1,12 +1,24 @@
+import {
+  buildFileDragAssetResource,
+  inferFileDragMimeType,
+} from "@t3tools/client-runtime/media-actions";
 import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { msg } from "gt-i18n";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProjectEntry, ProjectListEntriesResult } from "@t3tools/contracts/project";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
-import { fileBasename } from "@t3tools/shared/path";
+import { fileBasename, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Platform } from "nitro-ui-core";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import {
@@ -21,12 +33,14 @@ import {
 import type { DetailRoutes } from "../../routes.ts";
 import { useMessages } from "../../i18n/messages.ts";
 import { useInspectorPane } from "../../navigation/splitView.ts";
+import { refreshAssetUrl } from "../../state/assets.ts";
 import { useFilesystemReadAccess } from "../../state/filesystem.ts";
 import { formatQueryError } from "../../state/forge.ts";
 import { useOptionalAtomValue } from "../../state/optionalAtom.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
+import { DraggableMedia, useNitroMediaDragUrlResolver } from "../../ui/DraggableMedia.tsx";
 import { fileIconName, Icon } from "../../ui/Icon.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -60,11 +74,13 @@ type Rows = {
 interface FileTreeHandlers {
   readonly onToggleDirectory: (path: string, expand: boolean) => void;
   readonly onOpenFile: (path: string) => void;
+  readonly dragResolverId: string | null;
 }
 
 const FileTreeHandlersContext = createContext<FileTreeHandlers>({
   onToggleDirectory: () => {},
   onOpenFile: () => {},
+  dragResolverId: null,
 });
 
 function EntryRow(props: Rows["entry"]) {
@@ -74,56 +90,67 @@ function EntryRow(props: Rows["entry"]) {
   const directory = node.kind === "directory";
   return (
     <View layout={{ paddingHorizontal: 8 }}>
-      <Pressable
-        onPress={() => {
-          if (directory) {
-            handlers.onToggleDirectory(node.path, !expanded);
-          } else {
-            handlers.onOpenFile(node.path);
-          }
-        }}
-        layout={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 8,
-          minHeight: Platform.OS === "android" ? 48 : 46,
-          paddingLeft: 8 + depth * 18,
-          paddingRight: 8,
-        }}
-        style={{
-          background: selected ? theme.splitSelection : theme.screenClear,
-          cornerRadius: 12,
-          cornerCurve: "continuous",
-        }}
+      <DraggableMedia
+        resolverId={handlers.dragResolverId}
+        dragTarget={directory ? "" : node.path}
+        fileName={node.name}
+        mimeType={
+          directory ? undefined : inferFileDragMimeType({ fileName: node.name, path: node.path })
+        }
+        dragEnabled={!directory && handlers.dragResolverId !== null}
+        cornerRadius={12}
       >
-        {directory ? (
-          <Icon
-            name={expanded ? "chevron.down" : "chevron.right"}
-            size={12}
-            color={theme.iconMuted}
-          />
-        ) : (
-          <View layout={{ width: 12 }} />
-        )}
-        <Icon
-          name={directory ? "folder" : fileIconName(node.path)}
-          size={17}
-          color={theme.iconSubtle}
-        />
-        <Text
-          fontSize={14}
-          fontWeight={selected ? "bold" : "medium"}
-          color={selected ? theme.foreground : node.ignored ? theme.tertiary : theme.secondary}
-          numberOfLines={1}
-          iosRenderer="core-text"
-          layout={{ flex: 1 }}
+        <Pressable
+          onPress={() => {
+            if (directory) {
+              handlers.onToggleDirectory(node.path, !expanded);
+            } else {
+              handlers.onOpenFile(node.path);
+            }
+          }}
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            minHeight: Platform.OS === "android" ? 48 : 46,
+            paddingLeft: 8 + depth * 18,
+            paddingRight: 8,
+          }}
+          style={{
+            background: selected ? theme.splitSelection : theme.screenClear,
+            cornerRadius: 12,
+            cornerCurve: "continuous",
+          }}
         >
-          {node.name}
-        </Text>
-        {directory && expanded && loading ? (
-          <ActivityIndicator layout={{ width: 16, height: 16 }} />
-        ) : null}
-      </Pressable>
+          {directory ? (
+            <Icon
+              name={expanded ? "chevron.down" : "chevron.right"}
+              size={12}
+              color={theme.iconMuted}
+            />
+          ) : (
+            <View layout={{ width: 12 }} />
+          )}
+          <Icon
+            name={directory ? "folder" : fileIconName(node.path)}
+            size={17}
+            color={theme.iconSubtle}
+          />
+          <Text
+            fontSize={14}
+            fontWeight={selected ? "bold" : "medium"}
+            color={selected ? theme.foreground : node.ignored ? theme.tertiary : theme.secondary}
+            numberOfLines={1}
+            iosRenderer="core-text"
+            layout={{ flex: 1 }}
+          >
+            {node.name}
+          </Text>
+          {directory && expanded && loading ? (
+            <ActivityIndicator layout={{ width: 16, height: 16 }} />
+          ) : null}
+        </Pressable>
+      </DraggableMedia>
     </View>
   );
 }
@@ -416,6 +443,18 @@ function ThreadFilesBrowser(props: {
       }),
   );
 
+  const dragResolverId = useNitroMediaDragUrlResolver(
+    readable !== null
+      ? async (relativePath) => {
+          const resource = buildFileDragAssetResource({
+            path: resolveWorkspaceFilePath(projectPanelPath(relativePath), readable),
+            threadId: props.threadId,
+            cwd: readable,
+          });
+          return resource === null ? null : await refreshAssetUrl(props.environmentId, resource);
+        }
+      : null,
+  );
   const handlers: FileTreeHandlers = {
     onToggleDirectory: (path, expand) => {
       // Results always show folders open, so a toggle would only show after the search.
@@ -429,15 +468,20 @@ function ThreadFilesBrowser(props: {
       });
     },
     onOpenFile: (path) => props.onOpenFile(projectPanelPath(path)),
+    dragResolverId,
   };
   const handlersRef = useRef(handlers);
   useLayoutEffect(() => {
     handlersRef.current = handlers;
   });
-  const [rowHandlers] = useState<FileTreeHandlers>(() => ({
-    onToggleDirectory: (path, expand) => handlersRef.current.onToggleDirectory(path, expand),
-    onOpenFile: (path) => handlersRef.current.onOpenFile(path),
-  }));
+  const contextHandlers = useMemo<FileTreeHandlers>(
+    () => ({
+      onToggleDirectory: (path, expand) => handlersRef.current.onToggleDirectory(path, expand),
+      onOpenFile: (path) => handlersRef.current.onOpenFile(path),
+      dragResolverId,
+    }),
+    [dragResolverId],
+  );
 
   // The native List owns its rows outside React.
   useEffect(() => {
@@ -572,7 +616,7 @@ function ThreadFilesBrowser(props: {
       : projectName;
 
   return (
-    <FileTreeHandlersContext.Provider value={rowHandlers}>
+    <FileTreeHandlersContext.Provider value={contextHandlers}>
       <View
         layout={{ flex: 1 }}
         style={{ background: inspectorPane !== null ? theme.sheet : theme.screen }}

@@ -107,6 +107,10 @@ final class T3NativeImageViewer: NSObject {
     let viewer = T3ImageViewerController(titles: titles, selectedIndex: selectedIndex)
     viewer.sourceView = { [weak self] index in self?.sourceView(index) }
     viewer.fileForPage = { [weak self] index in self?.file(at: index) }
+    viewer.urlForPage = { [weak self] index in
+      guard let self, self.urls.indices.contains(index) else { return nil }
+      return self.urls[index]
+    }
     viewer.onRetry = { [weak self] index in self?.load(index, retry: true) }
     viewer.onDismissed = { [weak self] in self?.finish() }
     viewer.onPageChange = { [weak self] index in self?.show(page: index) }
@@ -455,6 +459,7 @@ private final class T3ImageViewerPage: UIView, UIScrollViewDelegate {
     addSubview(scroll)
     imageView.contentMode = .scaleAspectFill
     imageView.clipsToBounds = true
+    imageView.isUserInteractionEnabled = true
     imageView.isAccessibilityElement = true
     imageView.accessibilityTraits = .image
     scroll.addSubview(imageView)
@@ -631,9 +636,12 @@ private final class T3ImageViewerNavigation: UINavigationController {
   override var childForHomeIndicatorAutoHidden: UIViewController? { topViewController }
 }
 
-final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+final class T3ImageViewerController: UIViewController, UIScrollViewDelegate,
+  UIGestureRecognizerDelegate, UIDragInteractionDelegate
+{
   var sourceView: (Int) -> UIView? = { _ in nil }
   var fileForPage: (Int) -> URL? = { _ in nil }
+  var urlForPage: (Int) -> URL? = { _ in nil }
   var onRetry: (Int) -> Void = { _ in }
   var onPageChange: (Int) -> Void = { _ in }
   var onDismissed: () -> Void = {}
@@ -694,6 +702,9 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
     for index in titles.indices {
       let page = T3ImageViewerPage()
       page.imageView.accessibilityLabel = titles[index]
+      let dragInteraction = UIDragInteraction(delegate: self)
+      dragInteraction.isEnabled = true
+      page.imageView.addInteraction(dragInteraction)
       page.onRetry = { [weak self] in self?.onRetry(index) }
       page.scroll.panGestureRecognizer.require(toFail: dismissPan)
       page.setLoading()
@@ -1114,5 +1125,62 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
     }
     UIAccessibility.post(notification: .pageScrolled, argument: counterLabel.text)
     return true
+  }
+
+  // MARK: UIDragInteractionDelegate
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    itemsForBeginning session: any UIDragSession
+  ) -> [UIDragItem] {
+    guard !transitioning,
+          !closing,
+          !pager.isDragging,
+          !pager.isDecelerating,
+          let targetImageView = interaction.view as? UIImageView,
+          let index = pages.firstIndex(where: { $0.imageView === targetImageView }),
+          !pages[index].isZoomed,
+          targetImageView.image != nil,
+          let url = fileForPage(index) ?? urlForPage(index)
+    else {
+      return []
+    }
+    return [
+      T3MediaDragItemProvider.makeDragItem(
+        url: url,
+        fileName: titles[safe: index],
+        mimeType: nil
+      ),
+    ]
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    previewForLifting item: UIDragItem,
+    session: any UIDragSession
+  ) -> UITargetedDragPreview? {
+    guard let targetImageView = interaction.view as? UIImageView,
+          targetImageView.window != nil,
+          !targetImageView.bounds.isEmpty
+    else {
+      return nil
+    }
+    let parameters = UIDragPreviewParameters()
+    parameters.backgroundColor = .clear
+    return UITargetedDragPreview(view: targetImageView, parameters: parameters)
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    sessionAllowsMoveOperation session: any UIDragSession
+  ) -> Bool {
+    false
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    sessionIsRestrictedToDraggingApplication session: any UIDragSession
+  ) -> Bool {
+    false
   }
 }

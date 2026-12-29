@@ -13,8 +13,9 @@ import type { View as NativeView } from "nitro-ui-renderer/hybrids";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { useAssetUrlState } from "../../state/assets.ts";
+import { refreshAssetUrl, useAssetUrlState } from "../../state/assets.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
+import { DraggableMedia, useNitroMediaDragUrlResolver } from "../../ui/DraggableMedia.tsx";
 import { fileIconName, Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useAssetImageLoader } from "../../ui/assetImages.ts";
@@ -131,7 +132,11 @@ export function AttachmentImage(props: {
     );
   }
   return (
-    <MediaMenu url={url} media={{ name: attachment.name, mimeType: attachment.mimeType }}>
+    <MediaMenu
+      url={url}
+      media={{ name: attachment.name, mimeType: attachment.mimeType }}
+      cornerRadius={props.cornerRadius}
+    >
       <Pressable onPress={() => open(attachment, props.gallery, views)}>
         <Image
           ref={(view: NativeView | null) => {
@@ -299,6 +304,18 @@ export function AttachmentFileCard(props: {
     props.download ? props.threadRef.environmentId : null,
     attachmentResource(attachment),
   );
+  const directDragUrl = url._tag === "Success" ? url.url : null;
+  const dragResolverId = useNitroMediaDragUrlResolver(
+    directDragUrl === null
+      ? async () =>
+          await refreshAssetUrl(props.threadRef.environmentId, {
+            _tag: "attachment",
+            attachmentId: attachment.id,
+            fileName: attachment.name,
+            mimeType: attachment.mimeType,
+          })
+      : null,
+  );
   const duration = voiceMessageDuration(attachment);
   if (duration !== null) {
     return (
@@ -329,33 +346,43 @@ export function AttachmentFileCard(props: {
       }}
       style={{ background: theme.card, borderColor: theme.border, cornerRadius: 12 }}
     >
-      <Pressable
-        onPress={() => open(attachment)}
-        layout={{
-          flex: 1,
-          minWidth: 0,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 12,
-          padding: 12,
-        }}
+      <DraggableMedia
+        url={directDragUrl}
+        resolverId={dragResolverId}
+        dragTarget={attachment.id}
+        fileName={attachment.name}
+        mimeType={attachment.mimeType}
+        cornerRadius={12}
+        layout={{ flex: 1, minWidth: 0 }}
       >
-        <View
-          layout={{ width: 40, height: 48, alignItems: "center", justifyContent: "center" }}
-          style={{ background: theme.subtle, cornerRadius: 8 }}
+        <Pressable
+          onPress={() => open(attachment)}
+          layout={{
+            flex: 1,
+            minWidth: 0,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 12,
+            padding: 12,
+          }}
         >
-          <Icon name={fileIconName(attachment.name)} size={26} color={theme.secondary} />
-        </View>
-        <View layout={{ flex: 1, minWidth: 0, gap: 4 }}>
-          <Text fontSize={14} fontWeight="medium" color={theme.foreground} numberOfLines={2}>
-            {attachment.name}
-          </Text>
-          <Text fontSize={12} color={theme.muted} numberOfLines={1} iosRenderer="label">
-            {detail}
-          </Text>
-        </View>
-        <Icon name="chevron.right" size={12} color={theme.muted} />
-      </Pressable>
+          <View
+            layout={{ width: 40, height: 48, alignItems: "center", justifyContent: "center" }}
+            style={{ background: theme.subtle, cornerRadius: 8 }}
+          >
+            <Icon name={fileIconName(attachment.name)} size={26} color={theme.secondary} />
+          </View>
+          <View layout={{ flex: 1, minWidth: 0, gap: 4 }}>
+            <Text fontSize={14} fontWeight="medium" color={theme.foreground} numberOfLines={2}>
+              {attachment.name}
+            </Text>
+            <Text fontSize={12} color={theme.muted} numberOfLines={1} iosRenderer="label">
+              {detail}
+            </Text>
+          </View>
+          <Icon name="chevron.right" size={12} color={theme.muted} />
+        </Pressable>
+      </DraggableMedia>
       {props.download ? (
         <Pressable
           onPress={share}
