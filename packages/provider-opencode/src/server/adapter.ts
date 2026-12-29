@@ -4086,10 +4086,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         const turnSystemPrompt = (turn: ActiveOpenCodeTurn, variant: string | undefined) =>
           [
             t3OrchestrationSystemPrompt(
-              hasT3Mcp && !captain,
+              hasT3Mcp,
               hasDeviceTools,
               hasBrowserTools,
               turn.runtimePolicy.interactionMode,
+              captain,
             ),
             buildRuntimeInstructions({
               harness: "OpenCode",

@@ -59,9 +59,14 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
+import { CAPTAIN_TOOLS } from "../../apps/server/src/mcp/captainTools.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
+import {
+  PROMOTED_PROMPT,
+  withCaptainNote,
+} from "../../apps/server/src/orchestration-v2/captain.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
   DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,
@@ -424,13 +429,23 @@ export const McpToolUseCase = Schema.Struct({
   rule: Schema.optional(Schema.String),
   privacy: Schema.optional(Schema.Literals(["commit-safe", "private"])),
   setup: Schema.Struct({
-    role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
+    role: Schema.Literals(["top", "delegated-child", "native-subagent", "captain"]),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
+    /** Local peer thread that sent the prompt via `t3_thread_send`, for T3's sender note. */
+    senderThreadId: Schema.optional(Schema.String),
+    /** Resolved local sender attribution (title, projectTitle, captain) for `withMessageSenderNote`. */
+    sender: Schema.optional(
+      Schema.Struct({
+        title: Schema.optional(Schema.String),
+        projectTitle: Schema.optional(Schema.String),
+        captain: Schema.optional(Schema.Boolean),
+      }),
+    ),
     /** The linked thread that delegated here, and this environment's name, for T3's sender note. */
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     context: Schema.optional(Schema.String),
@@ -674,6 +689,7 @@ const forgeToolNames = new Set(
 const forArm = (value: string, arm: Arm | undefined) =>
   arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
 const visibleT3Tools = (options: {
+  readonly captain?: boolean;
   readonly subagent?: boolean;
   readonly forge?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
@@ -681,6 +697,7 @@ const visibleT3Tools = (options: {
 }) =>
   t3Tools.filter(
     (tool) =>
+      (options.captain !== true || CAPTAIN_TOOLS.has(tool.name.slice(T3_PREFIX.length))) &&
       !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
       ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
         !hiddenWhileFeedbackOff.has(tool.name)) &&
@@ -698,6 +715,7 @@ const claudeQueryOptions = (
   device = true,
   browser = true,
   agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+  captain = false,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
@@ -712,6 +730,7 @@ const claudeQueryOptions = (
     agentFeedback,
     deviceToolsAvailable: device,
     browserToolsAvailable: browser,
+    captain,
     // The evals serve every toolkit, the Home Screen widgets behind their flag included.
     homeWidgetsAvailable: true,
   };
@@ -724,8 +743,9 @@ export const t3SystemAppend = (
   device = true,
   browser = true,
   agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+  captain = false,
 ) => {
-  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback);
+  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback, captain);
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
     return systemPrompt.append;
   }
@@ -806,6 +826,7 @@ export const buildBase = (
   options: {
     readonly model: Model;
     readonly keepUserInstructions: boolean;
+    readonly captain?: boolean;
     readonly subagent?: boolean;
     readonly forge?: boolean;
     /** A native subagent starts from its task: T3 appends nothing to its system prompt. */
@@ -832,18 +853,28 @@ export const buildBase = (
   if (systemTexts.filter((value) => value.includes(RUNTIME_MARKER)).length !== 1 || !deferredList) {
     throw new Error(`The template needs one ${RUNTIME_MARKER} block and a deferred tool list.`);
   }
-  const nativeDeferred = deferredList.split("\n").filter((name) => name && !isT3Name(name));
-  const names = [
-    ...nativeDeferred,
-    ...t3.filter((tool) => !alwaysLoaded.has(tool.name)).map((tool) => tool.name),
-  ]
-    .toSorted()
-    .join("\n");
+  const nativeDeferred = options.captain
+    ? []
+    : deferredList.split("\n").filter((name) => name && !isT3Name(name));
+  const names = options.captain
+    ? ""
+    : [
+        ...nativeDeferred,
+        ...t3.filter((tool) => !alwaysLoaded.has(tool.name)).map((tool) => tool.name),
+      ]
+        .toSorted()
+        .join("\n");
   const { model } = options;
   const append = options.nativeSubagent
     ? ""
     : forArm(
-        t3SystemAppend(model, options.deviceAccess, options.browserAccess, options.agentFeedback),
+        t3SystemAppend(
+          model,
+          options.deviceAccess,
+          options.browserAccess,
+          options.agentFeedback,
+          options.captain,
+        ),
         options.arm,
       );
   const modelLine = `You are powered by the model named ${MODELS[model]}. The exact model ID is ${model}.`;
@@ -885,13 +916,17 @@ export const buildBase = (
       platform: /Platform: (\w+)/.exec(joined)?.[1] ?? "linux",
       date: /Today's date is ([\d-]+)/.exec(reminders.join("\n"))?.[1],
     },
-    nativeTools: [
-      ...template.tools.filter((tool) => !isT3Name(tool.name)),
-      ...t3.filter((tool) => alwaysLoaded.has(tool.name)),
-    ],
+    nativeTools: options.captain
+      ? [...t3]
+      : [
+          ...template.tools.filter((tool) => !isT3Name(tool.name)),
+          ...t3.filter((tool) => alwaysLoaded.has(tool.name)),
+        ],
     /** Tools ToolSearch loads: T3 tools from source, and native tools the template only names. */
     t3,
-    deferred: [...t3, ...nativeDeferred.map((name) => ({ name, ...nativeSchema(name) }))],
+    deferred: options.captain
+      ? [...t3]
+      : [...t3, ...nativeDeferred.map((name) => ({ name, ...nativeSchema(name) }))],
   };
 };
 
@@ -908,6 +943,7 @@ const buildCodexBase = (
     readonly model: Model;
     readonly keepUserInstructions: boolean;
     readonly effort?: string | undefined;
+    readonly captain?: boolean;
     readonly subagent?: boolean;
     readonly forge?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
@@ -960,6 +996,7 @@ const buildCodexBase = (
       browser: options.browserAccess ?? true,
       device: options.deviceAccess ?? true,
       homeWidgets: true,
+      captain: options.captain === true,
     },
   );
   input.push(
@@ -1425,6 +1462,7 @@ export const buildMessages = (sample: Sample) => {
   push("user", ...reminders, ...notes.flatMap((note) => (note ? [reminder(note)] : [])));
   const toolSearch = findTool(base, "ToolSearch")?.name ?? "ToolSearch";
   let nextId = 0;
+  let captainBriefDelivered = false;
   for (const turn of priorTurns) {
     const calls = (turn.toolCalls ?? []).map((call) => {
       const tool = findTool(base, call.tool);
@@ -1465,7 +1503,25 @@ export const buildMessages = (sample: Sample) => {
       const failed = sample.priorErrors.has(prior) || FAILED_OUTPUT.test(valueText(replayed));
       push("user", failed ? { ...answer, is_error: true } : answer);
     }
-    if (turn.text) push(turn.role, text(turn.text));
+    if (turn.text) {
+      if (role === "captain" && turn.role === "user") {
+        const noted = withCaptainNote(turn.text, {
+          role: "user",
+          text: turn.text,
+          createdBy: "user",
+          scheduledTaskId: undefined,
+          senderThreadId: undefined,
+          linkedSender: undefined,
+        });
+        const turnText = captainBriefDelivered
+          ? noted
+          : `${noted}\n\n[T3 Code: ${PROMOTED_PROMPT}]`;
+        captainBriefDelivered = true;
+        push(turn.role, text(turnText));
+      } else {
+        push(turn.role, text(turn.text));
+      }
+    }
   }
   const userText =
     testCase.promptContext === undefined
@@ -1483,8 +1539,27 @@ export const buildMessages = (sample: Sample) => {
       ? task
       : withMessageSenderNote({ createdBy: "agent", creationSource: "mcp", linkedSender }, task);
   };
+  const captainPrompt = () => {
+    const { senderThreadId, linkedSender, sender } = testCase.setup;
+    const isPeer = senderThreadId !== undefined || linkedSender !== undefined;
+    const msg = {
+      role: "user" as const,
+      text: prompt,
+      createdBy: isPeer ? ("agent" as const) : ("user" as const),
+      creationSource: isPeer ? ("mcp" as const) : ("web" as const),
+      ...(senderThreadId === undefined ? {} : { senderThreadId: ThreadId.make(senderThreadId) }),
+      ...(linkedSender === undefined ? {} : { linkedSender }),
+    };
+    const noted = withCaptainNote(withMessageSenderNote(msg, prompt, sender), msg);
+    return captainBriefDelivered ? noted : `${noted}\n\n[T3 Code: ${PROMOTED_PROMPT}]`;
+  };
   if (testCase.prompt !== "")
-    push("user", text(role === "delegated-child" ? childPrompt() : prompt));
+    push(
+      "user",
+      text(
+        role === "delegated-child" ? childPrompt() : role === "captain" ? captainPrompt() : prompt,
+      ),
+    );
   // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.
   if (native && base.subagentContext) {
     push("user", reminder(`SubagentStart hook additional context: ${base.subagentContext}`));
@@ -2092,6 +2167,15 @@ export const t3Default = (
         htmlRender: { attachmentId: "att-1", title: input.title ?? "Visual", height: 560 },
         message: HTML_RENDERED,
       };
+    case "message_user":
+      return {
+        sentMessage: valueText(input.message),
+        ...(input.question === undefined ? {} : { question: input.question }),
+      };
+    case "user_status_update":
+      return { status: valueText(input.status) };
+    case "t3_captain_thread":
+      return { ok: true };
     case "preview_status":
       return {
         available: false,
@@ -3370,11 +3454,17 @@ const postModel = Effect.fn("evaluateMcpToolUse.postModel")(function* (
   const anthropicUrl = yield* Config.String("T3CODE_EVAL_ANTHROPIC_URL").pipe(
     Config.withDefault("https://api.anthropic.com/v1"),
   );
+  const anthropicWorkspaceId = yield* Config.option(
+    Config.String("T3CODE_EVAL_ANTHROPIC_WORKSPACE_ID"),
+  );
   const response = yield* HttpClientRequest.post(
     `${(proxy?.url ?? anthropicUrl).replace(/\/+$/, "")}/${responses ? "responses" : "messages"}`,
   ).pipe(
     HttpClientRequest.setHeaders({
       ...(apiKey ? { "x-api-key": apiKey } : {}),
+      ...(Option.isSome(anthropicWorkspaceId) && anthropicWorkspaceId.value.trim() !== ""
+        ? { "anthropic-workspace-id": anthropicWorkspaceId.value.trim() }
+        : {}),
       "anthropic-version": "2023-06-01",
       // Claude Code sends this beta for `defer_loading` tools and `tool_reference` results.
       "anthropic-beta": "advanced-tool-use-2025-11-20",
@@ -3879,6 +3969,7 @@ const main = Effect.gen(function* () {
               model: flags.model,
               keepUserInstructions,
               effort: flags.effort,
+              captain: role === "captain",
               subagent: role === "delegated-child",
               forge,
               deviceAccess,
@@ -3893,6 +3984,7 @@ const main = Effect.gen(function* () {
             const built = buildBase(capture.request.provider_native, {
               model: flags.model,
               keepUserInstructions,
+              captain: role === "captain",
               subagent: role === "delegated-child",
               nativeSubagent: role === "native-subagent",
               forge,

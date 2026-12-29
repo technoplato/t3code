@@ -898,7 +898,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     }
     return yield* appendReceipt(reopened, {
       eventKind: "source_changed",
-      label: `Source updated (${refreshed.messages.length} human msgs, ${refreshed.recordingSlices.length} slices)`,
+      label: `Source updated (${refreshed.messages.length} source msgs, ${refreshed.recordingSlices.length} slices)`,
       payload: {
         previousDigest: state.source?.sourceDigest ?? null,
         nextDigest: refreshed.sourceDigest,

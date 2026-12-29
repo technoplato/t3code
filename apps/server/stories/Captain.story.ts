@@ -571,5 +571,39 @@ describe("Spec: Captains", () => {
         Story.rejected("OrchestratorDispatchError", /cannot move to a captain/),
       ),
     );
+
+    it.effect(
+      "attributes peer-captain messages, frames them quietly, and never nags when unanswered",
+      () => {
+        const peerCaptain = Thread.ref("peer-captain");
+        return story(
+          Story.when(Thread.create(peerCaptain, { captain: true })),
+          Story.when(Thread.create(captain, { captain: true })),
+          Story.when(Thread.send(captain, "ship the release")),
+          Story.turnStarts(captain, /You are this thread's captain/),
+          Story.emit(sent("ack", "On it.")),
+          Story.emit(Provider.turnCompleted(captain)),
+          // Peer captain sends a work request: enriched captain attribution + peer-specific note.
+          Story.when(
+            Thread.send(captain, "please add captain discovery to t3_thread_list", {
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: peerCaptain,
+            }),
+          ),
+          Story.turnStarts(
+            captain,
+            /^\[T3 Code: captain "thread:peer-captain" \(.*thread "thread:peer-captain"\) sent this message, not the user\.\]\n\nplease add captain discovery to t3_thread_list\n\n\[T3 Code: you are the captain; never do work yourself\. This message came from a peer agent or captain, not the user\.[\s\S]*reply once via `t3_thread_send` when done or blocked, and never send empty "got it" or "thanks" replies\.\]$/,
+          ),
+          Story.emit(Provider.assistantMessage(captain, "Delegating to a worker in my repo.")),
+          Story.emit(Provider.turnCompleted(captain)),
+          // Stays quiet without calling message_user, and CaptainReplyReactor does NOT nag.
+          Story.shell(captain, (shell) => {
+            assert.isTrue(shell?.latestRunQuiet);
+          }),
+          Story.runs(captain, ["completed", "completed"]),
+        );
+      },
+    );
   });
 });

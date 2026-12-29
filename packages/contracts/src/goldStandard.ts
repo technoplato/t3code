@@ -36,12 +36,13 @@ export const GoldStandardPhase = Schema.Literals([
 ]);
 export type GoldStandardPhase = typeof GoldStandardPhase.Type;
 
-/** Ground-truth user message captured directly from the thread projection. */
+/** Ground-truth source message captured directly from the thread projection. */
 export const GoldStandardSourceMessage = Schema.Struct({
   messageId: TrimmedNonEmptyString,
   role: Schema.Literal("user"),
   text: Schema.String,
   createdAt: IsoDateTime,
+  sourceKind: Schema.optional(Schema.Literals(["human", "parent_delegation", "peer_captain"])),
 });
 export type GoldStandardSourceMessage = typeof GoldStandardSourceMessage.Type;
 

@@ -1527,11 +1527,11 @@ export function runAuditOfAuditing(
     );
   }
 
-  // T3: Real human messages on this thread are required ground truth (never recording-only cherry-pick).
+  // T3: Real pinned source messages on this thread are required ground truth (never recording-only cherry-pick).
   const sourceCaptured = state.source !== null && state.source.messages.length > 0;
   if (!sourceCaptured) {
     violations.push(
-      "Missing pinned human user messages on this thread (Question B requires Michael's own words).",
+      "Missing pinned source messages on this thread (Question B requires the user's or parent's own words).",
     );
   }
   for (const slice of state.source?.recordingSlices ?? []) {

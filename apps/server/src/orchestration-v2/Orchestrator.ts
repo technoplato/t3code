@@ -12736,6 +12736,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       const delegateGoldEnabled =
         (yield* serverSettings.getSettings.pipe(Effect.orDie)).goldStandardEnabled === true;
+      const crossProject =
+        command.projectId !== undefined && command.projectId !== parentProjection.thread.projectId;
       const childThread: OrchestrationV2AppThread = {
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,
@@ -12749,6 +12751,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdBy: command.createdBy,
           creationSource: command.creationSource,
         }),
+        ...(crossProject ? { projectId: command.projectId, branch: null, worktreePath: null } : {}),
         runtimeMode: command.runtimeMode,
         interactionMode:
           !delegateGoldEnabled && command.interactionMode === "gold-standard"

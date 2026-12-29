@@ -496,6 +496,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   message_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   user_status_update: tool(["Update", "Updating", "Updated", "its status"], "status-update"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
+  t3_gold_standard: tool(["Verify", "Verifying", "Verified", "Gold Standard"], "status-update"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;
 

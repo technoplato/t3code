@@ -151,7 +151,7 @@ export const OrchestratorMcpTarget = Schema.Struct({
   projectId: Schema.optional(
     ProjectId.annotate({
       description:
-        "With `environmentId`: its project to run in. Default: the one with this project's repository.",
+        "Project to run in (local or on the linked `environmentId`). Default: this thread's project (or on a linked environment, the one with this project's repository).",
     }),
   ),
 });
@@ -479,6 +479,7 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   titleContains: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
   settled: Schema.optional(Schema.Boolean),
   snoozed: Schema.optional(Schema.Boolean),
+  captain: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
   excludeLocalSubagents: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -517,6 +518,8 @@ export type OrchestratorMcpThreadBackgroundTask = typeof OrchestratorMcpThreadBa
 export const OrchestratorMcpThreadListItem = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
+  /** Populated when listing across all projects (`allProjects: true`); omitted on single-project lists. */
+  projectTitle: Schema.optional(Schema.String),
   title: Schema.String,
   link: Schema.optional(Schema.String),
   createdBy: OrchestrationV2Actor,
@@ -538,6 +541,10 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   snoozedUntil: Schema.NullOr(IsoDateTime),
   /** Absent from linked environments that predate it. */
   pinned: Schema.optional(Schema.Boolean),
+  /** True when the thread is a captain; absent otherwise. */
+  captain: Schema.optional(Schema.Boolean),
+  /** Current status line reported by a captain; absent when unset or not a captain. */
+  captainStatus: Schema.optional(TrimmedNonEmptyString),
   group: Schema.optional(ThreadGroup),
   /** Absent from linked environments that predate it. */
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
@@ -656,6 +663,10 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   snoozedUntil: Schema.NullOr(IsoDateTime),
   /** Absent from linked environments that predate it. */
   pinned: Schema.optional(Schema.Boolean),
+  /** True when the thread is a captain; absent otherwise. */
+  captain: Schema.optional(Schema.Boolean),
+  /** Current status line reported by a captain; absent when unset or not a captain. */
+  captainStatus: Schema.optional(TrimmedNonEmptyString),
   group: Schema.optional(ThreadGroup),
   /** Absent from linked environments that predate it. */
   blockedOnThreadWait: Schema.optional(Schema.Boolean),

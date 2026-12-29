@@ -837,10 +837,51 @@ export function isCompactionCommandMessage(message: CompactionMessageFields): bo
 
 const LEADING_COMMAND = /^\s*(?:\/|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z])/u;
 
+export interface MessageSenderAttribution {
+  readonly title?: string | undefined;
+  readonly projectTitle?: string | undefined;
+  readonly captain?: boolean | undefined;
+}
+
+function localSenderNote(threadId: ThreadId, sender?: MessageSenderAttribution): string {
+  const title = sender?.title?.trim();
+  const projectTitle = sender?.projectTitle?.trim();
+  const hasTitle = title !== undefined && title.length > 0;
+  const hasProject = projectTitle !== undefined && projectTitle.length > 0;
+  if (sender?.captain === true) {
+    const detail = hasProject
+      ? `(project ${JSON.stringify(projectTitle)}, thread ${JSON.stringify(threadId)})`
+      : `(thread ${JSON.stringify(threadId)})`;
+    return hasTitle
+      ? `[T3 Code: captain ${JSON.stringify(title)} ${detail} sent this message, not the user.]`
+      : `[T3 Code: captain ${detail} sent this message, not the user.]`;
+  }
+  if (hasTitle) {
+    const detail = hasProject
+      ? `(project ${JSON.stringify(projectTitle)}, thread ${JSON.stringify(threadId)})`
+      : `(thread ${JSON.stringify(threadId)})`;
+    return `[T3 Code: the agent in T3 thread ${JSON.stringify(title)} ${detail} sent this message, not the user.]`;
+  }
+  if (hasProject) {
+    return `[T3 Code: the agent in T3 thread ${JSON.stringify(threadId)} (project ${JSON.stringify(projectTitle)}) sent this message, not the user.]`;
+  }
+  return `[T3 Code: the agent in T3 thread ${JSON.stringify(threadId)} sent this message, not the user.]`;
+}
+
+function linkedSenderNote(linkedSender: OrchestrationV2LinkedSender): string {
+  const title = linkedSender.title.trim();
+  const threadLabel =
+    title.length > 0
+      ? `${JSON.stringify(title)} (thread ${JSON.stringify(linkedSender.threadId)})`
+      : JSON.stringify(linkedSender.threadId);
+  return `[T3 Code: the agent in T3 thread ${threadLabel} on linked environment ${JSON.stringify(linkedSender.environmentId)} sent this message, not the user. You are running on ${linkedSender.receiverLabel === undefined ? "the machine it was sent to" : JSON.stringify(linkedSender.receiverLabel)}, not on that environment.]`;
+}
+
 /**
  * Who sent a message, in a line the model reads before its text, or the text unchanged when a
- * person typed it. Providers parse slash commands and skill mentions such as `$deploy` from the
- * start of a prompt, so those stay as sent.
+ * person typed it. Peer-thread messages always preserve sender provenance except for native
+ * maintenance commands (`/compact`, `/logout`); scheduled and direct MCP messages still leave
+ * leading slash commands and skill mentions such as `$deploy` as sent.
  */
 export function withMessageSenderNote(
   message: {
@@ -851,19 +892,27 @@ export function withMessageSenderNote(
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
   },
   text: string,
+  sender?: MessageSenderAttribution,
 ): string {
   const agent = message.createdBy === "agent";
+  const isPeer =
+    agent && (message.senderThreadId !== undefined || message.linkedSender !== undefined);
   const note =
     agent && message.linkedSender !== undefined
-      ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.linkedSender.threadId)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user. You are running on ${message.linkedSender.receiverLabel === undefined ? "the machine it was sent to" : JSON.stringify(message.linkedSender.receiverLabel)}, not on that environment.]`
+      ? linkedSenderNote(message.linkedSender)
       : agent && message.senderThreadId !== undefined
-        ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.senderThreadId)} sent this message, not the user.]`
+        ? localSenderNote(message.senderThreadId, sender)
         : message.scheduledTaskId !== undefined
           ? `[T3 Code: scheduled task ${JSON.stringify(message.scheduledTaskId)} sent this prompt, not the user typing in this chat.]`
           : agent && message.creationSource === "mcp"
             ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
             : undefined;
-  if (note === undefined || LEADING_COMMAND.test(text)) return text;
+  if (
+    note === undefined ||
+    (isPeer ? isNativeMaintenanceCommand({ text, attachments: [] }) : LEADING_COMMAND.test(text))
+  ) {
+    return text;
+  }
   return text === "" ? note : `${note}\n\n${text}`;
 }
 
@@ -4363,6 +4412,7 @@ export const OrchestrationV2Command = Schema.Union([
     parentThreadId: ThreadId,
     parentRunId: RunId,
     parentNodeId: NodeId,
+    projectId: Schema.optional(ProjectId),
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
     modelSelection: ModelSelection,

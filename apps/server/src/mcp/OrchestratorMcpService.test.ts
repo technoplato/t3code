@@ -506,6 +506,15 @@ const layerIsolatedMcpEnvironment = (options: {
   readonly wrapThreads?: (
     real: ThreadManagementService.ThreadManagementService["Service"],
   ) => ThreadManagementService.ThreadManagementService["Service"];
+  readonly wrapProjects?: (
+    real: ProjectService.ProjectService["Service"],
+  ) => ProjectService.ProjectService["Service"];
+  readonly wrapThreadLaunch?: (
+    real: ThreadLaunchService.ThreadLaunchService["Service"],
+  ) => ThreadLaunchService.ThreadLaunchService["Service"];
+  readonly wrapGit?: (
+    real: GitVcsDriver.GitVcsDriver["Service"],
+  ) => GitVcsDriver.GitVcsDriver["Service"];
   readonly wrapRemoteDelegation?: (
     real: RemoteDelegation.RemoteDelegation["Service"],
     orchestrator: Orchestrator.OrchestratorV2["Service"],
@@ -574,6 +583,27 @@ const layerIsolatedMcpEnvironment = (options: {
           ThreadManagementService.ThreadManagementService,
           Effect.map(ThreadManagementService.ThreadManagementService, options.wrapThreads),
         );
+  const layerProjects =
+    options.wrapProjects === undefined
+      ? Layer.empty
+      : Layer.effect(
+          ProjectService.ProjectService,
+          Effect.map(ProjectService.ProjectService, options.wrapProjects),
+        );
+  const layerThreadLaunch =
+    options.wrapThreadLaunch === undefined
+      ? Layer.empty
+      : Layer.effect(
+          ThreadLaunchService.ThreadLaunchService,
+          Effect.map(ThreadLaunchService.ThreadLaunchService, options.wrapThreadLaunch),
+        );
+  const layerGit =
+    options.wrapGit === undefined
+      ? Layer.empty
+      : Layer.effect(
+          GitVcsDriver.GitVcsDriver,
+          Effect.map(GitVcsDriver.GitVcsDriver, options.wrapGit),
+        );
   const layerRemote =
     options.wrapRemoteDelegation === undefined
       ? Layer.empty
@@ -589,6 +619,9 @@ const layerIsolatedMcpEnvironment = (options: {
     Layer.provide(layerProviders),
     Layer.provide(layerAdapters),
     Layer.provide(layerThreads),
+    Layer.provide(layerProjects),
+    Layer.provide(layerThreadLaunch),
+    Layer.provide(layerGit),
     Layer.provide(layerRemote),
     Layer.provideMerge(layerSupport),
     Layer.fresh,
@@ -4928,12 +4961,14 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
         listActiveThreadPage: activePage(shells),
         listProjectThreads: (input) =>
           Effect.succeed(
-            shells.filter(
-              (thread) =>
-                (input.projectId === undefined || thread.projectId === input.projectId) &&
-                (thread.archivedAt !== null) === (input.archived === true) &&
-                (!input.liveCandidatesOnly || isLiveSubagentShell(thread)),
-            ),
+            shells
+              .filter(
+                (thread) =>
+                  (input.projectId === undefined || thread.projectId === input.projectId) &&
+                  (thread.archivedAt !== null) === (input.archived === true) &&
+                  (!input.liveCandidatesOnly || isLiveSubagentShell(thread)),
+              )
+              .map((thread) => ({ ...thread, isCaptain: thread.captain != null })),
           ),
         readShellSnapshot: (options) => {
           const threadIds = options?.threadIds ?? shells.map((thread) => thread.id);
@@ -5086,7 +5121,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       wrapThreads: (real) =>
         ThreadManagementService.ThreadManagementService.of({
           ...real,
-          listProjectThreads: () => Effect.succeed(threads),
+          listProjectThreads: () =>
+            Effect.succeed(
+              threads.map((thread) => ({ ...thread, isCaptain: thread.captain != null })),
+            ),
           readShellSnapshot: (options) =>
             Effect.succeed(
               Effect.succeed(
@@ -5332,6 +5370,473 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
         );
         assert.isAtMost(Buffer.byteLength(JSON.stringify(page), "utf8"), 30_000);
       }).pipe(Effect.provide(long));
+    },
+  );
+
+  const readyCodexProvider = (
+    instanceId: ProviderInstanceId,
+    driver: ProviderDriverKind,
+    models: ReadonlyArray<string>,
+  ): ServerProvider => ({
+    instanceId,
+    driver,
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-10-18T00:00:00.000Z",
+    models: models.map((slug) => ({ slug, name: slug, isCustom: false, capabilities: null })),
+    slashCommands: [],
+    skills: [],
+  });
+
+  it.effect(
+    "lists captains across projects with projectTitle/captainStatus and exposes captain on thread read",
+    () => {
+      const codexId = ProviderInstanceId.make("codex");
+      const codexDriver = ProviderDriverKind.make("codex");
+      const layer = layerIsolatedMcpEnvironment({
+        name: "captain-discovery",
+        settings: { captainModeEnabled: true },
+        adapters: [makeStubAdapter(codexId, codexDriver)],
+        providers: [readyCodexProvider(codexId, codexDriver, ["gpt-5.4"])],
+      });
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projects = yield* ProjectService.ProjectService;
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const pAlpha = ProjectId.make("project:cap-alpha");
+        const pBeta = ProjectId.make("project:cap-beta");
+        yield* projects.create({
+          commandId: CommandId.make("proj:cap-alpha"),
+          projectId: pAlpha,
+          title: "Alpha Repo",
+          workspaceRoot: "/tmp/cap-alpha",
+          createWorkspaceRootIfMissing: true,
+        });
+        yield* projects.create({
+          commandId: CommandId.make("proj:cap-beta"),
+          projectId: pBeta,
+          title: "Beta Repo",
+          workspaceRoot: "/tmp/cap-beta",
+          createWorkspaceRootIfMissing: true,
+        });
+        const capAlpha = ThreadId.make("thread:cap-alpha");
+        const capBeta = ThreadId.make("thread:cap-beta");
+        const normalAlpha = ThreadId.make("thread:normal-alpha");
+        for (const [id, projectId, title, isCaptain] of [
+          [capAlpha, pAlpha, "captain alpha", true],
+          [capBeta, pBeta, "captain beta", true],
+          [normalAlpha, pAlpha, "captain status question", false],
+        ] as const) {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${id}`),
+            threadId: id,
+            projectId,
+            title,
+            modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+            ...(isCaptain ? { captain: true } : {}),
+          });
+        }
+        // Record a captain status on capAlpha.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("msg:cap-alpha"),
+          threadId: capAlpha,
+          messageId: MessageId.make("message:cap-alpha"),
+          text: "start",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const alphaRun = (yield* orchestrator.getThreadProjection(capAlpha)).runs[0]!;
+        yield* orchestrator.dispatch({
+          type: "captain_status.record",
+          commandId: CommandId.make("status:cap-alpha"),
+          threadId: capAlpha,
+          runId: alphaRun.id,
+          status: "Reviewing PRs",
+        });
+
+        const allCaptains = yield* mcp.listThreads(client, {
+          allProjects: true,
+          captain: true,
+          settled: false,
+          archived: false,
+        });
+        assert.equal(allCaptains.total, 2);
+        const byId = new Map(allCaptains.threads.map((row) => [row.threadId, row]));
+        assert.deepStrictEqual(
+          [capAlpha, capBeta].map((id) => {
+            const row = byId.get(id)!;
+            return {
+              id: row.threadId,
+              captain: row.captain,
+              captainStatus: row.captainStatus,
+              projectTitle: row.projectTitle,
+            };
+          }),
+          [
+            {
+              id: capAlpha,
+              captain: true,
+              captainStatus: "Reviewing PRs",
+              projectTitle: "Alpha Repo",
+            },
+            {
+              id: capBeta,
+              captain: true,
+              captainStatus: undefined,
+              projectTitle: "Beta Repo",
+            },
+          ],
+        );
+
+        const singleProjectNonCaptains = yield* mcp.listThreads(client, {
+          projectId: pAlpha,
+          captain: false,
+        });
+        assert.deepStrictEqual(
+          singleProjectNonCaptains.threads.map((row) => row.threadId),
+          [normalAlpha],
+        );
+        assert.isUndefined(singleProjectNonCaptains.threads[0]!.projectTitle);
+        assert.isUndefined(singleProjectNonCaptains.threads[0]!.captain);
+
+        const capRead = yield* mcp.readThread(client, { threadId: capAlpha });
+        assert.equal(capRead.thread.captain, true);
+        assert.equal(capRead.thread.captainStatus, "Reviewing PRs");
+        const normalRead = yield* mcp.readThread(client, { threadId: normalAlpha });
+        assert.isUndefined(normalRead.thread.captain);
+        assert.isUndefined(normalRead.thread.captainStatus);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect("defaults captain-to-captain t3_thread_send to queue mode when mode is omitted", () => {
+    const sendModes: Array<string> = [];
+    const p1 = ProjectId.make("project:c2c-1");
+    const p2 = ProjectId.make("project:c2c-2");
+    const capA = ThreadId.make("thread:c2c-a");
+    const capB = ThreadId.make("thread:c2c-b");
+    const codexId = ProviderInstanceId.make("codex");
+    const codexDriver = ProviderDriverKind.make("codex");
+    const layer = layerIsolatedMcpEnvironment({
+      name: "captain-c2c-queue",
+      settings: { captainModeEnabled: true },
+      adapters: [makeStubAdapter(codexId, codexDriver)],
+      providers: [readyCodexProvider(codexId, codexDriver, ["gpt-5.4"])],
+      wrapThreads: (real) =>
+        ThreadManagementService.ThreadManagementService.of({
+          ...real,
+          sendToThread: (input) => {
+            sendModes.push(input.mode);
+            return real.sendToThread(input);
+          },
+        }),
+    });
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      for (const [id, projectId, title] of [
+        [capA, p1, "captain A"],
+        [capB, p2, "captain B"],
+      ] as const) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:${id}`),
+          threadId: id,
+          projectId,
+          title,
+          modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+          captain: true,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`start:${id}`),
+          threadId: id,
+          messageId: MessageId.make(`message:${id}`),
+          text: "active",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      }
+      const scopeA: McpInvocationScope = {
+        environmentId: defaultEnvDescriptor.environmentId,
+        requestNamespace: "session:capA",
+        thread: {
+          threadId: capA,
+          providerSessionId: "session:capA",
+          providerInstanceId: codexId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration", "captain"]),
+        issuedAt: 1,
+      };
+      yield* mcp.sendToThread(scopeA, {
+        threadId: capB,
+        message: "Default mode should queue.",
+        clientRequestId: "c2c-default",
+      });
+      yield* mcp.sendToThread(scopeA, {
+        threadId: capB,
+        message: "Explicit steer should pass steer.",
+        mode: "steer",
+        clientRequestId: "c2c-steer",
+      });
+      assert.deepStrictEqual(sendModes, ["queue", "steer"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(
+    "guards cross-project delegate_task with captain-first redirect (incl. duplicate projectIds), research bypass, and target worktree isolation",
+    () => {
+      const pOrigin = ProjectId.make("project:xp-origin");
+      const pDupRootA = ProjectId.make("project:xp-dup-root-a");
+      const pDupRootB = ProjectId.make("project:xp-dup-root-b");
+      const pDupRepoA = ProjectId.make("project:xp-dup-repo-a");
+      const pDupRepoB = ProjectId.make("project:xp-dup-repo-b");
+      const pFree = ProjectId.make("project:xp-free");
+      const codexId = ProviderInstanceId.make("codex");
+      const codexDriver = ProviderDriverKind.make("codex");
+      const resolvedGitCwds: Array<string> = [];
+      const repoIdentity = {
+        canonicalKey: "github.com/acme/shared-repo",
+        locator: {
+          source: "git-remote" as const,
+          remoteName: "origin",
+          remoteUrl: "https://github.com/acme/shared-repo.git",
+        },
+        displayName: "acme/shared-repo",
+      };
+      const projectMap = new Map<ProjectId, Project>([
+        [pOrigin, makeProject({ id: pOrigin, title: "Origin", workspaceRoot: "/repos/origin" })],
+        [
+          pDupRootA,
+          makeProject({ id: pDupRootA, title: "Death Pinned", workspaceRoot: "/repos/death" }),
+        ],
+        [
+          pDupRootB,
+          makeProject({ id: pDupRootB, title: "Death Live", workspaceRoot: "/repos/death" }),
+        ],
+        [
+          pDupRepoA,
+          makeProject({
+            id: pDupRepoA,
+            title: "Shared A",
+            workspaceRoot: "/repos/shared-a",
+            repositoryIdentity: repoIdentity,
+          }),
+        ],
+        [
+          pDupRepoB,
+          makeProject({
+            id: pDupRepoB,
+            title: "Shared B",
+            workspaceRoot: "/repos/shared-b",
+            repositoryIdentity: repoIdentity,
+          }),
+        ],
+        [pFree, makeProject({ id: pFree, title: "Uncaptained", workspaceRoot: "/repos/free" })],
+      ]);
+      const dispatchedCommands: Array<OrchestrationV2ServerCommand> = [];
+      const layer = layerIsolatedMcpEnvironment({
+        name: "captain-cross-project-delegate",
+        settings: { captainModeEnabled: true },
+        adapters: [makeStubAdapter(codexId, codexDriver)],
+        providers: [readyCodexProvider(codexId, codexDriver, ["gpt-5.4"])],
+        wrapProjects: (real) =>
+          ProjectService.ProjectService.of({
+            ...real,
+            getById: (id) => Effect.succeed(Option.fromUndefinedOr(projectMap.get(id))),
+          }),
+        wrapThreadLaunch: (real) =>
+          ThreadLaunchService.ThreadLaunchService.of({
+            ...real,
+            isNonGitProject: () => Effect.succeed(false),
+            childWorktreeRepositories: () => Effect.undefined,
+            prepareRun: () => Effect.void,
+          }),
+        wrapGit: (real) =>
+          GitVcsDriver.GitVcsDriver.of({
+            ...real,
+            resolveCommit: ({ cwd }) => {
+              resolvedGitCwds.push(cwd);
+              return Effect.succeed({
+                commitSha: cwd === "/repos/free" ? "freehead1234" : "otherhead9999",
+                branch: "main",
+              });
+            },
+          }),
+        wrapThreads: (real) =>
+          ThreadManagementService.ThreadManagementService.of({
+            ...real,
+            dispatch: (command) => {
+              dispatchedCommands.push(command);
+              return real.dispatch(command);
+            },
+          }),
+      });
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const parentId = ThreadId.make("thread:xp-parent");
+        const capRootId = ThreadId.make("thread:xp-cap-death");
+        const capRepoId = ThreadId.make("thread:xp-cap-shared");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create:xp-parent"),
+          threadId: parentId,
+          projectId: pOrigin,
+          title: "captain origin",
+          modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "origin-feature-branch",
+          worktreePath: "/repos/origin/.worktrees/feature",
+          createdBy: "user",
+          creationSource: "web",
+          captain: true,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("start:xp-parent"),
+          threadId: parentId,
+          messageId: MessageId.make("msg:xp-parent"),
+          text: "go",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        for (const [id, projectId, title] of [
+          [capRootId, pDupRootB, "captain death"],
+          [capRepoId, pDupRepoB, "captain shared"],
+        ] as const) {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${id}`),
+            threadId: id,
+            projectId,
+            title,
+            modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+            captain: true,
+          });
+        }
+        const parentScope: McpInvocationScope = {
+          environmentId: defaultEnvDescriptor.environmentId,
+          requestNamespace: "session:xp-parent",
+          thread: {
+            threadId: parentId,
+            providerSessionId: "session:xp-parent",
+            providerInstanceId: codexId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration", "captain"]),
+          issuedAt: 1,
+        };
+
+        // 1. Duplicate workspaceRoot captain redirect (target pDupRootA, live captain in pDupRootB).
+        const rootBlocked = yield* mcp
+          .delegateTask(parentScope, {
+            task: "Edit death core",
+            target: { projectId: pDupRootA },
+            clientRequestId: "xp-dup-root",
+          })
+          .pipe(Effect.flip);
+        assert.equal(rootBlocked.code, "invalid_request");
+        assert.include(rootBlocked.message, capRootId);
+        assert.include(rootBlocked.message, "captain death");
+        assert.include(rootBlocked.message, "t3-thread://");
+        assert.include(rootBlocked.message, "t3_thread_send");
+
+        // 2. Duplicate repositoryIdentity.canonicalKey captain redirect.
+        const repoBlocked = yield* mcp
+          .delegateTask(parentScope, {
+            task: "Edit shared repo",
+            target: { projectId: pDupRepoA },
+            clientRequestId: "xp-dup-repo",
+          })
+          .pipe(Effect.flip);
+        assert.equal(repoBlocked.code, "invalid_request");
+        assert.include(repoBlocked.message, capRepoId);
+        assert.include(repoBlocked.message, "captain shared");
+
+        // 3. Read-only role: "research" bypasses captain-first guard!
+        const research = yield* mcp.delegateTask(parentScope, {
+          task: "Inspect death architecture",
+          role: "research",
+          target: { projectId: pDupRootA },
+          clientRequestId: "xp-research",
+        });
+        assert.isNotNull(research.childThreadId);
+        const researchChild = yield* orchestrator.getThreadProjection(research.childThreadId!);
+        assert.equal(researchChild.thread.projectId, pDupRootA);
+        assert.isNull(researchChild.thread.branch);
+        assert.isNull(researchChild.thread.worktreePath);
+
+        // 4. Uncaptained git project rejects explicit isolation: "shared" for mutable spawns.
+        const sharedRefused = yield* mcp
+          .delegateTask(parentScope, {
+            task: "Edit uncaptained repo in shared checkout",
+            isolation: "shared",
+            target: { projectId: pFree },
+            clientRequestId: "xp-free-shared",
+          })
+          .pipe(Effect.flip);
+        assert.equal(sharedRefused.code, "invalid_request");
+        assert.include(sharedRefused.message, 'isolation: "worktree"');
+
+        // 5. Uncaptained git project defaults to target worktree resolved strictly from target HEAD.
+        resolvedGitCwds.length = 0;
+        const freeTask = yield* mcp.delegateTask(parentScope, {
+          task: "Implement feature in uncaptained repo",
+          target: { projectId: pFree },
+          clientRequestId: "xp-free-worktree",
+        });
+        assert.deepStrictEqual(resolvedGitCwds, ["/repos/free"]);
+        const freeCommand = dispatchedCommands.find(
+          (
+            cmd,
+          ): cmd is Extract<
+            OrchestrationV2ServerCommand,
+            { readonly type: "delegated_task.request" }
+          > => cmd.type === "delegated_task.request" && cmd.projectId === pFree,
+        );
+        assert.isDefined(freeCommand);
+        assert.deepStrictEqual(freeCommand!.workspaceStrategy, {
+          type: "worktree",
+          baseRef: "freehead1234",
+          startFromOrigin: false,
+        });
+        const freeChild = yield* orchestrator.getThreadProjection(freeTask.childThreadId!);
+        assert.equal(freeChild.thread.projectId, pFree);
+        assert.isNull(freeChild.thread.branch);
+        assert.isNull(freeChild.thread.worktreePath);
+      }).pipe(Effect.provide(layer));
     },
   );
 });

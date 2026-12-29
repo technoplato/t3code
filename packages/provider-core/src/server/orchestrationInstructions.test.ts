@@ -289,5 +289,79 @@ describe("T3 device instructions", () => {
     });
     assert.include(noMcpGold, "## T3 Code interaction mode: Gold Standard");
     assert.notInclude(noMcpGold, "t3_gold_standard");
+
+    // Captains in gold-standard mode receive Gold Standard MCP instructions without general orchestration/device/browser blocks.
+    const acpCaptainGold = t3AcpPromptWithInstructions({
+      prompt: "Coordinate carefully.",
+      state: {
+        interactionMode: "gold-standard",
+        hasT3Mcp: true,
+        hasDeviceTools: true,
+        hasBrowserTools: true,
+        captain: true,
+        toolExposure: "deferred-proxy",
+      },
+    });
+    assert.include(acpCaptainGold, T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS);
+    assert.include(acpCaptainGold, "t3_gold_standard");
+    assert.notInclude(acpCaptainGold, "## T3 Code orchestration");
+    assert.notInclude(acpCaptainGold, "## T3 Code browser");
+    assert.notInclude(acpCaptainGold, "## T3 Code devices");
+    assert.notInclude(acpCaptainGold, "tool_call(");
+
+    const acpCaptainDefault = t3AcpPromptWithInstructions({
+      prompt: "Coordinate.",
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: true,
+        hasBrowserTools: true,
+        captain: true,
+      },
+    });
+    assert.notInclude(acpCaptainDefault, "## T3 Code interaction mode: Gold Standard");
+    assert.notInclude(acpCaptainDefault, "## T3 Code orchestration");
+
+    const cursorCaptainGold = t3OrchestrationPrompt({
+      prompt: "Coordinate.",
+      hasT3Mcp: true,
+      hasDeviceTools: true,
+      hasBrowserTools: true,
+      captain: true,
+      orchestrationDelivered: false,
+      deviceInstructionsDelivered: false,
+      browserInstructionsDelivered: false,
+      interactionMode: "gold-standard",
+      providerInstructions: "Cursor-only guidance.",
+    });
+    assert.include(cursorCaptainGold, T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS);
+    assert.notInclude(cursorCaptainGold, "## T3 Code orchestration");
+    assert.notInclude(cursorCaptainGold, "## T3 Code devices");
+    assert.notInclude(cursorCaptainGold, "Cursor-only guidance.");
+
+    assert.equal(
+      t3OrchestrationPrompt({
+        prompt: "Coordinate.",
+        hasT3Mcp: true,
+        hasDeviceTools: true,
+        hasBrowserTools: true,
+        captain: true,
+        orchestrationDelivered: false,
+        deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
+        interactionMode: "default",
+      }),
+      "Coordinate.",
+    );
+
+    const openCodeCaptainGold = t3OrchestrationSystemPrompt(
+      true,
+      true,
+      true,
+      "gold-standard",
+      true,
+    );
+    assert.equal(openCodeCaptainGold, T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS);
+    assert.isUndefined(t3OrchestrationSystemPrompt(true, true, true, "default", true));
   });
 });

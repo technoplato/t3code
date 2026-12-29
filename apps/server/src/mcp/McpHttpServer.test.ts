@@ -47,6 +47,7 @@ import * as Feedback from "../feedback/FeedbackService.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as ServerHttp from "../http.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
@@ -1879,7 +1880,9 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
             capabilities: new Set([
               "orchestration",
               "device",
-              ...(name === "captainToken" ? (["captain"] as const) : []),
+              ...(name === "captainToken" || name === "goldCaptainToken"
+                ? (["captain"] as const)
+                : []),
             ]),
           })
           .pipe(Effect.map((issued) => issued.config.authorizationHeader.slice("Bearer ".length)));
@@ -1887,6 +1890,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const proxyToken = yield* issueFor("proxyToken");
       const otherToken = yield* issueFor("otherToken");
       const captainToken = yield* issueFor("captainToken");
+      const goldCaptainToken = yield* issueFor("goldCaptainToken");
       const tool = (name: string, description: string) =>
         Tool.make(name, {
           description,
@@ -1917,10 +1921,15 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         failure: OrchestratorMcpFailure,
         failureMode: "return",
       });
+      const goldStandardTool = tool(
+        "t3_gold_standard",
+        "Gold Standard verification tool.",
+      ).annotate(McpSchema.EnabledWhen, McpInvocationContext.goldStandardThreadsOnly);
       const OptionalToolkit = Toolkit.make(
         tool("delegate_task", "Delegates a task."),
         tool("preview_open", "Opens a browser preview."),
         tool("schedule_task", "Schedules a task."),
+        goldStandardTool,
         oversizedTool,
         smallBudgetTool,
         disabledTool,
@@ -1969,6 +1978,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
               delegate_task: reads,
               preview_open: reads,
               schedule_task: reads,
+              t3_gold_standard: reads,
               oversized_budget_tool: reads,
               small_budget_tool: reads,
               disabled_secret: reads,
@@ -1979,6 +1989,36 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         ),
       ).pipe(
         Layer.provide(layerDevice),
+        Layer.provide(
+          Layer.effect(
+            ProjectionStore.ProjectionStoreV2,
+            Effect.map(ProjectionStore.ProjectionStoreV2, (real) =>
+              ProjectionStore.ProjectionStoreV2.of({
+                ...real,
+                getThreadShell: (id) =>
+                  Effect.succeed({
+                    ...McpToolAccessTestkit.liveThreadShell(id),
+                    ...(id === ThreadId.make("thread-goldCaptainToken")
+                      ? { interactionMode: "gold-standard" as const }
+                      : {}),
+                  }),
+              }),
+            ),
+          ),
+        ),
+        Layer.provide(
+          Layer.effect(
+            ServerSettings.ServerSettingsService,
+            Effect.map(ServerSettings.ServerSettingsService, (real) =>
+              ServerSettings.ServerSettingsService.of({
+                ...real,
+                getSettings: real.getSettings.pipe(
+                  Effect.map((settings) => ({ ...settings, goldStandardEnabled: true })),
+                ),
+              }),
+            ),
+          ),
+        ),
         Layer.provide(layerLiveThreadShell),
         Layer.provide(makeLayerMcpSupport("t3-mcp-proxy-test-")),
         Layer.provide(Layer.succeedContext(registryContext)),
@@ -2079,12 +2119,27 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect((yield* captain.call("schedule_task", {})).result?.structuredContent).toEqual({
         ok: true,
       });
+      // Default captains must not see or call t3_gold_standard.
+      expect((yield* captain.call("t3_gold_standard", {})).error?.message).toBeDefined();
       for (const [name, args] of [
         ["preview_open", {}],
         ["tool_call", { name: "preview_open", arguments: {} }],
       ] as const) {
         expect((yield* captain.call(name, args)).error?.message).toContain("delegate the work");
       }
+      // Gold-standard captains see and can call t3_gold_standard while non-captain tools stay blocked.
+      const goldCaptain = yield* session(goldCaptainToken, "deferred-proxy");
+      expect(yield* goldCaptain.listed).toEqual([
+        "delegate_task",
+        "schedule_task",
+        "t3_gold_standard",
+      ]);
+      expect((yield* goldCaptain.call("t3_gold_standard", {})).result?.structuredContent).toEqual({
+        ok: true,
+      });
+      expect((yield* goldCaptain.call("preview_open", {})).error?.message).toContain(
+        "delegate the work",
+      );
       // Unlisted tools stay callable.
       expect((yield* deferring.call("schedule_task", {})).result?.structuredContent).toEqual({
         ok: true,

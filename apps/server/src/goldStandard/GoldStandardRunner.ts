@@ -8,12 +8,17 @@ import type {
   GoldStandardRecordingRef,
   GoldStandardRecordingSlice,
   GoldStandardRunState,
+  GoldStandardSourceMessage,
   GoldStandardSourceSnapshot,
   GoldStandardTier,
   MetaAuditorVerdict,
   ScoutQuestion,
   ScoutReport,
 } from "@t3tools/contracts/goldStandard";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
+} from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { stripT3PromptInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -597,16 +602,28 @@ function escapeCandidateFence(text: string): string {
 }
 
 /**
- * Formats ONLY server-verified human messages and server-loaded mirror lines (T2).
- * Never prints caller-typed claims, labels, or evidence paths in the ground-truth block.
+ * Formats ONLY server-verified source messages (human, parent delegation, or verified peer captain)
+ * and server-loaded mirror lines (T2). Never prints caller-typed claims, labels, or evidence paths.
  */
 function formatSourceBlock(source: GoldStandardSourceSnapshot | null): string {
   if (source === null || (source.messages.length === 0 && source.recordingSlices.length === 0)) {
-    return "(no pinned human user messages on this thread)";
+    return "(no pinned source messages on this thread)";
   }
-  const messageLines = source.messages.map(
-    (msg, index) => `[msg ${index + 1} · ${msg.createdAt}] ${msg.text}`,
+  const hasHuman = source.messages.some((msg) => (msg.sourceKind ?? "human") === "human");
+  const hasDelegated = source.messages.some(
+    (msg) => msg.sourceKind === "parent_delegation" || msg.sourceKind === "peer_captain",
   );
+  const headerLines =
+    hasHuman && hasDelegated ? ["Direct human messages outrank parent directives."] : [];
+  const messageLines = source.messages.map((msg, index) => {
+    const label =
+      msg.sourceKind === "parent_delegation"
+        ? `parent task · ${msg.createdAt}`
+        : msg.sourceKind === "peer_captain"
+          ? `peer captain · ${msg.createdAt}`
+          : `msg ${index + 1} · ${msg.createdAt}`;
+    return `[${label}] ${msg.text}`;
+  });
   const sliceLines = source.recordingSlices.map((slice) => {
     const rangeTag =
       slice.lineStart !== undefined
@@ -621,7 +638,7 @@ function formatSourceBlock(source: GoldStandardSourceSnapshot | null): string {
       slice.lines.length > 0 ? slice.lines.join("\n") : "(no verified mirror lines loaded)";
     return `${header}\n${body}`;
   });
-  return [...messageLines, ...sliceLines].join("\n\n");
+  return [...headerLines, ...messageLines, ...sliceLines].join("\n\n");
 }
 
 function buildScoutPrompt(scoutId: string, run: GoldStandardRunState): string {
@@ -1372,22 +1389,104 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
           }),
       ),
     );
-    // Pin ONLY direct human-authored messages (never agent-sent, scheduled, or notifications)
-    // and inline pasted-text attachments so requirements pasted into attachments are never lost (F11e).
-    const directHumanMessages =
-      projection === null
-        ? []
-        : projection.messages.filter(
-            (msg) =>
-              msg.role === "user" &&
-              msg.createdBy === "user" &&
-              msg.scheduledTaskId === undefined &&
-              msg.senderThreadId === undefined &&
-              msg.linkedSender === undefined &&
-              msg.notification === undefined,
-          );
+    // Pin thread-principal source messages with universal exclusions (never scheduled tasks,
+    // notifications, delegated completions, or self-sends) and inline pasted-text attachments (F11e).
+    const allMessages: ReadonlyArray<OrchestrationV2ConversationMessage> =
+      projection?.messages ?? [];
+    const threadMeta = projection?.thread as Partial<OrchestrationV2AppThread> | undefined;
+    const lineage = threadMeta?.lineage;
+    const delegatedFrom = threadMeta?.delegatedFrom;
+    const isCaptainThread = threadMeta?.captain != null;
+    const localParentThreadId =
+      lineage?.relationshipToParent === "subagent" && lineage.parentThreadId !== null
+        ? lineage.parentThreadId
+        : null;
+    const isRemoteDelegatedChild = delegatedFrom != null;
 
-    const pinnedMessagesRaw = yield* Effect.forEach(directHumanMessages, (msg) =>
+    const passesUniversalExclusions = (msg: OrchestrationV2ConversationMessage): boolean =>
+      msg.role === "user" &&
+      msg.scheduledTaskId === undefined &&
+      msg.notification === undefined &&
+      msg.delegatedCompletion === undefined &&
+      msg.senderThreadId !== threadId;
+
+    const isDirectHumanMessage = (msg: OrchestrationV2ConversationMessage): boolean =>
+      passesUniversalExclusions(msg) &&
+      msg.createdBy === "user" &&
+      msg.senderThreadId === undefined &&
+      msg.linkedSender === undefined;
+
+    type SelectedSourceMessage = {
+      readonly msg: OrchestrationV2ConversationMessage;
+      readonly sourceKind: NonNullable<GoldStandardSourceMessage["sourceKind"]>;
+    };
+
+    const selectedMessages: Array<SelectedSourceMessage> = [];
+    if (localParentThreadId !== null) {
+      for (const msg of allMessages) {
+        if (isDirectHumanMessage(msg)) {
+          selectedMessages.push({ msg, sourceKind: "human" });
+        } else if (
+          passesUniversalExclusions(msg) &&
+          msg.createdBy === "agent" &&
+          msg.creationSource === "mcp" &&
+          msg.senderThreadId === localParentThreadId &&
+          msg.linkedSender === undefined
+        ) {
+          selectedMessages.push({ msg, sourceKind: "parent_delegation" });
+        }
+      }
+    } else if (isRemoteDelegatedChild) {
+      for (const msg of allMessages) {
+        if (isDirectHumanMessage(msg)) {
+          selectedMessages.push({ msg, sourceKind: "human" });
+        } else if (
+          passesUniversalExclusions(msg) &&
+          msg.createdBy === "agent" &&
+          msg.creationSource === "mcp" &&
+          msg.senderThreadId === undefined &&
+          msg.linkedSender?.environmentId === delegatedFrom.environmentId &&
+          msg.linkedSender?.threadId === delegatedFrom.threadId
+        ) {
+          selectedMessages.push({ msg, sourceKind: "parent_delegation" });
+        }
+      }
+    } else {
+      const directHumanMessages = allMessages.filter(isDirectHumanMessage);
+      if (directHumanMessages.length > 0) {
+        for (const msg of directHumanMessages) {
+          selectedMessages.push({ msg, sourceKind: "human" });
+        }
+      } else if (isCaptainThread && typeof threads.getThreadShell === "function") {
+        const verifiedCaptainSenders = new Map<ThreadId, boolean>();
+        for (const msg of allMessages) {
+          if (
+            !passesUniversalExclusions(msg) ||
+            msg.createdBy !== "agent" ||
+            msg.creationSource !== "mcp" ||
+            msg.senderThreadId === undefined ||
+            msg.senderThreadId === threadId ||
+            msg.linkedSender !== undefined
+          ) {
+            continue;
+          }
+          let isVerifiedCaptain = verifiedCaptainSenders.get(msg.senderThreadId);
+          if (isVerifiedCaptain === undefined) {
+            const senderShell = yield* threads
+              .getThreadShell(msg.senderThreadId)
+              .pipe(Effect.orElseSucceed(() => null));
+            isVerifiedCaptain =
+              senderShell !== null && senderShell.deletedAt === null && senderShell.captain != null;
+            verifiedCaptainSenders.set(msg.senderThreadId, isVerifiedCaptain);
+          }
+          if (isVerifiedCaptain) {
+            selectedMessages.push({ msg, sourceKind: "peer_captain" });
+          }
+        }
+      }
+    }
+
+    const pinnedMessagesRaw = yield* Effect.forEach(selectedMessages, ({ msg, sourceKind }) =>
       Effect.gen(function* () {
         let text = stripT3PromptInstructions(msg.text);
         for (const attachment of msg.attachments ?? []) {
@@ -1421,6 +1520,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
           role: "user" as const,
           text,
           createdAt: IsoDateTime.make(DateTime.formatIso(msg.createdAt)),
+          sourceKind,
         };
       }),
     );

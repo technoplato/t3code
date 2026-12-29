@@ -2106,7 +2106,10 @@ export const layer: Layer.Layer<
         providerMessage: promptMessage,
         manualResume,
         session,
-      }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
+      }).pipe(
+        Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+        Effect.provideService(ProjectStore.ProjectStoreV2, projects),
+      );
       const wakeBufferedIn = continuationRequests.bufferedIn?.(message.id);
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const plainText = goalCommand || isProviderCommand(providerMessage);
@@ -4062,6 +4065,7 @@ export const layer: Layer.Layer<
               session,
             }).pipe(
               Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+              Effect.provideService(ProjectStore.ProjectStoreV2, projects),
               // The run is already running; left queued, they are steered in once its turn starts.
               Effect.orElseSucceed(() => alone),
             )

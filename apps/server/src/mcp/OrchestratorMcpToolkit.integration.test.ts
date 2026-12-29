@@ -103,6 +103,10 @@ const readDelegatedTaskStatusTranscript = Effect.fn("readDelegatedTaskStatusTran
     const transcript = yield* decodeProviderReplayNdjson(
       text
         .replaceAll(queuedFollowupResult, followupResult)
+        .replaceAll(
+          'the agent in T3 thread \\"thread:mcp-orchestrator-parent\\" sent this message',
+          'the agent in T3 thread \\"MCP replay parent\\" (thread \\"thread:mcp-orchestrator-parent\\") sent this message',
+        )
         .replace(
           /"name":"Replay fixture: delegated_task_status"/g,
           () => `"name":${JSON.stringify(threadNames.shift())}`,

@@ -25,7 +25,9 @@ import * as EventSink from "./EventSink.ts";
 import { markMovesTold, readUntoldMoves, withCaptainNote, withUntoldMoves } from "./captain.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { resolveMessageSenderAttribution } from "./restartSteerPrompt.ts";
 
 const INTERRUPT_CONFIRMATION_TIMEOUT = "2 seconds";
 
@@ -117,6 +119,7 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
 
@@ -437,12 +440,21 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          const sender =
+            message.createdBy === "agent"
+              ? yield* resolveMessageSenderAttribution(
+                  message.senderThreadId,
+                  projections,
+                  projectStore,
+                )
+              : undefined;
           const steerText = withMessageSenderNote(
             message,
             projectComposerContextForProvider({
               text: message.text,
               records: message.context?.records ?? [],
             }),
+            sender,
           );
           const { captain } = yield* projections.getThread(input.threadId);
           const untoldMoves =

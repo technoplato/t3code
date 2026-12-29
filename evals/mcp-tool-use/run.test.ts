@@ -930,3 +930,36 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+const decodeEvalCase = Schema.decodeUnknownSync(McpToolUseCase);
+
+it("decodes captain cases and builds captain prompts with source PROMOTED_PROMPT, withCaptainNote, and CAPTAIN_TOOLS", () => {
+  const captainCases = NodeFS.readFileSync(
+    new URL("./cases/captain.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeEvalCase(JSON.parse(line)));
+  assert.equal(captainCases.length, 5);
+  const captainBase = buildBase(template, {
+    model: "claude-sonnet-5-5",
+    keepUserInstructions: false,
+    captain: true,
+  });
+  const toolNames = captainBase.nativeTools.map((tool) => normalizeToolName(tool.name));
+  assert.include(toolNames, "message_user");
+  assert.include(toolNames, "t3_thread_list");
+  assert.include(toolNames, "t3_thread_send");
+  assert.include(toolNames, "delegate_task");
+  assert.notInclude(toolNames, "Bash");
+  assert.notInclude(toolNames, "Read");
+
+  const peerCase = captainCases.find((c) => c.id === "captain-handles-peer-request-quietly")!;
+  const peerMessages = buildMessages(makeSample(peerCase, captainBase));
+  const lastBlock = peerMessages.at(-1)!.content.at(-1);
+  const lastText = typeof lastBlock?.text === "string" ? lastBlock.text : "";
+  assert.include(lastText, 'captain "captain app" (project "acme/app"');
+  assert.include(lastText, "peer agent or captain, not the user");
+  assert.include(lastText, "You are this thread's captain.");
+});

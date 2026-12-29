@@ -896,6 +896,7 @@ export type ActiveThreadListEntry = Pick<
   | "snoozedUntil"
   | "updatedAt"
 > & {
+  readonly isCaptain: boolean;
   /** The shell's status when no live work can change it. Absent when only the shell can tell. */
   readonly knownStatus?: OrchestrationV2ShellThreadStatus;
 };
@@ -15220,6 +15221,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly settled_override: string | null;
         readonly settled_at: string | null;
         readonly snoozed_until: string | null;
+        readonly is_captain: number | null;
         readonly may_be_live?: number;
         readonly presented_status?: string | null;
         readonly last_executed_status?: string | null;
@@ -15239,7 +15241,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${indexedField("$.delegatedFrom.title")} AS delegated_from_title,
           ${indexedField("$.settledOverride")} AS settled_override,
           ${indexedField("$.settledAt")} AS settled_at,
-          ${indexedField("$.snoozedUntil")} AS snoozed_until
+          ${indexedField("$.snoozedUntil")} AS snoozed_until,
+          ${indexedField("$.captain", "json_type")} = 'object' AS is_captain
           ${statuses === undefined ? sql`` : knownStatusColumns(archived === true)}
         FROM orchestration_v2_projection_threads t ${index}
         WHERE t.deleted_at IS NULL
@@ -15278,6 +15281,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         settledAt: row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
         snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
         updatedAt: DateTime.makeUnsafe(row.updated_at),
+        isCaptain: row.is_captain === 1,
         // A usage-limited run can present as failed over a newer one, which only the shell decides.
         ...(row.may_be_live !== 0 ||
         (row.last_executed_status === "failed" && row.presented_status !== "failed")

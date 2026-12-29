@@ -102,7 +102,7 @@ import {
   selectableProviderOptionChoices,
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
-import { foldSearchText } from "@t3tools/shared/path";
+import { foldSearchText, normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { runQuotaExhausted, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -1257,10 +1257,12 @@ function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
+  projectTitle?: string,
 ): OrchestratorMcpThreadListItem {
   return {
     threadId: shell.id,
     projectId: shell.projectId,
+    ...(projectTitle === undefined ? {} : { projectTitle }),
     title: shell.title,
     link: threadLinkFor(scope, shell.id, shell.title),
     createdBy: shell.createdBy,
@@ -1276,6 +1278,12 @@ function listItemFromShell(
     ...threadSettlement(shell),
     ...threadSnooze(shell, nowMs),
     pinned: shell.pinnedAt != null,
+    ...(shell.captain == null
+      ? {}
+      : {
+          captain: true,
+          ...(shell.captain.status === undefined ? {} : { captainStatus: shell.captain.status }),
+        }),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...threadBackgroundWork(shell),
     waitingForInput: shell.pendingRuntimeRequest !== null,
@@ -1320,6 +1328,8 @@ export function threadListRowFor(
     settled: _settled,
     snoozed: _snoozed,
     pinned,
+    captain,
+    captainStatus,
     blockedOnThreadWait,
     pendingBackgroundTasks,
     waitingForInput,
@@ -1337,6 +1347,8 @@ export function threadListRowFor(
       pullRequestCount,
       openPullRequestCount,
       pinned,
+      captain,
+      captainStatus,
       blockedOnThreadWait,
       pendingBackgroundTasks,
       waitingForInput,
@@ -1490,6 +1502,12 @@ function threadDetail(
     ...threadSettlement(projection.thread),
     ...threadSnooze(shell, nowMs),
     ...(shell.pinnedAt != null ? { pinned: true } : {}),
+    ...(shell.captain == null
+      ? {}
+      : {
+          captain: true,
+          ...(shell.captain.status === undefined ? {} : { captainStatus: shell.captain.status }),
+        }),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...(backgroundWork.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
     ...(pendingBackgroundTasks.length === 0 ? {} : { pendingBackgroundTasks }),
@@ -2318,6 +2336,7 @@ const make = Effect.gen(function* () {
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+    readonly projectId?: ProjectId | undefined;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
@@ -2327,6 +2346,7 @@ const make = Effect.gen(function* () {
     /** The model can leave the catalog after its command was accepted. Only for a retry that starts no run. */
     readonly skipAdvertisedModelCheck?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
+    const effectiveProjectId = input.projectId ?? input.parent.thread.projectId;
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
@@ -2346,8 +2366,7 @@ const make = Effect.gen(function* () {
             instanceId: input.parent.thread.modelSelection.instanceId,
             model: input.target.model,
           },
-          projectId:
-            input.skipProjectEnablementFilter === true ? undefined : input.parent.thread.projectId,
+          projectId: input.skipProjectEnablementFilter === true ? undefined : effectiveProjectId,
           driverKind: requestedDriver,
           providersOverride: healthyRoutableProviders,
           explicitInstanceRequested: false,
@@ -2385,7 +2404,7 @@ const make = Effect.gen(function* () {
         const enabledForProject =
           input.skipProjectEnablementFilter === true ||
           (yield* threadManagement.isProviderInstanceEnabledForProject({
-            projectId: input.parent.thread.projectId,
+            projectId: effectiveProjectId,
             instanceId: candidate.instanceId,
           }));
         if (enabledForProject) {
@@ -2493,7 +2512,7 @@ const make = Effect.gen(function* () {
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
       options = savedModelOptions(
-        resolveProjectSettings(settings, input.parent.thread.projectId).settings,
+        resolveProjectSettings(settings, effectiveProjectId).settings,
         provider,
         model,
       );
@@ -3823,15 +3842,13 @@ const make = Effect.gen(function* () {
           parentRun = activeRun;
           parentNodeId = activeRun.rootNodeId;
         }
-        if (
-          input.target?.projectId !== undefined &&
-          input.target.projectId !== parent.thread.projectId
-        ) {
-          return yield* failure(
-            "invalid_request",
-            "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
-          );
-        }
+        const targetProjectId = input.target?.projectId ?? parent.thread.projectId;
+        const isCrossProject = targetProjectId !== parent.thread.projectId;
+        const targetProject = isCrossProject
+          ? yield* assertLiveCallerForOtherProject(scope, parent, targetProjectId).pipe(
+              Effect.andThen(requireProject(targetProjectId)),
+            )
+          : undefined;
         const providers = yield* loadProviders;
         const key = yield* requestKey(input.clientRequestId);
         const commandId = stableCommandId({
@@ -3840,11 +3857,82 @@ const make = Effect.gen(function* () {
           operation: "delegate-task",
         });
         const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+        const interactionMode = yield* resolveInteractionMode(
+          parent.thread.interactionMode,
+          input.interactionMode,
+        );
+        const isReadOnlyCrossProject = input.role === "research" || interactionMode === "plan";
+        if (
+          isCrossProject &&
+          targetProject !== undefined &&
+          !isRetryOfAcceptedDelegation &&
+          !isReadOnlyCrossProject
+        ) {
+          const activeCaptains = (yield* threadManagement
+            .listProjectThreads({ includeSubagents: false, archived: false })
+            .pipe(Effect.mapError(threadManagementFailure))).filter(
+            (entry) =>
+              entry.isCaptain &&
+              entry.id !== parent.thread.id &&
+              threadSettlement(entry).settled === false,
+          );
+          let siblingCaptain = activeCaptains.find((entry) => entry.projectId === targetProjectId);
+          if (siblingCaptain === undefined && activeCaptains.length > 0) {
+            const targetRoot = normalizeProjectPathForComparison(targetProject.workspaceRoot);
+            const repoKeyOf = (project: {
+              readonly repositoryIdentity?:
+                | {
+                    readonly canonicalKey: string;
+                    readonly origin?: { readonly canonicalKey: string } | null | undefined;
+                  }
+                | null
+                | undefined;
+            }) =>
+              project.repositoryIdentity?.origin?.canonicalKey ??
+              project.repositoryIdentity?.canonicalKey;
+            const targetRepoKey = repoKeyOf(targetProject);
+            const checkedProjectIds = new Set<ProjectId>([targetProjectId]);
+            const matchingProjectIds = new Set<ProjectId>([targetProjectId]);
+            for (const candidate of activeCaptains) {
+              if (checkedProjectIds.has(candidate.projectId)) continue;
+              checkedProjectIds.add(candidate.projectId);
+              const candidateProject = yield* projects
+                .getById(candidate.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none()));
+              if (Option.isNone(candidateProject)) continue;
+              const matchesRoot =
+                normalizeProjectPathForComparison(candidateProject.value.workspaceRoot) ===
+                targetRoot;
+              const candidateRepoKey = repoKeyOf(candidateProject.value);
+              const matchesRepo =
+                targetRepoKey !== undefined &&
+                candidateRepoKey !== undefined &&
+                candidateRepoKey === targetRepoKey;
+              if (matchesRoot || matchesRepo) {
+                matchingProjectIds.add(candidate.projectId);
+              }
+            }
+            siblingCaptain = activeCaptains.find((entry) =>
+              matchingProjectIds.has(entry.projectId),
+            );
+          }
+          if (siblingCaptain !== undefined) {
+            const link = threadLinkFor(scope, siblingCaptain.id, siblingCaptain.title);
+            return yield* failure(
+              "invalid_request",
+              `Project "${targetProject.title}" already has an active captain: "${siblingCaptain.title}" (threadId: ${siblingCaptain.id}, link: ${link}). Coordinate work through that captain with t3_thread_send instead of spawning a direct worker, or pass role: "research" for read-only inspection.`,
+            );
+          }
+        }
         const target = yield* resolveTargetRechecking({
           parent,
+          projectId: targetProjectId,
           target: input.target,
           providers,
-          cwd: yield* parentWorkspaceCwd(parent),
+          cwd:
+            targetProject !== undefined
+              ? targetProject.workspaceRoot
+              : yield* parentWorkspaceCwd(parent),
           skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
           skipAgentModeRefusal: isRetryOfAcceptedDelegation,
           skipAdvertisedModelCheck: isRetryOfAcceptedDelegation,
@@ -3854,17 +3942,33 @@ const make = Effect.gen(function* () {
           input.runtimeMode,
           target,
         );
-        const interactionMode = yield* resolveInteractionMode(
-          parent.thread.interactionMode,
-          input.interactionMode,
-        );
+        const targetIsNonGit =
+          !isRetryOfAcceptedDelegation && (isCrossProject || input.isolation === "worktree")
+            ? yield* threadLaunch.isNonGitProject(targetProjectId)
+            : false;
+        let effectiveIsolation = input.isolation;
+        if (
+          isCrossProject &&
+          !isRetryOfAcceptedDelegation &&
+          !isReadOnlyCrossProject &&
+          !targetIsNonGit
+        ) {
+          if (input.isolation === "shared") {
+            return yield* failure(
+              "invalid_request",
+              'Cross-project mutable delegation into a git project requires isolation: "worktree" so it does not touch uncommitted edits in the target checkout. Omit isolation (defaults to "worktree"), pass isolation: "worktree", or pass role: "research" for read-only inspection.',
+            );
+          }
+          effectiveIsolation = "worktree";
+        }
         let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
         const childRepositories = Effect.fn("OrchestratorMcpService.childRepositories")(
           function* () {
+            const effectiveParentWorktreePath = isCrossProject ? null : parent.thread.worktreePath;
             const repositories = yield* threadLaunch
               .childWorktreeRepositories({
-                projectId: parent.thread.projectId,
-                parentWorktreePath: parent.thread.worktreePath,
+                projectId: targetProjectId,
+                parentWorktreePath: effectiveParentWorktreePath,
               })
               .pipe(
                 Effect.mapError((error) =>
@@ -3877,70 +3981,88 @@ const make = Effect.gen(function* () {
             if (repositories === undefined) return {};
             // At the project root these are every repository, picked because the agent cannot name
             // them; a parent's task folder holds ones someone chose.
-            return parent.thread.worktreePath === null
+            return effectiveParentWorktreePath === null
               ? { repositories, discoveredOptional: true }
               : { repositories };
           },
         );
-        if (
-          input.isolation === "worktree" &&
-          !isRetryOfAcceptedDelegation &&
-          (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
-        ) {
+        if (effectiveIsolation === "worktree" && !isRetryOfAcceptedDelegation && targetIsNonGit) {
           const repositories = yield* childRepositories();
           // A plain project folder has no commit of its own: each repository starts from the
-          // parent's branch where it has it, and `HEAD` leaves it on its default branch.
+          // parent's branch where it has it (or HEAD for cross-project), leaving it on its default branch.
           workspaceStrategy = {
             type: "worktree",
-            baseRef: parent.thread.branch ?? "HEAD",
+            baseRef: isCrossProject ? "HEAD" : (parent.thread.branch ?? "HEAD"),
             ...repositories,
           };
-        } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-          const project = yield* requireProject(parent.thread.projectId);
-          const base = yield* gitDriver
-            .resolveCommit({
-              cwd: parent.thread.worktreePath ?? project.workspaceRoot,
-              revision: "HEAD",
-            })
-            .pipe(
-              Effect.mapError(() =>
-                failure("invalid_request", "Unable to resolve the parent checkout commit."),
-              ),
-            );
-          // Launch preparation creates the worktree from the project root, so a
-          // parent checkout in another repository (such as a Git folder inside
-          // Scratch) would hand it a commit it cannot find.
-          if (parent.thread.worktreePath !== null) {
-            yield* gitDriver
-              .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
+        } else if (effectiveIsolation === "worktree" && !isRetryOfAcceptedDelegation) {
+          if (isCrossProject && targetProject !== undefined) {
+            const base = yield* gitDriver
+              .resolveCommit({
+                cwd: targetProject.workspaceRoot,
+                revision: "HEAD",
+              })
               .pipe(
                 Effect.mapError(() =>
                   failure(
                     "invalid_request",
-                    `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
+                    `Unable to resolve HEAD commit for project "${targetProject.title}".`,
                   ),
                 ),
               );
-          }
-          // Other repositories in the project can only match a branch name, so name the
-          // parent's branch when it still points at the parent's commit.
-          const branch = parent.thread.branch;
-          const branchAtBase =
-            branch !== null &&
-            (yield* gitDriver
-              .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
+            workspaceStrategy = {
+              type: "worktree",
+              baseRef: base.commitSha,
+              startFromOrigin: false,
+              ...(yield* childRepositories()),
+            };
+          } else {
+            const project = yield* requireProject(parent.thread.projectId);
+            const base = yield* gitDriver
+              .resolveCommit({
+                cwd: parent.thread.worktreePath ?? project.workspaceRoot,
+                revision: "HEAD",
+              })
               .pipe(
-                Effect.map((resolved) => resolved.commitSha === base.commitSha),
-                Effect.orElseSucceed(() => false),
-              ));
-          workspaceStrategy = {
-            type: "worktree",
-            baseRef: branchAtBase ? branch : base.commitSha,
-            startFromOrigin: false,
-            // Past its cap the launch's default selection takes no nested repository. A parent in a
-            // worktree keeps the launch default: its saved selection may name untracked folders.
-            ...(parent.thread.worktreePath === null ? yield* childRepositories() : {}),
-          };
+                Effect.mapError(() =>
+                  failure("invalid_request", "Unable to resolve the parent checkout commit."),
+                ),
+              );
+            // Launch preparation creates the worktree from the project root, so a
+            // parent checkout in another repository (such as a Git folder inside
+            // Scratch) would hand it a commit it cannot find.
+            if (parent.thread.worktreePath !== null) {
+              yield* gitDriver
+                .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
+                .pipe(
+                  Effect.mapError(() =>
+                    failure(
+                      "invalid_request",
+                      `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
+                    ),
+                  ),
+                );
+            }
+            // Other repositories in the project can only match a branch name, so name the
+            // parent's branch when it still points at the parent's commit.
+            const branch = parent.thread.branch;
+            const branchAtBase =
+              branch !== null &&
+              (yield* gitDriver
+                .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
+                .pipe(
+                  Effect.map((resolved) => resolved.commitSha === base.commitSha),
+                  Effect.orElseSucceed(() => false),
+                ));
+            workspaceStrategy = {
+              type: "worktree",
+              baseRef: branchAtBase ? branch : base.commitSha,
+              startFromOrigin: false,
+              // Past its cap the launch's default selection takes no nested repository. A parent in a
+              // worktree keeps the launch default: its saved selection may name untracked folders.
+              ...(parent.thread.worktreePath === null ? yield* childRepositories() : {}),
+            };
+          }
         }
         // The command commits the child's preparing run, which only this call
         // prepares, so a caller that goes away must not stop it in between.
@@ -3958,6 +4080,7 @@ const make = Effect.gen(function* () {
                 parentThreadId: scope.thread.threadId,
                 parentRunId: parentRun.id,
                 parentNodeId,
+                ...(isCrossProject ? { projectId: targetProjectId } : {}),
                 task: taskPrompt(input),
                 ...(title === undefined ? {} : { title }),
                 modelSelection: target.modelSelection,
@@ -4632,6 +4755,7 @@ const make = Effect.gen(function* () {
         input.includeSubagents !== false &&
         input.titleContains === undefined &&
         input.settled === undefined &&
+        input.captain === undefined &&
         statuses === null &&
         input.snoozed === undefined;
       const nowMs = yield* Clock.currentTimeMillis;
@@ -4687,6 +4811,7 @@ const make = Effect.gen(function* () {
             (thread) =>
               input.settled === undefined || threadSettlement(thread).settled === input.settled,
           )
+          .filter((thread) => input.captain === undefined || thread.isCaptain === input.captain)
           .filter(
             (thread) =>
               titleContains === undefined || foldSearchText(thread.title).includes(titleContains),
@@ -4730,9 +4855,20 @@ const make = Effect.gen(function* () {
         ]),
       );
       const page = counted.flatMap(({ id }) => shells.get(id) ?? []);
+      const projectTitles =
+        projectId !== null
+          ? undefined
+          : yield* projects.listShells().pipe(
+              Effect.map((list) => new Map(list.map((project) => [project.id, project.title]))),
+              Effect.orElseSucceed(() => new Map<ProjectId, string>()),
+            );
       const currentThreadId = parent?.thread.id ?? null;
       const rows = page.map((shell) =>
-        threadListRowFor(scope, projectId, listItemFromShell(scope, shell, nowMs)),
+        threadListRowFor(
+          scope,
+          projectId,
+          listItemFromShell(scope, shell, nowMs, projectTitles?.get(shell.projectId)),
+        ),
       );
       const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
       // A page cut short for size resumes at the first thread left out.
@@ -4964,7 +5100,9 @@ const make = Effect.gen(function* () {
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       yield* assertSendableThread(target.thread, parent?.thread.id);
 
-      const mode = input.mode ?? "auto";
+      const mode =
+        input.mode ??
+        (parent?.thread.captain != null && target.thread.captain != null ? "queue" : "auto");
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
         scope,

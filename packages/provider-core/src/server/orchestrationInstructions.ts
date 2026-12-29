@@ -131,6 +131,7 @@ export interface T3AcpInstructionState {
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
   readonly hasBrowserTools: boolean;
+  readonly captain?: boolean | undefined;
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
 
@@ -145,7 +146,7 @@ export function t3AcpInstructions(state: T3AcpInstructionState): string {
         : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS;
   return [
     modeInstructions,
-    ...(state.hasT3Mcp
+    ...(state.hasT3Mcp && state.captain !== true
       ? [
           ...(state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
           ...(state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
@@ -184,6 +185,7 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
     input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
+    (input.previousState.captain === true) === (input.state.captain === true) &&
     input.previousState.toolExposure === input.state.toolExposure
   ) {
     return input.prompt;
@@ -280,6 +282,7 @@ export function t3OrchestrationPrompt(input: {
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
   readonly hasBrowserTools: boolean;
+  readonly captain?: boolean | undefined;
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
   readonly browserInstructionsDelivered: boolean;
@@ -300,7 +303,7 @@ export function t3OrchestrationPrompt(input: {
           : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS
         : undefined;
 
-  if (!input.hasT3Mcp) {
+  if (!input.hasT3Mcp || input.captain === true) {
     return modeTransitionInstruction === undefined
       ? input.prompt
       : prependT3OrchestrationInstructions(input.prompt, modeTransitionInstruction);
@@ -329,10 +332,16 @@ export function t3OrchestrationSystemPrompt(
   hasDeviceTools: boolean,
   hasBrowserTools: boolean,
   interactionMode?: ProviderInteractionMode,
+  captain = false,
 ): string | undefined {
   if (!hasT3Mcp) {
     return interactionMode === "gold-standard"
       ? T3_CODE_GOLD_STANDARD_NO_MCP_INSTRUCTIONS
+      : undefined;
+  }
+  if (captain) {
+    return interactionMode === "gold-standard"
+      ? T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS
       : undefined;
   }
   const base = orchestrationInstructions(hasDeviceTools, hasBrowserTools);

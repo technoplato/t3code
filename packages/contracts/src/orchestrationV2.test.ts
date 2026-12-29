@@ -686,10 +686,70 @@ describe("withMessageSenderNote", () => {
     creationSource: "mcp",
     senderThreadId: ThreadId.make("t"),
   } as const;
+  const scheduled = {
+    createdBy: "user",
+    creationSource: "web",
+    scheduledTaskId: ScheduledTaskId.make("s"),
+  } as const;
   it.each([
-    [thread, "Hi", '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\nHi'],
-    [thread, " /git/review staged", " /git/review staged"],
-    [thread, "$deploy ship it", "$deploy ship it"],
+    [
+      thread,
+      "Hi",
+      undefined,
+      '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\nHi',
+    ],
+    [
+      thread,
+      "Hi",
+      { title: "captain silvia", projectTitle: "mobile-naive", captain: true },
+      '[T3 Code: captain "captain silvia" (project "mobile-naive", thread "t") sent this message, not the user.]\n\nHi',
+    ],
+    [
+      thread,
+      "Hi",
+      { title: "captain silvia", captain: true },
+      '[T3 Code: captain "captain silvia" (thread "t") sent this message, not the user.]\n\nHi',
+    ],
+    [
+      thread,
+      "Hi",
+      { captain: true },
+      '[T3 Code: captain (thread "t") sent this message, not the user.]\n\nHi',
+    ],
+    [
+      thread,
+      "Hi",
+      { title: "Auth worker", projectTitle: "t3code" },
+      '[T3 Code: the agent in T3 thread "Auth worker" (project "t3code", thread "t") sent this message, not the user.]\n\nHi',
+    ],
+    [
+      thread,
+      "Hi",
+      { projectTitle: "t3code" },
+      '[T3 Code: the agent in T3 thread "t" (project "t3code") sent this message, not the user.]\n\nHi',
+    ],
+    [
+      thread,
+      "/Users/alice/app/src/index.ts has a bug",
+      { title: "captain t3", projectTitle: "t3code", captain: true },
+      '[T3 Code: captain "captain t3" (project "t3code", thread "t") sent this message, not the user.]\n\n/Users/alice/app/src/index.ts has a bug',
+    ],
+    [
+      thread,
+      " /git/review staged",
+      undefined,
+      '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\n /git/review staged',
+    ],
+    [
+      thread,
+      "$deploy ship it",
+      undefined,
+      '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\n$deploy ship it',
+    ],
+    [thread, "/compact", { title: "captain t3", captain: true }, "/compact"],
+    [thread, " /logout ", { title: "captain t3", captain: true }, " /logout "],
+    [scheduled, " /git/review staged", undefined, " /git/review staged"],
+    [scheduled, "$deploy ship it", undefined, "$deploy ship it"],
     [
       {
         createdBy: "agent",
@@ -702,22 +762,43 @@ describe("withMessageSenderNote", () => {
         },
       },
       "Hi",
+      undefined,
+      '[T3 Code: the agent in T3 thread "x" (thread "r") on linked environment "e" sent this message, not the user. You are running on "Box", not on that environment.]\n\nHi',
+    ],
+    [
+      {
+        createdBy: "agent",
+        creationSource: "mcp",
+        linkedSender: {
+          environmentId: EnvironmentId.make("e"),
+          threadId: ThreadId.make("r"),
+          title: "",
+          receiverLabel: "Box",
+        },
+      },
+      "Hi",
+      undefined,
       '[T3 Code: the agent in T3 thread "r" on linked environment "e" sent this message, not the user. You are running on "Box", not on that environment.]\n\nHi',
     ],
     [
-      { createdBy: "user", creationSource: "web", scheduledTaskId: ScheduledTaskId.make("s") },
+      scheduled,
       "Hi",
+      undefined,
       '[T3 Code: scheduled task "s" sent this prompt, not the user typing in this chat.]\n\nHi',
     ],
     [
       { createdBy: "agent", creationSource: "mcp" },
       "Hi",
+      undefined,
       "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nHi",
     ],
-    [{ createdBy: "user", creationSource: "web" }, "Hi", "Hi"],
-  ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
-    expect(withMessageSenderNote(message, text)).toBe(expected);
-  });
+    [{ createdBy: "user", creationSource: "web" }, "Hi", undefined, "Hi"],
+  ] as const)(
+    "labels %j's message %j (sender=%j) for the provider",
+    (message, text, sender, expected) => {
+      expect(withMessageSenderNote(message, text, sender)).toBe(expected);
+    },
+  );
 });
 
 describe("thread stream text-delta contract", () => {

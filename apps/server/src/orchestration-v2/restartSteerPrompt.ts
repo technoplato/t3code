@@ -1,9 +1,11 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type ChatAttachment,
   getProviderAttachmentLimitError,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
 } from "@t3tools/contracts/chatAttachment";
 import {
+  type MessageSenderAttribution,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
@@ -14,31 +16,69 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { hasClaudeSkillMention } from "../provider/Drivers/ClaudeSkillDispatch.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import { isProviderCommand } from "./runOutput.ts";
 
 type PromptPart = Parameters<typeof withMessageSenderNote>[0] &
   Pick<OrchestrationV2ConversationMessage, "text" | "context" | "createdBy">;
 
-const promptPartText = (
+/**
+ * Resolves sender thread metadata (title, captain flag, project title) for peer attribution.
+ * Falls back gracefully when the sender thread or project is missing or deleted.
+ */
+// Untraced: small helper called inside traced prompt-building / steer spans.
+export const resolveMessageSenderAttribution = Effect.fnUntraced(function* (
+  senderThreadId: ThreadId | undefined,
+  store: ProjectionStore.ProjectionStoreV2["Service"],
+  projectStore: Option.Option<ProjectStore.ProjectStoreV2["Service"]>,
+): Effect.fn.Return<MessageSenderAttribution | undefined> {
+  if (senderThreadId === undefined) return undefined;
+  const senderThread = yield* store
+    .findThread(senderThreadId)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (senderThread === null || senderThread.deletedAt !== null) return undefined;
+  const projectTitle = Option.isSome(projectStore)
+    ? yield* projectStore.value.get(senderThread.projectId).pipe(
+        Effect.map((row) => Option.getOrUndefined(row)?.title),
+        Effect.orElseSucceed(() => undefined),
+      )
+    : undefined;
+  return {
+    ...(senderThread.title.trim().length > 0 ? { title: senderThread.title } : {}),
+    ...(projectTitle !== undefined && projectTitle.trim().length > 0 ? { projectTitle } : {}),
+    ...(senderThread.captain != null ? { captain: true } : {}),
+  };
+});
+
+// Untraced: runs per prompt segment inside traced joinWaitingSteers / restartSteerPrompt spans.
+const promptPartText = Effect.fnUntraced(function* (
   part: PromptPart,
   previousCreatedBy: PromptPart["createdBy"] | undefined,
-) => {
+  store: ProjectionStore.ProjectionStoreV2["Service"],
+  projectStore: Option.Option<ProjectStore.ProjectStoreV2["Service"]>,
+) {
+  const sender =
+    part.createdBy === "agent"
+      ? yield* resolveMessageSenderAttribution(part.senderThreadId, store, projectStore)
+      : undefined;
   const text = withMessageSenderNote(
     part,
     projectComposerContextForProvider({
       text: part.text,
       records: part.context?.records ?? [],
     }),
+    sender,
   );
   return part.createdBy === "user" && previousCreatedBy === "agent"
     ? `User message:\n${text}`
     : text;
-};
+});
 
 const canJoinPrompt = (message: OrchestrationV2ConversationMessage) =>
   message.delegatedCompletion === undefined &&
@@ -57,6 +97,7 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
   }) {
     const { run, session } = input;
     const store = yield* ProjectionStore.ProjectionStoreV2;
+    const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
     const steers: Array<{
       readonly queued: OrchestrationV2Run;
       readonly message: OrchestrationV2ConversationMessage;
@@ -90,9 +131,11 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
         (session.driver === "claudeAgent" && hasClaudeSkillMention(message.text))
       )
         break;
-      const text = promptPartText(
+      const text = yield* promptPartText(
         withMessageReferences(message, session, false),
         previous.createdBy,
+        store,
+        projectStore,
       );
       const joined = [promptText, text].filter((part) => part !== "").join("\n\n");
       const files = [...attachments, ...message.attachments];
@@ -120,6 +163,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
   }) {
     const { attempt, providerMessage } = input;
     const store = yield* ProjectionStore.ProjectionStoreV2;
+    const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
     // Read after the interrupt settles so late receipts from the previous turn are visible.
     const carriedSteers =
       attempt.reason === "steering_restart" &&
@@ -152,9 +196,10 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
-    const promptText = promptMessages
-      .map((part, index) => promptPartText(part, promptMessages[index - 1]?.createdBy))
-      .join("\n\n");
+    const promptParts = yield* Effect.forEach(promptMessages, (part, index) =>
+      promptPartText(part, promptMessages[index - 1]?.createdBy, store, projectStore),
+    );
+    const promptText = promptParts.join("\n\n");
     const promptAttachments = promptMessages.flatMap((part) => part.attachments);
     return {
       promptText,
