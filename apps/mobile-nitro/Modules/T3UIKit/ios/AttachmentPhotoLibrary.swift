@@ -231,12 +231,20 @@ final class T3NitroPhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchec
     images.cancelImageRequest(request)
   }
 
+  private static func reportedFileSize(of resource: PHAssetResource) -> Int64? {
+    let selector = Selector(("fileSize"))
+    guard resource.responds(to: selector) else { return nil }
+    return (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value
+  }
+
   private static func videoFilename(_ rawName: String, preferredExtension: String?) -> String {
     let trimmed = (rawName.trimmingCharacters(in: .whitespacesAndNewlines) as NSString)
       .lastPathComponent
     let cleaned = trimmed
       .replacingOccurrences(of: "/", with: "-")
       .replacingOccurrences(of: "\\", with: "-")
+      .replacingOccurrences(of: "\r", with: " ")
+      .replacingOccurrences(of: "\n", with: " ")
       .replacingOccurrences(of: "\0", with: "")
     let fallbackExt = preferredExtension.flatMap { $0.isEmpty ? nil : $0 } ?? "mp4"
     if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
@@ -259,6 +267,10 @@ final class T3NitroPhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchec
           videoResource?.originalFilename ?? "",
           preferredExtension: utType?.preferredFilenameExtension
         )
+        let mimeType =
+          utType?.preferredMIMEType ??
+          UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType ??
+          "video/mp4"
         return PendingPick(name: name) { destination in
           let currentResources = PHAssetResource.assetResources(for: found)
           guard
@@ -269,9 +281,14 @@ final class T3NitroPhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchec
             throw RuntimeError("Photos did not hand over this video.")
           }
           if maxVideoBytes > 0,
-            let reportedSize = (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value,
+            let reportedSize = Self.reportedFileSize(of: resource),
             Double(reportedSize) > maxVideoBytes {
-            throw RuntimeError("\(name) exceeds the attachment limit.")
+            throw OversizedPickError(
+              name: name,
+              mimeType: mimeType,
+              sizeBytes: reportedSize,
+              kind: "video"
+            )
           }
           let options = PHAssetResourceRequestOptions()
           options.isNetworkAccessAllowed = true

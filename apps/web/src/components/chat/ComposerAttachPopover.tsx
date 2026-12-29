@@ -50,20 +50,21 @@ async function fetchDesktopRecentMedia(
 async function loadSelectedRecentMediaFiles(ids: readonly string[]): Promise<readonly File[]> {
   const readFn = window.desktopBridge?.readRecentMediaFile;
   if (!readFn || ids.length === 0) return [];
-  const loaded = await Promise.all(
-    ids.map(async (id) => {
-      try {
-        const result = await readFn(id);
-        if (!result) return null;
-        return new File([Uint8Array.from(result.bytes)], result.name, {
-          type: result.mimeType,
-        });
-      } catch {
-        return null;
-      }
-    }),
-  );
-  return loaded.filter((file): file is File => file !== null);
+  const loaded: File[] = [];
+  for (const id of ids) {
+    try {
+      const result = await readFn(id);
+      if (!result) continue;
+      const bytes =
+        result.bytes instanceof Uint8Array && result.bytes.buffer instanceof ArrayBuffer
+          ? (result.bytes as Uint8Array<ArrayBuffer>)
+          : Uint8Array.from(result.bytes);
+      loaded.push(new File([bytes], result.name, { type: result.mimeType }));
+    } catch {
+      // Skip unreadable entries cleanly.
+    }
+  }
+  return loaded;
 }
 
 async function openWebcamStream(ownerWindow: Window): Promise<MediaStream | null> {

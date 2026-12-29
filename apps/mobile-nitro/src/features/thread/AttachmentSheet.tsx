@@ -85,6 +85,7 @@ import { ImageLoader } from "nitro-ui-renderer/hybrids";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { t3Platform } from "../../platform/native.ts";
+import { discardAttachmentFiles } from "../../state/attachmentCache.ts";
 import {
   appendAttachmentPickResult,
   buildAttachmentPickerOptions,
@@ -1408,12 +1409,15 @@ function SheetBody(props: { readonly target: SheetTarget }) {
   );
   const photosRef = useRef<readonly FeedPhoto[]>(photos);
   const selectionRef = useRef<readonly string[]>(selection);
+  const capturedRef = useRef<readonly CapturedItem[]>(captured);
+  const deliveredCapturedIdsRef = useRef<Set<string>>(new Set());
   const dragSessionRef = useRef<DragSelectionSession | null>(null);
   const suppressTapUntilRef = useRef(0);
   useLayoutEffect(() => {
     photosRef.current = photos;
     selectionRef.current = selection;
-  }, [photos, selection]);
+    capturedRef.current = captured;
+  }, [photos, selection, captured]);
 
   // Ask for permissions once on open (photos first on iOS, then camera).
   useEffect(() => {
@@ -1434,6 +1438,12 @@ function SheetBody(props: { readonly target: SheetTarget }) {
     })();
     return () => {
       mountedRef.current = false;
+      const undelivered = capturedRef.current
+        .filter((entry) => !deliveredCapturedIdsRef.current.has(entry.id))
+        .map((entry) => entry.attachment);
+      if (undelivered.length > 0) {
+        discardAttachmentFiles(undelivered);
+      }
     };
   }, []);
 
@@ -1537,7 +1547,12 @@ function SheetBody(props: { readonly target: SheetTarget }) {
     setMode((prev) => beginExternal(withSelected(prev, selection), source));
     void task()
       .then((result) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current) {
+          if (result && result.attachments.length > 0) {
+            discardAttachmentFiles(result.attachments);
+          }
+          return;
+        }
         if (result && (result.attachments.length > 0 || result.failedNames.length > 0)) {
           deliverAndClose(result, title);
         } else {
@@ -1572,12 +1587,18 @@ function SheetBody(props: { readonly target: SheetTarget }) {
         : Promise.resolve<AttachmentPickResult>({ attachments: [], failedNames: [] });
     void exportedPromise
       .then((exported) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current) {
+          if (exported.attachments.length > 0) {
+            discardAttachmentFiles(exported.attachments);
+          }
+          return;
+        }
         const ordered: PickedAttachment[] = [];
         let exportIndex = 0;
         for (const id of selection) {
           const capturedAtt = capturedById.get(id);
           if (capturedAtt) {
+            deliveredCapturedIdsRef.current.add(id);
             ordered.push(capturedAtt);
           } else {
             const exportedAtt = exported.attachments[exportIndex++];
@@ -1665,7 +1686,12 @@ function SheetBody(props: { readonly target: SheetTarget }) {
     void uikit()
       .captureAttachmentPhoto(options)
       .then((result) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current) {
+          if (result.attachments.length > 0) {
+            discardAttachmentFiles(result.attachments);
+          }
+          return;
+        }
         const first = result.attachments[0];
         if (!first) {
           setNotice(m(msg("The camera didn’t take that photo. Try again.")));

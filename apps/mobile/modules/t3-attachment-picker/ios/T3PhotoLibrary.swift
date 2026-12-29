@@ -226,7 +226,7 @@ final class T3PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchecked S
       preferredExtension: utType?.preferredFilenameExtension
     )
     if let maxVideoBytes, maxVideoBytes > 0,
-      let reportedSize = (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value,
+      let reportedSize = Self.reportedFileSize(of: resource),
       Double(reportedSize) > maxVideoBytes {
       throw T3AttachmentTooLargeError(name: safeName, sizeBytes: reportedSize)
     }
@@ -303,6 +303,12 @@ final class T3PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchecked S
     return record
   }
 
+  private static func reportedFileSize(of resource: PHAssetResource) -> Int64? {
+    let selector = Selector(("fileSize"))
+    guard resource.responds(to: selector) else { return nil }
+    return (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value
+  }
+
   private static func sanitizedVideoFilename(
     _ rawName: String,
     preferredExtension: String?
@@ -312,6 +318,8 @@ final class T3PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchecked S
     let cleaned = trimmed
       .replacingOccurrences(of: "/", with: "-")
       .replacingOccurrences(of: "\\", with: "-")
+      .replacingOccurrences(of: "\r", with: " ")
+      .replacingOccurrences(of: "\n", with: " ")
       .replacingOccurrences(of: "\0", with: "")
     let fallbackExt = preferredExtension.flatMap { $0.isEmpty ? nil : $0 } ?? "mp4"
     if cleaned.isEmpty || cleaned == "." || cleaned == ".." {

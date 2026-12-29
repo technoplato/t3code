@@ -52,6 +52,7 @@ type TrackedRecentMedia =
   | {
       readonly kind: "file";
       readonly path: string;
+      readonly dirPath: string;
       readonly name: string;
       readonly mimeType: string;
       readonly mediaKind: "image" | "video";
@@ -192,6 +193,7 @@ const candidateDirectories = Effect.fn("desktop.ipc.recentMedia.candidateDirecto
 
 export interface DiscoveredMediaFile {
   readonly path: string;
+  readonly dirPath: string;
   readonly name: string;
   readonly mimeType: string;
   readonly mediaKind: "image" | "video";
@@ -199,6 +201,120 @@ export interface DiscoveredMediaFile {
   readonly modifiedAt: number;
   readonly source: Exclude<DesktopRecentMediaSource, "clipboard">;
 }
+
+const verifyRegularContainedFile = Effect.fn("desktop.ipc.recentMedia.verifyRegularContainedFile")(
+  function* (filePath: string, expectedDir: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const linkInfo = yield* fs.lstat(filePath).pipe(Effect.option);
+    if (Option.isNone(linkInfo) || linkInfo.value.type !== "File") return null;
+    const [dirReal, fileReal] = yield* Effect.all([
+      fs.realPath(expectedDir).pipe(Effect.option),
+      fs.realPath(filePath).pipe(Effect.option),
+    ]);
+    if (
+      Option.isNone(dirReal) ||
+      Option.isNone(fileReal) ||
+      path.dirname(fileReal.value) !== dirReal.value
+    ) {
+      return null;
+    }
+    return { info: linkInfo.value, dirRealPath: dirReal.value, fileRealPath: fileReal.value };
+  },
+);
+
+export const readBoundedRegularFile = Effect.fn("desktop.ipc.recentMedia.readBoundedRegularFile")(
+  function* (
+    filePath: string,
+    maxBytes: number,
+    options?: { readonly expectedDir?: string | undefined },
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    if (options?.expectedDir !== undefined) {
+      const verified = yield* verifyRegularContainedFile(filePath, options.expectedDir);
+      if (verified === null) return null;
+    } else {
+      const linkInfo = yield* fs.lstat(filePath).pipe(Effect.option);
+      if (Option.isNone(linkInfo) || linkInfo.value.type !== "File") return null;
+    }
+
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const file = yield* fs.open(filePath, { flag: "r", noFollow: true }).pipe(
+          Effect.catchIf(
+            (error) => error.reason._tag === "BadArgument",
+            () => fs.open(filePath, { flag: "r" }),
+          ),
+        );
+        const fdInfo = yield* file.stat;
+        if (fdInfo.type !== "File") return null;
+        const reportedSize = Number(fdInfo.size);
+        if (reportedSize > maxBytes) return null;
+
+        // Static non-empty files fit in one exact allocation; probe 1 byte to detect concurrent growth.
+        if (reportedSize > 0) {
+          const buffer = new Uint8Array(reportedSize);
+          let offset = 0;
+          while (offset < reportedSize) {
+            const bytesRead = yield* file.read(buffer.subarray(offset));
+            if (bytesRead === 0) break;
+            offset += bytesRead;
+          }
+          if (offset === 0) return null;
+          if (offset < reportedSize) {
+            return buffer.subarray(0, offset);
+          }
+          const probe = new Uint8Array(1);
+          const extra = yield* file.read(probe);
+          if (extra === 0) {
+            return buffer;
+          }
+          if (reportedSize >= maxBytes) {
+            return null;
+          }
+          const chunks: Uint8Array[] = [buffer, probe.subarray(0, extra)];
+          let total = reportedSize + extra;
+          while (total <= maxBytes) {
+            const chunk = new Uint8Array(Math.min(64 * 1024, maxBytes - total + 1));
+            const bytesRead = yield* file.read(chunk);
+            if (bytesRead === 0) break;
+            total += bytesRead;
+            if (total > maxBytes) return null;
+            chunks.push(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+          }
+          if (total > maxBytes) return null;
+          const combined = new Uint8Array(total);
+          let pos = 0;
+          for (const chunk of chunks) {
+            combined.set(chunk, pos);
+            pos += chunk.length;
+          }
+          return combined;
+        }
+
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        while (total <= maxBytes) {
+          const chunk = new Uint8Array(Math.min(64 * 1024, maxBytes - total + 1));
+          const bytesRead = yield* file.read(chunk);
+          if (bytesRead === 0) break;
+          total += bytesRead;
+          if (total > maxBytes) return null;
+          chunks.push(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+        }
+        if (total === 0 || total > maxBytes) return null;
+        if (chunks.length === 1) return chunks[0]!;
+        const combined = new Uint8Array(total);
+        let pos = 0;
+        for (const chunk of chunks) {
+          combined.set(chunk, pos);
+          pos += chunk.length;
+        }
+        return combined;
+      }),
+    ).pipe(Effect.orElseSucceed(() => null));
+  },
+);
 
 export const scanRecentMediaDirectories = Effect.fn("desktop.ipc.recentMedia.scanDirectories")(
   function* (
@@ -214,6 +330,8 @@ export const scanRecentMediaDirectories = Effect.fn("desktop.ipc.recentMedia.sca
       dirs,
       ({ path: dirPath, source }) =>
         Effect.gen(function* () {
+          const dirReal = yield* fs.realPath(dirPath).pipe(Effect.option);
+          if (Option.isNone(dirReal)) return;
           const entries = yield* fs
             .readDirectory(dirPath)
             .pipe(Effect.orElseSucceed(() => [] as string[]));
@@ -228,20 +346,21 @@ export const scanRecentMediaDirectories = Effect.fn("desktop.ipc.recentMedia.sca
                 const classified = classifyRecentMediaFile(name, source, options);
                 if (!classified) return;
                 const fullPath = path.join(dirPath, name);
-                const info = yield* fs.stat(fullPath).pipe(Effect.option);
-                if (Option.isNone(info) || info.value.type !== "File") return;
-                const sizeBytes = Number(info.value.size);
+                const verified = yield* verifyRegularContainedFile(fullPath, dirReal.value);
+                if (verified === null) return;
+                const sizeBytes = Number(verified.info.size);
                 const maxBytes =
                   classified.mediaKind === "video"
                     ? MAX_SOURCE_VIDEO_BYTES
                     : MAX_SOURCE_IMAGE_BYTES;
                 if (sizeBytes <= 0 || sizeBytes > maxBytes) return;
-                const modifiedAt = Option.match(info.value.mtime, {
+                const modifiedAt = Option.match(verified.info.mtime, {
                   onNone: () => 0,
                   onSome: (date) => date.getTime(),
                 });
                 discovered.push({
-                  path: fullPath,
+                  path: verified.fileRealPath,
+                  dirPath: verified.dirRealPath,
                   name,
                   mimeType: classified.mimeType,
                   mediaKind: classified.mediaKind,
@@ -376,6 +495,7 @@ const listRecentMediaItems = Effect.fn("desktop.ipc.recentMedia.listItems")(func
     const id = registerTrackedMedia(token, {
       kind: "file",
       path: file.path,
+      dirPath: file.dirPath,
       name: file.name,
       mimeType: file.mimeType,
       mediaKind: file.mediaKind,
@@ -396,19 +516,23 @@ const listRecentMediaItems = Effect.fn("desktop.ipc.recentMedia.listItems")(func
 
 const readTrackedRecentMediaFile = Effect.fn("desktop.ipc.recentMedia.readTrackedFile")(function* (
   id: string,
-): Effect.fn.Return<DesktopRecentMediaFile | null, never, FileSystem.FileSystem> {
+): Effect.fn.Return<DesktopRecentMediaFile | null, never, FileSystem.FileSystem | Path.Path> {
   const entry = trackedByToken.get(id);
   if (entry === undefined) return null;
   if (entry.kind === "clipboard") {
     return { name: entry.name, mimeType: "image/png", bytes: entry.bytes };
   }
-  const fs = yield* FileSystem.FileSystem;
+  const maxBytes = entry.mediaKind === "video" ? MAX_SOURCE_VIDEO_BYTES : MAX_SOURCE_IMAGE_BYTES;
   // Convert HEIC/HEIF on macOS to JPEG so web/renderer preview and providers accept it seamlessly.
   if (entry.mimeType === "image/heic" || entry.mimeType === "image/heif") {
+    const verified = yield* verifyRegularContainedFile(entry.path, entry.dirPath);
+    if (verified === null) return null;
+    const sizeBytes = Number(verified.info.size);
+    if (sizeBytes <= 0 || sizeBytes > maxBytes) return null;
     const converted = yield* Effect.promise(() =>
       Electron.nativeImage
-        .createThumbnailFromPath(entry.path, { width: 2048, height: 2048 })
-        .catch(() => Electron.nativeImage.createFromPath(entry.path)),
+        .createThumbnailFromPath(verified.fileRealPath, { width: 2048, height: 2048 })
+        .catch(() => Electron.nativeImage.createFromPath(verified.fileRealPath)),
     ).pipe(Effect.orElseSucceed(() => null));
     if (converted && !converted.isEmpty()) {
       const jpeg = converted.toJPEG(85);
@@ -416,21 +540,18 @@ const readTrackedRecentMediaFile = Effect.fn("desktop.ipc.recentMedia.readTracke
       return {
         name: `${baseName}.jpg`,
         mimeType: "image/jpeg",
-        bytes: new Uint8Array(jpeg),
+        bytes: new Uint8Array(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength),
       };
     }
   }
-  const info = yield* fs.stat(entry.path).pipe(Effect.option);
-  if (Option.isNone(info) || info.value.type !== "File") return null;
-  const sizeBytes = Number(info.value.size);
-  const maxBytes = entry.mediaKind === "video" ? MAX_SOURCE_VIDEO_BYTES : MAX_SOURCE_IMAGE_BYTES;
-  if (sizeBytes <= 0 || sizeBytes > maxBytes) return null;
-  const raw = yield* fs.readFile(entry.path).pipe(Effect.option);
-  if (Option.isNone(raw)) return null;
+  const bytes = yield* readBoundedRegularFile(entry.path, maxBytes, {
+    expectedDir: entry.dirPath,
+  });
+  if (bytes === null) return null;
   return {
     name: entry.name,
     mimeType: entry.mimeType,
-    bytes: new Uint8Array(raw.value),
+    bytes,
   };
 });
 

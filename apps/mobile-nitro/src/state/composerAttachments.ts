@@ -616,16 +616,34 @@ export async function uploadAttachmentsForSend(
   const connection = Option.getOrNull(
     appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
   );
-  const unsupported = attachments.find((attachment) => !canUpload(attachment, config, connection));
-  if (unsupported !== undefined) {
-    return {
-      _tag: "Failed",
-      temporary: false,
-      message:
-        unsupported.kind === "image"
-          ? mNow(msg("This server does not support image uploads."))
-          : mNow(msg("This server does not support file attachments.")),
-    };
+  const capabilities = config?.environment.capabilities;
+  const { maxFileAttachmentBytes, indirectRoute } = environmentFileUploadLimit(config, connection);
+  for (const attachment of attachments) {
+    if (capabilities === undefined) {
+      return {
+        _tag: "Failed",
+        temporary: false,
+        message:
+          attachment.kind === "image"
+            ? mNow(msg("This server does not support image uploads."))
+            : mNow(msg("This server does not support file attachments.")),
+      };
+    }
+    if (attachment.kind === "image") continue;
+    if (maxFileAttachmentBytes === null) {
+      return {
+        _tag: "Failed",
+        temporary: false,
+        message: mNow(msg("This server does not support file attachments.")),
+      };
+    }
+    if (attachment.sizeBytes > maxFileAttachmentBytes) {
+      return {
+        _tag: "Failed",
+        temporary: false,
+        message: uploadTooLargeMessage(attachment, maxFileAttachmentBytes, indirectRoute, mNow),
+      };
+    }
   }
   return Effect.runPromise(
     Effect.forEach(

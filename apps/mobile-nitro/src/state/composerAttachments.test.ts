@@ -52,6 +52,7 @@ const {
   runAttachmentUploadCycle,
   uploadCacheFile,
   importAttachmentFiles,
+  removeCacheFiles,
   showAlert,
 } = vi.hoisted(() => ({
   registry: { current: undefined as unknown },
@@ -61,6 +62,7 @@ const {
   runAttachmentUploadCycle: vi.fn(),
   uploadCacheFile: vi.fn(),
   importAttachmentFiles: vi.fn(),
+  removeCacheFiles: vi.fn(async () => {}),
   showAlert: vi.fn(async () => {}),
 }));
 
@@ -82,7 +84,7 @@ vi.mock("../platform/native.ts", () => ({
     writeCacheFile: async () => {},
     uploadCacheFile,
     cancelUpload: () => {},
-    removeCacheFiles: async () => {},
+    removeCacheFiles,
   }),
 }));
 vi.mock("../ui/uikit.ts", () => ({ showAlert }));
@@ -574,19 +576,20 @@ it("admits >50 MiB videos on direct Tailscale routes and explains the T3 Connect
     PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   );
   showAlert.mockClear();
+  removeCacheFiles.mockClear();
   appendAttachmentPickResult({
     key: "relay-video-draft",
     environmentId: relayEnv,
     result: {
       attachments: [
         {
-          path: "composer-attachments/clip2.mp4",
+          path: "",
           name: "ScreenRecording_2.mp4",
           mimeType: "video/mp4",
           sizeBytes: sixtyMb,
           kind: "video",
-          width: 1920,
-          height: 1080,
+          width: 0,
+          height: 0,
           thumbnailPath: "",
         },
       ],
@@ -595,8 +598,68 @@ it("admits >50 MiB videos on direct Tailscale routes and explains the T3 Connect
     readExistingCount: () => 0,
   });
   expect(readDraftAttachments("relay-video-draft")).toHaveLength(0);
+  expect(removeCacheFiles).not.toHaveBeenCalled();
   expect(showAlert).toHaveBeenCalledWith(
     expect.any(String),
     expect.stringContaining("over T3 Connect"),
   );
+});
+
+it("explains the relay cap when a >50 MiB video staged on direct Tailscale is sent over T3 Connect", async () => {
+  const sixtyMb = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 10 * 1024 * 1024;
+  const serverConfig = {
+    environment: {
+      capabilities: {
+        fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES },
+      },
+    },
+  };
+  const { environmentId } = environment("route-downgrade-video", "connected", serverConfig);
+  const connectionAtom = Atom.make(
+    Option.some({
+      target: { _tag: "BearerConnectionTarget" },
+      httpBaseUrl: "http://100.83.41.70:3773/",
+    }),
+  );
+  connectionAtoms.set(environmentId, connectionAtom);
+
+  appendAttachmentPickResult({
+    key: "route-downgrade-draft",
+    environmentId,
+    result: {
+      attachments: [
+        {
+          path: "composer-attachments/downgrade.mp4",
+          name: "ScreenRecording_3.mp4",
+          mimeType: "video/mp4",
+          sizeBytes: sixtyMb,
+          kind: "video",
+          width: 1920,
+          height: 1080,
+          thumbnailPath: "composer-attachments/downgrade-thumb.jpg",
+        },
+      ],
+      failedNames: [],
+    },
+    readExistingCount: () => 0,
+  });
+  const staged = readDraftAttachments("route-downgrade-draft");
+  expect(staged).toHaveLength(1);
+
+  // Switch connection from direct Tailscale to T3 Connect relay before sending.
+  (registry.current as AtomRegistry.AtomRegistry).set(
+    connectionAtom,
+    Option.some({
+      target: { _tag: "RelayConnectionTarget" },
+      httpBaseUrl: "https://relay.t3.codes/",
+    }),
+  );
+
+  const outcome = await uploadAttachmentsForSend(environmentId, staged);
+  expect(outcome._tag).toBe("Failed");
+  if (outcome._tag === "Failed") {
+    expect(outcome.temporary).toBe(false);
+    expect(outcome.message).toContain("over T3 Connect");
+    expect(outcome.message).not.toContain("does not support file attachments");
+  }
 });

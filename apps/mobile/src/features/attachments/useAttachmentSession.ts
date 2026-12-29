@@ -38,6 +38,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AppState, Linking } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { removeTemporaryCapture } from "../../lib/composerImages";
 import { beginForegroundHandoff } from "../../lib/foreground-handoff";
 import {
   exportPhotos,
@@ -185,13 +186,21 @@ async function pickLibraryFromSystem(
     .finally(endHandoff);
   if (result.canceled) return [];
   return result.assets.map((asset) => {
-    const mimeType = asset.mimeType?.toLowerCase() ?? "";
-    const isVideo = asset.type === "video" || mimeType.startsWith("video/");
+    const rawMime = asset.mimeType?.toLowerCase() ?? "";
+    const fileName = asset.fileName?.trim() ?? "";
+    const inferredVideoMime = videoMimeType({
+      name: fileName || asset.uri,
+      mimeType: rawMime,
+    });
+    const isVideo =
+      asset.type === "video" || rawMime.startsWith("video/") || inferredVideoMime !== null;
     return {
       kind: isVideo ? "video" : "photo",
       uri: asset.uri,
-      name: asset.fileName?.trim() || (isVideo ? "video" : "image"),
-      mimeType: mimeType || (isVideo ? "video/mp4" : "image/jpeg"),
+      name: fileName || (isVideo ? "video" : "image"),
+      mimeType: isVideo
+        ? (inferredVideoMime ?? (rawMime.startsWith("video/") ? rawMime : "video/mp4"))
+        : rawMime || "image/jpeg",
       size: asset.fileSize ?? 0,
       width: asset.width,
       height: asset.height,
@@ -331,71 +340,92 @@ export function useAttachmentSession(
       }
     }
 
-    const [exported, settledCaptures] = await Promise.all([
-      libraryIds.length > 0
-        ? exportPhotos({
-            ids: libraryIds,
-            maxVideoBytes: request.allowVideos ? request.maxVideoBytes : undefined,
-            signal,
-            onDownload: setDownload,
-          })
-        : Promise.resolve({
-            images: [] as readonly PickedPhoto[],
-            failed: [] as readonly string[],
-            oversized: [] as readonly {
-              readonly id: string;
-              readonly name: string;
-              readonly sizeBytes: number;
-            }[],
-          }),
-      Promise.all(
-        pendingCaptureIds.map(async (id) => {
-          const pending = pendingCapturesRef.current.get(id);
-          const image = pending
-            ? await pending
-            : (capturedRef.current.find((entry) => entry.id === id)?.image ?? null);
-          return [id, image] as const;
-        }),
-      ),
-    ]);
-
-    if (signal?.aborted) return;
-
-    const succeededLibraryIds = libraryIds.filter((id) => !exported.failed.includes(id));
-    succeededLibraryIds.forEach((id, index) => {
-      const image = exported.images[index];
-      if (image) resolved.set(id, image);
-    });
-    for (const [id, image] of settledCaptures) {
-      if (image) resolved.set(id, image);
-    }
-
-    const { images, failed } = assembleSelectedImages(ids, resolved);
-    if (failed.length === 0) {
-      closeAttachmentSheet(request.id, {
-        items: [...images.map(pickedPhotoToItem), ...others],
-        openSecretAfterDismiss,
-      });
-      return;
-    }
-    const failedSet = new Set(failed);
-    updateSelection(() => ids.filter((id) => !failedSet.has(id)));
-    setHeld(others);
-    const firstOversized = exported.oversized[0];
-    setNotice(
-      firstOversized && request.maxVideoBytes !== undefined
-        ? uploadTooLargeMessage(
-            firstOversized,
-            request.maxVideoBytes,
-            request.indirectUploadRoute ?? null,
-            m,
-          )
-        : exported.failed.length > 0
-          ? attachmentFailedNotice(exported.failed.length, images.length + others.length, m, {
-              allowVideos: request.allowVideos,
+    let exportedImages: readonly PickedPhoto[] = [];
+    let delivered = false;
+    try {
+      const [exportedResult, settledCapturesResult] = await Promise.allSettled([
+        libraryIds.length > 0
+          ? exportPhotos({
+              ids: libraryIds,
+              maxVideoBytes: request.allowVideos ? request.maxVideoBytes : undefined,
+              signal,
+              onDownload: setDownload,
             })
-          : gt`The camera didn’t take that photo. Try again.`,
-    );
+          : Promise.resolve({
+              images: [] as readonly PickedPhoto[],
+              failed: [] as readonly string[],
+              oversized: [] as readonly {
+                readonly id: string;
+                readonly name: string;
+                readonly sizeBytes: number;
+              }[],
+            }),
+        Promise.all(
+          pendingCaptureIds.map(async (id) => {
+            const pending = pendingCapturesRef.current.get(id);
+            const image = pending
+              ? await pending
+              : (capturedRef.current.find((entry) => entry.id === id)?.image ?? null);
+            return [id, image] as const;
+          }),
+        ),
+      ]);
+
+      if (exportedResult.status === "fulfilled") {
+        exportedImages = exportedResult.value.images;
+      }
+      if (exportedResult.status === "rejected") {
+        throw exportedResult.reason;
+      }
+      if (settledCapturesResult.status === "rejected") {
+        throw settledCapturesResult.reason;
+      }
+
+      if (signal?.aborted) return;
+
+      const exported = exportedResult.value;
+      const settledCaptures = settledCapturesResult.value;
+      const succeededLibraryIds = libraryIds.filter((id) => !exported.failed.includes(id));
+      succeededLibraryIds.forEach((id, index) => {
+        const image = exported.images[index];
+        if (image) resolved.set(id, image);
+      });
+      for (const [id, image] of settledCaptures) {
+        if (image) resolved.set(id, image);
+      }
+
+      const { images, failed } = assembleSelectedImages(ids, resolved);
+      if (failed.length === 0) {
+        delivered = true;
+        closeAttachmentSheet(request.id, {
+          items: [...images.map(pickedPhotoToItem), ...others],
+          openSecretAfterDismiss,
+        });
+        return;
+      }
+      const failedSet = new Set(failed);
+      updateSelection(() => ids.filter((id) => !failedSet.has(id)));
+      setHeld(others);
+      const firstOversized = exported.oversized[0];
+      setNotice(
+        firstOversized && request.maxVideoBytes !== undefined
+          ? uploadTooLargeMessage(
+              firstOversized,
+              request.maxVideoBytes,
+              request.indirectUploadRoute ?? null,
+              m,
+            )
+          : exported.failed.length > 0
+            ? attachmentFailedNotice(exported.failed.length, images.length + others.length, m, {
+                allowVideos: request.allowVideos,
+              })
+            : gt`The camera didn’t take that photo. Try again.`,
+      );
+    } finally {
+      if (!delivered && exportedImages.length > 0) {
+        await Promise.allSettled(exportedImages.map((item) => removeTemporaryCapture(item.uri)));
+      }
+    }
   };
 
   const isFullNow = () => limit > 1 && selectionCountRef.current + held.length >= limit;

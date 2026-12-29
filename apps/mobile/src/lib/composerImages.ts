@@ -25,6 +25,7 @@ import {
   isComposerAttachmentFileRetained,
   resolveOwnedComposerAttachmentFileUri,
   isPickerCacheFile,
+  isTemporaryCaptureFile,
 } from "./composerAttachmentFiles";
 import { imageMimeType, imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -539,9 +540,21 @@ export type ComposerMediaSource =
   | { readonly captureMedia: (maxVideoBytes: number) => Promise<ImagePickerResult | null> }
   | { readonly sheetItems: ReadonlyArray<PickedSheetItem> };
 
+function directoryUriOf(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value === "object" && value !== null && "uri" in value) {
+    const uri = (value as { readonly uri?: unknown }).uri;
+    return typeof uri === "string" ? uri : undefined;
+  }
+  return undefined;
+}
+
 export async function removeTemporaryCapture(uri: string) {
   try {
-    const { File } = await import("expo-file-system");
+    const { File, Paths } = await import("expo-file-system");
+    if (!isTemporaryCaptureFile(uri, directoryUriOf(Paths.cache), directoryUriOf(Paths.document))) {
+      return;
+    }
     const file = new File(uri);
     if (file.exists) file.delete();
   } catch (error) {
@@ -795,7 +808,12 @@ async function prepareComposerMedia(
       break;
     }
     const mimeType = asset.mimeType?.toLowerCase();
-    if (asset.type === "video" || mimeType?.startsWith("video/")) {
+    const assetName = asset.fileName?.trim() ?? "";
+    const inferredVideoMime = videoMimeType({
+      name: assetName || asset.uri,
+      mimeType: mimeType ?? "",
+    });
+    if (asset.type === "video" || mimeType?.startsWith("video/") || inferredVideoMime !== null) {
       if (maxVideoBytes === undefined) {
         error = m(msg("Video attachments are unavailable here."));
         continue;
@@ -803,8 +821,9 @@ async function prepareComposerMedia(
       try {
         const { File } = await import("expo-file-system");
         const file = new File(asset.uri);
-        const name = asset.fileName?.trim() || file.name || "video";
+        const name = assetName || file.name || "video";
         const resolvedMime =
+          inferredVideoMime ??
           videoMimeType({ name, mimeType: mimeType || file.type || "" }) ??
           (mimeType || file.type || "application/octet-stream");
         attachments.push(

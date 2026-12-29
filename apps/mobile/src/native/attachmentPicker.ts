@@ -11,8 +11,14 @@ import { requireNativeView, requireOptionalNativeModule } from "expo";
 import { type ComponentType, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, type ViewProps } from "react-native";
 
+import {
+  createRecentPhotosStore,
+  RECENT_PHOTOS_PAGE_SIZE,
+  recentsModeFor,
+} from "./recentPhotosStore";
+
 const MODULE_NAME = "T3AttachmentPicker";
-const PAGE_SIZE = 60;
+const PAGE_SIZE = RECENT_PHOTOS_PAGE_SIZE;
 const PRELOAD_PAGES = 2;
 
 export interface ScanDocumentOptions {
@@ -216,64 +222,19 @@ export function useMediaAccess(): MediaAccess | undefined {
   return snapshot.access;
 }
 
-interface RecentPhotosSnapshot {
-  readonly photos: readonly RecentPhoto[];
-  readonly loaded: boolean;
-  readonly limit: number;
-  readonly hasMore: boolean;
-  readonly fetchingMore: boolean;
-}
-
 const EMPTY_PHOTOS: readonly RecentPhoto[] = [];
-let recentsSnapshot: RecentPhotosSnapshot = {
-  photos: EMPTY_PHOTOS,
-  loaded: false,
-  limit: PAGE_SIZE,
-  hasMore: true,
-  fetchingMore: false,
-};
-const recentsListeners = new Set<() => void>();
-let recentsFetchSerial = 0;
 
-function publishRecents(next: RecentPhotosSnapshot) {
-  recentsSnapshot = next;
-  for (const listener of recentsListeners) listener();
-}
-
-function subscribeRecents(listener: () => void) {
-  recentsListeners.add(listener);
-  return () => {
-    recentsListeners.delete(listener);
-  };
-}
-
-function readRecentsSnapshot() {
-  return recentsSnapshot;
-}
-
-async function fetchRecentPhotosLimit(limit: number, isMore: boolean): Promise<void> {
+const recentPhotosStore = createRecentPhotosStore(async (limit, includeVideos) => {
   const native = attachmentPickerNative();
-  if (!native?.getRecentPhotosAsync) return;
-  const serial = ++recentsFetchSerial;
-  if (isMore) {
-    publishRecents({ ...recentsSnapshot, fetchingMore: true });
-  }
-  const rows = await native.getRecentPhotosAsync(limit, true);
-  if (serial !== recentsFetchSerial) return;
-  publishRecents({
-    photos: rows.map((row) => ({
-      id: row.id,
-      createdAt: row.createdAt,
-      isScreenshot: row.isScreenshot,
-      mediaType: row.mediaType === "video" ? "video" : "photo",
-      duration: row.mediaType === "video" ? (row.duration ?? null) : null,
-    })),
-    loaded: true,
-    limit,
-    hasMore: rows.length >= limit,
-    fetchingMore: false,
-  });
-}
+  if (!native?.getRecentPhotosAsync) return null;
+  return native.getRecentPhotosAsync(limit, includeVideos);
+}, PAGE_SIZE);
+
+const subscribeRecentsAll = (listener: () => void) => recentPhotosStore.subscribe("all", listener);
+const subscribeRecentsPhotos = (listener: () => void) =>
+  recentPhotosStore.subscribe("photos", listener);
+const readRecentsAll = () => recentPhotosStore.read("all");
+const readRecentsPhotos = () => recentPhotosStore.read("photos");
 
 export async function preloadRecentPhotos(force = false): Promise<boolean> {
   if (Platform.OS !== "ios") return false;
@@ -281,10 +242,22 @@ export async function preloadRecentPhotos(force = false): Promise<boolean> {
   if (!native?.getRecentPhotosAsync) return false;
   const access = await refreshMediaAccess();
   if (!access || (access.photos !== "all" && access.photos !== "limited")) return false;
-  if (!force && recentsSnapshot.loaded && recentsSnapshot.limit >= PAGE_SIZE * PRELOAD_PAGES) {
-    return true;
+  const allSnapshot = recentPhotosStore.read("all");
+  const refreshes: Promise<void>[] = [];
+  if (force || !allSnapshot.loaded || allSnapshot.limit < PAGE_SIZE * PRELOAD_PAGES) {
+    refreshes.push(
+      recentPhotosStore.fetchLimit(
+        "all",
+        Math.max(allSnapshot.limit, PAGE_SIZE * PRELOAD_PAGES),
+        false,
+      ),
+    );
   }
-  await fetchRecentPhotosLimit(Math.max(recentsSnapshot.limit, PAGE_SIZE * PRELOAD_PAGES), false);
+  const photosSnapshot = recentPhotosStore.read("photos");
+  if (force && photosSnapshot.loaded) {
+    refreshes.push(recentPhotosStore.fetchLimit("photos", photosSnapshot.limit, false));
+  }
+  await Promise.all(refreshes);
   return true;
 }
 
@@ -309,7 +282,15 @@ export function usePreloadRecentPhotos(): void {
       const native = attachmentPickerNative();
       if (!native) return;
       librarySub = native.addListener("onLibraryChange", () => {
-        void fetchRecentPhotosLimit(recentsSnapshot.limit, false).catch(() => undefined);
+        void recentPhotosStore
+          .fetchLimit("all", recentPhotosStore.read("all").limit, false)
+          .catch(() => undefined);
+        const photosSnapshot = recentPhotosStore.read("photos");
+        if (photosSnapshot.loaded) {
+          void recentPhotosStore
+            .fetchLimit("photos", photosSnapshot.limit, false)
+            .catch(() => undefined);
+        }
       });
     };
 
@@ -339,36 +320,41 @@ export function usePreloadRecentPhotos(): void {
 }
 
 export function useRecentPhotos(enabled: boolean, includeVideos = true) {
-  const snapshot = useSyncExternalStore(subscribeRecents, readRecentsSnapshot, readRecentsSnapshot);
+  const mode = recentsModeFor(includeVideos);
+  const snapshot = useSyncExternalStore(
+    mode === "all" ? subscribeRecentsAll : subscribeRecentsPhotos,
+    mode === "all" ? readRecentsAll : readRecentsPhotos,
+    mode === "all" ? readRecentsAll : readRecentsPhotos,
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes PhotoKit changes while the attachment sheet grid is visible
   useEffect(() => {
     if (!enabled || Platform.OS !== "ios") return undefined;
     const native = attachmentPickerNative();
     if (!native?.getRecentPhotosAsync) return undefined;
-    void fetchRecentPhotosLimit(Math.max(recentsSnapshot.limit, PAGE_SIZE), false).catch(
-      () => undefined,
-    );
+    const currentLimit = recentPhotosStore.read(mode).limit;
+    void recentPhotosStore
+      .fetchLimit(mode, Math.max(currentLimit, PAGE_SIZE), false)
+      .catch(() => undefined);
     const sub = native.addListener("onLibraryChange", () => {
-      void fetchRecentPhotosLimit(recentsSnapshot.limit, false).catch(() => undefined);
+      void recentPhotosStore
+        .fetchLimit(mode, recentPhotosStore.read(mode).limit, false)
+        .catch(() => undefined);
     });
     return () => sub.remove();
-  }, [enabled]);
+  }, [enabled, mode]);
 
-  const photos = useMemo(() => {
-    if (!enabled) return EMPTY_PHOTOS;
-    if (includeVideos) return snapshot.photos;
-    return snapshot.photos.filter((photo) => photo.mediaType !== "video");
-  }, [enabled, includeVideos, snapshot.photos]);
+  const photos = useMemo(
+    () => (enabled ? snapshot.photos : EMPTY_PHOTOS),
+    [enabled, snapshot.photos],
+  );
 
   return {
     photos,
     loaded: enabled && snapshot.loaded,
     loadMore: () => {
-      if (!enabled || !snapshot.hasMore || snapshot.fetchingMore) return;
-      void fetchRecentPhotosLimit(snapshot.limit + PAGE_SIZE, true).catch(() => {
-        publishRecents({ ...recentsSnapshot, fetchingMore: false });
-      });
+      if (!enabled) return;
+      void recentPhotosStore.loadMore(mode).catch(() => undefined);
     },
   };
 }

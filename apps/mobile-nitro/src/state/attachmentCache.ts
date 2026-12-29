@@ -20,9 +20,11 @@ export const SavedDraftAttachment = Schema.Struct({
 /** Deletes the attachments' cached copies. */
 export function discardAttachmentFiles(attachments: ReadonlyArray<PickedAttachment>): void {
   for (const attachment of attachments) {
-    void t3Platform()
-      .removeCacheFiles(attachment.path)
-      .catch(() => undefined);
+    if (attachment.path !== "") {
+      void t3Platform()
+        .removeCacheFiles(attachment.path)
+        .catch(() => undefined);
+    }
     if (attachment.thumbnailPath !== "") {
       void t3Platform()
         .removeCacheFiles(attachment.thumbnailPath)

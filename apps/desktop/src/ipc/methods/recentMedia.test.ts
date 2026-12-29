@@ -9,6 +9,7 @@ import * as Path from "effect/Path";
 import {
   classifyRecentMediaFile,
   classifyRecentMediaImage,
+  readBoundedRegularFile,
   scanRecentMediaDirectories,
 } from "./recentMedia.ts";
 
@@ -119,5 +120,87 @@ describe("recentMedia", () => {
         expect(withVideos[0]?.mediaKind).toBe("video");
         expect(withVideos[0]?.source).toBe("screenshot");
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("rejects symlinks ending in .mp4 or .png at both scan and read time", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const scanDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-recent-symlink-scan-" });
+      const secretDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-recent-secret-" });
+
+      const secretFile = path.join(secretDir, "id_rsa");
+      const realVideo = path.join(scanDir, "real.mp4");
+      const videoLink = path.join(scanDir, "key.mp4");
+      const imageLink = path.join(scanDir, "key.png");
+
+      yield* fs.writeFile(secretFile, new TextEncoder().encode("PRIVATE-KEY"));
+      yield* fs.writeFile(realVideo, new Uint8Array([1, 2, 3, 4]));
+      yield* fs.symlink(secretFile, videoLink);
+      yield* fs.symlink(secretFile, imageLink);
+
+      const scanned = yield* scanRecentMediaDirectories(
+        [{ path: scanDir, source: "downloads" }],
+        10,
+        { includeVideos: true },
+      );
+      expect(scanned.map((item) => item.name)).toEqual(["real.mp4"]);
+
+      expect(yield* readBoundedRegularFile(videoLink, 1024, { expectedDir: scanDir })).toBeNull();
+      expect(yield* readBoundedRegularFile(imageLink, 1024, { expectedDir: scanDir })).toBeNull();
+      expect(yield* readBoundedRegularFile(realVideo, 1024, { expectedDir: scanDir })).toEqual(
+        new Uint8Array([1, 2, 3, 4]),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("rejects files that exceed or grow past the byte cap during read", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-recent-bounded-" });
+
+      const exact = path.join(dir, "exact.mp4");
+      const over = path.join(dir, "over.mp4");
+      const growing = path.join(dir, "growing.mp4");
+      yield* fs.writeFile(exact, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
+      yield* fs.writeFile(over, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9]));
+      yield* fs.writeFile(growing, new Uint8Array([1, 2, 3, 4]));
+
+      expect(yield* readBoundedRegularFile(exact, 8, { expectedDir: dir })).toEqual(
+        new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]),
+      );
+      expect(yield* readBoundedRegularFile(over, 8, { expectedDir: dir })).toBeNull();
+
+      // Simulate TOCTOU growth: fstat reports 4 bytes, but reading streams 10 bytes (> maxBytes 8).
+      const growingPayload = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      const baseFs = fs;
+      const growingFs: FileSystem.FileSystem = {
+        ...baseFs,
+        open: (filePath, options) =>
+          baseFs.open(filePath, options).pipe(
+            Effect.map((file) => {
+              let cursor = 0;
+              return {
+                ...file,
+                stat: file.stat,
+                read: (buffer) =>
+                  Effect.sync(() => {
+                    if (cursor >= growingPayload.length) return 0;
+                    const count = Math.min(buffer.length, growingPayload.length - cursor);
+                    buffer.set(growingPayload.subarray(cursor, cursor + count), 0);
+                    cursor += count;
+                    return count;
+                  }),
+              };
+            }),
+          ),
+      };
+
+      const grownRead = yield* readBoundedRegularFile(growing, 8, { expectedDir: dir }).pipe(
+        Effect.provideService(FileSystem.FileSystem, growingFs),
+      );
+      expect(grownRead).toBeNull();
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
