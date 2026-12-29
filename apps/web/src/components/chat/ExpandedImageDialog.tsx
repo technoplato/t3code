@@ -48,6 +48,7 @@ import { useOwnerWindow } from "../../lib/ownerWindow";
 interface ExpandedImageDialogProps {
   preview: ExpandedImagePreview;
   onClose: () => void;
+  onIndexChange?: ((index: number) => void) | undefined;
   onAttachFile?: AttachPreviewFile | undefined;
 }
 
@@ -142,10 +143,22 @@ function ExpandedVideo({ item }: { readonly item: ExpandedImageItem }) {
 export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   preview,
   onClose,
+  onIndexChange,
   onAttachFile,
 }: ExpandedImageDialogProps) {
   const gt = useGT();
-  const [imageOffset, setImageOffset] = useState(0);
+  const [indexSync, setIndexSync] = useState({
+    active: preview.index,
+    prop: preview.index,
+    reported: null as number | null,
+  });
+  if (preview.index !== indexSync.prop) {
+    setIndexSync({
+      active: preview.index === indexSync.reported ? indexSync.active : preview.index,
+      prop: preview.index,
+      reported: preview.index === indexSync.reported ? null : indexSync.reported,
+    });
+  }
   const [failedImageSrc, setFailedImageSrc] = useState<string | null>(null);
   const [accessibilityDetailsSrc, setAccessibilityDetailsSrc] = useState<string | null>(null);
   const zoomableImageRef = useRef<ZoomableImageHandle>(null);
@@ -176,8 +189,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const emptyAreaPressRef = useRef(false);
   const swipeStartRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const imageCount = preview.images.length;
-  const index =
-    imageCount > 0 ? (((preview.index + imageOffset) % imageCount) + imageCount) % imageCount : 0;
+  const index = imageCount > 0 ? ((indexSync.active % imageCount) + imageCount) % imageCount : 0;
   const previewItem = preview.images[index];
   const editedImage = editedImages[index];
   const item =
@@ -257,11 +269,22 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       if (editStatus.dirty) return;
       exitEdit();
     }
-    setImageOffset((current) => current + direction);
+    if (imageCount <= 1) return;
+    const nextIndex = (((index + direction) % imageCount) + imageCount) % imageCount;
+    setIndexSync((current) => ({
+      ...current,
+      active: nextIndex,
+      reported: nextIndex,
+    }));
+    onIndexChange?.(nextIndex);
   };
 
   const onTouchStart = (event: TouchEvent<HTMLDivElement>) => {
-    if (preview.images.length <= 1 || event.touches.length !== 1) {
+    if (
+      preview.images.length <= 1 ||
+      event.touches.length !== 1 ||
+      zoomableImageRef.current?.isZoomed()
+    ) {
       swipeStartRef.current = null;
       return;
     }
@@ -272,7 +295,14 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const onTouchEnd = (event: TouchEvent<HTMLDivElement>) => {
     const start = swipeStartRef.current;
     swipeStartRef.current = null;
-    if (!start || preview.images.length <= 1 || event.changedTouches.length === 0) return;
+    if (
+      !start ||
+      preview.images.length <= 1 ||
+      event.changedTouches.length === 0 ||
+      zoomableImageRef.current?.isZoomed()
+    ) {
+      return;
+    }
     const touch = event.changedTouches[0];
     if (!touch) return;
     const dx = touch.clientX - start.x;
@@ -305,7 +335,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   if (!item) return null;
   const isVideo = item.type === "video";
   const editTarget = editing && !isVideo ? item.edit : undefined;
-  const imageUnavailable = item.src === null || failedImageSrc === item.src;
+  const imageUnavailable = resolvedImageSrc === null || failedImageSrc === resolvedImageSrc;
   const openOriginalLink =
     item.originalUrl && resolveExternalWebLinkHost(item.originalUrl) !== null ? (
       <OpenMediaLink originalUrl={item.originalUrl} />

@@ -2,7 +2,7 @@ import { T, useGT } from "gt-react-native";
 
 import { Button } from "./Button";
 import * as Dialog from "./Dialog";
-import { createContext, useContext, useEffect, useEffectEvent } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useRef } from "react";
 import { Modal, View } from "react-native";
 import ImageViewing from "react-native-image-viewing";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -172,9 +172,9 @@ function DocumentPreview(props: {
   );
 }
 
-type ImagePreviewProps = Pick<FilePreviewViewerProps, "onAttachFile"> & {
+type ImagePreviewProps = Pick<FilePreviewViewerProps, "onAttachFile" | "onPageChange"> & {
   readonly source: FilePreviewImages;
-  readonly onRequestClose: () => void;
+  readonly onRequestClose: (finalIndex?: number) => void;
 };
 
 const ImagePreviewContext = createContext<ImagePreviewProps | null>(null);
@@ -189,17 +189,23 @@ function ImagePreviewPageHeader(header: { readonly imageIndex: number }) {
   const source = props.source.images[header.imageIndex];
   const gt = useGT();
   const insets = useSafeAreaInsets();
-  const mediaActions = useMediaActions(source?.actionsSource, props.onRequestClose, {
+  const closeCurrent = () => props.onRequestClose(header.imageIndex);
+  const mediaActions = useMediaActions(source?.actionsSource, closeCurrent, {
     keepSavingAfterClose: true,
     onAttachFile: props.onAttachFile,
   });
+  const baseTitle = source?.name ?? gt`Image`;
+  const title =
+    props.source.images.length > 1
+      ? `${baseTitle} (${header.imageIndex + 1}/${props.source.images.length})`
+      : baseTitle;
   return (
     <View className="bg-black/70" style={{ paddingTop: insets.top }}>
       <MediaPreviewHeader
-        title={source?.name ?? gt`Image`}
+        title={title}
         media={mediaActions}
         closeAccessibilityLabel={gt`Close image`}
-        onClose={props.onRequestClose}
+        onClose={closeCurrent}
       />
     </View>
   );
@@ -216,13 +222,18 @@ function imageViewingProps(source: FilePreviewImages) {
 }
 
 function ImagePreview(props: ImagePreviewProps) {
+  const currentIndexRef = useRef(props.source.selectedIndex);
   return (
     <ImagePreviewContext value={props}>
       <ImageViewing
         {...imageViewingProps(props.source)}
         visible
         presentationStyle="fullScreen"
-        onRequestClose={props.onRequestClose}
+        onImageIndexChange={(index) => {
+          currentIndexRef.current = index;
+          props.onPageChange?.(index);
+        }}
+        onRequestClose={() => props.onRequestClose(currentIndexRef.current)}
         swipeToCloseEnabled={false}
         doubleTapToZoomEnabled
         HeaderComponent={ImagePreviewHeader}
@@ -233,24 +244,28 @@ function ImagePreview(props: ImagePreviewProps) {
 
 function AndroidFilePreview(props: FilePreviewViewerProps) {
   const { source } = props;
+  const currentIndexRef = useRef(source.kind === "image" ? source.selectedIndex : 0);
   if (source.kind === "pdf") return <PdfDocumentPreview {...props} source={source} />;
   if (source.kind !== "image") return <DocumentPreview {...props} source={source} />;
-  const selected = source.images[source.selectedIndex]!;
-  const images = source.images.filter((image) => !image.failed);
-  const gallery = { ...source, images, selectedIndex: images.indexOf(selected) };
-  if (selected.actionsSource)
+  const selected = source.images[source.selectedIndex];
+  if (selected?.actionsSource)
     return (
       <ImagePreview
-        source={gallery}
+        source={source}
+        onPageChange={props.onPageChange}
         onRequestClose={props.onRequestClose}
         onAttachFile={props.onAttachFile}
       />
     );
   return (
     <ImageViewing
-      {...imageViewingProps(gallery)}
+      {...imageViewingProps(source)}
       visible
-      onRequestClose={props.onRequestClose}
+      onImageIndexChange={(index) => {
+        currentIndexRef.current = index;
+        props.onPageChange?.(index);
+      }}
+      onRequestClose={() => props.onRequestClose(currentIndexRef.current)}
       swipeToCloseEnabled={false}
       doubleTapToZoomEnabled
     />
@@ -259,5 +274,5 @@ function AndroidFilePreview(props: FilePreviewViewerProps) {
 
 /** Shows images, PDFs and documents full screen. */
 export function FilePreviewModal(props: FilePreviewModalProps) {
-  return <FilePreviewSession {...props} progressiveGallery={false} Viewer={AndroidFilePreview} />;
+  return <FilePreviewSession {...props} progressiveGallery Viewer={AndroidFilePreview} />;
 }

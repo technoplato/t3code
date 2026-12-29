@@ -6,8 +6,9 @@ import UIKit
 /// own pixels and sharpens when the original arrives, so a slow or failed load never holds it back.
 final class T3NativeImageViewer: NSObject {
   let identifier: String
-  private let completion: (Error?) -> Void
+  private let completion: (Int, Error?) -> Void
   private let onFinish: () -> Void
+  private let onPageChange: (Int) -> Void
   private weak var sources: T3PresentationSources?
   private let sourceIdentifiers: [String]
   private var titles: [String] = []
@@ -26,10 +27,12 @@ final class T3NativeImageViewer: NSObject {
   private var finished = false
 
   init(identifier: String, sources: T3PresentationSources, sourceIdentifiers: [String],
-       onFinish: @escaping () -> Void, completion: @escaping (Error?) -> Void) {
+       onPageChange: @escaping (Int) -> Void,
+       onFinish: @escaping () -> Void, completion: @escaping (Int, Error?) -> Void) {
     self.identifier = identifier
     self.sources = sources
     self.sourceIdentifiers = sourceIdentifiers
+    self.onPageChange = onPageChange
     self.onFinish = onFinish
     self.completion = completion
     super.init()
@@ -132,6 +135,7 @@ final class T3NativeImageViewer: NSObject {
     for (other, task) in decodes where !isNearCurrent(other) { task.cancel() }
     loadNearby()
     for near in files.indices where isNearCurrent(near) { decode(near) }
+    onPageChange(index)
   }
 
   private func loadNearby() {
@@ -194,7 +198,8 @@ final class T3NativeImageViewer: NSObject {
     for file in files.compactMap({ $0 }) { Self.remove(file) }
     files.removeAll()
     controller = nil
-    DispatchQueue.main.async { [completion] in completion(nil) }
+    let finalIndex = currentIndex
+    DispatchQueue.main.async { [completion] in completion(finalIndex, nil) }
     // After queueing the completion, so a new presentation JS starts on seeing this lands behind it.
     onFinish()
   }

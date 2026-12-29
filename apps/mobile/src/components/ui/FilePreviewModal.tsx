@@ -30,10 +30,14 @@ const NativeControls = requireNativeModule<{
     selectedIndex: number,
     sourceIdentifiers: readonly string[],
     identifier: string,
-  ): Promise<void>;
+  ): Promise<number | void>;
   updateFile(identifier: string, index: number, uri: string | null): Promise<void>;
   dismissFile(identifier: string): Promise<void>;
   isFilePreviewFinished(identifier: string): boolean;
+  addListener?: (
+    eventName: "filePreviewPageChange",
+    listener: (event: { readonly identifier: string; readonly index: number }) => void,
+  ) => { remove(): void };
 }>("T3NativeControls");
 
 // Null tells the viewer an image failed; undefined means its URL has not arrived yet.
@@ -47,7 +51,8 @@ function NativeFilePreview(props: FilePreviewViewerProps) {
   // Later URLs reach the native presentation through updateFile instead of presenting again.
   const [presented] = useState(props.source);
   const delivered = useRef<(string | null | undefined)[]>([]);
-  const onRequestClose = useEffectEvent(props.onRequestClose);
+  const onRequestClose = useEffectEvent((finalIndex?: number) => props.onRequestClose(finalIndex));
+  const onPageChange = useEffectEvent((index: number) => props.onPageChange?.(index));
   const onPresent = useEffectEvent((isFinished: () => boolean) => props.onPresent?.(isFinished));
   const onOpenError = useEffectEvent((error: unknown) => {
     if (props.onOpenError) props.onOpenError(error);
@@ -58,10 +63,20 @@ function NativeFilePreview(props: FilePreviewViewerProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- presents the native file preview and dismisses it on cleanup
   useEffect(() => {
     let canceled = false;
-    let presentation: Promise<void>;
+    let finalIndex: number | undefined;
+    let presentation: Promise<number | void>;
+    const pageSubscription =
+      presented.kind === "image"
+        ? NativeControls.addListener?.("filePreviewPageChange", (event) => {
+            if (canceled || event.identifier !== identifier) return;
+            finalIndex = event.index;
+            onPageChange(event.index);
+          })
+        : undefined;
     // Images hand over before every URL resolves; other files must download first so Quick Look can refuse them.
     if (presented.kind === "image") {
       const { images, selectedIndex } = presented;
+      finalIndex = selectedIndex;
       delivered.current = images.map((image) => image.uri);
       presentation = NativeControls.presentFiles(
         images.map((image) => image.uri ?? null),
@@ -85,14 +100,21 @@ function NativeFilePreview(props: FilePreviewViewerProps) {
     }
     onPresent(() => NativeControls.isFilePreviewFinished(identifier));
     void presentation
+      .then((resolvedIndex) => {
+        if (typeof resolvedIndex === "number") {
+          finalIndex = resolvedIndex;
+          if (!canceled) onPageChange(resolvedIndex);
+        }
+      })
       .catch((error: unknown) => {
         if (!canceled) onOpenError(error);
       })
       .finally(() => {
-        if (!canceled) onRequestClose();
+        if (!canceled) onRequestClose(finalIndex);
       });
     return () => {
       canceled = true;
+      pageSubscription?.remove();
       void NativeControls.dismissFile(identifier).catch(() => undefined);
     };
   }, [presented, identifier]);

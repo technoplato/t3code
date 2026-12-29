@@ -22,7 +22,7 @@ public final class T3NativeControlsModule: Module {
   @MainActor private static var consumedLaunchURL: String?
 
   public func definition() -> ModuleDefinition {
-    Events("videoPlaybackChange", "appIntentNavigate")
+    Events("videoPlaybackChange", "appIntentNavigate", "filePreviewPageChange")
     Constants {
       let sceneManifest =
         Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
@@ -135,6 +135,27 @@ public final class T3NativeControlsModule: Module {
       ViewName("TitleMenuTapArea")
     }
 
+    View(T3ImageGalleryView.self) {
+      ViewName("ImageGallery")
+      Events("onPageChange", "onTapPage")
+      Prop("urls") { (view: T3ImageGalleryView, value: [String]) in
+        view.presentationSources = self.presentationSources
+        view.urls = value
+      }
+      Prop("names") { (view: T3ImageGalleryView, value: [String]) in
+        view.presentationSources = self.presentationSources
+        view.names = value
+      }
+      Prop("sourceIdentifiers") { (view: T3ImageGalleryView, value: [String]) in
+        view.presentationSources = self.presentationSources
+        view.sourceIdentifiers = value
+      }
+      Prop("selectedIndex") { (view: T3ImageGalleryView, value: Int) in
+        view.presentationSources = self.presentationSources
+        view.selectedIndex = value
+      }
+    }
+
     AsyncFunction("generateDpopKey") { T3DpopKeys.generate() }
 
     AsyncFunction("dpopKeyMatches") { (privateKey: Data, publicKey: Data) in
@@ -171,26 +192,16 @@ public final class T3NativeControlsModule: Module {
 
     // A nil URL is still resolving in JS and arrives later through updateFile.
     AsyncFunction("presentFiles") { (urls: [URL?], titles: [String], selectedIndex: Int, sourceIdentifiers: [String], identifier: String, promise: Promise) in
-      guard !urls.isEmpty, urls.count == titles.count, urls.count == sourceIdentifiers.count,
-        urls.indices.contains(selectedIndex)
-      else {
-        throw URLError(.badURL)
-      }
-      // A viewer still animating closed must not block the next one, as Quick Look's error alert did.
-      self.imageViewer?.finishImmediately()
-      guard self.filePresentation == nil, self.videoPresentation == nil,
-        let presenter = self.appContext?.utilities?.currentViewController()
-      else { throw URLError(.cannotLoadFromNetwork) }
-      let viewer = T3NativeImageViewer(
-        identifier: identifier, sources: self.presentationSources, sourceIdentifiers: sourceIdentifiers,
-        onFinish: { [weak self] in self?.setFinishedFilePreview(identifier) },
-        completion: { [weak self] error in
-          if self?.imageViewer?.identifier == identifier { self?.imageViewer = nil }
-          if let error { promise.reject(error) } else { promise.resolve(nil) }
-        }
+      try self.presentFiles(
+        FileGalleryPresentationRequest(
+          urls: urls,
+          titles: titles,
+          selectedIndex: selectedIndex,
+          sourceIdentifiers: sourceIdentifiers,
+          identifier: identifier
+        ),
+        promise: promise
       )
-      self.imageViewer = viewer
-      viewer.present(urls: urls, titles: titles, selectedIndex: selectedIndex, from: presenter)
     }.runOnQueue(.main)
 
     // A tap can reach JS before the old viewer's close does; this tells it whether that viewer is gone.
@@ -210,13 +221,11 @@ public final class T3NativeControlsModule: Module {
         if let rawList = env["T3CODE_BOOTSTRAP_PAIRING_URLS"]?.trimmingCharacters(in: .whitespacesAndNewlines),
           !rawList.isEmpty,
           let data = rawList.data(using: .utf8),
-          let decoded = try? JSONSerialization.jsonObject(with: data) as? [String]
-        {
+          let decoded = try? JSONSerialization.jsonObject(with: data) as? [String] {
           urls.append(contentsOf: decoded)
         }
         if let single = env["T3CODE_BOOTSTRAP_PAIRING_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-          !single.isEmpty
-        {
+          !single.isEmpty {
           urls.append(single)
         }
         return urls
@@ -521,6 +530,49 @@ public final class T3NativeControlsModule: Module {
 
   private func setFinishedFilePreview(_ identifier: String) {
     filePreviewActivity.withLock { finishedFilePreview = identifier }
+  }
+
+  private struct FileGalleryPresentationRequest {
+    let urls: [URL?]
+    let titles: [String]
+    let selectedIndex: Int
+    let sourceIdentifiers: [String]
+    let identifier: String
+  }
+
+  private func presentFiles(_ request: FileGalleryPresentationRequest, promise: Promise) throws {
+    let urls = request.urls
+    let titles = request.titles
+    let selectedIndex = request.selectedIndex
+    let sourceIdentifiers = request.sourceIdentifiers
+    let identifier = request.identifier
+    guard !urls.isEmpty, urls.count == titles.count, urls.count == sourceIdentifiers.count,
+      urls.indices.contains(selectedIndex)
+    else {
+      throw URLError(.badURL)
+    }
+    // A viewer still animating closed must not block the next one, as Quick Look's error alert did.
+    imageViewer?.finishImmediately()
+    guard filePresentation == nil, videoPresentation == nil,
+      let presenter = appContext?.utilities?.currentViewController()
+    else {
+      throw URLError(.cannotLoadFromNetwork)
+    }
+    let viewer = T3NativeImageViewer(
+      identifier: identifier,
+      sources: presentationSources,
+      sourceIdentifiers: sourceIdentifiers,
+      onPageChange: { [weak self] index in
+        self?.sendEvent("filePreviewPageChange", ["identifier": identifier, "index": index])
+      },
+      onFinish: { [weak self] in self?.setFinishedFilePreview(identifier) },
+      completion: { [weak self] finalIndex, error in
+        if self?.imageViewer?.identifier == identifier { self?.imageViewer = nil }
+        if let error { promise.reject(error) } else { promise.resolve(finalIndex) }
+      }
+    )
+    imageViewer = viewer
+    viewer.present(urls: urls, titles: titles, selectedIndex: selectedIndex, from: presenter)
   }
 
   private func presentFile(_ file: T3NativeFilePresentation, url: URL, title: String, webLink: Bool) {

@@ -1,9 +1,20 @@
 import { useMessages, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { MaximizeIcon, MinusIcon, PlusIcon, ScanIcon } from "lucide-react";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  MaximizeIcon,
+  MinusIcon,
+  PlusIcon,
+  ScanIcon,
+} from "lucide-react";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
+import type { ExpandedImageItem } from "~/components/chat/ExpandedImagePreview";
+import { Spinner } from "~/components/ui/spinner";
+import { isContextMenuOpen } from "~/contextMenuFallback";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { observeResize } from "~/lib/observeResize";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { useNativeMediaDrag } from "~/useNativeMediaDrag";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
@@ -13,28 +24,71 @@ import { previewErrorText } from "./previewFailureMessages";
 
 const MIN_ZOOM = 0.05;
 
+export interface SiblingImageNavigation {
+  readonly index: number;
+  readonly count: number;
+  readonly onNavigate: (index: number) => void;
+  readonly expandedItems: readonly ExpandedImageItem[];
+}
+
+function isEditableOrTreeTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  ) {
+    return true;
+  }
+  return Boolean(
+    target.closest(
+      'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="textbox"], [role="combobox"], [role="searchbox"], [data-file-browser-panel], .cm-editor',
+    ),
+  );
+}
+
 export default function PreviewImageContent(props: {
-  readonly src: string;
+  readonly src: string | null;
   readonly name: string;
   readonly mimeType?: string;
+  readonly loading?: boolean;
+  readonly loadError?: string | null;
   readonly onError?: (message: string) => void;
   readonly isLocalFile?: boolean;
+  readonly siblingNav?: SiblingImageNavigation | undefined;
 }) {
   const m = useMessages();
   const gt = useGT();
+  const ownerWindow = useOwnerWindow();
   const sizeFormat = new Intl.NumberFormat(useFormattingLocale());
+  const [trackedSrc, setTrackedSrc] = useState(props.src);
   const [error, setError] = useState<string | null>(null);
   const [downloadTooLarge, setDownloadTooLarge] = useState<PreviewFailure | null>(null);
   const [loadAnyway, setLoadAnyway] = useState(false);
-  const allowLargeFile = props.isLocalFile === true || loadAnyway || props.src.startsWith("blob:");
   const [expanded, setExpanded] = useState(false);
-  const [natural, setNatural] = useState({ width: 0, height: 0, src: props.src });
+  const [natural, setNatural] = useState({ width: 0, height: 0, src: props.src ?? "" });
   const [viewport, setViewport] = useState<{ width: number; height: number } | null>(null);
   const [zoom, setZoom] = useState<number | null>(null);
+
+  if (trackedSrc !== props.src) {
+    setTrackedSrc(props.src);
+    setError(null);
+    setDownloadTooLarge(null);
+    setLoadAnyway(false);
+    setZoom(null);
+    setNatural({ width: 0, height: 0, src: props.src ?? "" });
+  }
+
+  const allowLargeFile =
+    props.isLocalFile === true || loadAnyway || (props.src?.startsWith("blob:") ?? false);
+  const rootRef = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const activeError = props.loadError ?? error;
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the image viewport before paint and observe resizes to keep fit-to-view scaling accurate.
   useLayoutEffect(() => {
-    if (error) return;
+    if (activeError || props.src === null) return;
     const node = ref.current;
     if (!node) return;
     // clientWidth rounds a fractional pane size up, and an image fitted to it overflows the pane.
@@ -48,7 +102,8 @@ export default function PreviewImageContent(props: {
     };
     update();
     return observeResize(node, update);
-  }, [error]);
+  }, [activeError, props.src]);
+
   const fit =
     natural.width && viewport
       ? Math.min(
@@ -84,7 +139,7 @@ export default function PreviewImageContent(props: {
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- React wheel listeners are passive and React has no gesture events, so only native listeners can stop a pinch from zooming the page.
   useEffect(() => {
-    if (error) return;
+    if (activeError || props.src === null) return;
     const node = ref.current;
     if (!node) return;
     const onWheel = (event: WheelEvent) => wheelZoom(event);
@@ -97,18 +152,107 @@ export default function PreviewImageContent(props: {
       node.removeEventListener("gesturestart", onGesture);
       node.removeEventListener("gesturechange", onGesture);
     };
-  }, [error]);
+  }, [activeError, props.src]);
+
+  const siblingNav = props.siblingNav;
+  const hasSiblings = siblingNav !== undefined && siblingNav.count > 1;
+
+  const handleSiblingKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      !hasSiblings ||
+      expanded ||
+      event.defaultPrevented ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey ||
+      isContextMenuOpen()
+    ) {
+      return;
+    }
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const root = rootRef.current;
+    if (!root || root.getClientRects().length === 0) return;
+    const target = event.target ?? ownerWindow.document.activeElement;
+    if (isEditableOrTreeTarget(target)) return;
+    if (target instanceof Element) {
+      const overlay = target.closest(
+        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+      );
+      if (overlay) {
+        const role = overlay.getAttribute("role");
+        if (role === "menu" || role === "listbox" || !overlay.contains(root)) return;
+      }
+    }
+    // Preserve horizontal arrow scrolling whenever the image is zoomed wider than its viewport.
+    const scroller = ref.current;
+    if (scroller && scroller.scrollWidth > scroller.clientWidth + 1) return;
+
+    if (event.key === "ArrowLeft" && siblingNav.index > 0) {
+      event.preventDefault();
+      siblingNav.onNavigate(siblingNav.index - 1);
+    } else if (event.key === "ArrowRight" && siblingNav.index < siblingNav.count - 1) {
+      event.preventDefault();
+      siblingNav.onNavigate(siblingNav.index + 1);
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to ArrowLeft/ArrowRight on the preview window for sibling image paging
+  useEffect(() => {
+    if (!hasSiblings || expanded) return;
+    const onKeyDown = (event: KeyboardEvent) => handleSiblingKeyDown(event);
+    ownerWindow.addEventListener("keydown", onKeyDown);
+    return () => ownerWindow.removeEventListener("keydown", onKeyDown);
+  }, [expanded, hasSiblings, ownerWindow]);
+
   const dragProps = useNativeMediaDrag({
-    url: props.src,
+    url: props.src ?? "",
     filename: props.name,
     mimeType: props.mimeType,
-    enabled: !error,
+    enabled: !activeError && props.src !== null,
   });
-  if (error)
+
+  const expandedItems: ExpandedImageItem[] =
+    siblingNav && siblingNav.expandedItems.length > 0
+      ? siblingNav.expandedItems.map((item, index) =>
+          index === siblingNav.index && natural.src
+            ? {
+                ...item,
+                src: natural.src,
+                ...(item.actionsSource
+                  ? {
+                      actionsSource: {
+                        ...item.actionsSource,
+                        copyImageSrc: natural.src,
+                      },
+                    }
+                  : {}),
+              }
+            : item,
+        )
+      : [
+          {
+            src: natural.src,
+            name: props.name,
+            ...(props.mimeType ? { mimeType: props.mimeType } : {}),
+            actionsSource: {
+              kind: "image",
+              name: props.name,
+              src: props.src,
+              copyImageSrc: natural.src,
+            },
+          },
+        ];
+
+  if (activeError && !hasSiblings) {
     return (
       <FileSurfaceFailure
-        message={error}
-        downloadSize={{ src: props.src, sizeBytes: downloadTooLarge?.sizeBytes }}
+        message={activeError}
+        downloadSize={
+          props.src !== null
+            ? { src: props.src, sizeBytes: downloadTooLarge?.sizeBytes }
+            : undefined
+        }
         onLoadAnyway={
           downloadTooLarge && !allowLargeFile
             ? () => {
@@ -120,14 +264,45 @@ export default function PreviewImageContent(props: {
         }
       />
     );
+  }
+
   return (
-    <>
+    <div ref={rootRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
       <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-1 text-xs text-muted-foreground">
-        <span className="tabular-nums">
-          {natural.width
-            ? `${sizeFormat.format(natural.width)} × ${sizeFormat.format(natural.height)}`
-            : gt`Loading image…`}
-        </span>
+        <div className="flex items-center gap-2">
+          {hasSiblings ? (
+            <div className="flex items-center gap-1">
+              <FileSurfaceAction
+                label={gt`Previous image`}
+                disabled={siblingNav.index <= 0}
+                onPress={() => siblingNav.onNavigate(siblingNav.index - 1)}
+              >
+                <ChevronLeftIcon className="size-3.5" />
+              </FileSurfaceAction>
+              <span
+                className="min-w-11 text-center tabular-nums"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                {`${siblingNav.index + 1} / ${siblingNav.count}`}
+              </span>
+              <FileSurfaceAction
+                label={gt`Next image`}
+                disabled={siblingNav.index >= siblingNav.count - 1}
+                onPress={() => siblingNav.onNavigate(siblingNav.index + 1)}
+              >
+                <ChevronRightIcon className="size-3.5" />
+              </FileSurfaceAction>
+            </div>
+          ) : null}
+          <span className="tabular-nums">
+            {activeError
+              ? props.name
+              : natural.width
+                ? `${sizeFormat.format(natural.width)} × ${sizeFormat.format(natural.height)}`
+                : gt`Loading image…`}
+          </span>
+        </div>
         <div className="flex flex-wrap items-center gap-1">
           <FileSurfaceAction
             label={gt`Zoom out`}
@@ -160,83 +335,97 @@ export default function PreviewImageContent(props: {
           </FileSurfaceAction>
         </div>
       </div>
-      <div ref={ref} className="min-h-0 flex-1 overflow-auto">
-        <div
-          className="flex min-h-full min-w-full items-center justify-center p-4"
-          style={{
-            width: natural.width ? natural.width * scale + 32 : undefined,
-            height: natural.height ? natural.height * scale + 32 : undefined,
-          }}
-        >
-          <button
-            type="button"
-            aria-label={gt`Zoom ${{ name: props.name }}`}
-            className="shrink-0 cursor-zoom-in"
-            onClick={() => setExpanded(true)}
-          >
-            <AttachmentImage
-              ref={cancelDetachedImage}
-              name={props.name}
-              mimeType={props.mimeType}
-              // A discarded render never mounts, so it cannot cancel a download it started.
-              src={viewport ? props.src : undefined}
-              allowLargeFile={allowLargeFile}
-              alt={props.name}
-              draggable={dragProps.draggable}
-              onPointerDown={dragProps.onPointerDown}
-              onDragStart={dragProps.onDragStart}
-              className="block max-w-none"
-              // A cached image has its natural size before onLoad runs, so it stays at 0x0 until the
-              // fit scale is known instead of painting at full size for a frame.
-              style={
-                natural.width
-                  ? { width: natural.width * scale, height: natural.height * scale }
-                  : { width: 0, height: 0 }
-              }
-              onLoad={(event) =>
-                setNatural({
-                  width: event.currentTarget.naturalWidth,
-                  height: event.currentTarget.naturalHeight,
-                  src: event.currentTarget.currentSrc,
-                })
-              }
-              onError={() => {
-                const message = gt`Unable to load image.`;
-                setError(message);
-                props.onError?.(message);
-              }}
-              onDecodeError={(cause) => {
-                const tooLarge = previewDownloadFailure(cause);
-                const message = previewErrorText(cause, gt`Unable to load image.`, m);
-                setDownloadTooLarge(tooLarge);
-                setError(message);
-                if (!tooLarge) props.onError?.(message);
-              }}
-            />
-          </button>
+      {activeError ? (
+        <FileSurfaceFailure
+          message={activeError}
+          downloadSize={
+            props.src !== null
+              ? { src: props.src, sizeBytes: downloadTooLarge?.sizeBytes }
+              : undefined
+          }
+          onLoadAnyway={
+            downloadTooLarge && !allowLargeFile
+              ? () => {
+                  setError(null);
+                  setDownloadTooLarge(null);
+                  setLoadAnyway(true);
+                }
+              : undefined
+          }
+        />
+      ) : props.loading || props.src === null ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
+          <Spinner size="lg" />
         </div>
-      </div>
+      ) : (
+        <div ref={ref} className="min-h-0 flex-1 overflow-auto">
+          <div
+            className="flex min-h-full min-w-full items-center justify-center p-4"
+            style={{
+              width: natural.width ? natural.width * scale + 32 : undefined,
+              height: natural.height ? natural.height * scale + 32 : undefined,
+            }}
+          >
+            <button
+              type="button"
+              aria-label={gt`Zoom ${{ name: props.name }}`}
+              className="shrink-0 cursor-zoom-in"
+              onClick={() => setExpanded(true)}
+            >
+              <AttachmentImage
+                key={props.src}
+                ref={cancelDetachedImage}
+                name={props.name}
+                mimeType={props.mimeType}
+                // A discarded render never mounts, so it cannot cancel a download it started.
+                src={viewport ? props.src : undefined}
+                allowLargeFile={allowLargeFile}
+                alt={props.name}
+                draggable={dragProps.draggable}
+                onPointerDown={dragProps.onPointerDown}
+                onDragStart={dragProps.onDragStart}
+                className="block max-w-none"
+                // A cached image has its natural size before onLoad runs, so it stays at 0x0 until the
+                // fit scale is known instead of painting at full size for a frame.
+                style={
+                  natural.width
+                    ? { width: natural.width * scale, height: natural.height * scale }
+                    : { width: 0, height: 0 }
+                }
+                onLoad={(event) =>
+                  setNatural({
+                    width: event.currentTarget.naturalWidth,
+                    height: event.currentTarget.naturalHeight,
+                    src: event.currentTarget.currentSrc,
+                  })
+                }
+                onError={() => {
+                  const message = gt`Unable to load image.`;
+                  setError(message);
+                  props.onError?.(message);
+                }}
+                onDecodeError={(cause) => {
+                  const tooLarge = previewDownloadFailure(cause);
+                  const message = previewErrorText(cause, gt`Unable to load image.`, m);
+                  setDownloadTooLarge(tooLarge);
+                  setError(message);
+                  if (!tooLarge) props.onError?.(message);
+                }}
+              />
+            </button>
+          </div>
+        </div>
+      )}
       {expanded ? (
         <ExpandedImageDialog
           preview={{
-            images: [
-              {
-                src: natural.src,
-                name: props.name,
-                ...(props.mimeType ? { mimeType: props.mimeType } : {}),
-                actionsSource: {
-                  kind: "image",
-                  name: props.name,
-                  src: props.src,
-                  copyImageSrc: natural.src,
-                },
-              },
-            ],
-            index: 0,
+            images: expandedItems,
+            index: siblingNav ? siblingNav.index : 0,
           }}
+          onIndexChange={siblingNav?.onNavigate}
           onClose={() => setExpanded(false)}
         />
       ) : null}
-    </>
+    </div>
   );
 }

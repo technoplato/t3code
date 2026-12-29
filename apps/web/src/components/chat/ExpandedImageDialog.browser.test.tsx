@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
@@ -443,5 +443,70 @@ describe("ExpandedImageDialog", () => {
     const modKey = isMacPlatform(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
     await press("z", modKey);
     expect(overlay.querySelector("text")).toBeNull();
+  });
+
+  it("syncs controlled index changes without double-advancing and blocks touch swipe while zoomed", async () => {
+    const makePng = (width: number, height: number) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      return canvas.toDataURL("image/png");
+    };
+    const images = [
+      { src: makePng(200, 140), name: "one.png", mimeType: "image/png" },
+      { src: makePng(200, 140), name: "two.png", mimeType: "image/png" },
+      { src: makePng(200, 140), name: "three.png", mimeType: "image/png" },
+    ];
+    const onIndexChange = vi.fn();
+
+    function ControlledDialog() {
+      const [index, setIndex] = useState(0);
+      return (
+        <ExpandedImageDialog
+          preview={{ images, index }}
+          onIndexChange={(next) => {
+            onIndexChange(next);
+            setIndex(next);
+          }}
+          onClose={vi.fn()}
+        />
+      );
+    }
+
+    await using _screen = await render(<ControlledDialog />, { router: false });
+    await expect.element(page.getByText("one.png (1/3)")).toBeVisible();
+
+    // Advancing once updates controlled parent state to 1 without double-advancing to 2.
+    await userEvent.click(page.getByRole("button", { name: "Next media" }));
+    expect(onIndexChange).toHaveBeenCalledTimes(1);
+    expect(onIndexChange).toHaveBeenLastCalledWith(1);
+    await expect.element(page.getByText("two.png (2/3)")).toBeVisible();
+
+    // Zooming in locks touch swipe so panning never accidentally advances slides.
+    const zoomRegion = page.getByRole("region", { name: "two.png, zoomable image" });
+    await userEvent.click(zoomRegion);
+    await expect.element(page.getByText("200% zoom")).toBeVisible();
+
+    const popup = zoomRegion.element().closest('[role="dialog"]')!;
+    const touch = (x: number, y: number) =>
+      new Touch({ identifier: 1, target: popup, clientX: x, clientY: y });
+    await act(async () => {
+      popup.dispatchEvent(
+        new TouchEvent("touchstart", {
+          bubbles: true,
+          cancelable: true,
+          touches: [touch(240, 180)],
+        }),
+      );
+      popup.dispatchEvent(
+        new TouchEvent("touchend", {
+          bubbles: true,
+          cancelable: true,
+          changedTouches: [touch(80, 180)],
+        }),
+      );
+    });
+    expect(onIndexChange).toHaveBeenCalledTimes(1);
+    await expect.element(page.getByText("two.png (2/3)")).toBeVisible();
   });
 });

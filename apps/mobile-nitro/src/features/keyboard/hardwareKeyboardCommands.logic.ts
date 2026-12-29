@@ -22,6 +22,8 @@ export type HardwareKeyboardCommand =
   | "toggleSidebar"
   | "toggleInspector"
   | "cycleHost"
+  | "previousImage"
+  | "nextImage"
   // Native key capture reports the jump modifier held alone, and let go.
   | "threadJumpHold"
   | "threadJumpRelease";

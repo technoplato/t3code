@@ -6,7 +6,8 @@ import {
 import * as Schema from "effect/Schema";
 import { type M, getMessages, useMessages, msg, useGT } from "gt-react-native";
 import * as Dialog from "./Dialog";
-import { useContext, useEffect, useEffectEvent, useState, type ComponentType } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState, type ComponentType } from "react";
+import { windowedIndices } from "@t3tools/client-runtime/sibling-files";
 
 import { loadLocalAttachmentPreview } from "../../lib/localAttachmentPreview";
 import {
@@ -117,7 +118,8 @@ function pdfActionsSource(item: FilePreviewItem): MediaActionsSource {
 function ResolvedFilePreview(
   props: FilePreviewSessionOptions & {
     readonly source: FilePreviewSource;
-    readonly onRequestClose: () => void;
+    readonly onRequestClose: (finalIndex?: number) => void;
+    readonly onPageChange?: (index: number) => void;
     readonly onOpenError?: (error: unknown) => void;
     readonly onPresent: (isFinished: () => boolean) => void;
     readonly onAttachFile?: FilePreviewModalProps["onAttachFile"];
@@ -130,35 +132,83 @@ function ResolvedFilePreview(
   // Freeze the group at opening; streaming messages and URL refreshes must not reopen the viewer.
   const [items] = useState(() => filePreviewGallery(props.source, []));
   const selectedKey = filePreviewKey(props.source);
-  const selectedIndex = items.findIndex((item) => filePreviewKey(item) === selectedKey);
+  const selectedIndex = Math.max(
+    0,
+    items.findIndex((item) => filePreviewKey(item) === selectedKey),
+  );
+  const [activeIndex, setActiveIndex] = useState(selectedIndex);
   // Undefined while resolving, null once it cannot be.
   const [uris, setUris] = useState<readonly (string | null | undefined)[]>(() =>
     items.map((item) => ("uri" in item ? item.uri : undefined)),
   );
+  const inFlightRef = useRef(new Map<number, AbortController>());
+  const settledRef = useRef(
+    new Set<number>(items.flatMap((item, index) => ("uri" in item ? [index] : []))),
+  );
+  const leasesRef = useRef<(() => void)[]>([]);
+  const mountedRef = useRef(true);
   const onResolutionError = useEffectEvent((error: PreviewResolutionError) => {
     if (props.onOpenError) props.onOpenError(error.cause);
     else Dialog.alert(gt`Could not open preview`, error.fallbackMessage);
     props.onRequestClose();
   });
-  // Resolves once per presentation and holds local file leases until it closes.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves preview files and holds their local file leases until the preview closes
+  // Clean up all in-flight resolutions and local file leases only when the preview closes.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds local preview file leases until the presentation closes
   useEffect(() => {
-    const controller = new AbortController();
-    const leases: (() => void)[] = [];
+    mountedRef.current = true;
+    const inFlight = inFlightRef.current;
+    const leases = leasesRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const controller of inFlight.values()) controller.abort();
+      inFlight.clear();
+      for (const dispose of leases) dispose();
+      leases.length = 0;
+    };
+  }, []);
+  // Sliding-window URL minting: resolve only indices within ±2 of activeIndex so 100+ image folders
+  // never fire an RPC storm up front.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves preview URLs lazily for the active ±2 window and cancels out-of-window requests
+  useEffect(() => {
+    const windowIndices = windowedIndices(activeIndex, items.length, 2);
+    const windowSet = new Set(windowIndices);
+    const inFlight = inFlightRef.current;
+    for (const [index, controller] of inFlight) {
+      if (!windowSet.has(index)) {
+        controller.abort();
+        inFlight.delete(index);
+      }
+    }
     const settle = (index: number, uri: string | null) =>
       setUris((current) => current.map((value, at) => (at === index ? uri : value)));
-    items.forEach((item, index) => {
-      if ("uri" in item) return;
+    for (const index of windowIndices) {
+      const item = items[index];
+      if (!item || "uri" in item || settledRef.current.has(index) || inFlight.has(index)) {
+        continue;
+      }
+      const controller = new AbortController();
+      inFlight.set(index, controller);
       void resolvePreviewUri(item, controller.signal).then(
         (resolved) => {
-          if (controller.signal.aborted) return resolved?.dispose?.();
-          if (resolved?.dispose) leases.push(resolved.dispose);
+          inFlight.delete(index);
+          if (!mountedRef.current || controller.signal.aborted) {
+            resolved?.dispose?.();
+            return;
+          }
+          if (resolved?.dispose) leasesRef.current.push(resolved.dispose);
+          settledRef.current.add(index);
           settle(index, resolved?.uri ?? null);
         },
         (error: unknown) => {
-          if (controller.signal.aborted) return;
-          if (index !== selectedIndex) return settle(index, null);
-          controller.abort();
+          inFlight.delete(index);
+          if (!mountedRef.current || controller.signal.aborted) return;
+          if (index !== selectedIndex) {
+            settledRef.current.add(index);
+            settle(index, null);
+            return;
+          }
+          for (const other of inFlight.values()) other.abort();
+          inFlight.clear();
           onResolutionError(
             isPreviewResolutionError(error)
               ? error
@@ -169,16 +219,15 @@ function ResolvedFilePreview(
           );
         },
       );
-    });
-    return () => {
-      controller.abort();
-      for (const dispose of leases) dispose();
-    };
-  }, [items, selectedIndex]);
+    }
+  }, [activeIndex, items, selectedIndex]);
   const selected = { ...items[selectedIndex]!, name: filePreviewName(items[selectedIndex]!) };
   if (selected.kind === "image") {
-    // A viewer that resets image gestures when its sources change waits for every image.
-    if (!progressiveGallery && uris.some((uri) => uri === undefined)) return null;
+    const initialWindow = windowedIndices(selectedIndex, items.length, 2);
+    // A viewer that resets image gestures when its sources change waits for the initial window.
+    if (!progressiveGallery && initialWindow.some((index) => uris[index] === undefined)) {
+      return null;
+    }
     const images = items.map((item, index) => {
       const uri = uris[index];
       return {
@@ -191,7 +240,13 @@ function ResolvedFilePreview(
     return (
       <Viewer
         source={{ kind: "image", images, selectedIndex }}
-        onRequestClose={props.onRequestClose}
+        onRequestClose={(finalIndex) => props.onRequestClose(finalIndex ?? activeIndex)}
+        onPageChange={(nextIndex) => {
+          if (nextIndex >= 0 && nextIndex < items.length) {
+            setActiveIndex(nextIndex);
+            props.onPageChange?.(nextIndex);
+          }
+        }}
         onAttachFile={props.onAttachFile}
         onPresent={props.onPresent}
         {...(props.onOpenError ? { onOpenError: props.onOpenError } : {})}
@@ -301,6 +356,7 @@ export function FilePreviewSession(props: FilePreviewModalProps & FilePreviewSes
       Viewer={props.Viewer}
       onAttachFile={props.onAttachFile}
       onPresent={onPresent}
+      {...(props.onPageChange ? { onPageChange: props.onPageChange } : {})}
       {...(props.onOpenError ? { onOpenError: props.onOpenError } : {})}
     />
   );

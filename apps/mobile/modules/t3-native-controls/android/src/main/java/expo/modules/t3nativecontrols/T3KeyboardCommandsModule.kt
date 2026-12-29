@@ -3,6 +3,7 @@ package expo.modules.t3nativecontrols
 import android.content.Context
 import android.view.KeyEvent
 import android.view.Window
+import android.widget.EditText
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -79,7 +80,12 @@ class T3KeyboardCommandsView(
 
   private fun commandFor(event: KeyEvent): String? {
     val pressed = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
-    if (!pressed || !event.isCtrlPressed || event.isAltPressed) return null
+    if (!pressed || event.isAltPressed) return null
+    if (!event.isCtrlPressed && !event.isMetaPressed && !event.isShiftPressed) {
+      if (appContext.currentActivity?.currentFocus is EditText) return null
+      return PLAIN_COMMANDS[event.keyCode]
+    }
+    if (!event.isCtrlPressed) return null
     if (event.isShiftPressed) return CTRL_SHIFT_COMMANDS[event.keyCode]
     if (event.keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9) {
       return "thread.jump.${event.keyCode - KeyEvent.KEYCODE_1 + 1}"
@@ -88,6 +94,11 @@ class T3KeyboardCommandsView(
   }
 
   private companion object {
+    val PLAIN_COMMANDS =
+      mapOf(
+        KeyEvent.KEYCODE_DPAD_LEFT to "previousImage",
+        KeyEvent.KEYCODE_DPAD_RIGHT to "nextImage"
+      )
     val CTRL_SHIFT_COMMANDS =
       mapOf(
         KeyEvent.KEYCODE_C to "copyThreadReference",

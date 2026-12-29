@@ -1,6 +1,6 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { cdp } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import "~/index.css";
@@ -187,4 +187,80 @@ it("keeps a fit below the manual minimum when pinching out", async () => {
   }
   await expect.element(screen.getByText("5%")).toBeVisible();
   expect(image.getBoundingClientRect().width).toBeCloseTo(1000);
+});
+
+it("pages sibling images via toolbar, keyboard arrows (guarded on inputs and zoom), and synced fullscreen", async () => {
+  const host = document.createElement("div");
+  host.style.cssText = "display:flex;flex-direction:column;width:500px;height:600px";
+  const slides = [
+    { name: "shot-1.png", src: png(320, 200) },
+    { name: "shot-2.png", src: png(480, 240) },
+    { name: "shot-3.png", src: png(360, 220) },
+  ];
+
+  function Harness() {
+    const [index, setIndex] = useState(0);
+    const current = slides[index]!;
+    return (
+      <>
+        <input aria-label="Filter input" />
+        <PreviewImageContent
+          src={current.src}
+          name={current.name}
+          mimeType="image/png"
+          siblingNav={{
+            index,
+            count: slides.length,
+            onNavigate: setIndex,
+            expandedItems: slides.map((slide) => ({
+              src: slide.src,
+              name: slide.name,
+              mimeType: "image/png",
+            })),
+          }}
+        />
+      </>
+    );
+  }
+
+  await using screen = await render(<Harness />, { container: host });
+
+  await expect.element(screen.getByText("1 / 3")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Previous image" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Next image" })).toBeEnabled();
+
+  // Toolbar next button advances to 2 / 3.
+  await userEvent.click(screen.getByRole("button", { name: "Next image" }));
+  await expect.element(screen.getByText("2 / 3")).toBeVisible();
+
+  // Keyboard ArrowRight does NOT hijack focus inside an input.
+  const input = screen.getByRole("textbox", { name: "Filter input" });
+  await userEvent.click(input);
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(screen.getByText("2 / 3")).toBeVisible();
+
+  // Clicking the image toolbar/preview allows ArrowRight and ArrowLeft paging.
+  await userEvent.click(screen.getByRole("button", { name: "Fit image" }));
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(screen.getByText("3 / 3")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Next image" })).toBeDisabled();
+
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(screen.getByText("2 / 3")).toBeVisible();
+
+  // Zooming wider than the viewport guards ArrowRight so horizontal panning is preserved.
+  await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+  await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+  await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(screen.getByText("2 / 3")).toBeVisible();
+
+  // Returning to fit and opening fullscreen syncs navigation back to inline without double-advance.
+  await userEvent.click(screen.getByRole("button", { name: "Fit image" }));
+  await userEvent.click(screen.getByRole("button", { name: "Zoom shot-2.png" }));
+  await expect.element(page.getByText("shot-2.png (2/3)")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Next media" }));
+  await expect.element(page.getByText("shot-3.png (3/3)")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Close image preview" }));
+  await expect.element(screen.getByText("3 / 3")).toBeVisible();
 });

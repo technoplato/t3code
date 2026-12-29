@@ -1,4 +1,5 @@
 import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
+import { compareFileTreeNames } from "@t3tools/client-runtime/sibling-files";
 import type { ProjectEntry } from "@t3tools/contracts/project";
 import { isWindowsAbsolutePath, isHostPath } from "@t3tools/shared/path";
 
@@ -75,7 +76,6 @@ export function fileBreadcrumbChildren(
   entries: readonly ProjectEntry[],
   directoryPath: string,
 ): FileBreadcrumbChild[] {
-  let collator: Intl.Collator | undefined;
   const prefix = directoryPath ? `${directoryPath}/` : "";
   return entries
     .flatMap((entry) => {
@@ -86,11 +86,7 @@ export function fileBreadcrumbChildren(
     })
     .toSorted((left, right) => {
       if (left.kind !== right.kind) return left.kind === "directory" ? -1 : 1;
-      collator ??= new Intl.Collator(undefined, {
-        numeric: true,
-        sensitivity: "base",
-      });
-      return collator.compare(left.label, right.label);
+      return compareFileTreeNames(left.label, right.label);
     });
 }
 

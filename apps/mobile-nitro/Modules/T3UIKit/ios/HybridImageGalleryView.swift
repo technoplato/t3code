@@ -1,5 +1,6 @@
 internal import CoreGraphics
 internal import Foundation
+internal import ImageIO
 internal import NitroModules
 internal import NitroUIRenderer
 internal import UIKit
@@ -21,9 +22,10 @@ final class HybridImageGalleryView: HybridImageGalleryViewSpec {
   func afterUpdate() throws {
     let targetIndex = max(0, Int(initialIndex))
     if urls != appliedURLs || targetIndex != appliedInitialIndex {
+      let indexChanged = targetIndex != appliedInitialIndex
       appliedURLs = urls
       appliedInitialIndex = targetIndex
-      view.configure(urls: urls, initialIndex: targetIndex)
+      view.configure(urls: urls, initialIndex: targetIndex, jumpToIndex: indexChanged)
     }
   }
 
@@ -33,21 +35,37 @@ final class HybridImageGalleryView: HybridImageGalleryViewSpec {
 }
 
 final class ImageGalleryHostView: UIView, UIScrollViewDelegate {
-  private let pager = UIScrollView()
-  private var pages: [ZoomableImagePage] = []
+  private let pager = PagerScrollView()
+  private var urls: [String] = []
+  private var mountedPages: [Int: ZoomableImagePage] = [:]
   private var currentPage = 0
-  private var pendingInitialPage: Int?
+  private var hasLaidOut = false
+  private var laidOutSize = CGSize.zero
+  private var isLayingOut = false
+  private var isProgrammaticScroll = false
+  private weak var linkedPopGesture: UIGestureRecognizer?
 
   var onPageChange: (any Callback<(Double), Void>)?
+
+  private static let fetchWindowRadius = 2
+  private static let decodeWindowRadius = 1
+  private static let leadingEdgeYieldWidth: CGFloat = 24
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .clear
+    clipsToBounds = true
     pager.isPagingEnabled = true
     pager.showsHorizontalScrollIndicator = false
     pager.showsVerticalScrollIndicator = false
+    pager.contentInsetAdjustmentBehavior = .never
+    pager.alwaysBounceVertical = false
+    pager.alwaysBounceHorizontal = false
     pager.bounces = true
     pager.delegate = self
+    pager.shouldAllowHorizontalPan = { [weak self] pan in
+      self?.shouldPagerBeginPan(pan) ?? true
+    }
     addSubview(pager)
   }
 
@@ -55,27 +73,68 @@ final class ImageGalleryHostView: UIView, UIScrollViewDelegate {
     fatalError("init(coder:) has not been implemented")
   }
 
-  func configure(urls: [String], initialIndex: Int) {
-    let clamped = urls.isEmpty ? 0 : max(0, min(urls.count - 1, initialIndex))
-    if urls.count == pages.count && !pages.isEmpty {
-      for (index, url) in urls.enumerated() {
-        pages[index].loadIfChanged(urlString: url)
-      }
+  deinit {
+    MainActor.assumeIsolated {
+      teardownAllPages()
+    }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil {
+      linkInteractivePopGesture()
+    } else {
+      linkedPopGesture = nil
+    }
+  }
+
+  func configure(urls nextURLs: [String], initialIndex: Int, jumpToIndex: Bool) {
+    let previousCount = urls.count
+    urls = nextURLs
+    guard !urls.isEmpty else {
+      teardownAllPages()
+      currentPage = 0
+      pager.contentSize = bounds.size
+      updatePagerZoomLock()
       return
     }
-    for page in pages {
-      page.cancelLoad()
-      page.removeFromSuperview()
+
+    let clamped = max(0, min(urls.count - 1, initialIndex))
+    let countChanged = previousCount != urls.count
+    let shouldJump = (countChanged && previousCount == 0) || (jumpToIndex && clamped != currentPage)
+    if shouldJump {
+      mountedPages[currentPage]?.resetZoom()
+      currentPage = clamped
+    } else if currentPage >= urls.count {
+      mountedPages[currentPage]?.resetZoom()
+      currentPage = urls.count - 1
     }
-    pages = urls.map { url in
-      let page = ZoomableImagePage()
-      page.loadIfChanged(urlString: url)
-      pager.addSubview(page)
-      return page
+
+    let width = bounds.width
+    let height = bounds.height
+    if width > 0, height > 0 {
+      isLayingOut = true
+      pager.contentSize = CGSize(width: width * CGFloat(urls.count), height: height)
+      isLayingOut = false
+
+      if shouldJump {
+        let targetOffset = CGPoint(x: CGFloat(currentPage) * width, y: 0)
+        if abs(pager.contentOffset.x - targetOffset.x) > 0.5 {
+          let animate = hasLaidOut && previousCount > 0 && !UIAccessibility.isReduceMotionEnabled
+          if animate {
+            isProgrammaticScroll = true
+            pager.setContentOffset(targetOffset, animated: true)
+          } else {
+            isLayingOut = true
+            pager.setContentOffset(targetOffset, animated: false)
+            isLayingOut = false
+          }
+        }
+      }
     }
-    currentPage = clamped
-    pendingInitialPage = clamped
-    setNeedsLayout()
+
+    reconcileSlidingWindow()
+    updatePagerZoomLock()
   }
 
   override func layoutSubviews() {
@@ -84,50 +143,221 @@ final class ImageGalleryHostView: UIView, UIScrollViewDelegate {
     let height = bounds.height
     guard width > 0, height > 0 else { return }
 
+    let sizeChanged = bounds.size != laidOutSize
+    laidOutSize = bounds.size
+
+    isLayingOut = true
+    defer { isLayingOut = false }
+
     pager.frame = bounds
-    pager.contentSize = CGSize(width: width * CGFloat(max(1, pages.count)), height: height)
-    for (index, page) in pages.enumerated() {
-      page.frame = CGRect(x: CGFloat(index) * width, y: 0, width: width, height: height)
+    pager.contentSize = CGSize(width: width * CGFloat(max(1, urls.count)), height: height)
+    layoutMountedPages()
+
+    if !hasLaidOut || sizeChanged {
+      hasLaidOut = true
+      let targetOffset = CGPoint(x: CGFloat(currentPage) * width, y: 0)
+      if abs(pager.contentOffset.x - targetOffset.x) > 0.5 {
+        pager.setContentOffset(targetOffset, animated: false)
+      }
     }
-    let pageToApply = pendingInitialPage ?? currentPage
-    pendingInitialPage = nil
-    let targetOffset = CGPoint(x: CGFloat(pageToApply) * width, y: 0)
-    if abs(pager.contentOffset.x - targetOffset.x) > 0.5 {
-      pager.setContentOffset(targetOffset, animated: false)
+  }
+
+  private func reconcileSlidingWindow() {
+    guard !urls.isEmpty else {
+      teardownAllPages()
+      return
     }
+
+    let minFetch = max(0, currentPage - Self.fetchWindowRadius)
+    let maxFetch = min(urls.count - 1, currentPage + Self.fetchWindowRadius)
+    let fetchRange = minFetch...maxFetch
+
+    // Unmount and cancel pages outside ±2 so large folders stay bounded in RAM and network.
+    for index in Array(mountedPages.keys) where !fetchRange.contains(index) {
+      if let page = mountedPages.removeValue(forKey: index) {
+        page.cancelLoad()
+        page.evictDecodedImage()
+        page.removeFromSuperview()
+      }
+    }
+
+    // Mount pages inside ±2; decode bitmaps ONLY inside ±1 and evict decoded bitmaps at ±2.
+    for index in fetchRange {
+      let page: ZoomableImagePage
+      if let existing = mountedPages[index] {
+        page = existing
+      } else {
+        page = ZoomableImagePage()
+        page.onZoomStateChanged = { [weak self] in
+          self?.updatePagerZoomLock()
+        }
+        mountedPages[index] = page
+        pager.addSubview(page)
+      }
+      let shouldDecode = abs(index - currentPage) <= Self.decodeWindowRadius
+      page.configure(urlString: urls[index], shouldDecode: shouldDecode)
+    }
+
+    layoutMountedPages()
+  }
+
+  private func layoutMountedPages() {
+    let width = bounds.width
+    let height = bounds.height
+    guard width > 0, height > 0 else { return }
+    for (index, page) in mountedPages {
+      let frame = CGRect(x: CGFloat(index) * width, y: 0, width: width, height: height)
+      if page.frame != frame {
+        page.frame = frame
+      }
+    }
+  }
+
+  private func teardownAllPages() {
+    for page in mountedPages.values {
+      page.cancelLoad()
+      page.evictDecodedImage()
+      page.removeFromSuperview()
+    }
+    mountedPages.removeAll()
+  }
+
+  private func updatePagerZoomLock() {
+    let zoomed = mountedPages[currentPage]?.isZoomed ?? false
+    pager.isScrollEnabled = !zoomed && urls.count > 1
+  }
+
+  private func linkInteractivePopGesture() {
+    guard let navController = findNavigationController(),
+          let popGesture = navController.interactivePopGestureRecognizer,
+          linkedPopGesture !== popGesture
+    else {
+      return
+    }
+    pager.panGestureRecognizer.require(toFail: popGesture)
+    linkedPopGesture = popGesture
+  }
+
+  private func findNavigationController() -> UINavigationController? {
+    var responder: UIResponder? = self
+    while let current = responder {
+      if let viewController = current as? UIViewController,
+         let navController = viewController.navigationController {
+        return navController
+      }
+      responder = current.next
+    }
+    return nil
+  }
+
+  private func shouldPagerBeginPan(_ pan: UIPanGestureRecognizer) -> Bool {
+    guard urls.count > 1 else { return false }
+    if mountedPages[currentPage]?.isZoomed == true { return false }
+
+    let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
+    let location = pan.location(in: self)
+    let leadingDistance = isRTL ? bounds.width - location.x : location.x
+    let velocity = pan.velocity(in: self)
+    let translation = pan.translation(in: self)
+    let horizontalDelta = abs(velocity.x) > 0.1 ? velocity.x : translation.x
+    let swipingTowardBack = isRTL ? horizontalDelta < 0 : horizontalDelta > 0
+
+    if swipingTowardBack {
+      if currentPage == 0 { return false }
+      if leadingDistance < Self.leadingEdgeYieldWidth { return false }
+    }
+    return true
   }
 
   func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-    reportCurrentPage()
+    guard scrollView === pager else { return }
+    isProgrammaticScroll = false
+    reportCurrentPage(notifyJS: true)
+  }
+
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    guard scrollView === pager, !decelerate else { return }
+    reportCurrentPage(notifyJS: true)
   }
 
   func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-    reportCurrentPage()
+    guard scrollView === pager else { return }
+    let notify = !isProgrammaticScroll
+    isProgrammaticScroll = false
+    reportCurrentPage(notifyJS: notify)
   }
 
-  private func reportCurrentPage() {
+  private func reportCurrentPage(notifyJS: Bool) {
     let width = bounds.width
-    guard width > 0, !pages.isEmpty else { return }
-    let next = max(0, min(pages.count - 1, Int(round(pager.contentOffset.x / width))))
+    guard !isLayingOut, width > 0, !urls.isEmpty else { return }
+    let next = max(0, min(urls.count - 1, Int(round(pager.contentOffset.x / width))))
     if next != currentPage {
-      pages[currentPage].resetZoom()
+      mountedPages[currentPage]?.resetZoom()
       currentPage = next
-      onPageChange?.callAndForget(Double(next))
+      reconcileSlidingWindow()
+      updatePagerZoomLock()
+      if notifyJS {
+        onPageChange?.callAndForget(Double(next))
+      }
     }
+  }
+
+  override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+    let width = bounds.width
+    guard urls.count > 1, width > 0 else { return false }
+    let target: Int
+    switch direction {
+    case .left:
+      target = currentPage + 1
+    case .right:
+      target = currentPage - 1
+    default:
+      return false
+    }
+    guard urls.indices.contains(target) else { return false }
+    mountedPages[currentPage]?.resetZoom()
+    currentPage = target
+    isProgrammaticScroll = true
+    pager.setContentOffset(
+      CGPoint(x: CGFloat(target) * width, y: 0),
+      animated: !UIAccessibility.isReduceMotionEnabled
+    )
+    reconcileSlidingWindow()
+    updatePagerZoomLock()
+    onPageChange?.callAndForget(Double(target))
+    UIAccessibility.post(notification: .pageScrolled, argument: "\(target + 1) of \(urls.count)")
+    return true
   }
 }
 
+private final class PagerScrollView: UIScrollView {
+  var shouldAllowHorizontalPan: ((UIPanGestureRecognizer) -> Bool)?
+
+  override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    if gestureRecognizer === panGestureRecognizer,
+       let pan = gestureRecognizer as? UIPanGestureRecognizer,
+       let shouldAllowHorizontalPan,
+       !shouldAllowHorizontalPan(pan) {
+      return false
+    }
+    return super.gestureRecognizerShouldBegin(gestureRecognizer)
+  }
+}
+
+private let galleryMaxPixelSize = 4096
+private let galleryAnimationMaxPixelSize = 1024
+private let galleryAnimationByteBudget = 64 * 1024 * 1024
+
 private final class ZoomableImagePage: UIScrollView, UIScrollViewDelegate {
-  private static let cache: NSCache<NSString, UIImage> = {
-    let c = NSCache<NSString, UIImage>()
-    c.countLimit = 24
-    return c
-  }()
+  var onZoomStateChanged: (() -> Void)?
 
   private let imageView = UIImageView()
   private let spinner = UIActivityIndicatorView(style: .medium)
   private var task: URLSessionDataTask?
-  private var currentURLString: String?
+  private var decodeTask: Task<Void, Never>?
+  private var currentURLString = ""
+  private var rawData: Data?
+  private var shouldDecode = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -157,11 +387,16 @@ private final class ZoomableImagePage: UIScrollView, UIScrollViewDelegate {
 
   deinit {
     task?.cancel()
+    decodeTask?.cancel()
+  }
+
+  var isZoomed: Bool {
+    zoomScale > minimumZoomScale + 0.01
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    if zoomScale <= 1.001 {
+    if !isZoomed {
       // Zoom the fitted picture, not the viewport: its blank margins would join the scroll range
       // and let the picture be panned off screen.
       let fitted = fittedImageSize()
@@ -193,29 +428,176 @@ private final class ZoomableImagePage: UIScrollView, UIScrollViewDelegate {
 
   func scrollViewDidZoom(_ scrollView: UIScrollView) {
     centerImage()
+    onZoomStateChanged?()
+  }
+
+  func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+    onZoomStateChanged?()
   }
 
   func resetZoom() {
     if zoomScale > 1.0 {
       setZoomScale(1.0, animated: false)
+      onZoomStateChanged?()
     }
   }
 
   func cancelLoad() {
     task?.cancel()
     task = nil
+    decodeTask?.cancel()
+    decodeTask = nil
+    spinner.stopAnimating()
   }
 
-  func loadIfChanged(urlString: String) {
-    if currentURLString == urlString && (imageView.image != nil || task != nil || urlString.isEmpty) {
+  func evictDecodedImage() {
+    decodeTask?.cancel()
+    decodeTask = nil
+    imageView.image = nil
+    resetZoom()
+  }
+
+  func configure(urlString: String, shouldDecode: Bool) {
+    self.shouldDecode = shouldDecode
+    if currentURLString != urlString {
+      cancelLoad()
+      currentURLString = urlString
+      rawData = nil
+      imageView.image = nil
+      resetZoom()
+      setNeedsLayout()
+
+      guard !urlString.isEmpty, let url = URL(string: urlString) else {
+        spinner.stopAnimating()
+        return
+      }
+      startFetch(url: url, urlString: urlString)
       return
     }
-    load(urlString: urlString)
+
+    if !shouldDecode {
+      if imageView.image != nil || decodeTask != nil {
+        evictDecodedImage()
+      }
+      return
+    }
+
+    if imageView.image == nil, decodeTask == nil {
+      if let rawData {
+        startDecode(data: rawData, urlString: urlString)
+      } else if task == nil, !urlString.isEmpty, let url = URL(string: urlString) {
+        startFetch(url: url, urlString: urlString)
+      }
+    }
   }
 
-  private static func decodeImage(from data: Data, urlString: String) -> UIImage? {
-    if let image = UIImage(data: data) {
-      return image
+  private func startFetch(url: URL, urlString: String) {
+    if shouldDecode { spinner.startAnimating() }
+    if url.isFileURL || url.scheme?.lowercased() == "data" {
+      decodeTask = Task { [weak self] in
+        let data = await Task.detached(priority: .userInitiated) {
+          try? Data(contentsOf: url)
+        }.value
+        await MainActor.run {
+          guard let self, self.currentURLString == urlString, !Task.isCancelled else { return }
+          self.decodeTask = nil
+          if let data {
+            self.rawData = data
+            if self.shouldDecode {
+              self.startDecode(data: data, urlString: urlString)
+            }
+          } else {
+            self.spinner.stopAnimating()
+          }
+        }
+      }
+      return
+    }
+
+    var request = URLRequest(url: url)
+    request.cachePolicy = .returnCacheDataElseLoad
+    let dataTask = URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+      let statusOk = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? true
+      let payload = statusOk ? data : nil
+      DispatchQueue.main.async {
+        guard let self, self.currentURLString == urlString else { return }
+        self.task = nil
+        guard let payload else {
+          self.spinner.stopAnimating()
+          return
+        }
+        self.rawData = payload
+        if self.shouldDecode {
+          self.startDecode(data: payload, urlString: urlString)
+        } else {
+          self.spinner.stopAnimating()
+        }
+      }
+    }
+    task = dataTask
+    dataTask.resume()
+  }
+
+  private func startDecode(data: Data, urlString: String) {
+    decodeTask?.cancel()
+    spinner.startAnimating()
+    decodeTask = Task { [weak self] in
+      let image = await Task.detached(priority: .userInitiated) {
+        Self.decodeImage(from: data, urlString: urlString)
+      }.value
+      await MainActor.run {
+        guard let self, self.currentURLString == urlString, self.shouldDecode, !Task.isCancelled else {
+          return
+        }
+        self.decodeTask = nil
+        self.spinner.stopAnimating()
+        if let image {
+          self.imageView.image = image
+          self.setNeedsLayout()
+        }
+      }
+    }
+  }
+
+  /// Downscales via ImageIO thumbnailing to cap decoded bitmap memory, falling back to CoreSVG for SVG.
+  nonisolated private static func decodeImage(from data: Data, urlString: String) -> UIImage? {
+    if let source = CGImageSourceCreateWithData(data as CFData, nil),
+       CGImageSourceGetCount(source) > 0 {
+      let count = CGImageSourceGetCount(source)
+      let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: galleryMaxPixelSize,
+      ]
+      if count > 1 {
+        var animOptions = options
+        animOptions[kCGImageSourceThumbnailMaxPixelSize] = galleryAnimationMaxPixelSize
+        animOptions[kCGImageSourceShouldCacheImmediately] = nil
+        if let first = CGImageSourceCreateThumbnailAtIndex(source, 0, animOptions as CFDictionary),
+           first.bytesPerRow * first.height * count <= galleryAnimationByteBudget {
+          var frames: [(image: UIImage, delay: Double)] = [
+            (UIImage(cgImage: first), frameDuration(source, 0)),
+          ]
+          for index in 1..<count {
+            guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, animOptions as CFDictionary) else {
+              continue
+            }
+            frames.append((UIImage(cgImage: frame), frameDuration(source, index)))
+          }
+          let total = frames.reduce(0) { $0 + $1.delay }
+          let tick = max(0.02, total / 1_000)
+          let timeline = frames.flatMap { frame in
+            Array(repeating: frame.image, count: max(1, Int((frame.delay / tick).rounded())))
+          }
+          if frames.count > 1 {
+            return UIImage.animatedImage(with: timeline, duration: Double(timeline.count) * tick)
+          }
+        }
+      }
+      if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+        return UIImage(cgImage: cgImage)
+      }
     }
     let isSvg =
       urlString.lowercased().hasPrefix("data:image/svg+xml") ||
@@ -224,64 +606,25 @@ private final class ZoomableImagePage: UIScrollView, UIScrollViewDelegate {
     if isSvg, let png = try? SvgRasterizer.png(data, pixelSize: 1600) {
       return UIImage(data: png)
     }
-    return nil
+    return UIImage(data: data)
   }
 
-  func load(urlString: String) {
-    cancelLoad()
-    currentURLString = urlString
-    imageView.image = nil
-    resetZoom()
-    setNeedsLayout()
-
-    guard !urlString.isEmpty else {
-      spinner.stopAnimating()
-      return
-    }
-    if let cached = Self.cache.object(forKey: urlString as NSString) {
-      spinner.stopAnimating()
-      imageView.image = cached
-      return
-    }
-    guard let url = URL(string: urlString) else { return }
-
-    if url.isFileURL || url.scheme == "data" {
-      spinner.startAnimating()
-      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-        let image = (try? Data(contentsOf: url)).flatMap { Self.decodeImage(from: $0, urlString: urlString) }
-        DispatchQueue.main.async {
-          guard let self, self.currentURLString == urlString else { return }
-          self.spinner.stopAnimating()
-          if let image {
-            Self.cache.setObject(image, forKey: urlString as NSString)
-            self.imageView.image = image
-            self.setNeedsLayout()
-          }
-        }
-      }
-      return
-    }
-
-    spinner.startAnimating()
-    let dataTask = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-      let image = data.flatMap { Self.decodeImage(from: $0, urlString: urlString) }
-      DispatchQueue.main.async {
-        guard let self, self.currentURLString == urlString else { return }
-        self.spinner.stopAnimating()
-        if let image {
-          Self.cache.setObject(image, forKey: urlString as NSString)
-          self.imageView.image = image
-          self.setNeedsLayout()
-        }
-      }
-    }
-    task = dataTask
-    dataTask.resume()
+  nonisolated private static func frameDuration(_ source: CGImageSource, _ index: Int) -> Double {
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+    let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+    let png = properties?[kCGImagePropertyPNGDictionary] as? [CFString: Any]
+    let delay = gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double
+      ?? gif?[kCGImagePropertyGIFDelayTime] as? Double
+      ?? png?[kCGImagePropertyAPNGUnclampedDelayTime] as? Double
+      ?? png?[kCGImagePropertyAPNGDelayTime] as? Double
+      ?? 0.1
+    return delay < 0.011 ? 0.1 : delay
   }
 
   @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
-    if zoomScale > 1.01 {
+    if isZoomed {
       setZoomScale(1.0, animated: true)
+      onZoomStateChanged?()
       return
     }
     let point = recognizer.location(in: imageView)

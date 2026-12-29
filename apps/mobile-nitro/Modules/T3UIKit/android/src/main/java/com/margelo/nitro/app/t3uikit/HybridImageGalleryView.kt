@@ -7,11 +7,11 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
-import android.util.LruCache
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -24,6 +24,7 @@ import com.margelo.nitro.renderer.ViewState
 import java.io.File
 import java.net.URL
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -44,9 +45,10 @@ private constructor(
     val nextUrls = urls.toList()
     val targetIndex = max(0, initialIndex.toInt())
     if (nextUrls != appliedUrls || targetIndex != appliedInitialIndex) {
+      val indexChanged = targetIndex != appliedInitialIndex
       appliedUrls = nextUrls
       appliedInitialIndex = targetIndex
-      pager.configure(nextUrls, targetIndex)
+      pager.configure(nextUrls, targetIndex, jumpToIndex = indexChanged)
     }
   }
 
@@ -68,7 +70,9 @@ private constructor(
 
 private class PagingGalleryScrollView(context: Context) : HorizontalScrollView(context) {
   private val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-  private val pages = ArrayList<ZoomableImageView>()
+  private val slots = ArrayList<FrameLayout>()
+  private val mountedPages = HashMap<Int, ZoomableImageView>()
+  private var urls: List<String> = emptyList()
   private var currentPage = 0
   private var pendingPage: Int? = null
   var onPageChange: Callback<(index: Double) -> Unit>? = null
@@ -85,36 +89,101 @@ private class PagingGalleryScrollView(context: Context) : HorizontalScrollView(c
     )
   }
 
-  fun configure(urls: List<String>, initialIndex: Int) {
-    if (urls.size == pages.size && pages.isNotEmpty()) {
-      for (index in urls.indices) {
-        pages[index].loadIfChanged(urls[index])
-      }
+  fun configure(nextUrls: List<String>, initialIndex: Int, jumpToIndex: Boolean) {
+    val previousCount = urls.size
+    urls = nextUrls
+    if (urls.isEmpty()) {
+      teardownAllPages()
+      row.removeAllViews()
+      slots.clear()
+      currentPage = 0
+      pendingPage = null
       return
     }
-    row.removeAllViews()
-    pages.clear()
-    val pageWidth = max(width, resources.displayMetrics.widthPixels)
-    for (url in urls) {
-      val page = ZoomableImageView(context)
-      page.loadIfChanged(url)
-      row.addView(page, LinearLayout.LayoutParams(pageWidth, ViewGroup.LayoutParams.MATCH_PARENT))
-      pages.add(page)
+
+    val clamped = max(0, min(urls.size - 1, initialIndex))
+    val countChanged = previousCount != urls.size
+    if (countChanged) {
+      teardownAllPages()
+      row.removeAllViews()
+      slots.clear()
+      val pageWidth = max(width, resources.displayMetrics.widthPixels)
+      for (index in urls.indices) {
+        val slot = FrameLayout(context)
+        row.addView(slot, LinearLayout.LayoutParams(pageWidth, ViewGroup.LayoutParams.MATCH_PARENT))
+        slots.add(slot)
+      }
+      currentPage = clamped
+      pendingPage = clamped
+      requestLayout()
+    } else if (jumpToIndex && clamped != currentPage) {
+      mountedPages[currentPage]?.resetZoom()
+      currentPage = clamped
+      if (width > 0) {
+        smoothScrollTo(clamped * width, 0)
+      } else {
+        pendingPage = clamped
+      }
     }
-    val clamped = if (urls.isEmpty()) 0 else max(0, min(urls.size - 1, initialIndex))
-    currentPage = clamped
-    pendingPage = clamped
-    requestLayout()
+
+    reconcileSlidingWindow()
+  }
+
+  private fun reconcileSlidingWindow() {
+    if (urls.isEmpty() || slots.isEmpty()) {
+      teardownAllPages()
+      return
+    }
+    val minFetch = max(0, currentPage - FETCH_WINDOW_RADIUS)
+    val maxFetch = min(urls.size - 1, currentPage + FETCH_WINDOW_RADIUS)
+
+    // Unmount and cancel pages outside ±2.
+    val toRemove = mountedPages.keys.filter { it < minFetch || it > maxFetch }
+    for (index in toRemove) {
+      val page = mountedPages.remove(index) ?: continue
+      page.cancelAndEvict()
+      (page.parent as? ViewGroup)?.removeView(page)
+    }
+
+    // Mount pages inside ±2; decode bitmaps only inside ±1 and evict decoded bitmaps at ±2.
+    for (index in minFetch..maxFetch) {
+      val slot = slots.getOrNull(index) ?: continue
+      val page = mountedPages[index] ?: ZoomableImageView(context).also { created ->
+        mountedPages[index] = created
+        slot.addView(
+          created,
+          FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+          ),
+        )
+      }
+      val shouldDecode = abs(index - currentPage) <= DECODE_WINDOW_RADIUS
+      page.configure(urls[index], shouldDecode)
+    }
+  }
+
+  private fun teardownAllPages() {
+    for (page in mountedPages.values) {
+      page.cancelAndEvict()
+      (page.parent as? ViewGroup)?.removeView(page)
+    }
+    mountedPages.clear()
+  }
+
+  override fun onDetachedFromWindow() {
+    teardownAllPages()
+    super.onDetachedFromWindow()
   }
 
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
     super.onSizeChanged(w, h, oldw, oldh)
     if (w <= 0) return
-    for (page in pages) {
-      val lp = page.layoutParams
+    for (slot in slots) {
+      val lp = slot.layoutParams
       if (lp.width != w) {
         lp.width = w
-        page.layoutParams = lp
+        slot.layoutParams = lp
       }
     }
     val target = pendingPage ?: currentPage
@@ -122,8 +191,14 @@ private class PagingGalleryScrollView(context: Context) : HorizontalScrollView(c
     post { scrollTo(target * w, 0) }
   }
 
+  override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+    val active = mountedPages[currentPage]
+    if (active != null && active.isZoomed) return false
+    return super.onInterceptTouchEvent(ev)
+  }
+
   override fun onTouchEvent(ev: MotionEvent): Boolean {
-    val active = pages.getOrNull(currentPage)
+    val active = mountedPages[currentPage]
     if (active != null && active.isZoomed) return false
     val handled = super.onTouchEvent(ev)
     if (ev.action == MotionEvent.ACTION_UP || ev.action == MotionEvent.ACTION_CANCEL) {
@@ -134,14 +209,20 @@ private class PagingGalleryScrollView(context: Context) : HorizontalScrollView(c
 
   private fun snapToNearestPage() {
     val w = width
-    if (w <= 0 || pages.isEmpty()) return
-    val next = max(0, min(pages.size - 1, (scrollX.toFloat() / w).roundToInt()))
+    if (w <= 0 || urls.isEmpty()) return
+    val next = max(0, min(urls.size - 1, (scrollX.toFloat() / w).roundToInt()))
     smoothScrollTo(next * w, 0)
     if (next != currentPage) {
-      pages.getOrNull(currentPage)?.resetZoom()
+      mountedPages[currentPage]?.resetZoom()
       currentPage = next
+      reconcileSlidingWindow()
       onPageChange?.callAndForget(next.toDouble())
     }
+  }
+
+  companion object {
+    private const val FETCH_WINDOW_RADIUS = 2
+    private const val DECODE_WINDOW_RADIUS = 1
   }
 }
 
@@ -152,16 +233,19 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
   private var lastX = 0f
   private var lastY = 0f
   private var loadGeneration = 0L
-  private var currentUrl: String? = null
+  private var currentUrl = ""
+  private var rawBytes: ByteArray? = null
+  private var shouldDecode = false
+  private var hasBitmap = false
 
-  val isZoomed: Boolean get() = zoomScale > 1.02f
+  val isZoomed: Boolean get() = zoomScale > 1.01f
 
   private val scaleDetector = ScaleGestureDetector(
     context,
     object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
       override fun onScale(detector: ScaleGestureDetector): Boolean {
         zoomScale = (zoomScale * detector.scaleFactor).coerceIn(1f, 5f)
-        if (zoomScale <= 1.02f) {
+        if (zoomScale <= 1.01f) {
           zoomScale = 1f
           panX = 0f
           panY = 0f
@@ -199,6 +283,20 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
     panX = 0f
     panY = 0f
     applyTransform()
+  }
+
+  fun cancelAndEvict() {
+    loadGeneration++
+    rawBytes = null
+    evictBitmap()
+  }
+
+  fun evictBitmap() {
+    if (hasBitmap) {
+      hasBitmap = false
+      setImageBitmap(null)
+    }
+    resetZoom()
   }
 
   private fun applyTransform() {
@@ -251,13 +349,48 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
     return true
   }
 
-  fun loadIfChanged(urlString: String) {
-    if (currentUrl == urlString && (drawable != null || urlString.isBlank())) return
-    load(urlString)
+  fun configure(urlString: String, shouldDecode: Boolean) {
+    this.shouldDecode = shouldDecode
+    if (currentUrl != urlString) {
+      currentUrl = urlString
+      rawBytes = null
+      evictBitmap()
+      loadGeneration++
+      if (urlString.isBlank()) return
+      startFetch(urlString, loadGeneration)
+      return
+    }
+
+    if (!shouldDecode) {
+      evictBitmap()
+      return
+    }
+
+    if (!hasBitmap) {
+      val cachedBytes = rawBytes
+      if (cachedBytes != null) {
+        startDecode(cachedBytes, urlString, ++loadGeneration)
+      } else if (urlString.isNotBlank()) {
+        startFetch(urlString, ++loadGeneration)
+      }
+    }
   }
 
-  private fun decodeBytes(bytes: ByteArray, urlString: String): Bitmap? {
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { return it }
+  private fun decodeSampledBitmap(bytes: ByteArray, urlString: String): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+      var inSampleSize = 1
+      val maxDim = max(bounds.outWidth, bounds.outHeight)
+      while (maxDim / (inSampleSize * 2) >= MAX_BITMAP_EDGE_PX) {
+        inSampleSize *= 2
+      }
+      val decodeOptions = BitmapFactory.Options().apply {
+        this.inSampleSize = inSampleSize
+        this.inPreferredConfig = Bitmap.Config.ARGB_8888
+      }
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)?.let { return it }
+    }
     val isSvg =
       urlString.startsWith("data:image/svg+xml", ignoreCase = true) ||
         urlString.contains(".svg", ignoreCase = true) ||
@@ -269,19 +402,10 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
     return null
   }
 
-  fun load(urlString: String) {
-    val gen = ++loadGeneration
-    currentUrl = urlString
-    setImageBitmap(null)
-    resetZoom()
-    if (urlString.isBlank()) return
-    bitmapCache.get(urlString)?.let {
-      setImageBitmap(it)
-      return
-    }
+  private fun startFetch(urlString: String, gen: Long) {
     ioExecutor.execute {
-      val bitmap = runCatching {
-        val bytes = when {
+      val bytes = runCatching {
+        when {
           urlString.startsWith("data:", ignoreCase = true) -> {
             val comma = urlString.indexOf(',')
             if (comma > 0) {
@@ -303,14 +427,25 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
             URL(urlString).openStream().use { it.readBytes() }
           }
         }
-        bytes?.let { decodeBytes(it, urlString) }
       }.getOrNull()
+      mainHandler.post {
+        if (loadGeneration != gen || currentUrl != urlString) return@post
+        rawBytes = bytes
+        if (bytes != null && shouldDecode) {
+          startDecode(bytes, urlString, gen)
+        }
+      }
+    }
+  }
+
+  private fun startDecode(bytes: ByteArray, urlString: String, gen: Long) {
+    ioExecutor.execute {
+      val bitmap = runCatching { decodeSampledBitmap(bytes, urlString) }.getOrNull()
       if (bitmap != null) {
-        bitmapCache.put(urlString, bitmap)
         mainHandler.post {
-          if (loadGeneration == gen) {
+          if (loadGeneration == gen && currentUrl == urlString && shouldDecode) {
+            hasBitmap = true
             setImageBitmap(bitmap)
-            // A zoom made while loading was clamped to the view; clamp it to the image now.
             applyTransform()
           }
         }
@@ -319,8 +454,8 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
   }
 
   companion object {
+    private const val MAX_BITMAP_EDGE_PX = 2048
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newFixedThreadPool(2)
-    private val bitmapCache = LruCache<String, Bitmap>(16)
   }
 }

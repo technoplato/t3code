@@ -1,5 +1,11 @@
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
 import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
+import {
+  deriveSiblingImages,
+  siblingDirectoryQuery,
+  stepSiblingIndex,
+  type SiblingFileItem,
+} from "@t3tools/client-runtime/sibling-files";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
 import { environmentSession } from "../../state/session";
@@ -59,6 +65,7 @@ import {
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { fileReturnToThread } from "../threads/thread-inspector-navigation";
 import { ThreadRouteScreen } from "../threads/ThreadRouteScreen";
 import { FilePreviewLoading, FilePreviewNotice } from "./FilePreviewFeedback";
@@ -216,6 +223,8 @@ function FileHeader(props: {
 }
 
 const isProjectReadFileError = Schema.is(ProjectReadFileError);
+const IMAGE_STEP_KEYBOARD_COMMANDS = ["previousImage", "nextImage"] as const;
+const EMPTY_KEYBOARD_COMMANDS = [] as const;
 
 type FileViewMode = "preview" | "source";
 
@@ -246,6 +255,7 @@ function FileContent(props: {
   readonly environmentId: EnvironmentId;
   readonly previewUri: string | null;
   readonly previewFailure: AssetUrlFailureReason | null;
+  readonly previewRevision: number;
   readonly onRetryPreview: () => void;
   readonly videoSource: MediaVideoPreviewSource | null;
   readonly mediaSource?: MediaActionsSource;
@@ -262,6 +272,10 @@ function FileContent(props: {
   readonly fullScreen: boolean;
   readonly onScrollSample: (sample: ReaderScrollSample) => void;
   readonly onRefresh?: () => Promise<void> | void;
+  readonly siblingImages: ReadonlyArray<SiblingFileItem>;
+  readonly siblingImageIndex: number;
+  readonly onSelectSiblingImageIndex: (index: number) => void;
+  readonly onImageFullScreenChange: (open: boolean) => void;
 }) {
   const gt = useGT();
   // The parent remounts this for another file, Refresh and Retry.
@@ -279,6 +293,8 @@ function FileContent(props: {
   const isPdf = filePreviewKind({ name: props.relativePath }) === "pdf";
   const isBrowserFile = isWorkspaceBrowserPreviewPath(props.relativePath);
   const isImageFile = isWorkspaceImagePreviewPath(props.relativePath);
+  const isRasterImagePreview =
+    props.activeMode === "preview" && isImageFile && !isSvgImagePreviewFile(props.relativePath);
   const isVideoFile = isVideoPreviewFile(props.relativePath);
   const isAudioFile = isAudioPreviewFile(props.relativePath);
   const isEpubFile = filePreviewKind({ name: props.relativePath }) === "epub";
@@ -288,7 +304,7 @@ function FileContent(props: {
     isPdf ||
     (props.activeMode === "preview" && (isImageFile || isBrowserFile));
 
-  if (needsAssetUrl && props.previewFailure !== null) {
+  if (needsAssetUrl && !isRasterImagePreview && props.previewFailure !== null) {
     return (
       <WorkspaceFilePreviewError
         environmentId={props.environmentId}
@@ -346,9 +362,19 @@ function FileContent(props: {
     }
     return (
       <WorkspaceFileImagePreview
+        environmentId={props.environmentId}
+        cwd={props.cwd}
+        threadId={props.threadId}
         accessibilityLabel={basename(props.relativePath)}
         uri={props.previewUri}
+        previewFailure={props.previewFailure}
+        previewRevision={props.previewRevision}
+        onRetryPreview={props.onRetryPreview}
         actionsSource={props.mediaSource}
+        siblings={props.siblingImages}
+        activeIndex={props.siblingImageIndex}
+        onSelectIndex={props.onSelectSiblingImageIndex}
+        onFullScreenChange={props.onImageFullScreenChange}
       />
     );
   }
@@ -738,6 +764,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const [previewRevision, setPreviewRevision] = useState(0);
   const previewKey = JSON.stringify([environmentId, cwd, relativePath, previewRevision]);
   const [fullScreenPreview, setFullScreenPreview] = useState<FilePreviewSource | null>(null);
+  const [imageFullScreenOpen, setImageFullScreenOpen] = useState(false);
   const isVideoFile = relativePath !== null && isVideoPreviewFile(relativePath);
   const isAudioFile = relativePath !== null && !isVideoFile && isAudioPreviewFile(relativePath);
   const isPdf = relativePath !== null && filePreviewKind({ name: relativePath }) === "pdf";
@@ -746,6 +773,8 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     relativePath !== null && !isVideoFile && isWorkspaceBrowserPreviewPath(relativePath);
   const isImageFile =
     relativePath !== null && !isVideoFile && isWorkspaceImagePreviewPath(relativePath);
+  const isRasterImageFile =
+    isImageFile && relativePath !== null && !isSvgImagePreviewFile(relativePath);
   const canPreview =
     relativePath !== null &&
     (isMarkdownPreviewFile(relativePath) ||
@@ -766,7 +795,68 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       : canPreview
         ? activeMode
         : "source";
-  const readerChrome = useReaderChrome(`${previewKey}:${resolvedActiveMode}`);
+  const siblingQuery =
+    isRasterImageFile &&
+    resolvedActiveMode === "preview" &&
+    !metadataPending &&
+    directoryPath === null &&
+    cwd !== null &&
+    relativePath !== null
+      ? siblingDirectoryQuery(cwd, relativePath)
+      : null;
+  const siblingEntriesQuery = useEnvironmentQuery(
+    canReadFiles && environmentId !== null && siblingQuery !== null
+      ? projectEnvironment.listEntries({
+          environmentId,
+          input: { cwd: siblingQuery.cwd, directoryPath: siblingQuery.directoryPath },
+        })
+      : null,
+  );
+  const siblingImages = useMemo(
+    () =>
+      siblingQuery !== null && relativePath !== null
+        ? deriveSiblingImages(siblingEntriesQuery.data?.entries ?? [], relativePath, {
+            includeSvg: false,
+            hostDirectory: siblingQuery.isHostPath ? siblingQuery.parentDir : null,
+          })
+        : { items: [], index: 0 },
+    [relativePath, siblingEntriesQuery.data?.entries, siblingQuery],
+  );
+  // Keep the horizontal image pager mounted across swipes within the same folder.
+  const contentKey =
+    siblingQuery !== null
+      ? JSON.stringify([
+          environmentId,
+          "image-siblings",
+          siblingQuery.cwd,
+          siblingQuery.directoryPath,
+          previewRevision,
+        ])
+      : previewKey;
+  const readerChrome = useReaderChrome(`${contentKey}:${resolvedActiveMode}`);
+  const handleSelectSiblingImageIndex = (nextIndex: number) => {
+    const nextItem = siblingImages.items[nextIndex];
+    if (!nextItem || nextItem.path === relativePath) return;
+    navigation.setParams({
+      path: fileRoutePathSegments(nextItem.path),
+      line: undefined,
+    } as never);
+  };
+  const canKeyboardPageImages =
+    siblingQuery !== null &&
+    siblingImages.items.length > 1 &&
+    fullScreenPreview === null &&
+    !imageFullScreenOpen;
+  useHardwareKeyboardCommand(
+    canKeyboardPageImages ? IMAGE_STEP_KEYBOARD_COMMANDS : EMPTY_KEYBOARD_COMMANDS,
+    (command) => {
+      if (!canKeyboardPageImages) return false;
+      const delta = command === "previousImage" ? -1 : 1;
+      const nextIndex = stepSiblingIndex(siblingImages.index, siblingImages.items.length, delta);
+      if (nextIndex !== siblingImages.index) handleSelectSiblingImageIndex(nextIndex);
+      return true;
+    },
+  );
   // Metadata is needed only to distinguish directories; file contents can load concurrently.
   const needsFileContents = needsWorkspaceFileContents({
     relativePath,
@@ -1253,7 +1343,17 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     );
   }
 
-  const headerSubtitle = fileHeaderSubtitle(projectName, projectEntryPath(relativePath));
+  const baseHeaderSubtitle = fileHeaderSubtitle(projectName, projectEntryPath(relativePath));
+  const siblingCounter =
+    siblingQuery !== null && siblingImages.items.length > 1
+      ? `${siblingImages.index + 1} / ${siblingImages.items.length}`
+      : null;
+  const headerSubtitle =
+    siblingCounter !== null
+      ? baseHeaderSubtitle
+        ? `${siblingCounter} · ${baseHeaderSubtitle}`
+        : siblingCounter
+      : baseHeaderSubtitle;
 
   return withInspector(
     <View className="flex-1 bg-sheet">
@@ -1272,12 +1372,13 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       />
       <ScreenContent>
         <FileContent
-          key={previewKey}
+          key={contentKey}
           activeMode={resolvedActiveMode}
           cwd={cwd}
           environmentId={environmentId}
           previewUri={previewUri}
           previewFailure={assetPreview._tag === "Failure" ? assetPreview.reason : null}
+          previewRevision={previewRevision}
           onRetryPreview={handleRetryPreview}
           videoSource={videoSource}
           mediaSource={mediaSource}
@@ -1292,6 +1393,10 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           chromeHidden={readerChrome.chromeHidden}
           fullScreen={readerChrome.fullScreen}
           onScrollSample={readerChrome.handleScrollSample}
+          siblingImages={siblingImages.items}
+          siblingImageIndex={siblingImages.index}
+          onSelectSiblingImageIndex={handleSelectSiblingImageIndex}
+          onImageFullScreenChange={setImageFullScreenOpen}
           onRefresh={() => {
             setFileRefreshCount((count) => count + 1);
             return fileQuery.refresh();

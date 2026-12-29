@@ -1,109 +1,274 @@
+import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
+import { windowedIndices, type SiblingFileItem } from "@t3tools/client-runtime/sibling-files";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { mediaMimeTypeFromExtension } from "@t3tools/shared/filePreview";
 import { useGT } from "gt-react-native";
-import { useId, useState } from "react";
-import { Image, Pressable, View } from "react-native";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { View } from "react-native";
 
-import { useBarOverlap, useUnadjustedBottomInset } from "../../components/ui/useBarInset";
-import { FilePreviewLoading } from "./FilePreviewFeedback";
-import { EmptyState } from "../../components/ui/EmptyState";
-import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
-import { PresentationSource } from "../../components/ui/NativePresentation";
-import { useMediaActions } from "../../state/mediaActions";
-import { type MediaActionsSource } from "../../lib/mediaActionsSource";
 import { MediaActionsMenu } from "../../components/MediaActionsMenu";
-import { NativeDraggableMedia } from "../../native/NativeDraggableMedia";
-import { resolveMobileMediaDragMeta } from "../../native/mediaDragMeta";
+import {
+  FilePreviewModal,
+  type FilePreviewItem,
+  type FilePreviewSource,
+} from "../../components/ui/FilePreviewModal";
+import { useBarOverlap, useUnadjustedBottomInset } from "../../components/ui/useBarInset";
+import type { MediaActionsSource } from "../../lib/mediaActionsSource";
+import { T3ImageGallery } from "../../native/T3ImageGallery";
+import type { AssetUrlFailureReason } from "../../state/asset-url-state";
+import { useImageAssetUrlState } from "../../state/assets";
+import { useMediaActions } from "../../state/mediaActions";
+import { FilePreviewLoading } from "./FilePreviewFeedback";
+import { WorkspaceFilePreviewError } from "./WorkspaceFilePreviewError";
+import { buildWorkspaceFileAssetResource } from "./workspaceFileAssetUrl";
 
-function ResolvedWorkspaceFileImagePreview(props: {
+function withRevisionParam(uri: string, previewRevision: number): string {
+  if (previewRevision === 0) return uri;
+  return `${uri}${uri.includes("?") ? "&" : "?"}revision=${previewRevision}`;
+}
+
+function SiblingImageUrlResolver(props: {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+  readonly threadId: ThreadId | null;
+  readonly siblingPath: string;
+  readonly previewRevision: number;
+  readonly onResolved: (path: string, uri: string | null) => void;
+}) {
+  const { cwd, siblingPath, threadId, previewRevision, onResolved } = props;
+  const resource = useMemo(
+    () =>
+      buildWorkspaceFileAssetResource({
+        cwd,
+        relativePath: siblingPath,
+        threadId,
+        draftCwd: threadId === null ? cwd : null,
+      }),
+    [cwd, siblingPath, threadId],
+  );
+  const state = useImageAssetUrlState(props.environmentId, resource);
+  const uri = state._tag === "Success" ? withRevisionParam(state.url, previewRevision) : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the sliding-window sibling URL into the parent gallery map
+  useEffect(() => {
+    onResolved(siblingPath, uri);
+  }, [onResolved, siblingPath, uri]);
+  return null;
+}
+
+export function WorkspaceFileImagePreview(props: {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+  readonly threadId: ThreadId | null;
   readonly accessibilityLabel: string;
-  readonly uri: string;
+  readonly uri: string | null;
+  readonly previewFailure: AssetUrlFailureReason | null;
+  readonly previewRevision: number;
+  readonly onRetryPreview: () => void;
   readonly actionsSource?: MediaActionsSource;
+  readonly siblings: ReadonlyArray<SiblingFileItem>;
+  readonly activeIndex: number;
+  readonly onSelectIndex: (index: number) => void;
+  readonly onFullScreenChange?: (open: boolean) => void;
 }) {
   const gt = useGT();
   const barOverlap = useBarOverlap();
   const bottomInset = useUnadjustedBottomInset();
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const galleryId = useId();
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
-  const sourceIdentifier = useId();
+  const [resolvedByPath, setResolvedByPath] = useState<Readonly<Record<string, string>>>({});
   const mediaActions = useMediaActions(props.actionsSource);
-  const imageSource = { uri: props.uri, cache: "force-cache" as const };
-  const dragMeta = resolveMobileMediaDragMeta({
-    actionsSource: props.actionsSource,
-    fileName: props.accessibilityLabel,
-    uri: props.uri,
-  });
+
+  const siblings = useMemo<ReadonlyArray<SiblingFileItem>>(
+    () =>
+      props.siblings.length > 0
+        ? props.siblings
+        : [{ path: props.accessibilityLabel, name: props.accessibilityLabel }],
+    [props.siblings, props.accessibilityLabel],
+  );
+  const activeIndex = Math.max(0, Math.min(siblings.length - 1, props.activeIndex));
+  const activeSibling = siblings[activeIndex]!;
+
+  const handleResolved = useCallback((path: string, uri: string | null) => {
+    setResolvedByPath((current) => {
+      if (uri === null) {
+        if (!(path in current)) return current;
+        const next = { ...current };
+        delete next[path];
+        return next;
+      }
+      if (current[path] === uri) return current;
+      return { ...current, [path]: uri };
+    });
+  }, []);
+
+  // Mint/subscribe ONLY within ±2 of activeIndex (excluding activeIndex, which already has `props.uri`).
+  const prefetchIndices = useMemo(
+    () => windowedIndices(activeIndex, siblings.length, 2).filter((index) => index !== activeIndex),
+    [activeIndex, siblings.length],
+  );
+  const windowSet = useMemo(
+    () => new Set(windowedIndices(activeIndex, siblings.length, 2)),
+    [activeIndex, siblings.length],
+  );
+
+  const sourceIdentifiers = useMemo(
+    () => siblings.map((sibling) => `${galleryId}:${sibling.path}`),
+    [galleryId, siblings],
+  );
+  const names = useMemo(() => siblings.map((sibling) => sibling.name), [siblings]);
+  const urls = useMemo(
+    () =>
+      siblings.map((sibling, index) => {
+        if (!windowSet.has(index)) return "";
+        if (index === activeIndex) return props.uri ?? "";
+        return resolvedByPath[sibling.path] ?? "";
+      }),
+    [activeIndex, props.uri, resolvedByPath, siblings, windowSet],
+  );
+
+  const setFullScreenPreview = (next: FilePreviewSource | null) => {
+    setPreview(next);
+    props.onFullScreenChange?.(next !== null);
+  };
+
+  const handleOpenFullscreen = (tappedIndex: number) => {
+    const clamped = Math.max(0, Math.min(siblings.length - 1, tappedIndex));
+    const galleryItems: FilePreviewItem[] = siblings.map((sibling, index) => {
+      const resource = buildWorkspaceFileAssetResource({
+        cwd: props.cwd,
+        relativePath: sibling.path,
+        threadId: props.threadId,
+        draftCwd: props.threadId === null ? props.cwd : null,
+      });
+      const resolvedUrl =
+        index === activeIndex ? props.uri : (resolvedByPath[sibling.path] ?? null);
+      const itemActionsSource: MediaActionsSource | undefined =
+        index === activeIndex
+          ? props.actionsSource
+          : resource !== null && "path" in resource && typeof resource.path === "string"
+            ? {
+                reference: mediaFileReference(resource.path, props.cwd),
+                name: sibling.name,
+                mimeType:
+                  mediaMimeTypeFromExtension(sibling.path.slice(sibling.path.lastIndexOf("."))) ??
+                  "application/octet-stream",
+                environmentId: props.environmentId,
+                ...(props.threadId === null ? {} : { threadId: props.threadId }),
+                resource,
+              }
+            : undefined;
+      const sourceIdentifier = sourceIdentifiers[index]!;
+      // Already-warm URLs open immediately; distant siblings stay lazy for ±2 resolution in FilePreviewSession.
+      if (resolvedUrl) {
+        return {
+          kind: "image",
+          uri: resolvedUrl,
+          name: sibling.name,
+          sourceIdentifier,
+          ...(itemActionsSource ? { actionsSource: itemActionsSource } : {}),
+        };
+      }
+      if (resource !== null) {
+        return {
+          kind: "image",
+          name: sibling.name,
+          sourceIdentifier,
+          environmentId: props.environmentId,
+          resource,
+          ...(itemActionsSource ? { actionsSource: itemActionsSource } : {}),
+        };
+      }
+      return {
+        kind: "image",
+        uri: "",
+        name: sibling.name,
+        sourceIdentifier,
+      };
+    });
+
+    const selected = galleryItems[clamped];
+    if (!selected) return;
+    if ("uri" in selected && selected.uri === "") return;
+    setFullScreenPreview({ ...selected, gallery: galleryItems });
+  };
+
+  if (siblings.length <= 1 && props.previewFailure !== null) {
+    return (
+      <WorkspaceFilePreviewError
+        environmentId={props.environmentId}
+        reason={props.previewFailure}
+        onRetry={props.onRetryPreview}
+      />
+    );
+  }
+
+  if (siblings.length <= 1 && props.uri === null) {
+    return <FilePreviewLoading message={gt`Preparing image preview...`} background="card" />;
+  }
 
   return (
     <View
       className="relative flex-1 bg-subtle"
       style={{ marginTop: barOverlap, paddingBottom: bottomInset }}
     >
-      <MediaActionsMenu media={mediaActions} style={{ flex: 1 }}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt`Open full-screen preview of ${{ name: props.accessibilityLabel }}`}
-          accessibilityHint={
-            mediaActions.actions.length > 0 ? gt`Touch and hold for media actions` : undefined
-          }
-          disabled={loadError !== null}
-          className="flex-1 p-4 active:bg-subtle-strong"
-          onPress={() =>
-            setPreview({
-              kind: "image",
-              uri: props.uri,
-              name: props.accessibilityLabel,
-              sourceIdentifier,
-              actionsSource: props.actionsSource,
-            })
-          }
-        >
-          <PresentationSource identifier={sourceIdentifier} style={{ flex: 1 }}>
-            <Image
-              accessible={false}
-              source={imageSource}
-              className="h-full w-full"
-              resizeMode="contain"
-              onLoadStart={() => setLoadError(null)}
-              onError={(event) => {
-                setLoadError(event.nativeEvent.error || gt`The image could not be rendered.`);
-              }}
-            />
-          </PresentationSource>
-          <NativeDraggableMedia
-            uri={props.uri}
-            fileName={dragMeta.fileName}
-            mimeType={dragMeta.mimeType}
-            dragEnabled={loadError === null}
+      {prefetchIndices.map((index) => {
+        const sibling = siblings[index];
+        if (!sibling) return null;
+        return (
+          <SiblingImageUrlResolver
+            key={sibling.path}
+            environmentId={props.environmentId}
+            cwd={props.cwd}
+            threadId={props.threadId}
+            siblingPath={sibling.path}
+            previewRevision={props.previewRevision}
+            onResolved={handleResolved}
           />
-        </Pressable>
+        );
+      })}
+      <MediaActionsMenu media={mediaActions} style={{ flex: 1 }}>
+        <View className="flex-1">
+          <T3ImageGallery
+            urls={urls}
+            names={names}
+            sourceIdentifiers={sourceIdentifiers}
+            selectedIndex={activeIndex}
+            onPageChange={props.onSelectIndex}
+            onTapPage={handleOpenFullscreen}
+            style={{ flex: 1 }}
+          />
+        </View>
       </MediaActionsMenu>
-      {loadError !== null ? (
+      {siblings.length > 1 && props.previewFailure !== null ? (
         <View
-          pointerEvents="none"
-          className="absolute inset-0 items-center justify-center bg-card px-6"
+          pointerEvents="box-none"
+          className="absolute inset-0 items-center justify-center bg-card/90 px-6"
         >
-          <EmptyState title={gt`Image unavailable`} detail={loadError} />
+          <WorkspaceFilePreviewError
+            environmentId={props.environmentId}
+            reason={props.previewFailure}
+            onRetry={props.onRetryPreview}
+          />
         </View>
       ) : null}
-      <FilePreviewModal source={preview} onRequestClose={() => setPreview(null)} />
+      <FilePreviewModal
+        source={preview}
+        onPageChange={(nextIndex) => {
+          if (siblings[nextIndex] && nextIndex !== activeIndex) {
+            props.onSelectIndex(nextIndex);
+          }
+        }}
+        onRequestClose={(finalIndex) => {
+          if (
+            typeof finalIndex === "number" &&
+            siblings[finalIndex] &&
+            siblings[finalIndex].path !== activeSibling.path
+          ) {
+            props.onSelectIndex(finalIndex);
+          }
+          setFullScreenPreview(null);
+        }}
+      />
     </View>
-  );
-}
-
-export function WorkspaceFileImagePreview(props: {
-  readonly accessibilityLabel: string;
-  readonly uri: string | null;
-  readonly actionsSource?: MediaActionsSource;
-}) {
-  const gt = useGT();
-  if (props.uri === null) {
-    return <FilePreviewLoading message={gt`Preparing image preview...`} background="card" />;
-  }
-
-  return (
-    <ResolvedWorkspaceFileImagePreview
-      accessibilityLabel={props.accessibilityLabel}
-      uri={props.uri}
-      actionsSource={props.actionsSource}
-    />
   );
 }

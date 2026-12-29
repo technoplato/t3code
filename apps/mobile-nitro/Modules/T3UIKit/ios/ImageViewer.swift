@@ -17,36 +17,42 @@ extension HybridT3UIKit {
 
   func presentImageViewer(
     items: [ImageViewerItem], selectedIndex: Double, labels: ImageViewerLabels,
-    onDismiss: any Callback<(), Void>
+    onDismiss: any Callback<(Double), Void>,
+    onPageChange: (any Callback<(Double), Void>)?
   ) throws {
     // The source views are UIKit views, so they are only read on the main thread.
-    DispatchQueue.main.async { MainActor.assumeIsolated {
-      viewerText = labels
-      // A viewer still animating closed must not block the next one, nor be presented from.
-      Self.imageViewer?.finishImmediately()
-      let index = Int(selectedIndex)
-      guard items.indices.contains(index), let presenter = topViewController() else {
-        onDismiss.callAndForget()
-        return
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        viewerText = labels
+        // A viewer still animating closed must not block the next one, nor be presented from.
+        Self.imageViewer?.finishImmediately()
+        let index = Int(selectedIndex)
+        guard items.indices.contains(index), let presenter = topViewController() else {
+          onDismiss.callAndForget(selectedIndex)
+          return
+        }
+        let viewer = T3NativeImageViewer(
+          sources: items.map { item in item.source.map { $0.view as UIView } },
+          onPageChange: { pageIndex in onPageChange?.callAndForget(Double(pageIndex)) },
+          completion: { finalIndex in onDismiss.callAndForget(Double(finalIndex)) }
+        )
+        viewer.onFinished = { [weak viewer] in
+          if let viewer, Self.imageViewer === viewer { Self.imageViewer = nil }
+        }
+        Self.imageViewer = viewer
+        viewer.present(
+          urls: items.map { $0.url.isEmpty ? nil : URL(string: $0.url) },
+          titles: items.map(\.title), selectedIndex: index, from: presenter)
       }
-      let viewer = T3NativeImageViewer(
-        sources: items.map { item in item.source.map { $0.view as UIView } },
-        completion: { onDismiss.callAndForget() }
-      )
-      viewer.onFinished = { [weak viewer] in
-        if let viewer, Self.imageViewer === viewer { Self.imageViewer = nil }
-      }
-      Self.imageViewer = viewer
-      viewer.present(
-        urls: items.map { $0.url.isEmpty ? nil : URL(string: $0.url) },
-        titles: items.map(\.title), selectedIndex: index, from: presenter)
-    } }
+    }
   }
 
   func updateImageViewer(index: Double, url: String) throws {
-    DispatchQueue.main.async { MainActor.assumeIsolated {
-      Self.imageViewer?.update(index: Int(index), url: url.isEmpty ? nil : URL(string: url))
-    } }
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        Self.imageViewer?.update(index: Int(index), url: url.isEmpty ? nil : URL(string: url))
+      }
+    }
   }
 }
 
@@ -59,7 +65,8 @@ private final class WeakView {
 /// once from the tapped thumbnail's own pixels and sharpens when the original arrives, so a slow or
 /// failed load never holds it back.
 final class T3NativeImageViewer: NSObject {
-  private let completion: () -> Void
+  private let onPageChange: (Int) -> Void
+  private let completion: (Int) -> Void
   var onFinished: () -> Void = {}
   private let sources: [WeakView]
   private var titles: [String] = []
@@ -81,8 +88,13 @@ final class T3NativeImageViewer: NSObject {
   private var controller: T3ImageViewerController?
   private var finished = false
 
-  init(sources: [UIView?], completion: @escaping () -> Void) {
+  init(
+    sources: [UIView?],
+    onPageChange: @escaping (Int) -> Void,
+    completion: @escaping (Int) -> Void
+  ) {
     self.sources = sources.map(WeakView.init)
+    self.onPageChange = onPageChange
     self.completion = completion
     super.init()
   }
@@ -105,7 +117,7 @@ final class T3NativeImageViewer: NSObject {
       if let placeholder { viewer.setImage(placeholder, at: index, full: false) }
     }
     presenter.present(T3ImageViewerNavigation(viewer: viewer), animated: false) { viewer.animateIn() }
-    for index in urls.indices { load(index, retry: false) }
+    loadNearby()
   }
 
   /// Delivers a URL that was still resolving when the gallery opened, or nil when it never will,
@@ -118,12 +130,16 @@ final class T3NativeImageViewer: NSObject {
         return
       }
       urls[index] = url
-      load(index, retry: false)
+      if isPreloadNearCurrent(index) {
+        load(index, retry: false)
+      }
     } else if let url, url != urls[index], loads[index] != nil {
       pendingUrls[index] = url
     } else if let url, url != urls[index], failedLoads.contains(index) {
       urls[index] = url
-      load(index, retry: true)
+      if isPreloadNearCurrent(index) {
+        load(index, retry: true)
+      }
     }
   }
 
@@ -172,20 +188,33 @@ final class T3NativeImageViewer: NSObject {
     }
   }
 
-  /// Every original downloads up front, but a decoded one costs far more memory than its file,
-  /// so only pages next to the current one decode, and pages further away fall back to their thumbnail.
+  /// Downloads originals in a ±2 sliding window around the current page so large galleries
+  /// open immediately without downloading every image up front; only ±1 neighbours stay decoded.
   private func show(page index: Int) {
     currentIndex = index
+    for (other, task) in loads where !isPreloadNearCurrent(other) {
+      task.cancel()
+      loads[other] = nil
+    }
     for other in decoded where !isNearCurrent(other) {
       decoded.remove(other)
       controller?.release(at: other, placeholder: placeholders[other])
     }
     // Queued decodes for pages paged past are skipped before they start.
     for (other, task) in decodes where !isNearCurrent(other) { task.cancel() }
+    loadNearby()
     for near in files.indices where isNearCurrent(near) { decode(near) }
+    onPageChange(index)
+  }
+
+  private func loadNearby() {
+    for near in urls.indices where isPreloadNearCurrent(near) && files[near] == nil {
+      load(near, retry: false)
+    }
   }
 
   private func isNearCurrent(_ index: Int) -> Bool { abs(index - currentIndex) <= 1 }
+  private func isPreloadNearCurrent(_ index: Int) -> Bool { abs(index - currentIndex) <= 2 }
 
   private func decode(_ index: Int) {
     guard !finished, let file = file(at: index), !decoded.contains(index), decodes[index] == nil else { return }
@@ -240,8 +269,9 @@ final class T3NativeImageViewer: NSObject {
     for file in files.compactMap({ $0 }) { Self.remove(file) }
     files.removeAll()
     controller = nil
+    let finalIndex = currentIndex
     onFinished()
-    DispatchQueue.main.async { [completion] in completion() }
+    DispatchQueue.main.async { [completion] in completion(finalIndex) }
   }
 
   nonisolated private static func copyOriginal(_ url: URL, to destination: URL) async throws -> String? {

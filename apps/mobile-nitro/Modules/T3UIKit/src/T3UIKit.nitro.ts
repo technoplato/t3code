@@ -310,13 +310,15 @@ export declare class T3UIKit extends HybridObject {
   /**
    * apps/mobile's full-screen image gallery (iOS only): it grows out of the tapped thumbnail,
    * pages, pinch- and double-tap-zooms, hides its bars on tap, closes on a vertical swipe and
-   * saves or shares the original. `onDismiss` fires once it is gone.
+   * saves or shares the original. `onDismiss` receives the final active page index once gone,
+   * and `onPageChange` reports each page change while open.
    */
   presentImageViewer(
     items: ImageViewerItem[],
     selectedIndex: number,
     labels: ImageViewerLabels,
-    onDismiss: () => void,
+    onDismiss: (finalIndex: number) => void,
+    onPageChange?: (index: number) => void,
   ): void;
 
   /** Delivers the open viewer a URL that was still resolving; an empty one marks the page failed. */

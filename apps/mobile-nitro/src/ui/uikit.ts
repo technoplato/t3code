@@ -72,11 +72,12 @@ export function rasterizeSvg(svg: string, pixelSize: number): Promise<ArrayBuffe
   return native.rasterizeSvg(svg, pixelSize);
 }
 
-/** apps/mobile's native image gallery (iOS); `onDismiss` fires once it is gone. */
+/** apps/mobile's native image gallery (iOS); `onDismiss` receives the final active page index. */
 export function presentImageViewer(
   items: ImageViewerItem[],
   selectedIndex: number,
-  onDismiss: () => void,
+  onDismiss: (finalIndex: number) => void,
+  onPageChange?: (index: number) => void,
 ): void {
   native ??= new T3UIKit();
   const position = "{position}";
@@ -96,6 +97,7 @@ export function presentImageViewer(
       counter: m(msg`${{ position }} of ${{ total }}`),
     },
     onDismiss,
+    onPageChange,
   );
 }
 

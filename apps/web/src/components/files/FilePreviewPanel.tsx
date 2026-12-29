@@ -56,6 +56,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
+import { deriveSiblingImages, siblingDirectoryQuery } from "@t3tools/client-runtime/sibling-files";
+import { mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
 import { FolderTree, Globe2, WrapTextIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import {
@@ -95,6 +97,7 @@ import { requestWorkspaceFocus } from "~/lib/workspaceFocus";
 import type { ChatFileAttachment } from "~/types";
 import { isHostPath } from "@t3tools/shared/path";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+import type { ExpandedImageItem } from "~/components/chat/ExpandedImagePreview";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -186,6 +189,7 @@ import {
   getProjectFileContents,
   getProjectFileQueryAtom,
   setProjectFileQueryData,
+  useProjectEntriesQuery,
   useProjectFileQuery,
 } from "./projectFilesQueryState";
 
@@ -240,26 +244,32 @@ function WorkspaceImagePreview(props: {
   readonly environmentId: EnvironmentId;
   readonly threadRef: ScopedThreadRef;
   readonly draft: boolean;
+  readonly relativePath: string;
   readonly absolutePath: string;
   readonly workspaceRoot: string;
   readonly alt: string;
   readonly workspaceMutationId: string | null;
   readonly refreshRevision: number;
+  readonly onOpenFile: (relativePath: string, tabMode?: FileTabMode) => void;
 }) {
+  const gt = useGT();
   const isLocalFile = useAtomValue(clientHostEnvironmentAtom(props.environmentId));
   const reference = mediaFileReference(props.absolutePath, props.workspaceRoot);
-  const media = workspaceAssetResource({
-    kind: "media-file",
-    threadRef: props.threadRef,
-    draft: props.draft,
-    workspaceRoot: props.workspaceRoot,
-    absolutePath: props.absolutePath,
-  });
-  // A missing workspace image must not fall back to the same path on the client.
-  const resource =
-    media._tag === "media-file" && reference.relativePath !== undefined
+  const buildImageResource = (absoluteTargetPath: string) => {
+    const targetRef = mediaFileReference(absoluteTargetPath, props.workspaceRoot);
+    const media = workspaceAssetResource({
+      kind: "media-file",
+      threadRef: props.threadRef,
+      draft: props.draft,
+      workspaceRoot: props.workspaceRoot,
+      absolutePath: absoluteTargetPath,
+    });
+    // A missing workspace image must not fall back to the same path on the client.
+    return media._tag === "media-file" && targetRef.relativePath !== undefined
       ? { ...media, hostOnly: true as const }
       : media;
+  };
+  const resource = buildImageResource(props.absolutePath);
   const assetRevision = withRefreshRevision(props.workspaceMutationId, props.refreshRevision);
   const { assetUrl } = useOpenAssetUrlState(props.environmentId, resource, assetRevision);
   const fileRevision = assetUrl._tag === "Success" ? assetUrl.fileRevision : undefined;
@@ -281,7 +291,72 @@ function WorkspaceImagePreview(props: {
     asset: { environmentId: props.environmentId, resource },
   };
 
-  if (assetUrl._tag === "Failure") {
+  const siblingQuery = siblingDirectoryQuery(props.workspaceRoot, props.relativePath);
+  const siblingEntriesQuery = useProjectEntriesQuery(
+    props.environmentId,
+    siblingQuery?.cwd ?? props.workspaceRoot,
+    siblingQuery?.directoryPath,
+    props.workspaceMutationId,
+    undefined,
+    siblingQuery !== null,
+  );
+  const siblingImages = deriveSiblingImages(
+    siblingEntriesQuery.data?.entries ?? [],
+    props.relativePath,
+    {
+      includeSvg: true,
+      hostDirectory: siblingQuery?.isHostPath ? siblingQuery.parentDir : null,
+    },
+  );
+  const expandedItems: ExpandedImageItem[] = siblingImages.items.map((item, index) => {
+    const extensionIndex = item.name.lastIndexOf(".");
+    const mimeType =
+      extensionIndex >= 0
+        ? (mediaMimeTypeFromExtension(item.name.slice(extensionIndex)) ?? undefined)
+        : undefined;
+    if (index === siblingImages.index) {
+      return {
+        src: imageUrl,
+        name: item.name,
+        ...(mimeType ? { mimeType } : {}),
+        actionsSource,
+      };
+    }
+    const siblingAbsolutePath = resolvePathLinkTarget(item.path, props.workspaceRoot);
+    const siblingResource = buildImageResource(siblingAbsolutePath);
+    const siblingReference = mediaFileReference(siblingAbsolutePath, props.workspaceRoot);
+    // Keep off-current slides lazy (`src: null` + `actionsSource.asset`) so opening fullscreen
+    // never mints URLs for an entire folder up front.
+    return {
+      src: null,
+      name: item.name,
+      ...(mimeType ? { mimeType } : {}),
+      actionsSource: {
+        kind: "image",
+        name: item.name,
+        src: null,
+        reference: siblingReference,
+        asset: { environmentId: props.environmentId, resource: siblingResource },
+      },
+    };
+  });
+
+  const siblingNav =
+    siblingImages.items.length > 1
+      ? {
+          index: siblingImages.index,
+          count: siblingImages.items.length,
+          onNavigate: (nextIndex: number) => {
+            const next = siblingImages.items[nextIndex];
+            if (next && next.path !== props.relativePath) {
+              props.onOpenFile(next.path, "preview");
+            }
+          },
+          expandedItems,
+        }
+      : undefined;
+
+  if (assetUrl._tag === "Failure" && siblingNav === undefined) {
     return (
       <MediaActions source={actionsSource}>
         <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs leading-relaxed text-destructive">
@@ -291,16 +366,19 @@ function WorkspaceImagePreview(props: {
     );
   }
 
-  return assetUrl._tag === "Success" && imageUrl !== null ? (
+  return (
     <MediaActions source={actionsSource}>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <PreviewImage key={imageUrl} src={imageUrl} name={props.alt} isLocalFile={isLocalFile} />
+        <PreviewImage
+          src={imageUrl}
+          name={props.alt}
+          loading={assetUrl._tag === "Loading"}
+          loadError={assetUrl._tag === "Failure" ? gt`Unable to load workspace image.` : null}
+          isLocalFile={isLocalFile}
+          siblingNav={siblingNav}
+        />
       </div>
     </MediaActions>
-  ) : (
-    <div className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
-      <Spinner size="lg" />
-    </div>
   );
 }
 
@@ -2320,15 +2398,22 @@ function FilePreviewPanelContent({
             />
           ) : relativePath && isImage && absolutePath ? (
             <WorkspaceImagePreview
-              key={absolutePath}
+              key={(() => {
+                const siblingDir = siblingDirectoryQuery(cwd, relativePath);
+                return siblingDir
+                  ? `image:${siblingDir.cwd}:${siblingDir.directoryPath}`
+                  : absolutePath;
+              })()}
               environmentId={environmentId}
               threadRef={threadRef}
               draft={draft}
+              relativePath={relativePath}
               absolutePath={absolutePath}
               workspaceRoot={cwd}
               alt={relativePath}
               workspaceMutationId={workspaceMutationId}
               refreshRevision={fileRefreshRevision}
+              onOpenFile={onOpenFile}
             />
           ) : relativePath && renderBrowserFile && absolutePath ? (
             <WorkspaceBrowserPreview

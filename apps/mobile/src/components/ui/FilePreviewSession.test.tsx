@@ -99,6 +99,8 @@ vi.mock("react-native-image-viewing", () => ({
   default: function ImageViewing(props: {
     images: readonly { uri?: string }[];
     imageIndex: number;
+    onImageIndexChange?: (index: number) => void;
+    onRequestClose?: () => void;
     HeaderComponent?: ComponentType<{ imageIndex: number }>;
   }) {
     useState(() => harness.mounts++);
@@ -109,13 +111,20 @@ vi.mock("react-native-image-viewing", () => ({
     });
     const [index, setIndex] = useState(props.imageIndex);
     const Header = props.HeaderComponent;
-    if (!Header) return null;
     return (
       <>
-        <Header imageIndex={index} />
+        {Header ? <Header imageIndex={index} /> : null}
         {props.images.map(({ uri }, imageIndex) => (
-          <button key={uri} data-page={imageIndex} onClick={() => setIndex(imageIndex)} />
+          <button
+            key={uri ?? `pending:${imageIndex}`}
+            data-page={imageIndex}
+            onClick={() => {
+              setIndex(imageIndex);
+              props.onImageIndexChange?.(imageIndex);
+            }}
+          />
         ))}
+        <button data-close onClick={() => props.onRequestClose?.()} />
       </>
     );
   },
@@ -131,7 +140,19 @@ function Viewer(props: FilePreviewViewerProps) {
   const { onPresent } = props;
   // Stands in for the native presentation starting.
   useEffect(() => onPresent?.(() => harness.presentationFinished), [onPresent]);
-  return null;
+  if (props.source.kind !== "image") return null;
+  return (
+    <>
+      {props.source.images.map((item, index) => (
+        <button
+          key={item.sourceIdentifier ?? item.uri ?? item.name}
+          data-viewer-page={index}
+          onClick={() => props.onPageChange?.(index)}
+        />
+      ))}
+      <button data-viewer-close onClick={() => props.onRequestClose()} />
+    </>
+  );
 }
 
 const environmentId = EnvironmentId.make("environment");
@@ -189,18 +210,15 @@ it.each([true, false])(
       progressiveGallery,
     );
 
-    if (progressiveGallery) {
-      expect(harness.previews.at(-1)).toMatchObject({
-        kind: "image",
-        selectedIndex: 1,
-        images: [
-          expect.not.objectContaining({ uri: expect.anything() }),
-          { uri: "https://signed.test/a.png" },
-        ],
-      });
-    } else {
-      expect(harness.previews).toEqual([]);
-    }
+    // Both iOS and Android open progressively without blocking on unresolved siblings.
+    expect(harness.previews.at(-1)).toMatchObject({
+      kind: "image",
+      selectedIndex: 1,
+      images: [
+        expect.not.objectContaining({ uri: expect.anything() }),
+        { uri: "https://signed.test/a.png" },
+      ],
+    });
     await act(async () => slow.resolve("https://signed.test/slow.png"));
     expect(harness.previews.at(-1)).toMatchObject({
       selectedIndex: 1,
@@ -211,13 +229,12 @@ it.each([true, false])(
 );
 
 it.each([
-  // The progressive viewer already gave the missing image a page; a viewer that waits opens without it.
   [
     true,
     1,
     [{ failed: true }, { uri: "https://signed.test/a.png" }, { uri: "https://signed.test/c.png" }],
   ],
-  [false, 0, [{ uri: "https://signed.test/a.png" }, { uri: "https://signed.test/c.png" }]],
+  [false, 1, [{}, { uri: "https://signed.test/a.png" }, { uri: "https://signed.test/c.png" }]],
 ])(
   "opens the gallery when a sibling cannot be resolved (progressive: %s)",
   async (progressiveGallery, selectedIndex, images) => {
@@ -241,6 +258,42 @@ it.each([
     });
   },
 );
+
+it("mints URLs only within a ±2 sliding window and returns finalIndex on close", async () => {
+  harness.refreshAssetUrl.mockClear();
+  harness.refreshAssetUrl.mockImplementation(
+    async (_environmentId, resource) => `https://signed.test/${resource.url.split("/").pop()}`,
+  );
+  const gallery = Array.from({ length: 12 }, (_, index) =>
+    image(`https://github.com/img-${index}.png`),
+  );
+  await using preview = await openGallery(gallery[0]!, gallery, true);
+
+  // Opening index 0 must only mint 0, 1, 2 — never all 12.
+  expect(harness.refreshAssetUrl).toHaveBeenCalledTimes(3);
+  expect(harness.refreshAssetUrl.mock.calls.map(([, resource]) => resource.url)).toEqual([
+    "https://github.com/img-0.png",
+    "https://github.com/img-1.png",
+    "https://github.com/img-2.png",
+  ]);
+
+  // Swiping to index 5 mints only [3, 4, 5, 6, 7].
+  const page5 = preview.container.querySelector<HTMLButtonElement>('[data-viewer-page="5"]')!;
+  await act(async () => page5.click());
+  expect(harness.refreshAssetUrl).toHaveBeenCalledTimes(8);
+  expect(harness.refreshAssetUrl.mock.calls.slice(3).map(([, resource]) => resource.url)).toEqual([
+    "https://github.com/img-3.png",
+    "https://github.com/img-4.png",
+    "https://github.com/img-5.png",
+    "https://github.com/img-6.png",
+    "https://github.com/img-7.png",
+  ]);
+
+  // Closing reports the active swiped index.
+  const close = preview.container.querySelector<HTMLButtonElement>("[data-viewer-close]")!;
+  await act(async () => close.click());
+  expect(preview.onRequestClose).toHaveBeenCalledWith(5);
+});
 
 it("closes the preview when the selected image cannot be resolved", async () => {
   harness.refreshAssetUrl.mockImplementation(async (_environmentId, resource) => {

@@ -1,4 +1,11 @@
 import { projectEntryPath } from "@t3tools/client-runtime/project-entry-path";
+import {
+  deriveSiblingImages,
+  siblingDirectoryQuery,
+  stepSiblingIndex,
+  windowedIndices,
+  type SiblingFileItem,
+} from "@t3tools/client-runtime/sibling-files";
 import { useAtomValue } from "@effect/atom-react";
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -22,7 +29,7 @@ import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, part, plural } from "gt-i18n";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Platform } from "nitro-ui-core";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
@@ -39,6 +46,7 @@ import type { DetailRoutes } from "../../routes.ts";
 import { useAssetUrl } from "../../state/assets.ts";
 import { useFilesystemReadAccess } from "../../state/filesystem.ts";
 import { formatQueryError } from "../../state/forge.ts";
+import { useOptionalAtomValue } from "../../state/optionalAtom.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { addReviewComment } from "../../state/reviewComments.ts";
@@ -52,6 +60,7 @@ import { preferencesAtom } from "../../state/preferences.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
 import { ListMessage } from "../forge/ForgeUI.tsx";
+import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands.ts";
 import {
   EMPTY_REVIEW_COMMENT_SELECTION,
   isSameReviewCommentSelectionScope,
@@ -78,6 +87,8 @@ import { ZipArchiveView } from "./ZipArchiveView.tsx";
 import { isZipFile } from "./zipFile.ts";
 
 const isProjectReadFileError = Schema.is(ProjectReadFileError);
+const IMAGE_STEP_COMMANDS = ["previousImage", "nextImage"] as const;
+const NO_COMMANDS = [] as const;
 
 type AssetViewKind = "image" | "pdf" | "video" | "audio" | "epub" | "zip";
 type TextView = "text" | "markdown" | "svg" | "html";
@@ -179,6 +190,63 @@ export function ThreadFileScreen() {
           else split.showInspector();
         };
 
+  const view = fileView(params.path);
+  const siblingQuery =
+    view === "image" && access.canReadFiles && cwd !== null
+      ? siblingDirectoryQuery(cwd, params.path)
+      : null;
+  const siblingEntriesAtom =
+    siblingQuery === null
+      ? null
+      : projectEnvironment.listEntries({
+          environmentId: threadRef.environmentId,
+          input: { cwd: siblingQuery.cwd, directoryPath: siblingQuery.directoryPath },
+        });
+  const siblingEntriesResult = useOptionalAtomValue(siblingEntriesAtom);
+  const siblingListing =
+    siblingEntriesResult && siblingEntriesResult._tag === "Success"
+      ? siblingEntriesResult.value.entries
+      : [];
+  const siblingImages = useMemo(
+    () =>
+      siblingQuery !== null
+        ? deriveSiblingImages(siblingListing, params.path, {
+            includeSvg: false,
+            hostDirectory: siblingQuery.isHostPath ? siblingQuery.parentDir : null,
+          })
+        : { items: [], index: 0 },
+    [params.path, siblingListing, siblingQuery],
+  );
+  const handleSelectSiblingIndex = useCallback(
+    (nextIndex: number) => {
+      const nextItem = siblingImages.items[nextIndex];
+      if (!nextItem || nextItem.path === params.path) return;
+      navigation.setParams({ path: nextItem.path, line: undefined });
+    },
+    [navigation, params.path, siblingImages.items],
+  );
+  const canKeyboardPageImages = view === "image" && siblingImages.items.length > 1;
+  useHardwareKeyboardCommand(
+    canKeyboardPageImages ? IMAGE_STEP_COMMANDS : NO_COMMANDS,
+    (command) => {
+      if (!canKeyboardPageImages) return false;
+      const delta = command === "previousImage" ? -1 : 1;
+      const nextIndex = stepSiblingIndex(siblingImages.index, siblingImages.items.length, delta);
+      if (nextIndex !== siblingImages.index) handleSelectSiblingIndex(nextIndex);
+      return true;
+    },
+  );
+  const siblingCounter =
+    view === "image" && siblingImages.items.length > 1
+      ? `${siblingImages.index + 1} / ${siblingImages.items.length}`
+      : null;
+  const displaySubtitle =
+    siblingCounter !== null
+      ? subtitle
+        ? `${siblingCounter} · ${subtitle}`
+        : siblingCounter
+      : subtitle;
+
   const blocked = !access.canReadFiles
     ? access.isPending
       ? { icon: "ellipsis", title: m(msg("Checking file access...")), detail: "" }
@@ -204,20 +272,35 @@ export function ThreadFileScreen() {
       </View>
     );
   }
-  const view = fileView(params.path);
   const fileProps = {
     threadRef,
     cwd,
     path: params.path,
     title,
-    subtitle,
+    subtitle: displaySubtitle,
     onToggleFilesInspector,
   };
+  // Keep AssetFile mounted across sibling image swipes in the same folder.
+  const assetKey =
+    view === "image" && siblingQuery !== null
+      ? `image:${siblingQuery.cwd}:${siblingQuery.directoryPath}`
+      : params.path;
   return (
     <>
       {canUseInspector ? <SplitInspector config={inspectorConfig} /> : null}
       {isAssetView(view) ? (
-        <AssetFile key={params.path} {...fileProps} view={view} />
+        <AssetFile
+          key={assetKey}
+          {...fileProps}
+          view={view}
+          {...(view === "image"
+            ? {
+                siblings: siblingImages.items,
+                siblingIndex: siblingImages.index,
+                onSelectSiblingIndex: handleSelectSiblingIndex,
+              }
+            : {})}
+        />
       ) : (
         <TextFile
           key={params.path}
@@ -239,16 +322,95 @@ interface FileProps {
   readonly onToggleFilesInspector: (() => void) | undefined;
 }
 
+function ResolvedSiblingImageUrl(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly cwd: string;
+  readonly siblingPath: string;
+  readonly onResolved: (path: string, url: string | null) => void;
+}) {
+  const { threadRef, cwd, siblingPath, onResolved } = props;
+  const url = useAssetUrl(
+    threadRef.environmentId,
+    workspaceAssetResource(threadRef, cwd, siblingPath),
+  );
+  useEffect(() => {
+    onResolved(siblingPath, url);
+  }, [onResolved, siblingPath, url]);
+  return null;
+}
+
 /** A binary, media, archive, or document file shown through its signed URL. */
-function AssetFile(props: FileProps & { readonly view: AssetViewKind }) {
+function AssetFile(
+  props: FileProps & {
+    readonly view: AssetViewKind;
+    readonly siblings?: ReadonlyArray<SiblingFileItem>;
+    readonly siblingIndex?: number;
+    readonly onSelectSiblingIndex?: (index: number) => void;
+  },
+) {
   const theme = useTheme();
   const m = useMessages();
   const url = useAssetUrl(
     props.threadRef.environmentId,
     workspaceAssetResource(props.threadRef, props.cwd, props.path),
   );
+  const [resolvedSiblings, setResolvedSiblings] = useState<Readonly<Record<string, string>>>({});
+  const handleSiblingResolved = useCallback((siblingPath: string, signedUrl: string | null) => {
+    setResolvedSiblings((current) => {
+      if (signedUrl === null) {
+        if (!(siblingPath in current)) return current;
+        const next = { ...current };
+        delete next[siblingPath];
+        return next;
+      }
+      if (current[siblingPath] === signedUrl) return current;
+      return { ...current, [siblingPath]: signedUrl };
+    });
+  }, []);
+  const siblings = props.siblings ?? [];
+  const siblingIndex = Math.max(
+    0,
+    Math.min(Math.max(0, siblings.length - 1), props.siblingIndex ?? 0),
+  );
+  const prefetchIndices = useMemo(
+    () =>
+      props.view === "image" && siblings.length > 1
+        ? windowedIndices(siblingIndex, siblings.length, 2).filter(
+            (index) => index !== siblingIndex,
+          )
+        : [],
+    [props.view, siblingIndex, siblings.length],
+  );
+  const windowSet = useMemo(
+    () => new Set(windowedIndices(siblingIndex, siblings.length, 2)),
+    [siblingIndex, siblings.length],
+  );
+  const siblingUrls = useMemo(
+    () =>
+      props.view === "image" && siblings.length > 1
+        ? siblings.map((sibling, index) => {
+            if (!windowSet.has(index)) return "";
+            if (index === siblingIndex) return url ?? "";
+            return resolvedSiblings[sibling.path] ?? "";
+          })
+        : undefined,
+    [props.view, resolvedSiblings, siblingIndex, siblings, url, windowSet],
+  );
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
+      {prefetchIndices.map((index) => {
+        const sibling = siblings[index];
+        if (!sibling) return null;
+        return (
+          <ResolvedSiblingImageUrl
+            key={sibling.path}
+            threadRef={props.threadRef}
+            cwd={props.cwd}
+            siblingPath={sibling.path}
+            onResolved={handleSiblingResolved}
+          />
+        );
+      })}
       <NavigationBar
         title={{ text: props.title, subtitle: props.subtitle }}
         {...(props.onToggleFilesInspector === undefined
@@ -277,7 +439,16 @@ function AssetFile(props: FileProps & { readonly view: AssetViewKind }) {
         }}
       />
       {props.view === "image" ? (
-        <FittedImage url={url} />
+        <FittedImage
+          url={url}
+          {...(siblingUrls === undefined
+            ? {}
+            : {
+                urls: siblingUrls,
+                initialIndex: siblingIndex,
+                onPageChange: props.onSelectSiblingIndex,
+              })}
+        />
       ) : props.view === "pdf" ? (
         <PdfFilePreview url={url} />
       ) : props.view === "video" ? (

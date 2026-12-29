@@ -56,6 +56,7 @@ export const ZoomableImageNaturalSize = createContext({ width: 0, height: 0 });
 
 export interface ZoomableImageHandle {
   pan: (key: string) => boolean;
+  isZoomed: () => boolean;
 }
 
 export function ZoomableImage({
@@ -128,6 +129,9 @@ export function ZoomableImage({
   useImperativeHandle(
     ref,
     () => ({
+      isZoomed() {
+        return zoom > 1.01;
+      },
       pan(key) {
         const viewport = viewportRef.current;
         if (!viewport || zoom <= 1) return false;

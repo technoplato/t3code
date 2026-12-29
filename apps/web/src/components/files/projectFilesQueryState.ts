@@ -245,25 +245,28 @@ export function useProjectEntriesQuery(
   directoryPath?: string,
   revision?: string | null,
   providedResolve?: MessageResolver,
+  enabled = true,
 ): ProjectQueryState<ProjectListEntriesResult> {
   const currentMessages = useMessages();
   const resolve = providedResolve ?? currentMessages;
   const fileAccess = useFilesystemReadAccess(environmentId, resolve);
   const { canReadFiles } = fileAccess;
-  const atom = canReadFiles
+  const active = enabled && canReadFiles;
+  const atom = active
     ? getProjectEntriesQueryAtom(environmentId, cwd, directoryPath)
     : EMPTY_PROJECT_ENTRIES_QUERY_ATOM;
-  const result = useAtomValue(revisionedQuery(atom, canReadFiles ? revision : undefined));
+  const result = useAtomValue(revisionedQuery(atom, active ? revision : undefined));
   const refreshAtom = useAtomRefresh(atom);
   const refresh = () => refreshAtom();
   return {
-    data: AsyncResult.getOrElse(result, () => null),
-    error: fileAccess.isPending
-      ? null
-      : canReadFiles
-        ? errorMessage(failureCause(result), resolve)
-        : (fileAccess.error ?? resolve(msg("This connection cannot read host files."))),
-    isPending: fileAccess.isPending || result.waiting,
+    data: enabled ? AsyncResult.getOrElse(result, () => null) : null,
+    error:
+      !enabled || fileAccess.isPending
+        ? null
+        : canReadFiles
+          ? errorMessage(failureCause(result), resolve)
+          : (fileAccess.error ?? resolve(msg("This connection cannot read host files."))),
+    isPending: enabled && (fileAccess.isPending || result.waiting),
     refresh,
   };
 }

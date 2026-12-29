@@ -1,9 +1,10 @@
+import { windowedIndices } from "@t3tools/client-runtime/sibling-files";
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { imageMimeType } from "@t3tools/shared/image";
 import { videoMimeType } from "@t3tools/shared/video";
 import { msg } from "gt-i18n";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "nitro-ui-core";
 import { useRoute } from "nitro-ui-navigation";
 import { View } from "nitro-ui-renderer";
@@ -37,10 +38,16 @@ export type ImageGalleryItem = {
   readonly title: string;
 } & ({ readonly url: string } | { readonly resource: AssetResource });
 
-/** A pinch-to-zoom image fitted to the screen below the navigation bar. */
-export function FittedImage(props: { readonly url: string | null }) {
+/** A pinch-to-zoom image (or sibling swipe carousel) fitted to the screen below the navigation bar. */
+export function FittedImage(props: {
+  readonly url: string | null;
+  readonly urls?: ReadonlyArray<string>;
+  readonly initialIndex?: number;
+  readonly onPageChange?: (index: number) => void;
+}) {
   const insets = useSafeArea("left", "right", "top");
   const bottomInset = useBottomInset();
+  const galleryUrls = props.urls ?? (props.url === null ? [] : [props.url]);
   return (
     <View
       layout={{
@@ -51,7 +58,14 @@ export function FittedImage(props: { readonly url: string | null }) {
         paddingRight: insets.right,
       }}
     >
-      {props.url === null ? null : <ImageGalleryView urls={[props.url]} layout={{ flex: 1 }} />}
+      {galleryUrls.length === 0 ? null : (
+        <ImageGalleryView
+          urls={galleryUrls}
+          initialIndex={props.initialIndex ?? 0}
+          {...(props.onPageChange === undefined ? {} : { onPageChange: props.onPageChange })}
+          layout={{ flex: 1 }}
+        />
+      )}
     </View>
   );
 }
@@ -586,14 +600,20 @@ function GalleryPreview(props: {
     });
   }, []);
 
+  const activeWindow = useMemo(
+    () => windowedIndices(page, props.items.length, 2),
+    [page, props.items.length],
+  );
+  const windowSet = useMemo(() => new Set(activeWindow), [activeWindow]);
   const currentItem = props.items[page] ?? props.items[0];
   const currentUrl = resolvedUrls[page] ?? null;
   const subtitle = props.items.length > 1 ? `${page + 1} / ${props.items.length}` : undefined;
 
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
-      {props.items.map((item, index) =>
-        "resource" in item ? (
+      {activeWindow.map((index) => {
+        const item = props.items[index];
+        return item && "resource" in item ? (
           <ResolvedGalleryItemUrl
             key={`${item.title}:${JSON.stringify(item.resource)}`}
             environmentId={props.environmentId}
@@ -601,8 +621,8 @@ function GalleryPreview(props: {
             resource={item.resource}
             onResolved={handleResolved}
           />
-        ) : null,
-      )}
+        ) : null;
+      })}
       <NavigationBar
         title={{
           text: currentItem?.title ?? m(msg("Image")),
@@ -632,7 +652,7 @@ function GalleryPreview(props: {
         }}
       >
         <ImageGalleryView
-          urls={resolvedUrls.map((url) => url ?? "")}
+          urls={resolvedUrls.map((url, index) => (windowSet.has(index) ? (url ?? "") : ""))}
           initialIndex={clampedInitial}
           onPageChange={setPage}
           layout={{ flex: 1 }}

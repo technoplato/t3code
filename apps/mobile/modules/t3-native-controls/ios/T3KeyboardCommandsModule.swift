@@ -27,6 +27,10 @@ public final class T3KeyboardCommandsView: ExpoView {
   public override var inputView: UIView? { shortcutInputView }
 
   public override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(previousImage) || action == #selector(nextImage),
+       window?.t3FirstResponder is UITextInput {
+      return false
+    }
     if action == #selector(openCommandPalette) || action == #selector(paletteNext) || action == #selector(palettePrevious) || action == #selector(paletteDismiss),
        let input = window?.t3FirstResponder as? UITextInput,
        input.markedTextRange != nil {
@@ -62,6 +66,8 @@ public final class T3KeyboardCommandsView: ExpoView {
       enabledCommand("cycleHost", input: "h", modifiers: [.command, .shift], action: #selector(cycleHost), title: "Switch Environment"),
       enabledCommand("previousMessage", input: UIKeyCommand.inputUpArrow, modifiers: .command, action: #selector(previousMessage), title: "Previous Message"),
       enabledCommand("nextMessage", input: UIKeyCommand.inputDownArrow, modifiers: .command, action: #selector(nextMessage), title: "Next Message"),
+      enabledCommand("previousImage", input: UIKeyCommand.inputLeftArrow, modifiers: [], action: #selector(previousImage), title: "Previous Image"),
+      enabledCommand("nextImage", input: UIKeyCommand.inputRightArrow, modifiers: [], action: #selector(nextImage), title: "Next Image"),
     ].compactMap { $0 }
     if UIApplication.shared.supportsMultipleScenes,
       let newWindowCommand = enabledCommand(
@@ -181,6 +187,8 @@ public final class T3KeyboardCommandsView: ExpoView {
   @objc private func cycleHost() { emit("cycleHost") }
   @objc private func previousMessage() { emit("previousMessage") }
   @objc private func nextMessage() { emit("nextMessage") }
+  @objc private func previousImage() { emit("previousImage") }
+  @objc private func nextImage() { emit("nextImage") }
 
   private func jumpModifierChanged(_ held: Bool) {
     if held, !enabledCommands.contains("thread.jump.1") { return }
