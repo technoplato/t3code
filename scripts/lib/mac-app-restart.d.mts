@@ -196,6 +196,15 @@ export function isRunningInsideMacApp(
   options?: ProcessScanOptions,
 ): boolean;
 
+export function cleanupBundlePath(
+  targetPath: string,
+  deps?: {
+    readonly existsSync?: (targetPath: string) => boolean;
+    readonly rmSync?: (targetPath: string, options?: Record<string, unknown>) => void;
+    readonly spawnSync?: ProcessScanOptions["spawnSync"];
+  },
+): void;
+
 export function swapStagedMacAppIntoApplications(options: {
   readonly stagedAppPath: string;
   readonly installedAppPath: string;

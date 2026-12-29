@@ -7,6 +7,7 @@ import * as NodeURL from "node:url";
 import {
   assertMacBundleContinuity,
   buildRemoteMacInstallAndRestartScript,
+  cleanupBundlePath,
   evaluateRestartNeed,
   isRunningInsideMacApp,
   listRunningMacAppProcesses,
@@ -266,9 +267,7 @@ const stagingWorkPath = NodePath.join(stagedParentDir, `.${stagedBasename}.work.
 const stagingBackupPath = NodePath.join(stagedParentDir, `.${stagedBasename}.prev.${process.pid}`);
 
 const cleanupPath = (targetPath) => {
-  if (NodeFS.existsSync(targetPath)) {
-    NodeFS.rmSync(targetPath, { recursive: true, force: true });
-  }
+  cleanupBundlePath(targetPath);
 };
 
 NodeFS.mkdirSync(stagedParentDir, { recursive: true });

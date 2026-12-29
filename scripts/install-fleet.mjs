@@ -25,6 +25,7 @@ import {
 } from "./lib/fleet-config.mjs";
 import {
   buildRemoteMacInstallAndRestartScript,
+  cleanupBundlePath,
   evaluateRestartNeed,
   isRunningInsideMacApp,
   listRunningMacAppProcesses,
@@ -516,20 +517,20 @@ function pinArtifactAtomically(sourceAppPath, destAppPath) {
   NodeFS.mkdirSync(NodePath.dirname(destAppPath), { recursive: true });
   const stagingPath = `${destAppPath}.staging.${process.pid}`;
   const backupPath = `${destAppPath}.backup.${process.pid}`;
-  NodeFS.rmSync(stagingPath, { recursive: true, force: true });
-  NodeFS.rmSync(backupPath, { recursive: true, force: true });
+  cleanupBundlePath(stagingPath);
+  cleanupBundlePath(backupPath);
   try {
     runSync("ditto", [sourceAppPath, stagingPath], { stdio: "inherit" });
     if (NodeFS.existsSync(destAppPath)) {
       NodeFS.renameSync(destAppPath, backupPath);
     }
     NodeFS.renameSync(stagingPath, destAppPath);
-    NodeFS.rmSync(backupPath, { recursive: true, force: true });
+    cleanupBundlePath(backupPath);
   } catch (error) {
     if (!NodeFS.existsSync(destAppPath) && NodeFS.existsSync(backupPath)) {
       NodeFS.renameSync(backupPath, destAppPath);
     }
-    NodeFS.rmSync(stagingPath, { recursive: true, force: true });
+    cleanupBundlePath(stagingPath);
     throw error;
   }
 }

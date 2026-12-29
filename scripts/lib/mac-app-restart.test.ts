@@ -12,6 +12,7 @@ import {
   assertMacBundleContinuity,
   assertNoBundlePids,
   buildRemoteMacInstallAndRestartScript,
+  cleanupBundlePath,
   evaluateRestartNeed,
   isAncestorOfPid,
   isRunningInsideMacApp,
@@ -1306,6 +1307,36 @@ describe("fail-closed process scanning and bundle swap guards", () => {
     } finally {
       NodeFS.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("cleanupBundlePath retries rmSync and falls back to /bin/rm -rf on transient ENOTEMPTY", () => {
+    let exists = true;
+    const rmSync = vi.fn((_path, options) => {
+      expect(options).toMatchObject({
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      });
+      const err = Object.assign(new Error("ENOTEMPTY"), { code: "ENOTEMPTY" });
+      throw err;
+    });
+    const spawnSync = vi.fn((cmd, args) => {
+      expect(cmd).toBe("/bin/rm");
+      expect(args).toEqual(["-rf", "/tmp/staged/.T3 Code (Custom).app.prev.123"]);
+      exists = false;
+      return { status: 0, stdout: "", stderr: "" };
+    });
+
+    expect(() =>
+      cleanupBundlePath("/tmp/staged/.T3 Code (Custom).app.prev.123", {
+        existsSync: () => exists,
+        rmSync,
+        spawnSync,
+      }),
+    ).not.toThrow();
+    expect(rmSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
   });
 });
 

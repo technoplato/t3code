@@ -737,9 +737,28 @@ function writeStatusReceipt(statusPath, receipt) {
 
 // Standalone macOS install/restart helper helper functions below.
 
-function cleanupBundlePath(targetPath) {
-  if (NodeFS.existsSync(targetPath)) {
-    NodeFS.rmSync(targetPath, { recursive: true, force: true });
+export function cleanupBundlePath(targetPath, deps = {}) {
+  const existsSync = deps.existsSync ?? NodeFS.existsSync;
+  const rmSync = deps.rmSync ?? NodeFS.rmSync;
+  const spawnSync = deps.spawnSync ?? NodeChildProcess.spawnSync;
+  if (!existsSync(targetPath)) {
+    return;
+  }
+  try {
+    rmSync(targetPath, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
+  } catch (error) {
+    if (error && (error.code === "ENOTEMPTY" || error.code === "EBUSY")) {
+      const fallback = spawnSync("/bin/rm", ["-rf", targetPath], { encoding: "utf8" });
+      if (fallback.status === 0 && !existsSync(targetPath)) {
+        return;
+      }
+    }
+    throw error;
   }
 }
 
