@@ -45,7 +45,7 @@ export function ThinkingExpansionQuickActions({
 
   return (
     <div
-      className="inline-flex shrink-0 items-center overflow-hidden rounded-md border border-border/60 bg-background/70 opacity-75 transition-opacity group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100 hover:opacity-100"
+      className="ms-auto inline-flex shrink-0 items-center overflow-hidden rounded-md border border-border/60 bg-background/70 opacity-75 transition-opacity group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100 hover:opacity-100"
       data-thinking-quick-actions
       onClick={stopPropagation}
       onPointerDown={stopPropagation}

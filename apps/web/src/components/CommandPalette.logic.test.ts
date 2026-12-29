@@ -115,6 +115,58 @@ describe("buildNestedSearchItems", () => {
       { title: "Thinking: Other", titlePrefix: "Thinking: " },
     ]);
   });
+
+  it("omits items marked excludeFromNestedSearch and clears keepOpen on surfaced submenu actions", () => {
+    const items = buildNestedSearchItems(
+      [
+        {
+          kind: "submenu",
+          value: "action:unread-notifications",
+          title: "Show unread notifications",
+          searchTerms: [],
+          icon: null,
+          addonIcon: null,
+          groups: [
+            {
+              value: "unread-notifications:completed",
+              label: "Completed & failed",
+              items: [
+                {
+                  kind: "action",
+                  value: "unread-notification:local:t1",
+                  title: "Refactor auth",
+                  searchTerms: ["Refactor auth"],
+                  icon: null,
+                  excludeFromNestedSearch: true,
+                  run: async () => undefined,
+                },
+              ],
+            },
+            {
+              value: "unread-notifications:actions",
+              label: "Actions",
+              items: [
+                {
+                  kind: "action",
+                  value: "unread-notifications:mark-all-read",
+                  title: "Mark all read",
+                  nestedTitle: "Mark all notifications read",
+                  searchTerms: ["mark all read"],
+                  icon: null,
+                  keepOpen: true,
+                  run: async () => undefined,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      "mark all",
+    );
+    expect(items).toHaveLength(1);
+    expect(items[0]?.title).toBe("Mark all notifications read");
+    expect(items[0]?.keepOpen).toBeUndefined();
+  });
 });
 
 describe("buildThreadActionItems", () => {

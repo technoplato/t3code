@@ -1,5 +1,7 @@
+import { clientActivityIdentity, clientViewConnection } from "@t3tools/client-runtime/client-view";
 import { BackgroundActivity } from "@t3tools/client-runtime/rpc";
 import * as Effect from "effect/Effect";
+import { Platform } from "nitro-ui-core";
 
 import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
 import { randomUUID, t3Platform } from "../platform/native.ts";
@@ -22,6 +24,38 @@ export function loadOrCreateDeviceId(): string {
   return created;
 }
 
+/** This install's clientId sent in background-activity heartbeats. */
+export function currentNitroClientId(): string | null {
+  const id = loadDeviceId();
+  return id === null ? null : `mobile-${id}`;
+}
+
+function nitroClientIdentity(target: Parameters<typeof clientViewConnection>[0]) {
+  try {
+    const build = t3Platform().getAppBuild();
+    const deviceName = build.deviceName.trim();
+    const lowerName = deviceName.toLowerCase();
+    const isIpad = lowerName.includes("ipad");
+    const isVision = lowerName.includes("vision");
+    const os =
+      Platform.OS === "ios" ? (isVision ? "visionOS" : isIpad ? "iPadOS" : "iOS") : "Android";
+    const formFactor = isIpad ? "tablet" : "phone";
+    return clientActivityIdentity({
+      formFactor,
+      os,
+      osVersion: build.systemVersion,
+      deviceName,
+      appVersion: build.version,
+      connection: clientViewConnection(target),
+    });
+  } catch {
+    return clientActivityIdentity({
+      os: Platform.OS === "ios" ? "iOS" : "Android",
+      connection: clientViewConnection(target),
+    });
+  }
+}
+
 const activity = BackgroundActivity.makeBackgroundActivity({
   clientKind: "mobile",
   clientId: Effect.sync(() => {
@@ -32,6 +66,7 @@ const activity = BackgroundActivity.makeBackgroundActivity({
     }
   }),
   appState: { current: currentAppState, onChange: onAppStateChange },
+  identity: nitroClientIdentity,
 });
 
 export const layerObserver = activity.layerObserver;

@@ -1,3 +1,4 @@
+import { unreadNotificationCountSubtitle } from "@t3tools/client-runtime/state/unread-notifications";
 import type { Action } from "expo-quick-actions";
 import { type M, mSource, msg } from "gt-react-native";
 
@@ -52,8 +53,7 @@ export function buildQuickActions(
   unreadCount = 0,
 ): Action[] {
   const ios = platform === "ios";
-  const count = Math.max(0, Math.floor(unreadCount));
-  const unreadSubtitle = count > 0 ? m(msg`${{ count }} unread`) : m(msg("All caught up"));
+  const unreadSubtitle = unreadNotificationCountSubtitle(unreadCount, m);
   return [
     {
       id: NEW_CHAT_SHORTCUT_ID,

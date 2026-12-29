@@ -9,6 +9,7 @@ import * as NodeURL from "node:url";
 import {
   APPLE_SIGNING_CONFIG,
   buildFleetWatchLaunchAgentPlist,
+  buildInstalledDevicesManifest,
   createFleetDevices,
   evaluateFleetSyncPlan,
   formatFleetSummaryTable,
@@ -33,6 +34,13 @@ import {
   restartInstalledMacApp,
   scheduleDetachedMacAppRestart,
 } from "./lib/mac-app-restart.mjs";
+import {
+  findHeldChangesInApp,
+  heldChangesMessage,
+  refuseHeldApp,
+  refuseHeldChanges,
+} from "./lib/held-changes.mjs";
+import { ensurePatchedPackages, isIosProjectStale } from "./lib/patched-packages.mjs";
 
 const repoRoot = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const mobileRoot = NodePath.join(repoRoot, "apps", "mobile");
@@ -168,6 +176,18 @@ function writeJsonAtomic(filePath, value) {
   const tempPath = `${filePath}.tmp.${process.pid}`;
   NodeFS.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
   NodeFS.renameSync(tempPath, filePath);
+}
+
+function reportInstalledDevicesManifest(paths, allDevices, state) {
+  if (!state || !paths?.installedDevicesPath) return null;
+  const manifest = buildInstalledDevicesManifest(allDevices, state);
+  writeJsonAtomic(paths.installedDevicesPath, manifest);
+  return manifest;
+}
+
+function saveFleetState(paths, allDevices, state) {
+  writeJsonAtomic(paths.statePath, state);
+  return reportInstalledDevicesManifest(paths, allDevices, state);
 }
 
 function appendJournal(journalPath, row) {
@@ -846,7 +866,12 @@ function buildMobileIosRelease({
   const workspacePath = NodePath.join(mobileIosRoot, "T3Code.xcworkspace");
   const pbxprojPath = NodePath.join(mobileIosRoot, "T3Code.xcodeproj", "project.pbxproj");
 
-  if (cleanPrebuild || !NodeFS.existsSync(workspacePath)) {
+  ensurePatchedPackages(repoRoot);
+  if (
+    cleanPrebuild ||
+    !NodeFS.existsSync(workspacePath) ||
+    isIosProjectStale(repoRoot, mobileIosRoot)
+  ) {
     console.log("[fleet] Running Expo iOS prebuild + pod install...");
     const prebuildEnv = {
       ...process.env,
@@ -1203,6 +1228,22 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
   }
 
   let changed = false;
+  const heldBack = (device, appPath) => {
+    const found = findHeldChangesInApp(appPath);
+    if (found.length === 0) return false;
+    const detail = heldChangesMessage(found);
+    if (state.devices?.[device.id]?.detail !== detail) {
+      state.devices[device.id] = { ...state.devices[device.id], detail };
+      changed = true;
+      appendJournal(paths.watchJournalPath, {
+        event: "held-back",
+        deviceId: device.id,
+        buildId: state.desiredBuildId,
+        detail,
+      });
+    }
+    return true;
+  };
   const pendingAppleDeviceIds = new Set([
     ...devices.filter((d) => plan.pendingIds.includes(d.id) && Boolean(d.udid)).map((d) => d.id),
     ...pendingPairIds,
@@ -1223,7 +1264,7 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
           continue;
         }
         const reachable = resolveReachableSshHost(device.sshHosts);
-        if (!reachable) continue;
+        if (!reachable || heldBack(device, macArtifact)) continue;
 
         try {
           const lockResult = await withDeviceLock(
@@ -1246,6 +1287,7 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
             status: "installed",
             installedBuildId: state.desiredBuildId,
             target: reachable.host,
+            hostname: reachable.hostname,
             updatedAt: new Date().toISOString(),
             detail: `synced via fleet-watch (${reachable.hostname})`,
           };
@@ -1284,7 +1326,7 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
           continue;
         }
         const live = physicalMap.get(device.udid.toUpperCase());
-        if (!live?.reachable) continue;
+        if (!live?.reachable || heldBack(device, artifact.path)) continue;
 
         try {
           const lockResult = await withDeviceLock(
@@ -1346,10 +1388,12 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
       }
 
       if (device.role === "macos-local") {
+        const stagedApp = state.devices?.m5?.stagedAppPath ?? state.artifacts?.macos?.path;
+        if (stagedApp && NodeFS.existsSync(stagedApp) && heldBack(device, stagedApp)) continue;
         // Flush any prior remote/mobile sync state before swapping & restarting M5 strictly last.
         if (changed) {
           state.updatedAt = new Date().toISOString();
-          writeJsonAtomic(paths.statePath, state);
+          saveFleetState(paths, devices, state);
           changed = false;
         }
         try {
@@ -1453,7 +1497,7 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
   } finally {
     if (changed) {
       state.updatedAt = new Date().toISOString();
-      writeJsonAtomic(paths.statePath, state);
+      saveFleetState(paths, devices, state);
     }
   }
 }
@@ -1472,8 +1516,30 @@ async function runDeployMode(allDevices, selectedDevices, paths, opts) {
   }
 }
 
+/** The already built apps this deploy would install, checked before any device is touched. */
+function reusedApps(selectedDevices, paths, opts) {
+  const productFile = `${APPLE_SIGNING_CONFIG.macProductName}.app`;
+  const firstExisting = (candidates) =>
+    candidates.filter((path) => NodeFS.existsSync(path)).slice(0, 1);
+  const mac =
+    selectedDevices.some((d) => d.platform === "macos") && (opts.skipBuild || opts.skipMacBuild)
+      ? firstExisting([
+          NodePath.join(repoRoot, "release", "custom", "staged", productFile),
+          NodePath.join(paths.latestDir, "macos", productFile),
+          `/Applications/${productFile}`,
+        ])
+      : [];
+  const mobile =
+    selectedDevices.some((d) => Boolean(d.udid)) && (opts.skipBuild || opts.skipMobileBuild)
+      ? firstExisting([NodePath.join(paths.latestDir, "ios", "T3Code.app"), mobileBuiltAppPath])
+      : [];
+  return [...mac, ...mobile];
+}
+
 async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
   const existingState = readJsonFile(paths.statePath, { devices: {}, artifacts: {} });
+  if (!opts.skipBuild) refuseHeldChanges(repoRoot);
+  for (const app of reusedApps(selectedDevices, paths, opts)) refuseHeldApp(app);
   const revision = resolveGitRevision();
   const buildId = `${new Date().toISOString().replace(/[:.]/g, "-")}_${revision}`;
   const selectedIds = new Set(selectedDevices.map((d) => d.id));
@@ -1569,7 +1635,7 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
       };
       // Checkpoint pending-swap immediately so an interrupted deploy leaves M5 running intact
       // and recoverable via `install:fleet --sync --swap-m5`.
-      writeJsonAtomic(paths.statePath, nextState);
+      saveFleetState(paths, allDevices, nextState);
       summaryRows.push({
         id: "m5",
         label: "This M5",
@@ -1632,6 +1698,7 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
           status: "installed",
           installedBuildId: buildId,
           target: reachable.host,
+          hostname: reachable.hostname,
           updatedAt: new Date().toISOString(),
           detail: `deployed to ${reachable.hostname}${opts.noRestart ? " (no restart)" : " & restarted"}`,
         };
@@ -1808,7 +1875,7 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
     }
   }
 
-  writeJsonAtomic(paths.statePath, nextState);
+  const installedManifest = saveFleetState(paths, allDevices, nextState);
   appendJournal(paths.watchJournalPath, {
     event: "deploy",
     buildId,
@@ -1819,6 +1886,11 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
   console.log(`\n=== ${selectedDevices.length}-Device Fleet Deploy Summary ===`);
   console.log(formatFleetSummaryTable(summaryRows));
   console.log(`[fleet] Receipt saved: ${paths.statePath}`);
+  if (installedManifest) {
+    console.log(
+      `[fleet] Reported ${installedManifest.devices.length} installed device(s): ${paths.installedDevicesPath}`,
+    );
+  }
 
   // Step 5 (STRICTLY LAST): Swap staged bundle & gracefully restart local M5 only after every
   // remote/mobile device finished. Quit + swap + relaunch happen together so the running server's
@@ -1896,7 +1968,7 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
             updatedAt: new Date().toISOString(),
             detail: `staged (swap & restart scheduled in ${opts.restartDelayMs}ms, helper pid ${scheduled.pid})`,
           };
-          writeJsonAtomic(paths.statePath, nextState);
+          saveFleetState(paths, allDevices, nextState);
           console.log(
             `[fleet] Running inside ${productName}; scheduled detached graceful M5 swap & restart in ${opts.restartDelayMs}ms (helper pid ${scheduled.pid}).`,
           );

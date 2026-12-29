@@ -545,7 +545,7 @@ function BackgroundWorktreeSetupChip({ snapshot }: { snapshot: WorktreeSetupSnap
           <Button
             variant="ghost-muted"
             size="micro"
-            className="ml-auto min-w-0 shrink-0"
+            className="ms-auto min-w-0 shrink-0"
             aria-label={gt`Background setup is still running: ${{ scriptName }}. Show setup progress.`}
           />
         }
@@ -627,7 +627,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
   const toggleButton = (
     <button
       type="button"
-      className="group/live-work flex min-h-6 min-w-0 flex-1 cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      className="group/live-work flex min-h-6 min-w-0 flex-1 cursor-pointer items-center rounded-md text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       aria-expanded={row.expanded === true}
       onClick={() => ctx.onToggleWorkGroup(groupId, row.id, row.expanded === true)}
     >
@@ -817,7 +817,7 @@ export function LiveWorkEntryTimelineRow({
     <button
       type="button"
       className={cn(
-        "group/live-work flex cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+        "group/live-work flex cursor-pointer rounded-md text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
         showInlineActions ? "min-w-0 flex-1" : "w-full max-w-full",
         thoughtLine ? "flex-col items-start" : "min-h-6 items-center",
       )}
@@ -969,7 +969,7 @@ function WorkGroupHeader(props: {
     return button;
   }
   return (
-    <div className="group/timeline-row flex min-w-0 items-center gap-1.5">
+    <div className="group/timeline-row flex w-full min-w-0 items-center gap-1.5">
       <div className="min-w-0 flex-1">{button}</div>
       {props.inlineActions}
     </div>

@@ -3,6 +3,38 @@ import { msg, part, plural, type M } from "gt-i18n";
 /** A tile that can be chosen: a library photo id, a captured photo id, or a desktop recent-media id. */
 export type SelectionId = string;
 
+/** Whether an active iOS drag-to-select gesture adds or removes photos across the swept range. */
+export type DragSelectionMode = "select" | "deselect";
+
+/**
+ * Pure algebraic state for an active drag-to-select gesture across the photo grid.
+ * Items inside `[anchor, current]` take `mode`; items outside revert cleanly to `baseline`.
+ */
+export interface DragSelectionSession {
+  readonly baseline: readonly SelectionId[];
+  readonly anchorId: SelectionId;
+  readonly anchorIndex: number;
+  readonly currentIndex: number;
+  readonly mode: DragSelectionMode;
+}
+
+export interface DragSelectionUpdate {
+  readonly session: DragSelectionSession;
+  readonly selected: readonly SelectionId[];
+  /** True when a select-mode range tried to add more photos than the remaining cap allowed. */
+  readonly hitLimit: boolean;
+}
+
+export interface PhotoGridMetrics {
+  readonly columns: number;
+  readonly side: number;
+  readonly gap: number;
+  readonly leadingCount: number;
+  readonly photoCount: number;
+  readonly contentInsetLeft?: number | undefined;
+  readonly contentInsetTop?: number | undefined;
+}
+
 export type CameraPosition = "back" | "front";
 
 /** `unavailable`: this device or build cannot read the library directly, so there is nothing to ask for. */
@@ -299,6 +331,150 @@ export function toggleSelection(
 ): readonly SelectionId[] {
   if (selection.includes(id)) return selection.filter((chosen) => chosen !== id);
   return selection.length >= limit ? selection : [...selection, id];
+}
+
+export function shouldBeginPhotoDragSelection(options: {
+  readonly limit: number;
+  readonly isBusy: boolean;
+  readonly photoCount: number;
+}): boolean {
+  return !options.isBusy && options.limit > 1 && options.photoCount > 0;
+}
+
+/**
+ * Resolves a content-space point on the photo grid to a selectable photo index.
+ * With `clamp: false` (gesture start), returns null for leading non-photo tiles
+ * (Camera, Scan/Files, Secret) and out-of-bounds areas. With `clamp: true` (active drag),
+ * clamps cleanly into `[0, photoCount - 1]` so sweeping over Row 1 or past edges stays continuous.
+ */
+export function photoGridIndexAtPoint(
+  point: { readonly x: number; readonly y: number },
+  metrics: PhotoGridMetrics,
+  options?: { readonly clamp?: boolean | undefined },
+): number | null {
+  const { columns, side, gap, leadingCount, photoCount } = metrics;
+  if (!(columns > 0) || !(side > 0) || !(photoCount > 0)) return null;
+  const safeGap = Math.max(0, gap);
+  const pitch = side + safeGap;
+  const x = point.x - (metrics.contentInsetLeft ?? 0);
+  const y = point.y - (metrics.contentInsetTop ?? 0);
+  const clamp = options?.clamp === true;
+  const totalWidth = columns * side + Math.max(0, columns - 1) * safeGap;
+
+  if (!clamp) {
+    if (x < 0 || x > totalWidth || y < 0) return null;
+    const col = Math.min(columns - 1, Math.floor(x / pitch));
+    const row = Math.floor(y / pitch);
+    const photoIndex = row * columns + col - Math.max(0, leadingCount);
+    if (photoIndex < 0 || photoIndex >= photoCount) return null;
+    return photoIndex;
+  }
+
+  const col = Math.max(0, Math.min(columns - 1, Math.floor(x / pitch)));
+  const row = Math.max(0, Math.floor(y / pitch));
+  const photoIndex = row * columns + col - Math.max(0, leadingCount);
+  return Math.max(0, Math.min(photoCount - 1, photoIndex));
+}
+
+function resolveDragAnchorIndex(
+  photos: readonly Pick<RecentPhoto, "id">[],
+  session: DragSelectionSession,
+): number {
+  if (photos[session.anchorIndex]?.id === session.anchorId) {
+    return session.anchorIndex;
+  }
+  const moved = photos.findIndex((photo) => photo.id === session.anchorId);
+  if (moved >= 0) return moved;
+  return Math.max(0, Math.min(photos.length - 1, session.anchorIndex));
+}
+
+function computeDragSelection(
+  photos: readonly Pick<RecentPhoto, "id">[],
+  session: DragSelectionSession,
+  maxSelectable: number,
+): DragSelectionUpdate {
+  if (photos.length === 0) {
+    return { session, selected: session.baseline, hitLimit: false };
+  }
+  const anchor = resolveDragAnchorIndex(photos, session);
+  const current = Math.max(0, Math.min(photos.length - 1, session.currentIndex));
+  const nextSession: DragSelectionSession =
+    anchor === session.anchorIndex && current === session.currentIndex
+      ? session
+      : { ...session, anchorIndex: anchor, currentIndex: current };
+
+  const step = current >= anchor ? 1 : -1;
+  const rangeIds: SelectionId[] = [];
+  for (let index = anchor; ; index += step) {
+    const photo = photos[index];
+    if (photo) rangeIds.push(photo.id);
+    if (index === current) break;
+  }
+
+  if (nextSession.mode === "deselect") {
+    const rangeSet = new Set(rangeIds);
+    const selected = nextSession.baseline.filter((id) => !rangeSet.has(id));
+    return { session: nextSession, selected, hitLimit: false };
+  }
+
+  const cap = Math.max(0, maxSelectable);
+  const selected: SelectionId[] = [...nextSession.baseline];
+  const seen = new Set<SelectionId>(selected);
+  let hitLimit = false;
+  for (const id of rangeIds) {
+    if (seen.has(id)) continue;
+    if (selected.length < cap) {
+      selected.push(id);
+      seen.add(id);
+    } else {
+      hitLimit = true;
+    }
+  }
+  return { session: nextSession, selected, hitLimit };
+}
+
+/**
+ * Begins an iOS-style drag-to-select gesture anchored at `anchorIndex`.
+ * An unselected anchor enters "select" mode; an already-selected anchor enters "deselect" mode.
+ * Sweeps immediately to `currentIndex` when activation slop crossed a tile boundary.
+ */
+export function beginDragSelection(
+  photos: readonly Pick<RecentPhoto, "id">[],
+  currentSelection: readonly SelectionId[],
+  anchorIndex: number,
+  maxSelectable: number,
+  currentIndex = anchorIndex,
+): DragSelectionUpdate | null {
+  if (anchorIndex < 0 || anchorIndex >= photos.length) return null;
+  const anchor = photos[anchorIndex];
+  if (!anchor) return null;
+  const clampedCurrent = Math.max(0, Math.min(photos.length - 1, currentIndex));
+  const mode: DragSelectionMode = currentSelection.includes(anchor.id) ? "deselect" : "select";
+  const session: DragSelectionSession = {
+    baseline: currentSelection,
+    anchorId: anchor.id,
+    anchorIndex,
+    currentIndex: clampedCurrent,
+    mode,
+  };
+  return computeDragSelection(photos, session, maxSelectable);
+}
+
+/**
+ * Advances or reverses an active drag-to-select gesture to `currentIndex`.
+ * Pulling back toward or past the anchor restores baseline state for vacated items.
+ */
+export function updateDragSelection(
+  photos: readonly Pick<RecentPhoto, "id">[],
+  session: DragSelectionSession,
+  currentIndex: number,
+  maxSelectable: number,
+): DragSelectionUpdate {
+  if (photos.length === 0) {
+    return { session, selected: session.baseline, hitLimit: false };
+  }
+  const clampedCurrent = Math.max(0, Math.min(photos.length - 1, currentIndex));
+  return computeDragSelection(photos, { ...session, currentIndex: clampedCurrent }, maxSelectable);
 }
 
 /** Drops photos that left the library, preserving reference equality when none were removed. */

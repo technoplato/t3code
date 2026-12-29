@@ -128,6 +128,10 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   getClientPlatform: () => clientPlatform,
+  getHostName: () => {
+    const result = ipcRenderer.sendSync(IpcChannels.GET_HOST_NAME_CHANNEL);
+    return typeof result === "string" && result.trim().length > 0 ? result.trim() : null;
+  },
   restartAudioService: () => ipcRenderer.invoke(IpcChannels.RESTART_AUDIO_SERVICE_CHANNEL),
   setNotificationBadge: (badge) =>
     ipcRenderer.invoke(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, badge),

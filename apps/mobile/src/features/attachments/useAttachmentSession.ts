@@ -2,6 +2,7 @@ import {
   assembleSelectedImages,
   attachmentFailedNotice,
   attachmentFullNotice,
+  beginDragSelection,
   beginExternal,
   endExternal,
   enterFullCamera,
@@ -17,8 +18,10 @@ import {
   selectionLimit,
   showsRecents,
   toggleSelection,
+  updateDragSelection,
   withSelected,
   type CapturedPhotoEntry,
+  type DragSelectionSession,
   type ExternalSource,
   type FeedPhoto,
   type MediaAccess,
@@ -76,6 +79,9 @@ export interface AttachmentSession {
   readonly closeFullCamera: () => void;
   readonly flipCamera: () => void;
   readonly select: (id: SelectionId) => void;
+  readonly beginDragSelect: (anchorIndex: number, currentIndex: number) => void;
+  readonly updateDragSelect: (currentIndex: number) => void;
+  readonly endDragSelect: () => void;
   readonly add: () => void;
   readonly takePhoto: () => boolean;
   readonly loadMorePhotos: () => void;
@@ -229,12 +235,20 @@ export function useAttachmentSession(
   const selection = keepAvailable(mode.selected, available);
 
   const capturedRef = useRef<readonly CapturedPhotoEntry[]>(captured);
+  const photosRef = useRef<readonly FeedPhoto[]>(photos);
+  const selectionRef = useRef<readonly SelectionId[]>(selection);
   const selectionCountRef = useRef(selection.length);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors latest captured feed and selection count for serialized async capture callbacks
+  const heldCountRef = useRef(held.length);
+  const dragSessionRef = useRef<DragSelectionSession | null>(null);
+  const suppressTapUntilRef = useRef(0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors latest feed, selection, and held count for serialized capture and native drag-select callbacks
   useLayoutEffect(() => {
     capturedRef.current = captured;
+    photosRef.current = photos;
+    selectionRef.current = selection;
     selectionCountRef.current = selection.length;
-  }, [captured, selection.length]);
+    heldCountRef.current = held.length;
+  }, [captured, photos, selection, held.length]);
 
   const captureSeqRef = useRef(1);
   const captureQueueRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -248,7 +262,11 @@ export function useAttachmentSession(
     const controller = new AbortController();
     closingRef.current = controller.signal;
     void requestSheetAccess(controller.signal).catch(() => undefined);
-    return () => controller.abort();
+    return () => {
+      dragSessionRef.current = null;
+      suppressTapUntilRef.current = 0;
+      controller.abort();
+    };
   }, [isOpen]);
 
   const updateSelection = (next: (current: readonly SelectionId[]) => readonly SelectionId[]) => {
@@ -262,6 +280,8 @@ export function useAttachmentSession(
   ) => {
     const signal = closingRef.current;
     if (runningRef.current || !signal || signal.aborted) return;
+    dragSessionRef.current = null;
+    suppressTapUntilRef.current = 0;
     runningRef.current = true;
     setIsBusy(true);
     setNotice(null);
@@ -379,17 +399,55 @@ export function useAttachmentSession(
       setMode(flipFacing);
     },
     select: (id) => {
-      if (runningRef.current) return;
+      if (runningRef.current || Date.now() < suppressTapUntilRef.current) return;
       if (limit === 1) {
         runTask(() => attachItems([id], []), gt`Could not attach photo.`);
         return;
       }
       const next = toggleSelection(selection, id, limit - held.length);
+      selectionRef.current = next;
       selectionCountRef.current = next.length;
       setNotice(next === selection ? attachmentFullNotice(limit, m) : null);
       updateSelection(() => next);
     },
-    add: () => runTask(() => attachItems(selection, []), gt`Could not attach photos.`),
+    beginDragSelect: (anchorIndex, currentIndex) => {
+      if (runningRef.current || limit <= 1) return;
+      const maxSelectable = limit - heldCountRef.current;
+      const update = beginDragSelection(
+        photosRef.current,
+        selectionRef.current,
+        anchorIndex,
+        maxSelectable,
+        currentIndex,
+      );
+      if (!update) return;
+      dragSessionRef.current = update.session;
+      suppressTapUntilRef.current = Number.POSITIVE_INFINITY;
+      selectionRef.current = update.selected;
+      selectionCountRef.current = update.selected.length;
+      setNotice(update.hitLimit ? attachmentFullNotice(limit, m) : null);
+      updateSelection(() => update.selected);
+    },
+    updateDragSelect: (currentIndex) => {
+      const active = dragSessionRef.current;
+      if (!active || runningRef.current) return;
+      const maxSelectable = limit - heldCountRef.current;
+      const update = updateDragSelection(photosRef.current, active, currentIndex, maxSelectable);
+      dragSessionRef.current = update.session;
+      selectionRef.current = update.selected;
+      selectionCountRef.current = update.selected.length;
+      setNotice(update.hitLimit ? attachmentFullNotice(limit, m) : null);
+      updateSelection(() => update.selected);
+    },
+    endDragSelect: () => {
+      if (dragSessionRef.current === null) return;
+      dragSessionRef.current = null;
+      suppressTapUntilRef.current = Date.now() + 180;
+    },
+    add: () => {
+      dragSessionRef.current = null;
+      runTask(() => attachItems(selection, []), gt`Could not attach photos.`);
+    },
     takePhoto: () => {
       if (runningRef.current) return false;
       if (isFullNow()) {

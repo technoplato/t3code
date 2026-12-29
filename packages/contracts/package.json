@@ -71,6 +71,7 @@
     "./relay": "./src/relay.ts",
     "./relayClient": "./src/relayClient.ts",
     "./remoteAccess": "./src/remoteAccess.ts",
+    "./remoteOpen": "./src/remoteOpen.ts",
     "./resourceTelemetry": "./src/resourceTelemetry.ts",
     "./review": "./src/review.ts",
     "./rpc": "./src/rpc.ts",

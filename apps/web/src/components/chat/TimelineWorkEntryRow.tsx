@@ -921,6 +921,19 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       }
     : undefined;
 
+  const showThinkingQuickActions =
+    isReasoning &&
+    canExpandProjectedItem &&
+    ctx.onSetThreadThinkingVisibility !== undefined &&
+    ctx.onSetGlobalThinkingVisibility !== undefined;
+  const showToolCallQuickActions =
+    !isReasoning &&
+    canExpandProjectedItem &&
+    noticeMessage === null &&
+    item?.type !== "notification" &&
+    ctx.onSetThreadToolCallsExpanded !== undefined &&
+    ctx.onSetGlobalToolCallsExpanded !== undefined;
+
   return (
     <WorkLogRow
       data-work-entry-id={workEntry.id}
@@ -1051,15 +1064,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               className="leading-6"
             />
           ) : null}
-          {isReasoning && canExpandProjectedItem ? (
-            <ThinkingExpansionQuickActions currentlyExpanded={expanded} />
-          ) : null}
-          {!isReasoning &&
-          canExpandProjectedItem &&
-          noticeMessage === null &&
-          item?.type !== "notification" ? (
-            <ToolCallExpansionQuickActions currentlyExpanded={expanded} />
-          ) : null}
           {createdThread ? (
             <button
               type="button"
@@ -1102,13 +1106,20 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             >
               <ChevronRightIcon
                 className={cn(
-                  "size-3 shrink-0 text-icon-muted opacity-70 transition-transform duration-200",
-                  expanded && "rotate-90",
+                  "size-3 shrink-0 text-icon-muted opacity-70 transition-transform duration-200 rtl:rotate-180",
+                  expanded && "rotate-90 rtl:rotate-90",
                 )}
               />
             </span>
           ) : null}
         </>
+      }
+      inlineActions={
+        showThinkingQuickActions ? (
+          <ThinkingExpansionQuickActions currentlyExpanded={expanded} />
+        ) : showToolCallQuickActions ? (
+          <ToolCallExpansionQuickActions currentlyExpanded={expanded} />
+        ) : undefined
       }
     >
       {expanded && viewedImage && threadRef ? (

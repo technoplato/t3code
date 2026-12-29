@@ -34,14 +34,21 @@ import {
   FolderPlusIcon,
   GitBranchIcon,
   GitForkIcon,
+  GlassesIcon,
+  GlobeIcon,
   HashIcon,
+  LaptopIcon,
   MailOpenIcon,
   MessageSquarePlusIcon,
+  MonitorIcon,
+  MonitorSmartphoneIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  SmartphoneIcon,
+  TabletIcon,
   TimerIcon,
   Trash2Icon,
   WrenchIcon,
@@ -68,6 +75,7 @@ import {
   waitForThreadShell,
 } from "../state/entities";
 import { useEnvironmentScope } from "../state/session";
+import { remoteOpenEnvironment, useRemoteOpenDevices } from "../state/remoteOpen";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -89,6 +97,7 @@ import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
 const CURRENT_THREAD_SUBMENU_GROUP_PREFIXES = [
+  "thread-open-on-device",
   "thread-snooze",
   "thread-thinking",
   "thread-tool-calls",
@@ -140,6 +149,20 @@ function renderPaletteIcon(icon: CurrentThreadPaletteIcon, className: string): R
       return <RefreshCwIcon className={className} />;
     case "open-in-new-window":
       return <ExternalLinkIcon className={className} />;
+    case "open-on-device":
+      return <MonitorSmartphoneIcon className={className} />;
+    case "device-phone":
+      return <SmartphoneIcon className={className} />;
+    case "device-tablet":
+      return <TabletIcon className={className} />;
+    case "device-laptop":
+      return <LaptopIcon className={className} />;
+    case "device-desktop":
+      return <MonitorIcon className={className} />;
+    case "device-vision":
+      return <GlassesIcon className={className} />;
+    case "device-web":
+      return <GlobeIcon className={className} />;
     case "new-thread-on-branch":
       return <MessageSquarePlusIcon className={className} />;
     case "turn-into-project":
@@ -155,6 +178,12 @@ function renderPaletteIcon(icon: CurrentThreadPaletteIcon, className: string): R
     case "delete":
       return <Trash2Icon className={className} />;
   }
+}
+
+function isOpenOnDeviceActionId(
+  actionId: CurrentThreadPaletteActionId,
+): actionId is `open-on-device:${string}` {
+  return actionId.startsWith("open-on-device:");
 }
 
 function isCurrentThreadSubmenuGroup(groupValue: string | undefined): boolean {
@@ -219,6 +248,10 @@ export function useCommandPaletteCurrentThreadItems(
   const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
     reportFailure: false,
   });
+  const openThreadOnDevice = useAtomCommand(remoteOpenEnvironment.openThread, {
+    reportFailure: false,
+  });
+  const remoteOpenDevices = useRemoteOpenDevices(activeThread?.environmentId ?? null);
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -271,6 +304,7 @@ export function useCommandPaletteCurrentThreadItems(
       canFork: forkTarget !== null,
       canRename: options?.onStartRenameThread !== undefined,
       canOpenInNewWindow: canOpenThreadInNewWindow(),
+      remoteOpenDevices,
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
       branch: activeThread.branch ?? null,
       hasWorkspacePath: Boolean(workspacePath),
@@ -360,6 +394,29 @@ export function useCommandPaletteCurrentThreadItems(
       } finally {
         isForkingRef.current = false;
         setIsForking(false);
+      }
+      return;
+    }
+    if (isOpenOnDeviceActionId(actionId)) {
+      const deviceId = actionId.slice("open-on-device:".length);
+      const result = await openThreadOnDevice({
+        environmentId: threadRef.environmentId,
+        input: {
+          deviceId,
+          threadId: threadRef.threadId,
+          environmentId: threadRef.environmentId,
+        },
+      });
+      if (result._tag === "Success") {
+        toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: m(msg`Opened on ${{ device: result.value.deviceLabel }}`),
+            description: result.value.detail,
+          }),
+        );
+      } else if (!isAtomCommandInterrupted(result)) {
+        failureToast(m(msg("Failed to open on device")), squashAtomCommandFailure(result));
       }
       return;
     }
@@ -538,6 +595,7 @@ export function useCommandPaletteCurrentThreadItems(
     value: `action:current-thread:${descriptor.id}`,
     title: descriptor.title,
     ...(descriptor.nestedTitle ? { nestedTitle: descriptor.nestedTitle } : {}),
+    ...(descriptor.nestedSearchTerms ? { nestedSearchTerms: descriptor.nestedSearchTerms } : {}),
     ...(descriptor.detail ? { description: descriptor.detail } : {}),
     searchTerms: descriptor.searchTerms,
     icon: renderPaletteIcon(descriptor.icon, ITEM_ICON_CLASS),

@@ -312,6 +312,7 @@
     "./state/usage-limit-accounts": "./src/state/usageLimitAccounts.ts",
     "./state/thread-navigation-history": "./src/state/threadNavigationHistory.ts",
     "./state/thread-command-palette-actions": "./src/state/threadCommandPaletteActions.ts",
+    "./state/remote-open": "./src/state/remoteOpen.ts",
     "./state/thread-scroll-position": "./src/state/threadScrollPosition.ts",
     "./work-log/thinking-visibility": "./src/work-log/thinkingVisibility.ts",
     "./work-log/reasoning-timeline": "./src/work-log/reasoningTimeline.ts"

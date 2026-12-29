@@ -31,7 +31,6 @@ import { createPortal } from "react-dom";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
@@ -1095,6 +1094,141 @@ describe("MessagesTimeline work rows", () => {
     await vi.waitFor(() => expect(rowToggle()?.getAttribute("aria-expanded")).toBe("false"));
     expect(getClientSettings().expandThinkingByDefault).toBe(false);
   });
+
+  it.each(["ltr", "rtl"] as const)(
+    "aligns all activity row expander pills flush to the inline-end edge in %s",
+    async (dir) => {
+      setup();
+      __setClientSettingsForTests({
+        ...DEFAULT_CLIENT_SETTINGS,
+        expandToolCallsByDefault: false,
+        expandThinkingByDefault: false,
+      });
+      onTestFinished(() => {
+        __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      });
+
+      const runId = RunId.make("run-1");
+      const [todoEntry] = deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          v2Item("todo_list", {
+            id: "todo-1",
+            runId,
+            planId: "plan-1",
+            updatedAt: DateTime.makeUnsafe(CREATED_AT),
+            steps: [
+              { id: "s1", text: "Audit Build 14 runtime", status: "completed" },
+              {
+                id: "s2",
+                text: "Audit Build 14 runtime and branching strategy across worktrees",
+                status: "running",
+              },
+            ],
+          }),
+        ],
+        optimisticMessages: [],
+      });
+
+      await using screen = await renderTimeline(
+        [
+          work("cmd-1", {
+            runId,
+            label: "Ran ls",
+            tone: "tool",
+            itemType: "command_execution",
+            command: "ls",
+            detail: "a\nb",
+          }),
+          work("cmd-2", {
+            runId,
+            label: "Ran pwd",
+            tone: "tool",
+            itemType: "command_execution",
+            command: "pwd",
+            detail: "/repo",
+          }),
+          todoEntry!,
+          work("thought-live", {
+            runId,
+            label: "Thought",
+            tone: "thinking",
+            itemType: "reasoning",
+            detail:
+              "Codebase patterns reveal existing implementations using optional native module loading across multiple components.",
+          }),
+          work("live-cmd", {
+            runId,
+            label: "Ran git",
+            tone: "tool",
+            itemType: "command_execution",
+            command: "git status",
+            toolLifecycleStatus: "inProgress",
+          }),
+        ],
+        {
+          isWorking: true,
+          latestRun: {
+            runId,
+            status: "running",
+            startedAt: CREATED_AT,
+            completedAt: null,
+          },
+        },
+      );
+      screen.container.dir = dir;
+
+      await vi.waitFor(() => {
+        expect(
+          screen.container.querySelector(
+            '[data-timeline-row-kind="work-toggle"] [data-tool-call-quick-actions]',
+          ),
+        ).not.toBeNull();
+        expect(
+          screen.container.querySelector(
+            '[data-work-entry-id="todo-1"] [data-tool-call-quick-actions]',
+          ),
+        ).not.toBeNull();
+        expect(
+          screen.container.querySelector(
+            '[data-timeline-row-kind="work-live"] [data-tool-call-quick-actions]',
+          ),
+        ).not.toBeNull();
+      });
+
+      const assertAllPillsInlineEndAligned = () => {
+        const pills = [
+          ...screen.container.querySelectorAll<HTMLElement>(
+            "[data-tool-call-quick-actions], [data-thinking-quick-actions]",
+          ),
+        ];
+        expect(pills.length).toBeGreaterThanOrEqual(3);
+        const edge = dir === "rtl" ? "left" : "right";
+        for (const pill of pills) {
+          const row = pill.closest<HTMLElement>("[data-timeline-row-id]");
+          expect(row).not.toBeNull();
+          expect(getComputedStyle(row!).direction).toBe(dir);
+          const rowEdge = row!.getBoundingClientRect()[edge];
+          const pillEdge = pill.getBoundingClientRect()[edge];
+          expect(
+            Math.abs(pillEdge - rowEdge),
+            `dir=${dir} row=${row!.dataset.timelineRowId} kind=${row!.dataset.timelineRowKind} pillEdge=${pillEdge} rowEdge=${rowEdge}`,
+          ).toBeLessThanOrEqual(1);
+          expect(pill.closest('[role="button"]')).toBeNull();
+        }
+      };
+
+      assertAllPillsInlineEndAligned();
+
+      // Expanding the standalone Tasks row keeps its expander pill flush at the inline-end edge.
+      const todoToggle = screen.container.querySelector<HTMLElement>(
+        '[data-work-entry-id="todo-1"] [role="button"]',
+      );
+      expect(todoToggle).not.toBeNull();
+      await click(todoToggle!);
+      await vi.waitFor(() => expect(todoToggle?.getAttribute("aria-expanded")).toBe("true"));
+      assertAllPillsInlineEndAligned();
+    },
+  );
 
   it("opens tool calls and subagent groups without a click while expand tool calls is on", async () => {
     setup();

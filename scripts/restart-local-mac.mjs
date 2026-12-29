@@ -2,6 +2,7 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { refuseHeldApp } from "./lib/held-changes.mjs";
 import {
   evaluateRestartNeed,
   isRunningInsideMacApp,
@@ -108,6 +109,7 @@ async function main() {
     printHelp();
     return;
   }
+  if (opts.stagedAppPath && !opts.checkOnly) refuseHeldApp(opts.stagedAppPath);
 
   const running = listRunningMacAppProcesses(opts.installedAppPath, opts.productName);
   const bundleMtimeMs = resolveInstalledBundleMtimeMs(opts.installedAppPath);
