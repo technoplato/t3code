@@ -150,10 +150,7 @@ function VoiceActionButton(props: {
                 IS_RUNNING_ON_VISION
                   ? secondary
                     ? "border border-secondary-border bg-secondary"
-                    : cn(
-                        "border border-border-subtle",
-                        pressed ? "bg-subtle-strong" : "bg-subtle",
-                      )
+                    : cn("border border-border-subtle", pressed ? "bg-subtle-strong" : "bg-subtle")
                   : secondary
                     ? "border border-secondary-border bg-secondary"
                     : "size-[44px]",

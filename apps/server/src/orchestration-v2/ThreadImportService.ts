@@ -313,9 +313,7 @@ const make = Effect.gen(function* () {
       return yield* failed.failure;
     }
     failedUploads.delete(threadId);
-    return yield* Fiber.join(
-      start(threadId, runImport(threadId, input, effectiveInteractionMode)),
-    );
+    return yield* Fiber.join(start(threadId, runImport(threadId, input, effectiveInteractionMode)));
   });
 
   /** Sends the continuation prompt once; a retry replays the same command. */

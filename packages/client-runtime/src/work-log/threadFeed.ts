@@ -2224,7 +2224,9 @@ function activityGroupForVisibility(
     return visibility === "zen"
       ? zenKeepsActivity(activity)
       : visibility === "showAll" ||
-          !workEntryHiddenByToolCallVisibility(activity.workEntry, visibility);
+          !workEntryHiddenByToolCallVisibility(activity.workEntry, visibility) ||
+          // Keep deferred-turn anchors so their fold stays reachable even when tool calls are hidden.
+          activity.projectedItem.item.deferredWork?.deferredTurn === true;
   });
   const group =
     activities.length === 0

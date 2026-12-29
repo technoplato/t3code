@@ -644,6 +644,7 @@ describe("SERVER_SETTINGS_DEFAULTS_DIGEST", () => {
       nested: [
         "agentFeedback",
         "cloudSpeechCredentials",
+        "modelRouting",
         "observability",
         "sourceControlWritingStyle",
         "storageCleanup",
