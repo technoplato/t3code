@@ -755,7 +755,23 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
       assert.deepStrictEqual(eventsAfterRestart, eventsBeforeRetry);
     }),
   );
+});
 
+const layerTestGoldOff = Layer.mergeAll(
+  layerStoresProvided,
+  layerEventSinkProvided,
+  LegacyV1ThreadImporter.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerStoresProvided,
+        layerEventSinkProvided,
+        ServerSettings.layerTest({ goldStandardEnabled: false }),
+      ),
+    ),
+  ),
+);
+
+it.layer(layerTestGoldOff)("LegacyV1ThreadImporter (goldStandardEnabled off)", (it) => {
   it.effect(
     "downgrades legacy V1 interaction_mode gold-standard to default while goldStandardEnabled is off (#4313)",
     () =>
@@ -787,12 +803,6 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
         yield* importer.reconcileShells;
         const imported = yield* projections.getThreadProjection(threadId);
         assert.equal(imported.thread.interactionMode, "default");
-      }).pipe(
-        Effect.provide(
-          LegacyV1ThreadImporter.layer.pipe(
-            Layer.provide(ServerSettings.layerTest({ goldStandardEnabled: false })),
-          ),
-        ),
-      ),
+      }),
   );
 });
