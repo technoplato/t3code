@@ -618,6 +618,76 @@ it("suppresses desktop notifications and sounds for outputSchema daemons and non
   expect(state.sound).toHaveBeenCalledTimes(1);
 });
 
+it("still fires Input needed for latestRunPermissionDenied even on agent-triggered or background-wake runs", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  app.start();
+
+  const snapshot = (threads: ReadonlyArray<Record<string, unknown>>) => ({
+    status: "live",
+    snapshot: Option.some({ threads }),
+  });
+
+  state.shells.set(
+    "one",
+    snapshot([
+      toV2ThreadShell({
+        ...thread,
+        id: "perm-denied",
+        title: "Blocked agent run",
+        latestTurn: { turnId: "turn-1", state: "running", completedAt: null },
+      }),
+      toV2ThreadShell({
+        ...thread,
+        id: "perm-stopped",
+        title: "Stopped blocked run",
+        latestTurn: { turnId: "turn-2", state: "running", completedAt: null },
+      }),
+    ]),
+  );
+
+  state.shells.set(
+    "one",
+    snapshot([
+      {
+        ...toV2ThreadShell({
+          ...thread,
+          id: "perm-denied",
+          title: "Blocked agent run",
+          latestTurn: {
+            turnId: "turn-1",
+            state: "completed",
+            completedAt: "2026-09-13T07:06:00.000Z",
+          },
+        }),
+        latestRunPermissionDenied: true,
+        latestRunAgentTriggered: true,
+        latestRunBackgroundWake: true,
+      },
+      {
+        ...toV2ThreadShell({
+          ...thread,
+          id: "perm-stopped",
+          title: "Stopped blocked run",
+          latestTurn: {
+            turnId: "turn-2",
+            state: "completed",
+            completedAt: "2026-09-13T07:06:01.000Z",
+          },
+        }),
+        latestRunPermissionDenied: true,
+        latestRunStopRequested: true,
+      },
+    ]),
+  );
+
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]?.title).toBe("Input needed");
+  expect(TestNotification.sent[0]?.options.body).toBe("Blocked agent run");
+  expect(state.sound).toHaveBeenCalledTimes(1);
+  expect(state.sound).toHaveBeenCalledWith("input", expect.any(Function));
+});
+
 it("clears the macOS badge on focus without withdrawing the clickable banner", async () => {
   await using app = setup();
   const onNotificationBadgeClear = vi.fn<(_listener: () => void) => () => void>(() => () => {});

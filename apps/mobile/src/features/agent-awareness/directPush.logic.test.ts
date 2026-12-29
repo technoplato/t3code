@@ -5,9 +5,11 @@ import * as DateTime from "effect/DateTime";
 
 import {
   buildDirectPushRegisterDeviceRequest,
+  createSerializedDirectPushRefresher,
   DIRECT_PUSH_PREFERENCES_VERSION,
   isThreadUnreadForBadge,
   resolveAppleDirectPushPlatform,
+  resolveDirectPushOnlyWhenNeeded,
   shouldClearLocalThreadNotification,
 } from "./directPush.logic";
 
@@ -122,5 +124,48 @@ describe("directPush.logic", () => {
     expect(allAlerts.notifyOnApproval).toBe(true);
     expect(allAlerts.notifyOnInput).toBe(true);
     expect(allAlerts.notifyOnFailure).toBe(true);
+
+    // Unset preference defaults to quiet (Only when a thread needs you = true).
+    expect(resolveDirectPushOnlyWhenNeeded(undefined)).toBe(true);
+    expect(resolveDirectPushOnlyWhenNeeded(true)).toBe(true);
+    expect(resolveDirectPushOnlyWhenNeeded(false)).toBe(false);
+  });
+
+  it("serializes concurrent refresh requests into a single-flight loop with one trailing re-run", async () => {
+    let active = 0;
+    let maxActive = 0;
+    const observedValues: Array<boolean> = [];
+    let currentOnlyWhenNeeded = true;
+    let releaseFirst: (() => void) | null = null;
+
+    const refresh = createSerializedDirectPushRefresher(async (options) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      const snapshot = currentOnlyWhenNeeded;
+      observedValues.push(snapshot);
+      if (observedValues.length === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      active -= 1;
+      return { snapshot, force: options.force === true };
+    });
+
+    const first = refresh();
+    // Rapidly flip preferences twice while the first POST is still in flight.
+    currentOnlyWhenNeeded = false;
+    const second = refresh();
+    currentOnlyWhenNeeded = true;
+    const third = refresh({ force: true });
+
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+    releaseFirst!();
+
+    const finalResult = await first;
+    expect(maxActive).toBe(1);
+    expect(observedValues).toEqual([true, true]);
+    expect(finalResult).toEqual({ snapshot: true, force: true });
   });
 });

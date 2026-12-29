@@ -395,7 +395,11 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
     subagentWait,
     waitRequestId:
       subagentWait?.requestId ??
-      (ownRequest !== null && ownRequest.kind !== "auth_refresh" ? ownRequest.id : null),
+      (ownRequest !== null &&
+      ownRequest.kind !== "auth_refresh" &&
+      ownRequest.kind !== "dynamic_tool_call"
+        ? ownRequest.id
+        : null),
     reason: "snapshot",
   };
 }

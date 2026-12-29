@@ -18,7 +18,7 @@ import { isRunningOnVision } from "../../native/vision";
 import * as MobilePreferences from "../../persistence/mobile-preferences";
 import * as MobileStorage from "../../persistence/mobile-storage";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { mobilePreferencesAtom } from "../../state/preferences";
+import { confirmedMobilePreferencesAtom } from "../../state/preferences";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { environmentShell } from "../../state/shell";
 import {
@@ -35,8 +35,11 @@ import {
 } from "./directLiveActivity";
 import {
   buildDirectPushRegisterDeviceRequest,
+  createSerializedDirectPushRefresher,
+  type DirectPushRefreshOptions,
   isThreadUnreadForBadge,
   resolveAppleDirectPushPlatform,
+  resolveDirectPushOnlyWhenNeeded,
   shouldClearLocalThreadNotification,
 } from "./directPush.logic";
 import { requestAgentNotificationPermission } from "./notificationPermissions";
@@ -75,7 +78,6 @@ let autoPromptAttempted = false;
 let observedTokenHex: string | null = null;
 const registeredSignatureByEnv = new Map<EnvironmentId, string>();
 const apnsConfiguredByEnv = new Map<EnvironmentId, boolean>();
-let refreshInFlight: Promise<DirectApplePushState> | null = null;
 
 function emitState(next: DirectApplePushState): void {
   if (
@@ -141,27 +143,25 @@ async function loadPersistentDeviceId(): Promise<string | null> {
   }
 }
 
-async function loadNotificationsOnlyWhenNeeded(): Promise<boolean> {
-  const current = appAtomRegistry.get(mobilePreferencesAtom);
+async function loadNotificationsOnlyWhenNeeded(): Promise<boolean | null> {
+  const current = appAtomRegistry.get(confirmedMobilePreferencesAtom);
   if (AsyncResult.isSuccess(current) && !current.waiting) {
-    return current.value.notificationsOnlyWhenNeeded === true;
+    return resolveDirectPushOnlyWhenNeeded(current.value.notificationsOnlyWhenNeeded);
   }
   try {
     const loaded = await runtime.runPromise(
       MobilePreferences.MobilePreferencesStore.pipe(Effect.flatMap((store) => store.load)),
     );
-    return loaded.notificationsOnlyWhenNeeded === true;
+    return resolveDirectPushOnlyWhenNeeded(loaded.notificationsOnlyWhenNeeded);
   } catch {
-    return AsyncResult.isSuccess(current)
-      ? current.value.notificationsOnlyWhenNeeded === true
-      : false;
+    // Fail closed: never fabricate a v2 registration when preferences could not be loaded.
+    return null;
   }
 }
 
-async function runDirectPushRefresh(options?: {
-  readonly promptIfUndetermined?: boolean;
-  readonly force?: boolean;
-}): Promise<DirectApplePushState> {
+async function runDirectPushRefresh(
+  options?: DirectPushRefreshOptions,
+): Promise<DirectApplePushState> {
   if (Platform.OS !== "ios" || !supportsAgentAwarenessPush()) {
     return currentState;
   }
@@ -204,7 +204,7 @@ async function runDirectPushRefresh(options?: {
   ]);
   const bundleId = Constants.expoConfig?.ios?.bundleIdentifier?.trim() ?? "";
 
-  if (!deviceId || !pushToken || !bundleId) {
+  if (!deviceId || !pushToken || !bundleId || notificationsOnlyWhenNeeded === null) {
     emitState({
       supported: true,
       permissionGranted: true,
@@ -268,20 +268,12 @@ async function runDirectPushRefresh(options?: {
   return currentState;
 }
 
-export function refreshDirectApplePushRegistration(options?: {
-  readonly promptIfUndetermined?: boolean;
-  readonly force?: boolean;
-}): Promise<DirectApplePushState> {
-  if (refreshInFlight && !options?.force && !options?.promptIfUndetermined) {
-    return refreshInFlight;
-  }
-  const promise = runDirectPushRefresh(options).finally(() => {
-    if (refreshInFlight === promise) {
-      refreshInFlight = null;
-    }
-  });
-  refreshInFlight = promise;
-  return promise;
+const serializedRefresh = createSerializedDirectPushRefresher(runDirectPushRefresh);
+
+export function refreshDirectApplePushRegistration(
+  options?: DirectPushRefreshOptions,
+): Promise<DirectApplePushState> {
+  return serializedRefresh(options);
 }
 
 /**
@@ -394,15 +386,15 @@ export function installDirectApplePush(): () => void {
 
   let lastObservedOnlyWhenNeeded: boolean | undefined;
   const unsubPreferences = appAtomRegistry.subscribe(
-    mobilePreferencesAtom,
+    confirmedMobilePreferencesAtom,
     (result) => {
       if (!AsyncResult.isSuccess(result) || result.waiting) return;
-      const next = result.value.notificationsOnlyWhenNeeded === true;
+      const next = resolveDirectPushOnlyWhenNeeded(result.value.notificationsOnlyWhenNeeded);
       if (lastObservedOnlyWhenNeeded === next) return;
       const changed = lastObservedOnlyWhenNeeded !== undefined;
       lastObservedOnlyWhenNeeded = next;
       if (changed) {
-        void refreshDirectApplePushRegistration({ force: true });
+        void refreshDirectApplePushRegistration();
       }
     },
     { immediate: true },

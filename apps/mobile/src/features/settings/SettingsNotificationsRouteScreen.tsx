@@ -44,6 +44,7 @@ import {
   refreshDirectApplePushRegistration,
   subscribeDirectApplePushState,
 } from "../agent-awareness/directPush";
+import { resolveDirectPushOnlyWhenNeeded } from "../agent-awareness/directPush.logic";
 import { setDirectAppleLiveActivitiesEnabled } from "../agent-awareness/directLiveActivity";
 import { useUnreadNotifications } from "../agent-awareness/unreadNotifications";
 import {
@@ -215,9 +216,11 @@ function DirectPushSettingsNotificationsRouteScreen() {
   const [liveActivityUpdating, setLiveActivityUpdating] = useState(false);
   const [savingOnlyWhenNeeded, setSavingOnlyWhenNeeded] = useState(false);
   const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
-  const notificationsOnlyWhenNeeded =
-    AsyncResult.isSuccess(preferencesResult) &&
-    preferencesResult.value.notificationsOnlyWhenNeeded === true;
+  const notificationsOnlyWhenNeeded = resolveDirectPushOnlyWhenNeeded(
+    AsyncResult.isSuccess(preferencesResult)
+      ? preferencesResult.value.notificationsOnlyWhenNeeded
+      : undefined,
+  );
 
   const handleToggle = async (enabled: boolean) => {
     if (!enabled) {
@@ -268,11 +271,14 @@ function DirectPushSettingsNotificationsRouteScreen() {
   const handleOnlyWhenNeededChange = async (value: boolean) => {
     if (savingOnlyWhenNeeded) return;
     setSavingOnlyWhenNeeded(true);
-    const saved = await savePreferences({ notificationsOnlyWhenNeeded: value });
-    if (saved._tag === "Success") {
-      await refreshDirectApplePushRegistration({ force: true });
+    try {
+      const saved = await savePreferences({ notificationsOnlyWhenNeeded: value });
+      if (saved._tag === "Success") {
+        await refreshDirectApplePushRegistration();
+      }
+    } finally {
+      setSavingOnlyWhenNeeded(false);
     }
-    setSavingOnlyWhenNeeded(false);
   };
 
   return (
@@ -390,9 +396,11 @@ function ConfiguredSettingsNotificationsRouteScreen() {
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const [savingOnlyWhenNeeded, setSavingOnlyWhenNeeded] = useState(false);
   const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
-  const notificationsOnlyWhenNeeded =
-    AsyncResult.isSuccess(preferencesResult) &&
-    preferencesResult.value.notificationsOnlyWhenNeeded === true;
+  const notificationsOnlyWhenNeeded = resolveDirectPushOnlyWhenNeeded(
+    AsyncResult.isSuccess(preferencesResult)
+      ? preferencesResult.value.notificationsOnlyWhenNeeded
+      : undefined,
+  );
   const canClearLiveActivitiesPreference =
     AsyncResult.isSuccess(preferencesResult) &&
     preferencesResult.value.liveActivitiesEnabled !== false;
@@ -456,23 +464,27 @@ function ConfiguredSettingsNotificationsRouteScreen() {
   };
 
   const handleOnlyWhenNeededChange = async (value: boolean) => {
+    if (savingOnlyWhenNeeded) return;
     setSavingOnlyWhenNeeded(true);
-    const saved = await savePreferences({ notificationsOnlyWhenNeeded: value });
-    if (saved._tag === "Success") {
-      const [registered] = await Promise.all([
-        runtime.runPromiseExit(
-          updateAgentAwarenessRegistrationPreferences({ notificationsOnlyWhenNeeded: value }),
-        ),
-        refreshDirectApplePushRegistration({ force: true }),
-      ]);
-      if (Exit.isFailure(registered) && !Cause.hasInterruptsOnly(registered.cause)) {
-        Dialog.alert(
-          gt`Couldn't update notifications`,
-          gt`Your choice is saved, but this device could not reach ${{ product: "T3 Connect" }}. It will apply the next time you open the app.`,
-        );
+    try {
+      const saved = await savePreferences({ notificationsOnlyWhenNeeded: value });
+      if (saved._tag === "Success") {
+        const [registered] = await Promise.all([
+          runtime.runPromiseExit(
+            updateAgentAwarenessRegistrationPreferences({ notificationsOnlyWhenNeeded: value }),
+          ),
+          refreshDirectApplePushRegistration(),
+        ]);
+        if (Exit.isFailure(registered) && !Cause.hasInterruptsOnly(registered.cause)) {
+          Dialog.alert(
+            gt`Couldn't update notifications`,
+            gt`Your choice is saved, but this device could not reach ${{ product: "T3 Connect" }}. It will apply the next time you open the app.`,
+          );
+        }
       }
+    } finally {
+      setSavingOnlyWhenNeeded(false);
     }
-    setSavingOnlyWhenNeeded(false);
   };
 
   const promptSignIn = () => {

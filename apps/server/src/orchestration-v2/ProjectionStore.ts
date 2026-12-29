@@ -2922,17 +2922,27 @@ function isBackgroundWakeRunForShell(
 
 /** Whether the run requested structured JSON output via `outputSchema`. */
 function hasOutputSchemaRunForShell(run: OrchestrationV2ThreadProjection["runs"][number]): boolean {
-  return run.outputSchema !== undefined;
+  return run.outputSchema != null;
 }
 
-/** Whether the run's triggering message came from an agent or scheduled task rather than a human. */
+/**
+ * Whether the run was triggered by an agent/MCP wake rather than a human prompt, user steer,
+ * delegated-completion synthesis, scheduled task (handled by `latestRunQuiet`), or a
+ * server/provider continuation on a user-created thread.
+ */
 function isAgentTriggeredRunForShell(
   run: OrchestrationV2ThreadProjection["runs"][number],
-  projection: Pick<OrchestrationV2ThreadProjection, "messages">,
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
 ): boolean {
   const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
   if (message === undefined) return false;
-  return message.createdBy === "agent" || message.scheduledTaskId !== undefined;
+  if (message.createdBy !== "agent") return false;
+  if (message.scheduledTaskId !== undefined) return false;
+  if (message.delegatedCompletion !== undefined) return false;
+  if (projection.thread.createdBy === "user" && message.creationSource !== "mcp") return false;
+  return !projection.messages.some(
+    (candidate) => candidate.runId === run.id && candidate.createdBy === "user",
+  );
 }
 
 /**
@@ -13423,15 +13433,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return sql`(json_type(${run}.payload_json, '$.outputSchema') IS 'object')`;
     };
 
+    // Mirrors isAgentTriggeredRunForShell.
     const isAgentTriggeredShellRun = (alias: string) => {
       const run = sql.literal(alias);
       return sql`EXISTS (
         SELECT 1 FROM orchestration_v2_projection_messages prompt
         WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
+          AND json_extract(prompt.payload_json, '$.createdBy') = 'agent'
+          AND json_extract(prompt.payload_json, '$.scheduledTaskId') IS NULL
+          AND json_extract(prompt.payload_json, '$.delegatedCompletion') IS NULL
           AND (
-            json_extract(prompt.payload_json, '$.createdBy') = 'agent'
-            OR json_extract(prompt.payload_json, '$.scheduledTaskId') IS NOT NULL
+            COALESCE(json_extract(t.payload_json, '$.createdBy'), 'user') <> 'user'
+            OR json_extract(prompt.payload_json, '$.creationSource') = 'mcp'
           )
+      ) AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_messages steer
+        WHERE steer.run_id = ${run}.run_id
+          AND json_extract(steer.payload_json, '$.createdBy') = 'user'
       )`;
     };
 

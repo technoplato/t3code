@@ -191,6 +191,37 @@ describe("ApnsClient", () => {
           deepLink: "/threads/env/thread",
         },
       });
+
+      for (const phase of ["waiting_for_approval", "waiting_for_input"] as const) {
+        const urgent = apns.makePushNotificationRequest({
+          token: "push-token",
+          notification: {
+            title: "Thread",
+            body: "Approval: Project",
+            environmentId: "env",
+            threadId: "thread",
+            deepLink: "/threads/env/thread",
+            phase,
+          },
+        });
+        expect(urgent.priority).toBe("10");
+        expect(urgent.payload).toEqual({
+          aps: {
+            alert: {
+              title: "Thread",
+              body: "Approval: Project",
+            },
+            sound: "default",
+            "interruption-level": "time-sensitive",
+            "thread-id": "env/thread",
+          },
+          body: {
+            environmentId: "env",
+            threadId: "thread",
+            deepLink: "/threads/env/thread",
+          },
+        });
+      }
     }).pipe(Effect.provide(layerTest)),
   );
 

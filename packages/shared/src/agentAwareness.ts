@@ -149,11 +149,7 @@ export function isAutomatedQuietCompletion(shell: AutomatedQuietCompletionShell)
   if (shell.captain == null && shell.latestRunAgentTriggered === true) return true;
   return (
     shell.latestRunBackgroundWake === true ||
-    backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
-    monitorHoldsWakeCompletion({
-      latestRunBackgroundWake: shell.latestRunBackgroundWake,
-      pendingBackgroundTasks: shell.pendingBackgroundTasks,
-    })
+    backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
   );
 }
 

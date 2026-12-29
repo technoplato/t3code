@@ -1697,4 +1697,312 @@ describe("DirectPushService", () => {
         }),
       ),
   );
+
+  it.effect(
+    "observes live provider-thread.updated and plan.updated events to alert and clear background user-action and plan-ready transitions",
+    () =>
+      withTmpDir((tmpDir) =>
+        Effect.gen(function* () {
+          const bgThread = ThreadId.make("thread-bg-live");
+          const planThread = ThreadId.make("thread-plan-live");
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [bgThread, makeShell({ id: bgThread, status: "running", latestRunCompletedAt: null })],
+            [
+              planThread,
+              makeShell({ id: planThread, status: "running", latestRunCompletedAt: null }),
+            ],
+          ]);
+          const queue = yield* Queue.unbounded<{
+            readonly type: string;
+            readonly threadId: ThreadId;
+            readonly taken?: Deferred.Deferred<void>;
+          }>();
+          const emit = Effect.fnUntraced(function* (type: string, threadId: ThreadId) {
+            yield* Queue.offer(queue, { type, threadId });
+            const taken = yield* Deferred.make<void>();
+            yield* Queue.offer(queue, { type: "test.marker", threadId, taken });
+            yield* Deferred.await(taken);
+          });
+          const events = Stream.fromQueue(queue).pipe(
+            Stream.tap((event) =>
+              event.taken === undefined ? Effect.void : Deferred.succeed(event.taken, undefined),
+            ),
+          );
+          const sent: Array<Parameters<DirectApnsTransport["send"]>[0]> = [];
+
+          yield* Effect.gen(function* () {
+            const service = yield* DirectPushService.DirectPushService;
+            yield* service.registerDevice({
+              ...PHONE,
+              notifyOnCompletion: false,
+            });
+            yield* service.start();
+
+            // provider-thread.updated triggers backgroundWorkNeedsUserAction alert and clears it.
+            shells.set(
+              bgThread,
+              makeShell({
+                id: bgThread,
+                status: "completed",
+                pendingBackgroundTasks: [
+                  {
+                    taskId: "device-login",
+                    kind: "command",
+                    awaited: true,
+                    needsUserAction: true,
+                    needsUserActionAt: "2026-12-05T20:01:00.000Z",
+                  },
+                ],
+                latestRunCompletedAt: T1,
+              }),
+            );
+            yield* emit("provider-thread.updated", bgThread);
+            yield* service.drain;
+            assert.strictEqual(sent.length, 1);
+            assert.strictEqual(sent[0]?.pushType, "alert");
+            assert.strictEqual(
+              ((sent[0]!.payload.aps as Record<string, unknown>).alert as { title: string }).title,
+              "Input needed",
+            );
+
+            shells.set(
+              bgThread,
+              makeShell({
+                id: bgThread,
+                status: "completed",
+                pendingBackgroundTasks: [],
+                latestRunCompletedAt: T1,
+              }),
+            );
+            yield* emit("provider-thread.updated", bgThread);
+            yield* service.drain;
+            assert.strictEqual(sent.length, 2);
+            assert.strictEqual(sent[1]?.pushType, "background");
+
+            // plan.updated triggers plan-ready alert and clears it when plan is no longer active.
+            shells.set(
+              planThread,
+              makeShell({
+                id: planThread,
+                status: "completed",
+                hasActionableProposedPlan: true,
+                latestRunCompletedAt: T1,
+              }),
+            );
+            yield* emit("plan.updated", planThread);
+            yield* service.drain;
+            assert.strictEqual(sent.length, 3);
+            assert.strictEqual(sent[2]?.pushType, "alert");
+            assert.strictEqual(
+              ((sent[2]!.payload.aps as Record<string, unknown>).alert as { title: string }).title,
+              "Plan ready for review",
+            );
+
+            shells.set(
+              planThread,
+              makeShell({
+                id: planThread,
+                status: "completed",
+                hasActionableProposedPlan: false,
+                latestRunCompletedAt: T1,
+              }),
+            );
+            yield* emit("plan.updated", planThread);
+            yield* service.drain;
+            assert.strictEqual(sent.length, 4);
+            assert.strictEqual(sent[3]?.pushType, "background");
+          }).pipe(
+            Effect.provide(makeTestLayer({ tmpDir, shells, transport: okTransport(sent), events })),
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "does not pollute activeAlerts/badges or send fanOutClear for undelivered completions, and prunes stale persisted completion alerts on startup",
+    () =>
+      withTmpDir((tmpDir) =>
+        Effect.gen(function* () {
+          const doneThread = ThreadId.make("thread-undelivered-done");
+          const failedThenDoneThread = ThreadId.make("thread-failed-then-done");
+          const approvalThenDoneThread = ThreadId.make("thread-approval-then-done");
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [doneThread, makeShell({ id: doneThread, latestRunCompletedAt: T1 })],
+            [
+              failedThenDoneThread,
+              makeShell({
+                id: failedThenDoneThread,
+                status: "failed",
+                latestRunId: "run-fail" as never,
+                latestRunCompletedAt: T1,
+              }),
+            ],
+            [
+              approvalThenDoneThread,
+              makeShell({
+                id: approvalThenDoneThread,
+                status: "running",
+                latestRunCompletedAt: null,
+                pendingRuntimeRequest: {
+                  id: "req-approve" as never,
+                  kind: "command",
+                  createdAt: T1,
+                },
+              }),
+            ],
+          ]);
+
+          const stateDir = NodePath.join(tmpDir, "userdata");
+          NodeFS.mkdirSync(stateDir, { recursive: true });
+          const statePath = NodePath.join(stateDir, "direct-push-state.json");
+          NodeFS.writeFileSync(
+            statePath,
+            JSON.stringify({
+              version: 1,
+              devices: {
+                "legacy-phone": {
+                  deviceId: "legacy-phone",
+                  label: "Legacy iPhone",
+                  platform: "ios",
+                  bundleId: "xyz.pisspoursoftware.harness.t3",
+                  apsEnvironment: "sandbox",
+                  pushToken: "token-legacy",
+                  notificationsEnabled: true,
+                  notifyOnCompletion: true,
+                  notifyOnApproval: true,
+                  notifyOnInput: true,
+                  notifyOnFailure: true,
+                  updatedAt: "2026-12-29T10:00:00.000Z",
+                  lastSuccessAt: null,
+                  lastError: null,
+                },
+              },
+              activeAlerts: {
+                "stale-comp-1": {
+                  threadId: "stale-comp-1",
+                  kind: "completion",
+                  alertKey: "completion:old-1",
+                  collapseId: "t3:old1",
+                  notifiedAtMs: 1_000,
+                  completedAtMs: 1_000,
+                },
+                "stale-comp-2": {
+                  threadId: "stale-comp-2",
+                  kind: "completion",
+                  alertKey: "completion:old-2",
+                  collapseId: "t3:old2",
+                  notifiedAtMs: 1_000,
+                  completedAtMs: 1_000,
+                },
+                "real-input-1": {
+                  threadId: "real-input-1",
+                  kind: "input",
+                  alertKey: "input:req-1",
+                  collapseId: "t3:inp1",
+                  notifiedAtMs: 1_000,
+                  completedAtMs: null,
+                },
+              },
+              lastNotifiedKeyByThread: {},
+            }),
+          );
+
+          const sent: Array<Parameters<DirectApnsTransport["send"]>[0]> = [];
+          const layer = Layer.effect(
+            DirectPushService.DirectPushService,
+            DirectPushService.makeWithOptions({
+              transport: okTransport(sent),
+              loadConfig: () => ({
+                teamId: "4EC72DECN9",
+                keyId: "Z3FFD294T4",
+                privateKeyPem: "fake",
+                source: "test",
+              }),
+              startedAtMs: DateTime.toEpochMillis(T0),
+            }),
+          ).pipe(
+            Layer.provideMerge(ServerConfig.layerTest(tmpDir, tmpDir)),
+            Layer.provideMerge(ServerSettings.layerTest({ completionPushOnlyFrom: [] })),
+            Layer.provide(NodeServices.layer),
+            Layer.provide(
+              Layer.succeed(ServerEnvironment.ServerEnvironment, {
+                getEnvironmentId: Effect.succeed(ENV_ID),
+              } as never),
+            ),
+            Layer.provide(
+              Layer.succeed(ThreadManagement.ThreadManagementService, {
+                getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+                listActiveShellIndex: () => Effect.succeed([]),
+                getShellSnapshot: () =>
+                  Effect.succeed({ snapshotSequence: 1, threads: [], archivedThreads: [] }),
+                streamDomainEvents: Stream.empty,
+              } as never),
+            ),
+            Layer.provide(
+              Layer.succeed(ProjectService.ProjectService, {
+                snapshot: Effect.succeed({ projects: [{ id: PROJECT_ID, title: "t3code" }] }),
+              } as never),
+            ),
+          );
+
+          yield* Effect.gen(function* () {
+            const service = yield* DirectPushService.DirectPushService;
+
+            // Startup pruned the 2 stale completion alerts on disk while preserving real-input-1.
+            assert.strictEqual((yield* service.getStatus).activeAlertCount, 1);
+            const persistedAfterBoot = JSON.parse(NodeFS.readFileSync(statePath, "utf8")) as {
+              readonly activeAlerts: Record<string, unknown>;
+            };
+            assert.deepStrictEqual(Object.keys(persistedAfterBoot.activeAlerts), ["real-input-1"]);
+
+            // Undelivered completion does NOT add to activeAlerts or trigger fanOutClear when read.
+            yield* service.processThread(doneThread);
+            assert.strictEqual(sent.length, 0);
+            assert.strictEqual((yield* service.getStatus).activeAlertCount, 1);
+            shells.set(
+              doneThread,
+              makeShell({ id: doneThread, latestRunCompletedAt: T1, lastVisitedAt: T2 }),
+            );
+            yield* service.processThread(doneThread);
+            assert.strictEqual(sent.length, 0);
+
+            // An existing unread failure alert is preserved when a later completion has no listeners.
+            yield* service.processThread(failedThenDoneThread);
+            assert.strictEqual(sent.length, 1);
+            assert.strictEqual((sent[0]!.payload.aps as { readonly badge?: number }).badge, 2);
+            shells.set(
+              failedThenDoneThread,
+              makeShell({
+                id: failedThenDoneThread,
+                status: "completed",
+                latestRunId: "run-ok" as never,
+                latestRunCompletedAt: T2,
+              }),
+            );
+            yield* service.processThread(failedThenDoneThread);
+            assert.strictEqual(sent.length, 1);
+            assert.strictEqual((yield* service.getStatus).activeAlertCount, 2);
+
+            // A resolved live approval alert IS cleared when its post-approval completion has no listeners.
+            yield* service.processThread(approvalThenDoneThread);
+            assert.strictEqual(sent.length, 2);
+            assert.strictEqual((yield* service.getStatus).activeAlertCount, 3);
+            shells.set(
+              approvalThenDoneThread,
+              makeShell({
+                id: approvalThenDoneThread,
+                status: "completed",
+                latestRunId: "run-after-approval" as never,
+                latestRunCompletedAt: T2,
+                pendingRuntimeRequest: null,
+              }),
+            );
+            yield* service.processThread(approvalThenDoneThread);
+            assert.strictEqual(sent.length, 3);
+            assert.strictEqual(sent[2]?.pushType, "background");
+            assert.strictEqual((yield* service.getStatus).activeAlertCount, 2);
+          }).pipe(Effect.provide(layer));
+        }),
+      ),
+  );
 });

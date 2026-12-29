@@ -899,17 +899,26 @@ it.effect("sql: settlement candidate sweep walks active shell index without temp
 );
 
 it.effect(
-  "populates latestRunHasOutputSchema and latestRunAgentTriggered identically across SQL, awareness, and memory shells without altering latestRunQuiet",
+  "populates latestRunHasOutputSchema and narrowed latestRunAgentTriggered identically across SQL, awareness, and memory shells without altering latestRunQuiet",
   () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
-      const addPrompt = Effect.fn(function* (input: {
+      const addMessage = Effect.fn(function* (input: {
         readonly threadId: ThreadId;
         readonly runId: RunId;
+        readonly messageId?: MessageId;
+        readonly role?: "user" | "assistant";
+        readonly text?: string;
         readonly createdBy: "user" | "agent";
+        readonly creationSource?: "web" | "mcp" | "server" | "provider";
         readonly scheduledTaskId?: ScheduledTaskId;
+        readonly delegatedCompletion?: {
+          readonly parentRunId: RunId;
+          readonly generation: number;
+          readonly taskIds: ReadonlyArray<NodeId>;
+        };
       }) {
-        const messageId = MessageId.make(`message:${input.runId}`);
+        const messageId = input.messageId ?? MessageId.make(`message:${input.runId}`);
         yield* store.apply({
           id: EventId.make(`event:${messageId}`),
           type: "message.updated",
@@ -917,46 +926,138 @@ it.effect(
           occurredAt: old,
           payload: {
             createdBy: input.createdBy,
-            creationSource: input.createdBy === "agent" ? "mcp" : "web",
+            creationSource: input.creationSource ?? (input.createdBy === "agent" ? "mcp" : "web"),
             id: messageId,
             threadId: input.threadId,
             runId: input.runId,
             nodeId: null,
-            role: "user",
-            text: "Prompt",
+            role: input.role ?? "user",
+            text: input.text ?? "Prompt",
             attachments: [],
             streaming: false,
             ...(input.scheduledTaskId ? { scheduledTaskId: input.scheduledTaskId } : {}),
+            ...(input.delegatedCompletion
+              ? { delegatedCompletion: input.delegatedCompletion }
+              : {}),
             createdAt: old,
             updatedAt: old,
           },
         });
       });
 
+      // 1. Direct human prompt
       const human = yield* createThread("provenance-human");
       const humanRun = yield* createRun(human, "completed", 1);
-      yield* addPrompt({ threadId: human, runId: humanRun, createdBy: "user" });
+      yield* addMessage({ threadId: human, runId: humanRun, createdBy: "user" });
 
+      // 2. Output-schema MCP daemon (Chief Voice Listener / Voice Triage)
       const daemon = yield* createThread("provenance-daemon", { createdBy: "agent" });
       const daemonRun = yield* createRun(daemon, "completed", 1, {
         outputSchema: { type: "object", properties: { ok: { type: "boolean" } } },
       });
-      yield* addPrompt({ threadId: daemon, runId: daemonRun, createdBy: "agent" });
-
-      const scheduled = yield* createThread("provenance-scheduled");
-      const scheduledRun = yield* createRun(scheduled, "completed", 1);
-      yield* addPrompt({
-        threadId: scheduled,
-        runId: scheduledRun,
-        createdBy: "user",
-        scheduledTaskId: ScheduledTaskId.make("task:nightly"),
+      yield* addMessage({
+        threadId: daemon,
+        runId: daemonRun,
+        createdBy: "agent",
+        creationSource: "mcp",
       });
 
+      // 3. MCP peer/mirror wake on a user-created thread
+      const mcpMirror = yield* createThread("provenance-mcp-mirror");
+      const mcpMirrorRun = yield* createRun(mcpMirror, "completed", 1);
+      yield* addMessage({
+        threadId: mcpMirror,
+        runId: mcpMirrorRun,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+
+      // 4. Replying scheduled task (must NOT be flagged agentTriggered; latestRunQuiet is false)
+      const scheduledReply = yield* createThread("provenance-scheduled-reply");
+      const scheduledReplyRun = yield* createRun(scheduledReply, "completed", 1);
+      yield* addMessage({
+        threadId: scheduledReply,
+        runId: scheduledReplyRun,
+        createdBy: "agent",
+        creationSource: "server",
+        scheduledTaskId: ScheduledTaskId.make("task:digest"),
+      });
+      yield* addMessage({
+        threadId: scheduledReply,
+        runId: scheduledReplyRun,
+        messageId: MessageId.make(`reply:${scheduledReplyRun}`),
+        role: "assistant",
+        text: "Nightly summary ready.",
+        createdBy: "agent",
+        creationSource: "server",
+      });
+
+      // 5. Quiet scheduled task (latestRunQuiet handles suppression; agentTriggered stays false)
+      const scheduledQuiet = yield* createThread("provenance-scheduled-quiet");
+      const scheduledQuietRun = yield* createRun(scheduledQuiet, "completed", 1);
+      yield* addMessage({
+        threadId: scheduledQuiet,
+        runId: scheduledQuietRun,
+        createdBy: "agent",
+        creationSource: "server",
+        scheduledTaskId: ScheduledTaskId.make("task:check"),
+      });
+
+      // 6. Delegated subagent completion synthesis wake on a human thread (NOT agentTriggered)
+      const delegatedWake = yield* createThread("provenance-delegated-wake");
+      const delegatedWakeRun = yield* createRun(delegatedWake, "completed", 1);
+      yield* addMessage({
+        threadId: delegatedWake,
+        runId: delegatedWakeRun,
+        createdBy: "agent",
+        creationSource: "server",
+        delegatedCompletion: {
+          parentRunId: delegatedWakeRun,
+          generation: 1,
+          taskIds: [NodeId.make("node:child-1")],
+        },
+      });
+
+      // 7. Terminal server continuation on a user-created thread (NOT agentTriggered)
+      const serverContinuation = yield* createThread("provenance-server-continuation");
+      const serverContinuationRun = yield* createRun(serverContinuation, "completed", 1);
+      yield* addMessage({
+        threadId: serverContinuation,
+        runId: serverContinuationRun,
+        createdBy: "agent",
+        creationSource: "server",
+      });
+
+      // 8. MCP-triggered run steered by a human message on the same run (NOT agentTriggered)
+      const userSteered = yield* createThread("provenance-user-steered");
+      const userSteeredRun = yield* createRun(userSteered, "completed", 1);
+      yield* addMessage({
+        threadId: userSteered,
+        runId: userSteeredRun,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* addMessage({
+        threadId: userSteered,
+        runId: userSteeredRun,
+        messageId: MessageId.make(`steer:${userSteeredRun}`),
+        role: "user",
+        text: "Wait, include this too",
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      // 9. Captain thread woken via MCP (still agentTriggered, quiet when no message_user)
       const captain = yield* createThread("provenance-captain", {
         captain: { promotedAt: DateTime.formatIso(old), status: "active" },
       });
       const captainRun = yield* createRun(captain, "completed", 1);
-      yield* addPrompt({ threadId: captain, runId: captainRun, createdBy: "agent" });
+      yield* addMessage({
+        threadId: captain,
+        runId: captainRun,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
 
       const { threads: sqlThreads } = yield* store.getShellSnapshot({ location: "active" });
       const { threads: awarenessThreads } = yield* store.getAgentAwarenessSnapshot();
@@ -964,7 +1065,12 @@ it.effect(
       const cases = [
         [human, false, false, false],
         [daemon, true, true, false],
-        [scheduled, false, true, true],
+        [mcpMirror, false, true, false],
+        [scheduledReply, false, false, false],
+        [scheduledQuiet, false, false, true],
+        [delegatedWake, false, false, false],
+        [serverContinuation, false, false, false],
+        [userSteered, false, false, false],
         [captain, false, true, true],
       ] as const;
 
@@ -975,9 +1081,9 @@ it.effect(
         const sqlShell = sqlThreads.find((t) => t.id === threadId)!;
         const awarenessShell = awarenessThreads.find((t) => t.id === threadId)!;
         for (const shell of [memory, sqlShell, awarenessShell]) {
-          assert.equal(shell.latestRunHasOutputSchema, hasOutputSchema);
-          assert.equal(shell.latestRunAgentTriggered, agentTriggered);
-          assert.equal(shell.latestRunQuiet, isQuiet);
+          assert.equal(shell.latestRunHasOutputSchema, hasOutputSchema, threadId);
+          assert.equal(shell.latestRunAgentTriggered, agentTriggered, threadId);
+          assert.equal(shell.latestRunQuiet, isQuiet, threadId);
         }
         if (threadId === captain) {
           assert.isDefined(awarenessShell.captain);

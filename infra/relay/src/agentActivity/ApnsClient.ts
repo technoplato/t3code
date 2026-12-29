@@ -248,7 +248,9 @@ function makePushNotificationRequest(input: {
   readonly token: string;
   readonly notification: ApnsNotificationPayload;
 }): ApnsPushNotificationRequest {
-  const isCompleted = input.notification.phase === "completed";
+  const phase = input.notification.phase;
+  const isCompleted = phase === "completed";
+  const isTimeSensitive = phase === "waiting_for_approval" || phase === "waiting_for_input";
   return {
     token: input.token,
     priority: isCompleted ? "5" : "10",
@@ -258,7 +260,12 @@ function makePushNotificationRequest(input: {
           title: input.notification.title,
           body: input.notification.body,
         },
-        ...(isCompleted ? { "interruption-level": "passive" } : { sound: "default" }),
+        ...(isCompleted
+          ? { "interruption-level": "passive" }
+          : {
+              sound: "default",
+              ...(isTimeSensitive ? { "interruption-level": "time-sensitive" } : {}),
+            }),
         "thread-id": notificationThreadId(input.notification),
       },
       // Expo iOS exposes userInfo.body as notification.content.data for remote pushes.

@@ -1,9 +1,6 @@
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
-import {
-  backgroundWorkHoldsCompletion,
-  monitorHoldsWakeCompletion,
-} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { isAutomatedQuietCompletion } from "@t3tools/shared/agentAwareness";
 
 import { mSource, msg } from "gt-react";
 
@@ -45,13 +42,17 @@ export function resolveBackgroundThreadRequest(
   return { request: null, requestId: null };
 }
 
-/** Suppresses Done announcements for stopped or quiet runs, awaited background work, and monitor wakes. */
+/** Suppresses Done announcements for stopped, quiet, automated/daemon, or background-held runs. */
 export function resolveBackgroundThreadRunStatus(thread: {
   readonly latestRun: { readonly status: OrchestrationV2RunStatus } | null;
   readonly pendingBackgroundTasks: SidebarThreadSummary["pendingBackgroundTasks"];
   readonly source: Pick<
     SidebarThreadSummary["source"],
+    | "captain"
+    | "delegatedFrom"
+    | "latestRunAgentTriggered"
     | "latestRunBackgroundWake"
+    | "latestRunHasOutputSchema"
     | "latestRunQuiet"
     | "latestRunStopRequested"
     | "pendingBackgroundTasks"
@@ -60,10 +61,13 @@ export function resolveBackgroundThreadRunStatus(thread: {
   const status = thread.latestRun?.status ?? null;
   if (
     status === "completed" &&
-    (thread.source.latestRunStopRequested === true ||
-      thread.source.latestRunQuiet === true ||
-      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks) ||
-      monitorHoldsWakeCompletion(thread.source))
+    isAutomatedQuietCompletion({
+      ...thread.source,
+      pendingBackgroundTasks:
+        thread.pendingBackgroundTasks.length > 0
+          ? thread.pendingBackgroundTasks
+          : thread.source.pendingBackgroundTasks,
+    })
   ) {
     return null;
   }

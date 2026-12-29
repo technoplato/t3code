@@ -11,6 +11,72 @@ import * as DateTime from "effect/DateTime";
 
 export const DIRECT_PUSH_PREFERENCES_VERSION = 2;
 
+/**
+ * Direct Push defaults to quiet completions ("Only when a thread needs you" ON) when the user
+ * has not saved an explicit choice, while honoring an explicit `false` opt-in.
+ */
+export function resolveDirectPushOnlyWhenNeeded(
+  notificationsOnlyWhenNeeded: boolean | undefined,
+): boolean {
+  return notificationsOnlyWhenNeeded ?? true;
+}
+
+export interface DirectPushRefreshOptions {
+  readonly promptIfUndetermined?: boolean;
+  readonly force?: boolean;
+}
+
+/**
+ * Serializes Direct Push refreshes into a single-flight loop so concurrent triggers coalesce
+ * into at most one trailing re-run that reads the latest confirmed preference and never races
+ * out-of-order POSTs onto the server.
+ */
+export function createSerializedDirectPushRefresher<T>(
+  run: (options: DirectPushRefreshOptions) => Promise<T>,
+): (options?: DirectPushRefreshOptions) => Promise<T> {
+  let inFlight: Promise<T> | null = null;
+  let rerunRequested = false;
+  let pendingPrompt = false;
+  let pendingForce = false;
+
+  const execute = async (initial: DirectPushRefreshOptions): Promise<T> => {
+    let next = initial;
+    for (;;) {
+      const result = await run(next);
+      if (!rerunRequested) {
+        return result;
+      }
+      next = {
+        promptIfUndetermined: pendingPrompt,
+        force: pendingForce,
+      };
+      rerunRequested = false;
+      pendingPrompt = false;
+      pendingForce = false;
+    }
+  };
+
+  return (options?: DirectPushRefreshOptions): Promise<T> => {
+    const normalized: DirectPushRefreshOptions = {
+      promptIfUndetermined: options?.promptIfUndetermined === true,
+      force: options?.force === true,
+    };
+    if (inFlight !== null) {
+      rerunRequested = true;
+      pendingPrompt = pendingPrompt || normalized.promptIfUndetermined === true;
+      pendingForce = pendingForce || normalized.force === true;
+      return inFlight;
+    }
+    const promise = execute(normalized).finally(() => {
+      if (inFlight === promise) {
+        inFlight = null;
+      }
+    });
+    inFlight = promise;
+    return promise;
+  };
+}
+
 const BADGE_ENVIRONMENT_ID = EnvironmentId.make("badge");
 
 function toEpochMs(value: DateTime.Utc | null | undefined): number | null {

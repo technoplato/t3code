@@ -3028,7 +3028,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunPermissionDenied: Schema.optional(Schema.Boolean),
   /** The latest run requested structured JSON output via `outputSchema`. Absent from older servers. */
   latestRunHasOutputSchema: Schema.optional(Schema.Boolean),
-  /** The latest run's triggering message was authored by an agent or scheduled task. Absent from older servers. */
+  /** The latest run was triggered by an agent/MCP wake (excluding scheduled tasks, delegated-completion wakes, user-thread server continuations, and user-steered runs). Absent from older servers. */
   latestRunAgentTriggered: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),

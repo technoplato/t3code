@@ -5,10 +5,8 @@ import {
   type OrchestrationV2ThreadHistoryPreview,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
-import {
-  backgroundWorkNeedsUserAction,
-  monitorHoldsWakeCompletion,
-} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { isAutomatedQuietCompletion } from "@t3tools/shared/agentAwareness";
+import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -291,7 +289,18 @@ export function deriveUnreadNotificationFromShell(input: {
     shell.latestRunStopRequested !== true &&
     shell.latestRunQuiet !== true
   ) {
-    if (shell.status === "completed" && monitorHoldsWakeCompletion(shell)) {
+    if (
+      shell.status === "completed" &&
+      shell.latestRunPermissionDenied !== true &&
+      isAutomatedQuietCompletion(shell)
+    ) {
+      return null;
+    }
+    if (
+      shell.status === "failed" &&
+      (shell.delegatedFrom != null ||
+        (shell.latestRunHasOutputSchema === true && shell.createdBy !== "user"))
+    ) {
       return null;
     }
     const completedAtMs = toEpochMs(shell.latestRunCompletedAt);

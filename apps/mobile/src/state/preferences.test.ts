@@ -1,6 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { vi } from "vite-plus/test";
@@ -124,5 +127,72 @@ describe("mobile preferences state", () => {
       unmountPreferences();
       registry.dispose();
     }),
+  );
+
+  it.effect(
+    "keeps confirmedPreferencesViewAtom quiet during optimistic patches and failed saves",
+    () =>
+      Effect.gen(function* () {
+        let persisted: MobilePreferences.Preferences = { notificationsOnlyWhenNeeded: true };
+        const saveStarted = yield* Deferred.make<void>();
+        const gate = yield* Deferred.make<void>();
+        let failNext = false;
+        const state = makePreferencesState({
+          load: Effect.succeed(persisted),
+          savePatch: (patch) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(saveStarted, undefined);
+              yield* Deferred.await(gate);
+              if (failNext) {
+                return yield* new MobilePreferences.MobilePreferencesSaveError({
+                  cause: new Error("disk full"),
+                });
+              }
+              persisted = { ...persisted, ...patch };
+              return persisted;
+            }),
+        });
+        const registry = AtomRegistry.make();
+        const unmountOptimistic = registry.mount(state.preferencesAtom);
+        const unmountConfirmed = registry.mount(state.confirmedPreferencesViewAtom);
+        yield* AtomRegistry.getResult(registry, state.confirmedPreferencesViewAtom, {
+          suspendOnWaiting: true,
+        });
+
+        const confirmedSeen: Array<boolean | undefined> = [];
+        const unsub = registry.subscribe(state.confirmedPreferencesViewAtom, (res) => {
+          if (AsyncResult.isSuccess(res)) {
+            confirmedSeen.push(res.value.notificationsOnlyWhenNeeded);
+          }
+        });
+
+        const saveFiber = yield* Effect.forkChild(
+          state.savePreferences.run(registry, { notificationsOnlyWhenNeeded: false }),
+        );
+        yield* Deferred.await(saveStarted);
+        // Optimistic view already shows false while confirmed view remains true.
+        const optimisticMidSave = registry.get(state.preferencesAtom);
+        expect(AsyncResult.isSuccess(optimisticMidSave)).toBe(true);
+        if (AsyncResult.isSuccess(optimisticMidSave)) {
+          expect(optimisticMidSave.value.notificationsOnlyWhenNeeded).toBe(false);
+        }
+        expect(confirmedSeen).toEqual([]);
+
+        // Fail the save: confirmed view must never emit the unconfirmed optimistic value.
+        failNext = true;
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.await(saveFiber);
+        expect(confirmedSeen).toEqual([]);
+
+        // Succeed a real save: confirmed view emits once with the persisted value.
+        failNext = false;
+        yield* state.savePreferences.run(registry, { notificationsOnlyWhenNeeded: false });
+        expect(confirmedSeen).toEqual([false]);
+
+        unsub();
+        unmountConfirmed();
+        unmountOptimistic();
+        registry.dispose();
+      }),
   );
 });

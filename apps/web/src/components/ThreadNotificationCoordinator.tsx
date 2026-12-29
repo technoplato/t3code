@@ -553,7 +553,8 @@ export function startThreadNotifications(
         completedAt: settled ? runCompletedAt : null,
         runCompletedAt,
         lastVisitedAt,
-        backgroundWake: rawThread.latestRunBackgroundWake === true,
+        backgroundWake:
+          !hasUnseenPermissionDenial(thread) && rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);
       changed.push([newResult ? NOTHING_ANNOUNCED : prior, state]);
@@ -575,10 +576,14 @@ export function startThreadNotifications(
         state.completedAt !== null &&
         state.lastVisitedAt !== null &&
         state.lastVisitedAt >= state.completedAt;
+      const unseenPermissionDenial = hasUnseenPermissionDenial(state.thread);
+      const suppressedCompletion = unseenPermissionDenial
+        ? state.raw.latestRunStopRequested === true || state.raw.delegatedFrom != null
+        : isAutomatedQuietCompletion(state.raw);
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
         quiet:
-          isAutomatedQuietCompletion(state.raw) ||
+          suppressedCompletion ||
           completionAlreadyVisited ||
           !inProjectScope(environmentId, state.thread),
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),

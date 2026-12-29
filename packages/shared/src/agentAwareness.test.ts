@@ -353,6 +353,21 @@ describe("projectThreadAwarenessV2", () => {
       }),
     ).toBeNull();
 
+    // Delegated-completion synthesis, replying scheduled task, and user-steered runs
+    // have latestRunAgentTriggered: false and latestRunQuiet: false, so they stay announced.
+    expect(
+      projectThreadAwarenessV2({
+        environmentId: envId,
+        project,
+        thread: v2Thread({
+          status: "completed",
+          latestRunAgentTriggered: false,
+          latestRunQuiet: false,
+          latestRunHasOutputSchema: false,
+        }),
+      })?.phase,
+    ).toBe("completed");
+
     // Captain turn that called message_user (latestRunQuiet: false) still publishes completed
     expect(
       projectThreadAwarenessV2({

@@ -59,6 +59,15 @@ export function createMobilePreferencesState(
     }));
   }).pipe(Atom.keepAlive, Atom.withLabel("mobile:preferences"));
 
+  const confirmedPreferencesViewAtom = Atom.make((get) => {
+    const stored = get(storedPreferencesAtom);
+    const confirmed = get(confirmedPreferencesAtom);
+    return AsyncResult.map(stored, (preferences) => ({
+      ...preferences,
+      ...confirmed,
+    }));
+  }).pipe(Atom.keepAlive, Atom.withLabel("mobile:preferences:confirmed-view"));
+
   const settlePatch = (
     registry: AtomRegistry.AtomRegistry,
     patch: Partial<MobilePreferences.Preferences>,
@@ -118,13 +127,14 @@ export function createMobilePreferencesState(
     execute: save,
   });
 
-  return { preferencesAtom, save, savePreferences } as const;
+  return { preferencesAtom, confirmedPreferencesViewAtom, save, savePreferences } as const;
 }
 
 const mobilePreferencesRuntime = Atom.runtime(Runtime.layer);
 const mobilePreferencesState = createMobilePreferencesState(mobilePreferencesRuntime);
 
 export const mobilePreferencesAtom = mobilePreferencesState.preferencesAtom;
+export const confirmedMobilePreferencesAtom = mobilePreferencesState.confirmedPreferencesViewAtom;
 export const saveMobilePreferences = mobilePreferencesState.savePreferences;
 export const usageLimitsShowUsedAtom = Atom.make((get): boolean | null => {
   const preferences = get(mobilePreferencesAtom);

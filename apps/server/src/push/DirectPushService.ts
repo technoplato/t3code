@@ -347,7 +347,7 @@ function evaluateDirectPushThread(input: {
 
   const suppressMachineFailure =
     shell.delegatedFrom != null ||
-    (shell.latestRunHasOutputSchema === true && shell.createdBy === "agent");
+    (shell.latestRunHasOutputSchema === true && shell.createdBy !== "user");
 
   if (
     shell.status === "failed" &&
@@ -466,6 +466,8 @@ function shouldObserveEvent(event: Pick<OrchestrationV2DomainEvent, "type">): bo
     case "run.updated":
     case "runtime-request.updated":
     case "subagent.updated":
+    case "provider-thread.updated":
+    case "plan.updated":
     case "turn-item.updated":
     case "thread.metadata-updated":
     case "thread.visited":
@@ -718,16 +720,34 @@ function readPersistedState(statePath: string): PersistedDirectPushState {
       if (!entry || typeof entry !== "object") continue;
       devices[id] = normalizeStoredDevice({ ...entry, deviceId: entry.deviceId ?? id });
     }
-    return {
+    const anyDeviceWantsCompletion = Object.values(devices).some((device) =>
+      deviceWantsAlertKind(device, "completion"),
+    );
+    const rawActiveAlerts =
+      parsed.activeAlerts && typeof parsed.activeAlerts === "object" ? parsed.activeAlerts : {};
+    const activeAlerts: Record<string, StoredThreadAlert> = {};
+    let prunedStaleCompletions = false;
+    for (const [threadId, alert] of Object.entries(rawActiveAlerts)) {
+      if (!alert || typeof alert !== "object") continue;
+      if (!anyDeviceWantsCompletion && alert.kind === "completion") {
+        prunedStaleCompletions = true;
+        continue;
+      }
+      activeAlerts[threadId] = alert;
+    }
+    const normalized: PersistedDirectPushState = {
       version: 1,
       devices,
-      activeAlerts:
-        parsed.activeAlerts && typeof parsed.activeAlerts === "object" ? parsed.activeAlerts : {},
+      activeAlerts,
       lastNotifiedKeyByThread:
         parsed.lastNotifiedKeyByThread && typeof parsed.lastNotifiedKeyByThread === "object"
           ? parsed.lastNotifiedKeyByThread
           : {},
     };
+    if (prunedStaleCompletions) {
+      writePersistedState(statePath, normalized);
+    }
+    return normalized;
   } catch {
     return EMPTY_STATE;
   }
@@ -1337,6 +1357,28 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       };
       saveState();
       decision = { action: existingAlert ? "clear" : "none" };
+    }
+
+    if (decision.action === "alert" && decision.alert) {
+      const hasInterestedDevice = Object.values(state.devices).some((device) =>
+        deviceWantsAlertKind(device, decision.alert!.kind),
+      );
+      if (!hasInterestedDevice) {
+        // Record the alert key without polluting activeAlerts/badges or triggering future clears.
+        state = {
+          ...state,
+          lastNotifiedKeyByThread: {
+            ...state.lastNotifiedKeyByThread,
+            [threadId]: decision.alert.alertKey,
+          },
+        };
+        saveState();
+        const staleLiveRequest =
+          existingAlert !== null &&
+          (existingAlert.kind === "approval" || existingAlert.kind === "input") &&
+          existingAlert.completedAtMs === null;
+        decision = { action: staleLiveRequest ? "clear" : "none" };
+      }
     }
 
     if (decision.action !== "none") {

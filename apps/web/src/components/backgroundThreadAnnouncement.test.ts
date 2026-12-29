@@ -5,6 +5,7 @@ import {
   type BackgroundThreadMemory,
   type BackgroundThreadSnapshot,
   nextBackgroundThreadAnnouncement,
+  resolveBackgroundThreadRunStatus,
 } from "./backgroundThreadAnnouncement";
 
 const firstRun = RunId.make("run-1");
@@ -98,5 +99,34 @@ describe("nextBackgroundThreadAnnouncement", () => {
         },
       ]),
     ).toEqual([]);
+  });
+
+  it("suppresses completed daemon and non-captain agent-triggered runs in resolveBackgroundThreadRunStatus", () => {
+    expect(
+      resolveBackgroundThreadRunStatus({
+        latestRun: { status: "completed" },
+        pendingBackgroundTasks: [],
+        source: { latestRunHasOutputSchema: true, pendingBackgroundTasks: [] },
+      }),
+    ).toBeNull();
+    expect(
+      resolveBackgroundThreadRunStatus({
+        latestRun: { status: "completed" },
+        pendingBackgroundTasks: [],
+        source: { latestRunAgentTriggered: true, pendingBackgroundTasks: [] },
+      }),
+    ).toBeNull();
+    expect(
+      resolveBackgroundThreadRunStatus({
+        latestRun: { status: "completed" },
+        pendingBackgroundTasks: [],
+        source: {
+          captain: { promotedAt: "2026-12-05T12:00:00.000Z" },
+          latestRunQuiet: false,
+          latestRunAgentTriggered: true,
+          pendingBackgroundTasks: [],
+        },
+      }),
+    ).toBe("completed");
   });
 });

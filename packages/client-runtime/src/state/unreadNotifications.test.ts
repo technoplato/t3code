@@ -134,6 +134,44 @@ describe("deriveUnreadNotificationFromShell", () => {
       }),
     ).toBeNull();
 
+    // Structured-output daemons, non-captain agent wakes, and daemon failures do not inflate unread counts.
+    expect(
+      deriveUnreadNotificationFromShell({
+        environmentId: ENV_1,
+        shell: makeShell({ latestRunHasOutputSchema: true }),
+      }),
+    ).toBeNull();
+
+    expect(
+      deriveUnreadNotificationFromShell({
+        environmentId: ENV_1,
+        shell: makeShell({ latestRunAgentTriggered: true }),
+      }),
+    ).toBeNull();
+
+    expect(
+      deriveUnreadNotificationFromShell({
+        environmentId: ENV_1,
+        shell: makeShell({
+          status: "failed",
+          createdBy: "agent",
+          latestRunHasOutputSchema: true,
+        }),
+      }),
+    ).toBeNull();
+
+    // Captain message_user outcomes still surface as unread completions.
+    expect(
+      deriveUnreadNotificationFromShell({
+        environmentId: ENV_1,
+        shell: makeShell({
+          captain: { promotedAt: "2026-12-05T12:00:00.000Z" },
+          latestRunQuiet: false,
+          latestRunAgentTriggered: true,
+        }),
+      })?.kind,
+    ).toBe("completion");
+
     expect(
       deriveUnreadNotificationFromShell({
         environmentId: ENV_1,
