@@ -346,4 +346,70 @@ describe("ProviderEventIngestor usage limits", () => {
       assert.isUndefined(hit?.modelScoped);
     }),
   );
+
+  it.effect("clears matching usage_limit cooldowns when a turn completes", () =>
+    Effect.gen(function* () {
+      yield* createThread;
+      const now = yield* DateTime.now;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const completedRunId = RunId.make("run:ingest-completed-clear");
+      yield* eventSink.write({
+        events: [
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "run.created",
+            threadId,
+            runId: completedRunId,
+            occurredAt: now,
+            payload: {
+              id: completedRunId,
+              threadId,
+              ordinal: 2,
+              providerInstanceId: instanceId,
+              modelSelection: { instanceId, model: "gemini-4-carbon" },
+              providerThreadId: null,
+              userMessageId: MessageId.make("message:completed-clear"),
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "running",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+        ],
+      });
+      const cleared: Array<{
+        readonly instanceId: ProviderInstanceId;
+        readonly model?: string | null | undefined;
+      }> = [];
+      yield* ingestor
+        .ingestNormalized({
+          providerSessionId: ProviderSessionId.make("provider-session:completed-clear"),
+          providerInstanceId: instanceId,
+          threadId,
+          runId: completedRunId,
+          event: {
+            type: "turn.terminal",
+            driver: ProviderDriverKind.make("antigravity"),
+            providerThreadId: ProviderThreadId.make("provider-thread:completed-clear"),
+            providerTurnId: ProviderTurnId.make("provider-turn:completed-clear"),
+            runOrdinal: 2,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          },
+        })
+        .pipe(
+          Effect.provideService(ProviderRouting.ProviderRoutingService, {
+            clearUsageLimitCooldown: (input) => Effect.sync(() => void cleared.push(input)),
+          } as ProviderRouting.ProviderRoutingServiceShape),
+        );
+      assert.deepEqual(cleared, [{ instanceId, model: "gemini-4-carbon" }]);
+    }).pipe(Effect.provide(layer)),
+  );
 });

@@ -227,7 +227,7 @@ function WindowRow(props: {
   const showUsed = useAtomValue(preferencesAtom, (preferences) => preferences.usageLimitsShowUsed);
   const theme = useTheme();
   const m = useMessages();
-  const remaining = remainingPercent(window);
+  const remaining = remainingPercent(window, now);
   const displayed = usageLimitDisplayPercent(remaining, showUsed);
   const timeLeft = paceRemainingPercent(window, now);
   const tick = paceTickFraction(

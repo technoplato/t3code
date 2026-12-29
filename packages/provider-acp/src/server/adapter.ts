@@ -3676,6 +3676,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const continuationClosed = yield* Ref.make(false);
         // Quarantine stopped-run events so they cannot wake or attach to later runs.
         const stoppedRunQuarantine = yield* Ref.make(false);
+        // Quarantine unprompted buffered post-settle wakes after a terminal usage_limit failure so
+        // late background commands update their original tool row without spawning a 0%-quota wake.
+        const failedUsageLimitWakeQuarantine = yield* Ref.make(false);
+        const isUnpromptedWakeQuarantined = Effect.gen(function* () {
+          return (
+            (yield* Ref.get(stoppedRunQuarantine)) ||
+            (yield* Ref.get(failedUsageLimitWakeQuarantine))
+          );
+        });
         // Tools of a turn a steering restart ended; their late or repeated end is not new work to wake for.
         const interruptedToolCallIds = yield* Ref.make<{
           readonly sessionId: string;
@@ -7726,7 +7735,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const pending = yield* continuationPermit.withPermit(
             Effect.gen(function* () {
               if (yield* Ref.get(continuationClosed)) return Option.none();
-              if (yield* Ref.get(stoppedRunQuarantine)) return Option.none();
+              if (yield* isUnpromptedWakeQuarantined) return Option.none();
               if (yield* Ref.get(continuationRequested)) {
                 // This completion piggybacks on the already-offered wake, so attach its ids to it.
                 const unassigned = yield* Ref.getAndSet(
@@ -7773,7 +7782,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               activeContinuationEndedAwaitedIds,
               new Set(),
             );
-            if (!(yield* Ref.get(stoppedRunQuarantine))) {
+            if (!(yield* isUnpromptedWakeQuarantined)) {
               yield* reconcileSettledDetachedAwaitedTasks(sessionId, ownedEndedIds);
               yield* refreshSettledGoal(sessionId, { allowBufferedWake: true });
             }
@@ -7790,7 +7799,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             dispatchIfCurrent: (effect) =>
               continuationPermit.withPermit(
                 Effect.gen(function* () {
-                  if (yield* Ref.get(stoppedRunQuarantine)) {
+                  if (yield* isUnpromptedWakeQuarantined) {
                     yield* clearOwner;
                     return Option.none();
                   }
@@ -7858,7 +7867,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               });
               // When continuations are enabled, the wake turn's finalize clears the roster once
               // the agent reacts; clearing early can finalize a delegated child before its reply.
-              if (active === null && !postSettleContinuationEnabled) {
+              if (
+                active === null &&
+                (!postSettleContinuationEnabled || (yield* Ref.get(failedUsageLimitWakeQuarantine)))
+              ) {
                 yield* reconcileSettledDetachedAwaitedTasks(
                   owner.nativeThreadId,
                   new Set([update.toolCallId]),
@@ -7933,6 +7945,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           const { projected: projectedDetachedUnawaitedTool, detachedAwaitedEnded } =
             yield* projectDetachedUnawaitedTool(notification, null);
+          if (yield* Ref.get(failedUsageLimitWakeQuarantine)) {
+            return {
+              buffered: false,
+              offerContinuation: false,
+              stopProcessing: true,
+              detachedAwaitedEnded: false,
+            };
+          }
           if (!acpPostSettleWakeEvidence(notification)) {
             return {
               buffered: false,
@@ -8362,7 +8382,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* settleIdleWork(context);
             } else if (
               context === null &&
-              !(yield* Ref.get(stoppedRunQuarantine)) &&
+              !(yield* isUnpromptedWakeQuarantined) &&
               (acpRootSessionUpdateIngestsOutput(notification) ||
                 update.sessionUpdate === "user_message" ||
                 update.sessionUpdate === "user_message_chunk" ||
@@ -10292,6 +10312,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if (!(yield* Ref.get(runtimeRestartRequired))) {
                 yield* Ref.set(stoppedRunQuarantine, false);
               }
+              yield* Ref.set(failedUsageLimitWakeQuarantine, false);
               yield* Ref.set(interruptedToolCallIds, null);
               yield* Ref.set(wakeBuffer, []);
               yield* Ref.set(wakeReports, noWakeReports);
@@ -11422,6 +11443,29 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   }
                 : last,
             );
+          }
+          if (settledStatus === "failed" && failure?.class === "usage_limit") {
+            const endedIds = yield* continuationPermit.withPermit(
+              Effect.gen(function* () {
+                yield* Ref.update(continuationGeneration, (value) => value + 1);
+                yield* Ref.set(failedUsageLimitWakeQuarantine, true);
+                yield* Ref.set(wakeBuffer, []);
+                yield* Ref.set(wakeReports, noWakeReports);
+                yield* Ref.set(continuationRequested, false);
+                const unassigned = yield* Ref.getAndSet(
+                  unassignedEndedDetachedAwaitedIds,
+                  new Set(),
+                );
+                const activeEnded = yield* Ref.getAndSet(
+                  activeContinuationEndedAwaitedIds,
+                  new Set(),
+                );
+                return new Set([...unassigned, ...activeEnded]);
+              }),
+            );
+            if (endedIds.size > 0 && !directStopQuarantine) {
+              yield* reconcileSettledDetachedAwaitedTasks(context.nativeThreadId, endedIds);
+            }
           }
           yield* Ref.set(activeTurn, null);
           // Until now, a late chunk or repeated update could still rewrite the turn's row.
@@ -12996,6 +13040,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* Ref.set(activeTurn, context);
             yield* Ref.set(lastPromptedTurn, context);
             yield* Ref.set(stoppedRunQuarantine, false);
+            yield* Ref.set(failedUsageLimitWakeQuarantine, false);
             yield* Ref.set(interruptedToolCallIds, null);
             const runningTurn = providerTurnPayload(context, "running", null);
             yield* emitProviderEvent({

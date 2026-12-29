@@ -232,9 +232,9 @@ export function UsageAccountScreen() {
             <Text fontSize={30} fontWeight="bold" color={theme.foreground}>
               {showUsed
                 ? m(
-                    msg`${{ used: usageLimitDisplayPercent(remainingPercent(window), true) }}% used`,
+                    msg`${{ used: usageLimitDisplayPercent(remainingPercent(window, now), true) }}% used`,
                   )
-                : m(msg`${{ remaining: remainingPercent(window) }}% left`)}
+                : m(msg`${{ remaining: remainingPercent(window, now) }}% left`)}
             </Text>
             {window.resetsAt ? (
               <Text fontSize={14} color={theme.secondary}>

@@ -22,10 +22,8 @@ describe("resetLabels", () => {
     });
   });
 
-  it("says a passed reset happens now and a reset under a minute away is momentary", () => {
-    expect(resetLabels(windowResetting("2026-11-27T11:00:00.000Z"), now, mSource)?.compact).toBe(
-      "resets now",
-    );
+  it("clears a passed reset on rollover and marks a reset under a minute away momentary", () => {
+    expect(resetLabels(windowResetting("2026-11-27T11:00:00.000Z"), now, mSource)).toBeNull();
     expect(resetLabels(windowResetting("2026-11-27T12:00:30.000Z"), now, mSource)?.full).toBe(
       "Resets momentarily",
     );

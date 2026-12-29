@@ -494,15 +494,8 @@ function PoolWindowCard({
             </Text>
           </View>
         </View>
-        {!wide && (pool.pace || dragHandle) ? (
-          <View className="-mr-2 -mt-2 flex-row items-center gap-1">
-            {pool.pace ? (
-              <Text className="text-xs text-foreground-tertiary">{m(PACE_LABEL[pool.pace])}</Text>
-            ) : null}
-            {dragHandle}
-          </View>
-        ) : wide && pool.pace ? (
-          <Text className="text-xs text-foreground-tertiary">{m(PACE_LABEL[pool.pace])}</Text>
+        {!wide && dragHandle ? (
+          <View className="-mr-2 -mt-2 flex-row items-center">{dragHandle}</View>
         ) : null}
       </View>
       {description ? <Text className="text-sm text-foreground-muted">{description}</Text> : null}
@@ -582,7 +575,7 @@ function PoolWindowCard({
                 />
               );
             const { account, window } = member;
-            const remaining = remainingPercent(window);
+            const remaining = remainingPercent(window, now);
             const used = usageLimitDisplayPercent(remaining, true);
             const timeLeft = paceRemainingPercent(window, now);
             const credits = account.limits.resetCredits?.availableCount ?? 0;
@@ -707,6 +700,9 @@ function PoolWindowCard({
             const credits = account.limits.resetCredits?.availableCount ?? 0;
             const reset = resetLabels(window, now, m);
             const resetsIn = reset?.full;
+            const remaining = remainingPercent(window, now);
+            const displayed = usageLimitDisplayPercent(remaining, showUsed);
+            const used = usageLimitDisplayPercent(remaining, true);
             return (
               <LegendSlot
                 key={account.key}
@@ -721,25 +717,45 @@ function PoolWindowCard({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={
-                    resetsIn && credits
-                      ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ resetsIn }}, ${plural(
-                          { count: credits },
-                          {
-                            one: part`${{ count: credits }} reset credit banked`,
-                            other: part`${{ count: credits }} reset credits banked`,
-                          },
-                        )}`
-                      : resetsIn
-                        ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ resetsIn }}`
-                        : credits
-                          ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${plural(
-                              { count: credits },
-                              {
-                                one: part`${{ count: credits }} reset credit banked`,
-                                other: part`${{ count: credits }} reset credits banked`,
-                              },
-                            )}`
-                          : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left`
+                    showUsed
+                      ? resetsIn && credits
+                        ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ used }}% used, ${{ resetsIn }}, ${plural(
+                            { count: credits },
+                            {
+                              one: part`${{ count: credits }} reset credit banked`,
+                              other: part`${{ count: credits }} reset credits banked`,
+                            },
+                          )}`
+                        : resetsIn
+                          ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ used }}% used, ${{ resetsIn }}`
+                          : credits
+                            ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ used }}% used, ${plural(
+                                { count: credits },
+                                {
+                                  one: part`${{ count: credits }} reset credit banked`,
+                                  other: part`${{ count: credits }} reset credits banked`,
+                                },
+                              )}`
+                            : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ used }}% used`
+                      : resetsIn && credits
+                        ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining }}% left, ${{ resetsIn }}, ${plural(
+                            { count: credits },
+                            {
+                              one: part`${{ count: credits }} reset credit banked`,
+                              other: part`${{ count: credits }} reset credits banked`,
+                            },
+                          )}`
+                        : resetsIn
+                          ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining }}% left, ${{ resetsIn }}`
+                          : credits
+                            ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining }}% left, ${plural(
+                                { count: credits },
+                                {
+                                  one: part`${{ count: credits }} reset credit banked`,
+                                  other: part`${{ count: credits }} reset credits banked`,
+                                },
+                              )}`
+                            : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining }}% left`
                   }
                   accessibilityHint={gt`Show account details`}
                   onPress={() => openAccount(account)}
@@ -762,7 +778,7 @@ function PoolWindowCard({
                     {accountName(account, m)}
                   </Text>
                   <Text className="text-sm font-t3-medium tabular-nums text-foreground">
-                    {remainingPercent(window)}%
+                    {displayed}%
                   </Text>
                   <View className="flex-row items-center gap-1">
                     {resetsIn ? (
@@ -1192,11 +1208,11 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
               <Text className="text-3xl font-t3-bold tabular-nums text-foreground">
                 {showUsed ? (
                   <T>
-                    <Var>{usageLimitDisplayPercent(remainingPercent(window), true)}</Var>% used
+                    <Var>{usageLimitDisplayPercent(remainingPercent(window, now), true)}</Var>% used
                   </T>
                 ) : (
                   <T>
-                    <Var>{remainingPercent(window)}</Var>% left
+                    <Var>{remainingPercent(window, now)}</Var>% left
                   </T>
                 )}
               </Text>

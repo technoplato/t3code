@@ -379,6 +379,7 @@ const make = Effect.gen(function* () {
   const checkpointStore = yield* CheckpointStore.CheckpointStore;
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const layerRoutingOption = yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -1654,7 +1655,10 @@ const make = Effect.gen(function* () {
       }
 
       const launchReceipt = yield* readReceipt(input, input.commandId);
-      const routingOption = yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService);
+      const routingOption = Option.orElse(
+        yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService),
+        () => layerRoutingOption,
+      );
       const effectiveModelSelection =
         Option.isNone(launchReceipt) && Option.isSome(routingOption)
           ? yield* routingOption.value

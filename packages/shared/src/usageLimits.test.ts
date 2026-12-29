@@ -10,6 +10,9 @@ import {
   collectExternalUsageLinks,
   collectLimitNotices,
   collectProviderUsageLimits,
+  normalizeUsageWindowAt,
+  remainingPercent,
+  resetCountdown,
   sameUsageLimitCommandCoverage,
   withUsageLimitsCommands,
   collectHttpQuotaSources,
@@ -239,6 +242,29 @@ describe("pace", () => {
     expect(paceOf(window, now)).toBe("under");
     expect(paceOf({ ...window, usedPercent: 62 }, now)).toBe("on");
     expect(paceOf({ ...window, usedPercent: 80 }, now)).toBe("ahead");
+  });
+  it("rolls an elapsed 5-hour window over to 100% left without skewing pace or sticking resets now", () => {
+    const elapsed5h = {
+      id: "gemini-5h",
+      kind: "session" as const,
+      label: "Gemini session",
+      familyId: "gemini",
+      usedPercent: 100,
+      windowDurationMins: 300,
+      resetsAt: "2026-09-03T12:00:00.000Z",
+    };
+    expect(normalizeUsageWindowAt(elapsed5h, now)).toEqual({
+      id: "gemini-5h",
+      kind: "session",
+      label: "Gemini session",
+      familyId: "gemini",
+      usedPercent: 0,
+      windowDurationMins: 300,
+    });
+    expect(remainingPercent(elapsed5h, now)).toBe(100);
+    expect(elapsedShare(elapsed5h, now)).toBeNull();
+    expect(paceOf(elapsed5h, now)).toBeNull();
+    expect(resetCountdown(elapsed5h, now)).toBeNull();
   });
 });
 
@@ -775,7 +801,10 @@ describe("pools", () => {
       expect(rows.size).toBe(2);
       const subscription = rows.get("monthly");
       const credits = rows.get("monthly:individual");
-      expect(subscription).toMatchObject({ label: "Monthly", remainingPercent: 80 });
+      expect(subscription).toMatchObject({
+        label: "Monthly",
+        remainingPercent: 80 * (subscription?.members.length ?? 0),
+      });
       expect(credits).toMatchObject({ label: "Monthly credit limit", remainingPercent: 0 });
       expect(subscription?.members.every((member) => member.window.id === "primary")).toBe(true);
       expect(credits?.members.every((member) => member.window.id === "individual")).toBe(true);
@@ -1074,12 +1103,12 @@ describe("pooled account columns", () => {
       [
         {
           ...account("h22", [
-            { id: "gemini-5h", kind: "session", label: "Session", usedPercent: 0 },
+            { id: "gemini-5h", kind: "session", label: "Gemini session", usedPercent: 0 },
             {
               id: "gemini-weekly",
               kind: "weekly",
-              label: "Weekly",
-              usedPercent: 100,
+              label: "Gemini weekly",
+              usedPercent: 81,
               resetsAt: "2026-09-05T12:00:00.000Z",
             },
           ]),
@@ -1090,15 +1119,15 @@ describe("pooled account columns", () => {
             {
               id: "gemini-5h",
               kind: "session",
-              label: "Session",
+              label: "Gemini session",
               usedPercent: 13,
               resetsAt: "2026-09-03T13:30:00.000Z",
             },
             {
               id: "gemini-weekly",
               kind: "weekly",
-              label: "Weekly",
-              usedPercent: 5,
+              label: "Gemini weekly",
+              usedPercent: 8,
               resetsAt: "2026-09-10T08:00:00.000Z",
             },
           ]),
@@ -1116,11 +1145,174 @@ describe("pooled account columns", () => {
     });
     expect(geminiSession?.resets[0]?.restoresPercent).toBe(13);
     expect(geminiWeekly).toMatchObject({
-      remainingPercent: 95,
-      usedPercent: 105,
+      remainingPercent: 111,
+      usedPercent: 89,
       capacityPercent: 200,
     });
-    expect(geminiWeekly?.resets[0]?.restoresPercent).toBe(100);
+    expect(geminiWeekly?.resets[0]?.restoresPercent).toBe(81);
+
+    // Exhausted gemini-weekly suppresses gemini-5h (both via familyId and legacy id prefix)
+    // without suppressing 3p-5h, caps session refill delta by remaining weekly quota, and rolls
+    // over immediately once an account's 5h reset timestamp passes.
+    const before5hReset = Date.parse("2026-12-29T17:26:00.000Z");
+    const after5hReset = Date.parse("2026-12-29T17:30:05.000Z");
+    const rolloverAccounts: LimitAccount[] = [
+      {
+        ...account("sl", [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            familyId: "gemini",
+            label: "Gemini session",
+            usedPercent: 13,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-29T19:39:00.000Z",
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            familyId: "gemini",
+            label: "Gemini weekly",
+            usedPercent: 8,
+            windowDurationMins: 10_080,
+            resetsAt: "2026-12-31T17:30:00.000Z",
+          },
+          {
+            id: "3p-5h",
+            kind: "session",
+            familyId: "3p",
+            label: "Claude and GPT session",
+            usedPercent: 0,
+            windowDurationMins: 300,
+          },
+        ]),
+        limits: {
+          checkedAt: "2026-12-29T17:25:00.000Z",
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              familyId: "gemini",
+              label: "Gemini session",
+              usedPercent: 13,
+              windowDurationMins: 300,
+              resetsAt: "2026-12-29T19:39:00.000Z",
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              familyId: "gemini",
+              label: "Gemini weekly",
+              usedPercent: 8,
+              windowDurationMins: 10_080,
+              resetsAt: "2026-12-31T17:30:00.000Z",
+            },
+            {
+              id: "3p-5h",
+              kind: "session",
+              familyId: "3p",
+              label: "Claude and GPT session",
+              usedPercent: 0,
+              windowDurationMins: 300,
+            },
+          ],
+        },
+        driver: antigravity,
+      },
+      {
+        ...account("h22", []),
+        limits: {
+          checkedAt: "2026-12-29T17:25:00.000Z",
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              label: "Gemini session",
+              usedPercent: 100,
+              windowDurationMins: 300,
+              resetsAt: "2026-12-29T17:30:02.000Z",
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              label: "Gemini weekly",
+              usedPercent: 81,
+              windowDurationMins: 10_080,
+              resetsAt: "2027-01-02T21:30:00.000Z",
+            },
+            {
+              id: "3p-5h",
+              kind: "session",
+              label: "Claude and GPT session",
+              usedPercent: 0,
+              windowDurationMins: 300,
+            },
+          ],
+        },
+        driver: antigravity,
+      },
+    ];
+    const [poolBefore] = collectLimitPools(rolloverAccounts, before5hReset);
+    const sessionBefore = poolBefore?.windows.find((w) => w.id === "gemini-5h");
+    expect(sessionBefore?.remainingPercent).toBe(87);
+    // Capped by h22's 19% remaining weekly budget rather than promising +100% in 4m.
+    expect(sessionBefore?.resets[0]?.restoresPercent).toBe(19);
+
+    const [poolAfter] = collectLimitPools(rolloverAccounts, after5hReset);
+    const sessionAfter = poolAfter?.windows.find((w) => w.id === "gemini-5h");
+    expect(sessionAfter?.remainingPercent).toBe(187);
+    expect(sessionAfter?.resets.map((r) => [r.member.account.key, r.restoresPercent])).toEqual([
+      ["sl", 13],
+    ]);
+
+    // When gemini-weekly is 100% used, gemini-5h stays suppressed at 0% until gemini-weekly resets,
+    // while 3p-5h stays untouched at 100% left.
+    const [weeklySpentPool] = collectLimitPools(
+      [
+        {
+          ...rolloverAccounts[1]!,
+          limits: {
+            checkedAt: "2026-12-29T17:25:00.000Z",
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                label: "Gemini session",
+                usedPercent: 100,
+                windowDurationMins: 300,
+                resetsAt: "2026-12-29T17:30:02.000Z",
+              },
+              {
+                id: "gemini-weekly",
+                kind: "weekly",
+                label: "Gemini weekly",
+                usedPercent: 100,
+                windowDurationMins: 10_080,
+                resetsAt: "2027-01-02T21:30:00.000Z",
+              },
+              {
+                id: "3p-5h",
+                kind: "session",
+                label: "Claude and GPT session",
+                usedPercent: 0,
+                windowDurationMins: 300,
+              },
+            ],
+          },
+        },
+      ],
+      before5hReset,
+    );
+    const suppressedGemini5h = weeklySpentPool?.windows.find((w) => w.id === "gemini-5h");
+    const unaffected3p5h = weeklySpentPool?.windows.find((w) => w.id === "3p-5h");
+    expect(suppressedGemini5h?.remainingPercent).toBe(0);
+    expect(suppressedGemini5h?.resets).toMatchObject([
+      {
+        at: Date.parse("2027-01-02T21:30:00.000Z"),
+        restoresPercent: 100,
+      },
+    ]);
+    expect(unaffected3p5h?.remainingPercent).toBe(100);
 
     const [claudePool] = collectLimitPools(
       [

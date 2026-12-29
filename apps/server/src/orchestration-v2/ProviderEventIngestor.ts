@@ -309,6 +309,7 @@ export const layer: Layer.Layer<
     const analytics = yield* ProviderTurnAnalytics;
     const agentScope = yield* AgentScope;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const layerRoutingOption = yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService);
     const usageLimitResets = yield* UsageLimitResetFallback;
     const scope = yield* Effect.scope;
     const completedTurnAnalytics = new Set<string>();
@@ -1145,9 +1146,54 @@ export const layer: Layer.Layer<
             effect.pipe(
               Effect.tap((storedEvents) =>
                 Effect.gen(function* () {
+                  const { event } = input;
+                  const completedTurn =
+                    event.type === "turn.terminal" &&
+                    event.status === "completed" &&
+                    (storedEvents.length > 0 ||
+                      (input.writeIfRunCurrent === undefined &&
+                        input.writeIfProviderThreadOwner === undefined))
+                      ? { model: undefined as string | undefined }
+                      : storedEvents.length > 0 &&
+                          event.type === "provider_turn.updated" &&
+                          event.providerTurn.status === "completed"
+                        ? { model: event.providerTurn.model ?? undefined }
+                        : undefined;
+                  if (completedTurn !== undefined) {
+                    const routingOption = Option.orElse(
+                      yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService),
+                      () => layerRoutingOption,
+                    );
+                    if (
+                      Option.isSome(routingOption) &&
+                      routingOption.value.clearUsageLimitCooldown !== undefined
+                    ) {
+                      const model =
+                        completedTurn.model ??
+                        (input.runId !== undefined
+                          ? yield* projections
+                              .getThreadRecords(input.threadId, ["runs"], {
+                                runIds: [input.runId],
+                              })
+                              .pipe(
+                                Effect.map(({ runs }) => runs[0]?.modelSelection.model),
+                                Effect.orElseSucceed(() => undefined),
+                              )
+                          : yield* projections.getThread(input.threadId).pipe(
+                              Effect.map((thread) => thread.modelSelection.model),
+                              Effect.orElseSucceed(() => undefined),
+                            ));
+                      yield* routingOption.value
+                        .clearUsageLimitCooldown({
+                          instanceId: input.providerInstanceId,
+                          model,
+                        })
+                        .pipe(Effect.ignore);
+                    }
+                    return;
+                  }
                   if (storedEvents.length === 0) return;
                   // Native children report their final failure without a root terminal.
-                  const { event } = input;
                   const terminal =
                     event.type === "turn_item.updated" &&
                     event.retryModel &&
@@ -1158,8 +1204,9 @@ export const layer: Layer.Layer<
                         : undefined;
                   if (terminal?.status !== "failed") return;
                   const failure = terminal.failure;
-                  const routingOption = yield* Effect.serviceOption(
-                    ProviderRouting.ProviderRoutingService,
+                  const routingOption = Option.orElse(
+                    yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService),
+                    () => layerRoutingOption,
                   );
                   if (Option.isSome(routingOption)) {
                     // `model_unsupported` needs the run's model slug (recorded by ProviderFailoverWorker)

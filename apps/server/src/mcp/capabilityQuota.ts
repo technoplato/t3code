@@ -6,6 +6,7 @@ import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsage
 import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   antigravityWindowLimitsModel,
+  normalizeUsageWindowAt,
   remainingPercent,
   windowLimitsModel,
 } from "@t3tools/shared/usageLimits";
@@ -72,13 +73,17 @@ export function capabilityQuota(input: {
   ) {
     return { constraints: [] };
   }
-  const current = limits.windows.filter((window) => {
-    const resetsAt = window.resetsAt === undefined ? Number.NaN : Date.parse(window.resetsAt);
-    return !(resetsAt <= now);
-  });
+  const current = limits.windows.filter(
+    (window) =>
+      !(
+        window.resetsAt !== undefined && normalizeUsageWindowAt(window, now).resetsAt === undefined
+      ),
+  );
   const overagePays =
     limits.zeroSpendCap !== true &&
-    current.some((window) => isOverageWindow(provider, window) && remainingPercent(window) > 0);
+    current.some(
+      (window) => isOverageWindow(provider, window) && remainingPercent(window, now) > 0,
+    );
   const windows: Array<OrchestratorMcpQuotaWindow> = [];
   const constraints: Array<string> = [];
   let exhausted = false;
@@ -92,7 +97,7 @@ export function capabilityQuota(input: {
       : listedModels.filter((model) => windowMetersModel(provider, window, model));
     // A window for models the entry does not list tells the reader nothing it can act on.
     if (!metersEvery && models.length === 0) continue;
-    const remaining = remainingPercent(window);
+    const remaining = remainingPercent(window, now);
     windows.push({
       kind: window.kind,
       ...(window.label.toLowerCase() === window.kind ? {} : { label: window.label }),

@@ -2,17 +2,22 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
+import {
+  type ArrangedLimitPool,
+  arrangeLimitPools,
+  arrangeLimitPoolWindows,
+  DEFAULT_LIMIT_ACCOUNTS_VIEW,
+  type LimitAccountsView,
+} from "@t3tools/client-runtime/state/usage-limit-accounts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
-  displayLimitWindows,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
   type LimitAccount,
-  type LimitPool,
   type LimitPoolWindow,
 } from "@t3tools/shared/usageLimits";
 import {
@@ -21,7 +26,7 @@ import {
   cursorUsageWindowDetails,
 } from "@t3tools/shared/usageLimitsCopy";
 import * as Atom from "effect/reactivity/Atom";
-import { msg } from "gt-i18n";
+import { msg, part, plural } from "gt-i18n";
 import { memo, type ReactNode, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
@@ -244,7 +249,7 @@ function PoolWindowRow(props: {
             return <View key={member.account.key} layout={{ flex: 1, height: 28 }} />;
           }
           const { account, window } = member;
-          const remaining = remainingPercent(window);
+          const remaining = remainingPercent(window, now);
           const displayed = usageLimitDisplayPercent(remaining, showUsed);
           const color = normalizeProviderAccentColor(account.accentColor) ?? props.color;
           const refillPercent = window.resetsAt
@@ -390,7 +395,7 @@ function PoolWindowRow(props: {
                 {accountName(account, m)}
               </Text>
               <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
-                {`${usageLimitDisplayPercent(remainingPercent(window), showUsed)}%`}
+                {`${usageLimitDisplayPercent(remainingPercent(window, now), showUsed)}%`}
               </Text>
               {reset ? (
                 <View layout={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
@@ -414,16 +419,74 @@ const EMPTY_PRESENTATIONS_ATOM = Atom.make<
   Atom.Type<typeof environmentPresentations.presentationsWithProvidersAtom>
 >(new Map());
 
+function HiddenAccountsRow(props: {
+  readonly pool: ArrangedLimitPool;
+  readonly revealed: boolean;
+  readonly onToggle: () => void;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const { hiddenEmptySessions: sessions, hiddenEmptyWeeks: weeks } = props.pool;
+  const label =
+    sessions > 0 && weeks > 0
+      ? m(msg`${{ count: props.pool.hidden.length }} hidden: empty sessions and empty weeks`)
+      : sessions > 0
+        ? m(
+            msg`${plural(
+              { count: sessions },
+              {
+                one: part`${{ count: sessions }} empty session hidden`,
+                other: part`${{ count: sessions }} empty sessions hidden`,
+              },
+            )}`,
+          )
+        : m(
+            msg`${plural(
+              { count: weeks },
+              {
+                one: part`${{ count: weeks }} empty week hidden`,
+                other: part`${{ count: weeks }} empty weeks hidden`,
+              },
+            )}`,
+          );
+  return (
+    <Pressable
+      onPress={props.onToggle}
+      layout={{
+        minHeight: 44,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingLeft: 4,
+        paddingRight: 4,
+      }}
+    >
+      <Text fontSize={14} color={theme.secondary}>
+        {label}
+      </Text>
+      <Icon
+        name={props.revealed ? "chevron.down" : "chevron.right"}
+        size={12}
+        color={theme.secondary}
+      />
+    </Pressable>
+  );
+}
+
 const LimitPoolCard = memo(function LimitPoolCard(props: {
-  readonly pool: LimitPool;
+  readonly pool: ArrangedLimitPool;
+  readonly accountsView: LimitAccountsView;
   readonly now: number;
   readonly environmentIds: readonly string[] | null;
+  readonly hiddenRevealed: boolean;
+  readonly onToggleHidden: () => void;
 }) {
-  const { pool, now, environmentIds } = props;
+  const { pool, accountsView, now, environmentIds, hiddenRevealed, onToggleHidden } = props;
   const theme = useTheme();
   const colors = useProviderColors();
   const m = useMessages();
-  const single = pool.accounts.length === 1 ? pool.accounts[0] : undefined;
+  const single =
+    pool.accounts.length === 1 && pool.hidden.length === 0 ? pool.accounts[0] : undefined;
   const label = providerClients.get(pool.driver)?.label ?? pool.driver;
   const heading = (
     <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -442,11 +505,12 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
       {single ? <CreditCount account={single} /> : null}
     </View>
   );
-  const rows = displayLimitWindows(pool).map((window) => ({
+  const rows = arrangeLimitPoolWindows(pool, accountsView).map((window) => ({
     window,
     details: pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined,
   }));
-  const inlineHeading = rows.length === 1 && rows[0]?.details?.label === null;
+  const inlineHeading =
+    rows.length === 1 && rows[0]?.details?.label === null && pool.hidden.length === 0;
   return (
     <View layout={CARD_SLOT_LAYOUT}>
       <View
@@ -466,6 +530,9 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
             description={details?.description}
           />
         ))}
+        {pool.hidden.length > 0 ? (
+          <HiddenAccountsRow pool={pool} revealed={hiddenRevealed} onToggle={onToggleHidden} />
+        ) : null}
       </View>
     </View>
   );
@@ -494,7 +561,7 @@ const QuotaSourceCard = memo(function QuotaSourceCard(props: {
               {account.label}
             </Text>
             {account.windows.map((window) => {
-              const remaining = remainingPercent(window);
+              const remaining = remainingPercent(window, now);
               const reset = resetLabels(window, now, m);
               return (
                 <View
@@ -615,8 +682,16 @@ export function useUsageLimitBlocks(props: {
   readonly now: number;
   readonly failedLabels: readonly string[];
   readonly selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
+  readonly accountsView?: LimitAccountsView;
 }): readonly { readonly key: string; readonly node: ReactNode; readonly signature: string }[] {
-  const { enabled, now, failedLabels, selectedEnvironmentIds } = props;
+  const {
+    enabled,
+    now,
+    failedLabels,
+    selectedEnvironmentIds,
+    accountsView = DEFAULT_LIMIT_ACCOUNTS_VIEW,
+  } = props;
+  const [hiddenRevealed, setHiddenRevealed] = useState(false);
   const theme = useTheme();
   const m = useMessages();
   const presentations = useAtomValue(
@@ -629,7 +704,8 @@ export function useUsageLimitBlocks(props: {
   return useMemo(() => {
     if (!enabled) return [];
     const selected = selectPresentations(presentations, selectedEnvironmentIds);
-    const pools = collectLimitPools(collectLimitAccounts(selected), now);
+    const everyPool = collectLimitPools(collectLimitAccounts(selected), now);
+    const pools = arrangeLimitPools(everyPool, accountsView, now, hiddenRevealed);
     const quotaSources = collectHttpQuotaSources(selected);
     const notices = collectLimitNotices(selected, m);
     const externalLinks = collectExternalUsageLinks(selected, m);
@@ -675,8 +751,17 @@ export function useUsageLimitBlocks(props: {
     for (const pool of pools) {
       blocks.push({
         key: `limits:pool:${pool.driver}`,
-        signature: JSON.stringify([pool, now, environmentIds]),
-        node: <LimitPoolCard pool={pool} now={now} environmentIds={environmentIds} />,
+        signature: JSON.stringify([pool, accountsView, hiddenRevealed, now, environmentIds]),
+        node: (
+          <LimitPoolCard
+            pool={pool}
+            accountsView={accountsView}
+            now={now}
+            environmentIds={environmentIds}
+            hiddenRevealed={hiddenRevealed}
+            onToggleHidden={() => setHiddenRevealed((revealed) => !revealed)}
+          />
+        ),
       });
     }
     for (const link of externalLinks) {
@@ -698,6 +783,8 @@ export function useUsageLimitBlocks(props: {
     enabled,
     presentations,
     selectedEnvironmentIds,
+    accountsView,
+    hiddenRevealed,
     now,
     m,
     failedLabels,

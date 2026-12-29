@@ -8,6 +8,7 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import type {
@@ -658,5 +659,110 @@ describe("ProviderContinuationService", () => {
         }
         assert.deepEqual(yield* statuses, ["completed", "starting", "queued"]);
       }).pipe(Effect.provide(harnessLayer("continuation-queued-wake")), Effect.scoped),
+  );
+
+  it.effect(
+    "quarantines an unprompted buffered provider wake after a usage_limit failure without wedging the failed thread",
+    () =>
+      Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        const now = yield* DateTime.now;
+        const failedRunId = RunId.make("run:usage-limit-failed");
+        const failedFailure = {
+          class: "usage_limit" as const,
+          message: "You have exhausted your capacity on this model.",
+          code: "RESOURCE_EXHAUSTED",
+          retryable: true,
+          resetAt: "2026-12-29T22:18:22.000Z",
+        };
+        const rootNodeId = NodeId.make("node:usage-limit-root");
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("evt:usage-limit-run"),
+              type: "run.created",
+              threadId,
+              runId: failedRunId,
+              occurredAt: now,
+              payload: {
+                id: failedRunId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: instanceId,
+                modelSelection,
+                providerThreadId,
+                userMessageId: MessageId.make("message:usage-limit-user"),
+                rootNodeId,
+                activeAttemptId: null,
+                status: "failed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+            {
+              id: EventId.make("evt:usage-limit-error-item"),
+              type: "turn-item.updated",
+              threadId,
+              runId: failedRunId,
+              nodeId: rootNodeId,
+              occurredAt: now,
+              payload: {
+                type: "error",
+                id: TurnItemId.make("item:usage-limit-error"),
+                threadId,
+                runId: failedRunId,
+                nodeId: rootNodeId,
+                providerThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: null,
+                failure: failedFailure,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+
+        const cleared = yield* Deferred.make<void>();
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: "Background command finished after quota exhaustion.",
+          clearIfCurrent: () => Deferred.succeed(cleared, undefined),
+        });
+        yield* Deferred.await(cleared);
+
+        const afterQuarantine = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(afterQuarantine.runs, 1);
+        assert.equal(afterQuarantine.runs[0]?.status, "failed");
+
+        // An explicit server prompt (`delivery: "message_text"`) is NOT an unprompted buffered wake
+        // and still dispatches normally when recovery or subagent delivery runs.
+        const serverPromptCommitted = yield* awaitEvent(
+          (event) => event.type === "message.updated" && event.threadId === threadId,
+        );
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: "Delegated task completed.",
+          delivery: "message_text",
+        });
+        yield* Fiber.join(serverPromptCommitted);
+        const afterPrompt = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(afterPrompt.runs, 2);
+      }).pipe(Effect.provide(harnessLayer("continuation-usage-limit-quarantine")), Effect.scoped),
   );
 });

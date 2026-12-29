@@ -12,7 +12,12 @@ import {
 } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
-import { antigravityWindowLimitsModel } from "./usageLimits.ts";
+import {
+  antigravityWindowLimitsModel,
+  normalizeUsageWindowAt,
+  remainingPercent,
+  resolveAntigravityModelQuotaFamily,
+} from "./usageLimits.ts";
 
 export interface KnownModelFamily {
   readonly familyId: string;
@@ -429,24 +434,119 @@ function hasReadableUsageLimits(
   return limits.unavailable.reason === "probeFailed" && limits.windows.length > 0;
 }
 
+/**
+ * Matches an Antigravity `usage_limit` cooldown model/bucket key against a target model slug,
+ * respecting Antigravity's shared quota families (`gemini`, `carbon`, `argon`, `3p`).
+ */
+export function antigravityCooldownMatchesModel(
+  recordedModelOrFamily: string,
+  targetModel: string,
+  allWindows?: ReadonlyArray<ServerProviderUsageWindow>,
+): boolean {
+  const left = recordedModelOrFamily.trim().toLowerCase();
+  const right = targetModel.trim().toLowerCase();
+  if (!left || !right) return false;
+  if (left === right) return true;
+  const leftFamily = resolveAntigravityModelQuotaFamily(left, allWindows);
+  const rightFamily = resolveAntigravityModelQuotaFamily(right, allWindows);
+  return leftFamily !== null && leftFamily === rightFamily;
+}
+
+/**
+ * Returns true when a `usage_limit` cooldown has been superseded by a valid `usageLimits`
+ * snapshot proving that every metering window for the model/bucket now has > 0% remaining.
+ *
+ * - Entries with `recordedAtMs`: require `checkedAtMs > recordedAtMs`.
+ * - Legacy undated entries (`recordedAtMs === undefined`): require a valid `checkedAtMs <= nowMs`.
+ */
+export function isUsageLimitCooldownSuperseded(
+  provider: Pick<ServerProvider, "driver" | "auth" | "usageLimits"> | undefined,
+  model: string | null,
+  cooldown: RuntimeCooldown,
+  nowMs: number,
+): boolean {
+  if (cooldown.reason !== "usage_limit") return false;
+  if (!provider || !hasReadableUsageLimits(provider)) return false;
+  const limits = provider.usageLimits;
+  if (limits.unavailable !== undefined) return false;
+  const checkedAtMs = parseResetMs(limits.checkedAt);
+  if (checkedAtMs === null) return false;
+  if (cooldown.recordedAtMs !== undefined) {
+    if (checkedAtMs <= cooldown.recordedAtMs) return false;
+  } else if (checkedAtMs > nowMs) {
+    return false;
+  }
+  const meteringWindows = limits.windows.filter((window) => {
+    if (isOverageWindow(provider.driver, window.id)) return false;
+    if (model === null || model === "") {
+      return (
+        provider.driver !== "claudeAgent" || !window.id.startsWith(CLAUDE_SCOPED_WINDOW_PREFIX)
+      );
+    }
+    return windowMetersModel(provider.driver, window, model, limits.windows);
+  });
+  if (meteringWindows.length === 0) return false;
+  return meteringWindows.every((window) => remainingPercent(window, nowMs) > 0);
+}
+
 export function providerRoutingCooldown(
-  provider: Pick<ServerProvider, "routingState">,
+  provider: Pick<ServerProvider, "routingState"> &
+    Partial<Pick<ServerProvider, "driver" | "auth" | "usageLimits">>,
   model: string | null,
   nowMs: number,
 ): RuntimeCooldown | null {
   const state = provider.routingState;
   if (!state) return null;
+  const fullProvider =
+    provider.driver !== undefined && provider.auth !== undefined
+      ? (provider as Pick<ServerProvider, "driver" | "auth" | "usageLimits">)
+      : undefined;
   const instanceUntil = parseResetMs(state.cooldownUntil);
-  const activeInstance: RuntimeCooldown | null =
-    instanceUntil !== null && instanceUntil > nowMs && state.cooldownReason !== undefined
-      ? { untilMs: instanceUntil, reason: state.cooldownReason }
+  const instanceRecordedAtMs = parseResetMs(state.cooldownRecordedAt) ?? undefined;
+  const candidateInstance: RuntimeCooldown | null =
+    instanceUntil !== null &&
+    instanceUntil > nowMs &&
+    state.cooldownReason !== undefined &&
+    !(provider.driver === "antigravity" && state.cooldownReason === "usage_limit")
+      ? {
+          untilMs: instanceUntil,
+          reason: state.cooldownReason,
+          ...(instanceRecordedAtMs !== undefined ? { recordedAtMs: instanceRecordedAtMs } : {}),
+        }
       : null;
-  const modelEntry = model ? state.modelCooldowns?.[model] : undefined;
-  const modelUntil = parseResetMs(modelEntry?.until);
-  const activeModel: RuntimeCooldown | null =
-    modelEntry !== undefined && modelUntil !== null && modelUntil > nowMs
-      ? { untilMs: modelUntil, reason: modelEntry.reason }
+  const activeInstance =
+    candidateInstance !== null &&
+    !isUsageLimitCooldownSuperseded(fullProvider, model, candidateInstance, nowMs)
+      ? candidateInstance
       : null;
+
+  let activeModel: RuntimeCooldown | null = null;
+  if (model && state.modelCooldowns) {
+    for (const [recordedModel, entry] of Object.entries(state.modelCooldowns)) {
+      const exactMatch = recordedModel === model;
+      const familyMatch =
+        !exactMatch &&
+        provider.driver === "antigravity" &&
+        entry.reason === "usage_limit" &&
+        antigravityCooldownMatchesModel(recordedModel, model, provider.usageLimits?.windows);
+      if (!exactMatch && !familyMatch) continue;
+      const modelUntil = parseResetMs(entry.until);
+      if (modelUntil === null || modelUntil <= nowMs) continue;
+      const recordedAtMs = parseResetMs(entry.recordedAt) ?? undefined;
+      const candidate: RuntimeCooldown = {
+        untilMs: modelUntil,
+        reason: entry.reason,
+        ...(recordedAtMs !== undefined ? { recordedAtMs } : {}),
+      };
+      if (isUsageLimitCooldownSuperseded(fullProvider, model, candidate, nowMs)) {
+        continue;
+      }
+      if (activeModel === null || candidate.untilMs > activeModel.untilMs) {
+        activeModel = candidate;
+      }
+    }
+  }
+
   if (activeInstance && activeModel) {
     return activeInstance.untilMs >= activeModel.untilMs ? activeInstance : activeModel;
   }
@@ -506,15 +606,13 @@ export function evaluateRoutingQuota(
     .filter((window) =>
       model === null ? true : windowMetersModel(provider.driver, window, model, limits.windows),
     )
-    .map((window) => {
+    .map((rawWindow) => {
+      const window = normalizeUsageWindowAt(rawWindow, nowMs);
       const resetMs = parseResetMs(window.resetsAt);
-      const resetPassed = resetMs !== null && resetMs <= nowMs;
-      const usedPercent = resetPassed ? 0 : Math.max(0, Math.min(100, window.usedPercent));
-      const remainingPercent = Math.round(100 - usedPercent);
       return {
         window,
-        remainingPercent,
-        futureResetMs: resetPassed ? null : resetMs,
+        remainingPercent: remainingPercent(window, nowMs),
+        futureResetMs: resetMs,
       };
     });
 
@@ -618,51 +716,83 @@ export function summarizePooledQuotaForModel(input: {
   for (const provider of input.providers) {
     const tier = input.providerInstances?.[provider.instanceId]?.routingTier;
     if (tier === "credits" || tier === "excluded") continue;
-    const activeCooldown = providerRoutingCooldown(provider, input.model, input.nowMs);
+    const cooldownModel =
+      input.model === null && provider.driver === "antigravity" ? "gemini-4-neon" : input.model;
+    const activeCooldown = providerRoutingCooldown(provider, cooldownModel, input.nowMs);
     const cooldownLimited = activeCooldown?.reason === "usage_limit";
     const readableLimits = hasReadableUsageLimits(provider) ? provider.usageLimits : null;
     if (!readableLimits) {
       continue;
     }
 
-    const windows = readableLimits.windows.filter((window) =>
+    const normalizedAllWindows = readableLimits.windows.map((window) =>
+      normalizeUsageWindowAt(window, input.nowMs),
+    );
+    const windows = normalizedAllWindows.filter((window) =>
       input.model === null
-        ? windowAppliesToGroupHeader(provider.driver, window, readableLimits.windows)
+        ? windowAppliesToGroupHeader(provider.driver, window, normalizedAllWindows)
         : !isOverageWindow(provider.driver, window.id) &&
-          windowMetersModel(provider.driver, window, input.model, readableLimits.windows),
+          windowMetersModel(provider.driver, window, input.model, normalizedAllWindows),
     );
     if (windows.length === 0) continue;
     reportingInstanceIds.add(provider.instanceId);
 
-    // Claude's overall weekly cap blocks model-scoped sub-caps (like Fable) even without a cooldown.
-    const claudeSharedWeeklyExhausted =
-      provider.driver === "claudeAgent" &&
-      readableLimits.windows.some((window) => {
-        if (window.id !== "seven_day") return false;
-        const resetMs = parseResetMs(window.resetsAt);
-        const resetPassed = resetMs !== null && resetMs <= input.nowMs;
-        return !resetPassed && Math.max(0, Math.min(100, window.usedPercent)) >= 100;
-      });
+    // Claude's overall weekly cap blocks model-scoped sub-caps (like Fable) and sessions;
+    // Codex and Antigravity weekly caps likewise suppress their matching session windows.
+    const claudeSharedWeekly =
+      provider.driver === "claudeAgent"
+        ? normalizedAllWindows.find(
+            (window) =>
+              window.id === "seven_day" && Math.max(0, Math.min(100, window.usedPercent)) >= 100,
+          )
+        : undefined;
+    const codexSharedWeekly =
+      provider.driver === "codex"
+        ? normalizedAllWindows.find(
+            (window) =>
+              window.kind === "weekly" &&
+              window.id !== "individual" &&
+              Math.max(0, Math.min(100, window.usedPercent)) >= 100,
+          )
+        : undefined;
 
     for (const window of windows) {
       const resetMs = parseResetMs(window.resetsAt);
-      const resetPassed = resetMs !== null && resetMs <= input.nowMs;
-      const blockedBySharedWeekly =
-        claudeSharedWeeklyExhausted && window.id.startsWith(CLAUDE_SCOPED_WINDOW_PREFIX);
+      const antigravitySpentWeekly =
+        provider.driver === "antigravity" && window.kind === "session"
+          ? normalizedAllWindows.find(
+              (candidate) =>
+                candidate.kind === "weekly" &&
+                Math.max(0, Math.min(100, candidate.usedPercent)) >= 100 &&
+                antigravityCooldownMatchesModel(candidate.id, window.id, normalizedAllWindows),
+            )
+          : undefined;
+      const suppressingWeekly =
+        claudeSharedWeekly !== undefined &&
+        (window.kind === "session" || window.id.startsWith(CLAUDE_SCOPED_WINDOW_PREFIX))
+          ? claudeSharedWeekly
+          : codexSharedWeekly !== undefined && window.kind === "session"
+            ? codexSharedWeekly
+            : antigravitySpentWeekly;
+      const suppressedResetMs = suppressingWeekly
+        ? Math.max(resetMs ?? 0, parseResetMs(suppressingWeekly.resetsAt) ?? 0) || null
+        : null;
       const usedPercent =
-        cooldownLimited || blockedBySharedWeekly
+        cooldownLimited || suppressingWeekly !== undefined
           ? 100
-          : resetPassed
-            ? 0
-            : Math.max(0, Math.min(100, window.usedPercent));
-      const remainingPercent = 100 - usedPercent;
+          : Math.max(0, Math.min(100, window.usedPercent));
+      const remaining = 100 - usedPercent;
       const key = provider.driver === "codex" ? window.kind : `${window.kind}:${window.id}`;
       const list = byWindowKey.get(key);
       const entry = {
         kind: window.kind,
         usedPercent,
-        remainingPercent,
-        futureResetMs: cooldownLimited ? activeCooldown.untilMs : resetPassed ? null : resetMs,
+        remainingPercent: remaining,
+        futureResetMs: cooldownLimited
+          ? activeCooldown.untilMs
+          : suppressingWeekly !== undefined
+            ? suppressedResetMs
+            : resetMs,
       };
       if (list) list.push(entry);
       else byWindowKey.set(key, [entry]);
@@ -723,6 +853,7 @@ export function summarizePooledQuotaForModel(input: {
 export interface RuntimeCooldown {
   readonly untilMs: number;
   readonly reason: "usage_limit" | "credit_exhausted" | "model_unsupported";
+  readonly recordedAtMs?: number | undefined;
 }
 
 export function cooldownLookupKey(instanceId: ProviderInstanceId, model?: string | null): string {
@@ -734,12 +865,39 @@ export function activeCooldownFor(
   instanceId: ProviderInstanceId,
   model: string,
   nowMs: number,
+  provider?: Pick<ServerProvider, "driver" | "auth" | "usageLimits"> | undefined,
 ): RuntimeCooldown | null {
   if (!cooldowns || cooldowns.size === 0) return null;
   const instanceHit = cooldowns.get(cooldownLookupKey(instanceId));
-  const modelHit = cooldowns.get(cooldownLookupKey(instanceId, model));
-  const activeInstance = instanceHit && instanceHit.untilMs > nowMs ? instanceHit : null;
-  const activeModel = modelHit && modelHit.untilMs > nowMs ? modelHit : null;
+  const activeInstance =
+    instanceHit &&
+    instanceHit.untilMs > nowMs &&
+    !(provider?.driver === "antigravity" && instanceHit.reason === "usage_limit") &&
+    !isUsageLimitCooldownSuperseded(provider, model || null, instanceHit, nowMs)
+      ? instanceHit
+      : null;
+
+  let activeModel: RuntimeCooldown | null = null;
+  if (model) {
+    const prefix = `${instanceId}\0`;
+    for (const [key, entry] of cooldowns.entries()) {
+      if (entry.untilMs <= nowMs || !key.startsWith(prefix)) continue;
+      const recordedModel = key.slice(prefix.length);
+      if (!recordedModel) continue;
+      const exactMatch = recordedModel === model;
+      const familyMatch =
+        !exactMatch &&
+        provider?.driver === "antigravity" &&
+        entry.reason === "usage_limit" &&
+        antigravityCooldownMatchesModel(recordedModel, model, provider.usageLimits?.windows);
+      if (!exactMatch && !familyMatch) continue;
+      if (isUsageLimitCooldownSuperseded(provider, model, entry, nowMs)) continue;
+      if (activeModel === null || entry.untilMs > activeModel.untilMs) {
+        activeModel = entry;
+      }
+    }
+  }
+
   if (activeInstance && activeModel) {
     return activeInstance.untilMs >= activeModel.untilMs ? activeInstance : activeModel;
   }
@@ -1055,6 +1213,7 @@ export function selectRoutedInstance(input: {
       provider.instanceId,
       model.slug,
       input.nowMs,
+      provider,
     );
     const embeddedCooldown = providerRoutingCooldown(provider, model.slug, input.nowMs);
     const cooldown =

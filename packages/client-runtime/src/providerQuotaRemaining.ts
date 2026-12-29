@@ -6,7 +6,7 @@ import type {
   ServerProviderUsageWindow,
 } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { antigravityWindowLimitsModel } from "@t3tools/shared/usageLimits";
+import { antigravityWindowLimitsModel, normalizeUsageWindowAt } from "@t3tools/shared/usageLimits";
 
 export type { ProviderQuota, ProviderQuotaLine } from "@t3tools/contracts/providerUsageLimits";
 
@@ -67,7 +67,7 @@ function quotaWindow(window: ServerProviderUsageWindow, measuredAt: string): Pro
 const isNonEmpty = <A>(items: ReadonlyArray<A>): items is readonly [A, ...A[]] => items.length > 0;
 
 /** Sorts a login's usage reading into the shape its provider meters by. */
-export function providerQuota(provider: QuotaProvider | undefined): ProviderQuota {
+export function providerQuota(provider: QuotaProvider | undefined, now?: number): ProviderQuota {
   const limits = provider?.usageLimits;
   if (!provider || !limits) return { _tag: "Unavailable", reason: "notReported", message: null };
   if (limits.unavailable) {
@@ -84,7 +84,8 @@ export function providerQuota(provider: QuotaProvider | undefined): ProviderQuot
   const shared: Array<ProviderQuotaWindow> = [];
   const modelScoped = new Map<string, ProviderQuotaModelGroup>();
   let overage: ProviderQuotaWindow | null = null;
-  for (const usage of limits.windows) {
+  for (const rawUsage of limits.windows) {
+    const usage = now === undefined ? rawUsage : normalizeUsageWindowAt(rawUsage, now);
     const window = quotaWindow(usage, limits.checkedAt);
     if (isCreditWindow(provider, usage.id)) {
       overage = window;
@@ -192,10 +193,18 @@ type MeteredLine = Exclude<ProviderQuotaLine, { _tag: "Unknown" }>;
 /** The line for a set of windows that all bind: the tightest, or spent if any one is. */
 function tightestLine(windows: NonEmpty<ProviderQuotaWindow>, now: number): MeteredLine {
   const readings = windows.map((read) => {
-    const resetsAt = resetMillis(read);
     // A window whose reset has passed is full again, whatever the last reading said.
+    const normalized = normalizeUsageWindowAt(
+      {
+        usedPercent: read.usedFraction * 100,
+        ...(read.resetsAt === null ? {} : { resetsAt: read.resetsAt }),
+      },
+      now,
+    );
     const window =
-      resetsAt !== null && resetsAt <= now ? { ...read, usedFraction: 0, resetsAt: null } : read;
+      normalized.resetsAt === undefined && read.resetsAt !== null
+        ? { ...read, usedFraction: 0, resetsAt: null }
+        : read;
     return { window, remainingPercent: Math.round(100 - window.usedFraction * 100) };
   });
   const stale = (window: ProviderQuotaWindow) =>
@@ -305,7 +314,7 @@ export function providerQuotaForModel(
   model: string,
   now: number,
 ): ProviderQuotaLine {
-  return quotaLineFor(providerQuota(provider), model, now);
+  return quotaLineFor(providerQuota(provider, now), model, now);
 }
 
 const QUOTA_RANK: Record<ProviderQuotaLine["_tag"], number> = {

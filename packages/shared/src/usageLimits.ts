@@ -59,7 +59,9 @@ export function exhaustedUsageWindow(
   now: number,
   model?: string | null,
 ) {
-  const windows = planUsageWindows(provider?.driver, provider?.usageLimits?.windows ?? []);
+  const windows = planUsageWindows(provider?.driver, provider?.usageLimits?.windows ?? []).map(
+    (window) => normalizeUsageWindowAt(window, now),
+  );
   // Claude's monthly spend cap covers extra usage when the account has plan windows.
   const hasClaudePlanWindows =
     provider?.driver === "claudeAgent" &&
@@ -72,10 +74,7 @@ export function exhaustedUsageWindow(
       (model == null || window.modelIds === undefined || window.modelIds.includes(model)) &&
       (model == null ||
         window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
-      (!window.resetsAt ||
-        !Number.isFinite(Date.parse(window.resetsAt)) ||
-        Date.parse(window.resetsAt) > now),
+        window.providerIds.includes(model.split("/")[0] ?? "")),
   );
   if (model === undefined) return exhausted[0];
   // A null model asks when the first usable pool reopens for the account.
@@ -100,14 +99,20 @@ export function exhaustedUsageWindow(
           return limits.find(({ id }) => id === "totalPercentUsed");
         return limits.filter(({ id }) => id === "apiPercentUsed" || id === "autoPercentUsed")[1];
       case "antigravity": {
+        const bucketPool = (window: Pick<ServerProviderUsageWindow, "id" | "familyId">) => {
+          const explicit = window.familyId?.trim().toLowerCase();
+          if (explicit?.startsWith("gemini")) return "gemini";
+          if (explicit === "3p" || explicit?.startsWith("3p-")) return "3p";
+          return /^(gemini|3p)-/.exec(window.id)?.[1];
+        };
         const requiredPools =
-          windows.some(({ id }) => id.startsWith("gemini-")) &&
-          windows.some(({ id }) => id.startsWith("3p-"))
+          windows.some((window) => bucketPool(window) === "gemini") &&
+          windows.some((window) => bucketPool(window) === "3p")
             ? 2
             : 1;
         const pools = new Set<string>();
-        return limits.find(({ id }) => {
-          const pool = /^(gemini|3p)-/.exec(id)?.[1];
+        return limits.find((window) => {
+          const pool = bucketPool(window);
           if (!pool) return true;
           pools.add(pool);
           return pools.size === requiredPools;
@@ -134,15 +139,7 @@ export function exhaustedUsageWindow(
       // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
       // A saved default is an alias of the model the instance advertises as its default.
       const slug = provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
-      const family = slug.match(/^(gemini|claude|gpt)-/)?.[1];
-      return exhausted.find((window) => {
-        const pool = window.id.match(/^(gemini|3p)-/)?.[1];
-        return (
-          pool === undefined ||
-          family === undefined ||
-          (pool === "gemini") === (family === "gemini")
-        );
-      });
+      return exhausted.find((window) => antigravityWindowLimitsModel(window, slug, windows));
     }
     case "opencode":
       return exhausted.find(
@@ -666,16 +663,30 @@ const WINDOW_KIND_ORDER: Record<ServerProviderUsageWindow["kind"], number> = {
   other: 3,
 };
 
-function antigravityWindowGroup(window: Pick<ServerProviderUsageWindow, "id" | "label">): {
+function antigravityWindowGroup(
+  window: Pick<ServerProviderUsageWindow, "id" | "label"> & {
+    readonly familyId?: string | undefined;
+  },
+): {
   readonly rank: number;
   readonly key: string;
 } {
+  const explicitFamily = window.familyId?.trim().toLowerCase();
+  if (explicitFamily === "gemini" || explicitFamily?.startsWith("gemini-")) {
+    return { rank: 0, key: explicitFamily };
+  }
+  if (explicitFamily === "3p" || explicitFamily?.startsWith("3p-")) {
+    return { rank: 1, key: explicitFamily };
+  }
   // Older servers separate the family with a dot. The primary family now omits its name.
   const label = window.label.trim().toLowerCase();
   const labelGroup = label.match(/^(.+?)(?: · .+| session| weekly)$/)?.[1]?.trim();
   const idPrefix = window.id.match(/^(.+)-[^-]+$/)?.[1]?.toLowerCase();
   const key =
-    idPrefix ?? (labelGroup !== "antigravity" ? labelGroup : null) ?? window.id.toLowerCase();
+    explicitFamily ??
+    idPrefix ??
+    (labelGroup !== "antigravity" ? labelGroup : null) ??
+    window.id.toLowerCase();
   if (
     idPrefix === "gemini" ||
     idPrefix?.startsWith("gemini-") ||
@@ -700,8 +711,12 @@ function antigravityWindowGroup(window: Pick<ServerProviderUsageWindow, "id" | "
 
 function compareUsageWindows(
   driver: ServerProvider["driver"] | undefined,
-  left: Pick<ServerProviderUsageWindow, "id" | "kind" | "label">,
-  right: Pick<ServerProviderUsageWindow, "id" | "kind" | "label">,
+  left: Pick<ServerProviderUsageWindow, "id" | "kind" | "label"> & {
+    readonly familyId?: string | undefined;
+  },
+  right: Pick<ServerProviderUsageWindow, "id" | "kind" | "label"> & {
+    readonly familyId?: string | undefined;
+  },
 ): number {
   if (driver === "antigravity") {
     const leftGroup = antigravityWindowGroup(left);
@@ -717,7 +732,9 @@ function compareUsageWindows(
 }
 
 export function sortUsageWindows<
-  T extends Pick<ServerProviderUsageWindow, "id" | "kind" | "label">,
+  T extends Pick<ServerProviderUsageWindow, "id" | "kind" | "label"> & {
+    readonly familyId?: string | undefined;
+  },
 >(driver: ServerProvider["driver"] | undefined, windows: readonly T[]): readonly T[] {
   if (driver !== "antigravity" || windows.length < 2) return windows;
   return [...windows].sort((left, right) => compareUsageWindows(driver, left, right));
@@ -794,40 +811,81 @@ function poolKey(driver: ServerProvider["driver"], window: ServerProviderUsageWi
     : `${window.kind}:${window.id}`;
 }
 
-function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, now: number) {
+function matchingWeeklyWindowForSession(
+  driver: ServerProvider["driver"],
+  sessionWindow: ServerProviderUsageWindow,
+  normalizedWindows: ReadonlyArray<ServerProviderUsageWindow>,
+): ServerProviderUsageWindow | undefined {
+  if (sessionWindow.kind !== "session") return undefined;
+  switch (driver) {
+    case "claudeAgent":
+      return normalizedWindows.find((window) => window.id === "seven_day");
+    case "codex":
+      return normalizedWindows.find(
+        (window) => window.kind === "weekly" && window.id !== "individual",
+      );
+    case "antigravity": {
+      const sessionGroupKey = antigravityWindowGroup(sessionWindow).key;
+      return normalizedWindows.find(
+        (window) =>
+          window.kind === "weekly" && antigravityWindowGroup(window).key === sessionGroupKey,
+      );
+    }
+    default:
+      return undefined;
+  }
+}
+
+function poolMember(account: LimitAccount, rawReported: ServerProviderUsageWindow, now: number) {
+  const reported = normalizeUsageWindowAt(rawReported, now);
+  const normalizedWindows = account.limits.windows.map((window) =>
+    normalizeUsageWindowAt(window, now),
+  );
+  const matchingWeekly = matchingWeeklyWindowForSession(
+    account.driver,
+    reported,
+    normalizedWindows,
+  );
   const spentWeekly =
-    reported.kind === "session"
-      ? account.limits.windows.find(
-          (window) =>
-            window.usedPercent >= 100 &&
-            (account.driver === "claudeAgent"
-              ? window.id === "seven_day"
-              : account.driver === "codex" && window.kind === "weekly"),
-        )
-      : undefined;
-  if (!spentWeekly) return { account, window: reported, refillPercent: reported.usedPercent };
+    matchingWeekly !== undefined && matchingWeekly.usedPercent >= 100 ? matchingWeekly : undefined;
+  if (!spentWeekly) {
+    let refillPercent = reported.usedPercent;
+    if (matchingWeekly !== undefined) {
+      const weeklyReset = resetMillis(matchingWeekly);
+      const sessionReset = resetMillis(reported);
+      if (!(weeklyReset !== null && sessionReset !== null && weeklyReset <= sessionReset)) {
+        const weeklyRemaining = Math.max(
+          0,
+          100 - Math.max(0, Math.min(100, matchingWeekly.usedPercent)),
+        );
+        refillPercent = Math.min(refillPercent, weeklyRemaining);
+      }
+    }
+    return { account, window: reported, refillPercent };
+  }
 
   const weeklyReset = resetMillis(spentWeekly);
   const sessionReset = resetMillis(reported);
-  const cutoff = Math.max(now, Date.parse(account.limits.checkedAt));
+  const checkedAtMs = Date.parse(account.limits.checkedAt);
+  const cutoff = Number.isFinite(checkedAtMs) ? Math.max(now, checkedAtMs) : now;
   let resetsAt: string | undefined;
   let refillPercent = 0;
   // A stale or missing clock cannot tell us when blocked quota becomes usable.
-  if (
-    weeklyReset !== null &&
-    sessionReset !== null &&
-    weeklyReset > cutoff &&
-    sessionReset > cutoff
-  ) {
-    if (sessionReset <= weeklyReset) {
+  if (weeklyReset !== null && weeklyReset > cutoff) {
+    if (sessionReset === null && reported.usedPercent <= 0) {
       resetsAt = spentWeekly.resetsAt;
       refillPercent = 100;
-    } else if (reported.usedPercent >= 100) {
-      resetsAt = reported.resetsAt;
-      refillPercent = 100;
-    } else {
-      resetsAt = spentWeekly.resetsAt;
-      refillPercent = 100 - Math.max(0, Math.min(100, reported.usedPercent));
+    } else if (sessionReset !== null && sessionReset > cutoff) {
+      if (sessionReset <= weeklyReset) {
+        resetsAt = spentWeekly.resetsAt;
+        refillPercent = 100;
+      } else if (reported.usedPercent >= 100) {
+        resetsAt = reported.resetsAt;
+        refillPercent = 100;
+      } else {
+        resetsAt = spentWeekly.resetsAt;
+        refillPercent = 100 - Math.max(0, Math.min(100, reported.usedPercent));
+      }
     }
   }
   return {
@@ -1021,8 +1079,26 @@ export function collectLimitNotices(
   return [...notices];
 }
 
-export function remainingPercent(window: ServerProviderUsageWindow): number {
-  return Math.round(100 - Math.max(0, Math.min(100, window.usedPercent)));
+/**
+ * Normalizes a usage window against `now`: once `resetsAt <= now`, the prior
+ * period has elapsed and rolled over to 0% used with no active reset clock.
+ */
+export function normalizeUsageWindowAt<
+  W extends Pick<ServerProviderUsageWindow, "usedPercent"> & {
+    readonly resetsAt?: string | undefined;
+  },
+>(window: W, now: number): W {
+  const resetsAt = resetMillis(window);
+  if (resetsAt !== null && resetsAt <= now) {
+    const { resetsAt: _expired, ...rest } = window;
+    return { ...rest, usedPercent: 0 } as W;
+  }
+  return window;
+}
+
+export function remainingPercent(window: ServerProviderUsageWindow, now?: number): number {
+  const effective = now === undefined ? window : normalizeUsageWindowAt(window, now);
+  return Math.round(100 - Math.max(0, Math.min(100, effective.usedPercent)));
 }
 
 export function usageLimitDisplayPercent(
@@ -1033,16 +1109,17 @@ export function usageLimitDisplayPercent(
   return showUsed ? Math.max(0, capacity - remaining) : remaining;
 }
 
-function resetMillis(window: ServerProviderUsageWindow): number | null {
+function resetMillis(window: { readonly resetsAt?: string | undefined }): number | null {
   if (window.resetsAt === undefined) return null;
   const at = Date.parse(window.resetsAt);
   return Number.isFinite(at) ? at : null;
 }
 
 export function elapsedShare(window: ServerProviderUsageWindow, now: number): number | null {
-  const resetsAt = resetMillis(window);
-  if (resetsAt === null || window.windowDurationMins === undefined) return null;
-  const length = window.windowDurationMins * MINUTE;
+  const normalized = normalizeUsageWindowAt(window, now);
+  const resetsAt = resetMillis(normalized);
+  if (resetsAt === null || normalized.windowDurationMins === undefined) return null;
+  const length = normalized.windowDurationMins * MINUTE;
   if (length <= 0) return null;
   return Math.max(0, Math.min(1, (length - (resetsAt - now)) / length));
 }
@@ -1059,8 +1136,9 @@ export function paceRemainingPercent(
 export type LimitPace = "ahead" | "on" | "under";
 
 export function paceOf(window: ServerProviderUsageWindow, now: number): LimitPace | null {
-  const elapsed = elapsedShare(window, now);
-  return elapsed === null ? null : paceOfShares(window.usedPercent, elapsed);
+  const normalized = normalizeUsageWindowAt(window, now);
+  const elapsed = elapsedShare(normalized, now);
+  return elapsed === null ? null : paceOfShares(normalized.usedPercent, elapsed);
 }
 
 function paceOfShares(usedPercent: number, elapsed: number): LimitPace {
@@ -1089,9 +1167,9 @@ export function resetCountdown(
   window: ServerProviderUsageWindow,
   now: number,
 ): ResetCountdown | null {
-  const resetsAt = resetMillis(window);
+  const normalized = normalizeUsageWindowAt(window, now);
+  const resetsAt = resetMillis(normalized);
   if (resetsAt === null) return null;
-  if (resetsAt <= now) return { kind: "now" };
   if (resetsAt - now < MINUTE) return { kind: "momentarily" };
   return { kind: "in", ms: resetsAt - now };
 }
@@ -1179,31 +1257,90 @@ export function instanceHubs(
   return endpoint === undefined ? [] : sources.filter((source) => source.origin === endpoint);
 }
 
+type AntigravityQuotaFamily = "gemini" | "carbon" | "argon" | "3p";
+
 // Antigravity meters Gemini Argon, Gemini Carbon, other Gemini, and Claude/GPT models apart.
-function antigravityQuotaFamily(id: string) {
-  if (!id.startsWith("gemini")) return "shared";
-  return id.includes("argon") ? "argon" : id.includes("carbon") ? "carbon" : "gemini";
+function antigravityQuotaFamily(id: string, familyId?: string | undefined): AntigravityQuotaFamily {
+  const token = (familyId ?? id).trim().toLowerCase();
+  if (token === "carbon" || (token.startsWith("gemini") && token.includes("carbon"))) {
+    return "carbon";
+  }
+  if (token === "argon" || (token.startsWith("gemini") && token.includes("argon"))) {
+    return "argon";
+  }
+  if (token.startsWith("gemini")) return "gemini";
+  return "3p";
+}
+
+/**
+ * Resolves the effective Antigravity quota bucket family for a model slug or bucket token.
+ * Returns null for ambiguous aliases (like "fast") that could route to either Gemini or 3P.
+ */
+export function resolveAntigravityModelQuotaFamily(
+  model: string,
+  allWindows?: ReadonlyArray<
+    Pick<ServerProviderUsageWindow, "id"> & { readonly familyId?: string | undefined }
+  >,
+): AntigravityQuotaFamily | null {
+  const base = model
+    .trim()
+    .toLowerCase()
+    .slice(model.lastIndexOf("/") + 1);
+  if (base === "gemini" || base === "carbon" || base === "argon" || base === "3p") {
+    if (
+      (base === "carbon" || base === "argon") &&
+      (allWindows === undefined ||
+        !allWindows.some(
+          (candidate) => antigravityQuotaFamily(candidate.id, candidate.familyId) === base,
+        ))
+    ) {
+      return "gemini";
+    }
+    return base;
+  }
+  if (!/^(gemini|claude|gpt|3p)/.test(base)) return null;
+  const raw = antigravityQuotaFamily(base);
+  if (
+    (raw === "carbon" || raw === "argon") &&
+    (allWindows === undefined ||
+      !allWindows.some(
+        (candidate) => antigravityQuotaFamily(candidate.id, candidate.familyId) === raw,
+      ))
+  ) {
+    return "gemini";
+  }
+  return raw;
 }
 
 /** Each Antigravity quota blocks only the models it meters. */
 export function antigravityWindowLimitsModel(
-  window: Pick<ServerProviderUsageWindow, "id">,
+  window: Pick<ServerProviderUsageWindow, "id"> & { readonly familyId?: string | undefined },
   model: string | null,
-  allWindows?: ReadonlyArray<Pick<ServerProviderUsageWindow, "id">>,
+  allWindows?: ReadonlyArray<
+    Pick<ServerProviderUsageWindow, "id"> & { readonly familyId?: string | undefined }
+  >,
 ): boolean {
   // A hub can prefix model ids, such as "ag/gemini-3.1-pro".
-  const base = model?.slice(model.lastIndexOf("/") + 1);
+  const base = model
+    ?.trim()
+    .toLowerCase()
+    .slice(model.lastIndexOf("/") + 1);
   // An alias such as "fast" may route to either quota, so both hold it back.
-  if (base === undefined || !/^(gemini|claude|gpt)/.test(base)) return true;
-  const windowFamily = antigravityQuotaFamily(window.id);
-  const modelFamily = antigravityQuotaFamily(base);
+  if (base === undefined || !/^(gemini|claude|gpt|3p|carbon|argon)/.test(base)) return true;
+  const windowFamily = antigravityQuotaFamily(window.id, window.familyId);
+  const modelFamily =
+    base === "carbon" || base === "argon" || base === "gemini" || base === "3p"
+      ? base
+      : antigravityQuotaFamily(base);
   if (windowFamily === modelFamily) return true;
   // Antigravity 1.6+ meters Gemini Carbon/Argon inside the shared `gemini-*` buckets when no dedicated sub-bucket exists.
   if (
     windowFamily === "gemini" &&
     (modelFamily === "carbon" || modelFamily === "argon") &&
     allWindows !== undefined &&
-    !allWindows.some((candidate) => antigravityQuotaFamily(candidate.id) === modelFamily)
+    !allWindows.some(
+      (candidate) => antigravityQuotaFamily(candidate.id, candidate.familyId) === modelFamily,
+    )
   ) {
     return true;
   }

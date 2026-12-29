@@ -135,6 +135,7 @@ const MODEL_IDS: Record<number, string> = {
   1133: "gemini-3.5-flash-high",
   1187: "gemini-3.5-flash-extra-low",
   1196: "gemini-3.6-flash",
+  1198: "gemini-3.5-flash-lite",
   1266: "gemini-3.6-flash",
   1298: "gemini-3.7-flash-high",
   1299: "gemini-3.7-flash-medium",
@@ -144,7 +145,10 @@ const MODEL_IDS: Record<number, string> = {
   1319: "gemini-3.8-flash-medium",
   1320: "gemini-3.8-flash-low",
   1322: "gemini-3.8-flash-tiered",
+  1400: "claude-opus-5-5",
+  1401: "claude-opus-5-5",
   1402: "claude-opus-5-5",
+  1404: "claude-sonnet-5-5",
   1417: "gemini-4-argon",
   1418: "gemini-4-argon",
   1419: "gemini-4-argon",
@@ -153,37 +157,53 @@ const MODEL_IDS: Record<number, string> = {
   1525: "gemini-4-hydrogen",
   1526: "gemini-4-hydrogen",
   1527: "gemini-4-hydrogen",
+  1528: "gemini-4-hydrogen",
+  1530: "gemini-4-hydrogen",
+  1531: "gemini-4-hydrogen",
   1532: "gemini-4-neon",
   1533: "gemini-4-neon",
+  1534: "gemini-4-neon",
+  1535: "gemini-4-neon",
   1537: "gemini-pro-orchestrator-neon",
+  1558: "gemini-4-helium",
   1667: "gemini-pro-orchestrator",
   1669: "gemini-4-hydrogen-orchestrator",
   1681: "gemini-pro-orchestrator-argon",
 };
 
-// Effort and routing variants share the base model's price. `-h` is
-// Gemini-only: LiteLLM prices other `-h` ids (e.g. glm-4.7-h) separately.
+const STACKED_GEMINI_RATE_SUFFIX =
+  /(?:-extra-low|-extra-high|-xhigh|-low|-medium|-high|-tiered|-control|-thinking|-agent|-orchestrator|-trial|-t|-n|-r|-b|-h|-g)+$/;
+const STACKED_GENERAL_RATE_SUFFIX =
+  /(?:-extra-low|-extra-high|-xhigh|-low|-medium|-high|-tiered|-control|-thinking|-agent|-orchestrator|-trial|-t|-n|-r)+$/;
+
+// Effort and routing variants share the base model's price. `-h`, `-b`, and `-g`
+// are Gemini-only: LiteLLM prices other `-h` ids (e.g. glm-4.7-h) separately.
 export const antigravityRateModel = (model: string) => {
-  const base =
-    model.startsWith("gemini-") && /-[bh]$/.test(model)
-      ? model.slice(0, -2)
-      : model.replace(
-          /-(?:extra-low|low|medium|high|tiered|control|thinking|agent|orchestrator|trial|n|r)$/,
-          "",
-        );
-  return /^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(model)
-    ? "gemini-3.5-flash"
-    : model === "gemini-3.7-flash-safety-le"
-      ? "gemini-3.7-flash"
-      : model === "gemini-pro-orchestrator-neon"
-        ? "gemini-4-neon"
-        : model === "gemini-pro-orchestrator-argon" || model === "gemini-pro-orchestrator-g1-pro"
-          ? "gemini-4-argon"
-          : model === "gemini-pro-orchestrator"
-            ? "gemini-4-carbon"
-            : base === "gemini-3-flash"
-              ? "gemini-3-flash-preview"
-              : base;
+  if (/^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(model)) {
+    return "gemini-3.5-flash";
+  }
+  if (model === "gemini-3.7-flash-safety-le") {
+    return "gemini-3.7-flash";
+  }
+  if (model === "gemini-pro-orchestrator-neon") {
+    return "gemini-4-neon";
+  }
+  if (model === "gemini-pro-orchestrator-argon" || model === "gemini-pro-orchestrator-g1-pro") {
+    return "gemini-4-argon";
+  }
+  if (model === "gemini-pro-orchestrator") {
+    return "gemini-4-carbon";
+  }
+  const base = model.startsWith("gemini-")
+    ? model.replace(STACKED_GEMINI_RATE_SUFFIX, "")
+    : model.replace(STACKED_GENERAL_RATE_SUFFIX, "");
+  if (base === "gemini-3-flash") {
+    return "gemini-3-flash-preview";
+  }
+  if (/^gemini-(?:neon|helium|hydrogen|carbon|argon)$/.test(base)) {
+    return base.replace(/^gemini-/, "gemini-4-");
+  }
+  return base;
 };
 
 function withRateModel(record: UsageRecord): UsageRecord {
@@ -199,7 +219,7 @@ function modelName(name: string): string {
       .replace(/\s+/g, "-");
     if (normalized.startsWith("claude-")) {
       return normalized
-        .replace(/^claude-(\d+(?:\.\d+)?)-(sonnet|opus|haiku)/, "claude-$2-$1")
+        .replace(/^claude-(\d+(?:\.\d+)?)-(sonnet|opus|haiku|fable)/, "claude-$2-$1")
         .replaceAll(".", "-");
     }
     return normalized;
@@ -209,21 +229,17 @@ function modelName(name: string): string {
 
 function isConcreteModel(model: string): boolean {
   return (
-    /^(?:gemini-\d|claude-(?:sonnet|opus|haiku)-\d|gpt-)/.test(model) &&
-    !/^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(model)
+    /^(?:gemini-(?:\d|(?:neon|helium|hydrogen|carbon|argon)(?:$|-))|claude-(?:sonnet|opus|haiku|fable)-\d|gpt-)/.test(
+      model,
+    ) && !/^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(model)
   );
 }
 
 function rememberModel(models: Map<number, string | null>, id: number, model: string | null) {
+  const normalized = model === null ? null : antigravityRateModel(model);
   const previous = models.get(id);
-  if (previous === undefined) models.set(id, model);
-  else if (
-    previous !== model &&
-    (previous === null ||
-      model === null ||
-      antigravityRateModel(previous) !== antigravityRateModel(model))
-  )
-    models.set(id, null);
+  if (previous === undefined) models.set(id, normalized);
+  else if (previous !== normalized) models.set(id, null);
 }
 
 interface Metadata {
@@ -626,7 +642,9 @@ export const makeAntigravityUsageCache = (): AntigravityUsageCache => ({
 });
 
 export const ANTIGRAVITY_CACHE_FILE_NAME = "usage-antigravity-cache-v1.json";
-const ANTIGRAVITY_CACHE_VERSION = 4 as const;
+export const ANTIGRAVITY_CACHE_VERSION = 5 as const;
+// Version 4 holds folded rows whose model-id maps predate stacked -t/-xhigh/-tiered-high normalization.
+const ANTIGRAVITY_LEGACY_FOLDED_CACHE_VERSION = 4 as const;
 // Version 3 holds unfolded rows with plain keys. Dropping it would lose the usage of deleted databases.
 const ANTIGRAVITY_UNFOLDED_CACHE_VERSION = 3 as const;
 const ANTIGRAVITY_KEY_FIELDS = [11, 12, 7] as const;
@@ -749,6 +767,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
   const strings = root.strings;
   if (
     (root.version !== ANTIGRAVITY_CACHE_VERSION &&
+      root.version !== ANTIGRAVITY_LEGACY_FOLDED_CACHE_VERSION &&
       root.version !== ANTIGRAVITY_UNFOLDED_CACHE_VERSION) ||
     !Array.isArray(strings) ||
     !strings.every((value): value is string => typeof value === "string") ||
@@ -757,6 +776,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
   ) {
     return databases;
   }
+  const needsModelMapHeal = root.version !== ANTIGRAVITY_CACHE_VERSION;
   const stringAt = (index: unknown): string | undefined =>
     typeof index === "number" ? strings[index] : undefined;
 
@@ -772,7 +792,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
     const unfolded = root.version === ANTIGRAVITY_UNFOLDED_CACHE_VERSION;
     const latestTimestampMs = entry.t;
     if (!unfolded && latestTimestampMs !== null && !isFiniteNumber(latestTimestampMs)) continue;
-    const models = new Map<number, string | null>();
+    const savedModels = new Map<number, string | null>();
     let valid = true;
     for (const row of entry.m) {
       if (!Array.isArray(row) || row.length !== 2 || !isFiniteNumber(row[0])) {
@@ -784,7 +804,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
         valid = false;
         break;
       }
-      models.set(row[0], value ?? null);
+      savedModels.set(row[0], value ?? null);
     }
     if (!valid) continue;
     const candidates: UsageCandidate[] = [];
@@ -855,12 +875,29 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
           dedupeKey,
         },
         modelId,
-        modelQuality,
+        modelQuality:
+          needsModelMapHeal && modelQuality < 4 && isConcreteModel(model) ? 4 : modelQuality,
         keys,
         timestampQuality,
       });
     }
     if (!valid) continue;
+    let models = savedModels;
+    if (needsModelMapHeal) {
+      models = new Map<number, string | null>();
+      for (const candidate of candidates) {
+        if (candidate.modelId > 0 && isConcreteModel(candidate.record.model)) {
+          rememberModel(models, candidate.modelId, candidate.record.model);
+        }
+      }
+      for (const [id, savedModel] of savedModels) {
+        // Older versions poisoned ids like 1535/1417 with `null` when variants disagreed;
+        // retain non-null learned names while allowing re-normalized candidates/MODEL_IDS to heal nulls.
+        if (savedModel !== null) {
+          rememberModel(models, id, savedModel);
+        }
+      }
+    }
     databases.set(canonical, {
       fingerprint: entry.f,
       data:

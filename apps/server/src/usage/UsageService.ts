@@ -54,6 +54,10 @@ import type {
   TranscriptUsageFormat,
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
+import {
+  ANTIGRAVITY_CACHE_FILE_NAME,
+  ANTIGRAVITY_CACHE_VERSION,
+} from "../provider/Drivers/antigravityUsageReader.ts";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
 import {
   canonicalModelFilter,
@@ -1137,13 +1141,16 @@ export const make = Effect.gen(function* () {
   let scanCacheChangedSinceBoot = false;
   let persistedFingerprint: string | undefined;
   const summaryFingerprint = Effect.gen(function* () {
-    const [scan, changes, rates] = yield* Effect.all([
+    const [scan, changes, rates, antigravity] = yield* Effect.all([
       statFingerprint(scanCachePath),
       statFingerprint(changesPath),
       statFingerprint(ratesCachePath),
+      statFingerprint(path.join(config.stateDir, ANTIGRAVITY_CACHE_FILE_NAME)),
     ]);
-    return scan.size > 0
-      ? [scan, changes, rates].map(({ size, mtimeMs }) => `${size}:${mtimeMs}`).join("/")
+    return scan.size > 0 || antigravity.size > 0
+      ? `${[scan, changes, rates, antigravity]
+          .map(({ size, mtimeMs }) => `${size}:${mtimeMs}`)
+          .join("/")}:agv${ANTIGRAVITY_CACHE_VERSION}`
       : undefined;
   });
 

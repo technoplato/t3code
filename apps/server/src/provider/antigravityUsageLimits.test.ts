@@ -127,7 +127,8 @@ describe("Antigravity usage limits", () => {
           {
             id: "gemini-5h",
             kind: "session",
-            label: "Session",
+            familyId: "gemini",
+            label: "Gemini session",
             usedPercent: 100,
             resetsAt: "2026-12-02T20:37:12.000Z",
             windowDurationMins: 300,
@@ -135,7 +136,8 @@ describe("Antigravity usage limits", () => {
           {
             id: "gemini-weekly",
             kind: "weekly",
-            label: "Weekly",
+            familyId: "gemini",
+            label: "Gemini weekly",
             usedPercent: expect.closeTo(56.72, 2),
             resetsAt: "2026-12-08T06:54:52.000Z",
             windowDurationMins: 10080,
@@ -143,6 +145,7 @@ describe("Antigravity usage limits", () => {
           {
             id: "3p-5h",
             kind: "session",
+            familyId: "3p",
             label: "Claude and GPT session",
             usedPercent: 0,
             windowDurationMins: 300,
@@ -302,11 +305,29 @@ describe("Antigravity usage limits", () => {
           script: `printf '%s' ${shellQuote(JSON.stringify(payload))}`,
         });
         const limits = yield* usage.probe;
-        expect(limits.windows.map((window) => [window.id, window.label])).toEqual([
-          ["gemini-5h", "Session"],
-          ["gemini-weekly", "Weekly"],
-          ["3p-5h", "Claude and GPT session"],
-          ["3p-weekly", "Claude and GPT weekly"],
+        expect(limits.windows.map((window) => [window.id, window.familyId, window.label])).toEqual([
+          ["gemini-5h", "gemini", "Gemini session"],
+          ["gemini-weekly", "gemini", "Gemini weekly"],
+          ["3p-5h", "3p", "Claude and GPT session"],
+          ["3p-weekly", "3p", "Claude and GPT weekly"],
+        ]);
+
+        const singleGroupPayload = {
+          ...USAGE_OUTPUT,
+          command: {
+            ...USAGE_OUTPUT.command,
+            data: { groups: [USAGE_OUTPUT.command.data.groups[0]] },
+          },
+        };
+        const singleGroupUsage = yield* probeWith({
+          script: `printf '%s' ${shellQuote(JSON.stringify(singleGroupPayload))}`,
+        });
+        const singleGroupLimits = yield* singleGroupUsage.probe;
+        expect(
+          singleGroupLimits.windows.map((window) => [window.id, window.familyId, window.label]),
+        ).toEqual([
+          ["gemini-5h", "gemini", "Session"],
+          ["gemini-weekly", "gemini", "Weekly"],
         ]);
       }).pipe(Effect.scoped),
     );

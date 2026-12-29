@@ -37,9 +37,11 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   activeCooldownFor,
+  antigravityCooldownMatchesModel,
   cooldownLookupKey,
   evaluateRoutingQuota,
   isInstanceExcludedFromRouting,
+  isUsageLimitCooldownSuperseded,
   matchesExcludedRoutingPattern,
   POOLED_ROUTING_DRIVERS,
   resolveInstanceRoutingTier,
@@ -96,6 +98,7 @@ const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
 const PersistedCooldownSchema = Schema.Struct({
   untilMs: Schema.Number,
   reason: Schema.Literals(["usage_limit", "credit_exhausted", "model_unsupported"]),
+  recordedAtMs: Schema.optional(Schema.Number),
 });
 
 const PersistedCreditProbeSchema = Schema.Struct({
@@ -302,6 +305,7 @@ function parseCooldownEntry(key: string, entry: RuntimeCooldown): ModelRoutingCo
     model,
     reason: entry.reason,
     until: formatEpochIso(entry.untilMs),
+    ...(entry.recordedAtMs !== undefined ? { recordedAt: formatEpochIso(entry.recordedAtMs) } : {}),
   };
 }
 
@@ -339,6 +343,11 @@ export interface ProviderRoutingServiceShape {
   ) => Effect.Effect<ResolveModelSelectionResult>;
 
   readonly recordLimitHit: (input: RecordLimitHitInput) => Effect.Effect<void>;
+
+  readonly clearUsageLimitCooldown: (input: {
+    readonly instanceId: ProviderInstanceId;
+    readonly model?: string | null | undefined;
+  }) => Effect.Effect<void>;
 
   readonly clearCooldown: (instanceId?: ProviderInstanceId) => Effect.Effect<void>;
 
@@ -506,20 +515,40 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
 
   const pruneCooldowns = Effect.fn("ProviderRoutingService.pruneCooldowns")(function* (
     nowMs: number,
+    providers?: ReadonlyArray<ServerProvider>,
   ) {
-    return yield* Ref.modify(cooldownsRef, (current) => {
-      let changed = false;
+    const providerById =
+      providers === undefined
+        ? undefined
+        : new Map(providers.map((provider) => [String(provider.instanceId), provider] as const));
+    const [resolved, changed] = yield* Ref.modify(cooldownsRef, (current) => {
+      let mutated = false;
       const next = new Map<string, RuntimeCooldown>();
       for (const [key, entry] of current.entries()) {
-        if (entry.untilMs > nowMs) {
-          next.set(key, entry);
-        } else {
-          changed = true;
+        if (entry.untilMs <= nowMs) {
+          mutated = true;
+          continue;
         }
+        if (providerById !== undefined && entry.reason === "usage_limit") {
+          const separator = key.indexOf("\0");
+          const instanceKey = separator === -1 ? key : key.slice(0, separator);
+          const modelPart = separator === -1 ? null : key.slice(separator + 1);
+          const provider = providerById.get(instanceKey);
+          if (isUsageLimitCooldownSuperseded(provider, modelPart, entry, nowMs)) {
+            mutated = true;
+            continue;
+          }
+        }
+        next.set(key, entry);
       }
-      const resolved = changed ? next : current;
-      return [resolved, resolved] as const;
+      const updated = mutated ? next : current;
+      return [[updated, mutated] as const, updated] as const;
     });
+    if (changed) {
+      yield* persistState;
+      yield* notifyRoutingChanged;
+    }
+    return resolved;
   });
 
   const recordLimitHit: ProviderRoutingServiceShape["recordLimitHit"] = Effect.fn(
@@ -567,7 +596,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
         : cooldownLookupKey(input.instanceId);
     yield* Ref.update(cooldownsRef, (current) => {
       const next = new Map(current);
-      next.set(key, { untilMs, reason: effectiveReason });
+      next.set(key, { untilMs, reason: effectiveReason, recordedAtMs: nowMs });
       return next;
     });
     if (tier === "credits" && effectiveReason === "credit_exhausted") {
@@ -583,6 +612,55 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     }
     yield* persistState;
     yield* notifyRoutingChanged;
+  });
+
+  const clearUsageLimitCooldown: ProviderRoutingServiceShape["clearUsageLimitCooldown"] = Effect.fn(
+    "ProviderRoutingService.clearUsageLimitCooldown",
+  )(function* (input) {
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    const providers = yield* providerRegistry.getProviders.pipe(
+      Effect.orElseSucceed(() => [] as ReadonlyArray<ServerProvider>),
+    );
+    const provider = providers.find((candidate) => candidate.instanceId === input.instanceId);
+    const driver =
+      provider?.driver ??
+      settings?.providerInstances[input.instanceId]?.driver ??
+      (String(input.instanceId) === String(ANTIGRAVITY_DRIVER) ? ANTIGRAVITY_DRIVER : undefined);
+    const prefix = `${input.instanceId}\0`;
+    const changed = yield* Ref.modify(cooldownsRef, (current) => {
+      let mutated = false;
+      const next = new Map<string, RuntimeCooldown>();
+      for (const [key, entry] of current.entries()) {
+        if (entry.reason === "usage_limit") {
+          if (key === String(input.instanceId)) {
+            mutated = true;
+            continue;
+          }
+          if (key.startsWith(prefix)) {
+            const recordedModel = key.slice(prefix.length);
+            const matches =
+              !input.model ||
+              recordedModel === input.model ||
+              (driver === ANTIGRAVITY_DRIVER &&
+                antigravityCooldownMatchesModel(
+                  recordedModel,
+                  input.model,
+                  provider?.usageLimits?.windows,
+                ));
+            if (matches) {
+              mutated = true;
+              continue;
+            }
+          }
+        }
+        next.set(key, entry);
+      }
+      return [mutated, mutated ? next : current] as const;
+    });
+    if (changed) {
+      yield* persistState;
+      yield* notifyRoutingChanged;
+    }
   });
 
   const clearCooldown: ProviderRoutingServiceShape["clearCooldown"] = Effect.fn(
@@ -807,6 +885,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
           next.set(cooldownLookupKey(input.instanceId), {
             untilMs,
             reason: "credit_exhausted",
+            recordedAtMs: nowMs,
           });
           return next;
         });
@@ -869,7 +948,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     }
     const providers = yield* providerRegistry.getProviders;
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const cooldowns = yield* pruneCooldowns(nowMs);
+    const cooldowns = yield* pruneCooldowns(nowMs, providers);
     const probes = yield* Ref.get(creditProbesRef);
 
     const targets: Array<CreditLaneProbeInput> = [];
@@ -950,7 +1029,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
           );
 
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    let cooldowns = yield* pruneCooldowns(nowMs);
+    let cooldowns = yield* pruneCooldowns(nowMs, allProviders);
     let choice = selectRoutedInstance({
       model: input.modelSelection.model,
       driverKind: resolvedDriver,
@@ -1035,7 +1114,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
         }
 
         const refreshedNowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        cooldowns = yield* pruneCooldowns(refreshedNowMs);
+        cooldowns = yield* pruneCooldowns(refreshedNowMs, allProviders);
         const refreshedProbes = yield* Ref.get(creditProbesRef);
         const hasAnyVerifiedCredit = readyCreditCandidates.some((candidate) => {
           const record = refreshedProbes.get(candidate.provider.instanceId);
@@ -1420,7 +1499,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     const providers = yield* providerRegistry.getProviders;
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
-    const cooldowns = yield* pruneCooldowns(nowMs);
+    const cooldowns = yield* pruneCooldowns(nowMs, providers);
     const creditProbes = yield* Ref.get(creditProbesRef);
 
     const isCreditLaneBlocked = (instanceId: ProviderInstanceId) => {
@@ -1447,7 +1526,10 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
                 settings.modelRouting,
               );
               if (tier === "excluded") return false;
-              if (activeCooldownFor(cooldowns, provider.instanceId, modelSlug, nowMs) !== null) {
+              if (
+                activeCooldownFor(cooldowns, provider.instanceId, modelSlug, nowMs, provider) !==
+                null
+              ) {
                 return false;
               }
               if (tier === "credits") return !isCreditLaneBlocked(provider.instanceId);
@@ -1552,7 +1634,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   )(function* (providers) {
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const cooldowns = yield* pruneCooldowns(nowMs);
+    const cooldowns = yield* pruneCooldowns(nowMs, providers);
     const creditProbes = yield* Ref.get(creditProbesRef);
 
     return providers.map((provider) => {
@@ -1585,6 +1667,9 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
         modelCooldowns[model] = {
           until: formatEpochIso(entry.untilMs),
           reason: entry.reason,
+          ...(entry.recordedAtMs !== undefined
+            ? { recordedAt: formatEpochIso(entry.recordedAtMs) }
+            : {}),
         };
       }
 
@@ -1614,6 +1699,9 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
           ? {
               cooldownUntil: formatEpochIso(activeWholeCooldown.untilMs),
               cooldownReason: activeWholeCooldown.reason,
+              ...(activeWholeCooldown.recordedAtMs !== undefined
+                ? { cooldownRecordedAt: formatEpochIso(activeWholeCooldown.recordedAtMs) }
+                : {}),
             }
           : {}),
         ...(modelCooldowns !== undefined ? { modelCooldowns } : {}),
@@ -1703,7 +1791,12 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       providerRegistry.streamChanges.pipe(
         Stream.debounce(Duration.seconds(3)),
         Stream.runForEach(() =>
-          reconcileSotaSelections.pipe(
+          Effect.gen(function* () {
+            const latestProviders = yield* providerRegistry.getProviders;
+            const latestNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+            yield* pruneCooldowns(latestNowMs, latestProviders);
+          }).pipe(
+            Effect.andThen(reconcileSotaSelections),
             Effect.andThen(warmCreditLanes()),
             Effect.ignoreCause({ log: true }),
           ),
@@ -1715,6 +1808,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   return {
     resolveModelSelection,
     recordLimitHit,
+    clearUsageLimitCooldown,
     clearCooldown,
     getStatus,
     decorateProviders,

@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderRouting from "./ProviderRoutingService.ts";
@@ -667,6 +668,187 @@ it.layer(NodeServices.layer)("ProviderRoutingService", (it) => {
             preferStickyInstanceId: agyH22.instanceId,
           });
           assert.strictEqual(opusChoice.modelSelection.instanceId, "antigravity_sl");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect(
+    "self-heals legacy undated and superseded usage_limit cooldowns from fresh usageLimits and clears shared-family cooldowns on turn completion",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateFilePath = yield* makeTempStateFile;
+        yield* TestClock.setTime(Date.parse("2026-12-29T17:30:00.000Z"));
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const untilMs = nowMs + 4 * 3_600_000;
+        const checkedAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs - 30_000));
+        const futureFiveHourReset = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 4 * 3_600_000));
+        const futureWeeklyReset = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 4 * 86_400_000));
+
+        // Seed both a legacy undated cooldown (`antigravity_sl\0gemini-4-neon`, no `recordedAtMs`)
+        // and a timestamped cooldown recorded before `checkedAt` (`claude_a`).
+        yield* fs.writeFileString(
+          stateFilePath,
+          JSON.stringify({
+            version: 1,
+            cooldowns: {
+              "antigravity_sl\0gemini-4-neon": {
+                untilMs,
+                reason: "usage_limit",
+              },
+              claude_a: {
+                untilMs,
+                reason: "usage_limit",
+                recordedAtMs: nowMs - 120_000,
+              },
+            },
+            creditProbes: {},
+          }),
+        );
+
+        // `antigravity_2` is genuinely 0% on Gemini 5h; `antigravity_sl` has 87% Gemini 5h left!
+        const agyH22 = makeAntigravityProvider("antigravity_2", {
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                familyId: "gemini",
+                label: "Gemini session",
+                usedPercent: 100,
+                resetsAt: futureFiveHourReset,
+                windowDurationMins: 300,
+              },
+              {
+                id: "gemini-weekly",
+                kind: "weekly",
+                familyId: "gemini",
+                label: "Gemini weekly",
+                usedPercent: 81,
+                resetsAt: futureWeeklyReset,
+                windowDurationMins: 10_080,
+              },
+            ],
+          },
+        });
+        const agySl = makeAntigravityProvider("antigravity_sl", {
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                familyId: "gemini",
+                label: "Gemini session",
+                usedPercent: 13,
+                resetsAt: futureFiveHourReset,
+                windowDurationMins: 300,
+              },
+              {
+                id: "gemini-weekly",
+                kind: "weekly",
+                familyId: "gemini",
+                label: "Gemini weekly",
+                usedPercent: 8,
+                resetsAt: futureWeeklyReset,
+                windowDurationMins: 10_080,
+              },
+            ],
+          },
+        });
+        const claudeA = makeClaudeProvider("claude_a", {
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "five_hour",
+                kind: "session",
+                label: "Session",
+                usedPercent: 25,
+                resetsAt: futureFiveHourReset,
+                windowDurationMins: 300,
+              },
+            ],
+          },
+        });
+        const providers = [agyH22, agySl, claudeA];
+        const layer = makeRoutingLayer({
+          providers,
+          providerInstances: {
+            antigravity_2: { driver: ANTIGRAVITY, enabled: true },
+            antigravity_sl: { driver: ANTIGRAVITY, enabled: true },
+            claude_a: { driver: CLAUDE, enabled: true },
+          },
+          stateFilePath,
+          probeCreditLane: () => Effect.succeed({ status: "ok" as const }),
+        });
+
+        yield* Effect.gen(function* () {
+          const routing = yield* ProviderRouting.ProviderRoutingService;
+
+          // Instant failover from 0%-5h `antigravity_2` to healthy `antigravity_sl`
+          // even though `antigravity_sl` had a stale undated `gemini-4-neon` cooldown on disk!
+          const failoverChoice = yield* routing.resolveModelSelection({
+            modelSelection: { instanceId: agyH22.instanceId, model: "gemini-4-carbon" },
+            driverKind: ANTIGRAVITY,
+            preferStickyInstanceId: agyH22.instanceId,
+          });
+          assert.strictEqual(failoverChoice.modelSelection.instanceId, "antigravity_sl");
+          assert.isTrue(failoverChoice.routed);
+
+          const decorated = yield* routing.decorateProviders(providers);
+          assert.isUndefined(
+            decorated.find((p) => p.instanceId === "antigravity_sl")?.routingState?.modelCooldowns,
+          );
+          assert.isUndefined(
+            decorated.find((p) => p.instanceId === "claude_a")?.routingState?.cooldownReason,
+          );
+
+          // Both superseded cooldowns are pruned from disk automatically.
+          const persistedAfterHeal = JSON.parse(yield* fs.readFileString(stateFilePath)) as {
+            cooldowns: Record<string, unknown>;
+          };
+          assert.deepStrictEqual(persistedAfterHeal.cooldowns, {});
+
+          // A newly recorded `usage_limit` (recorded AFTER `checkedAt`) stays active across the shared
+          // Gemini quota family until either a fresher `usageLimits` snapshot arrives or a turn completes.
+          yield* TestClock.adjust("10 seconds");
+          yield* routing.recordLimitHit({
+            instanceId: agySl.instanceId,
+            model: "gemini-4-neon",
+            resetAt: futureFiveHourReset,
+            reason: "usage_limit",
+          });
+          yield* routing.recordLimitHit({
+            instanceId: agySl.instanceId,
+            model: "claude-opus-5-5",
+            resetAt: futureFiveHourReset,
+            reason: "usage_limit",
+          });
+          const afterFreshHit = yield* routing.decorateProviders([agySl]);
+          assert.strictEqual(
+            afterFreshHit[0]?.routingState?.modelCooldowns?.["gemini-4-neon"]?.reason,
+            "usage_limit",
+          );
+          assert.isString(
+            afterFreshHit[0]?.routingState?.modelCooldowns?.["gemini-4-neon"]?.recordedAt,
+          );
+
+          // Completing a turn on `gemini-4-carbon` clears `gemini-4-neon` (same Gemini quota family)
+          // while leaving `claude-opus-5-5` (3P quota family) intact!
+          yield* routing.clearUsageLimitCooldown({
+            instanceId: agySl.instanceId,
+            model: "gemini-4-carbon",
+          });
+          const afterTurnCompleted = yield* routing.decorateProviders([agySl]);
+          assert.isUndefined(
+            afterTurnCompleted[0]?.routingState?.modelCooldowns?.["gemini-4-neon"],
+          );
+          assert.strictEqual(
+            afterTurnCompleted[0]?.routingState?.modelCooldowns?.["claude-opus-5-5"]?.reason,
+            "usage_limit",
+          );
         }).pipe(Effect.provide(layer));
       }),
   );

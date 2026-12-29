@@ -160,6 +160,15 @@ describe("decodePreferences", () => {
       resizeImageAttachments: false,
       openThreadsAtLastUserMessage: true,
       usageLimitsShowUsed: true,
+      usageLimitAccounts: {
+        sort: "weekSoonest",
+        hideEmptySessions: true,
+        hideEmptyWeeks: false,
+        order: ["antigravity:sl", "antigravity:h22"],
+        providerOrder: ["antigravity", "claudeAgent"],
+        windowOrder: { antigravity: ["session:gemini-5h", "weekly:gemini-weekly"] },
+      },
+      usageLimitAccountsUpdatedAt: 1_750_000_000_500,
     } as const;
     expect(decodePreferences(encodePreferences(preferences))).toEqual(preferences);
   });

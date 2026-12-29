@@ -43,6 +43,9 @@ export function SettingsScreen(
   const workspaceRoot = props.workspaceRoot || (workspace !== null && route.name === "Settings");
 
   const surfaceClassName = workspaceRoot || cover ? "bg-screen" : "bg-sheet";
+  // Workspace root screens reserve `workspace.bottomClearance` directly in `paddingBottom`
+  // so `ScrollViewMarker` scroll-edge adjustments on iOS 26+ cannot collapse dock clearance.
+  const dockBottomInset = workspaceRoot ? 0 : deviceType === "pad" || compactTabs ? 80 : 0;
 
   return (
     <View collapsable={false} className={`flex-1 ${surfaceClassName}`}>
@@ -59,7 +62,7 @@ export function SettingsScreen(
         guardBack={props.guardBack}
         hideBottomBorder
       />
-      <ScreenScrollViewBottomInset value={deviceType === "pad" || compactTabs ? 80 : 0}>
+      <ScreenScrollViewBottomInset value={dockBottomInset}>
         <ScreenScrollViewSurface value={surfaceClassName}>
           <SettingsScreenContent avoidsKeyboard={Boolean(props.search)}>
             {props.children}

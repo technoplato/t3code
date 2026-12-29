@@ -15,6 +15,8 @@ import * as Tracer from "effect/Tracer";
 import { parseRateTable, priceUsageWithCacheSavings } from "../../usage/usagePricing.ts";
 
 import {
+  ANTIGRAVITY_CACHE_VERSION,
+  antigravityRateModel,
   decodeAntigravityUsageCache,
   encodeAntigravityUsageCache,
   makeAntigravityUsageCache,
@@ -300,6 +302,112 @@ describe("readAntigravityUsage", () => {
         assert.deepStrictEqual(
           records(result).map((record) => record.rateModel ?? record.model),
           ["gemini-4-neon", "gemini-4-neon", "gemini-4-neon"],
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "normalizes stacked Antigravity tier suffixes, generation-less aliases, and modelId 1535/1558 without poisoning rememberModel",
+    () =>
+      Effect.gen(function* () {
+        for (const [variant, expected] of [
+          ["gemini-4-neon-t", "gemini-4-neon"],
+          ["gemini-4-neon-xhigh", "gemini-4-neon"],
+          ["gemini-neon-xhigh", "gemini-4-neon"],
+          ["gemini-neon", "gemini-4-neon"],
+          ["gemini-helium", "gemini-4-helium"],
+          ["gemini-hydrogen-high", "gemini-4-hydrogen"],
+          ["gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"],
+          ["gemini-4-hydrogen-tiered-xhigh", "gemini-4-hydrogen"],
+          ["gemini-4-argon-g", "gemini-4-argon"],
+          ["claude-opus-5-5-high", "claude-opus-5-5"],
+          ["claude-sonnet-5-5-medium", "claude-sonnet-5-5"],
+          ["glm-4.7-h", "glm-4.7-h"],
+        ] as const) {
+          assert.strictEqual(antigravityRateModel(variant), expected);
+        }
+
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.realPath(yield* tempDir);
+        const dbFile = path.join(dir, "neon-1535.db");
+        yield* seedDatabase(dbFile, (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            for (const [idx, name] of [
+              "gemini-4-neon",
+              "gemini-4-neon-t",
+              "gemini-4-neon-xhigh",
+              "gemini-neon-xhigh",
+            ].entries()) {
+              yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+                idx,
+                new Uint8Array(
+                  protoBytes(1, [
+                    ...protoText(19, name),
+                    ...protoNumber(3, 1535),
+                    ...protoBytes(4, [...protoNumber(2, 100), ...protoText(11, `n-${idx}`)]),
+                  ]),
+                ),
+              ]);
+            }
+            // Unlabeled step rows for modelIds 1535, 1558, 1530, 1400, 1404, 1198.
+            for (const [offset, modelId] of [1535, 1558, 1530, 1400, 1404, 1198].entries()) {
+              yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+                10 + offset,
+                new Uint8Array(
+                  protoBytes(9, [
+                    ...protoNumber(1, modelId),
+                    ...protoNumber(2, 50),
+                    ...protoText(11, `unlabeled-${modelId}`),
+                  ]),
+                ),
+              ]);
+            }
+          }),
+        );
+
+        const result = yield* readAntigravityUsage(dir, 0);
+        assert.deepStrictEqual(result.errors, []);
+        const byKey = new Map(
+          records(result).map((record) => [record.dedupeKey, record.rateModel ?? record.model]),
+        );
+        for (let idx = 0; idx < 4; idx += 1) {
+          assert.strictEqual(byKey.get(`antigravity:11:n-${idx}`), "gemini-4-neon");
+        }
+        assert.strictEqual(byKey.get("antigravity:11:unlabeled-1535"), "gemini-4-neon");
+        assert.strictEqual(byKey.get("antigravity:11:unlabeled-1558"), "gemini-4-helium");
+        assert.strictEqual(byKey.get("antigravity:11:unlabeled-1530"), "gemini-4-hydrogen");
+        assert.strictEqual(byKey.get("antigravity:11:unlabeled-1400"), "claude-opus-5-5");
+        assert.strictEqual(byKey.get("antigravity:11:unlabeled-1404"), "claude-sonnet-5-5");
+        assert.strictEqual(byKey.get("antigravity:11:unlabeled-1198"), "gemini-3.5-flash-lite");
+
+        // Decoding a legacy v4 cache whose entry.m was poisoned with [1535, null] self-heals on load.
+        const healedCache = makeAntigravityUsageCache();
+        for (const [canonical, entry] of decodeAntigravityUsageCache({
+          version: 4,
+          strings: ["gemini-4-neon-t", "neon-1535", ""],
+          databases: {
+            [dbFile]: {
+              f: "poisoned-v4",
+              t: 5000,
+              m: [[1535, null]],
+              c: [
+                [4000, 0, 1, 100, 0, 0, 20, 0, 0, 1535, 4, 2, [1, "r-named"]],
+                [5000, 2, 1, 200, 0, 0, 40, 0, 0, 1535, 0, 2, [1, "r-unnamed"]],
+              ],
+            },
+          },
+        })) {
+          healedCache.databases.set(canonical, entry);
+        }
+        const healedRecords = records(yield* readAntigravityUsageFromCache([dir], 0, healedCache));
+        assert.deepStrictEqual(
+          healedRecords.map((record) => [record.dedupeKey, record.rateModel ?? record.model]),
+          [
+            ["antigravity:11:r-named", "gemini-4-neon"],
+            ["antigravity:11:r-unnamed", "gemini-4-neon"],
+          ],
         );
       }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -763,7 +871,7 @@ describe("readAntigravityUsage", () => {
       );
 
       const encoded = JSON.parse(encodeAntigravityUsageCache(cache));
-      assert.strictEqual(encoded.version, 4);
+      assert.strictEqual(encoded.version, ANTIGRAVITY_CACHE_VERSION);
       assert.deepStrictEqual(encoded.databases[file].c[0].at(-1), [7, "a"]);
       const reloaded = load(encoded);
       assert.deepStrictEqual(reloaded.databases, cache.databases);

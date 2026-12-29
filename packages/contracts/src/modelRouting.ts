@@ -78,6 +78,7 @@ export const ModelRoutingCooldownEntry = Schema.Struct({
   model: Schema.NullOr(TrimmedNonEmptyString),
   reason: Schema.Literals(["usage_limit", "credit_exhausted", "model_unsupported"]),
   until: Schema.String,
+  recordedAt: Schema.optionalKey(Schema.String),
 });
 export type ModelRoutingCooldownEntry = typeof ModelRoutingCooldownEntry.Type;
 

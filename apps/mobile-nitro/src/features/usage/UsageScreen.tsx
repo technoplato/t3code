@@ -1,8 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
 import { toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
+import {
+  DEFAULT_LIMIT_ACCOUNTS_VIEW,
+  hasCustomLimitLayoutOrder,
+  LIMIT_ACCOUNT_SORTS,
+  type LimitAccountSort,
+  type LimitAccountsView,
+  resetLimitLayoutOrder,
+} from "@t3tools/client-runtime/state/usage-limit-accounts";
 import { usageProgress } from "@t3tools/client-runtime/state/usage-progress";
 import type { UsageAccessPrompt } from "@t3tools/client-runtime/state/usage-access";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { SyncedLimitAccountsView } from "@t3tools/contracts/settings";
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import {
   enumerateDays,
@@ -60,6 +69,7 @@ import { buildChartDays, type UsageChartMetric } from "./usageChartData.ts";
 import { UsageDailyChart } from "./UsageDailyChart.tsx";
 import { useProviderColors, useUsageMixColors } from "./usageColors.ts";
 import { toggleUsageEnvironment } from "./usageEnvironmentSelection.ts";
+import { useLatestLimitAccountsView, useSaveLimitAccountsView } from "./limitAccountsSync.ts";
 import { PROVIDER_LABEL, PROVIDER_ORDER } from "./usageProviders.ts";
 import { useListBottomPadding } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
@@ -71,6 +81,16 @@ const VIEW_OPTIONS = [
   { value: "tokens", label: TOKENS_LABEL },
   { value: "limits", label: msg({ context: "usage view tab, subscription limits" })`Limits` },
 ] as const satisfies readonly { value: UsageView; label: string | Msg }[];
+
+const ACCOUNT_SORT_LABEL: Record<LimitAccountSort, string> = {
+  reset: msg("Soonest reset"),
+  manual: msg("Manual order"),
+  sessionMostLeft: msg("Session, most left"),
+  sessionMostUsed: msg("Session, most used"),
+  weekMostLeft: msg("Week, most left"),
+  weekMostUsed: msg("Week, most used"),
+  weekSoonest: msg("Week, soonest reset"),
+};
 
 const WINDOW_OPTIONS = [
   { value: 1, label: msg({ context: "short label for the past 24 hours" })`24h` },
@@ -219,6 +239,70 @@ export function UsageScreen() {
     setSelectedEnvironmentIds((selected) =>
       id === null ? null : toggleUsageEnvironment(selected, environments, id),
     );
+  const [changedAccountsView, setChangedAccountsView] = useState<SyncedLimitAccountsView | null>(
+    null,
+  );
+  const latestAccountsView = useLatestLimitAccountsView(changedAccountsView);
+  const saveAccountsView = useSaveLimitAccountsView(latestAccountsView);
+  const accountsView = latestAccountsView?.view ?? DEFAULT_LIMIT_ACCOUNTS_VIEW;
+  const setAccountsView = (nextView: LimitAccountsView) => {
+    setChangedAccountsView(saveAccountsView(nextView));
+  };
+  const accountsSortFilter = {
+    items: LIMIT_ACCOUNT_SORTS.map((sort) => ({
+      id: `sort:${sort}`,
+      title: m(ACCOUNT_SORT_LABEL[sort]),
+      group: m(msg("Sort accounts")),
+      on: accountsView.sort === sort,
+    })),
+    select: (id: string) => {
+      const sort = LIMIT_ACCOUNT_SORTS.find((candidate) => `sort:${candidate}` === id);
+      if (!sort) return false;
+      setAccountsView({ ...accountsView, sort });
+      return true;
+    },
+  };
+  const accountsHideFilter = {
+    items: [
+      {
+        id: "hide:sessions",
+        title: m(msg("Empty sessions")),
+        group: m(msg("Hide accounts with")),
+        on: accountsView.hideEmptySessions,
+      },
+      {
+        id: "hide:weeks",
+        title: m(msg("Empty weeks")),
+        group: m(msg("Hide accounts with")),
+        on: accountsView.hideEmptyWeeks,
+      },
+      ...(hasCustomLimitLayoutOrder(accountsView)
+        ? [
+            {
+              id: "reset-layout-order",
+              title: m(msg("Reset card order")),
+              group: m(msg("Hide accounts with")),
+              on: false,
+            },
+          ]
+        : []),
+    ],
+    select: (id: string) => {
+      if (id === "hide:sessions") {
+        setAccountsView({ ...accountsView, hideEmptySessions: !accountsView.hideEmptySessions });
+        return true;
+      }
+      if (id === "hide:weeks") {
+        setAccountsView({ ...accountsView, hideEmptyWeeks: !accountsView.hideEmptyWeeks });
+        return true;
+      }
+      if (id === "reset-layout-order") {
+        setAccountsView(resetLimitLayoutOrder(accountsView));
+        return true;
+      }
+      return false;
+    },
+  };
 
   const symbolOf = useEnvironmentSymbol();
   const environmentFilter = {
@@ -260,6 +344,7 @@ export function UsageScreen() {
   };
 
   const filters = [
+    ...(showingLimits && environments.length > 0 ? [accountsSortFilter, accountsHideFilter] : []),
     ...(showEnvironmentFilter ? [environmentFilter] : []),
     ...(!showingLimits && environments.length > 0 ? [providerFilter] : []),
   ];
@@ -345,6 +430,7 @@ export function UsageScreen() {
     now: limits.now,
     failedLabels: stableFailedLabels,
     selectedEnvironmentIds,
+    accountsView,
   });
 
   add("view", viewBlock);

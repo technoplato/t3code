@@ -4105,6 +4105,60 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect(
+    "projects late command completion after a usage_limit failure without offering a post-settle provider wake",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-usage-limit-wake-quarantine-");
+        const failPrompt = yield* Deferred.make<void>();
+        const quotaExhausted = profile.appendStep(
+          17,
+          3,
+          "Error 429, Message: You have exhausted your capacity on this model. Your quota will reset after 4h59m59s., Status: RESOURCE_EXHAUSTED, Details: []",
+        );
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 500 },
+          {
+            profileDirectory: profile.dir,
+            agentVersion: "1.6.1",
+            beforeFirstPromptEnds: Deferred.await(failPrompt).pipe(Effect.andThen(quotaExhausted)),
+            onFollowUpPrompt: ({ send }) =>
+              send(u.msg("Recovered turn succeeded.")).pipe(Effect.as(END_TURN)),
+          },
+        );
+
+        const turn1 = yield* agy.thread.startTurn("turn 1");
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        yield* Deferred.succeed(failPrompt, undefined);
+        const failed = yield* turn1.awaitTerminal();
+        assert.equal(failed.status, "failed");
+        assert.equal(failed.failure?.class, "usage_limit");
+
+        // Late completion of the background command updates the command row and clears
+        // pendingBackgroundTasks, while quarantining the unprompted post-settle provider wake!
+        yield* agy.send(u.cmdDone(agy.command));
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) =>
+            e.turnItem.nativeItemRef?.nativeId === agy.command.toolCallId &&
+            e.turnItem.status === "completed",
+        );
+        const settledSnapshot = yield* agy.harness.awaitEventOf(
+          "provider_thread.updated",
+          (e) => e.pendingBackgroundWork !== true && e.providerThread.status === "idle",
+        );
+        assert.deepEqual(settledSnapshot.providerThread.pendingBackgroundTasks ?? [], []);
+        assert.lengthOf(agy.offers, 0);
+
+        // Starting a fresh turn clears the usage_limit wake quarantine cleanly.
+        const turn2 = yield* agy.thread.startTurn("turn 2");
+        assert.equal((yield* turn2.awaitTerminal()).status, "completed");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   // regression: #60043 a command started by a wake must survive a follow-up after the wake's hold expires
   it.effect(
     "keeps agy running for a wake's command after its hold expires and a follow-up ends",

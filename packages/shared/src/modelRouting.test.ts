@@ -11,10 +11,12 @@ import {
   cooldownLookupKey,
   evaluateRoutingQuota,
   isInstanceExcludedFromRouting,
+  isUsageLimitCooldownSuperseded,
   parseModelFamily,
   resolveSotaModelFamilies,
   resolveTargetModelSlug,
   selectRoutedInstance,
+  summarizePooledQuotaForModel,
   upgradeModelSelectionToSota,
   type RuntimeCooldown,
 } from "./modelRouting.ts";
@@ -381,5 +383,160 @@ describe("modelRouting", () => {
       version: [5, 0],
       variantPenalty: 0,
     });
+  });
+
+  it("self-heals legacy undated and stale timestamped usage_limit cooldowns, matches Antigravity shared quota families, and fails over from 0%-5h antigravity_2 to antigravity_sl", () => {
+    const nowMs = Date.parse("2026-12-29T17:26:00.000Z");
+    const models = [
+      { slug: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { slug: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+      { slug: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      { slug: "claude-opus-5-5", name: "Claude Opus 5.5" },
+    ];
+    const antigravitySl: ServerProvider = {
+      ...makeProvider({
+        id: "antigravity_sl",
+        driver: ANTIGRAVITY,
+        models,
+        usageLimits: {
+          checkedAt: "2026-12-29T17:25:00.000Z",
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              familyId: "gemini",
+              label: "Gemini session",
+              usedPercent: 13,
+              resetsAt: "2026-12-29T19:39:00.000Z",
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              familyId: "gemini",
+              label: "Gemini weekly",
+              usedPercent: 8,
+              resetsAt: "2026-12-31T17:38:22.000Z",
+            },
+          ],
+        },
+      }),
+      routingState: {
+        modelCooldowns: {
+          // Legacy undated cooldown from Dec 28 before Ultra quota arrived.
+          "gemini-4-neon": {
+            until: "2026-12-31T17:38:22.000Z",
+            reason: "usage_limit",
+          },
+        },
+      },
+    };
+    const antigravityH22 = makeProvider({
+      id: "antigravity_2",
+      driver: ANTIGRAVITY,
+      models,
+      usageLimits: {
+        checkedAt: "2026-12-29T17:25:00.000Z",
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            familyId: "gemini",
+            label: "Gemini session",
+            usedPercent: 100,
+            resetsAt: "2026-12-29T17:30:02.000Z",
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            familyId: "gemini",
+            label: "Gemini weekly",
+            usedPercent: 81,
+            resetsAt: "2027-01-02T21:30:00.000Z",
+          },
+          {
+            id: "3p-5h",
+            kind: "session",
+            familyId: "3p",
+            label: "Claude and GPT session",
+            usedPercent: 0,
+          },
+        ],
+      },
+    });
+    const providerInstances: Record<string, ProviderInstanceConfig> = {
+      antigravity_sl: { driver: ANTIGRAVITY },
+      antigravity_2: { driver: ANTIGRAVITY },
+    };
+
+    // Legacy undated entry is superseded by antigravity_sl's valid usageLimits snapshot (>0% remaining).
+    const legacyCooldown: RuntimeCooldown = {
+      untilMs: Date.parse("2026-12-31T17:38:22.000Z"),
+      reason: "usage_limit",
+    };
+    expect(
+      isUsageLimitCooldownSuperseded(antigravitySl, "gemini-4-neon", legacyCooldown, nowMs),
+    ).toBe(true);
+
+    // Freshly recorded cooldown (recorded AFTER last usageLimits poll) is NOT prematurely superseded.
+    const freshCooldown: RuntimeCooldown = {
+      untilMs: Date.parse("2026-12-29T17:30:02.000Z"),
+      reason: "usage_limit",
+      recordedAtMs: Date.parse("2026-12-29T17:25:30.000Z"),
+    };
+    expect(
+      isUsageLimitCooldownSuperseded(antigravitySl, "gemini-4-neon", freshCooldown, nowMs),
+    ).toBe(false);
+
+    // Shared Antigravity family cooldown on gemini-4-neon also blocks gemini-4-hydrogen & gemini-4-carbon,
+    // while leaving 3P claude-opus-5-5 open.
+    const freshMap = new Map<string, RuntimeCooldown>([
+      [cooldownLookupKey(ProviderInstanceId.make("antigravity_2"), "gemini-4-neon"), freshCooldown],
+    ]);
+    const routedHydrogen = selectRoutedInstance({
+      model: "gemini-4-hydrogen",
+      providers: [antigravityH22, antigravitySl],
+      providerInstances,
+      routingSettings: DEFAULT_MODEL_ROUTING_SETTINGS,
+      nowMs,
+      cooldowns: freshMap,
+      preferStickyInstanceId: ProviderInstanceId.make("antigravity_2"),
+    });
+    expect(routedHydrogen?.instanceId).toBe("antigravity_sl");
+    expect(routedHydrogen?.reason).toBe("earliest_reset");
+
+    const routedNeon = selectRoutedInstance({
+      model: "gemini-4-neon",
+      providers: [antigravityH22, antigravitySl],
+      providerInstances,
+      routingSettings: DEFAULT_MODEL_ROUTING_SETTINGS,
+      nowMs,
+      cooldowns: new Map([
+        [
+          cooldownLookupKey(ProviderInstanceId.make("antigravity_sl"), "gemini-4-neon"),
+          legacyCooldown,
+        ],
+      ]),
+      preferStickyInstanceId: ProviderInstanceId.make("antigravity_2"),
+    });
+    expect(routedNeon?.instanceId).toBe("antigravity_sl");
+    expect(routedNeon?.reason).toBe("earliest_reset");
+
+    // Model Picker pooled summary matches Usage -> Limits (87% session left before 12:30:02, 111% weekly once 5h elapses).
+    const summaryBeforeReset = summarizePooledQuotaForModel({
+      providers: [antigravitySl, antigravityH22],
+      providerInstances,
+      model: "gemini-4-neon",
+      nowMs,
+    });
+    expect(summaryBeforeReset.remainingPercentSum).toBe(87);
+
+    const summaryAfter5hElapse = summarizePooledQuotaForModel({
+      providers: [antigravitySl, antigravityH22],
+      providerInstances,
+      model: "gemini-4-neon",
+      nowMs: Date.parse("2026-12-29T17:30:05.000Z"),
+    });
+    // Once h22's 5h session elapses (87% + 100% = 187% session), tightest pool is weekly (92% + 19% = 111%).
+    expect(summaryAfter5hElapse.remainingPercentSum).toBe(111);
   });
 });

@@ -1894,6 +1894,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const layerRoutingOption = yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService);
   const sql = yield* SqlClient.SqlClient;
 
   const requireProject = (projectId: ProjectId) =>
@@ -2352,28 +2353,65 @@ const make = Effect.gen(function* () {
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
     let instanceId = requestedInstanceId;
     let routedModelOverride: string | undefined;
+    let routedInheritedSameDriverModel = false;
 
     if (instanceId === undefined) {
-      const routingOption = yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService);
-      if (Option.isSome(routingOption) && input.target?.model !== undefined) {
+      const routingOption = Option.orElse(
+        yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService),
+        () => layerRoutingOption,
+      );
+      if (Option.isSome(routingOption)) {
         const healthyRoutableProviders = input.providers.filter(
           (provider) =>
             orchestrationCapableInstanceIds.has(provider.instanceId) &&
             providerConstraints(provider, true).length === 0,
         );
-        const routed = yield* routingOption.value.resolveModelSelection({
-          modelSelection: {
-            instanceId: input.parent.thread.modelSelection.instanceId,
-            model: input.target.model,
-          },
-          projectId: input.skipProjectEnablementFilter === true ? undefined : effectiveProjectId,
-          driverKind: requestedDriver,
-          providersOverride: healthyRoutableProviders,
-          explicitInstanceRequested: false,
-        });
-        if (routed.choice !== null) {
-          instanceId = routed.choice.instanceId;
-          routedModelOverride = routed.choice.model;
+        const parentSelection = input.parent.thread.modelSelection;
+        const parentProvider = input.providers.find(
+          (provider) => provider.instanceId === parentSelection.instanceId,
+        );
+        const inheritsSameDriver =
+          requestedDriver === undefined || parentProvider?.driver === requestedDriver;
+        let candidateModel = input.target?.model;
+        if (candidateModel === undefined) {
+          if (inheritsSameDriver) {
+            candidateModel = parentSelection.model;
+          } else {
+            const driverCandidate = healthyRoutableProviders.find(
+              (provider) => provider.driver === requestedDriver,
+            );
+            candidateModel =
+              driverCandidate === undefined
+                ? undefined
+                : yield* instanceDefaultModel(driverCandidate);
+          }
+        }
+        if (candidateModel !== undefined) {
+          const routed = yield* routingOption.value.resolveModelSelection({
+            modelSelection: {
+              instanceId: parentSelection.instanceId,
+              model: candidateModel,
+            },
+            projectId: input.skipProjectEnablementFilter === true ? undefined : effectiveProjectId,
+            driverKind:
+              input.target?.model === undefined
+                ? (requestedDriver ?? parentProvider?.driver)
+                : requestedDriver,
+            providersOverride: healthyRoutableProviders,
+            ...(input.target?.model === undefined && inheritsSameDriver
+              ? { preferStickyInstanceId: parentSelection.instanceId }
+              : {}),
+            explicitInstanceRequested: false,
+          });
+          if (routed.choice !== null) {
+            instanceId = routed.choice.instanceId;
+            if (input.target?.model !== undefined || routed.routed) {
+              routedModelOverride = routed.choice.model;
+            }
+            if (input.target?.model === undefined && inheritsSameDriver && routed.routed) {
+              routedInheritedSameDriverModel = true;
+            }
+          }
         }
       }
     }
@@ -2506,6 +2544,18 @@ const make = Effect.gen(function* () {
       options = knownOptions(
         withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
         descriptors,
+      );
+    } else if (
+      routedInheritedSameDriverModel &&
+      (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model) ===
+        (advertisedModel(provider, model)?.slug ?? model)
+    ) {
+      options = withoutAgentModePicks(
+        knownOptions(
+          withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
+          descriptors,
+        ),
+        descriptors ?? [],
       );
     } else if (input.skipProjectEnablementFilter !== true) {
       const settings = yield* serverSettings.getSettings.pipe(

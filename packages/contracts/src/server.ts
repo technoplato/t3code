@@ -301,6 +301,7 @@ export type ServerProviderRoutingCooldownReason = typeof ServerProviderRoutingCo
 export const ServerProviderRoutingModelCooldown = Schema.Struct({
   until: IsoDateTime,
   reason: ServerProviderRoutingCooldownReason,
+  recordedAt: Schema.optionalKey(IsoDateTime),
 });
 export type ServerProviderRoutingModelCooldown = typeof ServerProviderRoutingModelCooldown.Type;
 
@@ -310,6 +311,7 @@ export const ServerProviderRoutingState = Schema.Struct({
   /** Active whole-instance routing cooldown (e.g. credit exhaustion or usage limit). */
   cooldownUntil: Schema.optionalKey(IsoDateTime),
   cooldownReason: Schema.optionalKey(ServerProviderRoutingCooldownReason),
+  cooldownRecordedAt: Schema.optionalKey(IsoDateTime),
   /** Model-scoped active cooldowns keyed by model slug. */
   modelCooldowns: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, ServerProviderRoutingModelCooldown),

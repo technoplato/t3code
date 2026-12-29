@@ -56,7 +56,7 @@ import {
   type Msg,
 } from "gt-react-native";
 import { use, useRef, useState, type ReactNode } from "react";
-import { Pressable, type ScrollView as NativeScrollView, View } from "react-native";
+import { Platform, Pressable, type ScrollView as NativeScrollView, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import Animated, { FadeIn, ReduceMotion, useAnimatedRef } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -66,9 +66,11 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
+import { useWorkspaceTabControls } from "../layout/workspace/WorkspaceTabsContext";
 import { cn } from "../../lib/cn";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import type { MessageResolver } from "../../i18n/messages";
+import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -180,6 +182,9 @@ function UsageScreen(props: {
     accessibilityLabel: m(option.accessibilityLabel),
   }));
   const insets = useSafeAreaInsets();
+  // UIKit insets the scroll view by its column's safe area, which useSafeAreaInsets can report as 0 inside Tabs.Screen.
+  const bottomSafeArea = useNativeColumnLayoutMetrics()?.safeArea.bottom ?? insets.bottom;
+  const workspace = useWorkspaceTabControls();
   const scrollRef = useAnimatedRef<NativeScrollView>();
   const dragScroll = useDragScroll(scrollRef);
   const headerOnly = use(NativeWorkspaceTabActivityContext)?.headerOnly === true;
@@ -437,7 +442,18 @@ function UsageScreen(props: {
           showsVerticalScrollIndicator={false}
           className="flex-1"
           contentContainerClassName="px-5 pt-4"
-          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+          contentContainerStyle={{
+            paddingBottom:
+              Platform.OS === "ios"
+                ? Math.max(
+                    Math.max(bottomSafeArea, 18) + 18,
+                    props.workspace ? (workspace?.bottomClearance ?? 0) + 18 : 0,
+                  ) - bottomSafeArea
+                : Math.max(
+                    Math.max(insets.bottom, 18) + 18,
+                    props.workspace ? (workspace?.bottomClearance ?? 0) + 18 : 0,
+                  ),
+          }}
           onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
           refreshControl={
             showingLimits || canReadDiagnostics ? (

@@ -178,15 +178,22 @@ export const layer = Layer.effectDiscard(
       request: ProviderContinuationRequests.ProviderContinuationRequest,
     ) {
       const completion = request.delegatedCompletion;
+      if (completion !== undefined) {
+        return yield* threads.getThreadRecords(
+          request.threadId,
+          ["messages", "runs", "providerTurns"],
+          {
+            messageIds: [completion.messageId],
+            mailboxDelivery: completion,
+          },
+        );
+      }
       return yield* threads.getThreadRecords(
         request.threadId,
         ["messages", "runs", "providerTurns"],
-        completion === undefined
-          ? { messageIds: [], runIds: [], providerTurnIds: [] }
-          : {
-              messageIds: [completion.messageId],
-              mailboxDelivery: completion,
-            },
+        request.delivery !== "message_text"
+          ? { messageIds: [], providerTurnIds: [] }
+          : { messageIds: [], runIds: [], providerTurnIds: [] },
       );
     });
 
@@ -288,6 +295,31 @@ export const layer = Layer.effectDiscard(
             );
           retryAttempts.delete(retryKey);
           return;
+        }
+        if (request.delivery !== "message_text") {
+          const latestRun = projection.runs
+            .toSorted((left, right) => left.ordinal - right.ordinal)
+            .at(-1);
+          const failedWithUsageLimit =
+            latestRun !== undefined &&
+            latestRun.status === "failed" &&
+            (projection.thread.limitRecovery?.runId === latestRun.id ||
+              (yield* threads.getThreadRecords(request.threadId, ["turnItems"], {
+                turnItemRunIds: [latestRun.id],
+              })).turnItems.some(
+                (item) => item.type === "error" && item.failure.class === "usage_limit",
+              ));
+          if (failedWithUsageLimit) {
+            yield* Effect.logInfo(
+              "orchestration-v2.provider-continuation.quarantined-usage-limit-wake",
+              {
+                threadId: request.threadId,
+                providerThreadId: request.providerThreadId,
+                latestRunId: latestRun?.id ?? null,
+              },
+            );
+            return yield* clearWake(request);
+          }
         }
         const messageId =
           request.messageId ??

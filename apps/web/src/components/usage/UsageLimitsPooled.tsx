@@ -253,7 +253,7 @@ function SegmentPopover({
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const gt = useGT();
   const m = useMessages();
-  const remaining = remainingPercent(window);
+  const remaining = remainingPercent(window, now);
   const displayed = usageLimitDisplayPercent(remaining, showUsed);
   const timeLeft = paceRemainingPercent(window, now);
   const resetsIn = formatResetsIn(window, now, m, "in");
@@ -497,7 +497,7 @@ function SegmentTriggers({
     disabled: !movable,
   });
   const payload: SegmentPayload = { account, window, reset, redeem };
-  const remaining = remainingPercent(window);
+  const remaining = remainingPercent(window, now);
   const displayed = usageLimitDisplayPercent(remaining, showUsed);
   const timeLeft = paceRemainingPercent(window, now);
   const pacePercent = timeLeft === null ? null : usageLimitDisplayPercent(timeLeft, showUsed);
@@ -693,7 +693,7 @@ function LegendRow({
     id: legendId(account.key),
     disabled: !movable,
   });
-  const remaining = remainingPercent(window);
+  const remaining = remainingPercent(window, now);
   const m = useMessages();
   const resetsIn = formatResetsIn(window, now, m, "refill");
   const credits = account.limits.resetCredits?.availableCount ?? 0;
@@ -1276,7 +1276,7 @@ export function UsageLimitsPooled({
             <div key={account.id} className="space-y-1">
               <h3 className="text-sm font-medium">{account.label}</h3>
               {account.windows.map((window) => {
-                const remaining = remainingPercent(window);
+                const remaining = remainingPercent(window, now);
                 const reset = formatResetsIn(window, now, m);
                 return (
                   <div

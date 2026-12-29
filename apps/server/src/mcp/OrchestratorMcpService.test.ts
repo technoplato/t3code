@@ -94,6 +94,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProviderRouting from "../provider/ProviderRoutingService.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -410,6 +411,7 @@ interface McpServiceOverrides {
   readonly wrapScheduledTasks?: (
     real: ScheduledTaskService.ScheduledTaskService["Service"],
   ) => ScheduledTaskService.ScheduledTaskService["Service"];
+  readonly routing?: Layer.Layer<ProviderRouting.ProviderRoutingService, never, McpSupportBase>;
 }
 
 const layerOrchestratorMcp = (
@@ -417,6 +419,9 @@ const layerOrchestratorMcp = (
 ): Layer.Layer<OrchestratorMcpService.OrchestratorMcpService, never, McpSupportBase> => {
   let layer: Layer.Layer<OrchestratorMcpService.OrchestratorMcpService, never, McpSupportBase> =
     OrchestratorMcpService.layer;
+  if (overrides.routing !== undefined) {
+    layer = layer.pipe(Layer.provide(overrides.routing));
+  }
   if (overrides.settings !== undefined) {
     layer = layer.pipe(
       Layer.provide(ServerSettings.layerTest(overrides.settings).pipe(Layer.orDie)),
@@ -3892,6 +3897,188 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             ),
           );
         }
+      }),
+  );
+
+  it.effect(
+    "routes inherited delegate_task with omitted target.model away from a 0%-quota parent login onto a healthy sibling login",
+    () =>
+      Effect.gen(function* () {
+        const agyDriver = ProviderDriverKind.make("antigravity");
+        const agyH22Id = ProviderInstanceId.make("antigravity_2");
+        const agySlId = ProviderInstanceId.make("antigravity_sl");
+        yield* TestClock.adjust("2 minutes");
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const checkedAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs - 15_000));
+        const futureFiveHourReset = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 4 * 3_600_000));
+        const futureWeeklyReset = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 4 * 86_400_000));
+        const neonModel: ServerProvider["models"][number] = {
+          slug: "gemini-4-neon",
+          name: "Gemini Neon",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                label: "Thinking",
+                type: "select",
+                role: "reasoning",
+                options: [
+                  { id: "medium", label: "Medium" },
+                  { id: "high", label: "High" },
+                ],
+              },
+            ],
+          },
+        };
+        const providers: ReadonlyArray<ServerProvider> = [
+          {
+            ...providerSnapshot({ instanceId: agyH22Id, driver: agyDriver }),
+            models: [neonModel],
+            usageLimits: {
+              checkedAt,
+              windows: [
+                {
+                  id: "gemini-5h",
+                  kind: "session",
+                  familyId: "gemini",
+                  label: "Gemini session",
+                  usedPercent: 100,
+                  resetsAt: futureFiveHourReset,
+                  windowDurationMins: 300,
+                },
+                {
+                  id: "gemini-weekly",
+                  kind: "weekly",
+                  familyId: "gemini",
+                  label: "Gemini weekly",
+                  usedPercent: 81,
+                  resetsAt: futureWeeklyReset,
+                  windowDurationMins: 10_080,
+                },
+              ],
+            },
+          },
+          {
+            ...providerSnapshot({ instanceId: agySlId, driver: agyDriver }),
+            models: [neonModel],
+            usageLimits: {
+              checkedAt,
+              windows: [
+                {
+                  id: "gemini-5h",
+                  kind: "session",
+                  familyId: "gemini",
+                  label: "Gemini session",
+                  usedPercent: 13,
+                  resetsAt: futureFiveHourReset,
+                  windowDurationMins: 300,
+                },
+                {
+                  id: "gemini-weekly",
+                  kind: "weekly",
+                  familyId: "gemini",
+                  label: "Gemini weekly",
+                  usedPercent: 8,
+                  resetsAt: futureWeeklyReset,
+                  windowDurationMins: 10_080,
+                },
+              ],
+            },
+          },
+        ];
+        const parentModelSelection: ModelSelection = {
+          instanceId: agyH22Id,
+          model: "gemini-4-neon",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        };
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          driver: agyDriver,
+          providerInstanceId: agySlId,
+          childThreadId,
+          prompt: "Audit the diff.",
+          model: "gemini-4-neon",
+          status: "running",
+        });
+        const routingSettings = {
+          providerInstances: {
+            [agyH22Id]: { driver: agyDriver, enabled: true },
+            [agySlId]: { driver: agyDriver, enabled: true },
+          },
+        };
+        const routingLayer = ProviderRouting.makeLayer({
+          localAccountsConfigPath: "/nonexistent/llm-accounts.json",
+          disableBackgroundReconcile: true,
+          disableCreditProbing: true,
+        }).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              ServerSettings.layerTest(routingSettings).pipe(Layer.orDie),
+              ProviderRegistryMock.layer(providers),
+            ),
+          ),
+        );
+        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+        let delegated = false;
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.delegateTask(scope, {
+            task: "Audit the diff.",
+            mode: "async",
+            clientRequestId: "delegate-inherited-quota-failover",
+          });
+          assert.equal(result.status, "running");
+          const commands = yield* Ref.get(dispatched);
+          assert.lengthOf(commands, 1);
+          const request = commands[0] as {
+            readonly type: string;
+            readonly modelSelection: ModelSelection;
+          };
+          assert.equal(request.type, "delegated_task.request");
+          assert.deepEqual(request.modelSelection, {
+            instanceId: agySlId,
+            model: "gemini-4-neon",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          });
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              providers,
+              routing: routingLayer,
+              adapterInstanceIds: [agyH22Id, agySlId],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  hasReceipt: () => Effect.succeed(false),
+                  assertProviderInstanceEnabled: () => Effect.void,
+                  isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                  getThreadRecords: (tid) =>
+                    Effect.succeed(
+                      tid === parentThreadId
+                        ? parentProjection(delegated ? [task] : [], parentModelSelection)
+                        : childProjection,
+                    ),
+                  dispatch: (command) =>
+                    Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                      Effect.andThen(
+                        Effect.sync(() => {
+                          delegated = true;
+                        }),
+                      ),
+                      Effect.as({
+                        sequence: 1,
+                        storedEvents: [subagentUpdatedEvent(1, task)],
+                      }),
+                    ),
+                }),
+            }),
+          ),
+        );
       }),
   );
 

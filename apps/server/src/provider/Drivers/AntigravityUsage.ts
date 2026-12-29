@@ -26,6 +26,7 @@ import * as Semaphore from "effect/Semaphore";
 import { resolveAntigravityInstanceDirectories } from "../antigravityAuthSupport.ts";
 import {
   ANTIGRAVITY_CACHE_FILE_NAME,
+  ANTIGRAVITY_CACHE_VERSION,
   antigravityRateModel,
   decodeAntigravityUsageCache,
   encodeAntigravityUsageCache,
@@ -70,8 +71,17 @@ const make = Effect.gen(function* () {
       Effect.flatMap((raw) => decodeCacheFile(raw)),
       Effect.catchCause(() => Effect.succeed(null)),
       Effect.map((document) => {
-        for (const [canonical, entry] of decodeAntigravityUsageCache(document)) {
+        const decoded = decodeAntigravityUsageCache(document);
+        for (const [canonical, entry] of decoded) {
           cache.databases.set(canonical, entry);
+        }
+        if (
+          decoded.size > 0 &&
+          typeof document === "object" &&
+          document !== null &&
+          (document as { readonly version?: unknown }).version !== ANTIGRAVITY_CACHE_VERSION
+        ) {
+          cache.dirty = true;
         }
       }),
     ),

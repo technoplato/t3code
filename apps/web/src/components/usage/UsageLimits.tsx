@@ -135,7 +135,7 @@ function WindowBar({
   const gt = useGT();
   const m = useMessages();
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
-  const remaining = remainingPercent(window);
+  const remaining = remainingPercent(window, now);
   const displayed = usageLimitDisplayPercent(remaining, showUsed);
   const timeLeft = paceRemainingPercent(window, now);
   const [barRef, paceMark] = usePaceMark(
@@ -256,8 +256,8 @@ export function LimitWindows({
               <span className="truncate text-muted-foreground">{window.label}</span>
               <span className="ms-auto shrink-0 font-medium text-foreground tabular-nums">
                 {showUsed
-                  ? gt`${{ used: usageLimitDisplayPercent(remainingPercent(window), true) }}% used`
-                  : gt`${{ remaining: remainingPercent(window) }}% left`}
+                  ? gt`${{ used: usageLimitDisplayPercent(remainingPercent(window, now), true) }}% used`
+                  : gt`${{ remaining: remainingPercent(window, now) }}% left`}
               </span>
             </span>
             <WindowBar color={color} window={window} now={now} />

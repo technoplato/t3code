@@ -78,6 +78,30 @@ const WINDOWS: Record<
   weekly: { kind: "weekly", label: "Weekly", mins: 7 * 24 * 60 },
 };
 
+function resolveAntigravityBucketFamilyId(bucketId: string, familyLabel: string): string {
+  const prefix = bucketId
+    .match(/^(.+)-(?:5h|weekly)$/i)?.[1]
+    ?.trim()
+    .toLowerCase();
+  if (prefix) return prefix;
+  const normalizedLabel = familyLabel.trim().toLowerCase();
+  if (normalizedLabel === "gemini" || normalizedLabel.startsWith("gemini ")) return "gemini";
+  if (
+    normalizedLabel === "claude and gpt" ||
+    normalizedLabel.includes("claude") ||
+    normalizedLabel.includes("gpt") ||
+    normalizedLabel.includes("third-party")
+  ) {
+    return "3p";
+  }
+  const fallbackPrefix = bucketId
+    .match(/^(.+)-[^-]+$/)?.[1]
+    ?.trim()
+    .toLowerCase();
+  if (fallbackPrefix) return fallbackPrefix;
+  return normalizedLabel.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "antigravity";
+}
+
 /** Maps `agy usage --json` output; groups such as Gemini and Claude/GPT are metered apart. */
 function antigravityUsageOutputToLimits(
   stdout: string,
@@ -115,7 +139,15 @@ function antigravityUsageOutputToLimits(
       },
     };
   }
-  const windows: ServerProviderUsageWindow[] = [];
+  const parsedBuckets: Array<{
+    readonly bucket: typeof UsageBucket.Type;
+    readonly window: (typeof WINDOWS)[string] | undefined;
+    readonly family: string;
+    readonly familyId: string;
+    readonly usedPercent: number;
+    readonly resetsAt: string | undefined;
+  }> = [];
+  const distinctFamilies = new Set<string>();
   for (const group of groups) {
     const name = group.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
     const groupBuckets = group.buckets ?? [];
@@ -132,25 +164,39 @@ function antigravityUsageOutputToLimits(
           : bucket.id.startsWith("3p-")
             ? "Claude and GPT"
             : "Antigravity");
+      const familyId = resolveAntigravityBucketFamilyId(bucket.id, family);
+      distinctFamilies.add(familyId);
       const reset = DateTime.make(bucket.reset_time ?? "");
       // An untouched bucket reports the Unix epoch: its window has not started.
       const resetsAt =
         Option.isSome(reset) && DateTime.toEpochMillis(reset.value) > 0
           ? DateTime.formatIso(reset.value)
           : undefined;
-      windows.push({
-        id: bucket.id,
-        kind: window?.kind ?? "other",
-        label:
-          window && family.toLowerCase() === "gemini"
-            ? window.label
-            : `${family} ${window?.kind ?? (bucket.name?.trim() || "quota")}`,
+      parsedBuckets.push({
+        bucket,
+        window,
+        family,
+        familyId,
         usedPercent: clampPercent((1 - fraction) * 100),
-        ...(resetsAt ? { resetsAt } : {}),
-        ...(window ? { windowDurationMins: window.mins } : {}),
+        resetsAt,
       });
     }
   }
+  const hasMultipleFamilies = distinctFamilies.size > 1;
+  const windows: ServerProviderUsageWindow[] = parsedBuckets.map(
+    ({ bucket, window, family, familyId, usedPercent, resetsAt }) => ({
+      id: bucket.id,
+      kind: window?.kind ?? "other",
+      familyId,
+      label:
+        !hasMultipleFamilies && window && family.toLowerCase() === "gemini"
+          ? window.label
+          : `${family} ${window?.kind ?? (bucket.name?.trim() || "quota")}`,
+      usedPercent,
+      ...(resetsAt ? { resetsAt } : {}),
+      ...(window ? { windowDurationMins: window.mins } : {}),
+    }),
+  );
   return windows.length > 0
     ? { checkedAt, windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), windows) }
     : makeUnavailableUsageLimits({
