@@ -238,38 +238,136 @@ final class T3PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchecked S
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let destinationURL = directory.appendingPathComponent(safeName)
 
+    guard FileManager.default.createFile(atPath: destinationURL.path, contents: nil) else {
+      try? FileManager.default.removeItem(at: directory)
+      throw T3AttachmentPickerError("This video could not be read.")
+    }
+    let fileHandle: FileHandle
+    do {
+      fileHandle = try FileHandle(forWritingTo: destinationURL)
+    } catch {
+      try? FileManager.default.removeItem(at: directory)
+      throw error
+    }
+
     let options = PHAssetResourceRequestOptions()
     options.isNetworkAccessAllowed = true
     options.progressHandler = { progress in onDownload(progress) }
 
+    struct StreamState: @unchecked Sendable {
+      var fileHandle: FileHandle?
+      var bytesWritten: Int64 = 0
+      var requestID: PHAssetResourceDataRequestID?
+      var needsCancel = false
+      var cancelled = false
+      var writeError: (any Error)?
+      var finished = false
+    }
+
     do {
       defer { state.withLockUnchecked { _ = $0.exports.removeValue(forKey: request) } }
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-        let answered = OSAllocatedUnfairLock(initialState: false)
-        let answer: @Sendable (Result<Void, any Error>) -> Void = { result in
-          let first = answered.withLock { done in
-            defer { done = true }
-            return !done
-          }
-          if first { continuation.resume(with: result) }
-        }
+        let stream = OSAllocatedUnfairLock(uncheckedState: StreamState(fileHandle: fileHandle))
         let manager = PHAssetResourceManager.default()
-        let dataRequestID = manager.writeData(
-          for: resource,
-          toFile: destinationURL,
-          options: options
-        ) { error in
-          if let error {
-            answer(.failure(error))
-          } else {
-            answer(.success(()))
+
+        let finish: @Sendable (Result<Void, any Error>) -> Void = { result in
+          let shouldResume = stream.withLockUnchecked { s -> Result<Void, any Error>? in
+            guard !s.finished else { return nil }
+            s.finished = true
+            var closeError: (any Error)?
+            if let handle = s.fileHandle {
+              s.fileHandle = nil
+              do {
+                try handle.close()
+              } catch {
+                closeError = error
+              }
+            }
+            if let writeError = s.writeError {
+              return .failure(writeError)
+            }
+            if s.cancelled {
+              return .failure(CancellationError())
+            }
+            if case .failure = result {
+              return result
+            }
+            if let closeError {
+              return .failure(closeError)
+            }
+            return result
+          }
+          if let shouldResume {
+            continuation.resume(with: shouldResume)
           }
         }
-        let cancel: @Sendable () -> Void = {
-          manager.cancelDataRequest(dataRequestID)
-          answer(.failure(CancellationError()))
+
+        let dataRequestID = manager.requestData(
+          for: resource,
+          options: options,
+          dataReceivedHandler: { chunk in
+            let abort: (error: any Error, requestID: PHAssetResourceDataRequestID?)? =
+              stream.withLockUnchecked { s in
+                guard !s.finished, !s.cancelled, s.writeError == nil, let handle = s.fileHandle else {
+                  return nil
+                }
+                let (nextBytes, overflow) = s.bytesWritten.addingReportingOverflow(Int64(chunk.count))
+                if let maxVideoBytes, maxVideoBytes > 0,
+                  overflow || Double(nextBytes) > maxVideoBytes {
+                  let err = T3AttachmentTooLargeError(
+                    name: safeName,
+                    sizeBytes: overflow ? Int64.max : nextBytes
+                  )
+                  s.writeError = err
+                  s.needsCancel = true
+                  return (err, s.requestID)
+                }
+                do {
+                  try autoreleasepool {
+                    try handle.write(contentsOf: chunk)
+                  }
+                  s.bytesWritten = nextBytes
+                  return nil
+                } catch {
+                  s.writeError = error
+                  s.needsCancel = true
+                  return (error, s.requestID)
+                }
+              }
+            if let abort {
+              if let requestID = abort.requestID {
+                manager.cancelDataRequest(requestID)
+              }
+              finish(.failure(abort.error))
+            }
+          },
+          completionHandler: { error in
+            if let error {
+              finish(.failure(error))
+            } else {
+              finish(.success(()))
+            }
+          }
+        )
+
+        let postStart = stream.withLockUnchecked { s -> (shouldCancel: Bool, alreadyFinished: Bool) in
+          s.requestID = dataRequestID
+          return (s.needsCancel || s.cancelled, s.finished)
         }
-        state.withLockUnchecked { $0.exports[request] = cancel }
+        if postStart.shouldCancel {
+          manager.cancelDataRequest(dataRequestID)
+        }
+        if !postStart.alreadyFinished {
+          let cancel: @Sendable () -> Void = {
+            stream.withLockUnchecked { s in
+              s.cancelled = true
+              s.needsCancel = true
+            }
+            manager.cancelDataRequest(dataRequestID)
+            finish(.failure(CancellationError()))
+          }
+          state.withLockUnchecked { $0.exports[request] = cancel }
+        }
       }
     } catch {
       try? FileManager.default.removeItem(at: directory)
