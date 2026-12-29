@@ -161,6 +161,7 @@ export const MitosisReason = Schema.Literals([
   "composite_mismatch",
   "route_disagreement",
   "constituent_false",
+  "anxiety_gate_blocked",
 ]);
 export type MitosisReason = typeof MitosisReason.Type;
 

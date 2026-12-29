@@ -116,6 +116,7 @@ import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrid
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as OrchestratorMcpService from "./mcp/OrchestratorMcpService.ts";
+import * as AnxietyBridge from "./goldStandard/AnxietyBridge.ts";
 import * as GoldStandardRunner from "./goldStandard/GoldStandardRunner.ts";
 import * as GoldStandardService from "./goldStandard/GoldStandardService.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
@@ -1105,11 +1106,14 @@ const layerMakeRoutes = Layer.mergeAll(
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
       GoldStandardService.layer.pipe(
         Layer.provide(
-          GoldStandardRunner.layer.pipe(
-            Layer.provide(
-              OrchestratorMcpService.layer.pipe(
-                Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
-                Layer.provide(ProjectionStoreV2.layer),
+          Layer.merge(
+            AnxietyBridge.layer.pipe(Layer.provide(ProcessRunner.layer)),
+            GoldStandardRunner.layer.pipe(
+              Layer.provide(
+                OrchestratorMcpService.layer.pipe(
+                  Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+                  Layer.provide(ProjectionStoreV2.layer),
+                ),
               ),
             ),
           ),

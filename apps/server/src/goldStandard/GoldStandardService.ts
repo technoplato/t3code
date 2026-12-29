@@ -53,7 +53,9 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AnxietyBridge from "./AnxietyBridge.ts";
 import * as GoldStandardRunner from "./GoldStandardRunner.ts";
 
 const SealedRunEnvelopeSchema = Schema.Struct({
@@ -217,6 +219,8 @@ export type WitnessThreadLookup = (
 export interface GoldStandardServiceOptions {
   readonly verifyWitnessThread?: WitnessThreadLookup | undefined;
   readonly runner?: GoldStandardRunner.GoldStandardRunnerShape | undefined;
+  readonly anxiety?: AnxietyBridge.AnxietyBridgeShape | undefined;
+  readonly workspaceRoot?: string | undefined;
   readonly maxReceiptLagSeconds?: number | undefined;
   /** Explicit override for unit tests; production derives exclusively from ServerSettings.goldStandardEnabled. */
   readonly enabled?: boolean | undefined;
@@ -352,12 +356,132 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const runnerOption = yield* Effect.serviceOption(GoldStandardRunner.GoldStandardRunner);
+  const anxietyOption = yield* Effect.serviceOption(AnxietyBridge.AnxietyBridge);
   const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const configOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const threadManagementOption = yield* Effect.serviceOption(
+    ThreadManagementService.ThreadManagementService,
+  );
   const runner = options?.runner ?? Option.getOrUndefined(runnerOption);
+  const anxiety = options?.anxiety ?? Option.getOrUndefined(anxietyOption);
+  const defaultWorkspaceRoot =
+    options?.workspaceRoot ??
+    Option.match(configOption, {
+      onNone: () => process.cwd(),
+      onSome: (cfg) => cfg.cwd,
+    });
   const maxReceiptLagSeconds = Math.max(
     1,
     options?.maxReceiptLagSeconds ?? DEFAULT_MAX_RECEIPT_LAG_SECONDS,
   );
+
+  const resolveWorkspaceRoot = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (options?.workspaceRoot !== undefined) return options.workspaceRoot;
+    if (Option.isSome(threadManagementOption)) {
+      const projection = yield* threadManagementOption.value
+        .getThreadProjection(threadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (projection?.thread.worktreePath) {
+        return projection.thread.worktreePath;
+      }
+    }
+    return defaultWorkspaceRoot;
+  });
+
+  const projectSlugForWorkspace = (workspaceRoot: string): string =>
+    path
+      .basename(workspaceRoot)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "_") || "t3code";
+
+  const buildAnxietyGateInput = (
+    run: GoldStandardRunState,
+    workspaceRoot: string,
+    extras?: {
+      readonly summary?: string | undefined;
+      readonly candidateSha256?: string | undefined;
+      readonly side1Inputs?: ReadonlyArray<string> | undefined;
+      readonly side2Inputs?: ReadonlyArray<string> | undefined;
+    },
+  ): AnxietyBridge.AnxietyGateInput => ({
+    runId: run.runId,
+    threadId: run.threadId,
+    workspaceRoot,
+    rootClaim: run.cells[run.rootCellId]?.claim ?? run.runId,
+    ...(extras?.summary !== undefined ? { summary: extras.summary } : {}),
+    ...(run.source !== null
+      ? {
+          source: {
+            sourceDigest: run.source.sourceDigest,
+            messages: run.source.messages.map((m) => ({ text: m.text })),
+          },
+        }
+      : {}),
+    ideas: run.ideas.map((idea) => ({ id: idea.id, quote: idea.quote })),
+    ...(extras?.candidateSha256 !== undefined ? { candidateSha256: extras.candidateSha256 } : {}),
+    ...(extras?.side1Inputs !== undefined ? { side1Inputs: extras.side1Inputs } : {}),
+    ...(extras?.side2Inputs !== undefined ? { side2Inputs: extras.side2Inputs } : {}),
+  });
+
+  /** Collects Anxiety's side-1 plan/sketch/intake/evaluate artifact paths directly from receipts (survives restart). */
+  const collectAnxietySide1Paths = (run: GoldStandardRunState): ReadonlyArray<string> => [
+    ...new Set(
+      run.receipts
+        .filter(
+          (receipt) =>
+            receipt.eventKind === "external" &&
+            (receipt.label.startsWith("anxiety:intake:") ||
+              receipt.label.startsWith("anxiety:understand:") ||
+              receipt.label.startsWith("anxiety:sketches:") ||
+              receipt.label.startsWith("anxiety:evaluate:")),
+        )
+        .map((receipt) => receipt.pathOrUri),
+    ),
+  ];
+
+  const isAnxietyBlocking = (res: AnxietyBridge.AnxietyGateResult | null): boolean =>
+    res !== null &&
+    (res.exitCode === 2 ||
+      res.exitCode === 3 ||
+      res.verdict?.verdict === "block" ||
+      res.verdict?.verdict === "mitosis");
+
+  const isAnxietyAuditFailed = (res: AnxietyBridge.AnxietyGateResult | null): boolean =>
+    res !== null && (res.exitCode === 2 || res.exitCode === 4 || res.verdict?.verdict === "block");
+
+  const taxonomyForMitosisReason = (
+    reason: string,
+    anxietyResult: AnxietyBridge.AnxietyGateResult | null,
+  ): string => {
+    const checkTaxonomy = anxietyResult?.verdict?.activeChecks[0]?.taxonomy_id;
+    if (reason === "anxiety_gate_blocked" && checkTaxonomy) {
+      return checkTaxonomy;
+    }
+    if (reason === "constituent_false" || reason === "route_disagreement") {
+      return "F3.1";
+    }
+    if (reason === "calibration_failed" || reason === "composite_mismatch") {
+      return "F6.1";
+    }
+    return "F8.1";
+  };
+
+  const formatAnxietyViolations = (
+    res: AnxietyBridge.AnxietyGateResult,
+    fallback: string,
+  ): ReadonlyArray<string> => {
+    const explicit = res.verdict?.violations.filter((v) => v.trim().length > 0) ?? [];
+    if (explicit.length > 0) return explicit;
+    if (res.errorMessage && res.errorMessage.trim().length > 0) {
+      return [res.errorMessage.trim()];
+    }
+    const regime = res.verdict?.thermostat.regime;
+    const action = res.verdict?.thermostat.recommended_action;
+    if (regime || action) {
+      return [`${fallback} (regime=${regime ?? "unknown"}, action=${action ?? "block"})`];
+    }
+    return [fallback];
+  };
 
   // On by default unless server setting `goldStandardEnabled` is explicitly false.
   const isGoldStandardEnabled =
@@ -765,6 +889,13 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
       return state;
     }
     const reopened = reopenCellsForSourceChange(state, refreshed, captureStartedAt);
+    if (
+      anxiety !== undefined &&
+      state.source !== null &&
+      refreshed.sourceDigest !== state.source.sourceDigest
+    ) {
+      yield* anxiety.reopenRun(state.runId, "source_changed").pipe(Effect.ignore);
+    }
     return yield* appendReceipt(reopened, {
       eventKind: "source_changed",
       label: `Source updated (${refreshed.messages.length} human msgs, ${refreshed.recordingSlices.length} slices)`,
@@ -1027,6 +1158,19 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             capturedAt: stepStartedAt,
             enforceLagOnAppend: false,
           });
+          if (anxiety !== undefined) {
+            const workspaceRoot = yield* resolveWorkspaceRoot(threadId);
+            const intakeResult = yield* anxiety.runGate(
+              "intake",
+              buildAnxietyGateInput(run, workspaceRoot),
+            );
+            const intakeArtifacts = intakeResult?.verdict?.externalArtifacts ?? [];
+            if (intakeArtifacts.length > 0) {
+              run = yield* appendExternalArtifacts(run, intakeArtifacts).pipe(
+                Effect.orElseSucceed(() => run),
+              );
+            }
+          }
           yield* persist(run);
           return {
             run,
@@ -1047,7 +1191,29 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           const stepStartedAt = yield* nowIso;
           const existing = yield* loadAuthorizedRun(scope, input.runId);
           const refreshed = yield* refreshRunSource(activeRunner, existing, input.recordingRefs);
-          const scoutReports = yield* activeRunner.runFastScouts(scope, refreshed);
+          const sourceChanged =
+            existing.source !== null &&
+            refreshed.source !== null &&
+            existing.source.sourceDigest !== refreshed.source.sourceDigest;
+          const shouldRunAnxietyUnderstand =
+            anxiety !== undefined && (existing.readings.length === 0 || sourceChanged);
+          const workspaceRoot = shouldRunAnxietyUnderstand
+            ? yield* resolveWorkspaceRoot(refreshed.threadId)
+            : defaultWorkspaceRoot;
+          const [scoutReports, anxietyUnderstand] = yield* Effect.all(
+            [
+              activeRunner.runFastScouts(scope, refreshed),
+              shouldRunAnxietyUnderstand
+                ? anxiety.runGate(
+                    "understand",
+                    buildAnxietyGateInput(refreshed, workspaceRoot, {
+                      summary: input.summary,
+                    }),
+                  )
+                : Effect.succeed(null),
+            ],
+            { concurrency: "unbounded" },
+          );
           const now = yield* nowIso;
           const recorded = recordUnderstandingReading(refreshed, {
             scoutReports,
@@ -1058,6 +1224,12 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             return yield* formatMutationError(recorded.error);
           }
           let run = applyIdeas(recorded.value.state, input.ideas, now);
+          const understandArtifacts = anxietyUnderstand?.verdict?.externalArtifacts ?? [];
+          if (understandArtifacts.length > 0) {
+            run = yield* appendExternalArtifacts(run, understandArtifacts).pipe(
+              Effect.orElseSucceed(() => run),
+            );
+          }
           run = yield* appendReceipt(run, {
             eventKind: "understand",
             label: `Understanding reading #${recorded.value.reading.readingIndex} (${scoutReports.length} scouts, ${recorded.value.reading.elapsedMs}ms)`,
@@ -1162,13 +1334,31 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           }
           yield* persist(began.value.state);
 
-          const routes = yield* activeRunner.runTriRouteJudges(
-            scope,
-            began.value.state,
-            cell,
-            trimmedSummary,
-            input.evidencePaths ?? [],
-            candidateSha256,
+          const workspaceRoot =
+            anxiety !== undefined
+              ? yield* resolveWorkspaceRoot(began.value.state.threadId)
+              : defaultWorkspaceRoot;
+          const [routes, anxietyEval] = yield* Effect.all(
+            [
+              activeRunner.runTriRouteJudges(
+                scope,
+                began.value.state,
+                cell,
+                trimmedSummary,
+                input.evidencePaths ?? [],
+                candidateSha256,
+              ),
+              anxiety !== undefined
+                ? anxiety.runGate(
+                    "evaluate",
+                    buildAnxietyGateInput(began.value.state, workspaceRoot, {
+                      summary: trimmedSummary,
+                      candidateSha256,
+                    }),
+                  )
+                : Effect.succeed(null),
+            ],
+            { concurrency: "unbounded" },
           );
           yield* verifyRouteWitnesses(
             began.value.state.threadId,
@@ -1176,7 +1366,13 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             input.verifyWitnessThread,
           );
           const now = yield* nowIso;
-          const prepared = applyIdeas(began.value.state, input.ideas, now);
+          let prepared = applyIdeas(began.value.state, input.ideas, now);
+          const evalArtifacts = anxietyEval?.verdict?.externalArtifacts ?? [];
+          if (evalArtifacts.length > 0) {
+            prepared = yield* appendExternalArtifacts(prepared, evalArtifacts).pipe(
+              Effect.orElseSucceed(() => prepared),
+            );
+          }
           const result = finalizeCellEvaluationAttempt(prepared, {
             cellId: input.cellId,
             attemptNumber: began.value.attemptNumber,
@@ -1193,17 +1389,73 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           if (!result.ok) {
             return yield* formatMutationError(result.error);
           }
-          const withReceipt = yield* appendReceipt(result.value.state, {
+          let finalState = result.value.state;
+          let finalVerdict = result.value.verdict;
+          if (isAnxietyBlocking(anxietyEval) && anxietyEval !== null) {
+            const violations = formatAnxietyViolations(
+              anxietyEval,
+              "Anxiety evaluate gate blocked verification",
+            );
+            const existingRoutes =
+              finalVerdict._tag === "MitosisRequired" ? finalVerdict.failingRoutes : [];
+            const forcedVerdict: TriRouteDecisionVerdict = {
+              _tag: "MitosisRequired",
+              reason: "anxiety_gate_blocked",
+              failingRoutes: [...new Set([...existingRoutes, "anxiety:main-screen"])],
+              detail:
+                finalVerdict._tag === "MitosisRequired"
+                  ? `${finalVerdict.detail} | Anxiety gate: ${violations.join("; ")}`
+                  : `Anxiety gate blocked evaluation: ${violations.join("; ")}`,
+            };
+            const targetCell = finalState.cells[input.cellId];
+            if (targetCell !== undefined) {
+              const updatedHistory = targetCell.history.map((attempt) =>
+                attempt.attemptNumber === began.value.attemptNumber
+                  ? { ...attempt, verdict: forcedVerdict }
+                  : attempt,
+              );
+              finalState = {
+                ...finalState,
+                phase: "decomposing",
+                cells: {
+                  ...finalState.cells,
+                  [input.cellId]: {
+                    ...targetCell,
+                    status: "mitosis",
+                    decision: forcedVerdict,
+                    history: updatedHistory,
+                  },
+                },
+                metaAudit: null,
+                updatedAt: now,
+              };
+            }
+            finalVerdict = forcedVerdict;
+          }
+          if (anxiety !== undefined && finalVerdict._tag === "MitosisRequired") {
+            yield* anxiety
+              .recordFailure({
+                scope: "project",
+                key: projectSlugForWorkspace(workspaceRoot),
+                taxonomy: taxonomyForMitosisReason(finalVerdict.reason, anxietyEval),
+                title: `Gold Standard mitosis on ${input.cellId} (${finalVerdict.reason})`,
+                cause: finalVerdict.detail,
+                fix: "Decompose failing cell into >= 2 smaller sub-claims and verify every requirement against source.",
+                link: `t3-thread://v2/${scope.environmentId}/${finalState.threadId}`,
+              })
+              .pipe(Effect.ignore);
+          }
+          const withReceipt = yield* appendReceipt(finalState, {
             eventKind: "evaluate",
-            label: `Evaluated ${input.cellId}: ${result.value.verdict._tag}`,
-            payload: { cellId: input.cellId, verdict: result.value.verdict, candidateSha256 },
+            label: `Evaluated ${input.cellId}: ${finalVerdict._tag}`,
+            payload: { cellId: input.cellId, verdict: finalVerdict, candidateSha256 },
             capturedAt: stepStartedAt,
             enforceLagOnAppend: false,
           });
           yield* persist(withReceipt);
           return {
             run: withReceipt,
-            verdict: result.value.verdict,
+            verdict: finalVerdict,
             summary: summarizeGoldStandardRun(withReceipt),
           };
         }),
@@ -1228,6 +1480,9 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           });
           if (!result.ok) {
             return yield* formatMutationError(result.error);
+          }
+          if (anxiety !== undefined) {
+            yield* anxiety.markMitosis(input.runId, result.value.childIds).pipe(Effect.ignore);
           }
           const withReceipt = yield* appendReceipt(result.value.state, {
             eventKind: "decompose",
@@ -1349,13 +1604,31 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           }
           yield* persist(began.value.state);
 
-          const routes = yield* activeRunner.runTriRouteJudges(
-            scope,
-            began.value.state,
-            parent,
-            trimmedSummary,
-            input.evidencePaths ?? [],
-            candidateSha256,
+          const workspaceRoot =
+            anxiety !== undefined
+              ? yield* resolveWorkspaceRoot(began.value.state.threadId)
+              : defaultWorkspaceRoot;
+          const [routes, anxietyEval] = yield* Effect.all(
+            [
+              activeRunner.runTriRouteJudges(
+                scope,
+                began.value.state,
+                parent,
+                trimmedSummary,
+                input.evidencePaths ?? [],
+                candidateSha256,
+              ),
+              anxiety !== undefined
+                ? anxiety.runGate(
+                    "evaluate",
+                    buildAnxietyGateInput(began.value.state, workspaceRoot, {
+                      summary: trimmedSummary,
+                      candidateSha256,
+                    }),
+                  )
+                : Effect.succeed(null),
+            ],
+            { concurrency: "unbounded" },
           );
           yield* verifyRouteWitnesses(
             began.value.state.threadId,
@@ -1363,7 +1636,13 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             input.verifyWitnessThread,
           );
           const now = yield* nowIso;
-          const prepared = applyIdeas(began.value.state, input.ideas, now);
+          let prepared = applyIdeas(began.value.state, input.ideas, now);
+          const evalArtifacts = anxietyEval?.verdict?.externalArtifacts ?? [];
+          if (evalArtifacts.length > 0) {
+            prepared = yield* appendExternalArtifacts(prepared, evalArtifacts).pipe(
+              Effect.orElseSucceed(() => prepared),
+            );
+          }
           const result = finalizeCellEvaluationAttempt(prepared, {
             cellId: input.cellId,
             attemptNumber: began.value.attemptNumber,
@@ -1381,17 +1660,73 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           if (!result.ok) {
             return yield* formatMutationError(result.error);
           }
-          const withReceipt = yield* appendReceipt(result.value.state, {
+          let finalState = result.value.state;
+          let finalVerdict = result.value.verdict;
+          if (isAnxietyBlocking(anxietyEval) && anxietyEval !== null) {
+            const violations = formatAnxietyViolations(
+              anxietyEval,
+              "Anxiety recompose gate blocked verification",
+            );
+            const existingRoutes =
+              finalVerdict._tag === "MitosisRequired" ? finalVerdict.failingRoutes : [];
+            const forcedVerdict: TriRouteDecisionVerdict = {
+              _tag: "MitosisRequired",
+              reason: "anxiety_gate_blocked",
+              failingRoutes: [...new Set([...existingRoutes, "anxiety:main-screen"])],
+              detail:
+                finalVerdict._tag === "MitosisRequired"
+                  ? `${finalVerdict.detail} | Anxiety gate: ${violations.join("; ")}`
+                  : `Anxiety gate blocked recomposition: ${violations.join("; ")}`,
+            };
+            const targetCell = finalState.cells[input.cellId];
+            if (targetCell !== undefined) {
+              const updatedHistory = targetCell.history.map((attempt) =>
+                attempt.attemptNumber === began.value.attemptNumber
+                  ? { ...attempt, verdict: forcedVerdict }
+                  : attempt,
+              );
+              finalState = {
+                ...finalState,
+                phase: "decomposing",
+                cells: {
+                  ...finalState.cells,
+                  [input.cellId]: {
+                    ...targetCell,
+                    status: "mitosis",
+                    decision: forcedVerdict,
+                    history: updatedHistory,
+                  },
+                },
+                metaAudit: null,
+                updatedAt: now,
+              };
+            }
+            finalVerdict = forcedVerdict;
+          }
+          if (anxiety !== undefined && finalVerdict._tag === "MitosisRequired") {
+            yield* anxiety
+              .recordFailure({
+                scope: "project",
+                key: projectSlugForWorkspace(workspaceRoot),
+                taxonomy: taxonomyForMitosisReason(finalVerdict.reason, anxietyEval),
+                title: `Gold Standard recompose mitosis on ${input.cellId} (${finalVerdict.reason})`,
+                cause: finalVerdict.detail,
+                fix: "Decompose and re-verify child cells before recomposing.",
+                link: `t3-thread://v2/${scope.environmentId}/${finalState.threadId}`,
+              })
+              .pipe(Effect.ignore);
+          }
+          const withReceipt = yield* appendReceipt(finalState, {
             eventKind: "recompose",
-            label: `Recomposed ${input.cellId}: ${result.value.verdict._tag}`,
-            payload: { cellId: input.cellId, verdict: result.value.verdict, candidateSha256 },
+            label: `Recomposed ${input.cellId}: ${finalVerdict._tag}`,
+            payload: { cellId: input.cellId, verdict: finalVerdict, candidateSha256 },
             capturedAt: stepStartedAt,
             enforceLagOnAppend: false,
           });
           yield* persist(withReceipt);
           return {
             run: withReceipt,
-            verdict: result.value.verdict,
+            verdict: finalVerdict,
             summary: summarizeGoldStandardRun(withReceipt),
           };
         }),
@@ -1427,6 +1762,10 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
 
           const side1Inputs = input.side1Inputs ?? [];
           const side2Inputs = input.side2Inputs ?? [];
+          // Strict side1/side2 isolation law: Anxiety's intake/understand/sketches/evaluate files
+          // belong strictly to side1Inputs (never side2Inputs).
+          const anxietySide1Paths = collectAnxietySide1Paths(prepared);
+          const effectiveSide1Inputs = [...new Set([...side1Inputs, ...anxietySide1Paths])];
 
           // F8: Declared side1Inputs / side2Inputs cannot be invented nonexistent paths.
           const missingSidePaths: Array<string> = [];
@@ -1438,7 +1777,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           const runnerAudit = yield* activeRunner.auditChildThreadsAndMetaJudge(
             scope,
             prepared,
-            side1Inputs,
+            effectiveSide1Inputs,
             side2Inputs,
           );
 
@@ -1449,7 +1788,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             );
 
           const rawIsolation = verifyAuditIsolation({
-            side1Inputs,
+            side1Inputs: effectiveSide1Inputs,
             side2Inputs,
             side1Tiers: runnerAudit.side1Tiers,
             side2Tiers: runnerAudit.side2Tiers,
@@ -1479,24 +1818,85 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             maxAllowedLagSeconds: maxReceiptLagSeconds,
             now,
           });
-          const withReceipt = yield* appendReceipt(outcome.state, {
+
+          const workspaceRoot =
+            anxiety !== undefined
+              ? yield* resolveWorkspaceRoot(prepared.threadId)
+              : defaultWorkspaceRoot;
+          const anxietyAudit =
+            anxiety !== undefined
+              ? yield* anxiety.runGate(
+                  "audit",
+                  buildAnxietyGateInput(prepared, workspaceRoot, {
+                    side1Inputs: [
+                      ...new Set([...effectiveSide1Inputs, ...runnerAudit.childSide1Paths]),
+                    ],
+                    side2Inputs: [...new Set([...side2Inputs, ...runnerAudit.childSide2Paths])],
+                  }),
+                )
+              : null;
+
+          let finalReport = outcome.report;
+          let finalPhase = outcome.state.phase;
+          let finalHistory = outcome.state.metaAuditHistory;
+          let finalFailedDigest = outcome.state.lastFailedAuditTargetDigest;
+
+          if (isAnxietyAuditFailed(anxietyAudit) && anxietyAudit !== null) {
+            const anxietyViolations = formatAnxietyViolations(
+              anxietyAudit,
+              "Anxiety audit gate blocked verification",
+            );
+            finalReport = {
+              ...outcome.report,
+              passed: false,
+              violations: [...new Set([...outcome.report.violations, ...anxietyViolations])],
+            };
+            finalPhase = "meta_auditing";
+            finalHistory = [...outcome.state.metaAuditHistory.slice(0, -1), finalReport];
+            finalFailedDigest = targetDigest;
+          }
+
+          if (anxiety !== undefined && !finalReport.passed) {
+            yield* anxiety
+              .recordFailure({
+                scope: "project",
+                key: projectSlugForWorkspace(workspaceRoot),
+                taxonomy: "F6.1",
+                title: `Gold Standard meta-audit failed on ${prepared.runId}`,
+                cause: finalReport.violations.slice(0, 3).join("; ") || "Meta-audit failed",
+                fix: "Resolve every reported audit violation before re-auditing.",
+                link: `t3-thread://v2/${scope.environmentId}/${prepared.threadId}`,
+              })
+              .pipe(Effect.ignore);
+          }
+
+          // Append audit.json strictly AFTER verifyAuditIsolation completes.
+          let stateAfterAudit = outcome.state;
+          const auditArtifacts = anxietyAudit?.verdict?.externalArtifacts ?? [];
+          if (auditArtifacts.length > 0 && !isAnxietyAuditFailed(anxietyAudit)) {
+            stateAfterAudit = yield* appendExternalArtifacts(stateAfterAudit, auditArtifacts).pipe(
+              Effect.orElseSucceed(() => stateAfterAudit),
+            );
+          }
+
+          const withReceipt = yield* appendReceipt(stateAfterAudit, {
             eventKind: "audit",
-            label: `Meta-audit ${outcome.report.passed ? "PASSED" : "FAILED"} (${outcome.report.violations.length} violations)`,
-            payload: outcome.report,
+            label: `Meta-audit ${finalReport.passed ? "PASSED" : "FAILED"} (${finalReport.violations.length} violations)`,
+            payload: finalReport,
             capturedAt: stepStartedAt,
             enforceLagOnAppend: false,
           });
           const finalized = {
             ...withReceipt,
-            phase: outcome.state.phase,
-            metaAudit: outcome.report,
-            metaAuditHistory: outcome.state.metaAuditHistory,
-            lastFailedAuditTargetDigest: outcome.state.lastFailedAuditTargetDigest,
+            phase: finalPhase,
+            metaAudit: finalReport,
+            metaAuditHistory: finalHistory,
+            lastFailedAuditTargetDigest: finalFailedDigest,
           };
           yield* persist(finalized);
           return {
             run: finalized,
-            report: outcome.report,
+            report: finalReport,
             summary: summarizeGoldStandardRun(finalized),
           };
         }),
