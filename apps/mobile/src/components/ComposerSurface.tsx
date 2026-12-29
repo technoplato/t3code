@@ -50,6 +50,7 @@ export interface CompactComposerEditorOptions {
   readonly forceExpanded?: boolean;
   readonly forceCollapsed?: boolean;
   readonly middleInset?: number;
+  readonly maxLines?: number;
 }
 
 export function useCompactComposerEditor(
@@ -77,6 +78,7 @@ export function useCompactComposerEditor(
     forceExpanded: options?.forceExpanded,
     forceCollapsed: options?.forceCollapsed,
     middleInset: options?.middleInset,
+    maxLines: options?.maxLines,
   });
   const {
     editorHeight: height,
@@ -163,7 +165,8 @@ export function useCompactComposerEditor(
     editorProps: {
       singleLineCentered: !isExpanded,
       scrollEnabled:
-        Platform.OS === "android" || (valueLength > 0 && contentHeight >= text.lineHeight * 4),
+        Platform.OS === "android" ||
+        (valueLength > 0 && contentHeight >= text.lineHeight * Math.max(1, options?.maxLines ?? 4)),
       contentInsetVertical: inset,
       onContentSizeChange: (size: { width: number; height: number }) => {
         setContentSize(size);

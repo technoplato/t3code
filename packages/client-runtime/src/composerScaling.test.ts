@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  LARGE_TEXT_AUTO_HIDE_SCALE,
+  resolveDesktopComposerResting,
+  resolveMobileComposerTypography,
+  resolveWebComposerScale,
+  shouldHideMobileComposerUntilNeeded,
+} from "./composerScaling.ts";
+
+describe("resolveWebComposerScale", () => {
+  it("keeps full scale when active at 1x zoom and default font size", () => {
+    expect(
+      resolveWebComposerScale({
+        windowZoomFactor: 1,
+        interfaceFontSize: 16,
+        viewportHeight: 900,
+        resting: false,
+      }),
+    ).toEqual({
+      chromeScale: 1,
+      effectiveScale: 1,
+      isLargeScale: false,
+    });
+  });
+
+  it("scales slightly smaller at rest even at default 1x zoom", () => {
+    const resting = resolveWebComposerScale({
+      windowZoomFactor: 1,
+      interfaceFontSize: 16,
+      viewportHeight: 900,
+      resting: true,
+    });
+    expect(resting.chromeScale).toBeLessThan(1);
+    expect(resting.chromeScale).toBeGreaterThanOrEqual(0.9);
+    expect(resting.isLargeScale).toBe(false);
+  });
+
+  it("dampens composer chrome when Electron zoom or interface font size is scaled large", () => {
+    const zoomedExpanded = resolveWebComposerScale({
+      windowZoomFactor: 1.728,
+      interfaceFontSize: 16,
+      viewportHeight: 580,
+      resting: false,
+    });
+    const zoomedResting = resolveWebComposerScale({
+      windowZoomFactor: 1.728,
+      interfaceFontSize: 16,
+      viewportHeight: 580,
+      resting: true,
+    });
+    expect(zoomedExpanded.isLargeScale).toBe(true);
+    expect(zoomedExpanded.chromeScale).toBeLessThan(0.76);
+    expect(zoomedExpanded.chromeScale).toBeGreaterThan(0.65);
+    expect(zoomedResting.chromeScale).toBeLessThan(zoomedExpanded.chromeScale);
+    // Physical rendered size (zoom * chromeScale) still grows moderately for readability.
+    expect(1.728 * zoomedExpanded.chromeScale).toBeGreaterThan(1.1);
+    expect(1.728 * zoomedExpanded.chromeScale).toBeLessThan(1.35);
+  });
+
+  it("responds to short browser-zoomed viewports even without a desktop zoom bridge", () => {
+    const shortViewport = resolveWebComposerScale({
+      windowZoomFactor: 1,
+      interfaceFontSize: 16,
+      viewportHeight: 420,
+      resting: false,
+    });
+    expect(shortViewport.isLargeScale).toBe(true);
+    expect(shortViewport.chromeScale).toBeLessThan(0.85);
+  });
+
+  it("clamps extreme zoom levels so controls never become unreadable", () => {
+    const extreme = resolveWebComposerScale({
+      windowZoomFactor: 4,
+      interfaceFontSize: 20,
+      viewportHeight: 280,
+      resting: true,
+    });
+    expect(extreme.chromeScale).toBeGreaterThanOrEqual(0.58);
+  });
+});
+
+describe("resolveDesktopComposerResting", () => {
+  const base = {
+    isCoarsePointer: false,
+    isDraftHeroState: false,
+    isHovered: false,
+    hasActiveUserFocus: false,
+    hasContent: false,
+    hasOpenSurface: false,
+  };
+
+  it("rests compact on desktop when empty and idle", () => {
+    expect(resolveDesktopComposerResting(base)).toBe(true);
+  });
+
+  it("animates up on hover, active user focus, draft content, or open surface", () => {
+    expect(resolveDesktopComposerResting({ ...base, isHovered: true })).toBe(false);
+    expect(resolveDesktopComposerResting({ ...base, hasActiveUserFocus: true })).toBe(false);
+    expect(resolveDesktopComposerResting({ ...base, hasContent: true })).toBe(false);
+    expect(resolveDesktopComposerResting({ ...base, hasOpenSurface: true })).toBe(false);
+    expect(resolveDesktopComposerResting({ ...base, isDraftHeroState: true })).toBe(false);
+    expect(resolveDesktopComposerResting({ ...base, isCoarsePointer: true })).toBe(false);
+  });
+});
+
+describe("resolveMobileComposerTypography", () => {
+  it("preserves standard 16pt/23pt metrics at default scale", () => {
+    expect(
+      resolveMobileComposerTypography({
+        baseFontSize: 16,
+        fontScale: 1,
+        os: "ios",
+      }),
+    ).toEqual({
+      effectiveTextScale: 1,
+      isLargeTextScale: false,
+      fontSize: 16,
+      lineHeight: 23,
+      visualLineHeight: 23,
+      maxLines: 4,
+    });
+  });
+
+  it("dampens huge Dynamic Type + baseFontSize scaling and limits visible lines", () => {
+    const largeIos = resolveMobileComposerTypography({
+      baseFontSize: 22,
+      fontScale: 1.5,
+      os: "ios",
+    });
+    expect(largeIos.isLargeTextScale).toBe(true);
+    expect(largeIos.effectiveTextScale).toBeGreaterThan(2);
+    expect(largeIos.fontSize).toBeLessThan(26);
+    expect(largeIos.fontSize).toBeGreaterThan(20);
+    expect(largeIos.maxLines).toBe(2);
+  });
+
+  it("compensates for Android sp scaling so visual size matches iOS", () => {
+    const ios = resolveMobileComposerTypography({
+      baseFontSize: 20,
+      fontScale: 1.5,
+      os: "ios",
+    });
+    const android = resolveMobileComposerTypography({
+      baseFontSize: 20,
+      fontScale: 1.5,
+      os: "android",
+    });
+    expect(android.visualLineHeight).toBe(ios.visualLineHeight);
+    expect(android.fontSize * 1.5).toBeCloseTo(ios.fontSize, 0);
+  });
+});
+
+describe("shouldHideMobileComposerUntilNeeded", () => {
+  const readingLargeText = {
+    effectiveTextScale: LARGE_TEXT_AUTO_HIDE_SCALE,
+    viewportHeight: 844,
+    summoned: false,
+    focused: false,
+    hasDraftContent: false,
+    dictationActive: false,
+    hasActivePromptOrNotice: false,
+    isEmptyOrDraftThread: false,
+  };
+
+  it("stays visible at standard text sizes", () => {
+    expect(
+      shouldHideMobileComposerUntilNeeded({
+        ...readingLargeText,
+        effectiveTextScale: 1,
+      }),
+    ).toBe(false);
+  });
+
+  it("hides into the compact trigger while reading at large text scale", () => {
+    expect(shouldHideMobileComposerUntilNeeded(readingLargeText)).toBe(true);
+  });
+
+  it("shows the full composer whenever summoned, focused, editing, dictating, or on an empty/draft thread", () => {
+    expect(shouldHideMobileComposerUntilNeeded({ ...readingLargeText, summoned: true })).toBe(
+      false,
+    );
+    expect(shouldHideMobileComposerUntilNeeded({ ...readingLargeText, focused: true })).toBe(false);
+    expect(
+      shouldHideMobileComposerUntilNeeded({ ...readingLargeText, hasDraftContent: true }),
+    ).toBe(false);
+    expect(
+      shouldHideMobileComposerUntilNeeded({ ...readingLargeText, dictationActive: true }),
+    ).toBe(false);
+    expect(
+      shouldHideMobileComposerUntilNeeded({ ...readingLargeText, hasActivePromptOrNotice: true }),
+    ).toBe(false);
+    expect(
+      shouldHideMobileComposerUntilNeeded({ ...readingLargeText, isEmptyOrDraftThread: true }),
+    ).toBe(false);
+  });
+});

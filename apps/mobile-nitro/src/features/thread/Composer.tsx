@@ -210,7 +210,11 @@ import {
 } from "./sendPresentation.ts";
 import { resolveComposerSendPresentation } from "./sendPresentation.ts";
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
-import { useThreadContentInsets } from "./embedWidth.ts";
+import {
+  resolveMobileComposerTypography,
+  shouldHideMobileComposerUntilNeeded,
+} from "@t3tools/client-runtime/composer-scaling";
+import { useScreenSize, useThreadContentInsets } from "./embedWidth.ts";
 import { PendingUserInputCard, StopOverlay } from "./RequestCards.tsx";
 import { useBarLineBeside } from "../../ui/bottomInsets.ts";
 
@@ -218,12 +222,9 @@ import { useBarLineBeside } from "../../ui/bottomInsets.ts";
 const BUTTON = 44;
 // About six lines before the draft scrolls inside the composer.
 const MAX_INPUT_HEIGHT = 140;
-// apps/mobile's body role; the inset centres one line on the 44 pt buttons.
+// apps/mobile's body role; dampened at large text scales so the composer never crowds the screen.
 const FONT_SIZE = 16;
 const LINE_HEIGHT = 23;
-const TEXT_INSET = (BUTTON - LINE_HEIGHT) / 2;
-// Narrower than a few characters, the inline slot cannot tell a wrapped draft from a squeezed one.
-const MIN_MEASURABLE_WIDTH = 3 * FONT_SIZE;
 // An expanded draft's text clears the pill's rounded edge.
 const EXPANDED_TEXT_INSET = 14;
 const EDITOR_FILL_LAYOUT = { flex: 1 } as const;
@@ -657,6 +658,8 @@ export const Composer = memo(function Composer(props: {
     context: OrchestrationMessageContext | undefined,
   ) => Promise<string | null>;
   readonly placeholder?: string;
+  /** True when the thread already has messages (new/empty threads keep the composer open). */
+  readonly hasMessages?: boolean;
   /** True when the thread's workspace folder is missing; blocks sending new messages. */
   readonly workspaceMissing?: boolean;
   /** Shown above the draft, like apps/mobile's new-task context controls. */
@@ -679,7 +682,23 @@ export const Composer = memo(function Composer(props: {
   };
 }) {
   const theme = useTheme();
-  const { uiFonts } = useAppearanceTypography();
+  const { appearance, uiFonts } = useAppearanceTypography();
+  const { height: screenHeight } = useScreenSize();
+  const composerTypography = resolveMobileComposerTypography({
+    baseFontSize: appearance.baseFontSize,
+    fontScale: 1,
+    os: Platform.OS,
+    defaultFontSize: FONT_SIZE,
+    defaultLineHeight: LINE_HEIGHT,
+  });
+  const fontSize = composerTypography.fontSize;
+  const lineHeight = composerTypography.lineHeight;
+  const textInset = Math.max(4, Math.floor((BUTTON - lineHeight) / 2));
+  const maxInputHeight = Math.min(
+    MAX_INPUT_HEIGHT,
+    lineHeight * composerTypography.maxLines + 2 * textInset,
+  );
+  const minMeasurableWidth = 3 * fontSize;
   const m = useMessages();
   const sides = useThreadContentInsets();
   const splitExpanded = useIsSplitExpanded();
@@ -744,12 +763,16 @@ export const Composer = memo(function Composer(props: {
   const [handingOff, setHandingOff] = useState(false);
   const [sendInFlight, setSendInFlight] = useState(false);
   const sendInFlightRef = useRef(false);
+  const [summonedKey, setSummonedKey] = useState<string | null>(null);
+  const [focused, setFocused] = useState(false);
+  const pendingOrbActionRef = useRef<"focus" | "dictate" | null>(null);
+  const summoned = summonedKey === composerKey;
   const { followUpBehavior, composerEnterBehavior, rawAudioEnabled, dictationEnabled } =
     useAtomValue(preferencesAtom);
   // The draft's fitted text height, whether it has its own row above the controls (apps/mobile's
   // expanded editor), and the width it had inline, so a draft that fits there collapses again.
   const [textSize, setTextSize] = useState({
-    height: LINE_HEIGHT,
+    height: lineHeight,
     expanded: false,
     inlineWidth: 0,
   });
@@ -1531,6 +1554,9 @@ export const Composer = memo(function Composer(props: {
         props.threadRef,
         reviewComments.text.split("\n")[0]?.slice(0, 60) ?? "",
       );
+      if (composerTypography.isLargeTextScale) {
+        setSummonedKey(null);
+      }
     }
     settle(failure, failure !== null ? reviewComments.restore : undefined);
   };
@@ -1664,7 +1690,7 @@ export const Composer = memo(function Composer(props: {
       suggestionHint,
       textSize.inlineWidth,
     );
-    const fitsInline = inline.height <= LINE_HEIGHT * 1.5;
+    const fitsInline = inline.height <= lineHeight * 1.5;
     // Expanded, the editor spans the row between its insets.
     const measured = fitsInline
       ? inline
@@ -1678,16 +1704,13 @@ export const Composer = memo(function Composer(props: {
         ? size
         : { height: measured.height, expanded: !fitsInline, inlineWidth: size.inlineWidth },
     );
-  }, [offeredPromptSuggestion, suggestionHint, textSize.inlineWidth]);
+  }, [offeredPromptSuggestion, suggestionHint, textSize.inlineWidth, lineHeight]);
   const showAttachmentStrip =
     keptAttachments.length > 0 ||
     (expanded && attachments.length > 0) ||
     attachments.some((attachment) => voiceMessageDuration(attachment) !== null);
-  const editorHeight = Math.min(
-    MAX_INPUT_HEIGHT,
-    Math.max(BUTTON, textSize.height + 2 * TEXT_INSET),
-  );
-  const editorScrolls = textSize.height + 2 * TEXT_INSET > MAX_INPUT_HEIGHT;
+  const editorHeight = Math.min(maxInputHeight, Math.max(BUTTON, textSize.height + 2 * textInset));
+  const editorScrolls = textSize.height + 2 * textInset > maxInputHeight;
 
   // apps/mobile's onPasteText: a paste too long for the draft becomes a text attachment.
   const pasteText = async (text: string, state: ComposerEditorState) => {
@@ -1748,7 +1771,12 @@ export const Composer = memo(function Composer(props: {
       return false;
     }
     replaceDraft(next, range.start + inserted.length);
-    editor.current?.focus();
+    if (editor.current !== null) {
+      editor.current.focus();
+    } else {
+      pendingOrbActionRef.current = "focus";
+      setSummonedKey(composerKey);
+    }
     return true;
   };
   const latestInsertCitation = useRef(insertCitation);
@@ -1949,6 +1977,128 @@ export const Composer = memo(function Composer(props: {
     }),
     [expanded, hasCompactAttachments, editorHeight, rowPadding],
   );
+  const isHiddenAsOrb = shouldHideMobileComposerUntilNeeded({
+    effectiveTextScale: composerTypography.effectiveTextScale,
+    viewportHeight: screenHeight,
+    summoned,
+    focused,
+    hasDraftContent:
+      draft.trim().length > 0 ||
+      attachments.length > 0 ||
+      keptAttachments.length > 0 ||
+      queuedEdit !== null,
+    dictationActive:
+      recording || transcribing || dictation.sendQueued || dictation.state.error !== null,
+    hasActivePromptOrNotice:
+      props.run?.userInput != null ||
+      (props.run?.approvals.length ?? 0) > 0 ||
+      freshSession ||
+      local.startsAsCaptain ||
+      usageOpenedAt !== null ||
+      modelUnavailable ||
+      advisory !== null ||
+      message !== null ||
+      props.accessory !== undefined,
+    isEmptyOrDraftThread: props.run === undefined || props.hasMessages !== true,
+  });
+
+  const runPendingOrbAction = useEffectEvent(() => {
+    const action = pendingOrbActionRef.current;
+    if (action === null) return;
+    if (action === "focus" && editor.current === null) return;
+    pendingOrbActionRef.current = null;
+    if (action === "focus") {
+      editor.current?.focus();
+    } else {
+      void startVoiceInput();
+    }
+  });
+
+  useEffect(() => {
+    if (!isHiddenAsOrb) runPendingOrbAction();
+  }, [isHiddenAsOrb]);
+
+  const orbOuterLayout = useMemo(
+    () => ({
+      position: "absolute" as const,
+      right: sides.right + 12,
+      bottom: composerBottom,
+    }),
+    [sides.right, composerBottom],
+  );
+
+  if (isHiddenAsOrb) {
+    return (
+      <View
+        ref={(view) => {
+          if (view === null) return;
+          draftLoaders.set(composerKey, { draftKey, replace: showDraft, selection, editor });
+          citationInserters.set(composerKey, (citation) => latestInsertCitation.current(citation));
+          return () => {
+            draftLoaders.delete(composerKey);
+            citationInserters.delete(composerKey);
+          };
+        }}
+        layout={orbOuterLayout}
+      >
+        <ComposerSurface radius={26}>
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 2,
+              paddingLeft: 4,
+              paddingRight: 4,
+              paddingTop: 4,
+              paddingBottom: 4,
+            }}
+          >
+            {showStop ? (
+              <RoundButton
+                icon="stop.fill"
+                title={m(msg("Stop agent"))}
+                onPress={onStop}
+                enabled={canOperate}
+                filled
+                tone="danger"
+                menu={canOperate ? <StopOverlay onStop={onStop} /> : null}
+              />
+            ) : showResume ? (
+              <RoundButton
+                icon="play"
+                title={m(msg("Resume thread"))}
+                onPress={() => void resume()}
+                filled
+                enabled={!resuming}
+              />
+            ) : dictation.isAvailable ? (
+              <RoundButton
+                icon="mic"
+                title={m(msg("Start dictation"))}
+                onPress={() => {
+                  pendingOrbActionRef.current = "dictate";
+                  setSummonedKey(composerKey);
+                }}
+                filled={false}
+                enabled={editable}
+              />
+            ) : null}
+            <RoundButton
+              icon="square.and.pencil"
+              title={m(msg("Ask anything"))}
+              onPress={() => {
+                pendingOrbActionRef.current = "focus";
+                setSummonedKey(composerKey);
+              }}
+              filled
+              enabled={editable}
+            />
+          </View>
+        </ComposerSurface>
+      </View>
+    );
+  }
+
   return (
     <View
       ref={(view) => {
@@ -2132,10 +2282,10 @@ export const Composer = memo(function Composer(props: {
                 placeholderHint={offeredPromptSuggestion === null ? undefined : suggestionHint}
                 textColor={theme.foreground}
                 placeholderColor={theme.secondary}
-                fontSize={FONT_SIZE}
+                fontSize={fontSize}
                 font={uiFonts.regular}
-                lineHeight={LINE_HEIGHT}
-                contentInsetVertical={TEXT_INSET}
+                lineHeight={lineHeight}
+                contentInsetVertical={textInset}
                 editable={editable}
                 scrollEnabled={editorScrolls}
                 enterBehavior={composerEnterBehavior}
@@ -2147,9 +2297,21 @@ export const Composer = memo(function Composer(props: {
                 }
                 textPasteThresholdBytes={PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES}
                 maxInputChars={PROVIDER_SEND_TURN_MAX_INPUT_CHARS}
-                {...(props.onFocusChange === undefined
-                  ? {}
-                  : { onFocusChange: props.onFocusChange })}
+                onFocusChange={(nextFocused) => {
+                  setFocused(nextFocused);
+                  props.onFocusChange?.(nextFocused);
+                  if (
+                    !nextFocused &&
+                    draftRef.current.trim().length === 0 &&
+                    attachments.length === 0 &&
+                    keptAttachments.length === 0 &&
+                    queuedEdit === null &&
+                    !recording &&
+                    !transcribing
+                  ) {
+                    setSummonedKey(null);
+                  }
+                }}
                 onAttach={(handle) => {
                   editor.current = handle;
                   const text = draftRef.current;
@@ -2161,8 +2323,13 @@ export const Composer = memo(function Composer(props: {
                     },
                     chipsFor(text),
                   );
+                  if (pendingOrbActionRef.current === "focus") {
+                    pendingOrbActionRef.current = null;
+                    handle.focus();
+                  }
                   return () => {
                     if (editor.current === handle) editor.current = null;
+                    setFocused(false);
                     props.onFocusChange?.(false);
                   };
                 }}
@@ -2223,8 +2390,8 @@ export const Composer = memo(function Composer(props: {
                       { width, height, viewWidth },
                       draftRef.current || (offeredPromptSuggestion ?? ""),
                       {
-                        lineHeight: LINE_HEIGHT,
-                        minMeasurableWidth: MIN_MEASURABLE_WIDTH,
+                        lineHeight,
+                        minMeasurableWidth,
                       },
                     ),
                   );

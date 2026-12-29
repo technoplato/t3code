@@ -3078,22 +3078,25 @@ export default function ChatView(props: ChatViewProps) {
   const publishComposerOverlayHeight = (height: number) => {
     const nextHeight = Math.ceil(height);
     if (nextHeight <= 0) return;
-    if (composerTimelineInsetRef.current !== nextHeight) {
-      composerTimelineInsetRef.current = nextHeight;
-      setComposerTimelineInset(nextHeight);
-    }
     // Reserve the expanded composer height for the terminal drawer and empty placeholder.
     // Keep it while the mobile strip collapses, but allow growth from approvals or tasks.
     // A hero overlay fills the pane, so reserve only its stack.
     const stack = composerOverlayElement?.querySelector<HTMLElement>(
       '[data-chat-composer-stack="true"]',
     );
+    const hoverPreviewing = Boolean(stack?.querySelector('[data-composer-hover-preview="true"]'));
+    if (!hoverPreviewing && composerTimelineInsetRef.current !== nextHeight) {
+      composerTimelineInsetRef.current = nextHeight;
+      setComposerTimelineInset(nextHeight);
+    }
     const expandedComposerHeight =
       isDraftHeroState && stack ? Math.ceil(stack.getBoundingClientRect().height) : nextHeight;
     const mobileCollapsed = Boolean(
       stack?.querySelector('[data-chat-composer-mobile-collapsed="true"]'),
     );
-    if (!mobileCollapsed) composerExpandedHeightRef.current = expandedComposerHeight;
+    if (!mobileCollapsed && !hoverPreviewing) {
+      composerExpandedHeightRef.current = expandedComposerHeight;
+    }
     const reservedHeight = Math.max(composerExpandedHeightRef.current, expandedComposerHeight);
     if (composerReservedHeightRef.current !== reservedHeight) {
       composerReservedHeightRef.current = reservedHeight;
@@ -5214,6 +5217,8 @@ export default function ChatView(props: ChatViewProps) {
                                 forceExpandedOnMobile={
                                   forceExpandedMobileComposer && isDraftHeroState
                                 }
+                                isDraftHeroState={isDraftHeroState}
+                                hasThreadMessages={messages.length > 0}
                                 projectSelectionRequired={
                                   isLocalDraftThread && activeProject === null
                                 }

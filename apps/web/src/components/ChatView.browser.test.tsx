@@ -49,6 +49,7 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
+import appCss from "~/index.css?inline";
 import "~/components/ChatView";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
@@ -2050,4 +2051,99 @@ it("the Cite shortcut quotes HTML preview text when the last input in the chat w
   await expect.element(page.getByTestId("composer-editor")).toHaveTextContent("Revenue");
   // regression: #67468
   await expect.element(page.getByPlaceholder("Add an optional comment...")).toBeVisible();
+});
+
+it("scales down a zoomed desktop composer at rest and animates it up on hover", async () => {
+  const styleEl = document.createElement("style");
+  styleEl.textContent = appCss;
+  document.head.appendChild(styleEl);
+  using _style = { [Symbol.dispose]: () => styleEl.remove() };
+
+  const thread = threadWithHistory("desktop-composer-scaling", 2);
+  using _environment = installFakeEnvironment([thread]);
+  await page.viewport(900, 620);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+
+  using _bridge = stubGlobal("desktopBridge", {
+    getLocalEnvironmentEnabled: () => true,
+    getLocalEnvironmentBootstraps: () => [],
+    getWindowZoomFactor: () => 1.728,
+  });
+  await act(() => {
+    window.dispatchEvent(new Event("resize"));
+  });
+
+  const surface = document.querySelector<HTMLElement>('[data-chat-composer-main-surface="true"]');
+  expect(surface).not.toBeNull();
+  await vi.waitFor(() => {
+    expect(surface?.dataset.composerDesktopCompact).toBe("true");
+    expect(surface?.dataset.composerScaled).toBe("true");
+  });
+  const restingScale = Number.parseFloat(surface!.style.getPropertyValue("--composer-scale"));
+  expect(restingScale).toBeGreaterThan(0.58);
+  expect(restingScale).toBeLessThan(0.72);
+  // Wait for initial transition to settle before measuring resting height.
+  let restingHeight = 0;
+  await vi.waitFor(() => {
+    restingHeight = surface!.getBoundingClientRect().height;
+    expect(restingHeight).toBeGreaterThan(40);
+    expect(restingHeight).toBeLessThan(85);
+  });
+
+  // Hovering over the composer animates it up out of its compact resting state.
+  await userEvent.hover(page.getByTestId("composer-editor"));
+  await vi.waitFor(() => {
+    expect(surface?.dataset.composerDesktopCompact).toBe("false");
+  });
+  const hoveredScale = Number.parseFloat(surface!.style.getPropertyValue("--composer-scale"));
+  expect(hoveredScale).toBeGreaterThan(restingScale);
+  await vi.waitFor(() => {
+    expect(surface!.getBoundingClientRect().height).toBeGreaterThan(restingHeight + 12);
+  });
+
+  // Moving the pointer off settles back into the compact resting footprint.
+  await userEvent.hover(page.getByText(`Answer 0 for ${thread.id}.`));
+  await vi.waitFor(() => {
+    expect(surface?.dataset.composerDesktopCompact).toBe("true");
+  });
+});
+
+it("hides the mobile touch composer into a floating compose orb when text is scaled large", async () => {
+  const thread = threadWithHistory("mobile-large-text-orb", 2);
+  using _environment = installFakeEnvironment([thread]);
+  const realMatchMedia = window.matchMedia.bind(window);
+  vi.spyOn(window, "matchMedia").mockImplementation((query: string) => {
+    if (query.includes("pointer: coarse")) {
+      return {
+        matches: true,
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      } as MediaQueryList;
+    }
+    return realMatchMedia(query);
+  });
+  await page.viewport(390, 844);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`, () =>
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+      fontSizeInterface: 20,
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-chat-composer-mobile-orb="true"]')).not.toBeNull();
+  });
+
+  // Tapping the floating compose orb opens and focuses the full composer immediately.
+  await page.getByRole("button", { name: "Expand composer" }).click();
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  expect(document.querySelector('[data-chat-composer-mobile-orb="true"]')).toBeNull();
 });

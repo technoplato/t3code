@@ -41,7 +41,8 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { Keyboard, Platform, View } from "react-native";
+import { Keyboard, Platform, useWindowDimensions, View } from "react-native";
+import { shouldHideMobileComposerUntilNeeded } from "@t3tools/client-runtime/composer-scaling";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { composerImageGallery } from "../../lib/composerImageGallery";
@@ -124,7 +125,7 @@ import {
   isModelSelectionUnavailable,
   serverConfigForCwd,
 } from "../../lib/modelOptions";
-import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
+import { useComposerTextMetrics } from "../settings/appearance/useScaledTextRole";
 import type { RemoteClientConnectionState } from "../../lib/connection";
 import { Menu } from "../../components/ui/Menu";
 import {
@@ -235,6 +236,9 @@ export interface ThreadComposerProps {
   ) => Promise<MessageId | null>;
   readonly onShowUsageLimits: (report: UsageLimitsReport | null) => void;
   readonly canSwitchProvider: boolean;
+  readonly hasThreadMessages?: boolean;
+  readonly summoned?: boolean;
+  readonly onSummonedChange?: (summoned: boolean) => void;
   readonly onHeightChange?: (height: number) => void;
   readonly onEditorFocusChange?: (focused: boolean) => void;
 }
@@ -310,9 +314,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const composerPanel = materialTheme["--color-composer-panel"];
   const navigation = useNavigation();
   const foregroundColor = useUniwindTheme()["--color-foreground"];
-  const bodyText = useComposerTextRole();
+  const { height: windowHeight } = useWindowDimensions();
+  const composerMetrics = useComposerTextMetrics();
+  const bodyText = { fontSize: composerMetrics.fontSize, lineHeight: composerMetrics.lineHeight };
   const fallbackInputRef = useRef<ComposerEditorHandle>(null);
   const inputRef = props.editorRef ?? fallbackInputRef;
+  const pendingOrbActionRef = useRef<"focus" | "dictate" | null>(null);
   const { rowRef, rowHeight } = props;
   const acceptedSuggestionRef = useRef<string | null>(null);
   const [isFocused, setIsFocused] = useState(false);
@@ -698,6 +705,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     {
       forceExpanded: hasEditingAttachments,
       middleInset: hasEditingAttachments ? attachmentStripHeight : 0,
+      maxLines: composerMetrics.maxLines,
     },
   );
   useAnimatedReaction(
@@ -777,6 +785,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     setIsFocused(false);
     settingsSheetPresentation.onEditorFocusChange(false);
     onEditorFocusChange?.(false);
+    if (
+      !hasContent &&
+      !hasEditingAttachments &&
+      queuedEdit === null &&
+      !settingsSheetPresentation.keepsComposerExpanded
+    ) {
+      props.onSummonedChange?.(false);
+    }
   };
   const handleSend = async (followUp?: ActiveTurnComposerAction) => {
     if (isSubmissionLocked || sendBlockedReason !== null) return;
@@ -847,6 +863,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       return;
     }
     if (sent.value === null) return;
+    if (composerMetrics.isLargeTextScale) {
+      props.onSummonedChange?.(false);
+    }
     if (isSkillReloadCommand(draftAtSend.text) && props.projectCwd) {
       void refreshProviders({
         environmentId: props.environmentId,
@@ -994,8 +1013,73 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       />
     ) : null;
 
+  const isHiddenAsOrb = shouldHideMobileComposerUntilNeeded({
+    effectiveTextScale: composerMetrics.effectiveTextScale,
+    viewportHeight: windowHeight,
+    summoned: props.summoned === true,
+    focused: isFocused || settingsSheetPresentation.keepsComposerExpanded,
+    hasDraftContent:
+      hasContent ||
+      hasEditingAttachments ||
+      queuedEdit !== null ||
+      pendingNativeImageCount > 0 ||
+      pendingPastedTextAttachmentCount > 0,
+    dictationActive:
+      voiceInput.state.phase !== "idle" || showDictationLevel || dictationError !== null,
+    hasActivePromptOrNotice:
+      props.redirectsApproval ||
+      props.draftControls !== undefined ||
+      showsCommandMenu ||
+      modelUnavailable ||
+      attachmentBlockReason !== null ||
+      selectedProviderStatus?.compatibilityAdvisory?.status === "unsupported" ||
+      selectedProviderStatus?.compatibilityAdvisory?.status === "broken",
+    isEmptyOrDraftThread: props.isDraft === true || props.hasThreadMessages !== true,
+  });
+
+  const runPendingOrbAction = useEffectEvent(() => {
+    const action = pendingOrbActionRef.current;
+    if (action === null) return;
+    pendingOrbActionRef.current = null;
+    if (action === "focus") {
+      requestAnimationFrame(() => inputRef.current?.focus());
+    } else {
+      void startVoiceInput();
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the newly mounted editor or begins dictation immediately after summoning from the large-text orb
+  useEffect(() => {
+    if (!isHiddenAsOrb) runPendingOrbAction();
+  }, [isHiddenAsOrb]);
+
+  const summonComposerFromOrb = (action: "focus" | "dictate") => {
+    pendingOrbActionRef.current = action;
+    props.onSummonedChange?.(true);
+  };
+  const summonComposerForFocus = useEffectEvent(() => summonComposerFromOrb("focus"));
+  const dismissSummonedComposer = useEffectEvent(() => {
+    void KeyboardController.dismiss({ animated: true });
+    props.onSummonedChange?.(false);
+  });
+
+  const orbSwipeUpGesture = useMemo(
+    () =>
+      // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
+      Gesture.Pan()
+        .enabled(isHiddenAsOrb && !isEditorLocked)
+        .activeOffsetY(-14)
+        .failOffsetY(10)
+        .failOffsetX([-16, 16])
+        .runOnJS(true)
+        .onStart(() => {
+          summonComposerForFocus();
+        }),
+    [isHiddenAsOrb, isEditorLocked],
+  );
+
   const composerSwipeDownEnabled =
-    isFocused &&
+    (isFocused || (composerMetrics.isLargeTextScale && props.summoned === true)) &&
     !showDictationLevel &&
     (Platform.OS === "ios" ? !compactEditor.editorProps.scrollEnabled : !compactEditor.isExpanded);
   const composerDismissGesture = useMemo(
@@ -1008,10 +1092,86 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         .failOffsetX([-16, 16])
         .runOnJS(true)
         .onStart(() => {
-          void KeyboardController.dismiss({ animated: true });
+          dismissSummonedComposer();
         }),
     [composerSwipeDownEnabled],
   );
+
+  if (isHiddenAsOrb) {
+    return (
+      <Animated.View
+        pointerEvents="box-none"
+        onLayout={(event) => props.onHeightChange?.(event.nativeEvent.layout.height)}
+        className="px-[12px]"
+        style={{
+          paddingTop: 6,
+          paddingBottom: (props.bottomInset ?? 0) + THREAD_COMPOSER_BOTTOM_GUTTER,
+        }}
+      >
+        <View
+          pointerEvents="box-none"
+          className="w-full self-center items-end"
+          style={{ maxWidth: props.contentMaxWidth }}
+        >
+          <GestureDetector gesture={orbSwipeUpGesture}>
+            <View collapsable={false}>
+              <ComposerSurface
+                animateLayout={false}
+                style={{
+                  borderRadius: 26,
+                  borderCurve: "circular",
+                  overflow: "hidden",
+                  paddingVertical: 4,
+                  paddingHorizontal: 4,
+                }}
+              >
+                <View className="flex-row items-center gap-0.5">
+                  {showStopAction ? (
+                    <ComposerActionButton
+                      size="regular"
+                      accessibilityLabel={gt`Stop agent`}
+                      icon="stop.fill"
+                      variant="danger"
+                      disabled={!props.canOperateThread}
+                      onPress={props.onStopThread}
+                    />
+                  ) : showResumeAction ? (
+                    <ComposerActionButton
+                      size="regular"
+                      accessibilityLabel={gt`Resume thread`}
+                      icon="play"
+                      disabled={!props.canOperateThread || resumingQueue}
+                      onPress={() => void handleResumeQueue()}
+                    />
+                  ) : voiceInput.isAvailable ? (
+                    <ComposerDictationButton
+                      size="regular"
+                      state={voiceInput.state}
+                      statusLabel={voicePresentation.statusLabel}
+                      rawAudio={acceptsAudio && rawAudioEnabled === true}
+                      isAvailable={voiceInput.isAvailable}
+                      disabled={isSubmissionLocked}
+                      onStart={() => summonComposerFromOrb("dictate")}
+                      onStop={voiceInput.stop}
+                      onCancel={voiceInput.cancel}
+                    />
+                  ) : null}
+                  <ComposerActionButton
+                    size="regular"
+                    accessibilityLabel={gt`Ask anything`}
+                    icon="square.and.pencil"
+                    variant="primary"
+                    disabled={isEditorLocked}
+                    onPress={() => summonComposerFromOrb("focus")}
+                  />
+                </View>
+              </ComposerSurface>
+            </View>
+          </GestureDetector>
+        </View>
+      </Animated.View>
+    );
+  }
 
   return (
     <Animated.View

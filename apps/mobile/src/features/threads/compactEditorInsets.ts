@@ -17,6 +17,7 @@ export interface CompactComposerLayoutInput {
   readonly forceExpanded?: boolean;
   readonly forceCollapsed?: boolean;
   readonly middleInset?: number;
+  readonly maxLines?: number;
 }
 
 export interface CompactComposerLayout {
@@ -43,9 +44,13 @@ export function resolveCompactComposerLayout(
     Math.ceil(input.lineHeight) + 2 * input.inset,
   );
   const effectiveContentHeight = input.valueLength > 0 ? input.contentHeight : 0;
+  const maxLines = Math.max(1, input.maxLines ?? 4);
   const editorHeight = Math.max(
     minimum,
-    Math.min(input.lineHeight * 4 + 2 * input.inset, effectiveContentHeight + 2 * input.inset),
+    Math.min(
+      input.lineHeight * maxLines + 2 * input.inset,
+      effectiveContentHeight + 2 * input.inset,
+    ),
   );
   const forceCollapsed = input.forceCollapsed === true;
   const forceExpanded = !forceCollapsed && input.forceExpanded === true;

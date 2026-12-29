@@ -823,6 +823,10 @@ function ThreadDetailBody(
   const nativeMetrics = usesNativeWorkspaceColumns ? columnMetrics : screenMetrics;
   const controlInsets = deriveBottomControlInsets(nativeMetrics);
   const selectedThreadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
+  const [composerSummonedThreadKey, setComposerSummonedThreadKey] = useState<string | null>(null);
+  const composerSummoned = composerSummonedThreadKey === selectedThreadKey;
+  const setComposerSummoned = (next: boolean) =>
+    setComposerSummonedThreadKey(next ? selectedThreadKey : null);
   const childThreadInputs = useChildThreadInputs({
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
@@ -2154,6 +2158,7 @@ function ThreadDetailBody(
 
   const collapseComposer = () => {
     composerEditorRef.current?.blur();
+    setComposerSummoned(false);
   };
 
   const canCiteInThread =
@@ -2172,7 +2177,12 @@ function ThreadDetailBody(
       );
       return false;
     }
-    composerEditorRef.current?.focus();
+    setComposerSummoned(true);
+    if (composerEditorRef.current) {
+      composerEditorRef.current.focus();
+    } else {
+      requestAnimationFrame(() => composerEditorRef.current?.focus());
+    }
     return true;
   });
 
@@ -2953,6 +2963,15 @@ function ThreadDetailBody(
                         onSendMessage={handleSendMessage}
                         onShowUsageLimits={showUsageLimits}
                         canSwitchProvider={props.canSwitchThreadProvider}
+                        hasThreadMessages={
+                          !props.draftMode &&
+                          (props.activityRun !== null ||
+                            props.selectedThread.latestRun !== null ||
+                            (props.selectedThreadFeed?.length ?? 0) > 0 ||
+                            props.queuedMessages.length > 0)
+                        }
+                        summoned={composerSummoned}
+                        onSummonedChange={setComposerSummoned}
                         onHeightChange={handleComposerHeightChange}
                         onEditorFocusChange={handleOwnedInputFocusChange}
                       />

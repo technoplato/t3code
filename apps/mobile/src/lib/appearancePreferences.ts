@@ -1,3 +1,4 @@
+import { resolveMobileComposerTypography } from "@t3tools/client-runtime/composer-scaling";
 import { MOBILE_CODE_SURFACE, MOBILE_TYPOGRAPHY } from "./typography";
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
@@ -212,12 +213,16 @@ export function resolveComposerTextRole(
   fontScale: number,
   os: string,
 ) {
-  if (os !== "ios") return role;
-  // At fractional line heights, the hint can make a one-line suggestion look
-  // multiline to the iOS editor. It then reports zero width and the composer loops.
+  const typography = resolveMobileComposerTypography({
+    baseFontSize: role.fontSize,
+    fontScale,
+    os,
+    defaultFontSize: MOBILE_TYPOGRAPHY.body.fontSize,
+    defaultLineHeight: MOBILE_TYPOGRAPHY.body.lineHeight,
+  });
   return {
-    fontSize: role.fontSize * fontScale,
-    lineHeight: Math.ceil(role.lineHeight * fontScale),
+    fontSize: typography.fontSize,
+    lineHeight: typography.lineHeight,
   };
 }
 

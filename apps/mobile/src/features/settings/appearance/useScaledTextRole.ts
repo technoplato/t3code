@@ -1,6 +1,10 @@
+import {
+  resolveMobileComposerTypography,
+  type MobileComposerTypography,
+} from "@t3tools/client-runtime/composer-scaling";
 import { Platform, useWindowDimensions } from "react-native";
 
-import { resolveComposerTextRole, resolveScaledTextRole } from "../../../lib/appearancePreferences";
+import { resolveScaledTextRole } from "../../../lib/appearancePreferences";
 import { MOBILE_TYPOGRAPHY } from "../../../lib/typography";
 import { useAppearancePreferences } from "./AppearancePreferencesProvider";
 
@@ -15,8 +19,19 @@ export function useScaledTextRole(role: keyof typeof MOBILE_TYPOGRAPHY): ScaledT
   return resolveScaledTextRole(role, appearance.baseFontSize);
 }
 
-export function useComposerTextRole(): ScaledTextRole {
-  const body = useScaledTextRole("body");
+export function useComposerTextMetrics(): MobileComposerTypography {
+  const { appearance } = useAppearancePreferences();
   const { fontScale } = useWindowDimensions();
-  return resolveComposerTextRole(body, fontScale, Platform.OS);
+  return resolveMobileComposerTypography({
+    baseFontSize: appearance.baseFontSize,
+    fontScale,
+    os: Platform.OS,
+    defaultFontSize: MOBILE_TYPOGRAPHY.body.fontSize,
+    defaultLineHeight: MOBILE_TYPOGRAPHY.body.lineHeight,
+  });
+}
+
+export function useComposerTextRole(): ScaledTextRole {
+  const metrics = useComposerTextMetrics();
+  return { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight };
 }

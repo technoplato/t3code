@@ -851,6 +851,7 @@ export function ComposerAttachButton({
   onPickFiles,
   onPickFolder,
   onAddSecret,
+  onOpenChange,
 }: {
   readonly allowVideos?: boolean | undefined;
   readonly onOpenPicker: () => void;
@@ -860,6 +861,7 @@ export function ComposerAttachButton({
   readonly onPickFolder?: (() => void) | undefined;
   /** Present when the environment can keep a key out of chat. */
   readonly onAddSecret?: (() => void) | undefined;
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   return (
     <ComposerAttachPopover
@@ -868,6 +870,7 @@ export function ComposerAttachButton({
       onPickFiles={onPickFiles}
       onPickFolder={onPickFolder}
       onAddSecret={onAddSecret}
+      onOpenChange={onOpenChange}
     />
   );
 }

@@ -23,6 +23,8 @@ function Shell({
         "has-data-[composer-banner-surface=attached]:before:hidden",
         // With a context row below, the card paints its own glass (see Host) so the row stays bare.
         "data-context-row:before:hidden",
+        // When mobile large-text mode tucks the composer into a corner orb, leave the rest of the bar open.
+        "has-data-[chat-composer-mobile-orb=true]:pointer-events-none has-data-[chat-composer-mobile-orb=true]:before:hidden",
         className,
       )}
       {...props}
@@ -42,6 +44,7 @@ function Host({ className, ...props }: ComponentProps<"div">) {
         "group-data-context-row/composer-surface:before:pointer-events-none group-data-context-row/composer-surface:before:absolute group-data-context-row/composer-surface:before:inset-0 group-data-context-row/composer-surface:before:-z-1 group-data-context-row/composer-surface:before:rounded-2xl group-data-context-row/composer-surface:before:bg-(--chat-composer-glass-surface)/(--glass-opacity) group-data-context-row/composer-surface:before:glass-backdrop",
         outlineClasses,
         "group-has-data-[composer-banner-surface=attached]/composer-surface:shadow-none group-has-data-[composer-banner-surface=attached]/composer-surface:before:hidden group-has-data-[composer-banner-surface=attached]/composer-surface:after:hidden",
+        "group-has-data-[chat-composer-mobile-orb=true]/composer-surface:pointer-events-none group-has-data-[chat-composer-mobile-orb=true]/composer-surface:shadow-none group-has-data-[chat-composer-mobile-orb=true]/composer-surface:before:hidden group-has-data-[chat-composer-mobile-orb=true]/composer-surface:after:hidden",
         className,
       )}
       {...props}
@@ -58,6 +61,7 @@ export function composerMainSurfaceClassName(className?: string) {
     "group-has-data-[composer-banner-surface=attached]/composer-surface:shadow-composer dark:group-has-data-[composer-banner-surface=attached]/composer-surface:shadow-none",
     "not-supports-[((backdrop-filter:blur(1px))_or_(-webkit-backdrop-filter:blur(1px)))]:group-has-data-[composer-banner-surface=attached]/composer-surface:bg-(--chat-composer-glass-surface)",
     "group-has-data-[composer-banner-surface=attached]/composer-surface:**:data-[chat-composer-mobile-collapsed=true]:min-h-[calc(1rem+1px)]",
+    "has-data-[chat-composer-mobile-orb=true]:pointer-events-none has-data-[chat-composer-mobile-orb=true]:bg-transparent has-data-[chat-composer-mobile-orb=true]:p-0 has-data-[chat-composer-mobile-orb=true]:shadow-none has-data-[chat-composer-mobile-orb=true]:backdrop-blur-none has-data-[chat-composer-mobile-orb=true]:after:hidden",
     className,
   );
 }

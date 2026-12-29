@@ -3034,3 +3034,120 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+/* Adaptive composer scaling & smooth desktop compact <-> hover animate-up motion.
+   --composer-scale is computed from window zoom, interface font size, and viewport height. */
+[data-chat-composer-main-surface="true"] {
+  --composer-scale: 1;
+  --composer-motion-duration: 180ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-chat-composer-main-surface="true"] {
+    --composer-motion-duration: 0ms;
+  }
+}
+
+[data-chat-composer-main-surface="true"] [data-chat-composer-surface="true"] {
+  transition:
+    background-color 200ms ease,
+    box-shadow var(--composer-motion-duration) var(--ease-drawer);
+}
+
+[data-chat-composer-main-surface="true"] [data-chat-composer-body="true"] {
+  padding-inline: calc(1rem * var(--composer-scale));
+  padding-top: calc(0.875rem * var(--composer-scale));
+  padding-bottom: calc(0.4375rem * var(--composer-scale));
+  transition:
+    padding-top var(--composer-motion-duration) var(--ease-drawer),
+    padding-bottom var(--composer-motion-duration) var(--ease-drawer),
+    padding-inline var(--composer-motion-duration) var(--ease-drawer);
+}
+
+[data-chat-composer-main-surface="true"][data-composer-desktop-compact="true"]
+  [data-chat-composer-body="true"] {
+  padding-inline: calc(0.875rem * var(--composer-scale));
+  padding-top: calc(0.5rem * var(--composer-scale));
+  padding-bottom: calc(0.1875rem * var(--composer-scale));
+}
+
+[data-chat-composer-main-surface="true"] .composer-tiptap {
+  min-height: round(up, calc(2lh + 0.5rem * var(--composer-scale)), 1px);
+  max-height: min(13rem, 34dvh);
+  transition: min-height var(--composer-motion-duration) var(--ease-drawer);
+}
+
+[data-chat-composer-main-surface="true"][data-composer-desktop-compact="true"] .composer-tiptap {
+  min-height: round(up, calc(1lh + 0.25rem * var(--composer-scale)), 1px);
+}
+
+[data-chat-composer-main-surface="true"] [data-composer-prompt-surface="true"] {
+  font-size: calc(var(--font-size-prompt, var(--text-sm)) * var(--composer-scale));
+  transition: font-size var(--composer-motion-duration) var(--ease-drawer);
+}
+
+@media (max-width: 639px) and (pointer: coarse) {
+  [data-chat-composer-main-surface="true"]:focus-within [data-composer-prompt-surface="true"] {
+    font-size: max(calc(var(--font-size-prompt, var(--text-sm)) * var(--composer-scale)), 16px);
+  }
+}
+
+[data-chat-composer-main-surface="true"] [data-chat-composer-footer="true"] {
+  padding-inline: calc(0.5rem * var(--composer-scale));
+  padding-bottom: calc(0.5rem * var(--composer-scale));
+  transition:
+    padding-bottom var(--composer-motion-duration) var(--ease-drawer),
+    padding-inline var(--composer-motion-duration) var(--ease-drawer),
+    opacity var(--composer-motion-duration) var(--ease-drawer);
+}
+
+[data-chat-composer-main-surface="true"][data-composer-desktop-compact="true"]
+  [data-chat-composer-footer="true"] {
+  padding-bottom: calc(0.3125rem * var(--composer-scale));
+  opacity: 0.86;
+}
+
+[data-chat-composer-main-surface="true"][data-composer-scaled="true"]
+  [data-chat-composer-footer="true"]
+  button:not(.rounded-full):not([data-testid="composer-attach-trigger"]) {
+  height: max(1.5rem, calc(1.75rem * var(--composer-scale)));
+  padding-inline: max(0.375rem, calc(0.5rem * var(--composer-scale)));
+  font-size: max(0.6875rem, calc(0.875rem * var(--composer-scale)));
+}
+
+[data-chat-composer-main-surface="true"][data-composer-scaled="true"]
+  [data-chat-composer-footer="true"]
+  button:is(.rounded-full, [data-testid="composer-attach-trigger"]) {
+  width: max(1.625rem, calc(2rem * var(--composer-scale)));
+  height: max(1.625rem, calc(2rem * var(--composer-scale)));
+}
+
+[data-chat-composer-main-surface="true"][data-composer-scaled="true"]
+  [data-chat-composer-footer="true"]
+  button
+  svg {
+  scale: var(--composer-scale);
+}
+
+[data-chat-composer-main-surface="true"][data-composer-scaled="true"]
+  [data-chat-composer-resting-controls="true"] {
+  font-size: max(0.6875rem, calc(0.75rem * var(--composer-scale)));
+}
+
+[data-chat-composer-main-surface="true"][data-composer-scaled="true"]
+  [data-chat-composer-transition-prompt="true"] {
+  font-size: max(0.75rem, calc(0.875rem * var(--composer-scale)));
+}
+
+[data-chat-composer-mobile-orb="true"] {
+  --composer-orb-size: max(2.25rem, calc(2.75rem * var(--composer-scale)));
+}
+
+[data-chat-composer-mobile-orb="true"] button {
+  width: var(--composer-orb-size);
+  height: var(--composer-orb-size);
+}
+
+[data-chat-composer-mobile-orb="true"] button svg {
+  scale: max(0.82, var(--composer-scale));
+}

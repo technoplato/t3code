@@ -211,6 +211,7 @@ export function ComposerAttachPopover(props: {
   readonly onPickFiles?: ((files: File[]) => void) | undefined;
   readonly onPickFolder?: (() => void) | undefined;
   readonly onAddSecret?: (() => void) | undefined;
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -254,6 +255,7 @@ export function ComposerAttachPopover(props: {
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
+    props.onOpenChange?.(nextOpen);
     if (nextOpen) {
       if (hasDesktopRecentMedia) setLoadingRecent(true);
     } else {

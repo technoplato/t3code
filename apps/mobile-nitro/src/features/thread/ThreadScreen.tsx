@@ -1632,6 +1632,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           <Composer
             threadRef={threadRef}
             bottomInset={bottomInset}
+            hasMessages={(projection?.messages.length ?? 0) > 0}
             workspaceMissing={missingWorkspace !== null}
             run={composerRun}
             accessory={composerAccessory}
