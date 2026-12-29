@@ -1016,7 +1016,6 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   ),
   Layer.provideMerge(layerExternalLauncher),
   Layer.provideMerge(RemoteOpenTargets.layer.pipe(Layer.provide(ProcessRunner.layer))),
-  Layer.provideMerge(RemoteOpenService.layer.pipe(Layer.provide(ProcessRunner.layer))),
   Layer.provideMerge(
     DirectEndpoints.layer.pipe(
       Layer.provide(layerServerEnvironment),
@@ -1101,7 +1100,8 @@ const layerMakeRoutes = Layer.mergeAll(
   ProviderAutoUpdate.layer,
 ).pipe(
   Layer.provide(
-    Layer.merge(
+    Layer.mergeAll(
+      RemoteOpenService.layer.pipe(Layer.provide(ProcessRunner.layer)),
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
       GoldStandardService.layer.pipe(
         Layer.provide(
