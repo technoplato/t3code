@@ -47,8 +47,8 @@ vi.mock("../../state/use-composer-drafts", () => ({
 vi.mock("../../state/question-attachments", () => ({
   questionAttachmentDraftKey: (...parts: string[]) => parts.join(":"),
 }));
-vi.mock("../../state/entities", () => ({
-  useServerConfigs: () => new Map(),
+vi.mock("../../state/preferences", () => ({
+  loadResizeImageAttachments: async () => true,
 }));
 vi.mock("../../state/question-attachment-preparation", () => ({
   pickQuestionAttachments: async () => ({ rejected: 0 }),
