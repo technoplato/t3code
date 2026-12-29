@@ -9,6 +9,8 @@ struct T3RecentPhotoRecord: Record {
   @Field var id: String = ""
   @Field var createdAt: Double?
   @Field var isScreenshot: Bool = false
+  @Field var mediaType: String = "photo"
+  @Field var duration: Double?
 }
 
 struct T3ExportedImageRecord: Record {
@@ -18,6 +20,8 @@ struct T3ExportedImageRecord: Record {
   @Field var size: Int = 0
   @Field var width: Int = 0
   @Field var height: Int = 0
+  @Field var mediaType: String = "photo"
+  @Field var duration: Double?
 }
 
 struct T3AttachmentPickerError: LocalizedError {
@@ -25,6 +29,15 @@ struct T3AttachmentPickerError: LocalizedError {
 
   init(_ message: String) {
     errorDescription = message
+  }
+}
+
+struct T3AttachmentTooLargeError: LocalizedError {
+  let name: String
+  let sizeBytes: Int64
+
+  var errorDescription: String? {
+    "T3_ATTACHMENT_TOO_LARGE:\(sizeBytes):\(name)"
   }
 }
 
@@ -69,11 +82,21 @@ final class T3PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchecked S
     }
   }
 
-  func recents(limit: Int) -> [T3RecentPhotoRecord] {
+  func recents(limit: Int, includeVideos: Bool = true) -> [T3RecentPhotoRecord] {
     let options = PHFetchOptions()
     options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
     options.fetchLimit = max(1, limit)
-    let result = PHAsset.fetchAssets(with: .image, options: options)
+    let result: PHFetchResult<PHAsset>
+    if includeVideos {
+      options.predicate = NSPredicate(
+        format: "mediaType == %d || mediaType == %d",
+        PHAssetMediaType.image.rawValue,
+        PHAssetMediaType.video.rawValue
+      )
+      result = PHAsset.fetchAssets(with: options)
+    } else {
+      result = PHAsset.fetchAssets(with: .image, options: options)
+    }
 
     var photos: [T3RecentPhotoRecord] = []
     var assets: [String: PHAsset] = [:]
@@ -83,7 +106,10 @@ final class T3PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchecked S
       let photo = T3RecentPhotoRecord()
       photo.id = asset.localIdentifier
       photo.createdAt = asset.creationDate.map { $0.timeIntervalSince1970 * 1000 }
-      photo.isScreenshot = asset.mediaSubtypes.contains(.photoScreenshot)
+      let isVideo = asset.mediaType == .video
+      photo.isScreenshot = !isVideo && asset.mediaSubtypes.contains(.photoScreenshot)
+      photo.mediaType = isVideo ? "video" : "photo"
+      photo.duration = isVideo ? asset.duration : nil
       photos.append(photo)
     }
     let fetched = assets
@@ -155,10 +181,19 @@ final class T3PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchecked S
   func export(
     _ id: String,
     request: String,
+    maxVideoBytes: Double? = nil,
     onDownload: @escaping @Sendable (Double) -> Void
   ) async throws -> T3ExportedImageRecord {
     guard let asset = asset(id) else {
-      throw T3AttachmentPickerError("This photo is no longer in your library.")
+      throw T3AttachmentPickerError("This item is no longer in your library.")
+    }
+    if asset.mediaType == .video {
+      return try await exportVideo(
+        asset,
+        request: request,
+        maxVideoBytes: maxVideoBytes,
+        onDownload: onDownload
+      )
     }
     let (data, type) = try await original(of: asset, request: request, onDownload: onDownload)
     let name = PHAssetResource.assetResources(for: asset).first { $0.type == .photo }?.originalFilename
@@ -169,6 +204,121 @@ final class T3PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchecked S
         })
       }
     }
+  }
+
+  private func exportVideo(
+    _ asset: PHAsset,
+    request: String,
+    maxVideoBytes: Double?,
+    onDownload: @escaping @Sendable (Double) -> Void
+  ) async throws -> T3ExportedImageRecord {
+    let resources = PHAssetResource.assetResources(for: asset)
+    guard
+      let resource =
+        resources.first(where: { $0.type == .fullSizeVideo }) ??
+        resources.first(where: { $0.type == .video })
+    else {
+      throw T3AttachmentPickerError("Photos did not hand over this video.")
+    }
+    let utType = UTType(resource.uniformTypeIdentifier)
+    let safeName = Self.sanitizedVideoFilename(
+      resource.originalFilename,
+      preferredExtension: utType?.preferredFilenameExtension
+    )
+    if let maxVideoBytes, maxVideoBytes > 0,
+      let reportedSize = (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value,
+      Double(reportedSize) > maxVideoBytes {
+      throw T3AttachmentTooLargeError(name: safeName, sizeBytes: reportedSize)
+    }
+
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("t3-attachment-picker", isDirectory: true)
+    Self.removeStaleFolders(in: root)
+    let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let destinationURL = directory.appendingPathComponent(safeName)
+
+    let options = PHAssetResourceRequestOptions()
+    options.isNetworkAccessAllowed = true
+    options.progressHandler = { progress in onDownload(progress) }
+
+    do {
+      defer { state.withLockUnchecked { _ = $0.exports.removeValue(forKey: request) } }
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        let answered = OSAllocatedUnfairLock(initialState: false)
+        let answer: @Sendable (Result<Void, any Error>) -> Void = { result in
+          let first = answered.withLock { done in
+            defer { done = true }
+            return !done
+          }
+          if first { continuation.resume(with: result) }
+        }
+        let manager = PHAssetResourceManager.default()
+        let dataRequestID = manager.writeData(
+          for: resource,
+          toFile: destinationURL,
+          options: options
+        ) { error in
+          if let error {
+            answer(.failure(error))
+          } else {
+            answer(.success(()))
+          }
+        }
+        let cancel: @Sendable () -> Void = {
+          manager.cancelDataRequest(dataRequestID)
+          answer(.failure(CancellationError()))
+        }
+        state.withLockUnchecked { $0.exports[request] = cancel }
+      }
+    } catch {
+      try? FileManager.default.removeItem(at: directory)
+      throw error
+    }
+
+    let attributes = try FileManager.default.attributesOfItem(atPath: destinationURL.path)
+    let actualSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+    if actualSize <= 0 {
+      try? FileManager.default.removeItem(at: directory)
+      throw T3AttachmentPickerError("This video could not be read.")
+    }
+    if let maxVideoBytes, maxVideoBytes > 0, Double(actualSize) > maxVideoBytes {
+      try? FileManager.default.removeItem(at: directory)
+      throw T3AttachmentTooLargeError(name: safeName, sizeBytes: actualSize)
+    }
+
+    let mimeType =
+      utType?.preferredMIMEType ??
+      UTType(filenameExtension: destinationURL.pathExtension)?.preferredMIMEType ??
+      "video/mp4"
+    let record = T3ExportedImageRecord()
+    record.uri = destinationURL.absoluteString
+    record.name = safeName
+    record.type = mimeType
+    record.size = Int(clamping: actualSize)
+    record.width = asset.pixelWidth
+    record.height = asset.pixelHeight
+    record.mediaType = "video"
+    record.duration = asset.duration
+    return record
+  }
+
+  private static func sanitizedVideoFilename(
+    _ rawName: String,
+    preferredExtension: String?
+  ) -> String {
+    let trimmed = (rawName.trimmingCharacters(in: .whitespacesAndNewlines) as NSString)
+      .lastPathComponent
+    let cleaned = trimmed
+      .replacingOccurrences(of: "/", with: "-")
+      .replacingOccurrences(of: "\\", with: "-")
+      .replacingOccurrences(of: "\0", with: "")
+    let fallbackExt = preferredExtension.flatMap { $0.isEmpty ? nil : $0 } ?? "mp4"
+    if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+      return "video.\(fallbackExt)"
+    }
+    let ext = (cleaned as NSString).pathExtension
+    return ext.isEmpty ? "\(cleaned).\(fallbackExt)" : cleaned
   }
 
   func cancelExport(_ request: String) {

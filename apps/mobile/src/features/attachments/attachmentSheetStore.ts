@@ -1,3 +1,5 @@
+import type { IndirectUploadRoute } from "@t3tools/client-runtime/connection";
+
 import { isAttachmentPickerNativeAvailable } from "../../native/attachmentPicker";
 
 export interface PickedSheetItem {
@@ -10,6 +12,8 @@ export interface PickedSheetItem {
   readonly height?: number | undefined;
   /** Temporary files exported/captured by the sheet should be deleted after persistence. */
   readonly cleanupTemporary?: boolean | undefined;
+  /** Copies staged inside Expo's ImagePicker/DocumentPicker cache should be deleted after persistence. */
+  readonly cleanupPickerCache?: boolean | undefined;
 }
 
 export interface AttachmentSheetResult {
@@ -25,6 +29,8 @@ export interface AttachmentSheetRequest {
   readonly allowFiles: boolean;
   readonly allowVideos: boolean;
   readonly allowSecret: boolean;
+  readonly maxVideoBytes?: number | undefined;
+  readonly indirectUploadRoute?: IndirectUploadRoute | null | undefined;
 }
 
 interface PendingSheet {

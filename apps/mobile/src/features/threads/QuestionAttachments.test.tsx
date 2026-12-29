@@ -38,6 +38,9 @@ vi.mock("../../state/use-thread-selection", () => ({
   useThreadSelection: () => ({ selectedThread: { environmentId: "env-1", id: "thread-1" } }),
 }));
 vi.mock("../../state/entities", () => ({ useServerConfigs: () => new Map() }));
+vi.mock("../../state/session", () => ({
+  usePreparedConnection: () => ({ _tag: "None" }),
+}));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => ({}) } }));
 vi.mock("../../state/use-composer-drafts", () => ({
   appendComposerDraftAttachments: () => 0,

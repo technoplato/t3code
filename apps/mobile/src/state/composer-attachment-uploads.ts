@@ -4,6 +4,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import {
   ATTACHMENT_UPLOADS_PER_ENVIRONMENT,
   attachmentUploadError,
@@ -95,6 +96,10 @@ export function composerAttachmentUploadRequests(input: {
     EnvironmentId,
     Parameters<typeof canUploadComposerAttachment>[1]
   >;
+  readonly connections?: ReadonlyMap<
+    EnvironmentId,
+    Pick<PreparedConnection, "target" | "httpBaseUrl"> | null
+  >;
 }): ReadonlyArray<ComposerAttachmentUploadRequest> {
   const queued = flattenQueuedThreadMessages(input.queuedMessagesByThreadKey);
   const uploadable = (
@@ -109,7 +114,11 @@ export function composerAttachmentUploadRequests(input: {
               input.disconnectedEnvironmentIds.has(environmentId) ||
               (input.connectedEnvironmentIds.has(environmentId) &&
                 input.operableEnvironmentIds.has(environmentId) &&
-                canUploadComposerAttachment(attachment, input.serverConfigs.get(environmentId))),
+                canUploadComposerAttachment(
+                  attachment,
+                  input.serverConfigs.get(environmentId),
+                  input.connections?.get(environmentId),
+                )),
           )
           .map((attachment) => ({ environmentId, attachment }));
   return [
@@ -187,6 +196,10 @@ const composerAttachmentUploadRequestsAtom = Atom.make((get) => {
     (environment) => environment.connectionState === "connected",
   );
   const operableEnvironmentIds = new Set<EnvironmentId>();
+  const connections = new Map<
+    EnvironmentId,
+    Pick<PreparedConnection, "target" | "httpBaseUrl"> | null
+  >();
   for (const { environmentId } of connected) {
     if (
       sessionHasScope(
@@ -196,6 +209,10 @@ const composerAttachmentUploadRequestsAtom = Atom.make((get) => {
     ) {
       operableEnvironmentIds.add(environmentId);
     }
+    connections.set(
+      environmentId,
+      Option.getOrNull(get(environmentSession.preparedConnectionValueAtom(environmentId))),
+    );
   }
   // A switched off environment is "available" and stops its uploads.
   const disconnected = new Set(
@@ -212,6 +229,7 @@ const composerAttachmentUploadRequestsAtom = Atom.make((get) => {
     disconnectedEnvironmentIds: disconnected,
     operableEnvironmentIds,
     serverConfigs: get(environmentServerConfigsAtom),
+    connections,
   });
   return { requests, disconnected };
 }).pipe(Atom.withLabel("mobile:composer-attachment-upload-requests"));

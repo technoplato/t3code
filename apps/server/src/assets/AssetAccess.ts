@@ -33,6 +33,7 @@ import {
 } from "@t3tools/shared/projectFavicon";
 import { isNetworkPath } from "@t3tools/shared/path";
 import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, toolOutputImages } from "@t3tools/shared/toolOutput";
+import { videoMimeType } from "@t3tools/shared/video";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -102,6 +103,7 @@ const PREVIEW_ASSET_EXTENSIONS = new Set([
   ".svg",
   ".webp",
   ".m4v",
+  ".mov",
   ".mp4",
   ".ogv",
   ".webm",
@@ -751,8 +753,15 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       }
       const extension = parseAttachmentFileExtension(input.resource.attachmentId);
       const isGenericFile = extension !== null;
-      const videoMimeType = input.resource.mimeType?.split(";", 1)[0]?.trim() ?? "";
-      const isVideo = INLINE_VIDEO_MIME_TYPE_PATTERN.test(videoMimeType);
+      const clientMimeType = input.resource.mimeType?.split(";", 1)[0]?.trim() ?? "";
+      const resolvedVideoMimeType = INLINE_VIDEO_MIME_TYPE_PATTERN.test(clientMimeType)
+        ? clientMimeType
+        : extension !== null
+          ? (videoMimeType({ name: `a.${extension}`, mimeType: clientMimeType }) ?? "")
+          : "";
+      const isVideo =
+        input.resource.disposition !== "attachment" &&
+        INLINE_VIDEO_MIME_TYPE_PATTERN.test(resolvedVideoMimeType);
       const inlinePreviewMimeType =
         input.resource.disposition === "inline" && extension !== null
           ? inlinePreviewMimeTypeForExtension(extension)
@@ -767,7 +776,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       // A client-named type is kept only where it cannot make the bytes render as a document.
       const mimeType =
         inlinePreviewMimeType ??
-        (isVideo ? videoMimeType : download ? input.resource.mimeType : undefined);
+        (isVideo ? resolvedVideoMimeType : download ? input.resource.mimeType : undefined);
       claims = {
         version: 1,
         kind: "attachment",

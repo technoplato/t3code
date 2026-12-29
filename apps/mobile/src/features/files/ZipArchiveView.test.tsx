@@ -16,6 +16,9 @@ const server = vi.hoisted(() => ({
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: () => ({ environment: { capabilities: server.capabilities } }),
 }));
+vi.mock("../../state/session", () => ({
+  usePreparedConnection: () => ({ _tag: "None" }),
+}));
 vi.mock("../../state/assets", () => ({
   useNewSession: () => undefined,
   useRefreshAssetUrl: () => server.refresh,

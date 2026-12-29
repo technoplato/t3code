@@ -1,9 +1,14 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 vi.mock("../state/atom-registry", () => ({ appAtomRegistry: {} }));
 
 import {
+  canUploadComposerAttachment,
   composerAttachmentUploadBlockReason,
   composerAttachmentsStillUploading,
   composerAttachmentUploadKey,
@@ -113,5 +118,35 @@ describe("draft upload scope and offline submission", () => {
       composerAttachmentsStillUploading({ ...input, states: { [key]: { status: "ready" } } }),
     ).toBe(false);
     expect(composerAttachmentsStillUploading({ ...input, serverConfig: null })).toBe(false);
+  });
+
+  it("allows files up to 2 GiB on direct LAN/Tailscale connections while clamping relay routes to 50 MiB", () => {
+    const largeVideo = {
+      id: "video-1",
+      type: "file" as const,
+      name: "ScreenRecording.mp4",
+      mimeType: "video/mp4",
+      sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 10 * 1024 * 1024,
+      fileUri: "file:///documents/ScreenRecording.mp4",
+    };
+    const config = {
+      environment: {
+        capabilities: {
+          fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES },
+        },
+      },
+    };
+    expect(
+      canUploadComposerAttachment(largeVideo, config, {
+        target: { _tag: "BearerConnectionTarget" },
+        httpBaseUrl: "http://100.83.41.70:3773/",
+      } as never),
+    ).toBe(true);
+    expect(
+      canUploadComposerAttachment(largeVideo, config, {
+        target: { _tag: "RelayConnectionTarget" },
+        httpBaseUrl: "https://relay.t3.codes/",
+      } as never),
+    ).toBe(false);
   });
 });

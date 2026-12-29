@@ -1,3 +1,4 @@
+import type { IndirectUploadRoute } from "@t3tools/client-runtime/connection";
 import {
   pickComposerFiles,
   pickComposerMedia,
@@ -115,6 +116,8 @@ export async function pickQuestionAttachments(
     readonly key: string;
     readonly kind: ComposerMediaSource | "files";
     readonly maxUploadBytes?: number | undefined;
+    readonly directRoute?: boolean | undefined;
+    readonly indirectRoute?: IndirectUploadRoute | null | undefined;
     readonly resizeImages?: boolean;
   },
 ): Promise<{ error: string | null; rejected: number }> {
@@ -127,6 +130,8 @@ export async function pickQuestionAttachments(
         ? await pickComposerFiles({
             existingCount,
             maxBytes: input.maxUploadBytes,
+            directRoute: input.directRoute,
+            indirectRoute: input.indirectRoute,
             acceptSelection,
             resizeImages: input.resizeImages,
           })
@@ -134,6 +139,8 @@ export async function pickQuestionAttachments(
             existingCount,
             source: input.kind,
             maxVideoBytes: input.maxUploadBytes,
+            directRoute: input.directRoute,
+            indirectRoute: input.indirectRoute,
             acceptSelection,
             resizeImages: input.resizeImages,
           });

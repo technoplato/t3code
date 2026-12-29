@@ -2,6 +2,7 @@ internal import Foundation
 internal import NitroModules
 internal import Photos
 internal import UIKit
+internal import UniformTypeIdentifiers
 internal import os
 
 extension HybridT3UIKit {
@@ -22,10 +23,10 @@ extension HybridT3UIKit {
     }
   }
 
-  func recentPhotos(limit: Double) throws -> any Promise<[RecentPhotoAsset]> {
+  func recentPhotos(limit: Double, includeVideos: Bool) throws -> any Promise<[RecentPhotoAsset]> {
     let capped = max(1, Int(limit))
     return .async {
-      T3NitroPhotoLibrary.shared.recents(limit: capped)
+      T3NitroPhotoLibrary.shared.recents(limit: capped, includeVideos: includeVideos)
     }
   }
 
@@ -42,7 +43,10 @@ extension HybridT3UIKit {
     options: AttachmentPickerOptions
   ) throws -> any Promise<AttachmentPickResult> {
     .async {
-      let picks = T3NitroPhotoLibrary.shared.pendingPicks(for: ids)
+      let picks = T3NitroPhotoLibrary.shared.pendingPicks(
+        for: ids,
+        maxVideoBytes: options.maxVideoBytes
+      )
       return await AttachmentPicker.copy(picks, options: options, fromDocuments: false)
     }
   }
@@ -129,22 +133,35 @@ final class T3NitroPhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchec
     }
   }
 
-  func recents(limit: Int) -> [RecentPhotoAsset] {
+  func recents(limit: Int, includeVideos: Bool) -> [RecentPhotoAsset] {
     let options = PHFetchOptions()
     options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
     options.fetchLimit = max(1, limit)
-    let result = PHAsset.fetchAssets(with: .image, options: options)
+    let result: PHFetchResult<PHAsset>
+    if includeVideos {
+      options.predicate = NSPredicate(
+        format: "mediaType == %d || mediaType == %d",
+        PHAssetMediaType.image.rawValue,
+        PHAssetMediaType.video.rawValue
+      )
+      result = PHAsset.fetchAssets(with: options)
+    } else {
+      result = PHAsset.fetchAssets(with: .image, options: options)
+    }
 
     var photos: [RecentPhotoAsset] = []
     var assets: [String: PHAsset] = [:]
     photos.reserveCapacity(result.count)
     result.enumerateObjects { asset, _, _ in
       assets[asset.localIdentifier] = asset
+      let isVideo = asset.mediaType == .video
       photos.append(
         RecentPhotoAsset(
           id: asset.localIdentifier,
           createdAt: asset.creationDate.map { $0.timeIntervalSince1970 * 1000 } ?? 0,
-          isScreenshot: asset.mediaSubtypes.contains(.photoScreenshot)
+          isScreenshot: !isVideo && asset.mediaSubtypes.contains(.photoScreenshot),
+          mediaType: isVideo ? "video" : "photo",
+          duration: isVideo ? asset.duration : 0
         )
       )
     }
@@ -214,9 +231,66 @@ final class T3NitroPhotoLibrary: NSObject, PHPhotoLibraryChangeObserver, @unchec
     images.cancelImageRequest(request)
   }
 
-  func pendingPicks(for ids: [String]) -> [PendingPick] {
+  private static func videoFilename(_ rawName: String, preferredExtension: String?) -> String {
+    let trimmed = (rawName.trimmingCharacters(in: .whitespacesAndNewlines) as NSString)
+      .lastPathComponent
+    let cleaned = trimmed
+      .replacingOccurrences(of: "/", with: "-")
+      .replacingOccurrences(of: "\\", with: "-")
+      .replacingOccurrences(of: "\0", with: "")
+    let fallbackExt = preferredExtension.flatMap { $0.isEmpty ? nil : $0 } ?? "mp4"
+    if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+      return "video.\(fallbackExt)"
+    }
+    let ext = (cleaned as NSString).pathExtension
+    return ext.isEmpty ? "\(cleaned).\(fallbackExt)" : cleaned
+  }
+
+  func pendingPicks(for ids: [String], maxVideoBytes: Double = 0) -> [PendingPick] {
     ids.map { id in
       let found = asset(id)
+      if let found, found.mediaType == .video {
+        let resources = PHAssetResource.assetResources(for: found)
+        let videoResource =
+          resources.first(where: { $0.type == .fullSizeVideo }) ??
+          resources.first(where: { $0.type == .video })
+        let utType = videoResource.flatMap { UTType($0.uniformTypeIdentifier) }
+        let name = Self.videoFilename(
+          videoResource?.originalFilename ?? "",
+          preferredExtension: utType?.preferredFilenameExtension
+        )
+        return PendingPick(name: name) { destination in
+          let currentResources = PHAssetResource.assetResources(for: found)
+          guard
+            let resource =
+              currentResources.first(where: { $0.type == .fullSizeVideo }) ??
+              currentResources.first(where: { $0.type == .video })
+          else {
+            throw RuntimeError("Photos did not hand over this video.")
+          }
+          if maxVideoBytes > 0,
+            let reportedSize = (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value,
+            Double(reportedSize) > maxVideoBytes {
+            throw RuntimeError("\(name) exceeds the attachment limit.")
+          }
+          let options = PHAssetResourceRequestOptions()
+          options.isNetworkAccessAllowed = true
+          try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(
+              for: resource,
+              toFile: destination,
+              options: options
+            ) { error in
+              if let error {
+                continuation.resume(throwing: error)
+              } else {
+                continuation.resume()
+              }
+            }
+          }
+        }
+      }
+
       let name = found.flatMap {
         PHAssetResource.assetResources(for: $0).first { $0.type == .photo }?.originalFilename
       } ?? "photo.jpg"

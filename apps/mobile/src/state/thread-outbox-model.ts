@@ -1,7 +1,8 @@
 import { type M, msg } from "gt-react-native";
+import type { IndirectUploadRoute } from "@t3tools/client-runtime/connection";
 import {
-  clampFileAttachmentUploadBytes,
-  fileAttachmentTooLargeMessage,
+  directFileAttachmentUploadBytes,
+  uploadTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
 import {
   CommandId,
@@ -230,7 +231,11 @@ export type ThreadOutboxDispatchStep =
 export function resolveThreadOutboxDispatchStep(input: {
   readonly deliveryAction: ThreadOutboxDeliveryAction;
   readonly fileAttachments: ReadonlyArray<{ readonly name: string; readonly sizeBytes: number }>;
-  readonly serverConfig: { readonly maxFileUploadBytes: number | undefined } | null;
+  readonly serverConfig: {
+    readonly maxFileUploadBytes: number | undefined;
+    readonly directRoute?: boolean | undefined;
+    readonly indirectRoute?: IndirectUploadRoute | null | undefined;
+  } | null;
 }): ThreadOutboxDispatchStep {
   if (input.deliveryAction !== "send") {
     return { step: input.deliveryAction };
@@ -248,14 +253,23 @@ export function resolveThreadOutboxDispatchStep(input: {
       reason: (m) => m(msg("This server does not support file attachments.")),
     };
   }
-  const effectiveMaxBytes = clampFileAttachmentUploadBytes(maxBytes);
+  const effectiveMaxBytes = directFileAttachmentUploadBytes(
+    maxBytes,
+    input.serverConfig.directRoute === true,
+  );
   const oversized = input.fileAttachments.find(
     (attachment) => attachment.sizeBytes > effectiveMaxBytes,
   );
   return oversized
     ? {
         step: "restore",
-        reason: (m) => fileAttachmentTooLargeMessage(oversized.name, effectiveMaxBytes, m),
+        reason: (m) =>
+          uploadTooLargeMessage(
+            oversized,
+            effectiveMaxBytes,
+            input.serverConfig?.indirectRoute ?? null,
+            m,
+          ),
       }
     : { step: "send" };
 }

@@ -1,5 +1,6 @@
 import type { MenuAction } from "@react-native-menu/menu";
 import { shouldOpenAttachmentDirectly } from "@t3tools/client-runtime/attachment-picker";
+import type { IndirectUploadRoute } from "@t3tools/client-runtime/connection";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { type ReactNode, useSyncExternalStore } from "react";
@@ -31,6 +32,8 @@ export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
   readonly size?: "regular" | "large";
   readonly supportsFiles?: boolean;
+  readonly maxVideoBytes?: number | undefined;
+  readonly indirectUploadRoute?: IndirectUploadRoute | null | undefined;
   readonly children?: ReactNode;
   readonly onPickMedia: (source: ComposerMediaSource) => Promise<void>;
   readonly onPickFiles?: () => Promise<void>;
@@ -62,6 +65,8 @@ export function ComposerAttachmentButton(props: {
       allowFiles,
       allowVideos: Boolean(props.supportsFiles),
       allowSecret: Boolean(props.onAddSecret),
+      maxVideoBytes: props.maxVideoBytes,
+      indirectUploadRoute: props.indirectUploadRoute,
     }).then(async (result) => {
       if (result.items.length > 0) {
         await props.onPickMedia({ sheetItems: result.items });

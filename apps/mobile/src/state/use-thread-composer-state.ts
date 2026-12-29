@@ -1201,6 +1201,7 @@ export function useThreadComposerState(input: {
     onNativePasteText,
     onAttachPreviewFile,
   } = useComposerAttachmentActions({
+    environmentId: selectedThreadShell?.environmentId ?? null,
     draftKey: selectedThreadShell ? activeComposerDraftKey(selectedThreadShell) : null,
     serverConfig: selectedEnvironmentRuntime?.serverConfig,
     queuedEditThreadKey: queuedRunEdit === null ? null : selectedThreadKey,

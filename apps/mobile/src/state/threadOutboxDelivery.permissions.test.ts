@@ -72,13 +72,17 @@ vi.mock("../features/voice-input/VoiceInputProvider", () => ({ voiceInputAtom: {
 vi.mock("./shell", () => ({ environmentShell: {} }));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");
+  const Option = await import("effect/Option");
   const { appAtomRegistry } = await import("./atom-registry");
   // A session's state is reduced to whether it grants the operate scope.
   const sessionStateAtom = Atom.family((_id: string) => Atom.make(false).pipe(Atom.keepAlive));
+  const preparedConnectionValueAtom = Atom.family((_id: string) =>
+    Atom.make(Option.none()).pipe(Atom.keepAlive),
+  );
   const sessionHasScope = (granted: boolean, scope: string) =>
     granted && scope === AuthOrchestrationOperateScope;
   return {
-    environmentSession: { sessionStateAtom },
+    environmentSession: { sessionStateAtom, preparedConnectionValueAtom },
     sessionHasScope,
     readEnvironmentScope: (environmentId: string, scope: string) =>
       sessionHasScope(appAtomRegistry.get(sessionStateAtom(environmentId)), scope),

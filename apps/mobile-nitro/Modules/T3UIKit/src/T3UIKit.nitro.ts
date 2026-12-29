@@ -76,12 +76,16 @@ export interface AttachmentPickResult {
   readonly failedNames: string[];
 }
 
-/** One recent photo entry from PhotoKit for the native attachment grid. */
+/** One recent photo or video entry from PhotoKit for the native attachment grid. */
 export interface RecentPhotoAsset {
   readonly id: string;
   /** Milliseconds since 1970; 0 when unknown. */
   readonly createdAt: number;
   readonly isScreenshot: boolean;
+  /** `"photo"` or `"video"`. */
+  readonly mediaType: string;
+  /** Video duration in seconds; 0 for photos. */
+  readonly duration: number;
 }
 
 /** Live camera session state emitted by the unified attachment sheet. */
@@ -419,8 +423,8 @@ export declare class T3UIKit extends HybridObject {
   /** Presents iOS's limited-library selection sheet. */
   presentLimitedLibraryPicker(): void;
 
-  /** Fetches the newest `limit` photos from PhotoKit (id, creation timestamp, screenshot flag). */
-  recentPhotos(limit: number): Promise<RecentPhotoAsset[]>;
+  /** Fetches the newest `limit` photos (and videos when `includeVideos` is true) from PhotoKit. */
+  recentPhotos(limit: number, includeVideos: boolean): Promise<RecentPhotoAsset[]>;
 
   /** Subscribes to PhotoKit library changes while the attachment grid is open. */
   setOnPhotoLibraryChange(listener: (() => void) | undefined): void;

@@ -8,6 +8,8 @@ import {
   attachmentLimitedNote,
   attachmentPhotoAccessibilityLabel,
   buildPhotoSheetTiles,
+  countSelectedMedia,
+  formatVideoDuration,
   gridForWidth,
   initialGridFrame,
   limitedAccessCardCopy,
@@ -70,6 +72,8 @@ function PhotoTile(props: {
   const locale = useLocale();
   const { colors } = useControlTheme();
   const isChosen = props.order !== null && props.order > 0;
+  const isVideo = props.photo.mediaType === "video";
+  const durationLabel = isVideo ? formatVideoDuration(props.photo.duration) || "0:00" : "";
   return (
     <Pressable
       testID="attachment-photo"
@@ -103,6 +107,13 @@ function PhotoTile(props: {
         <PhotoThumbnail photoId={props.photo.id} style={StyleSheet.absoluteFill} />
       ) : null}
       {isChosen ? <View style={[StyleSheet.absoluteFill, styles.dim]} /> : null}
+      {isVideo ? (
+        <View pointerEvents="none" style={styles.durationBadge}>
+          <Text maxFontSizeMultiplier={1} className="font-t3-semibold" style={styles.durationText}>
+            {durationLabel}
+          </Text>
+        </View>
+      ) : null}
       {props.order !== null ? (
         <View
           style={[
@@ -164,7 +175,11 @@ function SheetHeaderBar(props: {
             testID="attachment-library"
             accessibilityRole="button"
             accessibilityLabel={gt`Library`}
-            accessibilityHint={gt`Opens all your photos, with albums and search`}
+            accessibilityHint={
+              props.session.request.allowVideos
+                ? gt`Opens all your photos and videos, with albums and search`
+                : gt`Opens all your photos, with albums and search`
+            }
             disabled={isBusy}
             onPress={props.session.openLibrary}
             style={({ pressed }) => [
@@ -213,12 +228,13 @@ function AccessNote(props: {
   const gt = useGT();
   const m = useMessages();
   const { photoAccess, photoActions } = props.session;
+  const allowVideos = props.session.request.allowVideos;
   if (!photoAccess) return null;
   if (photoActions.includes("manage")) {
     if (props.showLimitedCard) return null;
     return (
       <AccessBanner
-        text={attachmentLimitedNote(m)}
+        text={attachmentLimitedNote(m, { allowVideos })}
         action={gt`Manage`}
         onPress={() => void chooseMorePhotos()}
         insets={props.insets}
@@ -226,7 +242,7 @@ function AccessNote(props: {
     );
   }
   const denied = attachmentDeniedNote(
-    { canScan: props.session.canScan, allowFiles: props.session.request.allowFiles },
+    { canScan: props.session.canScan, allowFiles: props.session.request.allowFiles, allowVideos },
     m,
   );
   if (photoActions.includes("settings")) {
@@ -245,13 +261,23 @@ function AccessNote(props: {
     ) : null;
   }
   return props.session.photosLoaded && props.session.photos.length === 0 ? (
-    <AccessBanner text={gt`Your recent photos will show here.`} insets={props.insets} />
+    <AccessBanner
+      text={
+        allowVideos
+          ? gt`Your recent photos and videos will show here.`
+          : gt`Your recent photos will show here.`
+      }
+      insets={props.insets}
+    />
   ) : null;
 }
 
-function LimitedAccessCard(props: { readonly hasLibrary: boolean }) {
+function LimitedAccessCard(props: { readonly hasLibrary: boolean; readonly allowVideos: boolean }) {
   const m = useMessages();
-  const copy = limitedAccessCardCopy({ hasLibrary: props.hasLibrary }, m);
+  const copy = limitedAccessCardCopy(
+    { hasLibrary: props.hasLibrary, allowVideos: props.allowVideos },
+    m,
+  );
   return (
     <View testID="attachment-limited-card" style={styles.limitedWrap}>
       <View className="w-full max-w-[420px] items-center gap-2 rounded-[20px] border border-border-subtle bg-card px-5 py-5">
@@ -294,13 +320,14 @@ function SheetFoot(props: {
   readonly insets: { readonly left: number; readonly right: number };
 }) {
   const m = useMessages();
-  const { selection, held, isBusy, download, notice } = props.session;
+  const { selection, held, photos, isBusy, download, notice } = props.session;
   const count = selection.length + held;
   if (count === 0 && !isBusy && !notice) return null;
 
+  const counts = countSelectedMedia(selection, photos);
   const actionLabel = isBusy
     ? attachmentAddingLabel(download, m)
-    : attachmentAddLabel(selection.length, held, m);
+    : attachmentAddLabel({ photos: counts.photos, videos: counts.videos, others: held }, m);
 
   return (
     <View
@@ -422,7 +449,10 @@ function PhotoGridBody(props: {
       }}
       ListFooterComponent={
         props.showLimitedCard ? (
-          <LimitedAccessCard hasLibrary={session.photoActions.includes("library")} />
+          <LimitedAccessCard
+            hasLibrary={session.photoActions.includes("library")}
+            allowVideos={session.request.allowVideos}
+          />
         ) : undefined
       }
       onScroll={({ nativeEvent }) => {
@@ -600,6 +630,16 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   badgeNumber: { color: "#FFFFFF", fontSize: 13, lineHeight: 18 },
+  durationBadge: {
+    position: "absolute",
+    right: 5,
+    bottom: 5,
+    borderRadius: 4,
+    backgroundColor: "rgba(0, 0, 0, 0.65)",
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+  },
+  durationText: { color: "#FFFFFF", fontSize: 11, lineHeight: 14 },
   foot: { position: "absolute", left: 0, right: 0, alignItems: "center", gap: 8 },
   add: { minHeight: FOOT_HEIGHT },
 });

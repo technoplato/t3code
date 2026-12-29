@@ -1152,6 +1152,7 @@ export const DesktopRecentMediaSourceSchema = Schema.Literals([
   "desktop",
   "downloads",
   "pictures",
+  "movies",
 ]);
 export type DesktopRecentMediaSource = typeof DesktopRecentMediaSourceSchema.Type;
 
@@ -1162,12 +1163,14 @@ export const DesktopRecentMediaItemSchema = Schema.Struct({
   sizeBytes: Schema.Int,
   modifiedAt: Schema.Number,
   source: DesktopRecentMediaSourceSchema,
+  mediaKind: Schema.optionalKey(Schema.Literals(["image", "video"])),
   thumbnailDataUrl: Schema.String,
 });
 export type DesktopRecentMediaItem = typeof DesktopRecentMediaItemSchema.Type;
 
 export const DesktopRecentMediaListInputSchema = Schema.Struct({
   limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 36 }))),
+  includeVideos: Schema.optionalKey(Schema.Boolean),
 });
 export type DesktopRecentMediaListInput = typeof DesktopRecentMediaListInputSchema.Type;
 
@@ -1285,7 +1288,7 @@ export interface DesktopBridge {
   setWslDistro: (distro: string | null) => Promise<DesktopWslState>;
   setWslOnly: (enabled: boolean) => Promise<DesktopWslState>;
   pickFolder: (options?: PickFolderOptions) => Promise<string | null>;
-  /** Lists recent local screenshots, images, and clipboard image thumbnails for the composer Attach popover. */
+  /** Lists recent local screenshots, images, videos, and clipboard image thumbnails for the composer Attach popover. */
   listRecentMedia?: (
     options?: DesktopRecentMediaListInput,
   ) => Promise<readonly DesktopRecentMediaItem[]>;

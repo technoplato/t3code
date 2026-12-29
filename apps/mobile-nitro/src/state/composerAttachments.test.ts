@@ -7,7 +7,11 @@ import {
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import {
+  ChatAttachmentId,
+  PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
@@ -23,6 +27,8 @@ import { expect, it, vi } from "vite-plus/test";
 import {
   addPastedImages,
   addPastedTextAttachment,
+  appendAttachmentPickResult,
+  buildAttachmentPickerOptions,
   clearDraftAttachments,
   draftImportsPending,
   moveDraftAttachments,
@@ -42,16 +48,20 @@ const {
   registry,
   phaseAtoms,
   configAtoms,
+  connectionAtoms,
   runAttachmentUploadCycle,
   uploadCacheFile,
   importAttachmentFiles,
+  showAlert,
 } = vi.hoisted(() => ({
   registry: { current: undefined as unknown },
   phaseAtoms: new Map<string, unknown>(),
   configAtoms: new Map<string, unknown>(),
+  connectionAtoms: new Map<string, unknown>(),
   runAttachmentUploadCycle: vi.fn(),
   uploadCacheFile: vi.fn(),
   importAttachmentFiles: vi.fn(),
+  showAlert: vi.fn(async () => {}),
 }));
 
 vi.mock("app-t3uikit", () => ({
@@ -75,8 +85,11 @@ vi.mock("../platform/native.ts", () => ({
     removeCacheFiles: async () => {},
   }),
 }));
-vi.mock("../ui/uikit.ts", () => ({ showAlert: async () => {} }));
-vi.mock("../i18n/messages.ts", () => ({ m: String }));
+vi.mock("../ui/uikit.ts", () => ({ showAlert }));
+vi.mock("../i18n/messages.ts", async () => {
+  const { mSource } = await import("gt-i18n");
+  return { m: mSource };
+});
 vi.mock("../connection/runtime.ts", () => ({ connectionAtomRuntime: {} }));
 vi.mock("./assets.ts", () => ({ assetEnvironment: {} }));
 vi.mock("./registry.ts", () => ({
@@ -90,7 +103,8 @@ vi.mock("./environments.ts", () => ({
 vi.mock("./server.ts", () => ({
   environmentSession: {
     sessionStateAtom: () => Atom.make({ scopes: [AuthOrchestrationOperateScope] }),
-    preparedConnectionValueAtom: () => Atom.make(Option.some({ httpBaseUrl: "http://host" })),
+    preparedConnectionValueAtom: (id: string) =>
+      connectionAtoms.get(id) ?? Atom.make(Option.some({ httpBaseUrl: "http://host" })),
   },
   readEnvironmentScope: () => true,
   serverEnvironment: { configValueAtom: (id: string) => configAtoms.get(id) },
@@ -498,4 +512,91 @@ it("saves without the queued file and mention whose chips were deleted", async (
   expect(await saveQueuedRunEdit(ref, text, [], composerDraftContext(key, text))).toBeNull();
   expect(saved?.edit?.attachments).toEqual([]);
   expect(saved?.edit?.context?.records).toEqual([]);
+});
+
+it("admits >50 MiB videos on direct Tailscale routes and explains the T3 Connect limit on relay", () => {
+  const sixtyMb = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 10 * 1024 * 1024;
+  const serverConfig = {
+    environment: {
+      capabilities: {
+        fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES },
+      },
+    },
+  };
+  const { environmentId: directEnv } = environment("direct-video", "connected", serverConfig);
+  connectionAtoms.set(
+    directEnv,
+    Atom.make(
+      Option.some({
+        target: { _tag: "BearerConnectionTarget" },
+        httpBaseUrl: "http://100.83.41.70:3773/",
+      }),
+    ),
+  );
+  expect(buildAttachmentPickerOptions(directEnv, 4).maxVideoBytes).toBe(
+    PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
+  );
+  showAlert.mockClear();
+  appendAttachmentPickResult({
+    key: "direct-video-draft",
+    environmentId: directEnv,
+    result: {
+      attachments: [
+        {
+          path: "composer-attachments/clip.mp4",
+          name: "ScreenRecording_1.mp4",
+          mimeType: "video/mp4",
+          sizeBytes: sixtyMb,
+          kind: "video",
+          width: 1920,
+          height: 1080,
+          thumbnailPath: "composer-attachments/clip-thumbnail.jpg",
+        },
+      ],
+      failedNames: [],
+    },
+    readExistingCount: () => 0,
+  });
+  expect(readDraftAttachments("direct-video-draft")).toHaveLength(1);
+  expect(showAlert).not.toHaveBeenCalled();
+
+  const { environmentId: relayEnv } = environment("relay-video", "connected", serverConfig);
+  connectionAtoms.set(
+    relayEnv,
+    Atom.make(
+      Option.some({
+        target: { _tag: "RelayConnectionTarget" },
+        httpBaseUrl: "https://relay.t3.codes/",
+      }),
+    ),
+  );
+  expect(buildAttachmentPickerOptions(relayEnv, 4).maxVideoBytes).toBe(
+    PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  );
+  showAlert.mockClear();
+  appendAttachmentPickResult({
+    key: "relay-video-draft",
+    environmentId: relayEnv,
+    result: {
+      attachments: [
+        {
+          path: "composer-attachments/clip2.mp4",
+          name: "ScreenRecording_2.mp4",
+          mimeType: "video/mp4",
+          sizeBytes: sixtyMb,
+          kind: "video",
+          width: 1920,
+          height: 1080,
+          thumbnailPath: "",
+        },
+      ],
+      failedNames: [],
+    },
+    readExistingCount: () => 0,
+  });
+  expect(readDraftAttachments("relay-video-draft")).toHaveLength(0);
+  expect(showAlert).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.stringContaining("over T3 Connect"),
+  );
 });

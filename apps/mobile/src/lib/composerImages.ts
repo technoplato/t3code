@@ -1,6 +1,8 @@
+import type { IndirectUploadRoute } from "@t3tools/client-runtime/connection";
 import {
-  clampFileAttachmentUploadBytes,
+  directFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
+  uploadTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -72,6 +74,7 @@ export async function createPastedTextComposerAttachment(input: {
   readonly text: string;
   readonly name: string;
   readonly maxBytes: number;
+  readonly indirectRoute?: IndirectUploadRoute | null | undefined;
 }): Promise<DraftComposerFileAttachment> {
   const m = await getMessages();
   if (!input.text) {
@@ -80,6 +83,7 @@ export async function createPastedTextComposerAttachment(input: {
   return createGeneratedComposerAttachment({
     name: input.name,
     maxBytes: input.maxBytes,
+    indirectRoute: input.indirectRoute,
     contents: input.text,
     mimeType: "text/plain;charset=utf-8",
     source: { _tag: "pasted-text" },
@@ -91,6 +95,7 @@ export async function createGeneratedComposerAttachment(input: {
   readonly contents: string | Uint8Array;
   readonly mimeType: string;
   readonly maxBytes: number;
+  readonly indirectRoute?: IndirectUploadRoute | null | undefined;
   readonly source?: PastedTextAttachmentSource;
 }): Promise<DraftComposerFileAttachment> {
   const sizeBytes =
@@ -99,7 +104,14 @@ export async function createGeneratedComposerAttachment(input: {
       : input.contents.byteLength;
   if (sizeBytes > input.maxBytes) {
     const m = await getMessages();
-    throw new Error(fileAttachmentTooLargeMessage(input.name, input.maxBytes, m));
+    throw new Error(
+      uploadTooLargeMessage(
+        { name: input.name, sizeBytes },
+        input.maxBytes,
+        input.indirectRoute ?? null,
+        m,
+      ),
+    );
   }
 
   const { Directory, File, Paths } = await import("expo-file-system");
@@ -183,6 +195,7 @@ export async function persistComposerAttachmentFile(
   uri: string,
   name: string,
   maxBytes?: number,
+  indirectRoute?: IndirectUploadRoute | null,
 ): Promise<string> {
   const m = await getMessages();
   const { Directory, File, Paths } = await import("expo-file-system");
@@ -203,7 +216,12 @@ export async function persistComposerAttachmentFile(
     }>("T3NativeControls").copyContentWithinLimit(uri, destination.uri, maxBytes);
     if (!fits) {
       throw new ComposerFileValidationError({
-        message: fileAttachmentTooLargeMessage(name, maxBytes, m),
+        message: uploadTooLargeMessage(
+          { name, sizeBytes: maxBytes + 1 },
+          maxBytes,
+          indirectRoute ?? null,
+          m,
+        ),
       });
     }
     return destination.uri;
@@ -213,7 +231,12 @@ export async function persistComposerAttachmentFile(
 
   if (maxBytes !== undefined && sourceSize !== null && sourceSize > maxBytes) {
     throw new ComposerFileValidationError({
-      message: fileAttachmentTooLargeMessage(name, maxBytes, m),
+      message: uploadTooLargeMessage(
+        { name, sizeBytes: sourceSize },
+        maxBytes,
+        indirectRoute ?? null,
+        m,
+      ),
     });
   }
   try {
@@ -240,7 +263,12 @@ export async function persistComposerAttachmentFile(
       console.warn("[composer-attachments] could not remove an oversized copy", cleanupError);
     }
     throw new ComposerFileValidationError({
-      message: fileAttachmentTooLargeMessage(name, maxBytes, m),
+      message: uploadTooLargeMessage(
+        { name, sizeBytes: copiedSize },
+        maxBytes,
+        indirectRoute ?? null,
+        m,
+      ),
     });
   }
   return destination.uri;
@@ -299,15 +327,26 @@ export async function createComposerFileAttachment(input: {
   readonly mimeType: string;
   readonly sizeBytes: number | null;
   readonly maxBytes: number;
+  readonly indirectRoute?: IndirectUploadRoute | null | undefined;
 }): Promise<DraftComposerFileAttachment> {
   const m = await getMessages();
   if (input.sizeBytes !== null && input.sizeBytes > input.maxBytes) {
     throw new ComposerFileValidationError({
-      message: fileAttachmentTooLargeMessage(input.name, input.maxBytes, m),
+      message: uploadTooLargeMessage(
+        { name: input.name, sizeBytes: input.sizeBytes },
+        input.maxBytes,
+        input.indirectRoute ?? null,
+        m,
+      ),
     });
   }
   const { File } = await import("expo-file-system");
-  const fileUri = await persistComposerAttachmentFile(input.uri, input.name, input.maxBytes);
+  const fileUri = await persistComposerAttachmentFile(
+    input.uri,
+    input.name,
+    input.maxBytes,
+    input.indirectRoute,
+  );
   try {
     const sizeBytes = new File(fileUri).size ?? input.sizeBytes ?? 0;
     if (sizeBytes <= 0) {
@@ -317,7 +356,12 @@ export async function createComposerFileAttachment(input: {
     }
     if (sizeBytes > input.maxBytes) {
       throw new ComposerFileValidationError({
-        message: fileAttachmentTooLargeMessage(input.name, input.maxBytes, m),
+        message: uploadTooLargeMessage(
+          { name: input.name, sizeBytes },
+          input.maxBytes,
+          input.indirectRoute ?? null,
+          m,
+        ),
       });
     }
     return {
@@ -358,6 +402,8 @@ export async function removePickerCacheFiles(uris: ReadonlyArray<string>): Promi
 export async function pickComposerFiles(input: {
   readonly existingCount: number;
   readonly maxBytes?: number;
+  readonly directRoute?: boolean | undefined;
+  readonly indirectRoute?: IndirectUploadRoute | null | undefined;
   readonly acceptSelection?: () => boolean;
   readonly resizeImages?: boolean;
 }): Promise<{
@@ -402,8 +448,9 @@ export async function pickComposerFiles(input: {
       return { files: [], error: null };
     }
 
-    const maxBytes = clampFileAttachmentUploadBytes(
+    const maxBytes = directFileAttachmentUploadBytes(
       input.maxBytes ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+      input.directRoute === true,
     );
     const attachments: DraftComposerAttachment[] = [];
     let error: string | null = null;
@@ -424,6 +471,7 @@ export async function pickComposerFiles(input: {
           sizeBytes: file.size ?? null,
           maxBytes:
             mimeType === null ? maxBytes : Math.max(maxBytes, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES),
+          indirectRoute: mimeType === null ? input.indirectRoute : null,
         });
         if (mimeType === null || attachment.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
           attachments.push(attachment);
@@ -520,6 +568,8 @@ export async function pickComposerMedia(input: {
   readonly source?: ComposerMediaSource;
   readonly existingCount: number;
   readonly maxVideoBytes?: number;
+  readonly directRoute?: boolean | undefined;
+  readonly indirectRoute?: IndirectUploadRoute | null | undefined;
   readonly acceptSelection?: () => boolean;
   readonly resizeImages?: boolean;
 }): Promise<{
@@ -543,6 +593,8 @@ export async function pickComposerMedia(input: {
       source.sheetItems,
       remainingSlots,
       input.maxVideoBytes,
+      input.directRoute,
+      input.indirectRoute,
       input.resizeImages,
       input.acceptSelection,
     );
@@ -552,7 +604,9 @@ export async function pickComposerMedia(input: {
   let result: ImagePickerResult | null;
   try {
     if (source !== "library") {
-      result = await source.captureMedia(clampFileAttachmentUploadBytes(input.maxVideoBytes ?? 0));
+      result = await source.captureMedia(
+        directFileAttachmentUploadBytes(input.maxVideoBytes ?? 0, input.directRoute === true),
+      );
     } else {
       const imagePicker = await loadImagePicker();
       result = await imagePicker.launchImageLibraryAsync({
@@ -584,6 +638,8 @@ export async function pickComposerMedia(input: {
       result.assets,
       remainingSlots,
       input.maxVideoBytes,
+      input.directRoute,
+      input.indirectRoute,
       input.resizeImages,
     );
   } finally {
@@ -599,14 +655,19 @@ async function prepareSheetAttachments(
   items: ReadonlyArray<PickedSheetItem>,
   remainingSlots: number,
   maxFileBytes: number | undefined,
+  directRoute: boolean | undefined,
+  indirectRoute: IndirectUploadRoute | null | undefined,
   resizeImages: boolean | undefined,
   acceptSelection?: () => boolean,
 ): Promise<{
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly error: string | null;
 }> {
-  const cleanupUris = items
+  const cleanupTemporaryUris = items
     .filter((item) => item.cleanupTemporary === true)
+    .map((item) => item.uri);
+  const cleanupPickerCacheUris = items
+    .filter((item) => item.cleanupPickerCache === true)
     .map((item) => item.uri);
   try {
     if (acceptSelection?.() === false || items.length === 0) {
@@ -639,6 +700,8 @@ async function prepareSheetAttachments(
         mediaAssets,
         remainingSlots,
         maxFileBytes,
+        directRoute,
+        indirectRoute,
         resizeImages,
       );
       attachments.push(...prepared.attachments);
@@ -647,7 +710,9 @@ async function prepareSheetAttachments(
 
     if (documentItems.length > 0) {
       const maxBytes =
-        maxFileBytes === undefined ? undefined : clampFileAttachmentUploadBytes(maxFileBytes);
+        maxFileBytes === undefined
+          ? undefined
+          : directFileAttachmentUploadBytes(maxFileBytes, directRoute === true);
       for (const doc of documentItems) {
         if (attachments.length >= remainingSlots) {
           error = m(
@@ -673,6 +738,8 @@ async function prepareSheetAttachments(
               ],
               remainingSlots - attachments.length,
               maxFileBytes,
+              directRoute,
+              indirectRoute,
               resizeImages,
             );
             attachments.push(...prepared.attachments);
@@ -690,6 +757,7 @@ async function prepareSheetAttachments(
               mimeType: doc.mimeType || "application/octet-stream",
               sizeBytes: doc.size > 0 ? doc.size : null,
               maxBytes,
+              indirectRoute,
             }),
           );
         } catch (cause) {
@@ -700,8 +768,8 @@ async function prepareSheetAttachments(
 
     return { attachments, error };
   } finally {
-    await removePickerCacheFiles(cleanupUris);
-    for (const uri of cleanupUris) {
+    await removePickerCacheFiles(cleanupPickerCacheUris);
+    for (const uri of cleanupTemporaryUris) {
       await removeTemporaryCapture(uri);
     }
   }
@@ -711,6 +779,8 @@ async function prepareComposerMedia(
   assets: NonNullable<ImagePickerResult["assets"]>,
   remainingSlots: number,
   maxVideoBytes: number | undefined,
+  directRoute: boolean | undefined,
+  indirectRoute: IndirectUploadRoute | null | undefined,
   resizeImages: boolean | undefined,
 ) {
   const m = await getMessages();
@@ -733,13 +803,18 @@ async function prepareComposerMedia(
       try {
         const { File } = await import("expo-file-system");
         const file = new File(asset.uri);
+        const name = asset.fileName?.trim() || file.name || "video";
+        const resolvedMime =
+          videoMimeType({ name, mimeType: mimeType || file.type || "" }) ??
+          (mimeType || file.type || "application/octet-stream");
         attachments.push(
           await createComposerFileAttachment({
             uri: asset.uri,
-            name: asset.fileName?.trim() || file.name || "video",
-            mimeType: mimeType || file.type || "application/octet-stream",
+            name,
+            mimeType: resolvedMime,
             sizeBytes: asset.fileSize ?? null,
-            maxBytes: clampFileAttachmentUploadBytes(maxVideoBytes),
+            maxBytes: directFileAttachmentUploadBytes(maxVideoBytes, directRoute === true),
+            indirectRoute,
           }),
         );
       } catch (cause) {
@@ -878,6 +953,8 @@ export async function convertPastedFilesToAttachments(input: {
   readonly uris: ReadonlyArray<string>;
   /** Undefined when the server takes no file attachments. */
   readonly maxBytes: number | undefined;
+  readonly directRoute?: boolean | undefined;
+  readonly indirectRoute?: IndirectUploadRoute | null | undefined;
 }): Promise<{
   readonly attachments: ReadonlyArray<DraftComposerFileAttachment>;
   readonly error: string | null;
@@ -899,7 +976,8 @@ export async function convertPastedFilesToAttachments(input: {
           name,
           mimeType: file.type || "application/octet-stream",
           sizeBytes: null,
-          maxBytes: clampFileAttachmentUploadBytes(input.maxBytes),
+          maxBytes: directFileAttachmentUploadBytes(input.maxBytes, input.directRoute === true),
+          indirectRoute: input.indirectRoute,
         }),
       );
     } catch (cause) {

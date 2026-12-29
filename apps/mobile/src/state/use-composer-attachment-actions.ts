@@ -3,11 +3,16 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useMessages, msg } from "gt-react-native";
 import { useRef } from "react";
 
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import type { ServerConfig } from "@t3tools/contracts/server";
-import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
+import { isDirectUploadConnection } from "@t3tools/client-runtime/connection";
+import { environmentFileUploadLimit } from "@t3tools/client-runtime/state/attachments";
 import { nextPastedTextFileName } from "@t3tools/client-runtime/text-paste";
 import { imageMimeType, isHeicImage } from "@t3tools/shared/image";
+import * as Option from "effect/Option";
+import { appAtomRegistry } from "./atom-registry";
+import { environmentSession } from "./session";
 import type { ComposerTextPaste } from "../components/ComposerEditor";
 import {
   convertPastedFilesToAttachments,
@@ -37,6 +42,7 @@ import type { AttachPreviewFile } from "../lib/mediaActionsSource";
 type ComposerDraftOperationHandle = ReturnType<typeof startComposerDraftOperation>;
 
 export function useComposerAttachmentActions(props: {
+  readonly environmentId?: EnvironmentId | null | undefined;
   readonly draftKey: string | null;
   readonly serverConfig: ServerConfig | null | undefined;
   readonly locked?: boolean;
@@ -46,6 +52,22 @@ export function useComposerAttachmentActions(props: {
   const m = useMessages();
   const reservedNames = useRef(new Map<string, Set<string>>());
   const capabilities = props.serverConfig?.environment.capabilities;
+  const readUploadRoute = () => {
+    const connection = props.environmentId
+      ? Option.getOrNull(
+          appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(props.environmentId)),
+        )
+      : null;
+    const directRoute = isDirectUploadConnection(
+      connection,
+      capabilities?.fileAttachments?.tailscalePeer,
+    );
+    const { maxFileAttachmentBytes, indirectRoute } = environmentFileUploadLimit(
+      props.serverConfig,
+      connection,
+    );
+    return { directRoute, maxFileAttachmentBytes, indirectRoute };
+  };
   const readEdit = () =>
     props.queuedEditThreadKey ? getQueuedRunEdit(props.queuedEditThreadKey) : null;
   const countAfterSelection = (key: string, insertion: ComposerDraftInsertion) => {
@@ -115,12 +137,15 @@ export function useComposerAttachmentActions(props: {
     const key = props.draftKey;
     if (!key || props.locked) return;
     const insertion = captureComposerDraftInsertion(key);
+    const { directRoute, indirectRoute } = readUploadRoute();
     await withDraftOperation(key, async (operation) => {
       const result = await pickComposerMedia({
         acceptSelection: importOnSelection(operation),
         existingCount: countAfterSelection(key, insertion),
         source,
         maxVideoBytes: capabilities?.fileAttachments?.maxUploadBytes,
+        directRoute,
+        indirectRoute,
         resizeImages: await loadResizeImageAttachments(),
       });
       report(
@@ -142,11 +167,14 @@ export function useComposerAttachmentActions(props: {
       return;
     }
     const insertion = captureComposerDraftInsertion(key);
+    const { directRoute, indirectRoute } = readUploadRoute();
     await withDraftOperation(key, async (operation) => {
       const result = await pickComposerFiles({
         acceptSelection: importOnSelection(operation),
         existingCount: countAfterSelection(key, insertion),
         maxBytes,
+        directRoute,
+        indirectRoute,
         resizeImages: await loadResizeImageAttachments(),
       });
       report(
@@ -165,6 +193,7 @@ export function useComposerAttachmentActions(props: {
       ? m(msg("Could not attach file"))
       : m(msg("Could not paste images"));
     const maxFileBytes = capabilities?.fileAttachments?.maxUploadBytes;
+    const { directRoute, indirectRoute } = readUploadRoute();
     return withDraftOperation(key, async (operation) => {
       const { signal } = operation;
       operation.startAttachmentImport();
@@ -176,6 +205,8 @@ export function useComposerAttachmentActions(props: {
         const files = await convertPastedFilesToAttachments({
           uris: fileUris,
           maxBytes: maxFileBytes,
+          directRoute,
+          indirectRoute,
         });
         const attachments = [...images.attachments, ...files.attachments];
         const problems = [images.error, files.error].filter((problem) => problem !== null);
@@ -194,7 +225,7 @@ export function useComposerAttachmentActions(props: {
   const onAttachPreviewFile: AttachPreviewFile = async (loadFile) => {
     const key = props.draftKey;
     if (!key || props.locked) return;
-    const maxBytes = capabilities?.fileAttachments?.maxUploadBytes;
+    const { maxFileAttachmentBytes, indirectRoute } = readUploadRoute();
     const insertion = captureComposerDraftInsertion(key);
     await withDraftOperation(key, async (operation) => {
       const { signal } = operation;
@@ -211,7 +242,7 @@ export function useComposerAttachmentActions(props: {
         !isHeicImage(file)
       ) {
         // Videos, PDFs and other files take the file picker's path.
-        if (maxBytes === undefined) {
+        if (maxFileAttachmentBytes === null) {
           file.dispose();
           throw new Error(m(msg("This server does not support file attachments.")));
         }
@@ -220,7 +251,8 @@ export function useComposerAttachmentActions(props: {
           name: file.name,
           mimeType: file.mimeType || "application/octet-stream",
           sizeBytes: null,
-          maxBytes: clampFileAttachmentUploadBytes(maxBytes),
+          maxBytes: maxFileAttachmentBytes,
+          indirectRoute,
         }).finally(file.dispose);
         const rejected = await append(key, operation, [attachment], insertion);
         if (rejected) await removePersistedComposerAttachmentFile(attachment.fileUri);
@@ -240,8 +272,8 @@ export function useComposerAttachmentActions(props: {
   const onNativePasteText = async (paste: ComposerTextPaste) => {
     const key = props.draftKey;
     if (!key || props.locked) return false;
-    const maxBytes = capabilities?.fileAttachments?.maxUploadBytes;
-    if (maxBytes === undefined) return false;
+    const { maxFileAttachmentBytes, indirectRoute } = readUploadRoute();
+    if (maxFileAttachmentBytes === null) return false;
     // Names still being written are reserved until the draft holds them (or drops them).
     const names = reservedNames.current.get(key) ?? new Set<string>();
     reservedNames.current.set(key, names);
@@ -258,7 +290,8 @@ export function useComposerAttachmentActions(props: {
         const attachment = await createPastedTextComposerAttachment({
           text: paste.text,
           name,
-          maxBytes: clampFileAttachmentUploadBytes(maxBytes),
+          maxBytes: maxFileAttachmentBytes,
+          indirectRoute,
         });
         const rejected = await append(key, operation, [attachment], {
           text: paste.value,

@@ -1,6 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ServerConfig } from "@t3tools/contracts/server";
-import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import { environmentFileUploadLimit } from "@t3tools/client-runtime/state/attachments";
 import type { AttachmentUploadStatus } from "@t3tools/client-runtime/state/attachment-uploads";
 import { mSource, msg } from "gt-react-native";
 import type { MessageResolver } from "../i18n/messages";
@@ -66,15 +67,13 @@ type UploadServerConfig = {
 export function canUploadComposerAttachment(
   attachment: DraftComposerAttachment,
   config: UploadServerConfig | null | undefined,
+  connection?: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null,
 ): boolean {
   const capabilities = config?.environment.capabilities;
-  return (
-    capabilities !== undefined &&
-    (attachment.type === "image" ||
-      (capabilities.fileAttachments !== undefined &&
-        attachment.sizeBytes <=
-          clampFileAttachmentUploadBytes(capabilities.fileAttachments.maxUploadBytes)))
-  );
+  if (capabilities === undefined) return false;
+  if (attachment.type === "image") return true;
+  const { maxFileAttachmentBytes } = environmentFileUploadLimit(config, connection);
+  return maxFileAttachmentBytes !== null && attachment.sizeBytes <= maxFileAttachmentBytes;
 }
 
 /** Render callers pass `useMessages()` so the reason follows a language switch. */
@@ -84,13 +83,14 @@ export function composerAttachmentUploadBlockReason(
     readonly attachments: ReadonlyArray<DraftComposerAttachment>;
     readonly connected: boolean;
     readonly serverConfig: UploadServerConfig | null;
+    readonly connection?: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null | undefined;
     readonly states: Readonly<Record<string, ComposerAttachmentUploadState>>;
   },
   resolve: MessageResolver = mSource,
 ): string | null {
   if (!input.connected) return null;
   for (const attachment of input.attachments) {
-    if (!canUploadComposerAttachment(attachment, input.serverConfig)) continue;
+    if (!canUploadComposerAttachment(attachment, input.serverConfig, input.connection)) continue;
     const state = input.states[composerAttachmentUploadKey(input.environmentId, attachment.id)];
     if (state?.status === "failed") return resolve(msg("Retry or remove the failed attachment"));
   }
@@ -101,10 +101,13 @@ export function composerAttachmentsStillUploading(input: {
   readonly environmentId: EnvironmentId;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly serverConfig: UploadServerConfig | null;
+  readonly connection?: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null | undefined;
   readonly states: Readonly<Record<string, ComposerAttachmentUploadState>>;
 }): boolean {
   return input.attachments.some((attachment) => {
-    if (!canUploadComposerAttachment(attachment, input.serverConfig)) return false;
+    if (!canUploadComposerAttachment(attachment, input.serverConfig, input.connection)) {
+      return false;
+    }
     const state = input.states[composerAttachmentUploadKey(input.environmentId, attachment.id)];
     return state?.status !== "ready" && state?.status !== "failed";
   });

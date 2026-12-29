@@ -846,11 +846,13 @@ export function ComposerAttachInput({
 }
 
 export function ComposerAttachButton({
+  allowVideos,
   onOpenPicker,
   onPickFiles,
   onPickFolder,
   onAddSecret,
 }: {
+  readonly allowVideos?: boolean | undefined;
   readonly onOpenPicker: () => void;
   /** Supplies picked/captured/recent files straight into the composer draft. */
   readonly onPickFiles?: ((files: File[]) => void) | undefined;
@@ -861,6 +863,7 @@ export function ComposerAttachButton({
 }) {
   return (
     <ComposerAttachPopover
+      allowVideos={allowVideos}
       onOpenPicker={onOpenPicker}
       onPickFiles={onPickFiles}
       onPickFolder={onPickFolder}

@@ -11,7 +11,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { saveMobilePreferences } from "../../state/preferences";
 import { useAtomValue } from "@effect/atom-react";
-import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
+import { environmentFileUploadLimit } from "@t3tools/client-runtime/state/attachments";
 import { pastedTextDisposition, replaceTextSelection } from "@t3tools/client-runtime/text-paste";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
@@ -52,6 +52,7 @@ import {
   composerAttachmentsStillUploading,
   composerAttachmentUploadsAtom,
 } from "../../state/composer-attachment-uploads";
+import { usePreparedConnection } from "../../state/session";
 import Animated, {
   type AnimatedRef,
   FadeIn,
@@ -372,6 +373,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     props.environmentId,
     AuthOrchestrationOperateScope,
   );
+  const preparedConnectionOption = usePreparedConnection(props.environmentId);
+  const preparedConnection =
+    preparedConnectionOption._tag === "Some" ? preparedConnectionOption.value : null;
+  const uploadLimit = environmentFileUploadLimit(props.serverConfig, preparedConnection);
   const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
   const stripAttachments = composerStripAttachments(
     draftAttachments,
@@ -383,6 +388,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       environmentId: props.environmentId,
       attachments: draftAttachments,
       serverConfig: props.serverConfig,
+      connection: preparedConnection,
       states: uploadStates,
     });
   const currentModelSelection = props.selectedThread.modelSelection;
@@ -704,6 +710,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       attachments: draftAttachments,
       connected: props.connectionState === "connected",
       serverConfig: props.serverConfig,
+      connection: preparedConnection,
       states: uploadStates,
     },
     messages,
@@ -1146,6 +1153,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     supportsFiles={
                       props.serverConfig?.environment.capabilities.fileAttachments !== undefined
                     }
+                    maxVideoBytes={uploadLimit.maxFileAttachmentBytes ?? undefined}
+                    indirectUploadRoute={uploadLimit.indirectRoute}
                     onPickMedia={props.onPickDraftMedia}
                     onPickFiles={props.onPickDraftFiles}
                     {...(canAddSecret
@@ -1267,12 +1276,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                           props.onChangeDraftMessage(insertion.value);
                           composerMenu.onSelectionChange(selection);
                         };
-                        const capabilities = props.serverConfig?.environment.capabilities;
-                        const advertisedMax = capabilities?.fileAttachments?.maxUploadBytes;
-                        const maxBytes =
-                          advertisedMax === undefined
-                            ? null
-                            : clampFileAttachmentUploadBytes(advertisedMax);
+                        const maxBytes = uploadLimit.maxFileAttachmentBytes;
                         const wouldExceedInputLimit =
                           paste.value.length -
                             Math.max(0, paste.selection.end - paste.selection.start) +

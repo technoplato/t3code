@@ -60,11 +60,11 @@ public final class T3AttachmentPickerModule: Module {
       }
     }
 
-    AsyncFunction("getRecentPhotosAsync") { (limit: Int) -> [T3RecentPhotoRecord] in
-      self.photos.recents(limit: limit)
+    AsyncFunction("getRecentPhotosAsync") { (limit: Int, includeVideos: Bool?) -> [T3RecentPhotoRecord] in
+      self.photos.recents(limit: limit, includeVideos: includeVideos ?? true)
     }
-    AsyncFunction("exportPhotoAsync") { (id: String, request: String) async throws -> T3ExportedImageRecord in
-      try await self.photos.export(id, request: request) { [weak self] fraction in
+    AsyncFunction("exportPhotoAsync") { (id: String, request: String, maxVideoBytes: Double?) async throws -> T3ExportedImageRecord in
+      try await self.photos.export(id, request: request, maxVideoBytes: maxVideoBytes) { [weak self] fraction in
         self?.sendEvent("onExportProgress", ["request": request, "fraction": fraction])
       }
     }

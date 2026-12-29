@@ -31,6 +31,8 @@ import {
   type SelectionId,
   type SheetMode,
 } from "@t3tools/client-runtime/attachment-picker";
+import { uploadTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
+import { videoMimeType } from "@t3tools/shared/video";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AppState, Linking } from "react-native";
@@ -101,11 +103,17 @@ function createCaptureEntry(id: string): CapturedPhotoEntry {
 }
 
 function pickedPhotoToItem(photo: PickedPhoto): PickedSheetItem {
+  const mimeType = photo.type.trim().toLowerCase();
+  const inferredVideoMime = videoMimeType({ name: photo.name, mimeType });
+  const isVideo =
+    photo.mediaType === "video" || mimeType.startsWith("video/") || inferredVideoMime !== null;
   return {
-    kind: "photo",
+    kind: isVideo ? "video" : "photo",
     uri: photo.uri,
-    name: photo.name,
-    mimeType: photo.type || "image/jpeg",
+    name: photo.name || (isVideo ? "video.mp4" : "photo.jpg"),
+    mimeType: isVideo
+      ? (inferredVideoMime ?? (mimeType.startsWith("video/") ? mimeType : "video/mp4"))
+      : mimeType || "image/jpeg",
     size: photo.size,
     width: photo.width,
     height: photo.height,
@@ -154,7 +162,7 @@ async function pickDocumentsFromSystem(): Promise<readonly PickedSheetItem[]> {
     name: asset.name.trim().length > 0 ? asset.name : "file",
     mimeType: asset.mimeType || "application/octet-stream",
     size: asset.size ?? 0,
-    cleanupTemporary: true,
+    cleanupPickerCache: true,
   }));
 }
 
@@ -187,7 +195,7 @@ async function pickLibraryFromSystem(
       size: asset.fileSize ?? 0,
       width: asset.width,
       height: asset.height,
-      cleanupTemporary: false,
+      cleanupPickerCache: true,
     };
   });
 }
@@ -218,7 +226,7 @@ export function useAttachmentSession(
   const canScan = request.allowFiles && isDocumentScannerSupported();
   const access = useMediaAccess();
   const photoAccess = access ? photoAccessOf(access.photos) : null;
-  const recents = useRecentPhotos(isOpen && showsRecents(photoAccess));
+  const recents = useRecentPhotos(isOpen && showsRecents(photoAccess), request.allowVideos);
 
   const [mode, setMode] = useState<SheetMode>(initialSheetMode);
   const [captured, setCaptured] = useState<readonly CapturedPhotoEntry[]>([]);
@@ -325,10 +333,20 @@ export function useAttachmentSession(
 
     const [exported, settledCaptures] = await Promise.all([
       libraryIds.length > 0
-        ? exportPhotos({ ids: libraryIds, signal, onDownload: setDownload })
+        ? exportPhotos({
+            ids: libraryIds,
+            maxVideoBytes: request.allowVideos ? request.maxVideoBytes : undefined,
+            signal,
+            onDownload: setDownload,
+          })
         : Promise.resolve({
             images: [] as readonly PickedPhoto[],
             failed: [] as readonly string[],
+            oversized: [] as readonly {
+              readonly id: string;
+              readonly name: string;
+              readonly sizeBytes: number;
+            }[],
           }),
       Promise.all(
         pendingCaptureIds.map(async (id) => {
@@ -363,10 +381,20 @@ export function useAttachmentSession(
     const failedSet = new Set(failed);
     updateSelection(() => ids.filter((id) => !failedSet.has(id)));
     setHeld(others);
+    const firstOversized = exported.oversized[0];
     setNotice(
-      exported.failed.length > 0
-        ? attachmentFailedNotice(exported.failed.length, images.length + others.length, m)
-        : gt`The camera didn’t take that photo. Try again.`,
+      firstOversized && request.maxVideoBytes !== undefined
+        ? uploadTooLargeMessage(
+            firstOversized,
+            request.maxVideoBytes,
+            request.indirectUploadRoute ?? null,
+            m,
+          )
+        : exported.failed.length > 0
+          ? attachmentFailedNotice(exported.failed.length, images.length + others.length, m, {
+              allowVideos: request.allowVideos,
+            })
+          : gt`The camera didn’t take that photo. Try again.`,
     );
   };
 
@@ -401,13 +429,20 @@ export function useAttachmentSession(
     select: (id) => {
       if (runningRef.current || Date.now() < suppressTapUntilRef.current) return;
       if (limit === 1) {
-        runTask(() => attachItems([id], []), gt`Could not attach photo.`);
+        runTask(
+          () => attachItems([id], []),
+          request.allowVideos ? gt`Could not attach item.` : gt`Could not attach photo.`,
+        );
         return;
       }
       const next = toggleSelection(selection, id, limit - held.length);
       selectionRef.current = next;
       selectionCountRef.current = next.length;
-      setNotice(next === selection ? attachmentFullNotice(limit, m) : null);
+      setNotice(
+        next === selection
+          ? attachmentFullNotice(limit, m, { allowVideos: request.allowVideos })
+          : null,
+      );
       updateSelection(() => next);
     },
     beginDragSelect: (anchorIndex, currentIndex) => {
@@ -425,7 +460,11 @@ export function useAttachmentSession(
       suppressTapUntilRef.current = Number.POSITIVE_INFINITY;
       selectionRef.current = update.selected;
       selectionCountRef.current = update.selected.length;
-      setNotice(update.hitLimit ? attachmentFullNotice(limit, m) : null);
+      setNotice(
+        update.hitLimit
+          ? attachmentFullNotice(limit, m, { allowVideos: request.allowVideos })
+          : null,
+      );
       updateSelection(() => update.selected);
     },
     updateDragSelect: (currentIndex) => {
@@ -436,7 +475,11 @@ export function useAttachmentSession(
       dragSessionRef.current = update.session;
       selectionRef.current = update.selected;
       selectionCountRef.current = update.selected.length;
-      setNotice(update.hitLimit ? attachmentFullNotice(limit, m) : null);
+      setNotice(
+        update.hitLimit
+          ? attachmentFullNotice(limit, m, { allowVideos: request.allowVideos })
+          : null,
+      );
       updateSelection(() => update.selected);
     },
     endDragSelect: () => {
@@ -446,12 +489,15 @@ export function useAttachmentSession(
     },
     add: () => {
       dragSessionRef.current = null;
-      runTask(() => attachItems(selection, []), gt`Could not attach photos.`);
+      runTask(
+        () => attachItems(selection, []),
+        request.allowVideos ? gt`Could not attach media.` : gt`Could not attach photos.`,
+      );
     },
     takePhoto: () => {
       if (runningRef.current) return false;
       if (isFullNow()) {
-        setNotice(attachmentFullNotice(limit, m));
+        setNotice(attachmentFullNotice(limit, m, { allowVideos: request.allowVideos }));
         return false;
       }
       if (!keepCapturedInFeed) {
@@ -510,7 +556,7 @@ export function useAttachmentSession(
     loadMorePhotos: recents.loadMore,
     scanDocument: () => {
       if (isFullNow()) {
-        setNotice(attachmentFullNotice(limit, m));
+        setNotice(attachmentFullNotice(limit, m, { allowVideos: request.allowVideos }));
         return;
       }
       if (access?.camera === "denied") {
@@ -547,7 +593,10 @@ export function useAttachmentSession(
     openSecret: () => {
       if (!request.allowSecret) return;
       if (selection.length > 0 || held.length > 0) {
-        runTask(() => attachItems(selection, [], true), gt`Could not attach photos.`);
+        runTask(
+          () => attachItems(selection, [], true),
+          request.allowVideos ? gt`Could not attach media.` : gt`Could not attach photos.`,
+        );
         return;
       }
       closeAttachmentSheet(request.id, { items: [], openSecretAfterDismiss: true });

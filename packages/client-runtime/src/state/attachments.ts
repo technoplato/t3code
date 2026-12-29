@@ -19,9 +19,13 @@ import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
-import { ConnectionTransientError } from "../connection/model.ts";
+import { ConnectionTransientError, type PreparedConnection } from "../connection/model.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
-import type { IndirectUploadRoute } from "../connection/routes.ts";
+import {
+  indirectUploadRoute,
+  isDirectUploadConnection,
+  type IndirectUploadRoute,
+} from "../connection/routes.ts";
 import { translatableDetail } from "../errors/translatable.ts";
 import { isLostTransportCause } from "../rpc/client.ts";
 import { createCheckHttpOriginCommand } from "./connections.ts";
@@ -237,6 +241,42 @@ export function directFileAttachmentUploadBytes(
   return directRoute
     ? Math.min(advertisedMaxUploadBytes, PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES)
     : clampFileAttachmentUploadBytes(advertisedMaxUploadBytes);
+}
+
+export interface EnvironmentFileUploadLimit {
+  /** The largest file this client may upload now; null when the server takes none. */
+  readonly maxFileAttachmentBytes: number | null;
+  readonly indirectRoute: IndirectUploadRoute | null;
+}
+
+export function environmentFileUploadLimit(
+  config:
+    | {
+        readonly environment: {
+          readonly capabilities: {
+            readonly fileAttachments?: {
+              readonly maxUploadBytes: number;
+              readonly tailscalePeer?: true;
+            };
+          };
+        };
+      }
+    | null
+    | undefined,
+  connection: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null | undefined,
+): EnvironmentFileUploadLimit {
+  const advertised = config?.environment.capabilities.fileAttachments;
+  const resolvedConnection = connection ?? null;
+  return {
+    maxFileAttachmentBytes:
+      advertised === undefined
+        ? null
+        : directFileAttachmentUploadBytes(
+            advertised.maxUploadBytes,
+            isDirectUploadConnection(resolvedConnection, advertised.tailscalePeer),
+          ),
+    indirectRoute: indirectUploadRoute(resolvedConnection, advertised?.tailscalePeer),
+  };
 }
 
 const kilobyteFormats = new Map<string | undefined, Intl.NumberFormat>();

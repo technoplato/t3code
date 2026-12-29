@@ -13,10 +13,12 @@ import {
   beginExternal,
   buildPhotoSheetTiles,
   buildSourceSheetLayout,
+  countSelectedMedia,
   endExternal,
   enterFullCamera,
   exitFullCamera,
   flipFacing,
+  formatVideoDuration,
   gridForWidth,
   initialSheetMode,
   isCameraLive,
@@ -327,6 +329,7 @@ type GridBlocks = {
   limitedCard: {
     readonly kind: "limitedCard";
     readonly hasLibrary: boolean;
+    readonly allowVideos: boolean;
   };
 };
 
@@ -496,6 +499,8 @@ function GridRowCell(props: { readonly data: GridRowData }) {
         }
         const order = data.selection.indexOf(tile.id) + 1;
         const selected = order > 0;
+        const isVideo = tile.mediaType === "video";
+        const durationLabel = isVideo ? formatVideoDuration(tile.duration) || "0:00" : "";
         return (
           <Pressable
             key={tile.id}
@@ -522,6 +527,25 @@ function GridRowCell(props: { readonly data: GridRowData }) {
                 layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
                 style={{ background: "rgba(0, 0, 0, 0.2)" }}
               />
+            ) : null}
+            {isVideo ? (
+              <View
+                isUserInteractionEnabled={false}
+                layout={{
+                  position: "absolute",
+                  right: 5,
+                  bottom: 5,
+                  paddingLeft: 5,
+                  paddingRight: 5,
+                  paddingTop: 2,
+                  paddingBottom: 2,
+                }}
+                style={{ background: "rgba(0, 0, 0, 0.65)", cornerRadius: 4 }}
+              >
+                <Text fontSize={11} fontWeight="semibold" color="#ffffff" iosRenderer="label">
+                  {durationLabel}
+                </Text>
+              </View>
             ) : null}
             {data.limit > 1 ? (
               <View
@@ -556,10 +580,16 @@ function GridRowCell(props: { readonly data: GridRowData }) {
   );
 }
 
-function LimitedAccessCardCell(props: { readonly hasLibrary: boolean }) {
+function LimitedAccessCardCell(props: {
+  readonly hasLibrary: boolean;
+  readonly allowVideos: boolean;
+}) {
   const theme = useTheme();
   const m = useMessages();
-  const copy = limitedAccessCardCopy({ hasLibrary: props.hasLibrary }, m);
+  const copy = limitedAccessCardCopy(
+    { hasLibrary: props.hasLibrary, allowVideos: props.allowVideos },
+    m,
+  );
   return (
     <View layout={{ paddingTop: 20, paddingLeft: 16, paddingRight: 16, alignItems: "center" }}>
       <View
@@ -617,7 +647,9 @@ function LimitedAccessCardCell(props: { readonly hasLibrary: boolean }) {
 const GRID_RENDERERS: ListRenderers<GridBlocks> = {
   row: ({ item }) => <GridRowCell data={item.data} />,
   loadMore: ({ item }) => <LoadMorePhotosCell onLoad={item.data.onLoad} />,
-  limitedCard: ({ item }) => <LimitedAccessCardCell hasLibrary={item.data.hasLibrary} />,
+  limitedCard: ({ item }) => (
+    <LimitedAccessCardCell hasLibrary={item.data.hasLibrary} allowVideos={item.data.allowVideos} />
+  ),
 };
 
 function FullCameraView(props: {
@@ -996,7 +1028,8 @@ function PhotoGridSheetView(props: {
         isContentEqualByType: {
           row: () => false,
           loadMore: () => true,
-          limitedCard: (a, b) => a.data.hasLibrary === b.data.hasLibrary,
+          limitedCard: (a, b) =>
+            a.data.hasLibrary === b.data.hasLibrary && a.data.allowVideos === b.data.allowVideos,
         },
       }),
   );
@@ -1048,7 +1081,11 @@ function PhotoGridSheetView(props: {
       items.push({
         type: "limitedCard",
         key: "limited-card",
-        data: { kind: "limitedCard", hasLibrary: props.photoActions.includes("library") },
+        data: {
+          kind: "limitedCard",
+          hasLibrary: props.photoActions.includes("library"),
+          allowVideos: props.supportsFiles,
+        },
       });
     }
     dataSource.replaceData(items);
@@ -1079,9 +1116,10 @@ function PhotoGridSheetView(props: {
 
   const footBottom = Math.max(props.insets.bottom, 16);
   const showFoot = props.selection.length > 0 || props.isBusy || props.notice !== null;
+  const counts = countSelectedMedia(props.selection, props.photos);
   const actionLabel = props.isBusy
     ? attachmentAddingLabel(null, m)
-    : attachmentAddLabel(props.selection.length, 0, m);
+    : attachmentAddLabel({ photos: counts.photos, videos: counts.videos, others: 0 }, m);
   const dragEnabled = shouldBeginPhotoDragSelection({
     limit: props.limit,
     isBusy: props.isBusy,
@@ -1192,7 +1230,7 @@ function PhotoGridSheetView(props: {
           }}
         >
           <Text fontSize={13} color={theme.muted} layout={{ flex: 1 }}>
-            {attachmentLimitedNote(m)}
+            {attachmentLimitedNote(m, { allowVideos: props.supportsFiles })}
           </Text>
           <Pressable
             onPress={() => uikit().presentLimitedLibraryPicker()}
@@ -1214,7 +1252,14 @@ function PhotoGridSheetView(props: {
           }}
         >
           <Text fontSize={13} color={theme.muted}>
-            {attachmentDeniedNote({ canScan: props.canScan, allowFiles: props.supportsFiles }, m)}
+            {attachmentDeniedNote(
+              {
+                canScan: props.canScan,
+                allowFiles: props.supportsFiles,
+                allowVideos: props.supportsFiles,
+              },
+              m,
+            )}
           </Text>
         </View>
       ) : null}
@@ -1392,13 +1437,13 @@ function SheetBody(props: { readonly target: SheetTarget }) {
     };
   }, []);
 
-  // Load recent photos and observe PhotoKit changes when permitted on iOS.
+  // Load recent photos and videos and observe PhotoKit changes when permitted on iOS.
   useEffect(() => {
     if (!recentsVisible) return;
     let cancelled = false;
     const load = () => {
       void uikit()
-        .recentPhotos(recentsLimit)
+        .recentPhotos(recentsLimit, target.supportsFiles)
         .then((rows) => {
           if (cancelled) return;
           setRecents(
@@ -1406,6 +1451,8 @@ function SheetBody(props: { readonly target: SheetTarget }) {
               id: row.id,
               createdAt: row.createdAt > 0 ? row.createdAt : null,
               isScreenshot: row.isScreenshot,
+              mediaType: row.mediaType === "video" ? "video" : "photo",
+              duration: row.mediaType === "video" ? row.duration : null,
             })),
           );
           setPhotosLoaded(true);
@@ -1420,7 +1467,7 @@ function SheetBody(props: { readonly target: SheetTarget }) {
       cancelled = true;
       uikit().setOnPhotoLibraryChange(undefined);
     };
-  }, [recentsVisible, recentsLimit]);
+  }, [recentsVisible, recentsLimit, target.supportsFiles]);
 
   // Run the shared live camera while the grid or full camera is active.
   const cameraShouldRun = cameraAccess === "granted" && isCameraLive(mode);
@@ -1545,7 +1592,11 @@ function SheetBody(props: { readonly target: SheetTarget }) {
       })
       .catch(() => {
         if (!mountedRef.current) return;
-        setNotice(m(msg("Could not attach photos.")));
+        setNotice(
+          target.supportsFiles
+            ? m(msg("Could not attach media."))
+            : m(msg("Could not attach photos.")),
+        );
       })
       .finally(() => {
         if (mountedRef.current) setIsBusy(false);
@@ -1556,7 +1607,11 @@ function SheetBody(props: { readonly target: SheetTarget }) {
     if (isBusy || Date.now() < suppressTapUntilRef.current) return;
     const next = toggleSelection(selection, id, limit);
     selectionRef.current = next;
-    setNotice(next === selection ? attachmentFullNotice(limit, m) : null);
+    setNotice(
+      next === selection
+        ? attachmentFullNotice(limit, m, { allowVideos: target.supportsFiles })
+        : null,
+    );
     setMode((prev) => withSelected(prev, next));
   };
 
@@ -1573,7 +1628,11 @@ function SheetBody(props: { readonly target: SheetTarget }) {
     dragSessionRef.current = update.session;
     suppressTapUntilRef.current = Number.POSITIVE_INFINITY;
     selectionRef.current = update.selected;
-    setNotice(update.hitLimit ? attachmentFullNotice(limit, m) : null);
+    setNotice(
+      update.hitLimit
+        ? attachmentFullNotice(limit, m, { allowVideos: target.supportsFiles })
+        : null,
+    );
     setMode((prev) => withSelected(prev, update.selected));
   };
 
@@ -1583,7 +1642,11 @@ function SheetBody(props: { readonly target: SheetTarget }) {
     const update = updateDragSelection(photosRef.current, active, currentIndex, limit);
     dragSessionRef.current = update.session;
     selectionRef.current = update.selected;
-    setNotice(update.hitLimit ? attachmentFullNotice(limit, m) : null);
+    setNotice(
+      update.hitLimit
+        ? attachmentFullNotice(limit, m, { allowVideos: target.supportsFiles })
+        : null,
+    );
     setMode((prev) => withSelected(prev, update.selected));
   };
 

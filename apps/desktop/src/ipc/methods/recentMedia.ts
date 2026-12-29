@@ -1,6 +1,9 @@
 import * as NodeOS from "node:os";
 
-import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts/chatAttachment";
+import {
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
 import {
   DesktopRecentMediaFileSchema,
   DesktopRecentMediaItemSchema,
@@ -10,6 +13,7 @@ import {
   type DesktopRecentMediaSource,
 } from "@t3tools/contracts/ipc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { videoMimeType } from "@t3tools/shared/video";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -28,7 +32,8 @@ import * as DesktopIpc from "../DesktopIpc.ts";
 
 const DEFAULT_LIMIT = 18;
 const MAX_LIMIT = 36;
-const MAX_SOURCE_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_SOURCE_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_SOURCE_VIDEO_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES;
 const MAX_TRACKED_TOKENS = 72;
 const THUMBNAIL_SIZE = 240;
 
@@ -49,6 +54,7 @@ type TrackedRecentMedia =
       readonly path: string;
       readonly name: string;
       readonly mimeType: string;
+      readonly mediaKind: "image" | "video";
     };
 
 const trackedByToken = new Map<string, TrackedRecentMedia>();
@@ -63,6 +69,43 @@ function registerTrackedMedia(token: string, entry: TrackedRecentMedia): string 
   return token;
 }
 
+const CAPTURE_FILENAME_PATTERN =
+  /^screen\s*shot|^screenshot|^screen\s*recording|^screenrecording|^cleanshot|^capture/i;
+
+export function classifyRecentMediaFile(
+  fileName: string,
+  directorySource: Exclude<DesktopRecentMediaSource, "clipboard">,
+  options?: { readonly includeVideos?: boolean | undefined },
+): {
+  readonly mimeType: string;
+  readonly mediaKind: "image" | "video";
+  readonly source: Exclude<DesktopRecentMediaSource, "clipboard">;
+} | null {
+  const dotIndex = fileName.lastIndexOf(".");
+  if (dotIndex <= 0) return null;
+  const ext = fileName.slice(dotIndex).toLowerCase();
+  const isCapture = directorySource === "screenshot" || CAPTURE_FILENAME_PATTERN.test(fileName);
+  const imageMime = IMAGE_MIME_BY_EXT[ext];
+  if (imageMime !== undefined) {
+    return {
+      mimeType: imageMime,
+      mediaKind: "image",
+      source: isCapture ? "screenshot" : directorySource,
+    };
+  }
+  if (options?.includeVideos) {
+    const videoMime = videoMimeType({ name: fileName, mimeType: "" });
+    if (videoMime !== null) {
+      return {
+        mimeType: videoMime,
+        mediaKind: "video",
+        source: isCapture ? "screenshot" : directorySource,
+      };
+    }
+  }
+  return null;
+}
+
 export function classifyRecentMediaImage(
   fileName: string,
   directorySource: Exclude<DesktopRecentMediaSource, "clipboard">,
@@ -70,18 +113,8 @@ export function classifyRecentMediaImage(
   readonly mimeType: string;
   readonly source: Exclude<DesktopRecentMediaSource, "clipboard">;
 } | null {
-  const dotIndex = fileName.lastIndexOf(".");
-  if (dotIndex <= 0) return null;
-  const ext = fileName.slice(dotIndex).toLowerCase();
-  const mimeType = IMAGE_MIME_BY_EXT[ext];
-  if (mimeType === undefined) return null;
-  const isScreenshot =
-    directorySource === "screenshot" ||
-    /^screen\s*shot|^screenshot|^cleanshot|^capture/i.test(fileName);
-  return {
-    mimeType,
-    source: isScreenshot ? "screenshot" : directorySource,
-  };
+  const classified = classifyRecentMediaFile(fileName, directorySource, { includeVideos: false });
+  return classified ? { mimeType: classified.mimeType, source: classified.source } : null;
 }
 
 let cachedMacScreenshotDir: { readonly path: string | null; readonly readAt: number } | null = null;
@@ -128,6 +161,7 @@ export interface CandidateDirectory {
 
 const candidateDirectories = Effect.fn("desktop.ipc.recentMedia.candidateDirectories")(function* (
   platform: NodeJS.Platform,
+  includeVideos: boolean,
 ) {
   const path = yield* Path.Path;
   const home = NodeOS.homedir();
@@ -147,23 +181,34 @@ const candidateDirectories = Effect.fn("desktop.ipc.recentMedia.candidateDirecto
   push(path.join(home, "Downloads"), "downloads");
   push(path.join(home, "Pictures", "Screenshots"), "screenshot");
   push(path.join(home, "Pictures"), "pictures");
+  if (includeVideos) {
+    push(path.join(home, "Movies"), "movies");
+    if (platform !== "darwin") {
+      push(path.join(home, "Videos"), "movies");
+    }
+  }
   return dirs;
 });
 
-export interface DiscoveredImageFile {
+export interface DiscoveredMediaFile {
   readonly path: string;
   readonly name: string;
   readonly mimeType: string;
+  readonly mediaKind: "image" | "video";
   readonly sizeBytes: number;
   readonly modifiedAt: number;
   readonly source: Exclude<DesktopRecentMediaSource, "clipboard">;
 }
 
 export const scanRecentMediaDirectories = Effect.fn("desktop.ipc.recentMedia.scanDirectories")(
-  function* (dirs: readonly CandidateDirectory[], limit: number) {
+  function* (
+    dirs: readonly CandidateDirectory[],
+    limit: number,
+    options?: { readonly includeVideos?: boolean | undefined },
+  ) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const discovered: DiscoveredImageFile[] = [];
+    const discovered: DiscoveredMediaFile[] = [];
 
     yield* Effect.forEach(
       dirs,
@@ -172,20 +217,25 @@ export const scanRecentMediaDirectories = Effect.fn("desktop.ipc.recentMedia.sca
           const entries = yield* fs
             .readDirectory(dirPath)
             .pipe(Effect.orElseSucceed(() => [] as string[]));
-          const imageEntries = entries.filter(
-            (name) => !name.startsWith(".") && classifyRecentMediaImage(name, source) !== null,
+          const mediaEntries = entries.filter(
+            (name) =>
+              !name.startsWith(".") && classifyRecentMediaFile(name, source, options) !== null,
           );
           yield* Effect.forEach(
-            imageEntries,
+            mediaEntries,
             (name) =>
               Effect.gen(function* () {
-                const classified = classifyRecentMediaImage(name, source);
+                const classified = classifyRecentMediaFile(name, source, options);
                 if (!classified) return;
                 const fullPath = path.join(dirPath, name);
                 const info = yield* fs.stat(fullPath).pipe(Effect.option);
                 if (Option.isNone(info) || info.value.type !== "File") return;
                 const sizeBytes = Number(info.value.size);
-                if (sizeBytes <= 0 || sizeBytes > MAX_SOURCE_FILE_BYTES) return;
+                const maxBytes =
+                  classified.mediaKind === "video"
+                    ? MAX_SOURCE_VIDEO_BYTES
+                    : MAX_SOURCE_IMAGE_BYTES;
+                if (sizeBytes <= 0 || sizeBytes > maxBytes) return;
                 const modifiedAt = Option.match(info.value.mtime, {
                   onNone: () => 0,
                   onSome: (date) => date.getTime(),
@@ -194,6 +244,7 @@ export const scanRecentMediaDirectories = Effect.fn("desktop.ipc.recentMedia.sca
                   path: fullPath,
                   name,
                   mimeType: classified.mimeType,
+                  mediaKind: classified.mediaKind,
                   sizeBytes,
                   modifiedAt,
                   source: classified.source,
@@ -212,6 +263,7 @@ export const scanRecentMediaDirectories = Effect.fn("desktop.ipc.recentMedia.sca
 
 async function createThumbnailDataUrl(
   filePath: string,
+  mediaKind: "image" | "video",
   platform: NodeJS.Platform,
 ): Promise<string | null> {
   try {
@@ -227,6 +279,7 @@ async function createThumbnailDataUrl(
   } catch {
     // Fall back to direct image load below.
   }
+  if (mediaKind === "video") return null;
   try {
     const img = Electron.nativeImage.createFromPath(filePath);
     if (img.isEmpty()) return null;
@@ -278,6 +331,7 @@ async function readClipboardMediaItem(
         sizeBytes: bytes.length,
         modifiedAt: now,
         source: "clipboard",
+        mediaKind: "image",
         thumbnailDataUrl,
       };
     }
@@ -289,6 +343,7 @@ async function readClipboardMediaItem(
 
 const listRecentMediaItems = Effect.fn("desktop.ipc.recentMedia.listItems")(function* (
   limit: number,
+  includeVideos: boolean,
 ) {
   const platform = yield* HostProcess.Platform;
   const now = yield* Clock.currentTimeMillis;
@@ -304,25 +359,26 @@ const listRecentMediaItems = Effect.fn("desktop.ipc.recentMedia.listItems")(func
   const remaining = Math.max(0, capped - items.length);
   if (remaining === 0) return items;
 
-  const dirs = yield* candidateDirectories(platform);
-  const files = yield* scanRecentMediaDirectories(dirs, remaining + 6);
+  const dirs = yield* candidateDirectories(platform, includeVideos);
+  const files = yield* scanRecentMediaDirectories(dirs, remaining + 6, { includeVideos });
   const thumbnails = yield* Effect.forEach(
     files,
     (file) =>
-      Effect.promise(() => createThumbnailDataUrl(file.path, platform)).pipe(
+      Effect.promise(() => createThumbnailDataUrl(file.path, file.mediaKind, platform)).pipe(
         Effect.map((thumbnailDataUrl) => ({ file, thumbnailDataUrl })),
       ),
     { concurrency: 6 },
   );
   for (const { file, thumbnailDataUrl } of thumbnails) {
     if (items.length >= capped) break;
-    if (thumbnailDataUrl === null) continue;
+    if (thumbnailDataUrl === null && file.mediaKind !== "video") continue;
     const token = yield* random.uuidV4();
     const id = registerTrackedMedia(token, {
       kind: "file",
       path: file.path,
       name: file.name,
       mimeType: file.mimeType,
+      mediaKind: file.mediaKind,
     });
     items.push({
       id,
@@ -331,7 +387,8 @@ const listRecentMediaItems = Effect.fn("desktop.ipc.recentMedia.listItems")(func
       sizeBytes: file.sizeBytes,
       modifiedAt: file.modifiedAt,
       source: file.source,
-      thumbnailDataUrl,
+      mediaKind: file.mediaKind,
+      thumbnailDataUrl: thumbnailDataUrl ?? "",
     });
   }
   return items;
@@ -366,7 +423,8 @@ const readTrackedRecentMediaFile = Effect.fn("desktop.ipc.recentMedia.readTracke
   const info = yield* fs.stat(entry.path).pipe(Effect.option);
   if (Option.isNone(info) || info.value.type !== "File") return null;
   const sizeBytes = Number(info.value.size);
-  if (sizeBytes <= 0 || sizeBytes > MAX_SOURCE_FILE_BYTES) return null;
+  const maxBytes = entry.mediaKind === "video" ? MAX_SOURCE_VIDEO_BYTES : MAX_SOURCE_IMAGE_BYTES;
+  if (sizeBytes <= 0 || sizeBytes > maxBytes) return null;
   const raw = yield* fs.readFile(entry.path).pipe(Effect.option);
   if (Option.isNone(raw)) return null;
   return {
@@ -393,7 +451,8 @@ export const listRecentMedia = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.recentMedia.list")(function* (options, event) {
     if (!(yield* ensureTrustedMediaSender(event))) return [];
     const limit = options?.limit ?? DEFAULT_LIMIT;
-    return yield* listRecentMediaItems(limit);
+    const includeVideos = options?.includeVideos === true;
+    return yield* listRecentMediaItems(limit, includeVideos);
   }),
 });
 

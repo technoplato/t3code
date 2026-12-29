@@ -53,6 +53,7 @@ import {
   composerAttachmentsStillUploading,
   composerAttachmentUploadsAtom,
 } from "../../state/composer-attachment-uploads";
+import { usePreparedConnection } from "../../state/session";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -300,6 +301,9 @@ export function NewTaskDraftScreen(props: {
       navigation.dispatch(StackActions.replace("Home"));
     }
   };
+  const preparedConnectionOption = usePreparedConnection(selectedProject?.environmentId ?? null);
+  const preparedConnection =
+    preparedConnectionOption._tag === "Some" ? preparedConnectionOption.value : null;
   const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
   const attachmentBlockReason = selectedProject
     ? composerAttachmentUploadBlockReason(
@@ -308,6 +312,7 @@ export function NewTaskDraftScreen(props: {
           attachments: flow.attachments,
           connected: environmentConnected,
           serverConfig: selectedEnvironmentServerConfig,
+          connection: preparedConnection,
           states: uploadStates,
         },
         m,
@@ -320,6 +325,7 @@ export function NewTaskDraftScreen(props: {
       environmentId: selectedProject.environmentId,
       attachments: flow.attachments,
       serverConfig: selectedEnvironmentServerConfig,
+      connection: preparedConnection,
       states: uploadStates,
     });
   const queuesInsteadOfStarting = !environmentConnected || attachmentsUploading;
@@ -676,6 +682,7 @@ export function NewTaskDraftScreen(props: {
     onNativePasteImages: handleNativePasteImages,
     onNativePasteText: handleNativePasteText,
   } = useComposerAttachmentActions({
+    environmentId: selectedProject?.environmentId ?? null,
     draftKey: flow.draftKey,
     serverConfig: selectedEnvironmentServerConfig,
     locked: isComposerInteractionLocked,

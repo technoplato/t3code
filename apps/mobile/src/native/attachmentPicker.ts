@@ -8,7 +8,7 @@ import type {
   RecentPhoto,
 } from "@t3tools/client-runtime/attachment-picker";
 import { requireNativeView, requireOptionalNativeModule } from "expo";
-import { type ComponentType, useEffect, useState, useSyncExternalStore } from "react";
+import { type ComponentType, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, type ViewProps } from "react-native";
 
 const MODULE_NAME = "T3AttachmentPicker";
@@ -57,8 +57,12 @@ interface AttachmentPickerNativeModule {
   requestCameraAccessAsync(): Promise<CameraAccess>;
   requestPhotosAccessAsync?(): Promise<PhotosAccess>;
   presentLimitedLibraryPickerAsync?(): Promise<void>;
-  getRecentPhotosAsync?(limit: number): Promise<RecentPhoto[]>;
-  exportPhotoAsync?(id: string, request: string): Promise<PickedPhoto>;
+  getRecentPhotosAsync?(limit: number, includeVideos?: boolean): Promise<RecentPhoto[]>;
+  exportPhotoAsync?(
+    id: string,
+    request: string,
+    maxVideoBytes?: number | null,
+  ): Promise<PickedPhoto>;
   cancelExport?(request: string): void;
   startCamera(position: CameraPosition): void;
   stopCamera(): void;
@@ -254,10 +258,16 @@ async function fetchRecentPhotosLimit(limit: number, isMore: boolean): Promise<v
   if (isMore) {
     publishRecents({ ...recentsSnapshot, fetchingMore: true });
   }
-  const rows = await native.getRecentPhotosAsync(limit);
+  const rows = await native.getRecentPhotosAsync(limit, true);
   if (serial !== recentsFetchSerial) return;
   publishRecents({
-    photos: rows,
+    photos: rows.map((row) => ({
+      id: row.id,
+      createdAt: row.createdAt,
+      isScreenshot: row.isScreenshot,
+      mediaType: row.mediaType === "video" ? "video" : "photo",
+      duration: row.mediaType === "video" ? (row.duration ?? null) : null,
+    })),
     loaded: true,
     limit,
     hasMore: rows.length >= limit,
@@ -328,7 +338,7 @@ export function usePreloadRecentPhotos(): void {
   }, []);
 }
 
-export function useRecentPhotos(enabled: boolean) {
+export function useRecentPhotos(enabled: boolean, includeVideos = true) {
   const snapshot = useSyncExternalStore(subscribeRecents, readRecentsSnapshot, readRecentsSnapshot);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes PhotoKit changes while the attachment sheet grid is visible
@@ -345,8 +355,14 @@ export function useRecentPhotos(enabled: boolean) {
     return () => sub.remove();
   }, [enabled]);
 
+  const photos = useMemo(() => {
+    if (!enabled) return EMPTY_PHOTOS;
+    if (includeVideos) return snapshot.photos;
+    return snapshot.photos.filter((photo) => photo.mediaType !== "video");
+  }, [enabled, includeVideos, snapshot.photos]);
+
   return {
-    photos: enabled ? snapshot.photos : EMPTY_PHOTOS,
+    photos,
     loaded: enabled && snapshot.loaded,
     loadMore: () => {
       if (!enabled || !snapshot.hasMore || snapshot.fetchingMore) return;
@@ -359,14 +375,38 @@ export function useRecentPhotos(enabled: boolean) {
 
 let exportCounter = 1;
 
+export interface OversizedExportFailure {
+  readonly id: string;
+  readonly name: string;
+  readonly sizeBytes: number;
+}
+
+const TOO_LARGE_ERROR_PATTERN = /T3_ATTACHMENT_TOO_LARGE:(\d+):(.+)/;
+
+function parseOversizedExportFailure(id: string, reason: unknown): OversizedExportFailure | null {
+  const message =
+    reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "";
+  const match = TOO_LARGE_ERROR_PATTERN.exec(message);
+  if (!match) return null;
+  const sizeBytes = Number(match[1]);
+  const name = match[2]?.trim() || "video";
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return null;
+  return { id, name, sizeBytes };
+}
+
 export async function exportPhotos(input: {
   readonly ids: readonly string[];
+  readonly maxVideoBytes?: number | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly onDownload?: ((fraction: number | null) => void) | undefined;
-}): Promise<{ readonly images: readonly PickedPhoto[]; readonly failed: readonly string[] }> {
+}): Promise<{
+  readonly images: readonly PickedPhoto[];
+  readonly failed: readonly string[];
+  readonly oversized: readonly OversizedExportFailure[];
+}> {
   const native = attachmentPickerNative();
   if (!native?.exportPhotoAsync || input.ids.length === 0) {
-    return { images: [], failed: input.ids };
+    return { images: [], failed: input.ids, oversized: [] };
   }
   const progressByRequest = new Map<string, number>();
   const requestIds = input.ids.map(() => `export-${exportCounter++}`);
@@ -383,7 +423,9 @@ export async function exportPhotos(input: {
   input.signal?.addEventListener("abort", onAbort, { once: true });
 
   const settled = await Promise.allSettled(
-    input.ids.map((id, index) => native.exportPhotoAsync!(id, requestIds[index]!)),
+    input.ids.map((id, index) =>
+      native.exportPhotoAsync!(id, requestIds[index]!, input.maxVideoBytes ?? null),
+    ),
   );
   sub.remove();
   input.signal?.removeEventListener("abort", onAbort);
@@ -391,11 +433,22 @@ export async function exportPhotos(input: {
 
   const images: PickedPhoto[] = [];
   const failed: string[] = [];
+  const oversized: OversizedExportFailure[] = [];
   settled.forEach((result, index) => {
-    if (result.status === "fulfilled") images.push(result.value);
-    else failed.push(input.ids[index]!);
+    const id = input.ids[index]!;
+    if (result.status === "fulfilled") {
+      images.push({
+        ...result.value,
+        mediaType: result.value.mediaType === "video" ? "video" : "photo",
+        duration: result.value.mediaType === "video" ? (result.value.duration ?? null) : null,
+      });
+    } else {
+      failed.push(id);
+      const tooLarge = parseOversizedExportFailure(id, result.reason);
+      if (tooLarge) oversized.push(tooLarge);
+    }
   });
-  return { images, failed };
+  return { images, failed, oversized };
 }
 
 export async function scanDocument(options?: ScanDocumentOptions): Promise<ScanDocumentResult> {

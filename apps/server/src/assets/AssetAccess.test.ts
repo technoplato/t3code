@@ -1509,6 +1509,77 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "serves .mov and .mp4 video attachments inline even when client MIME is empty or generic",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* fileSystem.makeDirectory(config.attachmentsDir, { recursive: true });
+        for (const [extension, clientMime, expectedMime] of [
+          ["mov", undefined, "video/quicktime"],
+          ["mov", "application/octet-stream", "video/quicktime"],
+          ["mp4", "application/octet-stream", "video/mp4"],
+        ] as const) {
+          const attachmentId = `thread-1-00000000-0000-4000-8000-000000000044-${extension}`;
+          const attachmentPath = path.join(config.attachmentsDir, `${attachmentId}.${extension}`);
+          yield* fileSystem.writeFileString(attachmentPath, "video bytes");
+
+          const result = yield* issueAssetUrl({
+            resource: {
+              _tag: "attachment",
+              attachmentId,
+              fileName: `ScreenRecording.${extension}`,
+              ...(clientMime !== undefined ? { mimeType: clientMime } : {}),
+            },
+          });
+          const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+          const separatorIndex = suffix.indexOf("/");
+          const asset = yield* resolveAsset(
+            suffix.slice(0, separatorIndex),
+            suffix.slice(separatorIndex + 1),
+          );
+          expect(asset).toEqual({
+            kind: "file",
+            path: attachmentPath,
+            fileName: `ScreenRecording.${extension}`,
+            mimeType: expectedMime,
+          });
+          if (asset?.kind !== "file") throw new Error("Expected video attachment file");
+          const response = HttpServerResponse.toWeb(yield* assetFileResponse(asset, "bytes=0-4"));
+          expect(response.status).toBe(206);
+          expect(response.headers.get("content-type")).toBe(expectedMime);
+          expect(response.headers.get("content-disposition")).toBeNull();
+        }
+
+        // Explicit attachment disposition still forces download, and non-generic MIME is not overridden.
+        const movId = "thread-1-00000000-0000-4000-8000-000000000044-mov";
+        for (const resource of [
+          {
+            _tag: "attachment" as const,
+            attachmentId: movId,
+            fileName: "ScreenRecording.mov",
+            mimeType: "video/quicktime",
+            disposition: "attachment" as const,
+          },
+          {
+            _tag: "attachment" as const,
+            attachmentId: movId,
+            fileName: "ScreenRecording.mov",
+            mimeType: "text/html",
+          },
+        ]) {
+          const result = yield* issueAssetUrl({ resource });
+          const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+          const separatorIndex = suffix.indexOf("/");
+          expect(
+            yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
+          ).toMatchObject({ kind: "file", download: true });
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("ignores a client-named document type for image attachments", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

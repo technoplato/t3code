@@ -3,15 +3,9 @@ import {
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
 } from "@t3tools/contracts/chatAttachment";
-import type { ServerConfig } from "@t3tools/contracts/server";
+import type { IndirectUploadRoute } from "@t3tools/client-runtime/connection";
 import {
-  indirectUploadRoute,
-  type IndirectUploadRoute,
-  isDirectUploadConnection,
-  type PreparedConnection,
-} from "@t3tools/client-runtime/connection";
-import {
-  directFileAttachmentUploadBytes,
+  environmentFileUploadLimit,
   uploadTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
 import { mSource, msg } from "gt-react";
@@ -23,6 +17,8 @@ import { isVideoAttachment, videoMimeType } from "../../types";
 import { GENERIC_MIME_TYPES, imageMimeType, isSvgAttachment } from "@t3tools/shared/image";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 
+export { environmentFileUploadLimit };
+
 type ComposerAttachmentFileKind = "image" | "file" | "unsupported-image";
 
 interface FileAttachmentCapabilityState {
@@ -30,29 +26,6 @@ interface FileAttachmentCapabilityState {
   readonly supportsAttachmentUploads: boolean;
   /** From `environmentFileUploadLimit`, so it already reflects the route. */
   readonly maxFileAttachmentBytes: number | null;
-}
-
-interface FileUploadLimit {
-  /** The largest file this client may upload now; null when the server takes none. */
-  readonly maxFileAttachmentBytes: number | null;
-  readonly indirectRoute: IndirectUploadRoute | null;
-}
-
-export function environmentFileUploadLimit(
-  config: Pick<ServerConfig, "environment"> | null,
-  connection: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null,
-): FileUploadLimit {
-  const advertised = config?.environment.capabilities.fileAttachments;
-  return {
-    maxFileAttachmentBytes:
-      advertised === undefined
-        ? null
-        : directFileAttachmentUploadBytes(
-            advertised.maxUploadBytes,
-            isDirectUploadConnection(connection, advertised.tailscalePeer),
-          ),
-    indirectRoute: indirectUploadRoute(connection, advertised?.tailscalePeer),
-  };
 }
 
 /**

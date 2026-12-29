@@ -2,6 +2,7 @@ import * as Dialog from "../components/ui/Dialog";
 import { useMessages, msg } from "gt-react-native";
 
 import { useEnvironmentServerConfig } from "./entities";
+import { usePreparedConnection } from "./session";
 import {
   questionAttachmentDraftKey,
   questionAttachmentDraftPrefix,
@@ -255,6 +256,9 @@ export function useThreadRequests(
   const questionServerConfig = useEnvironmentServerConfig(
     activePendingUserInput ? (thread?.environmentId ?? null) : null,
   );
+  const questionPreparedConnection = usePreparedConnection(
+    activePendingUserInput ? (thread?.environmentId ?? null) : null,
+  );
   const attachmentDrafts = useAtomValue(
     questionAttachmentDraftsAtom(
       thread ? questionAttachmentDraftPrefix(thread.environmentId, thread.id) : "",
@@ -287,6 +291,10 @@ export function useThreadRequests(
               environmentId: thread.environmentId,
               attachments,
               serverConfig: questionServerConfig,
+              connection:
+                questionPreparedConnection._tag === "Some"
+                  ? questionPreparedConnection.value
+                  : null,
               states: uploadStates,
             };
             return [

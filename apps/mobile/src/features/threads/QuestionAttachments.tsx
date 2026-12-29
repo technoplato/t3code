@@ -1,6 +1,10 @@
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import type { AttachmentAddition } from "@t3tools/client-runtime/state/attachments";
+import { isDirectUploadConnection } from "@t3tools/client-runtime/connection";
+import {
+  environmentFileUploadLimit,
+  type AttachmentAddition,
+} from "@t3tools/client-runtime/state/attachments";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Dialog from "../../components/ui/Dialog";
 import { TextInputWrapper } from "expo-paste-input";
@@ -25,6 +29,7 @@ import { useMessages, useGT } from "gt-react-native";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { VideoPreviewModal, type VideoPreviewSource } from "../../components/ui/VideoPreviewModal";
 import { useServerConfigs } from "../../state/entities";
+import { usePreparedConnection } from "../../state/session";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   appendComposerDraftAttachments,
@@ -55,6 +60,9 @@ export function QuestionAttachments(props: {
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const [previewVideo, setPreviewVideo] = useState<VideoPreviewSource | null>(null);
   const configs = useServerConfigs();
+  const preparedConnectionOption = usePreparedConnection(environmentId);
+  const preparedConnection =
+    preparedConnectionOption._tag === "Some" ? preparedConnectionOption.value : null;
   const drafts = useAtomValue(composerDraftsAtom);
   const focusedRef = useRef(false);
   const onInputFocusChange = props.onInputFocusChange;
@@ -138,8 +146,14 @@ export function QuestionAttachments(props: {
       .finally(preparation.finish);
   });
   if (props.question.allowCustomAnswer === false) return null;
-  const capabilities = configs.get(environmentId)?.environment.capabilities;
+  const serverConfig = configs.get(environmentId);
+  const capabilities = serverConfig?.environment.capabilities;
   const canAttach = capabilities !== undefined;
+  const uploadLimit = environmentFileUploadLimit(serverConfig, preparedConnection);
+  const directRoute = isDirectUploadConnection(
+    preparedConnection,
+    capabilities?.fileAttachments?.tailscalePeer,
+  );
   const key = questionAttachmentDraftKey(
     environmentId,
     threadId,
@@ -154,6 +168,8 @@ export function QuestionAttachments(props: {
         key,
         kind,
         maxUploadBytes: capabilities?.fileAttachments?.maxUploadBytes,
+        directRoute,
+        indirectRoute: uploadLimit.indirectRoute,
         resizeImages: await loadResizeImageAttachments(),
         isActive: () => scope.active,
         append: (attachments, addition) => append(key, attachments, addition),
@@ -172,6 +188,8 @@ export function QuestionAttachments(props: {
         <ComposerAttachmentButton
           disabled={props.disabled}
           supportsFiles={capabilities.fileAttachments !== undefined}
+          maxVideoBytes={uploadLimit.maxFileAttachmentBytes ?? undefined}
+          indirectUploadRoute={uploadLimit.indirectRoute}
           onPickMedia={pick}
           onPickFiles={() => pick("files")}
         />

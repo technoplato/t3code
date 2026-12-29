@@ -12,9 +12,11 @@ import {
   CheckIcon,
   ClipboardIcon,
   FileIcon,
+  FilmIcon,
   FolderIcon,
   LockIcon,
   PaperclipIcon,
+  PlayIcon,
   UploadIcon,
   XIcon,
 } from "lucide-react";
@@ -29,11 +31,17 @@ import { useComposerMenuProps } from "./composerEventScope";
 
 const RECENT_MEDIA_LIMIT = 15;
 
-async function fetchDesktopRecentMedia(): Promise<readonly DesktopRecentMediaItem[]> {
+function isRecentVideoItem(item: DesktopRecentMediaItem): boolean {
+  return item.mediaKind === "video" || item.mimeType.toLowerCase().startsWith("video/");
+}
+
+async function fetchDesktopRecentMedia(
+  includeVideos: boolean,
+): Promise<readonly DesktopRecentMediaItem[]> {
   const listFn = window.desktopBridge?.listRecentMedia;
   if (!listFn) return [];
   try {
-    return await listFn({ limit: RECENT_MEDIA_LIMIT });
+    return await listFn({ limit: RECENT_MEDIA_LIMIT, includeVideos });
   } catch {
     return [];
   }
@@ -197,6 +205,7 @@ function InlineWebcamCapture(props: {
 }
 
 export function ComposerAttachPopover(props: {
+  readonly allowVideos?: boolean | undefined;
   readonly onOpenPicker: () => void;
   readonly onPickFiles?: ((files: File[]) => void) | undefined;
   readonly onPickFolder?: (() => void) | undefined;
@@ -214,6 +223,7 @@ export function ComposerAttachPopover(props: {
   const [cameraOpen, setCameraOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
+  const allowVideos = props.allowVideos === true;
   const hasDesktopRecentMedia =
     props.onPickFiles !== undefined && typeof window.desktopBridge?.listRecentMedia === "function";
   const supportsCamera =
@@ -227,11 +237,11 @@ export function ComposerAttachPopover(props: {
     supportsCamera,
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads fresh recent Mac/Desktop screenshots and clipboard image whenever the popover opens
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads fresh recent Mac/Desktop screenshots, videos, and clipboard image whenever the popover opens
   useEffect(() => {
     if (!open || !hasDesktopRecentMedia) return;
     let active = true;
-    void fetchDesktopRecentMedia().then((items) => {
+    void fetchDesktopRecentMedia(allowVideos).then((items) => {
       if (!active) return;
       setRecentMedia(items);
       setLoadingRecent(false);
@@ -239,7 +249,7 @@ export function ComposerAttachPopover(props: {
     return () => {
       active = false;
     };
-  }, [open, hasDesktopRecentMedia]);
+  }, [open, hasDesktopRecentMedia, allowVideos]);
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
@@ -339,6 +349,18 @@ export function ComposerAttachPopover(props: {
     }
   };
 
+  const selectedMediaCounts = (() => {
+    const byId = new Map(recentMedia.map((item) => [item.id, item]));
+    let photos = 0;
+    let videos = 0;
+    for (const id of selection) {
+      const item = byId.get(id);
+      if (item && isRecentVideoItem(item)) videos += 1;
+      else photos += 1;
+    }
+    return { photos, videos };
+  })();
+
   const triggerLabel = gt({ context: "verb, sheet title for attaching photos and files" })`Attach`;
   const gridColsClass =
     actionTiles.length >= 4
@@ -433,7 +455,11 @@ export function ComposerAttachPopover(props: {
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between px-0.5">
                     <span className="text-xs font-medium text-muted-foreground">
-                      <T>Recent images & screenshots</T>
+                      {allowVideos ? (
+                        <T>Recent media & screenshots</T>
+                      ) : (
+                        <T>Recent images & screenshots</T>
+                      )}
                     </span>
                     {selection.length > 0 ? (
                       <span className="text-xs text-muted-foreground">
@@ -455,6 +481,7 @@ export function ComposerAttachPopover(props: {
                       {recentMedia.map((item) => {
                         const order = selection.indexOf(item.id) + 1;
                         const selected = order > 0;
+                        const isVideo = isRecentVideoItem(item);
                         return (
                           <button
                             key={item.id}
@@ -477,11 +504,20 @@ export function ComposerAttachPopover(props: {
                               selected && "ring-2 ring-inset ring-primary",
                             )}
                           >
-                            <img
-                              src={item.thumbnailDataUrl}
-                              alt={item.name}
-                              className="size-full object-cover transition-transform duration-150 group-hover:scale-105"
-                            />
+                            {item.thumbnailDataUrl ? (
+                              <img
+                                src={item.thumbnailDataUrl}
+                                alt={item.name}
+                                className="size-full object-cover transition-transform duration-150 group-hover:scale-105"
+                              />
+                            ) : (
+                              <div className="flex size-full flex-col items-center justify-center gap-1 bg-muted/80 px-2 text-muted-foreground">
+                                <FilmIcon className="size-5 shrink-0" />
+                                <span className="max-w-full truncate text-3xs font-medium">
+                                  {item.name}
+                                </span>
+                              </div>
+                            )}
                             {selected ? (
                               <span className="pointer-events-none absolute inset-0 bg-black/20" />
                             ) : null}
@@ -489,6 +525,15 @@ export function ComposerAttachPopover(props: {
                               <span className="pointer-events-none absolute bottom-1 left-1 flex items-center gap-0.5 rounded bg-black/65 px-1.5 py-0.5 text-3xs font-medium text-white">
                                 <ClipboardIcon className="size-2.5" />
                                 <T>Clipboard</T>
+                              </span>
+                            ) : null}
+                            {isVideo ? (
+                              <span
+                                data-testid="attach-recent-video-badge"
+                                className="pointer-events-none absolute right-1 bottom-1 flex items-center gap-0.5 rounded bg-black/70 px-1.5 py-0.5 text-3xs font-medium text-white"
+                              >
+                                <PlayIcon className="size-2.5 fill-current" />
+                                <T>Video</T>
                               </span>
                             ) : null}
                             <span
@@ -548,7 +593,7 @@ export function ComposerAttachPopover(props: {
                     onClick={() => handleAttachSelected()}
                   >
                     <CheckIcon className="size-3.5" />
-                    {attachmentAddLabel(selection.length, 0, m)}
+                    {attachmentAddLabel(selectedMediaCounts, m)}
                   </Button>
                 </div>
               ) : null}

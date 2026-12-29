@@ -172,7 +172,7 @@ export function isDirectUploadConnection(
   connection: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null,
   tailscalePeer = false,
 ): boolean {
-  const tag = connection?.target._tag;
+  const tag = connection?.target?._tag;
   if (tag !== "PrimaryConnectionTarget" && tag !== "BearerConnectionTarget") return false;
   try {
     const kind = directAddressKind(new URL(connection!.httpBaseUrl).hostname, tailscalePeer);
@@ -190,7 +190,7 @@ export function indirectUploadRoute(
   tailscalePeer = false,
 ): IndirectUploadRoute | null {
   if (connection === null || isDirectUploadConnection(connection, tailscalePeer)) return null;
-  return connection.target._tag === "RelayConnectionTarget" ? "t3-connect" : "other";
+  return connection.target?._tag === "RelayConnectionTarget" ? "t3-connect" : "other";
 }
 
 /** A loopback or LAN host answers within a few seconds or is not there. */

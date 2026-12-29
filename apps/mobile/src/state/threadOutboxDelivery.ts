@@ -1,7 +1,11 @@
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { trimMessageText } from "@t3tools/shared/model";
 import { changeRequestTermKind } from "../lib/changeRequestTerm";
-import { setBackgroundUse } from "@t3tools/client-runtime/connection";
+import {
+  indirectUploadRoute,
+  isDirectUploadConnection,
+  setBackgroundUse,
+} from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { isBackgroundWorkRefusal } from "@t3tools/client-runtime/state/thread-execution";
 import * as Dialog from "../components/ui/Dialog";
@@ -1469,6 +1473,12 @@ export function createThreadOutboxDelivery(): {
     if (deliveryAction === "send" && !operableEnvironments.has(nextQueuedMessage.environmentId)) {
       return { _tag: "Wait" };
     }
+    const preparedConnectionOption = appAtomRegistry.get(
+      environmentSession.preparedConnectionValueAtom(nextQueuedMessage.environmentId),
+    );
+    const preparedConnection =
+      preparedConnectionOption._tag === "Some" ? preparedConnectionOption.value : null;
+    const advertisedFileAttachments = serverConfig?.environment.capabilities.fileAttachments;
     const dispatchStep = resolveThreadOutboxDispatchStep({
       deliveryAction,
       fileAttachments: nextQueuedMessage.attachments.filter(
@@ -1476,8 +1486,15 @@ export function createThreadOutboxDelivery(): {
       ),
       serverConfig: serverConfig
         ? {
-            maxFileUploadBytes:
-              serverConfig.environment.capabilities.fileAttachments?.maxUploadBytes,
+            maxFileUploadBytes: advertisedFileAttachments?.maxUploadBytes,
+            directRoute: isDirectUploadConnection(
+              preparedConnection,
+              advertisedFileAttachments?.tailscalePeer,
+            ),
+            indirectRoute: indirectUploadRoute(
+              preparedConnection,
+              advertisedFileAttachments?.tailscalePeer,
+            ),
           }
         : null,
     });

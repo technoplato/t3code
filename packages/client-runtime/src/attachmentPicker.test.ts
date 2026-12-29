@@ -11,16 +11,20 @@ import {
   attachmentDeniedNote,
   attachmentFailedNotice,
   attachmentFullNotice,
+  attachmentLimitedNote,
+  attachmentPhotoAccessibilityLabel,
   beginDragSelection,
   beginExternal,
   buildDesktopAttachTiles,
   buildPhotoSheetTiles,
   buildSourceSheetLayout,
   composerAttachmentButtonDisabled,
+  countSelectedMedia,
   endExternal,
   enterFullCamera,
   exitFullCamera,
   flipFacing,
+  formatVideoDuration,
   gridForWidth,
   gridRowCount,
   initialGridFrame,
@@ -248,20 +252,80 @@ describe("attachmentPicker", () => {
     ).toBe(false);
   });
 
-  it("formats T3-branded copy cleanly", () => {
-    expect(attachmentAddLabel(1, 0, mSource)).toBe("Add 1 Photo");
-    expect(attachmentAddLabel(3, 0, mSource)).toBe("Add 3 Photos");
-    expect(attachmentAddLabel(1, 1, mSource)).toBe("Add 2 Items");
+  it("formats T3-branded copy and video durations cleanly", () => {
+    expect(formatVideoDuration(0)).toBe("0:00");
+    expect(formatVideoDuration(-5)).toBe("0:00");
+    expect(formatVideoDuration(14)).toBe("0:14");
+    expect(formatVideoDuration(59.6)).toBe("1:00");
+    expect(formatVideoDuration(65)).toBe("1:05");
+    expect(formatVideoDuration(3723)).toBe("1:02:03");
+    expect(formatVideoDuration(null)).toBe("");
+    expect(formatVideoDuration(undefined)).toBe("");
+    expect(formatVideoDuration(Number.NaN)).toBe("");
+
+    expect(
+      countSelectedMedia(
+        ["p1", "v1", "v2"],
+        [
+          { id: "p1", mediaType: "photo" },
+          { id: "v1", mediaType: "video" },
+          { id: "v2", mediaType: "video" },
+        ],
+      ),
+    ).toEqual({ photos: 1, videos: 2 });
+
+    expect(attachmentAddLabel({ photos: 1, videos: 0 }, mSource)).toBe("Add 1 Photo");
+    expect(attachmentAddLabel({ photos: 3, videos: 0 }, mSource)).toBe("Add 3 Photos");
+    expect(attachmentAddLabel({ photos: 0, videos: 1 }, mSource)).toBe("Add 1 Video");
+    expect(attachmentAddLabel({ photos: 0, videos: 2 }, mSource)).toBe("Add 2 Videos");
+    expect(attachmentAddLabel({ photos: 1, videos: 1 }, mSource)).toBe("Add 2 Items");
+    expect(attachmentAddLabel({ photos: 1, videos: 0, others: 1 }, mSource)).toBe("Add 2 Items");
     expect(attachmentAddingLabel(null, mSource)).toBe("Adding…");
     expect(attachmentAddingLabel(0.42, mSource)).toBe("Downloading from iCloud, 42%");
     expect(attachmentFullNotice(8, mSource)).toBe("You can add up to 8 photos at a time.");
+    expect(attachmentFullNotice(8, mSource, { allowVideos: true })).toBe(
+      "You can add up to 8 items at a time.",
+    );
     expect(attachmentFailedNotice(1, 2, mSource)).toContain("One photo couldn’t be loaded.");
+    expect(attachmentFailedNotice(1, 2, mSource, { allowVideos: true })).toContain(
+      "One item couldn’t be loaded.",
+    );
+    expect(attachmentLimitedNote(mSource)).toBe("T3 Code sees only the photos you chose.");
+    expect(attachmentLimitedNote(mSource, { allowVideos: true })).toBe(
+      "T3 Code sees only the photos and videos you chose.",
+    );
     expect(attachmentDeniedNote({ canScan: true, allowFiles: true }, mSource)).toContain(
       "T3 Code can’t see your photos.",
     );
-    expect(limitedAccessCardCopy({ hasLibrary: true }, mSource).title).toBe(
-      "Only share what T3 Code needs",
+    expect(
+      attachmentDeniedNote({ canScan: true, allowFiles: true, allowVideos: true }, mSource),
+    ).toContain("T3 Code can’t see your photos and videos.");
+    expect(limitedAccessCardCopy({ hasLibrary: true }, mSource).action).toBe("Choose more photos");
+    expect(limitedAccessCardCopy({ hasLibrary: true, allowVideos: true }, mSource).action).toBe(
+      "Choose more photos & videos",
     );
+
+    expect(
+      attachmentPhotoAccessibilityLabel(
+        { createdAt: null, isScreenshot: false, mediaType: "video", duration: 74 },
+        "en-US",
+        mSource,
+      ),
+    ).toBe("Video, 1:14");
+    expect(
+      attachmentPhotoAccessibilityLabel(
+        { createdAt: null, isScreenshot: false, mediaType: "video", duration: null },
+        "en-US",
+        mSource,
+      ),
+    ).toBe("Video");
+    expect(
+      attachmentPhotoAccessibilityLabel(
+        { createdAt: 1_700_000_000_000, isScreenshot: false, mediaType: "video", duration: 14 },
+        "en-US",
+        mSource,
+      ),
+    ).toContain("Video, 0:14, ");
   });
 
   it("maps photo grid coordinates while excluding leading action tiles on start and clamping mid-drag", () => {

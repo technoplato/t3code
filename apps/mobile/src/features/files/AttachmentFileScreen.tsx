@@ -3,7 +3,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  clampFileAttachmentUploadBytes,
+  environmentFileUploadLimit,
   formatAttachmentSize,
 } from "@t3tools/client-runtime/state/attachments";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
@@ -24,6 +24,7 @@ import {
   useComposerDraft,
 } from "../../state/use-composer-drafts";
 import { useEnvironmentServerConfig } from "../../state/entities";
+import { usePreparedConnection } from "../../state/session";
 import { useRefreshAssetUrl } from "../../state/assets";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import {
@@ -257,7 +258,12 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         ? gt`Draft attachment`
         : gt`Attachment`;
   const refresh = useRefreshAssetUrl(environmentId, resource);
-  const capabilities = useEnvironmentServerConfig(environmentId)?.environment.capabilities;
+  const serverConfig = useEnvironmentServerConfig(environmentId);
+  const capabilities = serverConfig?.environment.capabilities;
+  const preparedConnectionOption = usePreparedConnection(environmentId);
+  const preparedConnection =
+    preparedConnectionOption._tag === "Some" ? preparedConnectionOption.value : null;
+  const { maxFileAttachmentBytes } = environmentFileUploadLimit(serverConfig, preparedConnection);
 
   if (document.kind === "archive" && isZipFile(params) && !document.error) {
     return (
@@ -272,8 +278,8 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         // Entries go to the thread's chat composer, also from a question-answer draft.
         draftKey={threadKey ?? draftKey}
         maxAttachmentBytes={
-          capabilities?.attachmentUploads && capabilities.fileAttachments
-            ? clampFileAttachmentUploadBytes(capabilities.fileAttachments.maxUploadBytes)
+          capabilities?.attachmentUploads && maxFileAttachmentBytes !== null
+            ? maxFileAttachmentBytes
             : undefined
         }
         onSave={() => void share()}

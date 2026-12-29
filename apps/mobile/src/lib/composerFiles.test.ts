@@ -398,6 +398,72 @@ describe("composer file attachments", () => {
         }
       },
     );
+
+    it("admits >50 MiB sheet videos on direct routes, explains T3 Connect limit on relay, and cleans only ImagePicker cache copies", async () => {
+      const sixtyMb = 60 * 1024 * 1024;
+      const cacheClip = "file:///caches/ImagePicker/22222222-2222-4222-8222-222222222222.mp4";
+      const externalClip = "file:///external/keep.mp4";
+      mocks.size.mockReturnValue(sixtyMb);
+
+      const direct = await pickComposerMedia({
+        existingCount: 0,
+        source: {
+          sheetItems: [
+            {
+              kind: "video",
+              uri: cacheClip,
+              name: "ScreenRecording_1.mp4",
+              mimeType: "video/mp4",
+              size: sixtyMb,
+              cleanupPickerCache: true,
+            },
+            {
+              kind: "video",
+              uri: externalClip,
+              name: "External.mp4",
+              mimeType: "video/mp4",
+              size: sixtyMb,
+              cleanupPickerCache: true,
+            },
+          ],
+        },
+        maxVideoBytes: 2 * 1024 * 1024 * 1024,
+        directRoute: true,
+      });
+
+      expect(direct.error).toBeNull();
+      expect(direct.attachments).toHaveLength(2);
+      expect(direct.attachments[0]).toMatchObject({
+        type: "file",
+        name: "ScreenRecording_1.mp4",
+        mimeType: "video/mp4",
+        sizeBytes: sixtyMb,
+      });
+      // Only the Expo ImagePicker cache copy is deleted; external originals are untouched.
+      expect(mocks.delete.mock.calls).toEqual([[cacheClip]]);
+
+      const relay = await pickComposerMedia({
+        existingCount: 0,
+        source: {
+          sheetItems: [
+            {
+              kind: "video",
+              uri: externalClip,
+              name: "ScreenRecording_2.mp4",
+              mimeType: "video/mp4",
+              size: sixtyMb,
+              cleanupPickerCache: true,
+            },
+          ],
+        },
+        maxVideoBytes: 2 * 1024 * 1024 * 1024,
+        directRoute: false,
+        indirectRoute: "t3-connect",
+      });
+      expect(relay.attachments).toEqual([]);
+      expect(relay.error).toContain("over T3 Connect");
+      expect(relay.error).toContain("up to 2 GB");
+    });
   });
 
   describe("images chosen through the file picker", () => {

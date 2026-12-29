@@ -65,6 +65,9 @@ export interface RecentPhoto {
   /** Milliseconds since 1970; null when the library does not know. */
   readonly createdAt: number | null;
   readonly isScreenshot: boolean;
+  readonly mediaType?: "photo" | "video" | undefined;
+  /** Duration in seconds for videos; null or undefined for photos. */
+  readonly duration?: number | null | undefined;
 }
 
 export interface PickedPhoto {
@@ -74,6 +77,8 @@ export interface PickedPhoto {
   readonly size: number;
   readonly width?: number | undefined;
   readonly height?: number | undefined;
+  readonly mediaType?: "photo" | "video" | undefined;
+  readonly duration?: number | null | undefined;
 }
 
 export interface CapturedPhotoEntry {
@@ -595,10 +600,63 @@ export interface LimitedAccessCardCopy {
   readonly caption: string | null;
 }
 
+/** Formats a video duration in seconds as `m:ss` or `h:mm:ss`, returning `""` when unknown. */
+export function formatVideoDuration(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "";
+  const totalSeconds = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  const paddedSecs = String(secs).padStart(2, "0");
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, "0")}:${paddedSecs}`;
+  }
+  return `${minutes}:${paddedSecs}`;
+}
+
+export interface AttachmentSelectionCounts {
+  readonly photos: number;
+  readonly videos: number;
+  readonly others?: number | undefined;
+}
+
+/** Tallies how many selected tile ids are photos versus videos in the current feed. */
+export function countSelectedMedia(
+  selection: readonly SelectionId[],
+  items: readonly {
+    readonly id: SelectionId;
+    readonly mediaType?: "photo" | "video" | undefined;
+  }[],
+): { readonly photos: number; readonly videos: number } {
+  const byId = new Map(items.map((item) => [item.id, item.mediaType]));
+  let photos = 0;
+  let videos = 0;
+  for (const id of selection) {
+    if (byId.get(id) === "video") videos += 1;
+    else photos += 1;
+  }
+  return { photos, videos };
+}
+
 export function limitedAccessCardCopy(
-  options: { readonly hasLibrary: boolean },
+  options: { readonly hasLibrary: boolean; readonly allowVideos?: boolean | undefined },
   resolve: M,
 ): LimitedAccessCardCopy {
+  if (options.allowVideos) {
+    return {
+      title: resolve(msg("Only share what T3 Code needs")),
+      body: resolve(
+        msg(
+          "Your library stays private. T3 Code sees only the photos and videos you choose and uploads only what you add to a message.",
+        ),
+      ),
+      action: resolve(msg("Choose more photos & videos")),
+      actionHint: resolve(msg("Opens iOS to change which photos and videos T3 Code can see")),
+      caption: options.hasLibrary
+        ? resolve(msg("Or use Library above to pick once without changing access."))
+        : null,
+    };
+  }
   return {
     title: resolve(msg("Only share what T3 Code needs")),
     body: resolve(
@@ -614,14 +672,43 @@ export function limitedAccessCardCopy(
   };
 }
 
-export function attachmentLimitedNote(resolve: M): string {
-  return resolve(msg("T3 Code sees only the photos you chose."));
+export function attachmentLimitedNote(
+  resolve: M,
+  options?: { readonly allowVideos?: boolean | undefined },
+): string {
+  return options?.allowVideos
+    ? resolve(msg("T3 Code sees only the photos and videos you chose."))
+    : resolve(msg("T3 Code sees only the photos you chose."));
 }
 
 export function attachmentDeniedNote(
-  options: { readonly canScan: boolean; readonly allowFiles: boolean },
+  options: {
+    readonly canScan: boolean;
+    readonly allowFiles: boolean;
+    readonly allowVideos?: boolean | undefined;
+  },
   resolve: M,
 ): string {
+  if (options.allowVideos) {
+    if (options.canScan && options.allowFiles) {
+      return resolve(
+        msg(
+          "T3 Code can’t see your photos and videos. Camera, Scan, Library, and Files still work.",
+        ),
+      );
+    }
+    if (options.canScan) {
+      return resolve(
+        msg("T3 Code can’t see your photos and videos. Camera, Scan, and Library still work."),
+      );
+    }
+    if (options.allowFiles) {
+      return resolve(
+        msg("T3 Code can’t see your photos and videos. Camera, Library, and Files still work."),
+      );
+    }
+    return resolve(msg("T3 Code can’t see your photos and videos. Camera and Library still work."));
+  }
   if (options.canScan && options.allowFiles) {
     return resolve(
       msg("T3 Code can’t see your photos. Camera, Scan, Library, and Files still work."),
@@ -636,15 +723,21 @@ export function attachmentDeniedNote(
   return resolve(msg("T3 Code can’t see your photos. Camera and Library still work."));
 }
 
-export function attachmentAddLabel(chosen: number, others: number, resolve: M): string {
-  const count = chosen + others;
-  if (others > 0) {
+export function attachmentAddLabel(counts: AttachmentSelectionCounts, resolve: M): string {
+  const others = counts.others ?? 0;
+  const count = counts.photos + counts.videos + others;
+  if (others === 0 && counts.videos === 0) {
     return resolve(
-      msg`Add ${plural({ count }, { one: part`${{ count }} Item`, other: part`${{ count }} Items` })}`,
+      msg`Add ${plural({ count }, { one: part`${{ count }} Photo`, other: part`${{ count }} Photos` })}`,
+    );
+  }
+  if (others === 0 && counts.photos === 0 && counts.videos > 0) {
+    return resolve(
+      msg`Add ${plural({ count }, { one: part`${{ count }} Video`, other: part`${{ count }} Videos` })}`,
     );
   }
   return resolve(
-    msg`Add ${plural({ count }, { one: part`${{ count }} Photo`, other: part`${{ count }} Photos` })}`,
+    msg`Add ${plural({ count }, { one: part`${{ count }} Item`, other: part`${{ count }} Items` })}`,
   );
 }
 
@@ -654,13 +747,37 @@ export function attachmentAddingLabel(download: number | null, resolve: M): stri
   return resolve(msg`Downloading from iCloud, ${{ percent }}%`);
 }
 
-export function attachmentFullNotice(limit: number, resolve: M): string {
+export function attachmentFullNotice(
+  limit: number,
+  resolve: M,
+  options?: { readonly allowVideos?: boolean | undefined },
+): string {
+  if (options?.allowVideos) {
+    return resolve(
+      msg`You can add up to ${plural({ count: limit }, { one: part`${{ count: limit }} item`, other: part`${{ count: limit }} items` })} at a time.`,
+    );
+  }
   return resolve(
     msg`You can add up to ${plural({ count: limit }, { one: part`${{ count: limit }} photo`, other: part`${{ count: limit }} photos` })} at a time.`,
   );
 }
 
-export function attachmentFailedNotice(failed: number, left: number, resolve: M): string {
+export function attachmentFailedNotice(
+  failed: number,
+  left: number,
+  resolve: M,
+  options?: { readonly allowVideos?: boolean | undefined },
+): string {
+  if (options?.allowVideos) {
+    if (left > 0) {
+      return resolve(
+        msg`${plural({ count: failed }, { one: "One item couldn’t be loaded.", other: part`${{ count: failed }} items couldn’t be loaded.` })} Check your connection and try again, or add the rest.`,
+      );
+    }
+    return resolve(
+      msg`${plural({ count: failed }, { one: "One item couldn’t be loaded.", other: part`${{ count: failed }} items couldn’t be loaded.` })} Check your connection and try again.`,
+    );
+  }
   if (left > 0) {
     return resolve(
       msg`${plural({ count: failed }, { one: "One photo couldn’t be loaded.", other: part`${{ count: failed }} photos couldn’t be loaded.` })} Check your connection and try again, or add the rest.`,
@@ -672,10 +789,23 @@ export function attachmentFailedNotice(failed: number, left: number, resolve: M)
 }
 
 export function attachmentPhotoAccessibilityLabel(
-  photo: Pick<RecentPhoto, "createdAt" | "isScreenshot">,
+  photo: Pick<RecentPhoto, "createdAt" | "isScreenshot" | "mediaType" | "duration">,
   locale: string | undefined,
   resolve: M,
 ): string {
+  if (photo.mediaType === "video") {
+    const duration = formatVideoDuration(photo.duration);
+    if (photo.createdAt === null) {
+      return duration ? resolve(msg`Video, ${{ duration }}`) : resolve(msg("Video"));
+    }
+    const timestamp = new Intl.DateTimeFormat(locale, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(photo.createdAt);
+    return duration
+      ? resolve(msg`Video, ${{ duration }}, ${{ timestamp }}`)
+      : resolve(msg`Video, ${{ timestamp }}`);
+  }
   if (photo.createdAt === null) {
     return photo.isScreenshot ? resolve(msg("Screenshot")) : resolve(msg("Photo"));
   }

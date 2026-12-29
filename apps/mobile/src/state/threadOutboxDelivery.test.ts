@@ -119,11 +119,17 @@ vi.mock("./threads", async () => {
   };
 });
 
-vi.mock("./session", () => ({
-  environmentSession: {},
-  readEnvironmentScope: () => harness.canOperate,
-  sessionHasScope: () => harness.canOperate,
-}));
+vi.mock("./session", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const Option = await import("effect/Option");
+  return {
+    environmentSession: {
+      preparedConnectionValueAtom: Atom.family(() => Atom.make(Option.none()).pipe(Atom.keepAlive)),
+    },
+    readEnvironmentScope: () => harness.canOperate,
+    sessionHasScope: () => harness.canOperate,
+  };
+});
 
 vi.mock("./use-thread-outbox", async () => {
   const { Atom } = await import("effect/reactivity");

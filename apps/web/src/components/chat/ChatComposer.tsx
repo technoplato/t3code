@@ -5107,6 +5107,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerAttachButton =
     showComposerAttachAction && !speechInput.freezesEditor ? (
       <ComposerAttachButton
+        allowVideos={fileStagingLimit !== null}
         onOpenPicker={() => composerAttachInputRef.current?.click()}
         onPickFiles={addComposerAttachmentsAndFocus}
         onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}

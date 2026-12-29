@@ -1614,7 +1614,10 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
 
   override fun presentLimitedLibraryPicker() {}
 
-  override fun recentPhotos(limit: Double): Promise<Array<RecentPhotoAsset>> =
+  override fun recentPhotos(
+    limit: Double,
+    includeVideos: Boolean,
+  ): Promise<Array<RecentPhotoAsset>> =
     Promise.resolved(emptyArray())
 
   override fun setOnPhotoLibraryChange(listener: Callback<() -> Unit>?) {}
