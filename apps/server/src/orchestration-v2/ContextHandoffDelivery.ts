@@ -1,7 +1,10 @@
-import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isCompactionCommandMessage,
+  isNativeMaintenanceCommand,
+  type OrchestrationV2Actor,
   type OrchestrationV2ContextHandoff,
+  type OrchestrationV2LinkedSender,
   type OrchestrationV2ProviderThread,
 } from "@t3tools/contracts/orchestrationV2";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -25,6 +28,29 @@ export const isSlashCommandMessage = (message: {
   readonly role: string;
   readonly text: string;
 }): boolean => message.role === "user" && SLASH_COMMAND.test(message.text);
+
+/**
+ * Whether a message reaches the provider as a raw slash command (deferring inline context and
+ * captain instructions). Peer-agent messages always carry sender attribution unless they are a
+ * native maintenance command (`/compact`, `/logout`), so a peer prompt starting with `/review`
+ * still receives normal turn framing and captain instructions.
+ */
+export const isProviderSlashCommandMessage = (message: {
+  readonly role: string;
+  readonly text: string;
+  readonly attachments?: ReadonlyArray<unknown> | undefined;
+  readonly createdBy?: OrchestrationV2Actor | undefined;
+  readonly senderThreadId?: ThreadId | undefined;
+  readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+}): boolean => {
+  const isPeerAgent =
+    message.createdBy === "agent" &&
+    (message.senderThreadId !== undefined || message.linkedSender !== undefined);
+  return isPeerAgent
+    ? message.role === "user" &&
+        isNativeMaintenanceCommand({ text: message.text, attachments: message.attachments ?? [] })
+    : isSlashCommandMessage(message);
+};
 
 /** `git/hello` for `/git/hello WORLD`. A path has the same shape, so check the name against the provider's commands. */
 export const groupedCommandName = (text: string): string | undefined =>

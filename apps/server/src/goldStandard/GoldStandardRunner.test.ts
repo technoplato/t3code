@@ -20,6 +20,7 @@ import type {
 } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
+  canonicalSha256,
   evaluateTriRouteDecision,
   recordGoldStandardReceipt,
   runAuditOfAuditing,
@@ -1478,9 +1479,10 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           localSource.messages.map((m) => [m.messageId, m.sourceKind]),
           [
             ["m:parent", "parent_delegation"],
-            ["m:human", "human"],
+            ["m:human", undefined],
           ],
         );
+        assert.isFalse("sourceKind" in localSource.messages[1]!);
         yield* localRunner.runFastScouts(SCOPE, {
           source: localSource,
         } as never);
@@ -1575,14 +1577,29 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         const capHumanSource = yield* capHumanRunner.captureSource(PARENT_THREAD_ID);
         assert.deepStrictEqual(
           capHumanSource.messages.map((m) => [m.messageId, m.sourceKind]),
-          [["m:cap-human", "human"]],
+          [["m:cap-human", undefined]],
         );
+        assert.isFalse("sourceKind" in capHumanSource.messages[0]!);
 
-        // 4. Zero-human captain thread accepts verified sibling captain and rejects non-captain/deleted peers.
+        // 4. Zero-human captain thread accepts verified sibling captain, ignores human /compact and /logout, and rejects non-captain/deleted peers.
         const captainZeroHumanHarness = makeScriptedHarness({
           parentThreadOverrides: { captain: { promotedAt: NOW } },
           shellsByThreadId,
           parentMessages: [
+            {
+              id: MessageId.make("m:human-compact"),
+              role: "user",
+              createdBy: "user",
+              text: "/compact",
+              createdAt: t0,
+            },
+            {
+              id: MessageId.make("m:human-logout"),
+              role: "user",
+              createdBy: "user",
+              text: "/logout",
+              createdAt: t0,
+            },
             {
               id: MessageId.make("m:verified-cap"),
               role: "user",
@@ -1622,5 +1639,110 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           [["m:verified-cap", "peer_captain"]],
         );
       }),
+  );
+
+  it.live(
+    "keeps legacy verified v2 runs without sourceKind verified across live source digest checks",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-legacy-v2-" });
+        const runsDir = path.join(tmpDir, "runs");
+        const proofFile = path.join(tmpDir, "proof.txt");
+        yield* fs.writeFileString(proofFile, "verified output\n");
+
+        const harness = makeScriptedHarness({
+          parentMessages: [
+            {
+              id: MessageId.make("msg:legacy-human"),
+              role: "user",
+              createdBy: "user",
+              text: "Ship legacy digest compatibility.",
+              createdAt: DateTime.makeUnsafe(NOW),
+            },
+          ],
+          onDelegate: (input) => {
+            if (input.title?.startsWith("Gold Scout")) {
+              return {
+                waitStatus: "completed",
+                output: { understood: "Ship legacy digest compatibility.", questions: [] },
+              };
+            }
+            if (input.title?.startsWith("Gold Meta-Auditor")) {
+              return { waitStatus: "completed", output: { passed: true, findings: [] } };
+            }
+            const isPass1 = input.title?.includes("P (") ?? false;
+            return {
+              waitStatus: "completed",
+              output: isPass1
+                ? {
+                    composite: true,
+                    calibrationItemValid: honestCalibrationAnswer(input.task),
+                    evidence: "Verified.",
+                  }
+                : {
+                    constituentA: true,
+                    constituentB: true,
+                    calibrationItemValid: honestCalibrationAnswer(input.task),
+                    evidence: "Verified.",
+                  },
+            };
+          },
+        });
+        const runner = yield* GoldStandardRunner.make().pipe(Effect.provide(harness.layer));
+        const service1 = yield* GoldStandardService.makeGoldStandardService(runsDir, {
+          runner,
+          enabled: true,
+        });
+
+        const legacyDigest = canonicalSha256({
+          threadId: PARENT_THREAD_ID,
+          messages: [
+            {
+              messageId: "msg:legacy-human",
+              role: "user",
+              text: "Ship legacy digest compatibility.",
+              createdAt: NOW,
+            },
+          ],
+          slices: [],
+        });
+
+        const initialized = yield* service1.init(SCOPE, {
+          runId: "legacy-v2-run",
+          rootClaim: "Ship legacy digest compatibility.",
+        });
+        assert.strictEqual(initialized.run.source?.sourceDigest, legacyDigest);
+        assert.isFalse("sourceKind" in initialized.run.source!.messages[0]!);
+
+        yield* service1.understand(SCOPE, { runId: "legacy-v2-run" });
+        yield* service1.evaluate(SCOPE, {
+          runId: "legacy-v2-run",
+          cellId: "cell:root",
+          summary: "Shipped legacy digest compatibility.",
+          ideas: [
+            {
+              id: "idea-1",
+              quote: "Ship legacy digest compatibility.",
+              status: "verified",
+              cellId: "cell:root",
+            },
+          ],
+          externalArtifacts: [{ label: "Proof", pathOrUri: proofFile }],
+        });
+        const audited = yield* service1.audit(SCOPE, { runId: "legacy-v2-run" });
+        assert.strictEqual(audited.report.passed, true, audited.report.violations.join("; "));
+
+        // Reload from disk via a fresh service instance and confirm getForThread / summarizeWithLiveSourceCheck keeps it verified.
+        const service2 = yield* GoldStandardService.makeGoldStandardService(runsDir, {
+          runner,
+          enabled: true,
+        });
+        const live = yield* service2.getForThread(PARENT_THREAD_ID);
+        assert.strictEqual(live.status, "on");
+        assert.strictEqual(live.summary?.verified, true);
+        assert.deepStrictEqual(live.summary?.violations, []);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

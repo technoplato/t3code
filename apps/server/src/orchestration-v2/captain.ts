@@ -14,7 +14,6 @@ import {
   type OrchestrationV2TurnItem,
   awaitsCaptainReply,
   isListedThreadLineage,
-  isNativeMaintenanceCommand,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   CAPTAIN_ROLE_ITEM_PREFIX,
@@ -25,7 +24,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
-import { isSlashCommandMessage, quoteSlashCommands } from "./ContextHandoffDelivery.ts";
+import { isProviderSlashCommandMessage, quoteSlashCommands } from "./ContextHandoffDelivery.ts";
 import type { ProjectionStoreV2 } from "./ProjectionStore.ts";
 
 type CaptainCommand = Extract<OrchestrationV2Command, { readonly type: "thread.captain.set" }>;
@@ -310,15 +309,13 @@ export const withCaptainNote = (
   message: Pick<
     OrchestrationV2ConversationMessage,
     "role" | "text" | "createdBy" | "scheduledTaskId" | "senderThreadId" | "linkedSender"
-  >,
+  > & { readonly attachments?: ReadonlyArray<unknown> | undefined },
 ): string => {
   const isPeerAgent =
     message.createdBy === "agent" &&
     (message.senderThreadId !== undefined || message.linkedSender !== undefined);
   if (
-    (isPeerAgent
-      ? isNativeMaintenanceCommand({ text: message.text, attachments: [] })
-      : isSlashCommandMessage(message)) ||
+    isProviderSlashCommandMessage(message) ||
     message.text === UNANSWERED_PROMPT ||
     message.text === MOVED_PROMPT
   ) {

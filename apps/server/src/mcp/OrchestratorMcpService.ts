@@ -3857,11 +3857,17 @@ const make = Effect.gen(function* () {
           operation: "delegate-task",
         });
         const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-        const interactionMode = yield* resolveInteractionMode(
+        const baseInteractionMode = yield* resolveInteractionMode(
           parent.thread.interactionMode,
           input.interactionMode,
         );
-        const isReadOnlyCrossProject = input.role === "research" || interactionMode === "plan";
+        const interactionMode =
+          isCrossProject &&
+          input.role === "research" &&
+          (input.interactionMode === undefined || input.interactionMode === "inherit")
+            ? ("plan" as const)
+            : baseInteractionMode;
+        const isReadOnlyCrossProject = interactionMode === "plan";
         if (
           isCrossProject &&
           targetProject !== undefined &&
@@ -3920,7 +3926,7 @@ const make = Effect.gen(function* () {
             const link = threadLinkFor(scope, siblingCaptain.id, siblingCaptain.title);
             return yield* failure(
               "invalid_request",
-              `Project "${targetProject.title}" already has an active captain: "${siblingCaptain.title}" (threadId: ${siblingCaptain.id}, link: ${link}). Coordinate work through that captain with t3_thread_send instead of spawning a direct worker, or pass role: "research" for read-only inspection.`,
+              `Project "${targetProject.title}" already has an active captain: "${siblingCaptain.title}" (threadId: ${siblingCaptain.id}, link: ${link}). Coordinate work through that captain with t3_thread_send instead of spawning a direct worker, or pass interactionMode: "plan" (or role: "research" without overriding interactionMode) for read-only inspection.`,
             );
           }
         }
@@ -3956,7 +3962,7 @@ const make = Effect.gen(function* () {
           if (input.isolation === "shared") {
             return yield* failure(
               "invalid_request",
-              'Cross-project mutable delegation into a git project requires isolation: "worktree" so it does not touch uncommitted edits in the target checkout. Omit isolation (defaults to "worktree"), pass isolation: "worktree", or pass role: "research" for read-only inspection.',
+              'Cross-project mutable delegation into a git project requires isolation: "worktree" so it does not touch uncommitted edits in the target checkout. Omit isolation (defaults to "worktree"), pass isolation: "worktree", or pass interactionMode: "plan" (or role: "research" without overriding interactionMode) for read-only inspection.',
             );
           }
           effectiveIsolation = "worktree";
@@ -3974,7 +3980,9 @@ const make = Effect.gen(function* () {
                 Effect.mapError((error) =>
                   failure(
                     "invalid_request",
-                    `${error.detail} Use isolation "shared" to work in the parent's folder.`,
+                    isCrossProject
+                      ? `${error.detail} Use isolation "shared" only on a non-git target folder, or pass interactionMode: "plan" for read-only inspection.`
+                      : `${error.detail} Use isolation "shared" to work in the parent's folder.`,
                   ),
                 ),
               );

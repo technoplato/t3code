@@ -11,6 +11,7 @@ import { assert, expect, it } from "@effect/vitest";
 import {
   answerToolCall,
   buildBase,
+  buildCodexBase,
   buildMessages,
   failedEarly,
   executeCodex,
@@ -962,4 +963,43 @@ it("decodes captain cases and builds captain prompts with source PROMOTED_PROMPT
   assert.include(lastText, 'captain "captain app" (project "acme/app"');
   assert.include(lastText, "peer agent or captain, not the user");
   assert.include(lastText, "You are this thread's captain.");
+
+  const codexCaptainBase = buildCodexBase(
+    {
+      reasoning: { effort: "high" },
+      input: [
+        {
+          type: "additional_tools",
+          role: "developer",
+          tools: [{ name: "functions", tools: [{ name: "exec", description: "run code" }] }],
+        },
+        {
+          type: "message",
+          role: "user",
+          content: [
+            {
+              type: "input_text",
+              text: "<environment_context><cwd>/home/user/app</cwd></environment_context>",
+            },
+          ],
+        },
+        {
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: "<t3_code_runtime></t3_code_runtime>" }],
+        },
+      ],
+    },
+    {
+      model: "gpt-6.3-astra",
+      keepUserInstructions: false,
+      captain: true,
+    },
+  );
+  assert.deepEqual(codexCaptainBase.nativeTools, []);
+  assert.isFalse(codexCaptainBase.codex!.input.some((item) => item.type === "additional_tools"));
+  assert.include(
+    codexCaptainBase.t3.map((tool) => normalizeToolName(tool.name)),
+    "message_user",
+  );
 });

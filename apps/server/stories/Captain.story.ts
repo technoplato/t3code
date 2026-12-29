@@ -605,5 +605,50 @@ describe("Spec: Captains", () => {
         );
       },
     );
+
+    it.effect(
+      "keeps PROMOTED_PROMPT and sender attribution on fresh and post-compaction peer messages starting with /word",
+      () => {
+        const peerCaptain = Thread.ref("peer-slash-captain");
+        const peerSlashPattern =
+          /^\[T3 Code: captain "thread:peer-slash-captain" \(.*thread "thread:peer-slash-captain"\) sent this message, not the user\.\]\n\n\/review PR #42\n\n\[T3 Code: you are the captain; never do work yourself\. This message came from a peer agent or captain, not the user\.[\s\S]*\n\n\[T3 Code: You are this thread's captain\./;
+        return story(
+          Story.when(Thread.create(peerCaptain, { captain: true })),
+          Story.when(Thread.create(captain, { captain: true })),
+          // Fresh captain: peer /review PR #42 MUST still carry sender attribution, captain note, and PROMOTED_PROMPT.
+          Story.when(
+            Thread.send(captain, "/review PR #42", {
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: peerCaptain,
+            }),
+          ),
+          Story.turnStarts(captain, peerSlashPattern),
+          Story.advance("1 second"),
+          Story.emit(
+            Provider.turnItem(captain, {
+              type: "compaction",
+              id: "peer-slash-compacted",
+              status: "completed",
+              driver: ProviderDriverKind.make("codex"),
+            }),
+          ),
+          Story.emit(Provider.assistantMessage(captain, "Delegating review.")),
+          Story.emit(Provider.turnCompleted(captain)),
+          Story.advance("1 second"),
+          // Post-compaction captain: peer /review PR #42 MUST re-deliver PROMOTED_PROMPT too.
+          Story.when(
+            Thread.send(captain, "/review PR #42", {
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: peerCaptain,
+            }),
+          ),
+          Story.turnStarts(captain, peerSlashPattern),
+          Story.emit(Provider.assistantMessage(captain, "Delegating follow-up review.")),
+          Story.emit(Provider.turnCompleted(captain)),
+        );
+      },
+    );
   });
 });

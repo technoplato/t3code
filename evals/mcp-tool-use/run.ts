@@ -937,7 +937,7 @@ type Base = ReturnType<typeof buildBase> & {
 };
 
 /** Keep the captured harness prompt and tools; replace app-owned context and the real user. */
-const buildCodexBase = (
+export const buildCodexBase = (
   template: typeof ResponsesRequest.Type,
   options: {
     readonly model: Model;
@@ -983,6 +983,7 @@ const buildCodexBase = (
     // Only harness messages and tools. A captured turn's answers and tool calls would leak into
     // every case.
     if (item.type !== "message" && item.type !== "additional_tools") return [];
+    if (options.captain && item.type === "additional_tools") return [];
     if (item.role === "assistant") return [];
     return [JSON.parse(clean(JSON.stringify(item))) as Block];
   });
@@ -1004,16 +1005,18 @@ const buildCodexBase = (
       message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`),
     ),
   );
-  const nativeTools = input
-    .flatMap((item) =>
-      item.type === "additional_tools" && Array.isArray(item.tools)
-        ? item.tools.flatMap((ns: unknown) =>
-            isRecord(ns) && Array.isArray(ns.tools) ? ns.tools : [],
-          )
-        : [],
-    )
-    .filter((tool): tool is ApiTool => isRecord(tool) && typeof tool.name === "string");
-  if (!nativeTools.some((tool) => tool.name === "exec"))
+  const nativeTools = options.captain
+    ? []
+    : input
+        .flatMap((item) =>
+          item.type === "additional_tools" && Array.isArray(item.tools)
+            ? item.tools.flatMap((ns: unknown) =>
+                isRecord(ns) && Array.isArray(ns.tools) ? ns.tools : [],
+              )
+            : [],
+        )
+        .filter((tool): tool is ApiTool => isRecord(tool) && typeof tool.name === "string");
+  if (!options.captain && !nativeTools.some((tool) => tool.name === "exec"))
     throw new Error("Codex template needs code-mode exec.");
   return {
     model: options.model,

@@ -15,9 +15,10 @@ import type {
   ScoutQuestion,
   ScoutReport,
 } from "@t3tools/contracts/goldStandard";
-import type {
-  OrchestrationV2AppThread,
-  OrchestrationV2ConversationMessage,
+import {
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
+  isNativeMaintenanceCommand,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -1408,7 +1409,8 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
       msg.scheduledTaskId === undefined &&
       msg.notification === undefined &&
       msg.delegatedCompletion === undefined &&
-      msg.senderThreadId !== threadId;
+      msg.senderThreadId !== threadId &&
+      !isNativeMaintenanceCommand({ text: msg.text, attachments: msg.attachments ?? [] });
 
     const isDirectHumanMessage = (msg: OrchestrationV2ConversationMessage): boolean =>
       passesUniversalExclusions(msg) &&
@@ -1520,7 +1522,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
           role: "user" as const,
           text,
           createdAt: IsoDateTime.make(DateTime.formatIso(msg.createdAt)),
-          sourceKind,
+          ...(sourceKind === "human" ? {} : { sourceKind }),
         };
       }),
     );

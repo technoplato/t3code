@@ -5785,7 +5785,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
         assert.include(repoBlocked.message, capRepoId);
         assert.include(repoBlocked.message, "captain shared");
 
-        // 3. Read-only role: "research" bypasses captain-first guard!
+        // 3a. Cross-project role: "research" with omitted interactionMode steps down to "plan" and bypasses captain-first guard.
         const research = yield* mcp.delegateTask(parentScope, {
           task: "Inspect death architecture",
           role: "research",
@@ -5795,8 +5795,35 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
         assert.isNotNull(research.childThreadId);
         const researchChild = yield* orchestrator.getThreadProjection(research.childThreadId!);
         assert.equal(researchChild.thread.projectId, pDupRootA);
+        assert.equal(researchChild.thread.interactionMode, "plan");
         assert.isNull(researchChild.thread.branch);
         assert.isNull(researchChild.thread.worktreePath);
+
+        // 3b. Cross-project role: "research" with explicit interactionMode: "default" does NOT bypass active-captain guard or worktree guard.
+        const researchDefaultCaptainBlocked = yield* mcp
+          .delegateTask(parentScope, {
+            task: "Try to edit via research + explicit default mode",
+            role: "research",
+            interactionMode: "default",
+            target: { projectId: pDupRootA },
+            clientRequestId: "xp-research-default-captain",
+          })
+          .pipe(Effect.flip);
+        assert.equal(researchDefaultCaptainBlocked.code, "invalid_request");
+        assert.include(researchDefaultCaptainBlocked.message, capRootId);
+
+        const researchDefaultSharedBlocked = yield* mcp
+          .delegateTask(parentScope, {
+            task: "Try shared checkout via research + explicit default mode",
+            role: "research",
+            interactionMode: "default",
+            isolation: "shared",
+            target: { projectId: pFree },
+            clientRequestId: "xp-research-default-shared",
+          })
+          .pipe(Effect.flip);
+        assert.equal(researchDefaultSharedBlocked.code, "invalid_request");
+        assert.include(researchDefaultSharedBlocked.message, 'isolation: "worktree"');
 
         // 4. Uncaptained git project rejects explicit isolation: "shared" for mutable spawns.
         const sharedRefused = yield* mcp

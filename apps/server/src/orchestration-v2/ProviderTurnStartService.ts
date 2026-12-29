@@ -108,7 +108,7 @@ import {
 import {
   deliverContextHandoffs,
   groupedCommandName,
-  isSlashCommandMessage,
+  isProviderSlashCommandMessage,
   scheduledResponseContext,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
@@ -1200,7 +1200,7 @@ export const layer: Layer.Layer<
         if (turn.contextDeferred === true) deferredAttemptIds.add(turn.runAttemptId);
       }
       const commandMessageIds = new Set(
-        projection.messages.filter(isSlashCommandMessage).map((candidate) => candidate.id),
+        projection.messages.filter(isProviderSlashCommandMessage).map((candidate) => candidate.id),
       );
       if (deferredAttemptIds.size > 0) {
         for (const source of projection.runs) {
@@ -2041,7 +2041,7 @@ export const layer: Layer.Layer<
           blocked: session.preparedCompactionBlocked?.(providerThread) ?? Effect.succeed(false),
           message: isCompactionCommandMessage(providerMessage)
             ? "compaction"
-            : isSlashCommandMessage(providerMessage)
+            : isProviderSlashCommandMessage(providerMessage)
               ? "other_slash"
               : "normal",
           run,
@@ -2074,7 +2074,7 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const slashCommand = isSlashCommandMessage(providerMessage);
+      const slashCommand = isProviderSlashCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
@@ -2183,7 +2183,7 @@ export const layer: Layer.Layer<
         reply.scheduledTaskId === undefined &&
         reply.notification === undefined &&
         !reply.context?.records.some((record) => record.kind === "response") &&
-        !isSlashCommandMessage(reply);
+        !isProviderSlashCommandMessage(reply);
       let scheduledContext = "";
       // An answered question continued a scheduled session, whose reply the conversation never saw.
       const continuedScheduledSession = (continued: typeof run) => {

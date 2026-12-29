@@ -13,13 +13,12 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
-import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { hasClaudeSkillMention } from "../provider/Drivers/ClaudeSkillDispatch.ts";
-import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
+import { isProviderSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -83,7 +82,7 @@ const promptPartText = Effect.fnUntraced(function* (
 const canJoinPrompt = (message: OrchestrationV2ConversationMessage) =>
   message.delegatedCompletion === undefined &&
   message.notification === undefined &&
-  !isSlashCommand(message) &&
+  !isProviderSlashCommandMessage(message) &&
   !isProviderCommand(message);
 
 /** Adds the queued steers waiting for `run` to its first prompt, in order, while they fit. */
@@ -169,7 +168,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
       attempt.reason === "steering_restart" &&
       input.session.supportsRestartSteerReceipts?.() === true &&
       !input.manualResume &&
-      !isSlashCommandMessage(providerMessage) &&
+      !isProviderSlashCommandMessage(providerMessage) &&
       !isProviderCommand(providerMessage) &&
       input.attempts.some(
         (previous) =>
@@ -188,7 +187,14 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
               item.providerThreadId === attempt.providerThreadId &&
               item.messageId !== providerMessage.id &&
               !item.textOmitted &&
-              !isSlashCommandMessage({ role: "user", text: item.text }) &&
+              !isProviderSlashCommandMessage({
+                role: "user",
+                text: item.text,
+                attachments: item.attachments,
+                createdBy: item.createdBy,
+                senderThreadId: item.senderThreadId,
+                linkedSender: item.linkedSender,
+              }) &&
               (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
                 ? [withMessageReferences(item, input.session, false)]
                 : [],
