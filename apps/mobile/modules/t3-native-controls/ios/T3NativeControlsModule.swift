@@ -18,6 +18,8 @@ public final class T3NativeControlsModule: Module {
   /// One-shot launch-environment pairing URLs passed via CoreDevice (`devicectl -e`).
   private let bootstrapPairingLock = NSLock()
   private var bootstrapPairingConsumed = false
+  /// Static because React Native hands every reloaded JS instance the original launch options.
+  @MainActor private static var consumedLaunchURL: String?
 
   public func definition() -> ModuleDefinition {
     Events("videoPlaybackChange", "appIntentNavigate")
@@ -127,6 +129,10 @@ public final class T3NativeControlsModule: Module {
       Prop("subtitleColor") { (view: T3HeaderTitleMenuView, value: UIColor?) in
         view.subtitleColor = value
       }
+    }
+
+    View(T3TitleMenuTapAreaInstaller.self) {
+      ViewName("TitleMenuTapArea")
     }
 
     AsyncFunction("generateDpopKey") { T3DpopKeys.generate() }
@@ -348,6 +354,15 @@ public final class T3NativeControlsModule: Module {
     }
     let bounds = windowScene.coordinateSpace.bounds
     return bounds.width > bounds.height ? "landscape" : "portrait"
+  }
+
+  // Compares URLs because the dev launcher can load the app again with a new link.
+  @JS
+  @MainActor
+  func consumeLaunchURL(url: String) async -> Bool {
+    guard Self.consumedLaunchURL != url else { return false }
+    Self.consumedLaunchURL = url
+    return true
   }
 
   @JS

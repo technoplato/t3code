@@ -17,6 +17,7 @@ import { ScreenHeaderButton } from "./ScreenHeaderButton";
 import { NativeStackScreenOptions, useScreenOptionsWriter } from "../../native/StackHeader";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useDeviceType, useNativeLayoutMetrics } from "../../native/native-layout-metrics";
+import { TitleMenuTapArea } from "../../native/TitleMenuTapArea.ios";
 import { isDuoDevice } from "../../lib/device-type";
 import {
   useAdaptiveWorkspaceLayout,
@@ -295,6 +296,7 @@ export function AppBar(props: AppBarProps) {
         }}
       />
       {props.hideStatusBar ? <StatusBar hidden animated /> : null}
+      {props.titleMenu?.items.length ? <TitleMenuTapArea /> : null}
       {props.onClose ? (
         <Toolbar placement="left">
           <Toolbar.Button

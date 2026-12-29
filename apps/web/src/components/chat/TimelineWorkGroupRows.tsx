@@ -415,6 +415,7 @@ function ExpandedWorkGroupEntries({
           tabIndex={0}
           role="region"
           aria-label={gt`Tool calls`}
+          aria-keyshortcuts="Space Shift+Space"
           data-tool-group-scroll
           style={{
             maxHeight:
@@ -557,6 +558,7 @@ function BackgroundWorktreeSetupChip({ snapshot }: { snapshot: WorktreeSetupSnap
       </PopoverTrigger>
       <PopoverPopup side="bottom" align="end" width="lg" padding="compact">
         <WorktreeSetupCard
+          environmentId={ctx.activeThreadEnvironmentId}
           snapshot={snapshot}
           embedded
           onCancel={null}

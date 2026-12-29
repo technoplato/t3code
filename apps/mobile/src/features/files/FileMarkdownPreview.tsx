@@ -4,10 +4,14 @@ import { resolveMobileMarkdownMediaSource } from "../../lib/markdownMediaSource"
 import { getBrowseDirectoryPath } from "@t3tools/client-runtime/state/projects";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { LegendList } from "@legendapp/list/react-native";
+import { splitMarkdown, withMarkdownDefinitions } from "@t3tools/shared/markdownChunks";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { RefreshControl } from "../../components/ui/RefreshControl";
+import { useUnadjustedBottomInset } from "../../components/ui/useBarInset";
 
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { resolveNativeMarkdownTypography } from "../../lib/appearancePreferences";
@@ -38,6 +42,7 @@ import {
   resolveMarkdownFileLinkPath,
   resolveWorkspaceFilePath,
 } from "./filePath";
+import { SourceFileSurface } from "./SourceFileSurface";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 
@@ -83,6 +88,34 @@ export function useMarkdownPreviewStyles(): MarkdownPreviewStyles {
   };
 }
 
+const SPLIT_SLICE_MS = 24;
+
+/** The file's pieces so far. Splitting megabytes takes seconds here, so later ones follow in slices. */
+function useMarkdownSplit(markdown: string) {
+  const [current, setCurrent] = useState(() => ({
+    markdown,
+    split: splitMarkdown(markdown, { budgetMs: SPLIT_SLICE_MS }),
+  }));
+  let { split } = current;
+  if (current.markdown !== markdown) {
+    split = splitMarkdown(markdown, { budgetMs: SPLIT_SLICE_MS });
+    setCurrent({ markdown, split });
+  }
+  const pending = !split.tooLarge && split.end < markdown.length;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- goes on splitting on a timer, so touches are handled between slices
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setTimeout(() =>
+      setCurrent({
+        markdown,
+        split: splitMarkdown(markdown, { previous: split, budgetMs: SPLIT_SLICE_MS }),
+      }),
+    );
+    return () => clearTimeout(timer);
+  }, [markdown, split, pending]);
+  return split;
+}
+
 export function FileMarkdownPreview(props: {
   readonly cwd: string;
   readonly captured?: boolean;
@@ -97,6 +130,7 @@ export function FileMarkdownPreview(props: {
 }) {
   const navigation = useNavigation();
   const gt = useGT();
+  const bottomInset = useUnadjustedBottomInset();
   const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const [expandedFile, setExpandedFile] = useState<FilePreviewSource | null>(null);
   const [expandedVideo, setExpandedVideo] = useState<VideoPreviewSource | null>(null);
@@ -239,50 +273,90 @@ export function FileMarkdownPreview(props: {
     if (!openMedia(href)) void tryOpenWebLink(href, "markdown-link");
   };
 
-  return (
-    <ScrollView
-      className="flex-1 bg-sheet"
-      contentInsetAdjustmentBehavior={props.contentInsetAdjustmentBehavior ?? "automatic"}
-      contentContainerStyle={{ padding: props.fullScreen ? 20 : 18 }}
-      scrollEventThrottle={16}
-      onScroll={props.onScroll}
-      refreshControl={
-        props.onRefresh ? (
-          <RefreshControl
-            refreshing={isPullRefreshing}
-            onRefresh={() => void handlePullToRefresh()}
-          />
-        ) : undefined
+  const refreshControl = props.onRefresh ? (
+    <RefreshControl refreshing={isPullRefreshing} onRefresh={() => void handlePullToRefresh()} />
+  ) : undefined;
+  const renderMarkdown = (markdown: string) => (
+    <SelectableMarkdownText
+      markdown={markdown}
+      fileEmbedLabel={(href) =>
+        markdownFileEmbedLabel(
+          href,
+          {
+            environmentId: props.environmentId,
+            threadId: props.threadId ?? undefined,
+            workspaceRoot: markdownDirectory,
+            captured: props.captured,
+          },
+          false,
+        )
       }
-    >
-      <View
-        className={
-          props.fullScreen ? "mx-auto w-full max-w-[960px]" : "mx-auto w-full max-w-[760px]"
-        }
-      >
-        <SelectableMarkdownText
-          markdown={maskMarkdownFrontmatter(props.markdown)}
-          fileEmbedLabel={(href) =>
-            markdownFileEmbedLabel(
-              href,
-              {
-                environmentId: props.environmentId,
-                threadId: props.threadId ?? undefined,
-                workspaceRoot: markdownDirectory,
-                captured: props.captured,
-              },
-              false,
-            )
-          }
-          onLinkPress={onLinkPress}
-          renderImage={renderImage}
-          resolveImageSource={resolveImageSource}
-          onImagePress={onImagePress}
-          textStyle={styles.nativeTextStyle}
-        />
-        <FilePreviewModal source={expandedFile} onRequestClose={() => setExpandedFile(null)} />
-        <VideoPreviewModal source={expandedVideo} onRequestClose={() => setExpandedVideo(null)} />
-      </View>
-    </ScrollView>
+      onLinkPress={onLinkPress}
+      renderImage={renderImage}
+      resolveImageSource={resolveImageSource}
+      onImagePress={onImagePress}
+      textStyle={styles.nativeTextStyle}
+    />
   );
+  const modals = (
+    <>
+      <FilePreviewModal source={expandedFile} onRequestClose={() => setExpandedFile(null)} />
+      <VideoPreviewModal source={expandedVideo} onRequestClose={() => setExpandedVideo(null)} />
+    </>
+  );
+
+  // Only pieces near the viewport mount, so only they pay for the JS rewrites and native parse.
+  const { pieces, definitions, tooLarge } = useMarkdownSplit(
+    maskMarkdownFrontmatter(props.markdown),
+  );
+  if (tooLarge) {
+    return (
+      <SourceFileSurface
+        contents={props.markdown}
+        path={props.relativePath}
+        onRefresh={props.onRefresh}
+      />
+    );
+  }
+  const contentPadding = props.fullScreen ? 20 : 18;
+  return (
+    <View className="flex-1 bg-sheet">
+      <LegendList
+        renderScrollComponent={NativeScrollView}
+        contentInsetAdjustmentBehavior={props.contentInsetAdjustmentBehavior ?? "automatic"}
+        scrollEventThrottle={16}
+        onScroll={props.onScroll}
+        refreshControl={refreshControl}
+        data={pieces}
+        extraData={definitions}
+        keyExtractor={(_piece, index) => String(index)}
+        estimatedItemSize={
+          (styles.nativeTextStyle.lineHeight *
+            pieces.reduce((lines, piece) => lines + piece.lines, 0)) /
+          pieces.length
+        }
+        recycleItems={false}
+        contentContainerStyle={{
+          paddingHorizontal: contentPadding,
+          paddingTop: contentPadding,
+          paddingBottom: contentPadding + bottomInset,
+        }}
+        ItemSeparatorComponent={PieceSeparator}
+        renderItem={({ item }) => (
+          <View
+            className={
+              props.fullScreen ? "mx-auto w-full max-w-[960px]" : "mx-auto w-full max-w-[760px]"
+            }
+          >
+            {renderMarkdown(withMarkdownDefinitions(item.text, definitions))}
+          </View>
+        )}
+      />
+      {modals}
+    </View>
+  );
+}
+
+function PieceSeparator() {
+  return <View className="h-5" />;
 }

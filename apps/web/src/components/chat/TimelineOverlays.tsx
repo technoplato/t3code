@@ -51,7 +51,7 @@ export function ScrollToEndButton(props: {
 
   return (
     <div
-      className="chat-scroll-to-bottom pointer-events-none absolute z-30 flex items-center justify-center gap-1.5 py-1.5"
+      className="chat-scroll-to-bottom pointer-events-none absolute z-30 flex select-none items-center justify-center gap-1.5 py-1.5"
       style={{ bottom: props.bottom }}
     >
       {showMessageNav ? (

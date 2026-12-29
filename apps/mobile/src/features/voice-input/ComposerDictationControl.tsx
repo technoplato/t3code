@@ -71,6 +71,7 @@ function VoiceActionButton(props: {
   readonly accessibilityLabel: string;
   readonly disabled?: boolean;
   readonly icon: AppSymbolName;
+  readonly variant?: "ghost" | "secondary";
   readonly loading?: boolean;
   readonly onPress: () => void;
   readonly onCancel?: (() => void) | undefined;
@@ -80,8 +81,9 @@ function VoiceActionButton(props: {
   const loading = props.loading === true;
   const large = props.size === "large";
   const touchIcon = useRef<AppSymbolName | null>(null);
+  const secondary = props.variant === "secondary";
   const circleSize = Math.round((large ? 44 : IS_RUNNING_ON_VISION ? 42 : 30) * scale);
-  const iconSize = Math.round((large ? 24 : 20) * scale);
+  const iconSize = Math.round((large ? (secondary ? 20 : 24) : secondary ? 16 : 20) * scale);
 
   return (
     <Pressable
@@ -119,31 +121,53 @@ function VoiceActionButton(props: {
       {({ pressed }) => (
         <>
           <HoverEffect shape="circle" effect="highlight" enabled={!(props.disabled && !loading)} />
-          <View
-            pointerEvents="none"
-            className={cn(
-              "items-center justify-center",
-              IS_RUNNING_ON_VISION
-                ? cn(
-                    "rounded-full border border-border-subtle",
-                    pressed ? "bg-subtle-strong" : "bg-subtle",
-                  )
-                : "size-[44px]",
-            )}
-            style={IS_RUNNING_ON_VISION ? { width: circleSize, height: circleSize } : undefined}
-          >
-            {props.loading ? (
+          {props.loading ? (
+            <View
+              pointerEvents="none"
+              className={cn(
+                "items-center justify-center",
+                IS_RUNNING_ON_VISION
+                  ? cn(
+                      "rounded-full border border-border-subtle",
+                      pressed ? "bg-subtle-strong" : "bg-subtle",
+                    )
+                  : "size-[44px]",
+              )}
+              style={IS_RUNNING_ON_VISION ? { width: circleSize, height: circleSize } : undefined}
+            >
               <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
-            ) : (
+            </View>
+          ) : (
+            <View
+              pointerEvents="none"
+              style={
+                IS_RUNNING_ON_VISION || secondary
+                  ? { width: circleSize, height: circleSize }
+                  : undefined
+              }
+              className={cn(
+                "items-center justify-center rounded-full",
+                IS_RUNNING_ON_VISION
+                  ? secondary
+                    ? "border border-secondary-border bg-secondary"
+                    : cn(
+                        "border border-border-subtle",
+                        pressed ? "bg-subtle-strong" : "bg-subtle",
+                      )
+                  : secondary
+                    ? "border border-secondary-border bg-secondary"
+                    : "size-[44px]",
+              )}
+            >
               <SymbolView
                 name={props.icon}
                 size={iconSize}
                 weight={IS_RUNNING_ON_VISION ? "medium" : "regular"}
-                tintColorClassName="accent-icon"
+                tintColorClassName={secondary ? "accent-secondary-foreground" : "accent-icon"}
                 type="monochrome"
               />
-            )}
-          </View>
+            </View>
+          )}
         </>
       )}
     </Pressable>
@@ -265,6 +289,7 @@ export function ComposerDictationButton(props: {
       }
       disabled={busy || (!recording && props.disabled)}
       icon={recording ? "stop.fill" : "mic"}
+      variant={recording ? "secondary" : "ghost"}
       loading={busy}
       onCancel={busy || recording ? props.onCancel : undefined}
       onPress={

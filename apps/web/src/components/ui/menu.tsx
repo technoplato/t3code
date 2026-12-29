@@ -156,7 +156,7 @@ function MenuItem({
       className={cn(
         variant === "card"
           ? "group/history-item relative flex cursor-pointer select-none flex-col items-stretch gap-1 rounded-md border border-transparent py-2 pr-2.5 pl-3 text-left text-foreground outline-none transition-colors data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:opacity-64 data-highlighted:border-primary/45 data-highlighted:bg-primary/14 data-highlighted:text-foreground data-highlighted:shadow-xs dark:data-highlighted:border-primary/55 dark:data-highlighted:bg-primary/24 focus:border-primary/45 focus:bg-primary/14 focus:text-foreground focus:outline-none dark:focus:border-primary/55 dark:focus:bg-primary/24 before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0.5 before:w-0.75 before:rounded-full before:bg-transparent data-highlighted:before:bg-primary focus:before:bg-primary"
-          : "[&>svg]:-mx-0.5 flex min-h-8 cursor-pointer select-none items-center gap-2 rounded-sm px-2 py-1 text-base text-foreground outline-none data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-highlighted:bg-accent data-inset:ps-8 data-[variant=destructive]:text-destructive-foreground data-highlighted:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm [&>svg:not([class*='opacity-'])]:opacity-80 [&>svg:not([class*='size-'])]:size-4.5 sm:[&>svg:not([class*='size-'])]:size-4 [&>svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:[&>svg:not([class*='text-'])]:text-current [&>svg]:pointer-events-none [&>svg]:shrink-0",
+          : "[&>svg]:-mx-0.5 flex min-h-8 cursor-pointer select-none items-center gap-2 rounded-sm px-2 py-1 text-base text-foreground outline-none data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-highlighted:bg-accent data-disabled:hover:bg-transparent data-inset:ps-8 data-[variant=destructive]:text-destructive-foreground data-highlighted:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm [&>svg:not([class*='opacity-'])]:opacity-80 [&>svg:not([class*='size-'])]:size-4.5 sm:[&>svg:not([class*='size-'])]:size-4 [&>svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:[&>svg:not([class*='text-'])]:text-current [&>svg]:pointer-events-none [&>svg]:shrink-0",
         variant === "ghost" &&
           buttonVariants({
             variant: "ghost",
@@ -360,7 +360,12 @@ function MenuItemDetail({ className, ...props }: React.ComponentProps<"span">) {
 }
 
 function MenuSub(props: MenuPrimitive.SubmenuRoot.Props) {
-  return <MenuPrimitive.SubmenuRoot data-slot="menu-sub" {...props} />;
+  const actionsRef = usePopupActionsRef(props.actionsRef);
+  return (
+    <PopupActionsProvider value={actionsRef}>
+      <MenuPrimitive.SubmenuRoot data-slot="menu-sub" {...props} actionsRef={actionsRef} />
+    </PopupActionsProvider>
+  );
 }
 
 function MenuSubTrigger({

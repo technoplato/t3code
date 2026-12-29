@@ -4,6 +4,7 @@ import {
   type ProviderAccountRow,
   providerCellKey,
   providerRowNote,
+  providerRowVersion,
   providersReadOnlyNote,
 } from "@t3tools/client-runtime/providers-matrix";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
@@ -100,7 +101,8 @@ export function SettingsProviderAccountsRouteScreen() {
               rows={rows}
               environments={online}
               renderIcon={(row) => <ProviderAccountIcon row={row} />}
-              note={(row) => providerRowNote(row, online, m)}
+              aside={(row) => providerRowVersion(row, m)}
+              note={(row) => providerRowNote(row, m)}
               onOpen={open}
               {...(readOnly === undefined ? {} : { footer: m(readOnly) })}
             >

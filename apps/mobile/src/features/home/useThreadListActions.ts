@@ -1,4 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { getThreadListOrderedSection } from "@t3tools/client-runtime/state/thread-list";
@@ -1102,13 +1103,7 @@ export function useThreadListActions(): {
             input: { threadId: target.id, orderKey: assignment.orderKey },
           });
           if (result._tag === "Failure") {
-            const error = Cause.squash(result.cause);
-            Dialog.alert(
-              m(msg("Could not move thread")),
-              error instanceof Error && errorDisplayMessage(error, m) !== null
-                ? (errorDisplayMessage(error, m) ?? error.message)
-                : m(msg("The thread could not be moved.")),
-            );
+            Dialog.alert(m(msg("Could not move thread")), atomCommandFailureMessage(result, m));
             return false;
           }
         }

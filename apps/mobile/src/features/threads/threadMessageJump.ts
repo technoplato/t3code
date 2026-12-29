@@ -5,4 +5,6 @@ export {
   pendingThreadMessageJump,
   requestThreadMessageJump,
   subscribeThreadMessageJump,
+  threadMessageJumpStep,
+  type ThreadMessageJump,
 } from "@t3tools/client-runtime/thread-message-jump";

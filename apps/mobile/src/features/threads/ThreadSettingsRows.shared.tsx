@@ -95,7 +95,13 @@ export function ModelRowContent(
       )}
     >
       <Pressable
-        accessibilityLabel={[props.option.label, props.option.subtitle, props.quota?.full]
+        accessibilityLabel={[
+          props.option.label,
+          props.showProvider ? props.option.providerLabel : null,
+          props.option.subtitle,
+          props.option.notice,
+          props.quota?.full,
+        ]
           .filter(Boolean)
           .join(", ")}
         accessibilityRole="radio"
@@ -175,6 +181,9 @@ export function ModelRowContent(
             >
               {subtitle}
             </Text>
+          ) : null}
+          {props.option.notice ? (
+            <Text className="text-xs text-foreground-muted">{props.option.notice}</Text>
           ) : null}
         </View>
         {props.quota ? <QuotaBadgeText quota={props.quota} /> : null}

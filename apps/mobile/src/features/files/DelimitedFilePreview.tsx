@@ -4,6 +4,7 @@ import { ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } f
 import type { parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import { AppText as Text } from "../../components/ui/AppText";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { useUnadjustedBottomInset } from "../../components/ui/useBarInset";
 import { FilePreviewNotice } from "./FilePreviewFeedback";
 
 export function DelimitedFilePreview(props: {
@@ -11,10 +12,12 @@ export function DelimitedFilePreview(props: {
   readonly onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
 }) {
   const gt = useGT();
+  const bottomInset = useUnadjustedBottomInset();
   return (
     <NativeScrollView
       className="flex-1"
       contentInsetAdjustmentBehavior="automatic"
+      contentContainerStyle={bottomInset > 0 ? { paddingBottom: bottomInset } : undefined}
       scrollEventThrottle={16}
       onScroll={props.onScroll}
     >

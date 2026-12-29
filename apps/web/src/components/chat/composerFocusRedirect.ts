@@ -27,15 +27,20 @@ const TYPE_TO_FOCUS_INTERACTIVE_SELECTOR = [
   '[role="tab"]',
 ].join(",");
 // Closed popups can stay mounted; match only open or closing layers.
-export const TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR = [
+const OPEN_MODAL_DIALOG_SELECTOR = [
   '[role="dialog"][aria-modal="true"]',
   "[data-thread-history-menu]",
   '[data-slot="alert-dialog-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="command-dialog-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="dialog-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="media-dialog-popup"]:is([data-open],[data-ending-style])',
-  '[data-slot="sheet-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="sidebar"][data-mobile="true"]:is([data-open],[data-ending-style])',
+].join(",");
+const OPEN_SHEET_SELECTOR = '[data-slot="sheet-popup"]:is([data-open],[data-ending-style])';
+
+export const TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR = [
+  OPEN_MODAL_DIALOG_SELECTOR,
+  OPEN_SHEET_SELECTOR,
   '[data-slot="menu-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="select-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="popover-popup"]:is([data-open],[data-ending-style])',
@@ -43,6 +48,14 @@ export const TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR = [
   '[data-slot="autocomplete-popup"]:is([data-open],[data-ending-style])',
   '[data-context-menu="true"]',
 ].join(",");
+
+/** Whether a modal covers a chat's composer. The right panel's sheet can hold a side chat, so it covers only the main chat. */
+export function isComposerBehindModal(doc: Document, chat: { readonly embedded: boolean }) {
+  return (
+    doc.querySelector(OPEN_MODAL_DIALOG_SELECTOR) !== null ||
+    (!chat.embedded && doc.querySelector(OPEN_SHEET_SELECTOR) !== null)
+  );
+}
 
 /** Thread find leaves Escape to a focused terminal or preview and to an open model picker. */
 export const threadFindTakesEscape = (context: {
@@ -111,17 +124,34 @@ function isKeyClaimedInPath(event: KeyboardEvent): boolean {
     );
 }
 
+// Chromium targets a paste at the selection, and a click on empty space can leave that in a nearby
+// button that does not have focus.
+function isPasteIntoUnfocusedControl(event: Event): boolean {
+  if (event.type !== "paste" || !event.isTrusted) return false;
+  let focused = eventDocument(event).activeElement;
+  while (focused) {
+    if (focused.closest(TYPE_TO_FOCUS_INTERACTIVE_SELECTOR)) return false;
+    focused = focused.shadowRoot?.activeElement ?? null;
+  }
+  return true;
+}
+
 function explainComposerRedirectBlock(event: Event): string | null {
   if (event.defaultPrevented) return "default-prevented";
   if (isThreadHistoryMenuOpen()) return "history-menu-open";
   // Never persist or send secret-request typing through the composer.
   if (eventPathContainsSelector(event, SECRET_REQUEST_SELECTOR)) return "secret-request";
   if (eventPathContainsSelector(event, TYPE_TO_FOCUS_EDITABLE_SELECTOR)) return "editable-target";
-  if (eventPathContainsSelector(event, TYPE_TO_FOCUS_INTERACTIVE_SELECTOR))
+  if (
+    eventPathContainsSelector(event, TYPE_TO_FOCUS_INTERACTIVE_SELECTOR) &&
+    !isPasteIntoUnfocusedControl(event)
+  ) {
     return "interactive-target";
-  if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)) return "floating-layer";
-  if (document.querySelector('[data-chat-column-maximized-away="true"]'))
-    return "chat-column-hidden";
+  }
+  const doc = eventDocument(event);
+  if (doc.fullscreenElement) return "fullscreen";
+  if (doc.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)) return "floating-layer";
+  if (doc.querySelector('[data-chat-column-maximized-away="true"]')) return "chat-column-hidden";
   return null;
 }
 

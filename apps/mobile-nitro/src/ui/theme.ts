@@ -207,6 +207,7 @@ function buildThemeFromVariables(
     borderSubtle: v["--color-border-subtle"],
     secondaryFill: v["--color-secondary"],
     secondaryFillForeground: v["--color-secondary-foreground"],
+    secondaryFillBorder: v["--color-secondary-border"],
     separator: v["--color-separator"],
     dotSeparator: v["--color-dot-separator"],
     subtle: v["--color-subtle"],

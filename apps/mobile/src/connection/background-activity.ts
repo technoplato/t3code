@@ -1,5 +1,6 @@
 import { type ConnectionTarget, EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import {
+  BackgroundActivity,
   EnvironmentRpcSubscriptionObserver,
   type EnvironmentRpcSubscriptionObservation,
   request,
@@ -23,6 +24,14 @@ import { uuidv4 } from "../lib/uuid";
 import * as MobileStorage from "../persistence/mobile-storage";
 import { clientViewFor, observeClientView } from "./client-view";
 import { clientViewIdentity } from "./client-view-identity";
+
+export const appState: BackgroundActivity.AppStateSource = {
+  current: () => AppState.currentState,
+  onChange: (listener) => {
+    const subscription = AppState.addEventListener("change", listener);
+    return () => subscription.remove();
+  },
+};
 
 const REPORT_INTERVAL_MS = 25_000;
 // Shorter than the interval, so a report that never settles cannot hold up the next one.

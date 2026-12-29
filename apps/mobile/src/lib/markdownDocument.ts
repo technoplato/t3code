@@ -17,7 +17,8 @@ import {
   needsOwnAutolinkParse,
 } from "@t3tools/shared/markdownNativeAutolinks";
 import { isWindowsAbsolutePath, isWindowsDrivePath } from "@t3tools/shared/path";
-import { mathKind, mayContainMath, parseMarkdownWithMath } from "@t3tools/shared/markdownMath";
+import { mayContainMath } from "@t3tools/shared/markdownDisplayMath";
+import { mathKind, parseMarkdownWithMath } from "@t3tools/shared/markdownMath";
 import { DIRECTION_MARK, hasRightToLeftLetter, textDirection } from "@t3tools/shared/textDirection";
 import {
   bareThreadLinkMatches,
@@ -644,16 +645,15 @@ function transformNativeMarkdown(
       const nodeEdits: MarkdownEdit[] = [];
       const linkedRanges: Array<{ readonly start: number; readonly end: number }> = [];
       if (linkProseFiles) {
-        for (const { index, path } of absoluteFilePathMatches(raw, drivePaths)) {
+        const escape = (text: string) => text.replace(/[\\[\]&]/g, "\\$&");
+        for (const { index, path, href } of absoluteFilePathMatches(raw, drivePaths)) {
           // Source offsets stay valid for paths whose own text needs no Markdown decoding. A drive
           // path's `\` is a separator, never an escape.
           if (raw !== node.value && (isWindowsDrivePath(path) ? /&/ : /[\\&]/).test(path)) continue;
-          const escaped = path.replace(/[\\[\]&]/g, "\\$&");
           nodeEdits.push({
             start: start + index,
             end: start + index + path.length,
-            // A path in prose holds no escapes: `%20` in it is part of the file's name.
-            content: `[${escaped}](<${escaped.replaceAll("%", "%25")}>)`,
+            content: `[${escape(path)}](<${escape(href)}>)`,
           });
           linkedRanges.push({ start: index, end: index + path.length });
         }
