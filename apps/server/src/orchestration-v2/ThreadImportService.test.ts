@@ -13,6 +13,7 @@ import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import { OrchestratorDispatchError } from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -105,7 +106,14 @@ const layerFor = (
   return Layer.mergeAll(
     baseRuntime,
     ThreadImportService.layer.pipe(
-      Layer.provide(Layer.mergeAll(baseRuntime, decoratedThreads, NodeCrypto.layer)),
+      Layer.provide(
+        Layer.mergeAll(
+          baseRuntime,
+          decoratedThreads,
+          NodeCrypto.layer,
+          ServerSettings.layerTest({ goldStandardEnabled }),
+        ),
+      ),
     ),
   );
 };

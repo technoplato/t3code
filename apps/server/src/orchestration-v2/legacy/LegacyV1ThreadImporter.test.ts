@@ -790,13 +790,7 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
       }).pipe(
         Effect.provide(
           LegacyV1ThreadImporter.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                layerStoresProvided,
-                layerEventSinkProvided,
-                ServerSettings.layerTest({ goldStandardEnabled: false }),
-              ),
-            ),
+            Layer.provide(ServerSettings.layerTest({ goldStandardEnabled: false })),
           ),
         ),
       ),

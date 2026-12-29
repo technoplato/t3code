@@ -1248,7 +1248,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect(
+  it.live(
     "ignores shared workspace paths and URLs in user_message / t3_submit_output while still catching real tool_call path overlap",
     () =>
       Effect.gen(function* () {
