@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
  * Changes on the main line that no device may get yet. A build that contains one is refused, whoever starts it.
  * `marker` is text that only an app built with the change holds: an app built earlier, or in another checkout, says
  * nothing reliable about its commit.
- * Take a line out once `until` has happened.
+ * Each entry: { commit, marker, name, until, buildFrom }. Take it out once `until` has happened.
  */
 export const heldChanges = [];
 
