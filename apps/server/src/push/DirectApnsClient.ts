@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Direct APNs transport uses Node's built-in HTTP/2 and crypto modules.
+// oxlint-disable effecttsgo/node-builtin-import effecttsgo/global-date effecttsgo/global-timers -- Direct APNs transport uses Node's built-in HTTP/2 and crypto modules.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp2 from "node:http2";

@@ -130,6 +130,7 @@ function computeModelOptions(
   current: ModelSelection | null,
   projectId: ProjectId | null,
 ): ReadonlyArray<ModelOption> {
+  const providerBadgeFor = createProviderInstanceBadgeResolver(config);
   if (config?.settings?.modelRouting?.enabled) {
     const unified = buildUnifiedModelCatalog({
       providers: config.providers,
@@ -161,6 +162,8 @@ function computeModelOptions(
             ? `${group.remainingPercentSum}%`
             : null,
         ].filter(Boolean);
+        const rawBadge = providerBadgeFor(entry.instanceId);
+        const providerBadge = group?.pooled ? { ...rawBadge, showBadge: false } : rawBadge;
         return {
           key: entry.key,
           label: entry.name,
@@ -168,6 +171,7 @@ function computeModelOptions(
           providerKey: entry.groupKey,
           providerLabel: group?.pooled ? headerParts.join(" · ") : entry.groupLabel,
           providerIconUrl: group?.pooled ? null : (provider?.iconUrl ?? null),
+          providerBadge,
           driver: entry.driverKind,
           isDefault: false,
           isLegacy: entry.isLegacy,
@@ -191,7 +195,6 @@ function computeModelOptions(
     provider.auth.status !== "unauthenticated" &&
     !(provider.driver === "antigravity" && provider.availability === "unavailable");
 
-  const providerBadgeFor = createProviderInstanceBadgeResolver(config);
   for (const provider of config?.providers ?? []) {
     if (!usable(provider)) continue;
     const providerLabel = resolveProviderInstanceDisplayName({

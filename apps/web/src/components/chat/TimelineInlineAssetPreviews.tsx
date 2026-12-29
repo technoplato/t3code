@@ -10,7 +10,7 @@ import {
 } from "@t3tools/client-runtime/thread-artifacts";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT, useMessages } from "gt-react";
 import { FileTextIcon, ImageOffIcon, LayersIcon } from "lucide-react";
 import { memo, use, useEffect, useState } from "react";

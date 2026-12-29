@@ -3,7 +3,6 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useMemo } from "react";
 
 import { useImageAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
-import { useAssetUrlState } from "../../state/assets";
 import { isPdfFile } from "../../lib/filePreview";
 import {
   isAbsolutePath,

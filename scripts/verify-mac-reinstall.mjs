@@ -144,7 +144,7 @@ Usage:
       verify.status === 0,
       verify.status === 0
         ? "codesign --verify --deep --strict passed"
-        : `${verify.stderr || verify.stdout}`.trim(),
+        : (verify.stderr || verify.stdout).trim(),
     );
 
     // 2. Identity & TCC/Keychain continuity vs currently installed bundle

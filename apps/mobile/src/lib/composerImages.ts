@@ -700,7 +700,7 @@ async function prepareSheetAttachments(
 
     return { attachments, error };
   } finally {
-    await removeDocumentPickerCacheFiles(cleanupUris);
+    await removePickerCacheFiles(cleanupUris);
     for (const uri of cleanupUris) {
       await removeTemporaryCapture(uri);
     }

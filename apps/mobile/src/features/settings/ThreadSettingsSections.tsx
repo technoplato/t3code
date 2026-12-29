@@ -6,13 +6,11 @@ import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { type ServerSettingsPatch, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { msg } from "gt-react-native";
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import {
   DEFAULT_SIDEBAR_INBOX_SORT_ORDER,
   type SidebarInboxSortOrder,
 } from "@t3tools/contracts/settings";
-import { type AgentFeedbackMode } from "@t3tools/contracts/settings";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { AutoSettleDaysField } from "./components/AutoSettleDaysField";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";

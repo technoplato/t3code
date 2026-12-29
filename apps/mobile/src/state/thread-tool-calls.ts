@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { ThreadToolCallExpansionPreference } from "@t3tools/client-runtime/work-log/thinking-visibility";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "./atom-registry";
 

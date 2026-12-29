@@ -52,6 +52,7 @@ vi.mock("../../state/question-attachment-preparation", () => ({
   startQuestionImagePreparation: () => ({ complete: async () => ({}), finish: () => {} }),
 }));
 
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { QuestionAttachments } from "./QuestionAttachments";
 
 it("wraps a custom answer across lines for a question without an initial answer", () => {
@@ -69,6 +70,8 @@ it("wraps a custom answer across lines for a question without an initial answer"
   act(() =>
     root.render(
       <QuestionAttachments
+        environmentId={EnvironmentId.make("env-1")}
+        threadId={ThreadId.make("thread-1")}
         requestId="request-1"
         question={question}
         questions={[question]}

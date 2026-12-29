@@ -15,7 +15,7 @@ import {
 import { foldSearchQuery, scoreThreadSearch, threadRecentUse } from "@t3tools/shared/paletteSearch";
 import * as Haptics from "expo-haptics";
 import { T, useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -94,10 +94,21 @@ export function ThreadSearchSheet({
     route.params?.environmentId && route.params?.threadId
       ? `${route.params.environmentId}:${route.params.threadId}`
       : null;
+  const projectDisplayNameByKey = useMemo(
+    () =>
+      new Map(
+        projects.map((project) => [
+          scopedProjectKey(project.environmentId, project.id),
+          resolveProjectDisplayTitle(project, projects, groupingSettings),
+        ]),
+      ),
+    [projects, groupingSettings],
+  );
   const { search, searchMatches, projectTitleByKey, environmentLabelById } =
     useThreadListSearchMatches({
       threads: searchableThreads,
       projects,
+      projectDisplayNameByKey,
       environmentLabelsById,
       environmentIds: connectedEnvironmentIds,
       projectRefs: null,

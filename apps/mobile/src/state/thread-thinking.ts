@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { ThreadThinkingPreference } from "@t3tools/client-runtime/work-log/thinking-visibility";
 import type { ThinkingVisibility } from "@t3tools/contracts/settings";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "./atom-registry";
 

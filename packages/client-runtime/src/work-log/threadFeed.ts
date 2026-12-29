@@ -2732,7 +2732,6 @@ export function deriveThreadFeedPresentation(
     expandToolCallsByDefault,
   });
   const windowsHost = display.windowsHost ?? false;
-  const showThinking = isThinkingShown(workLogDisplay.thinking);
   const isWorking = activeWorkStartedAt !== null && latestRun?.status !== "preparing";
   const activeRunId = unsettledRunId(latestRun);
   const failedRunIds = failedFeedRunIds(feed, latestRun);

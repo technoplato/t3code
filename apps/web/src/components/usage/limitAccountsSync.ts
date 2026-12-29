@@ -5,7 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/usage-limit-accounts";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { LimitAccountsView, SyncedLimitAccountsView } from "@t3tools/contracts/settings";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { environmentSummaries } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";

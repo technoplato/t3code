@@ -5,7 +5,8 @@ import {
 } from "@t3tools/client-runtime/state/usage-limit-accounts";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { LimitAccountsView, SyncedLimitAccountsView } from "@t3tools/contracts/settings";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";

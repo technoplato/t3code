@@ -196,7 +196,11 @@ describe("thread settings sheet state", () => {
       "other-model",
     ]);
     expect(order.choice?.key).toBe("high:fable");
-    rememberModelOptions("high", "fable", [{ id: "effort", value: "medium" }]);
+    rememberModelOptions({
+      instanceId: ProviderInstanceId.make("high"),
+      model: "fable",
+      options: [{ id: "effort", value: "medium" }],
+    });
     expect(
       pendingModelForLogin({
         login: order.choice!,

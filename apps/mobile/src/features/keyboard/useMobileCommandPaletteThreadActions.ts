@@ -56,7 +56,7 @@ import {
 import { remoteOpenEnvironment, useRemoteOpenDevices } from "../../state/remoteOpen";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { useSelectedThreadProjection } from "../../state/use-thread-detail";
+import { useQuietThreadStructure } from "../../state/use-thread-detail";
 import { threadCanArchive } from "../home/threadArchive";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
@@ -176,7 +176,9 @@ export function useMobileCommandPaletteThreadActions(input: {
   const openThreadOnDevice = useAtomCommand(remoteOpenEnvironment.openThread);
   const remoteOpenDevices = useRemoteOpenDevices(activeThread?.environmentId ?? null);
   const selectDetail = useSelectWorkspaceDetail();
-  const selectedThreadProjection = useSelectedThreadProjection();
+  const selectedThreadProjection = useQuietThreadStructure(
+    activeThread ? { environmentId: activeThread.environmentId, threadId: activeThread.id } : null,
+  );
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferences = useAtomValue(mobilePreferencesAtom);
   const threadKey = activeThread

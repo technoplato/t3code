@@ -11,7 +11,7 @@ import {
 } from "@t3tools/client-runtime/thread-artifacts";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
 import { useGT, useMessages } from "gt-react-native";

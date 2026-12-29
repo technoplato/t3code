@@ -13214,7 +13214,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: { ...run, delegatedTaskId: openFollowup.id },
       });
       // The child called its last turn quiet; this one may have something to tell again.
-      if (openFollowup.quiet === true && original.quiet !== true) {
+      if (openFollowup.quiet === true && original?.quiet !== true) {
         const { quiet: _quiet, ...task } = openFollowup;
         yield* emit(
           events,

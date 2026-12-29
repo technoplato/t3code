@@ -139,7 +139,7 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
         lockedProvider={null}
         instanceEntries={entries}
         modelOptionsByInstance={options}
-        triggerAriaLabel="Choose model"
+        triggerLabel="Choose model"
         onInstanceModelChange={(_, selected) => setModel(selected)}
         effortColumn={(levels[model] ?? []).map((level, index, all) => (
           <button
@@ -219,7 +219,7 @@ it("lists a model reported twice by one provider once, with contiguous jump shor
       instanceEntries={entries}
       modelOptionsByInstance={options}
       keybindings={keybindings}
-      triggerAriaLabel="Choose model"
+      triggerLabel="Choose model"
       onInstanceModelChange={() => {}}
     />,
   );
@@ -278,7 +278,7 @@ it("opens on the active provider when every favorite belongs to a disabled provi
       lockedProvider={null}
       instanceEntries={entries}
       modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
-      triggerAriaLabel="Choose model"
+      triggerLabel="Choose model"
       onInstanceModelChange={() => {}}
     />,
   );
@@ -329,7 +329,7 @@ it("keeps the touch keyboard down while choosing a provider", async () => {
       lockedProvider={null}
       instanceEntries={entries}
       modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
-      triggerAriaLabel="Choose model"
+      triggerLabel="Choose model"
       onInstanceModelChange={() => {}}
     />,
   );
@@ -390,7 +390,7 @@ it("lets Mod+Y and Mod+K bubble out of the model picker search input", async () 
       lockedProvider={null}
       instanceEntries={entries}
       modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
-      triggerAriaLabel="Choose model"
+      triggerLabel="Choose model"
       onInstanceModelChange={() => {}}
     />,
   );
@@ -526,7 +526,7 @@ it("bundles multiple Google and Anthropic accounts into one curated unified pick
       lockedProvider={null}
       instanceEntries={entries}
       modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
-      triggerAriaLabel="Choose model"
+      triggerLabel="Choose model"
       onInstanceModelChange={(instanceId, model) => picked.push({ instanceId, model })}
     />,
   );

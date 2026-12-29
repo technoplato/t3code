@@ -9,7 +9,6 @@ import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
 import { DesktopBackendBootstrap } from "@t3tools/contracts/desktopBootstrap";
 import { parsePersistedServerExportClientView } from "@t3tools/shared/serverSettings";
-import { PortSchema } from "@t3tools/contracts/baseSchemas";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";

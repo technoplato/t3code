@@ -120,6 +120,7 @@ export function createPendingThreadOrderHold(input: {
           registry.set(pendingThreadOrderAtom, { ...current, commandsComplete: true });
           refresh();
           if (current.arriving !== undefined && refreshPendingOrder === refresh) {
+            // oxlint-disable-next-line effecttsgo/global-timers -- UI hold store runs outside an Effect runtime.
             arrivalLimit = setTimeout(cancel, PENDING_ARRIVAL_LIMIT_MS);
           }
         }

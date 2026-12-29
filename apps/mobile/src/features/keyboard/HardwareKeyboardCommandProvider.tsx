@@ -24,7 +24,6 @@ import {
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
 import { useQuietThreadShell } from "../../state/entities";
 import { openNewWindow, supportsMultipleWindows } from "../../native/multiWindow";
-import { useThreadShell } from "../../state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { GitActionProgress } from "../../state/use-vcs-action-state";
 import { useThreadListActions } from "../home/useThreadListActions";
