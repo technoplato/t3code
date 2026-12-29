@@ -215,8 +215,20 @@ describe("Spec: Captains", () => {
     ),
   );
 
+  it.effect("starts a captain by default when captainModeEnabled is omitted", () =>
+    Story.make({
+      name: "captain-default-on",
+      providers: { codex: { driver: "codex", reportsSteerAcceptance: true } },
+    })(
+      Story.when(Thread.create(captain, { captain: true })),
+      Story.shell(captain, (shell) => {
+        assert.isNotNull(shell?.captain ?? null);
+      }),
+    ),
+  );
+
   it.effect("starts no captain while the lab is off", () =>
-    Story.make({ name: "captain-off" })(
+    Story.make({ name: "captain-off", settings: { captainModeEnabled: false } })(
       Story.when(Thread.create(captain, { captain: true })),
       Story.rejected("OrchestratorDispatchError", /Captain mode is off/),
     ),

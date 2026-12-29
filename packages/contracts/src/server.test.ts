@@ -845,6 +845,25 @@ describe("sparse ServerSettings wire encoding", () => {
     expect(DEFAULT_SERVER_SETTINGS.promptSuggestionsEnabled).toBe(true);
   });
 
+  it("enables captain mode by default while keeping older servers off and honoring opt-out", () => {
+    const { captainModeEnabled: _, ...oldServerWire } = encodeServerSettingsJson(
+      DEFAULT_SERVER_SETTINGS,
+    ) as Record<string, unknown>;
+    expect(decodeServerSettingsUpdateResult(oldServerWire).captainModeEnabled).toBe(false);
+    expect(
+      decodeServerSettingsUpdateResult({ _tag: "SparseServerSettings", settings: {} })
+        .captainModeEnabled,
+    ).toBe(true);
+    expect(decodeSparseServerSettings({}).captainModeEnabled).toBe(true);
+    expect(DEFAULT_SERVER_SETTINGS.captainModeEnabled).toBe(true);
+    const optedOut = encodeSparseServerSettings({
+      ...DEFAULT_SERVER_SETTINGS,
+      captainModeEnabled: false,
+    });
+    expect(optedOut.captainModeEnabled).toBe(false);
+    expect(decodeSparseServerSettings(optedOut).captainModeEnabled).toBe(false);
+  });
+
   it("expands CompactServerConfig with sparseSettings and modelCapabilityProfiles", () => {
     const compact = expandCompactServerConfig({
       environment: {

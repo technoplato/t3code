@@ -1836,10 +1836,11 @@ export const ServerSettings = Schema.Struct({
    */
   threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
-   * Beta: captains, threads that delegate their work and message the user on purpose. Off stops new
-   * promotions; a thread that is already a captain stays one.
+   * Beta: captains, threads that delegate their work and message the user on purpose. On unless
+   * stored false; see `ServerSettingsFullWire`. Off stops new promotions; a thread that is already
+   * a captain stays one.
    */
-  captainModeEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  captainModeEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Beta: durable workflows from the workflows folder of the T3 home. Off runs none of them. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
@@ -2022,6 +2023,7 @@ export const DEFAULT_SERVER_SETTINGS: ServerSettings = Schema.decodeSync(ServerS
  */
 export const ServerSettingsFullWire = ServerSettings.mapFields((fields) => ({
   ...fields,
+  captainModeEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   promptSuggestionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 }));
 
@@ -2172,6 +2174,7 @@ function hydrateSparseEncodedServerSettings(sparse: SparseServerSettings): Recor
   const derivedLegacy = deriveLegacyProjectOverridesEncoded(sparse.projectSettingsOverrides);
   // Sparse replies decode through `ServerSettingsFullWire`, whose missing key means an old server.
   const hydrated: Record<string, unknown> = {
+    captainModeEnabled: DEFAULT_SERVER_SETTINGS.captainModeEnabled,
     promptSuggestionsEnabled: DEFAULT_SERVER_SETTINGS.promptSuggestionsEnabled,
     ...sparse,
   };
