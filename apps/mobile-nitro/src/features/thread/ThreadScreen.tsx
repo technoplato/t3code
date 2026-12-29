@@ -74,8 +74,20 @@ import {
   threadFeedRunIsUnsettled,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
+import {
+  collectTraversableThreadItems,
+  createInitialThreadTraversalState,
+  deriveThreadTraversalControls,
+  extractTraversableThreadItemSummary,
+  latestTraversableActivityMs,
+  transitionThreadTraversalState,
+  type ThreadTraversalItemAnchor,
+  type ThreadTraversalItemSummary,
+  type ThreadTraversalState,
+} from "@t3tools/client-runtime/state/thread-traversal";
+import { THREAD_SCROLL_SYNC_DEBOUNCE_MS } from "@t3tools/client-runtime/state/thread-scroll-position";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
@@ -111,7 +123,7 @@ import {
 } from "nitro-ui-renderer";
 
 import { type MessageResolver, m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
-import { useIsFocused } from "../../lib/screenState.ts";
+import { useAppForeground, useIsFocused } from "../../lib/screenState.ts";
 import { reviewPrompt } from "../appStore/reviewPrompt.ts";
 import {
   SplitInspector,
@@ -151,12 +163,20 @@ import {
   unconfirmedEnvironmentAtom,
   visitThread,
 } from "../../state/threads.ts";
+import {
+  readMergedNitroThreadScrollPosition,
+  recordNitroThreadScrollPosition,
+} from "../../state/threadScrollPositions.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
 import { notifyClipboardWriteStart, subscribeClipboardWriteStart } from "../../platform/native.ts";
 import { useIOSChromePosture } from "../../ui/chromePosture.ts";
 import { appearanceTypographyAtom } from "../../ui/fonts.ts";
-import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
+import {
+  KeyboardInset,
+  type KeyboardInsetHandle,
+  type KeyboardInsetScrollState,
+} from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
@@ -275,6 +295,49 @@ interface JumpAnchor {
   readonly sourceId: MessageId;
   readonly lastUserMessageKey: string | undefined;
 }
+
+interface NitroTimelineRowSummary {
+  readonly index: number;
+  readonly key: string;
+  readonly itemId: string | null;
+  readonly traversable: ThreadTraversalItemSummary | null;
+}
+
+interface NitroTimelineTraversalSnapshot {
+  readonly rowSummaries: ReadonlyArray<NitroTimelineRowSummary>;
+  readonly traversableItems: ReadonlyArray<ThreadTraversalItemSummary>;
+  readonly hasMoreHistory: boolean;
+  readonly historyLoading: boolean;
+  readonly hasHistoryError: boolean;
+}
+
+interface NitroTimelineTraversalBridge {
+  readonly readRows: () => ReadonlyArray<NitroTimelineRowSummary>;
+  readonly clearLandedStep: () => void;
+  readonly step: (direction: "previous" | "next") => void;
+  readonly jumpToItem: (itemId: string, from: number) => void;
+  readonly loadEarlier: () => void;
+}
+
+const INITIAL_NITRO_SCROLL_STATE: KeyboardInsetScrollState = {
+  atStart: true,
+  atEnd: true,
+  overflows: false,
+  userScrolled: false,
+  topVisibleKey: "",
+  topVisibleIndex: -1,
+  topVisibleFrom: 0,
+  visibleStartIndex: -1,
+  visibleEndIndex: -1,
+};
+
+const INITIAL_NITRO_TRAVERSAL_SNAPSHOT: NitroTimelineTraversalSnapshot = {
+  rowSummaries: [],
+  traversableItems: [],
+  hasMoreHistory: false,
+  historyLoading: false,
+  hasHistoryError: false,
+};
 
 function entryCellType(entry: TimelineRow["entry"]): EntryCellType {
   switch (entry.type) {
@@ -619,11 +682,421 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
   const projectTitle =
     useAtomValue(environmentProjects.projectsAtom, selectProjectTitle) ?? params.subtitle;
 
-  useEffect(() => {
-    void visitThread(threadRef);
-  }, [threadRef]);
-
   const focused = useIsFocused();
+  const appForeground = useAppForeground();
+  const isViewingThread = focused && appForeground;
+  const keyboardInsetRef = useRef<KeyboardInsetHandle | null>(null);
+  const timelineBridgeRef = useRef<NitroTimelineTraversalBridge | null>(null);
+  const [scrollState, setScrollState] = useState<KeyboardInsetScrollState>(
+    INITIAL_NITRO_SCROLL_STATE,
+  );
+  const scrollStateRef = useRef<KeyboardInsetScrollState>(INITIAL_NITRO_SCROLL_STATE);
+  const [timelineSnapshot, setTimelineSnapshot] = useState<NitroTimelineTraversalSnapshot>(
+    INITIAL_NITRO_TRAVERSAL_SNAPSHOT,
+  );
+  const [preVisitCaptured, setPreVisitCaptured] = useState(shell !== null);
+  const [traversalState, setTraversalState] = useState<ThreadTraversalState>(() =>
+    createInitialThreadTraversalState({
+      preVisitLastVisitedAt: shell?.lastVisitedAt,
+      savedScrollPosition:
+        inspectorPreview !== undefined ? null : readMergedNitroThreadScrollPosition(threadRef),
+      initialLatestActivityMs: shell?.updatedAt,
+      viewing: focused && appForeground,
+    }),
+  );
+  if (!preVisitCaptured && shell !== null) {
+    setPreVisitCaptured(true);
+    setTraversalState((current) =>
+      transitionThreadTraversalState(current, {
+        type: "capturePreVisit",
+        preVisitLastVisitedAt: shell.lastVisitedAt,
+        savedScrollPosition:
+          inspectorPreview !== undefined ? null : readMergedNitroThreadScrollPosition(threadRef),
+      }),
+    );
+  }
+  const visitedThreadRef = useRef(false);
+  const shellReadyForVisit = shell !== null;
+  useEffect(() => {
+    if (visitedThreadRef.current || !shellReadyForVisit) return;
+    visitedThreadRef.current = true;
+    void visitThread(threadRef);
+  }, [shellReadyForVisit, threadRef]);
+
+  const sendsInFlight = useAtomValue(threadSendsInFlightAtom(scopedThreadKey(threadRef)));
+  const [lastSendsInFlight, setLastSendsInFlight] = useState(sendsInFlight);
+  if (sendsInFlight !== lastSendsInFlight) {
+    const sentNewMessage = sendsInFlight > lastSendsInFlight;
+    setLastSendsInFlight(sendsInFlight);
+    if (sentNewMessage) {
+      setTraversalState((current) =>
+        transitionThreadTraversalState(current, { type: "userSentMessage" }),
+      );
+    }
+  }
+
+  const visibleItemIdSet = useMemo(() => {
+    const rows = timelineSnapshot.rowSummaries;
+    const set = new Set<string>();
+    const start = Math.trunc(scrollState.visibleStartIndex);
+    const end = Math.trunc(scrollState.visibleEndIndex);
+    if (start >= 0 && end >= start) {
+      for (let idx = start; idx <= end; idx += 1) {
+        const summary = rows[idx];
+        if (!summary) continue;
+        set.add(summary.key);
+        if (summary.itemId !== null) set.add(summary.itemId);
+      }
+    } else if (scrollState.topVisibleKey.length > 0) {
+      set.add(scrollState.topVisibleKey);
+    }
+    return set;
+  }, [
+    scrollState.topVisibleKey,
+    scrollState.visibleEndIndex,
+    scrollState.visibleStartIndex,
+    timelineSnapshot.rowSummaries,
+  ]);
+
+  const latestActivityMs = useMemo(
+    () => latestTraversableActivityMs(timelineSnapshot.traversableItems, shell?.updatedAt),
+    [shell?.updatedAt, timelineSnapshot.traversableItems],
+  );
+  const syncedTraversalState = transitionThreadTraversalState(traversalState, {
+    type: "syncViewport",
+    isAtEnd: scrollState.atEnd,
+    latestActivityMs,
+    visibleItemIds: visibleItemIdSet,
+    viewing: isViewingThread,
+  });
+  if (syncedTraversalState !== traversalState) {
+    setTraversalState(syncedTraversalState);
+  }
+
+  const traversalControls = useMemo(
+    () =>
+      deriveThreadTraversalControls({
+        state: traversalState,
+        traversableItems: timelineSnapshot.traversableItems,
+        visibleItemIds: visibleItemIdSet,
+        isAtStart: scrollState.atStart,
+        isAtEnd: scrollState.atEnd,
+        contentOverflowsViewport: scrollState.overflows,
+        hasMoreHistory: timelineSnapshot.hasMoreHistory,
+      }),
+    [
+      scrollState.atEnd,
+      scrollState.atStart,
+      scrollState.overflows,
+      timelineSnapshot.hasMoreHistory,
+      timelineSnapshot.traversableItems,
+      traversalState,
+      visibleItemIdSet,
+    ],
+  );
+
+  const [resolvedPaginationJump, setResolvedPaginationJump] = useState<{
+    readonly seq: number;
+    readonly itemId: string;
+    readonly from: number;
+  } | null>(null);
+  const handledPaginationJumpSeqRef = useRef(0);
+
+  if (traversalState.pendingLastReadPagination) {
+    const rawTarget = traversalControls.rawLastReadTarget;
+    if (rawTarget?.kind === "item") {
+      const targetFrom = traversalState.initialSavedAnchor !== null ? rawTarget.from : 0;
+      setTraversalState((current) =>
+        transitionThreadTraversalState(current, { type: "didResolveLastReadPagination" }),
+      );
+      setResolvedPaginationJump((previous) => ({
+        seq: (previous?.seq ?? 0) + 1,
+        itemId: rawTarget.itemId,
+        from: targetFrom,
+      }));
+    } else if (
+      rawTarget === null ||
+      (!timelineSnapshot.historyLoading &&
+        (!timelineSnapshot.hasMoreHistory || timelineSnapshot.hasHistoryError))
+    ) {
+      setTraversalState((current) =>
+        transitionThreadTraversalState(current, { type: "cancelLastReadPagination" }),
+      );
+    }
+  }
+
+  useEffect(() => {
+    if (
+      resolvedPaginationJump === null ||
+      handledPaginationJumpSeqRef.current === resolvedPaginationJump.seq
+    ) {
+      return;
+    }
+    handledPaginationJumpSeqRef.current = resolvedPaginationJump.seq;
+    timelineBridgeRef.current?.jumpToItem(
+      resolvedPaginationJump.itemId,
+      resolvedPaginationJump.from,
+    );
+  }, [resolvedPaginationJump]);
+
+  useEffect(() => {
+    if (!traversalState.pendingLastReadPagination) return;
+    if (traversalControls.rawLastReadTarget?.kind !== "before-loaded-history") return;
+    if (
+      timelineSnapshot.historyLoading ||
+      !timelineSnapshot.hasMoreHistory ||
+      timelineSnapshot.hasHistoryError
+    ) {
+      return;
+    }
+    timelineBridgeRef.current?.loadEarlier();
+  }, [
+    timelineSnapshot.hasHistoryError,
+    timelineSnapshot.hasMoreHistory,
+    timelineSnapshot.historyLoading,
+    traversalControls.rawLastReadTarget,
+    traversalState.pendingLastReadPagination,
+  ]);
+
+  const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const readCurrentNitroAnchor = useCallback((): ThreadTraversalItemAnchor | null => {
+    const current = scrollStateRef.current;
+    const rows = timelineBridgeRef.current?.readRows() ?? [];
+    const start = Math.trunc(current.visibleStartIndex);
+    const end = Math.trunc(current.visibleEndIndex);
+    if (start >= 0 && end >= start) {
+      for (let idx = start; idx <= end; idx += 1) {
+        const row = rows[idx];
+        if (row?.traversable) {
+          return {
+            itemId: row.traversable.itemId,
+            rowId: row.key,
+            from: idx === start ? current.topVisibleFrom : 0,
+          };
+        }
+      }
+    }
+    if (current.topVisibleKey.length > 0) {
+      const match = rows.find((row) => row.key === current.topVisibleKey);
+      return {
+        itemId: match?.itemId ?? current.topVisibleKey,
+        rowId: current.topVisibleKey,
+        from: current.topVisibleFrom,
+      };
+    }
+    const idx = Math.trunc(current.topVisibleIndex);
+    const fallback = idx >= 0 ? rows[idx] : undefined;
+    return fallback?.itemId
+      ? { itemId: fallback.itemId, rowId: fallback.key, from: current.topVisibleFrom }
+      : null;
+  }, []);
+
+  const scheduleNitroScrollSave = useCallback(() => {
+    if (inspectorPreview !== undefined) return;
+    if (scrollSaveTimerRef.current !== null) clearTimeout(scrollSaveTimerRef.current);
+    scrollSaveTimerRef.current = setTimeout(() => {
+      scrollSaveTimerRef.current = null;
+      const current = scrollStateRef.current;
+      if (current.atEnd) {
+        recordNitroThreadScrollPosition({
+          environmentId,
+          threadId,
+          atEnd: true,
+          updatedAt: Date.now(),
+        });
+        return;
+      }
+      const anchor = readCurrentNitroAnchor();
+      if (anchor === null) return;
+      recordNitroThreadScrollPosition({
+        environmentId,
+        threadId,
+        atEnd: false,
+        itemId: anchor.itemId,
+        from: anchor.from,
+        updatedAt: Date.now(),
+      });
+    }, THREAD_SCROLL_SYNC_DEBOUNCE_MS);
+  }, [environmentId, inspectorPreview, readCurrentNitroAnchor, threadId]);
+
+  useEffect(
+    () => () => {
+      if (scrollSaveTimerRef.current !== null) {
+        clearTimeout(scrollSaveTimerRef.current);
+        scrollSaveTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const handleKeyboardInsetAttach = useCallback((handle: KeyboardInsetHandle) => {
+    keyboardInsetRef.current = handle;
+    return () => {
+      if (keyboardInsetRef.current === handle) {
+        keyboardInsetRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleScrollStateChange = useCallback(
+    (next: KeyboardInsetScrollState) => {
+      scrollStateRef.current = next;
+      setScrollState(next);
+      if (next.userScrolled) {
+        timelineBridgeRef.current?.clearLandedStep();
+        const rows = timelineBridgeRef.current?.readRows() ?? [];
+        const visible = new Set<string>();
+        const start = Math.trunc(next.visibleStartIndex);
+        const end = Math.trunc(next.visibleEndIndex);
+        if (start >= 0 && end >= start) {
+          for (let idx = start; idx <= end; idx += 1) {
+            const row = rows[idx];
+            if (!row) continue;
+            visible.add(row.key);
+            if (row.itemId !== null) visible.add(row.itemId);
+          }
+        }
+        setTraversalState((current) =>
+          transitionThreadTraversalState(current, {
+            type: "userScrolled",
+            visibleItemIds: visible,
+            isAtEnd: next.atEnd,
+          }),
+        );
+        scheduleNitroScrollSave();
+      }
+    },
+    [scheduleNitroScrollSave],
+  );
+
+  const handleScrollToEnd = useCallback(() => {
+    const currentAnchor = readCurrentNitroAnchor();
+    setTraversalState((current) =>
+      transitionThreadTraversalState(current, {
+        type: "willJumpToEnd",
+        currentAnchor,
+        isAtEnd: scrollStateRef.current.atEnd,
+      }),
+    );
+    timelineBridgeRef.current?.clearLandedStep();
+    keyboardInsetRef.current?.scrollToEnd(true);
+    if (inspectorPreview === undefined) {
+      recordNitroThreadScrollPosition({
+        environmentId,
+        threadId,
+        atEnd: true,
+        updatedAt: Date.now(),
+      });
+    }
+  }, [environmentId, inspectorPreview, readCurrentNitroAnchor, threadId]);
+
+  const handleJumpToLastRead = useCallback(() => {
+    const target = traversalControls.rawLastReadTarget;
+    if (target === null) return;
+    const currentAnchor = readCurrentNitroAnchor();
+    const atEnd = scrollStateRef.current.atEnd;
+    if (target.kind === "before-loaded-history") {
+      setTraversalState((current) =>
+        transitionThreadTraversalState(current, {
+          type: "willJumpToLastRead",
+          currentAnchor,
+          isAtEnd: atEnd,
+          requiresPagination: true,
+        }),
+      );
+      return;
+    }
+    const useExactSavedOffset = traversalState.initialSavedAnchor !== null;
+    setTraversalState((current) =>
+      transitionThreadTraversalState(current, {
+        type: "willJumpToLastRead",
+        currentAnchor,
+        isAtEnd: atEnd,
+        requiresPagination: false,
+      }),
+    );
+    timelineBridgeRef.current?.jumpToItem(target.itemId, useExactSavedOffset ? target.from : 0);
+    scheduleNitroScrollSave();
+  }, [
+    readCurrentNitroAnchor,
+    scheduleNitroScrollSave,
+    traversalControls.rawLastReadTarget,
+    traversalState.initialSavedAnchor,
+  ]);
+
+  const handleReturnToOrigin = useCallback(() => {
+    const origin = traversalControls.originAnchor;
+    if (origin === null) return;
+    const currentAnchor = readCurrentNitroAnchor();
+    setTraversalState((current) =>
+      transitionThreadTraversalState(current, {
+        type: "willReturnToOrigin",
+        currentAnchor,
+        isAtEnd: scrollStateRef.current.atEnd,
+      }),
+    );
+    if (origin.kind === "end") {
+      timelineBridgeRef.current?.clearLandedStep();
+      keyboardInsetRef.current?.scrollToEnd(true);
+      return;
+    }
+    timelineBridgeRef.current?.jumpToItem(origin.itemId, origin.from);
+    scheduleNitroScrollSave();
+  }, [readCurrentNitroAnchor, scheduleNitroScrollSave, traversalControls.originAnchor]);
+
+  const handleStepPrevious = useCallback(() => {
+    timelineBridgeRef.current?.step("previous");
+    scheduleNitroScrollSave();
+  }, [scheduleNitroScrollSave]);
+
+  const handleStepNext = useCallback(() => {
+    timelineBridgeRef.current?.step("next");
+    scheduleNitroScrollSave();
+  }, [scheduleNitroScrollSave]);
+
+  const traversalKeyboardCommands = useMemo(() => {
+    if (inspectorPreview !== undefined) return [] as const;
+    const commands: Array<
+      "previousMessage" | "nextMessage" | "jumpToLastRead" | "returnToOrigin" | "scrollToEnd"
+    > = [];
+    if (traversalControls.canStepPrevious) commands.push("previousMessage");
+    if (traversalControls.canStepNext) commands.push("nextMessage");
+    if (traversalControls.rawLastReadTarget !== null) commands.push("jumpToLastRead");
+    if (traversalControls.originAnchor !== null) commands.push("returnToOrigin");
+    if (!scrollState.atEnd) commands.push("scrollToEnd");
+    return commands;
+  }, [
+    inspectorPreview,
+    scrollState.atEnd,
+    traversalControls.canStepNext,
+    traversalControls.canStepPrevious,
+    traversalControls.originAnchor,
+    traversalControls.rawLastReadTarget,
+  ]);
+  useHardwareKeyboardCommand(traversalKeyboardCommands, (command) => {
+    if (command === "previousMessage") {
+      handleStepPrevious();
+      return true;
+    }
+    if (command === "nextMessage") {
+      handleStepNext();
+      return true;
+    }
+    if (command === "jumpToLastRead") {
+      handleJumpToLastRead();
+      return true;
+    }
+    if (command === "returnToOrigin") {
+      handleReturnToOrigin();
+      return true;
+    }
+    if (command === "scrollToEnd") {
+      handleScrollToEnd();
+      return true;
+    }
+    return false;
+  });
+
   const shellRun = shell?.latestRun ?? null;
   useEffect(() => {
     if (focused && inspectorPreview === undefined) reviewPrompt.threadShown(shellRun);
@@ -1377,6 +1850,51 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
       userInput,
     ],
   );
+  const statusPillsTraversal = useMemo(
+    () => ({
+      showLastRead: traversalControls.lastReadTarget !== null,
+      onJumpToLastRead: handleJumpToLastRead,
+      showStepButtons: traversalControls.showStepButtons,
+      canStepPrevious: traversalControls.canStepPrevious,
+      canStepNext: traversalControls.canStepNext,
+      onStepPrevious: handleStepPrevious,
+      onStepNext: handleStepNext,
+      trailingAction: traversalControls.trailingAction,
+      onScrollToEnd: handleScrollToEnd,
+      onReturnToOrigin: handleReturnToOrigin,
+    }),
+    [
+      handleJumpToLastRead,
+      handleReturnToOrigin,
+      handleScrollToEnd,
+      handleStepNext,
+      handleStepPrevious,
+      traversalControls.canStepNext,
+      traversalControls.canStepPrevious,
+      traversalControls.lastReadTarget,
+      traversalControls.showStepButtons,
+      traversalControls.trailingAction,
+    ],
+  );
+  const threadStatusPills = useMemo(
+    () => (
+      <ThreadStatusPills
+        threadRef={threadRef}
+        queuedCount={runControls.queuedCount}
+        hasSubagents={hasSubagents}
+        onOpenAgents={canUseInspectorColumn ? toggleAgentsInspector : undefined}
+        traversal={statusPillsTraversal}
+      />
+    ),
+    [
+      canUseInspectorColumn,
+      hasSubagents,
+      runControls.queuedCount,
+      statusPillsTraversal,
+      threadRef,
+      toggleAgentsInspector,
+    ],
+  );
   const composerAccessory = useMemo(
     () => (
       <>
@@ -1427,12 +1945,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           />
         ) : null}
         <ThreadInlineWorkflowCards threadRef={threadRef} />
-        <ThreadStatusPills
-          threadRef={threadRef}
-          queuedCount={runControls.queuedCount}
-          hasSubagents={hasSubagents}
-          onOpenAgents={canUseInspectorColumn ? toggleAgentsInspector : undefined}
-        />
+        {threadStatusPills}
         <PendingReviewComments threadRef={threadRef} onOpenReview={openThreadReview} />
         {runningCaptain !== null && shell ? (
           <CaptainWorkerBar
@@ -1469,20 +1982,17 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
       openThread,
       runningCaptain,
       userInput,
-      canUseInspectorColumn,
       environmentId,
       guestShare,
-      hasSubagents,
       hideAccessory,
       missingWorkspace,
       openThreadReview,
       runControls.busy,
-      runControls.queuedCount,
       projection?.messages,
       shell,
       sideChatsShown,
       threadRef,
-      toggleAgentsInspector,
+      threadStatusPills,
     ],
   );
 
@@ -1492,7 +2002,14 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
     >
       {shouldMountInspector ? <SplitInspector config={inspectorConfig} /> : null}
       {/* Native keyboard avoidance: the composer (last child) rides the keyboard, the list gains inset. */}
-      <KeyboardInset anchorsToEnd layout={{ flex: 1 }} style={{ background: theme.screen }}>
+      <KeyboardInset
+        anchorsToEnd
+        showsNativeScrollToEnd={false}
+        onAttach={handleKeyboardInsetAttach}
+        onScrollStateChange={handleScrollStateChange}
+        layout={{ flex: 1 }}
+        style={{ background: theme.screen }}
+      >
         <NavigationBar
           minimization="automatic"
           title={{
@@ -1572,6 +2089,10 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           openAgents={openAgents}
           contentSidesLeft={contentSides.left}
           contentSidesRight={contentSides.right}
+          keyboardInsetRef={keyboardInsetRef}
+          scrollStateRef={scrollStateRef}
+          traversalBridgeRef={timelineBridgeRef}
+          onTraversalSnapshotChange={setTimelineSnapshot}
         />
         {inspectorPreview === undefined && serverBrowserEnabled ? (
           <ThreadBrowserFloat
@@ -1593,6 +2114,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           >
             <ThreadHandoffCard thread={shell} />
             <ChildThreadApprovals threadRef={threadRef} />
+            {threadStatusPills}
             <ProviderSubagentBar
               provider={providerSubagentProvider}
               modelLabel={
@@ -1626,6 +2148,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
               gap: 6,
             }}
           >
+            {threadStatusPills}
             <ThreadHandoffCard thread={shell} />
           </View>
         ) : (
@@ -1636,6 +2159,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
             workspaceMissing={missingWorkspace !== null}
             run={composerRun}
             accessory={composerAccessory}
+            hasBlockingAccessory={approval !== null || missingWorkspace !== null}
           />
         )}
       </KeyboardInset>
@@ -1663,6 +2187,10 @@ interface ThreadTimelinePaneProps {
   readonly openAgents: () => void;
   readonly contentSidesLeft: number;
   readonly contentSidesRight: number;
+  readonly keyboardInsetRef: React.RefObject<KeyboardInsetHandle | null>;
+  readonly scrollStateRef: React.RefObject<KeyboardInsetScrollState>;
+  readonly traversalBridgeRef: React.RefObject<NitroTimelineTraversalBridge | null>;
+  readonly onTraversalSnapshotChange: (snapshot: NitroTimelineTraversalSnapshot) => void;
 }
 
 /**
@@ -1690,6 +2218,10 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     openAgents,
     contentSidesLeft,
     contentSidesRight,
+    keyboardInsetRef,
+    scrollStateRef,
+    traversalBridgeRef,
+    onTraversalSnapshotChange,
   } = props;
   const projection =
     useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef))?.projection ?? null;
@@ -1766,8 +2298,16 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     pendingThreadMessageJump(threadKey),
   );
   const jumpId = jump?.messageId ?? null;
+  const [localTraversalJump, setLocalTraversalJump] = useState<{
+    readonly messageId: MessageId;
+    readonly from: number;
+  } | null>(null);
+  const activeJumpId = jumpId ?? localTraversalJump?.messageId ?? null;
   const [jumpAnchor, setJumpAnchor] = useState<JumpAnchor | null>(null);
-  const revealedMessageId = jumpId ?? jumpAnchor?.sourceId ?? null;
+  const revealedMessageId = activeJumpId ?? jumpAnchor?.sourceId ?? null;
+  const rowSummariesRef = useRef<ReadonlyArray<NitroTimelineRowSummary>>([]);
+  const lastSnapshotRef = useRef<NitroTimelineTraversalSnapshot | null>(null);
+  const landedStepRowKeyRef = useRef<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set());
   const [expandedRows, setExpandedRows] = useState<ReadonlySet<string>>(new Set());
   // Latched from the first rows: the user message the thread opens at, or null for its end.
@@ -2072,6 +2612,56 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       });
     }
 
+    const rowSummaries: NitroTimelineRowSummary[] = listed.map((item, index) => {
+      if (item.data !== null && typeof item.data === "object" && "entry" in item.data) {
+        const entry = (item.data as TimelineRow).entry;
+        const traversable = extractTraversableThreadItemSummary(entry);
+        const itemId =
+          traversable?.itemId ??
+          (entry.type === "message"
+            ? entry.message.id
+            : entry.type === "sent-message" ||
+                entry.type === "mcp-app" ||
+                entry.type === "html-render"
+              ? entry.itemId
+              : null);
+        return { index, key: item.key, itemId, traversable };
+      }
+      return { index, key: item.key, itemId: null, traversable: null };
+    });
+    rowSummariesRef.current = rowSummaries;
+    const nextTraversableItems = collectTraversableThreadItems(presented);
+    const prevSnapshot = lastSnapshotRef.current;
+    const hasHistoryError = historyError !== null;
+    if (
+      prevSnapshot === null ||
+      prevSnapshot.hasMoreHistory !== hasMoreHistory ||
+      prevSnapshot.historyLoading !== historyLoading ||
+      prevSnapshot.hasHistoryError !== hasHistoryError ||
+      prevSnapshot.rowSummaries.length !== rowSummaries.length ||
+      prevSnapshot.rowSummaries.some(
+        (row, idx) =>
+          row.key !== rowSummaries[idx]?.key || row.itemId !== rowSummaries[idx]?.itemId,
+      ) ||
+      prevSnapshot.traversableItems.length !== nextTraversableItems.length ||
+      prevSnapshot.traversableItems.some(
+        (item, idx) =>
+          item.itemId !== nextTraversableItems[idx]?.itemId ||
+          item.rowId !== nextTraversableItems[idx]?.rowId ||
+          item.createdAtMs !== nextTraversableItems[idx]?.createdAtMs,
+      )
+    ) {
+      const nextSnapshot: NitroTimelineTraversalSnapshot = {
+        rowSummaries,
+        traversableItems: nextTraversableItems,
+        hasMoreHistory,
+        historyLoading,
+        hasHistoryError,
+      };
+      lastSnapshotRef.current = nextSnapshot;
+      onTraversalSnapshotChange(nextSnapshot);
+    }
+
     const lastUserMessage = listed.findLast((item) => item.type === "user-message");
     // Setup and pending rows can arrive before the feed; only its own rows decide the anchor.
     if (openAnchorKey === undefined && presented.length > 0) {
@@ -2088,9 +2678,9 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       // A message sent after opening takes the anchor, so its turn comes into view.
       setOpenAnchorKey(lastUserMessage.key);
     }
-    if (jumpId !== null) {
+    if (activeJumpId !== null) {
       const step = threadMessageJumpStep({
-        sourceId: jumpId,
+        sourceId: activeJumpId,
         feed,
         presented,
         latestRun,
@@ -2099,15 +2689,25 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       if (step._tag === "show") {
         const { id: key } = step.entry;
         setOpenAnchorKey(null);
-        setJumpAnchor((previous) => ({
-          type: entryCellType(step.entry),
-          key,
-          // The list only moves for a changed anchor, so a repeated jump to one row must differ.
-          alignment: previous?.key === key && previous.alignment === 0 ? 0.001 : 0,
-          sourceId: jumpId,
-          lastUserMessageKey: lastUserMessage?.key,
-        }));
-        finishThreadMessageJump(threadKey);
+        if (jumpId === null && localTraversalJump !== null) {
+          const targetIndex = listed.findIndex((item) => item.key === key);
+          const targetFrom = localTraversalJump.from;
+          setJumpAnchor(null);
+          setLocalTraversalJump(null);
+          queueMicrotask(() => {
+            keyboardInsetRef.current?.scrollToItem(targetIndex, key, targetFrom, false);
+          });
+        } else {
+          setJumpAnchor((previous) => ({
+            type: entryCellType(step.entry),
+            key,
+            // The list only moves for a changed anchor, so a repeated jump to one row must differ.
+            alignment: previous?.key === key && previous.alignment === 0 ? 0.001 : 0,
+            sourceId: activeJumpId,
+            lastUserMessageKey: lastUserMessage?.key,
+          }));
+          finishThreadMessageJump(threadKey);
+        }
       } else if (step._tag === "unfold") {
         foldExpansion.toggle(step.fold.runId, step.fold.deferredWorkItemIds);
       } else if (step._tag === "load" && (projection === null || historyLoading)) {
@@ -2119,10 +2719,12 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       ) {
         void runAtomCommand(appAtomRegistry, threadEnvironment.loadEarlierHistory, {
           environmentId,
-          input: { threadId, throughEntryId: jumpId },
+          input: { threadId, throughEntryId: activeJumpId },
         });
-      } else {
+      } else if (jumpId !== null) {
         finishThreadMessageJump(threadKey);
+      } else {
+        setLocalTraversalJump(null);
       }
     } else if (jumpAnchor !== null && lastUserMessage?.key !== jumpAnchor.lastUserMessageKey) {
       // A sent message takes the view back from the jump.
@@ -2270,6 +2872,10 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     items,
     jumpAnchor,
     jumpId,
+    activeJumpId,
+    localTraversalJump,
+    keyboardInsetRef,
+    onTraversalSnapshotChange,
     openAnchorKey,
     openAtLastUserMessage,
     latestRun,
@@ -2296,6 +2902,110 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     windowsDrivePaths,
     windowsHost,
     worktreeSetupProps,
+  ]);
+
+  useLayoutEffect(() => {
+    const loadEarlier = () => {
+      if (historyLoading || !hasMoreHistory) return;
+      void runAtomCommand(appAtomRegistry, threadEnvironment.loadEarlierHistory, {
+        environmentId,
+        input: { threadId },
+      });
+    };
+    const bridge: NitroTimelineTraversalBridge = {
+      readRows: () => rowSummariesRef.current,
+      clearLandedStep: () => {
+        landedStepRowKeyRef.current = null;
+      },
+      loadEarlier,
+      jumpToItem: (itemId, from) => {
+        landedStepRowKeyRef.current = null;
+        const found = rowSummariesRef.current.find(
+          (row) => row.itemId === itemId || row.key === itemId,
+        );
+        if (found) {
+          setOpenAnchorKey(null);
+          setJumpAnchor(null);
+          keyboardInsetRef.current?.scrollToItem(found.index, found.key, from, false);
+          return;
+        }
+        setLocalTraversalJump({ messageId: MessageId.make(itemId), from });
+      },
+      step: (direction) => {
+        const currentRows = rowSummariesRef.current;
+        const candidates = currentRows.filter((row) => row.traversable !== null);
+        if (candidates.length === 0) return;
+        const currentScroll = scrollStateRef.current;
+        const landedKey = landedStepRowKeyRef.current;
+        const landedIndex =
+          landedKey !== null ? currentRows.findIndex((row) => row.key === landedKey) : -1;
+        const topIndex =
+          currentScroll.topVisibleKey.length > 0
+            ? currentRows.findIndex((row) => row.key === currentScroll.topVisibleKey)
+            : Math.trunc(currentScroll.topVisibleIndex);
+
+        if (direction === "previous") {
+          let target: NitroTimelineRowSummary | undefined;
+          if (landedIndex >= 0) {
+            target = candidates.findLast((row) => row.index < landedIndex);
+          } else if (
+            topIndex >= 0 &&
+            currentScroll.topVisibleFrom > 0 &&
+            currentRows[topIndex]?.traversable !== null
+          ) {
+            target = currentRows[topIndex];
+          } else if (topIndex >= 0) {
+            target = candidates.findLast((row) => row.index < topIndex);
+          } else if (currentScroll.atEnd) {
+            target = candidates.at(-1);
+          }
+          if (target) {
+            landedStepRowKeyRef.current = target.key;
+            setOpenAnchorKey(null);
+            setJumpAnchor(null);
+            keyboardInsetRef.current?.scrollToItem(target.index, target.key, 0, true);
+          } else if (hasMoreHistory && !historyLoading) {
+            loadEarlier();
+          } else if (!hasMoreHistory && !currentScroll.atStart && currentRows.length > 0) {
+            landedStepRowKeyRef.current = null;
+            setOpenAnchorKey(null);
+            setJumpAnchor(null);
+            keyboardInsetRef.current?.scrollToItem(0, currentRows[0]?.key ?? "", 0, true);
+          }
+          return;
+        }
+
+        if (currentScroll.atEnd) return;
+        const baselineIndex = landedIndex >= 0 ? landedIndex : topIndex;
+        const nextTarget =
+          baselineIndex >= 0 ? candidates.find((row) => row.index > baselineIndex) : undefined;
+        if (nextTarget) {
+          landedStepRowKeyRef.current = nextTarget.key;
+          setOpenAnchorKey(null);
+          setJumpAnchor(null);
+          keyboardInsetRef.current?.scrollToItem(nextTarget.index, nextTarget.key, 0, true);
+        } else {
+          landedStepRowKeyRef.current = null;
+          setOpenAnchorKey(null);
+          setJumpAnchor(null);
+          keyboardInsetRef.current?.scrollToEnd(true);
+        }
+      },
+    };
+    traversalBridgeRef.current = bridge;
+    return () => {
+      if (traversalBridgeRef.current === bridge) {
+        traversalBridgeRef.current = null;
+      }
+    };
+  }, [
+    environmentId,
+    hasMoreHistory,
+    historyLoading,
+    keyboardInsetRef,
+    scrollStateRef,
+    threadId,
+    traversalBridgeRef,
   ]);
 
   const workRowCopyRef = useRef<WorkRowCopyCoordinator | null>(null);

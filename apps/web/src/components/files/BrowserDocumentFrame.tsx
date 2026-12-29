@@ -100,6 +100,9 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "preview.find",
   "chat.previousMessage",
   "chat.nextMessage",
+  "chat.jumpToLastRead",
+  "chat.returnToOrigin",
+  "chat.scrollToEnd",
   "sidebar.toggle",
   "rightPanel.toggle",
   "rightPanel.toggleMaximized",
@@ -554,17 +557,22 @@ export function HtmlRenderDocument(props: {
   };
 
   const downloadHtml = async () => {
-    try {
-      const response = await fetch(cleanHtmlUrl);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const blob = await response.blob();
-      triggerBlobDownload(blob, htmlRenderFileName(props.title));
-    } catch {
+    const notifyDownloadFailed = () =>
       toastManager.add({
         type: "error",
         title: gt`Could not download HTML`,
         description: gt`Try again.`,
       });
+    try {
+      const response = await fetch(cleanHtmlUrl);
+      if (!response.ok) {
+        notifyDownloadFailed();
+        return;
+      }
+      const blob = await response.blob();
+      triggerBlobDownload(blob, htmlRenderFileName(props.title));
+    } catch {
+      notifyDownloadFailed();
     }
   };
 

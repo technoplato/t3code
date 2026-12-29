@@ -78,22 +78,44 @@ class T3KeyboardCommandsView(
     if (!hasWindowFocus) jumpModifier.release()
   }
 
-  private fun commandFor(event: KeyEvent): String? {
-    val pressed = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
-    if (!pressed || event.isAltPressed) return null
-    if (!event.isCtrlPressed && !event.isMetaPressed && !event.isShiftPressed) {
-      if (appContext.currentActivity?.currentFocus is EditText) return null
-      return PLAIN_COMMANDS[event.keyCode]
-    }
-    if (!event.isCtrlPressed) return null
-    if (event.isShiftPressed) return CTRL_SHIFT_COMMANDS[event.keyCode]
-    if (event.keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9) {
-      return "thread.jump.${event.keyCode - KeyEvent.KEYCODE_1 + 1}"
-    }
-    return CTRL_COMMANDS[event.keyCode]
+  private fun activeEditTextHasNonEmptyText(): Boolean {
+    val edit = appContext.currentActivity?.currentFocus as? EditText ?: return false
+    return !edit.text.isNullOrEmpty()
   }
 
+  private fun commandFor(event: KeyEvent): String? {
+    val pressed = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+    if (!pressed) return null
+    val primaryMod = event.isCtrlPressed || event.isMetaPressed
+    return if (!primaryMod) {
+      plainCommandFor(event)
+    } else {
+      modifiedCommandFor(event)
+    }
+  }
+
+  private fun plainCommandFor(event: KeyEvent): String? {
+    val noModifiers = !event.isAltPressed && !event.isShiftPressed
+    val outsideEditor = appContext.currentActivity?.currentFocus !is EditText
+    return if (noModifiers && outsideEditor) PLAIN_COMMANDS[event.keyCode] else null
+  }
+
+  private fun modifiedCommandFor(event: KeyEvent): String? =
+    when {
+      event.isAltPressed && !event.isShiftPressed ->
+        CTRL_ALT_COMMANDS[event.keyCode]
+      event.isAltPressed -> null
+      event.isShiftPressed -> CTRL_SHIFT_COMMANDS[event.keyCode]
+      event.keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 ->
+        "thread.jump.${event.keyCode - KeyEvent.KEYCODE_1 + 1}"
+      else ->
+        CTRL_COMMANDS[event.keyCode]?.takeUnless {
+          it in NON_EMPTY_TEXT_GUARDED_COMMANDS && activeEditTextHasNonEmptyText()
+        }
+    }
+
   private companion object {
+    val NON_EMPTY_TEXT_GUARDED_COMMANDS = setOf("previousMessage", "nextMessage")
     val PLAIN_COMMANDS =
       mapOf(
         KeyEvent.KEYCODE_DPAD_LEFT to "previousImage",
@@ -102,7 +124,13 @@ class T3KeyboardCommandsView(
     val CTRL_SHIFT_COMMANDS =
       mapOf(
         KeyEvent.KEYCODE_C to "copyThreadReference",
-        KeyEvent.KEYCODE_H to "cycleHost"
+        KeyEvent.KEYCODE_H to "cycleHost",
+        KeyEvent.KEYCODE_U to "jumpToLastRead"
+      )
+    val CTRL_ALT_COMMANDS =
+      mapOf(
+        KeyEvent.KEYCODE_DPAD_UP to "returnToOrigin",
+        KeyEvent.KEYCODE_DPAD_DOWN to "scrollToEnd"
       )
     val CTRL_COMMANDS =
       mapOf(

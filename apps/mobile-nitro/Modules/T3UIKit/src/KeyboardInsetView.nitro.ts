@@ -4,6 +4,22 @@ import type { View } from "nitro-ui-renderer/hybrids";
 export * from "#nitro/KeyboardInsetView";
 
 /**
+ * Bucketed viewport & visible-row scroll snapshot emitted only when discrete state or 5% intra-row
+ * progress changes (never per-pixel).
+ */
+export interface KeyboardInsetScrollState {
+  readonly atStart: boolean;
+  readonly atEnd: boolean;
+  readonly overflows: boolean;
+  readonly userScrolled: boolean;
+  readonly topVisibleKey: string;
+  readonly topVisibleIndex: number;
+  readonly topVisibleFrom: number;
+  readonly visibleStartIndex: number;
+  readonly visibleEndIndex: number;
+}
+
+/**
  * Keeps a screen clear of the keyboard in UIKit's layout pass on `keyboardLayoutGuide`, so it moves
  * with the keyboard's curve and interactive dismissal: the last child rides the keyboard, and the first
  * scroll view inside gains the overlap plus that child's height as inset. Lay out for no keyboard.
@@ -22,4 +38,13 @@ export declare class KeyboardInsetView extends View {
    * content placed part-way down the full height keeps that place in the space left. 0 leaves them.
    */
   contentRise: number;
+  /**
+   * Whether the standalone native scroll-to-end chevron is shown; false when the screen renders its
+   * own traversal pill bar.
+   */
+  showsNativeScrollToEnd: boolean;
+
+  scrollToEnd(animated: boolean): void;
+  scrollToItem(index: number, key: string, from: number, animated: boolean): void;
+  setOnScrollStateChange(listener: ((state: KeyboardInsetScrollState) => void) | undefined): void;
 }

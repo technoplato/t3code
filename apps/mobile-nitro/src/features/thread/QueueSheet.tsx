@@ -429,13 +429,19 @@ export function QueuedPill(props: { readonly target: QueueTarget; readonly count
   const m = useMessages();
   if (props.count === 0) return null;
   return (
-    <View layout={{ alignItems: "center" }}>
-      <Pressable onPress={() => openQueueSheet(props.target)}>
+    <View layout={{ alignItems: "center", flexShrink: 1, minWidth: 0 }}>
+      <Pressable
+        onPress={() => openQueueSheet(props.target)}
+        layout={{ maxWidth: "100%", flexShrink: 1, minWidth: 0 }}
+      >
         <GlassSurface
           cornerRadius={22}
           interactive
           layout={{
             height: 44,
+            maxWidth: "100%",
+            flexShrink: 1,
+            minWidth: 0,
             flexDirection: "row",
             alignItems: "center",
             gap: 8,
@@ -444,7 +450,14 @@ export function QueuedPill(props: { readonly target: QueueTarget; readonly count
           }}
         >
           <Icon name="list.number" size={13} color={theme.foreground} />
-          <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+          <Text
+            fontSize={12}
+            fontWeight="medium"
+            color={theme.foreground}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            layout={{ flexShrink: 1 }}
+          >
             {m(
               msg`${plural({ count: props.count }, { other: part`${{ count: props.count }} queued` })}`,
             )}

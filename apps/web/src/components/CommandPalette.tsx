@@ -62,8 +62,10 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   AppWindowIcon,
+  ArrowDownToLineIcon,
   ArrowLeftIcon,
   BadgeCheckIcon,
+  BookmarkIcon,
   BotIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
@@ -98,6 +100,7 @@ import {
   SquarePenIcon,
   TerminalIcon,
   TextSearchIcon,
+  Undo2Icon,
   LayersIcon,
   UserPlusIcon,
   WorkflowIcon,
@@ -2180,6 +2183,46 @@ function OpenCommandPaletteDialog(props: {
       shortcutCommand: "chat.nextMessage",
       run: async () => {
         getDesktopChatControl()?.navigateMessage("next");
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:jump-to-last-read",
+      searchTerms: ["last read", "unread", "bookmark", "zoom", "jump", "catch up", "message"],
+      title: gt`Jump to last-read message`,
+      icon: <BookmarkIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "chat.jumpToLastRead",
+      run: async () => {
+        getDesktopChatControl()?.navigateMessage("lastRead");
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:return-to-origin",
+      searchTerms: [
+        "back to previous message",
+        "back to message",
+        "return",
+        "origin",
+        "came from",
+        "bounce",
+      ],
+      title: gt`Back to previous message`,
+      icon: <Undo2Icon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "chat.returnToOrigin",
+      run: async () => {
+        getDesktopChatControl()?.navigateMessage("origin");
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:scroll-to-end",
+      searchTerms: ["scroll to end", "bottom", "latest", "newest", "jump to bottom"],
+      title: gt`Scroll to end`,
+      icon: <ArrowDownToLineIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "chat.scrollToEnd",
+      run: async () => {
+        getDesktopChatControl()?.navigateMessage("bottom");
       },
     });
   }

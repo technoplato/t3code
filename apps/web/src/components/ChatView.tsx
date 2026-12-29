@@ -145,7 +145,10 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
-import { registerDesktopChatControl } from "../lib/desktopControlBridge";
+import {
+  registerDesktopChatControl,
+  type DesktopMessageNavigationDirection,
+} from "../lib/desktopControlBridge";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
@@ -409,8 +412,15 @@ import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type {
   MessagesTimelineHistoryControls,
+  TimelineTraversalNavigation,
   TimelineTurnNavigation,
 } from "./chat/MessagesTimeline";
+import {
+  areThreadTraversalControlsEqual,
+  EMPTY_THREAD_TRAVERSAL_CONTROLS,
+  type ThreadTrailingEndAction,
+  type ThreadTraversalControls,
+} from "@t3tools/client-runtime/state/thread-traversal";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { CaptainRequests } from "./chat/CaptainRequests";
@@ -2906,7 +2916,9 @@ export default function ChatView(props: ChatViewProps) {
       updatedAt: currentEpochMs(),
     });
   };
+  const traversalNavigationRef = useRef<TimelineTraversalNavigation>(null);
   const anchorNewTurnWithScrollSync: typeof anchorNewTurn = (...args) => {
+    traversalNavigationRef.current?.recordUserSentMessage();
     recordSyncedScrollAtEnd();
     return anchorNewTurn(...args);
   };
@@ -3805,6 +3817,36 @@ export default function ChatView(props: ChatViewProps) {
 
   const rightPanelTabsRef = useRef<RightPanelTabsHandle>(null);
   const turnNavigationRef = useRef<TimelineTurnNavigation>(null);
+  const [traversalControlsState, setTraversalControlsState] = useState<{
+    readonly threadKey: string;
+    readonly controls: ThreadTraversalControls;
+  }>({
+    threadKey: displayedTimelineKey,
+    controls: EMPTY_THREAD_TRAVERSAL_CONTROLS,
+  });
+  const traversalControls =
+    traversalControlsState.threadKey === displayedTimelineKey
+      ? traversalControlsState.controls
+      : EMPTY_THREAD_TRAVERSAL_CONTROLS;
+  const handleTraversalControlsChangeStable = useStableCallback(
+    (controls: ThreadTraversalControls) => {
+      setTraversalControlsState((current) =>
+        current.threadKey === displayedTimelineKey &&
+        areThreadTraversalControlsEqual(current.controls, controls)
+          ? current
+          : { threadKey: displayedTimelineKey, controls },
+      );
+    },
+  );
+  const handleScrollToEndFromTraversalStable = useStableCallback(() => {
+    recordSyncedScrollAtEnd();
+    scrollToEnd(true);
+  });
+  const handleJumpToEndWithOriginStable = useStableCallback(() => {
+    traversalNavigationRef.current?.recordWillJumpToEnd();
+    recordSyncedScrollAtEnd();
+    scrollToEnd(true);
+  });
   const closeActiveRightPanelSurfaceStable = useStableCallback(() => {
     if (rightPanelTabsRef.current?.closeSelectedTabs()) return;
     if (activeRightPanelSurface) closeRightPanelSurface(activeRightPanelSurface);
@@ -3851,6 +3893,13 @@ export default function ChatView(props: ChatViewProps) {
       },
       "chat.previousMessage": () => navigateToAdjacentMessageStable("previous"),
       "chat.nextMessage": () => navigateToAdjacentMessageStable("next"),
+      "chat.jumpToLastRead": () => traversalNavigationRef.current?.jumpToLastRead() === true,
+      "chat.returnToOrigin": () => traversalNavigationRef.current?.returnToOrigin() === true,
+      "chat.scrollToEnd": () => {
+        if (!showScrollToBottom) return false;
+        handleJumpToEndWithOriginStable();
+        return true;
+      },
       "composer.cycleHost": ({ event }) => {
         if (!canChangeEnvironment) return false;
         if (event.repeat) return;
@@ -4187,10 +4236,16 @@ export default function ChatView(props: ChatViewProps) {
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const onComposerSendStable = useStableCallback(onSend);
   const desktopNavigateMessageStable = useStableCallback(
-    (direction: "previous" | "next" | "top" | "bottom", count: number = 1): boolean => {
+    (direction: DesktopMessageNavigationDirection, count: number = 1): boolean => {
       if (direction === "bottom") {
-        scrollToEnd(true);
+        handleJumpToEndWithOriginStable();
         return true;
+      }
+      if (direction === "lastRead") {
+        return traversalNavigationRef.current?.jumpToLastRead() ?? false;
+      }
+      if (direction === "origin") {
+        return traversalNavigationRef.current?.returnToOrigin() ?? false;
       }
       if (direction === "top") {
         const viewport = legendListRef.current?.getScrollableNode?.();
@@ -4532,19 +4587,15 @@ export default function ChatView(props: ChatViewProps) {
         message.inputIntent === "queued_turn" &&
         !serverProjection?.messages.some((committed) => committed.id === message.id),
     );
-  const navigableTimelineMessageCount = serverProjection
-    ? serverProjection.messages.reduce(
-        (count, message) => (message.role !== "system" ? count + 1 : count),
-        0,
-      )
-    : draftTimelineEntries.reduce(
-        (count, entry) =>
-          entry.kind === "message" && entry.message.role !== "system" ? count + 1 : count,
-        0,
-      );
-  const hasNavigableTimelineMessages =
-    navigableTimelineMessageCount >= 2 ||
-    (navigableTimelineMessageCount >= 1 && showScrollToBottom);
+  const overlayTrailingAction: ThreadTrailingEndAction = showScrollToBottom
+    ? "scroll-to-end"
+    : traversalControls.returnToOriginTarget !== null
+      ? "return-to-origin"
+      : null;
+  const showTimelineTraversalOverlay =
+    traversalControls.lastReadTarget !== null ||
+    traversalControls.showStepButtons ||
+    overlayTrailingAction !== null;
   const threadOwesWorkStable = useStableCallback(
     () => hasQueuedTurns || backgroundWorkHoldsCompletion(pendingBackgroundTasks),
   );
@@ -4919,6 +4970,9 @@ export default function ChatView(props: ChatViewProps) {
               <ThreadWorkspaceMutationIdProvider workspace={threadWorkspace}>
                 <ThreadTimeline
                   turnNavigationRef={turnNavigationRef}
+                  traversalNavigationRef={traversalNavigationRef}
+                  onTraversalControlsChange={handleTraversalControlsChangeStable}
+                  onRequestScrollToEnd={handleScrollToEndFromTraversalStable}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
                   respondingRequestIds={respondingRequestIds}
@@ -5047,17 +5101,35 @@ export default function ChatView(props: ChatViewProps) {
               {!isThreadFindActive &&
                 !isDraftHeroState &&
                 !threadDetailLoading &&
-                (showScrollToBottom || hasNavigableTimelineMessages) && (
+                showTimelineTraversalOverlay && (
                   <ScrollToEndButton
                     bottom={scrollToEndClearance + 4}
                     showScrollToEnd={showScrollToBottom}
+                    trailingAction={overlayTrailingAction}
                     summary={scrollToEndSummary}
-                    onScrollToEnd={() => {
-                      recordSyncedScrollAtEnd();
-                      scrollToEnd(true);
+                    onScrollToEnd={handleJumpToEndWithOriginStable}
+                    scrollToEndShortcutLabel={shortcutLabelForCommand(
+                      keybindings,
+                      "chat.scrollToEnd",
+                    )}
+                    showLastRead={traversalControls.lastReadTarget !== null}
+                    onJumpToLastRead={() => {
+                      traversalNavigationRef.current?.jumpToLastRead();
                     }}
-                    showMessageNavigation={hasNavigableTimelineMessages}
-                    canStepNext={showScrollToBottom}
+                    lastReadShortcutLabel={shortcutLabelForCommand(
+                      keybindings,
+                      "chat.jumpToLastRead",
+                    )}
+                    onReturnToOrigin={() => {
+                      traversalNavigationRef.current?.returnToOrigin();
+                    }}
+                    returnToOriginShortcutLabel={shortcutLabelForCommand(
+                      keybindings,
+                      "chat.returnToOrigin",
+                    )}
+                    showMessageNavigation={traversalControls.showStepButtons}
+                    canStepPrevious={traversalControls.canStepPrevious}
+                    canStepNext={traversalControls.canStepNext || showScrollToBottom}
                     previousShortcutLabel={shortcutLabelForCommand(
                       keybindings,
                       "chat.previousMessage",

@@ -142,11 +142,26 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   {
     key: "mod+arrowup",
     command: "chat.previousMessage",
-    when: "!terminalFocus && !previewFocus && !modelPickerOpen && (!editableFocus || composerFocus)",
+    when: "!terminalFocus && !previewFocus && !modelPickerOpen && (!editableFocus || (composerFocus && composerEmpty))",
   },
   {
     key: "mod+arrowdown",
     command: "chat.nextMessage",
+    when: "!terminalFocus && !previewFocus && !modelPickerOpen && (!editableFocus || (composerFocus && composerEmpty))",
+  },
+  {
+    key: "mod+shift+u",
+    command: "chat.jumpToLastRead",
+    when: "!terminalFocus && !previewFocus && !modelPickerOpen && (!editableFocus || composerFocus)",
+  },
+  {
+    key: "mod+alt+arrowup",
+    command: "chat.returnToOrigin",
+    when: "!terminalFocus && !previewFocus && !modelPickerOpen && (!editableFocus || composerFocus)",
+  },
+  {
+    key: "mod+alt+arrowdown",
+    command: "chat.scrollToEnd",
     when: "!terminalFocus && !previewFocus && !modelPickerOpen && (!editableFocus || composerFocus)",
   },
   { key: "mod+shift+m", command: "modelPicker.toggle", when: "!terminalFocus" },

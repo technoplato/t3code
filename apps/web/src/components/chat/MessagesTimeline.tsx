@@ -40,6 +40,20 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
+import { type MeasuredViewRow, visibleViewItems } from "@t3tools/client-runtime/client-view";
+import {
+  areThreadTraversalControlsEqual,
+  collectTraversableThreadItems,
+  createInitialThreadTraversalState,
+  deriveThreadTraversalControls,
+  EMPTY_THREAD_TRAVERSAL_CONTROLS,
+  latestTraversableActivityMs,
+  resolveRawThreadLastReadTarget,
+  transitionThreadTraversalState,
+  type ThreadTraversalControls,
+  type ThreadTraversalItemAnchor,
+  type ThreadTraversalState,
+} from "@t3tools/client-runtime/state/thread-traversal";
 import {
   resolveThreadOpeningTarget,
   THREAD_SCROLL_SYNC_DEBOUNCE_MS,
@@ -119,6 +133,7 @@ import {
   resolveDisclosureRevealScrollDelta,
   type RememberedTimelinePosition,
   rememberTimelinePosition,
+  timelineContentOverflowsViewport,
 } from "./timelineScrollAnchoring";
 import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
@@ -148,6 +163,7 @@ import { type ThreadFindMatch } from "./threadFind";
 import {
   messageJumpRowIndex,
   pendingThreadMessageJump,
+  requestThreadMessageJump,
   subscribeThreadMessageJump,
 } from "./threadMessageJump";
 import { useTimelineMessageJump } from "./useTimelineMessageJump";
@@ -241,6 +257,24 @@ import {
 
 function currentEpochMs(): number {
   return Date.now();
+}
+
+function readVisibleTraversalViewItems(scrollNode: HTMLElement, bottomInsetPx: number) {
+  const rect = scrollNode.getBoundingClientRect();
+  const effectiveBottom = Math.max(rect.top + 1, rect.bottom - Math.max(0, bottomInsetPx));
+  const measuredRows: MeasuredViewRow[] = [];
+  for (const row of scrollNode.querySelectorAll<HTMLElement>("[data-view-item-id]")) {
+    const id = row.dataset.viewItemId;
+    if (!id) continue;
+    const bounds = row.getBoundingClientRect();
+    measuredRows.push({
+      id,
+      kind: row.dataset.viewItemKind,
+      top: bounds.top,
+      bottom: bounds.bottom,
+    });
+  }
+  return visibleViewItems({ top: rect.top, bottom: effectiveBottom }, measuredRows);
 }
 
 function extractAssistantTimelineMessages(
@@ -473,11 +507,25 @@ interface MessagesTimelineProps {
   /** Cross-device synced scroll position snapshotted when this thread opened. */
   openingSavedScrollPosition?: ThreadScrollPositionEntry | null;
   turnNavigationRef?: Ref<TimelineTurnNavigation>;
+  traversalNavigationRef?: Ref<TimelineTraversalNavigation>;
+  onTraversalControlsChange?: (controls: ThreadTraversalControls) => void;
+  onRequestScrollToEnd?: () => void;
 }
 
 export interface TimelineTurnNavigation {
   /** Jumps like the minimap arrows; false when there is no turn that way. */
   step(direction: "previous" | "next"): boolean;
+}
+
+export interface TimelineTraversalNavigation {
+  /** Jumps to the pre-visit or mid-session last-read message (or begins paging earlier history). */
+  jumpToLastRead(): boolean;
+  /** Bounces back to the origin anchor captured before jumping to end or last-read (`cd -`). */
+  returnToOrigin(): boolean;
+  /** Captures the current viewport message + intra-message `from` right before scrolling to end. */
+  recordWillJumpToEnd(): void;
+  /** Clears unread watermark and origin anchor when the user sends a message. */
+  recordUserSentMessage(): void;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -540,6 +588,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   activeFindMatch = null,
   findNavigationId = 0,
   turnNavigationRef,
+  traversalNavigationRef,
+  onTraversalControlsChange,
+  onRequestScrollToEnd,
   latestRun,
   announcedRun = null,
   detailBehindShell = false,
@@ -2010,6 +2061,211 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
   const dispatchHistoryAutoLoadStable = useStableCallback(dispatchHistoryAutoLoad);
 
+  const historyHasMore = historyControls?.hasMoreHistory ?? false;
+  const historyLoading = historyControls?.loading ?? false;
+  const historyError = historyControls?.error ?? null;
+
+  const traversalWindowViewingRef = useRef(true);
+  const traversalRuntimeRef = useRef<{
+    identity: string;
+    state: ThreadTraversalState;
+    controls: ThreadTraversalControls;
+    userGestureActive: boolean;
+    suppressUserScrollUntilMs: number;
+    requestedPaginationHeadId: string | null;
+    wasHistoryLoading: boolean;
+  } | null>(null);
+  const ensureTraversalRuntime = () => {
+    let runtime = traversalRuntimeRef.current;
+    if (runtime === null || runtime.identity !== listIdentityKey) {
+      runtime = {
+        identity: listIdentityKey,
+        state: createInitialThreadTraversalState({
+          preVisitLastVisitedAt: openingLastVisitedAt,
+          savedScrollPosition: openingSavedScrollPosition,
+          viewing: traversalWindowViewingRef.current,
+        }),
+        controls: EMPTY_THREAD_TRAVERSAL_CONTROLS,
+        userGestureActive: false,
+        suppressUserScrollUntilMs: 0,
+        requestedPaginationHeadId: null,
+        wasHistoryLoading: false,
+      };
+      traversalRuntimeRef.current = runtime;
+    } else if (
+      runtime.state.unreadWatermarkMs === null &&
+      runtime.state.initialSavedAnchor === null &&
+      (openingLastVisitedAt != null || openingSavedScrollPosition !== null)
+    ) {
+      runtime.state = transitionThreadTraversalState(runtime.state, {
+        type: "capturePreVisit",
+        preVisitLastVisitedAt: openingLastVisitedAt,
+        savedScrollPosition: openingSavedScrollPosition,
+      });
+    }
+    return runtime;
+  };
+  const readCurrentTraversalAnchor = (): {
+    readonly anchor: ThreadTraversalItemAnchor | null;
+    readonly isAtEnd: boolean;
+  } => {
+    const scrollNode = listRef.current?.getScrollableNode?.() ?? timelineScrollNode;
+    const listState = listRef.current?.getState?.();
+    const rawIsAtEnd = listState ? resolveTimelineIsAtEnd(listState) : undefined;
+    const isAtEnd = (liveFollowEnabled && isWorking && !anchoredEndSpace) || (rawIsAtEnd ?? true);
+    if (!scrollNode) {
+      return { anchor: null, isAtEnd };
+    }
+    const bottomInsetPx = anchoredEndSpace ? 0 : contentInsetEndAdjustment;
+    const viewItems = readVisibleTraversalViewItems(scrollNode, bottomInsetPx);
+    const messageItem = viewItems.find(
+      (item) => item.kind === "user" || item.kind === "assistant" || item.kind === "sent-message",
+    );
+    if (messageItem) {
+      return {
+        anchor: { itemId: messageItem.id, from: messageItem.from },
+        isAtEnd,
+      };
+    }
+    const fallbackViewAnchor = threadScrollAnchorFromViewItems(viewItems);
+    if (fallbackViewAnchor) {
+      return { anchor: fallbackViewAnchor, isAtEnd };
+    }
+    if (listState) {
+      const scroll = resolveTimelineContentScroll(listState, scrollNode);
+      const visibleRange = resolveTimelineMinimapVisibleRange({ ...listState, scroll });
+      if (visibleRange.start !== null) {
+        for (let index = visibleRange.start; index >= 0; index -= 1) {
+          const row = rows[index];
+          const viewItem = row ? timelineRowViewItem(row) : null;
+          if (viewItem) {
+            return { anchor: { itemId: viewItem.id, from: 0 }, isAtEnd };
+          }
+        }
+      }
+    }
+    return { anchor: null, isAtEnd };
+  };
+  const syncTraversalControls = useStableCallback(
+    (options?: { readonly userScrolled?: boolean; readonly trigger?: unknown }) => {
+      void options?.trigger;
+      const runtime = ensureTraversalRuntime();
+      const scrollNode = listRef.current?.getScrollableNode?.() ?? timelineScrollNode;
+      const listState = listRef.current?.getState?.();
+      const traversableItems = collectTraversableThreadItems(timelineEntries);
+      const latestActivityMs = latestTraversableActivityMs(
+        traversableItems,
+        latestRun?.completedAt ?? latestRun?.startedAt ?? null,
+      );
+      const layoutReady =
+        !restoringThreadPosition &&
+        scrollNode !== null &&
+        listState !== undefined &&
+        listState.data === rows;
+
+      const bottomInsetPx = anchoredEndSpace ? 0 : contentInsetEndAdjustment;
+      const viewItems =
+        layoutReady && scrollNode !== null
+          ? readVisibleTraversalViewItems(scrollNode, bottomInsetPx)
+          : [];
+      const visibleItemIds = new Set(viewItems.map((item) => item.id));
+      const rawIsAtEnd = layoutReady ? resolveTimelineIsAtEnd(listState) : undefined;
+      const isAtEnd =
+        !layoutReady ||
+        (liveFollowEnabled && isWorking && !anchoredEndSpace) ||
+        (rawIsAtEnd ?? true);
+      const isAtStart = !layoutReady || scrollNode === null || scrollNode.scrollTop <= 2;
+      const contentOverflowsViewport =
+        layoutReady &&
+        (anchoredEndSpace !== undefined
+          ? timelineContentOverflowsViewport(listState, {
+              composerInset: contentInsetEndAdjustment,
+              anchorOffset: CHAT_TIMELINE_ANCHOR_OFFSET,
+            })
+          : scrollNode !== null && scrollNode.scrollHeight - scrollNode.clientHeight > 2);
+
+      if (layoutReady) {
+        runtime.state = transitionThreadTraversalState(runtime.state, {
+          type: "syncViewport",
+          isAtEnd,
+          latestActivityMs,
+          visibleItemIds,
+          viewing: traversalWindowViewingRef.current,
+        });
+        if (
+          options?.userScrolled === true &&
+          runtime.userGestureActive &&
+          performance.now() >= runtime.suppressUserScrollUntilMs &&
+          activeJump === null &&
+          !citationPositioning
+        ) {
+          runtime.state = transitionThreadTraversalState(runtime.state, {
+            type: "userScrolled",
+            visibleItemIds,
+            isAtEnd,
+          });
+        }
+      }
+
+      const wasLoading = runtime.wasHistoryLoading;
+      runtime.wasHistoryLoading = historyLoading;
+      if (!runtime.state.pendingLastReadPagination) {
+        runtime.requestedPaginationHeadId = null;
+      } else if (!historyLoading) {
+        const currentHeadId = rows[0]?.id ?? "__empty__";
+        const rawTarget = resolveRawThreadLastReadTarget({
+          state: runtime.state,
+          traversableItems,
+          hasMoreHistory: historyHasMore,
+        });
+        if (rawTarget?.kind === "item") {
+          runtime.requestedPaginationHeadId = null;
+          runtime.state = transitionThreadTraversalState(runtime.state, {
+            type: "didResolveLastReadPagination",
+          });
+          runtime.userGestureActive = false;
+          requestThreadMessageJump(
+            routeThreadKey,
+            MessageId.make(rawTarget.itemId),
+            rawTarget.from > 0 ? rawTarget.from : null,
+          );
+        } else if (
+          rawTarget?.kind === "before-loaded-history" &&
+          historyHasMore &&
+          historyError === null &&
+          historyControls !== undefined &&
+          !(wasLoading && currentHeadId === runtime.requestedPaginationHeadId)
+        ) {
+          if (currentHeadId !== runtime.requestedPaginationHeadId) {
+            runtime.requestedPaginationHeadId = currentHeadId;
+            historyControls.onLoadEarlier();
+          }
+        } else {
+          runtime.requestedPaginationHeadId = null;
+          runtime.state = transitionThreadTraversalState(runtime.state, {
+            type: "cancelLastReadPagination",
+          });
+        }
+      }
+
+      const nextControls = layoutReady
+        ? deriveThreadTraversalControls({
+            state: runtime.state,
+            traversableItems,
+            visibleItemIds,
+            isAtStart,
+            isAtEnd,
+            contentOverflowsViewport,
+            hasMoreHistory: historyHasMore,
+          })
+        : EMPTY_THREAD_TRAVERSAL_CONTROLS;
+
+      if (!areThreadTraversalControlsEqual(runtime.controls, nextControls)) {
+        runtime.controls = nextControls;
+        onTraversalControlsChange?.(nextControls);
+      }
+    },
+  );
   const handleScroll = () => {
     if (restoringThreadPosition || listRef.current?.getState?.().data !== rows) return;
     const isAtEnd = rememberPosition(liveFollowEnabled && !anchoredEndSpace);
@@ -2023,11 +2279,166 @@ const ConversationTimeline = memo(function ConversationTimeline({
     if (historyControls !== undefined || historyAutoLoadRef.current.phase !== "idle") {
       dispatchHistoryAutoLoad("scroll");
     }
+    syncTraversalControls({ userScrolled: true });
   };
   const handleScrollStable = useStableCallback(handleScroll);
-  const historyHasMore = historyControls?.hasMoreHistory ?? false;
-  const historyLoading = historyControls?.loading ?? false;
-  const historyError = historyControls?.error ?? null;
+  const jumpToLastReadStable = useStableCallback((): boolean => {
+    const runtime = ensureTraversalRuntime();
+    const traversableItems = collectTraversableThreadItems(timelineEntries);
+    const target =
+      runtime.controls.lastReadTarget ??
+      resolveRawThreadLastReadTarget({
+        state: runtime.state,
+        traversableItems,
+        hasMoreHistory: historyHasMore,
+      });
+    if (target === null) return false;
+    const { anchor, isAtEnd } = readCurrentTraversalAnchor();
+    runtime.userGestureActive = false;
+    if (target.kind === "before-loaded-history") {
+      if (!historyHasMore || !historyControls) return false;
+      runtime.requestedPaginationHeadId = null;
+      runtime.state = transitionThreadTraversalState(runtime.state, {
+        type: "willJumpToLastRead",
+        currentAnchor: anchor,
+        isAtEnd,
+        requiresPagination: true,
+      });
+      navigateTimeline();
+      syncTraversalControls();
+      return true;
+    }
+    runtime.state = transitionThreadTraversalState(runtime.state, {
+      type: "willJumpToLastRead",
+      currentAnchor: anchor,
+      isAtEnd,
+      requiresPagination: false,
+    });
+    requestThreadMessageJump(
+      routeThreadKey,
+      MessageId.make(target.itemId),
+      target.from > 0 ? target.from : null,
+    );
+    syncTraversalControls();
+    return true;
+  });
+  const returnToOriginStable = useStableCallback((): boolean => {
+    const runtime = ensureTraversalRuntime();
+    const origin = runtime.state.originAnchor;
+    if (origin === null) return false;
+    const { anchor, isAtEnd } = readCurrentTraversalAnchor();
+    runtime.userGestureActive = false;
+    runtime.state = transitionThreadTraversalState(runtime.state, {
+      type: "willReturnToOrigin",
+      currentAnchor: anchor,
+      isAtEnd,
+    });
+    if (origin.kind === "end") {
+      if (onRequestScrollToEnd) {
+        onRequestScrollToEnd();
+      } else {
+        void listRef.current?.scrollToEnd?.({ animated: false });
+      }
+      syncTraversalControls();
+      return true;
+    }
+    requestThreadMessageJump(
+      routeThreadKey,
+      MessageId.make(origin.itemId),
+      origin.from > 0 ? origin.from : null,
+    );
+    syncTraversalControls();
+    return true;
+  });
+  const recordWillJumpToEndStable = useStableCallback((): void => {
+    const runtime = ensureTraversalRuntime();
+    const { anchor, isAtEnd } = readCurrentTraversalAnchor();
+    runtime.userGestureActive = false;
+    runtime.suppressUserScrollUntilMs = performance.now() + 250;
+    runtime.state = transitionThreadTraversalState(runtime.state, {
+      type: "willJumpToEnd",
+      currentAnchor: anchor,
+      isAtEnd,
+    });
+    syncTraversalControls();
+  });
+  const recordUserSentMessageStable = useStableCallback((): void => {
+    const runtime = ensureTraversalRuntime();
+    runtime.userGestureActive = false;
+    runtime.state = transitionThreadTraversalState(runtime.state, {
+      type: "userSentMessage",
+    });
+    syncTraversalControls();
+  });
+  useImperativeHandle(traversalNavigationRef, () => ({
+    jumpToLastRead: jumpToLastReadStable,
+    returnToOrigin: returnToOriginStable,
+    recordWillJumpToEnd: recordWillJumpToEndStable,
+    recordUserSentMessage: recordUserSentMessageStable,
+  }));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks owning window focus and visibility so refocus updates the unread traversal watermark
+  useEffect(() => {
+    const doc = timelineScrollNode?.ownerDocument ?? document;
+    const ownerView = doc.defaultView ?? window;
+    traversalWindowViewingRef.current = doc.visibilityState === "visible";
+    const handleFocus = () => {
+      traversalWindowViewingRef.current = doc.visibilityState === "visible";
+      syncTraversalControls();
+    };
+    const handleBlur = () => {
+      traversalWindowViewingRef.current = false;
+      syncTraversalControls();
+    };
+    const handleVisibilityChange = () => {
+      traversalWindowViewingRef.current = doc.visibilityState === "visible";
+      syncTraversalControls();
+    };
+    ownerView.addEventListener("focus", handleFocus);
+    ownerView.addEventListener("blur", handleBlur);
+    doc.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      ownerView.removeEventListener("focus", handleFocus);
+      ownerView.removeEventListener("blur", handleBlur);
+      doc.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [syncTraversalControls, timelineScrollNode]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reconciles traversal controls when thread identity, pre-visit watermarks, entries, or layout change
+  useLayoutEffect(() => {
+    syncTraversalControls({
+      trigger: [
+        anchoredEndSpace,
+        contentInsetEndAdjustment,
+        historyError,
+        historyHasMore,
+        historyLoading,
+        isWorking,
+        listIdentityKey,
+        liveFollowEnabled,
+        openingLastVisitedAt,
+        openingSavedScrollPosition,
+        restoringThreadPosition,
+        rows,
+        timelineEntries,
+        timelineScrollNode,
+      ],
+    });
+  }, [
+    anchoredEndSpace,
+    contentInsetEndAdjustment,
+    historyError,
+    historyHasMore,
+    historyLoading,
+    isWorking,
+    listIdentityKey,
+    liveFollowEnabled,
+    openingLastVisitedAt,
+    openingSavedScrollPosition,
+    restoringThreadPosition,
+    rows,
+    syncTraversalControls,
+    timelineEntries,
+    timelineScrollNode,
+  ]);
   const firstHistoryRow = rows[0];
   const historyLeadingItemId =
     firstHistoryRow === undefined
@@ -2217,6 +2628,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const handleItemSizeChanged = useStableCallback(() => {
     scheduleMinimapRefresh();
+    syncTraversalControls();
     if (layoutResizedRef.current) pinEndOnResize();
   });
   const observeLaneWidth = (lane: HTMLDivElement | null) => {
@@ -2474,6 +2886,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? preserveReadingPosition(scrollNode, shouldPreserveReadingPosition)
       : undefined;
     const stopListeningToViewportNavigation = viewport?.subscribe((navigation) => {
+      if (traversalRuntimeRef.current !== null) {
+        if (
+          navigation.source === "wheel" &&
+          performance.now() < traversalRuntimeRef.current.suppressUserScrollUntilMs
+        ) {
+          traversalRuntimeRef.current.userGestureActive = false;
+        } else {
+          traversalRuntimeRef.current.userGestureActive = navigation.source !== "command";
+        }
+      }
       if (
         (navigation.source === "wheel" || navigation.source === "key") &&
         navigation.direction === "up" &&

@@ -146,6 +146,17 @@ describe("threadMessageStepCandidates", () => {
 const ABOVE_YOU_2 = 900;
 
 describe("createThreadMessageStepper", () => {
+  it("steps upward with ^ directly from the bottom (isAtEnd === true) while v is inert at end", () => {
+    const { stepper, scrolls } = fakeList(10_000, { maxTop: 10_000 });
+    expect(stepper.step("next")).toEqual({ kind: "none" });
+    expect(stepper.step("previous")).toEqual({
+      kind: "row",
+      earlierCount: 4,
+      rowId: "reply-2",
+    });
+    expect(scrolls).toEqual([{ key: "reply-2", viewPosition: 0, viewOffset: 16, animated: false }]);
+  });
+
   it("lands the start of the last, long response under the bar, not its end", () => {
     // Reading deep inside reply-2, whose start is far above the screen.
     const { stepper, scrolls } = fakeList(3000);

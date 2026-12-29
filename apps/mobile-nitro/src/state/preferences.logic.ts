@@ -18,6 +18,8 @@ import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import {
   LimitAccountsView,
   SidebarProjectGroupingMode,
+  ThreadScrollPositionEntry,
+  ThreadScrollPositions,
   ToolCallVisibility,
 } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
@@ -326,6 +328,8 @@ const Preferences = Schema.Struct({
   /** Synced Usage -> Limits account sort, filters, and card ordering. */
   usageLimitAccounts: Schema.NullOr(LimitAccountsView),
   usageLimitAccountsUpdatedAt: Schema.Number,
+  /** Cross-device remembered scroll positions per thread (LWW by `updatedAt`). */
+  threadScrollPositions: ThreadScrollPositions,
 });
 export type Preferences = typeof Preferences.Type;
 
@@ -392,6 +396,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   usageLimitsShowUsed: false,
   usageLimitAccounts: null,
   usageLimitAccountsUpdatedAt: 0,
+  threadScrollPositions: [],
 };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -685,6 +690,10 @@ export function decodePreferences(raw: string | undefined): Preferences {
       Number.isFinite(record.usageLimitAccountsUpdatedAt)
         ? record.usageLimitAccountsUpdatedAt
         : DEFAULT_PREFERENCES.usageLimitAccountsUpdatedAt,
+    threadScrollPositions:
+      Array.isArray(record.threadScrollPositions) && record.threadScrollPositions.length > 0
+        ? record.threadScrollPositions.filter(cachedSchemaIs(ThreadScrollPositionEntry))
+        : DEFAULT_PREFERENCES.threadScrollPositions,
   };
 }
 

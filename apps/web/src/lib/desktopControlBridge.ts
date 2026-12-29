@@ -1,6 +1,12 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
-export type DesktopMessageNavigationDirection = "previous" | "next" | "top" | "bottom";
+export type DesktopMessageNavigationDirection =
+  | "previous"
+  | "next"
+  | "top"
+  | "bottom"
+  | "lastRead"
+  | "origin";
 export type DesktopTimelineScrollDirection = "up" | "down" | "top" | "bottom";
 
 export interface DesktopChatControlHandle {

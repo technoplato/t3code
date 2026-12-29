@@ -67,6 +67,11 @@ public final class T3HardwareKeyboardManager {
     add("toggleSidebar", "\\", .command, "Toggle Sidebar")
     add("toggleInspector", "i", [.command, .alternate], "Toggle Inspector")
     add("cycleHost", "h", [.command, .shift], "Next Machine")
+    add("previousMessage", UIKeyCommand.inputUpArrow, .command, "Previous Message")
+    add("nextMessage", UIKeyCommand.inputDownArrow, .command, "Next Message")
+    add("jumpToLastRead", "u", [.command, .shift], "Jump to Last-Read Message")
+    add("returnToOrigin", UIKeyCommand.inputUpArrow, [.command, .alternate], "Back to Previous Message")
+    add("scrollToEnd", UIKeyCommand.inputDownArrow, [.command, .alternate], "Scroll to End")
     for index in 1...9 {
       add("thread.jump.\(index)", String(index), .command, "Go to Thread \(index)")
     }
@@ -83,8 +88,13 @@ public final class T3HardwareKeyboardManager {
       activeFirstResponder() is UITextInput {
       return false
     }
+    if id == "previousMessage" || id == "nextMessage",
+      activeTextInputHasNonEmptyText() {
+      return false
+    }
     if id == "commandPalette" || id == "paletteNext" || id == "palettePrevious"
-      || id == "paletteSubmit" || id == "paletteDismiss",
+      || id == "paletteSubmit" || id == "paletteDismiss" || id == "jumpToLastRead"
+      || id == "returnToOrigin" || id == "scrollToEnd",
       let input = activeFirstResponder() as? UITextInput,
       input.markedTextRange != nil {
       return false
@@ -110,6 +120,17 @@ public final class T3HardwareKeyboardManager {
       .flatMap(\.windows)
       .first(where: \.isKeyWindow)
     return window?.t3FirstResponder
+  }
+
+  private func activeTextInputHasNonEmptyText() -> Bool {
+    guard let input = activeFirstResponder() as? UITextInput else { return false }
+    if input.markedTextRange != nil || input.hasText { return true }
+    if let range = input.textRange(from: input.beginningOfDocument, to: input.endOfDocument),
+       let text = input.text(in: range),
+       !text.isEmpty {
+      return true
+    }
+    return false
   }
 }
 

@@ -54,6 +54,11 @@ const SIDE_CHAT_PANE_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
 /** A side chat's own commands, run from anywhere in its pane. */
 const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "chat.find",
+  "chat.previousMessage",
+  "chat.nextMessage",
+  "chat.jumpToLastRead",
+  "chat.returnToOrigin",
+  "chat.scrollToEnd",
   "thread.copyReference",
   "thread.toggleRead",
   "thread.steerQueuedMessage",

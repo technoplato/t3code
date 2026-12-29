@@ -1,4 +1,5 @@
 import type { SubagentPillSegment } from "@t3tools/client-runtime/state/thread-subagents";
+import type { ThreadTrailingEndAction } from "@t3tools/client-runtime/state/thread-traversal";
 import { GlassContainer, GlassView } from "expo-glass-effect";
 import { part, plural, useGT } from "gt-react-native";
 import * as Haptics from "expo-haptics";
@@ -21,7 +22,7 @@ import { withUniwind } from "uniwind";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
-import { SymbolView } from "../../components/ui/AppSymbol";
+import { SymbolView, type AppSymbolViewProps } from "../../components/ui/AppSymbol";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { HoverEffect } from "../../components/ui/HoverEffect";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
@@ -44,7 +45,9 @@ import {
 import { ShimmeringWorkContent } from "./thread-work-log";
 
 const METRICS = resolveFloatingWorkingControlMetrics(IS_RUNNING_ON_VISION);
-const GLASS_MERGE_SPACING = 12;
+// Keep GlassContainer spacing strictly smaller than the 8pt navGroupGap so adjacent Liquid Glass
+// capsules and circles share one sampling region without merging into a single blob at rest.
+const GLASS_MERGE_SPACING = 6;
 const CONTROL_ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
 const CONTROL_EXITING = FadeOut.duration(120).reduceMotion(ReduceMotion.System);
 const CONTROL_TIMING = {
@@ -65,10 +68,12 @@ const MESSAGE_STEP_HAPTICS = {
 };
 const LABEL_ENTERING = FadeIn.duration(160).delay(80).reduceMotion(ReduceMotion.System);
 const LABEL_EXITING = FadeOut.duration(100).reduceMotion(ReduceMotion.System);
+const LAST_READ_ICON = "bookmark.fill" as const;
 const SCROLL_TO_END_ICON = {
   ios: "arrow.down.to.line",
   android: "keyboard_arrow_down",
 } as const;
+const RETURN_TO_ORIGIN_ICON = "arrow.uturn.backward" as const;
 
 // Expo reapplies glass after layout or reattachment, restoring material UIKit can lose behind visible labels.
 const UniwindGlassView = withUniwind(GlassView, {
@@ -92,9 +97,16 @@ export function FloatingWorkingControl(props: {
   readonly extensionStatus?: { readonly label: string; readonly onPress: () => void } | null;
   readonly devicePreview: { readonly count: number; readonly onPress: () => void } | null;
   readonly browserPreview: { readonly count: number; readonly onPress: () => void } | null;
+  readonly showLastRead?: boolean;
+  readonly onJumpToLastRead?: () => void;
+  readonly showStepButtons?: boolean;
+  readonly canStepPrevious?: boolean;
+  readonly canStepNext?: boolean;
+  readonly trailingAction?: ThreadTrailingEndAction;
   readonly showScrollToEnd: boolean;
   readonly onScrollToEnd: () => void;
-  /** Steps the feed between messages; its buttons show with the scroll button. */
+  readonly onReturnToOrigin?: () => void;
+  /** Steps the feed between messages; stays mounted on scrollable threads even at the bottom. */
   readonly onStepMessage?: (
     direction: ThreadMessageStepDirection,
     request?: ThreadMessageStepRequest,
@@ -137,10 +149,28 @@ export function FloatingWorkingControl(props: {
   const onSettleMessageStep = props.onSettleMessageStep ?? NO_SETTLE;
   const agents = props.agents;
   const hasAgents = agents !== null;
-  const { reservedWidth, controlSeparation } = resolveFloatingWorkingControlHorizontalLayout({
+
+  const showLastRead = props.showLastRead === true && props.onJumpToLastRead !== undefined;
+  const trailingAction: ThreadTrailingEndAction =
+    props.trailingAction !== undefined
+      ? props.trailingAction
+      : props.showScrollToEnd
+        ? "scroll-to-end"
+        : null;
+  const showTrailingButton =
+    trailingAction === "scroll-to-end" ||
+    (trailingAction === "return-to-origin" && props.onReturnToOrigin !== undefined);
+  const showStepButtons =
+    onStepMessage !== undefined && (props.showStepButtons ?? showTrailingButton);
+  const canStepPrevious = props.canStepPrevious ?? showStepButtons;
+  const canStepNext = props.canStepNext ?? trailingAction === "scroll-to-end";
+  const hasNavControls = showLastRead || showStepButtons || showTrailingButton;
+
+  const { reservedWidth } = resolveFloatingWorkingControlHorizontalLayout({
     metrics: METRICS,
-    showScrollToEnd: props.showScrollToEnd,
-    hasStepButtons: onStepMessage !== undefined,
+    showLastRead,
+    showStepButtons,
+    showTrailingButton,
   });
   const availableLabelWidth = Math.max(
     0,
@@ -155,12 +185,6 @@ export function FloatingWorkingControl(props: {
     0,
     availableLabelWidth - (extensionStatus === null ? 0 : extensionWidth),
   );
-  const separationProgress = useSharedValue(props.showScrollToEnd ? 1 : 0);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animates the Reanimated separation value when scroll-to-end visibility changes
-  useEffect(() => {
-    separationProgress.set(withTiming(props.showScrollToEnd ? 1 : 0, CONTROL_TIMING));
-  }, [props.showScrollToEnd, separationProgress]);
 
   const lift = props.lift;
   const inFlow = props.positioned === "in-flow";
@@ -169,12 +193,6 @@ export function FloatingWorkingControl(props: {
       ? { marginBottom: METRICS.bottomGap + (lift?.value ?? 0) }
       : { transform: [{ translateY: -(lift?.value ?? 0) }] },
   );
-  const arrowTransformStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: -controlSeparation * (1 - separationProgress.value) }],
-  }));
-  const arrowContentStyle = useAnimatedStyle(() => ({
-    opacity: separationProgress.value,
-  }));
 
   // Animate an in-flow sizer for native glass layout. Measure labels at fixed width to avoid repeated animation retargeting.
   const capsuleWidth = useSharedValue<number | null>(null);
@@ -197,16 +215,13 @@ export function FloatingWorkingControl(props: {
       capsuleWidth.set(null);
     }
   }, [capsuleWidth, hasStatus]);
-  const capsuleStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: controlSeparation * (1 - separationProgress.value) }],
-  }));
   const capsuleSizerStyle = useAnimatedStyle(() => ({
     width: capsuleWidth.value ?? 0,
   }));
 
-  // Pressing "Scroll to end" hides it, so it must act on release, not press-in: React Native's
-  // responder stays on a view removed mid-touch, and the next tap (often Send) is lost.
-  if (!hasCapsule && !props.showScrollToEnd) {
+  // Pressing a navigation pill can hide or morph it, so it acts on release, not press-in: React
+  // Native's responder stays on a view removed mid-touch, and the next tap (often Send) is lost.
+  if (!hasCapsule && !hasNavControls) {
     return null;
   }
 
@@ -392,15 +407,15 @@ export function FloatingWorkingControl(props: {
         </View>
       ) : null}
       {IS_RUNNING_ON_VISION ? (
-        hasCapsule ? (
-          <View
-            pointerEvents="box-none"
-            className="flex-row items-center"
-            style={{ gap: METRICS.rowGap }}
-          >
-            <Animated.View
+        <View
+          pointerEvents="box-none"
+          className="flex-row items-center"
+          style={{ gap: METRICS.rowGap }}
+        >
+          {hasCapsule ? (
+            <View
               pointerEvents={capsuleInteractive ? "box-none" : "none"}
-              style={[{ height: METRICS.buttonSize }, capsuleStyle]}
+              style={{ height: METRICS.buttonSize }}
               className="items-center justify-center rounded-full"
             >
               {useGlass ? (
@@ -422,206 +437,220 @@ export function FloatingWorkingControl(props: {
                 className="absolute inset-0 rounded-full border border-border-subtle"
               />
               {capsuleContent}
-            </Animated.View>
+            </View>
+          ) : null}
 
-            <Animated.View
-              pointerEvents={props.showScrollToEnd ? "box-none" : "none"}
-              accessibilityElementsHidden={!props.showScrollToEnd}
-              importantForAccessibility={props.showScrollToEnd ? "auto" : "no-hide-descendants"}
+          {hasNavControls ? (
+            <View
+              pointerEvents="box-none"
               className="flex-row items-center"
-              style={[arrowTransformStyle, arrowContentStyle]}
+              style={{ gap: METRICS.navGroupGap }}
             >
-              {onStepMessage ? (
-                <MessageStepButtons
+              {showLastRead && props.onJumpToLastRead ? (
+                <VisionCircularControlShell
+                  key="last-read-nav"
                   colorScheme={props.colorScheme}
-                  disabled={!props.showScrollToEnd}
+                  useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
+                  visible
+                >
+                  <VisionNavCircleButton
+                    accessibilityLabel={gt`Jump to last-read message`}
+                    icon={LAST_READ_ICON}
+                    onPress={props.onJumpToLastRead}
+                  />
+                </VisionCircularControlShell>
+              ) : null}
+              {showStepButtons && onStepMessage ? (
+                <MessageStepButtons
+                  key="step-nav"
+                  colorScheme={props.colorScheme}
+                  canStepPrevious={canStepPrevious}
+                  canStepNext={canStepNext}
                   onStep={onStepMessage}
                   onSettle={onSettleMessageStep}
                   onHudChange={setStepScrubHud}
                   useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
-                  visible={props.showScrollToEnd}
+                  visible
                 />
               ) : null}
-              <VisionCircularControlShell
-                colorScheme={props.colorScheme}
-                useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
-                visible={props.showScrollToEnd}
-              >
-                <VisionScrollToEndButton
-                  disabled={!props.showScrollToEnd}
-                  onPress={props.onScrollToEnd}
-                />
-              </VisionCircularControlShell>
-            </Animated.View>
-          </View>
-        ) : (
-          <View pointerEvents="box-none" className="flex-row items-center">
-            {onStepMessage ? (
-              <MessageStepButtons
-                colorScheme={props.colorScheme}
-                disabled={false}
-                onStep={onStepMessage}
-                onSettle={onSettleMessageStep}
-                onHudChange={setStepScrubHud}
-                useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
-                visible
-              />
-            ) : null}
-            <VisionCircularControlShell
-              colorScheme={props.colorScheme}
-              useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
-              visible
-            >
-              <VisionScrollToEndButton onPress={props.onScrollToEnd} />
-            </VisionCircularControlShell>
-          </View>
-        )
-      ) : hasCapsule && useGlass ? (
+              {showTrailingButton ? (
+                <VisionCircularControlShell
+                  key="trailing-nav"
+                  colorScheme={props.colorScheme}
+                  useGlass={NATIVE_LIQUID_GLASS_SUPPORTED}
+                  visible
+                >
+                  <VisionNavCircleButton
+                    accessibilityLabel={
+                      trailingAction === "return-to-origin"
+                        ? gt`Back to previous message`
+                        : gt`Scroll to end`
+                    }
+                    icon={
+                      trailingAction === "return-to-origin"
+                        ? RETURN_TO_ORIGIN_ICON
+                        : SCROLL_TO_END_ICON
+                    }
+                    onPress={
+                      trailingAction === "return-to-origin" && props.onReturnToOrigin
+                        ? props.onReturnToOrigin
+                        : props.onScrollToEnd
+                    }
+                  />
+                </VisionCircularControlShell>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      ) : (hasCapsule ? useGlass : NATIVE_LIQUID_GLASS_SUPPORTED) ? (
         <UniwindGlassContainer
           spacing={GLASS_MERGE_SPACING}
           pointerEvents="box-none"
-          className="flex-row items-center gap-4"
+          className="flex-row items-center"
+          style={{ gap: METRICS.navGroupGap }}
         >
-          {/* No overflow-hidden on interactive GlassView: clipsToBounds clips UIKit's interactive glass highlight inside the expanding rim. */}
-          <AnimatedGlassView
-            colorScheme={props.colorScheme}
-            glassEffectStyle="regular"
-            isInteractive={capsuleInteractive}
-            pointerEvents={capsuleInteractive ? "box-none" : "none"}
-            className="h-11 items-center justify-center rounded-full"
-            style={capsuleStyle}
-          >
-            {capsuleContent}
-          </AnimatedGlassView>
-
-          {onStepMessage ? (
+          {hasCapsule ? (
+            /* No overflow-hidden on interactive GlassView: clipsToBounds clips UIKit's interactive glass highlight inside the expanding rim. */
             <AnimatedGlassView
               colorScheme={props.colorScheme}
-              glassEffectStyle={{
-                style: props.showScrollToEnd ? "regular" : "none",
-                animate: true,
-              }}
-              isInteractive
-              pointerEvents={props.showScrollToEnd ? "auto" : "none"}
-              accessibilityElementsHidden={!props.showScrollToEnd}
-              importantForAccessibility={props.showScrollToEnd ? "auto" : "no-hide-descendants"}
-              className="h-11 overflow-hidden rounded-full"
-              style={arrowTransformStyle}
+              glassEffectStyle="regular"
+              isInteractive={capsuleInteractive}
+              pointerEvents={capsuleInteractive ? "box-none" : "none"}
+              className="h-11 items-center justify-center rounded-full"
+              style={
+                hasNavControls
+                  ? { marginRight: Math.max(0, METRICS.rowGap - METRICS.navGroupGap) }
+                  : undefined
+              }
             >
-              <Animated.View style={arrowContentStyle}>
-                <MessageStepButtons
-                  disabled={!props.showScrollToEnd}
-                  onStep={onStepMessage}
-                  onSettle={onSettleMessageStep}
-                  onHudChange={setStepScrubHud}
-                />
-              </Animated.View>
+              {capsuleContent}
             </AnimatedGlassView>
           ) : null}
 
-          <AnimatedGlassView
-            colorScheme={props.colorScheme}
-            glassEffectStyle={{ style: props.showScrollToEnd ? "regular" : "none", animate: true }}
-            isInteractive
-            pointerEvents={props.showScrollToEnd ? "auto" : "none"}
-            accessibilityElementsHidden={!props.showScrollToEnd}
-            importantForAccessibility={props.showScrollToEnd ? "auto" : "no-hide-descendants"}
-            className="h-11 w-11 items-center justify-center rounded-full"
-            style={arrowTransformStyle}
-          >
-            <Animated.View style={arrowContentStyle}>
-              <ScrollToEndButton disabled={!props.showScrollToEnd} onPress={props.onScrollToEnd} />
-            </Animated.View>
-          </AnimatedGlassView>
-        </UniwindGlassContainer>
-      ) : hasCapsule ? (
-        <View pointerEvents="box-none" className="flex-row items-center gap-4">
-          <Animated.View
-            pointerEvents={capsuleInteractive ? "box-none" : "none"}
-            className="h-11 items-center justify-center overflow-hidden rounded-full border border-border bg-glass-fallback shadow-md shadow-black/10"
-            style={capsuleStyle}
-          >
-            {capsuleContent}
-          </Animated.View>
-
-          {onStepMessage ? (
-            <Animated.View
-              pointerEvents={props.showScrollToEnd ? "auto" : "none"}
-              accessibilityElementsHidden={!props.showScrollToEnd}
-              importantForAccessibility={props.showScrollToEnd ? "auto" : "no-hide-descendants"}
-              className="h-11 overflow-hidden rounded-full border border-border bg-glass-fallback shadow-md shadow-black/10"
-              style={[arrowTransformStyle, arrowContentStyle]}
+          {showLastRead && props.onJumpToLastRead ? (
+            <UniwindGlassView
+              key="last-read-nav"
+              colorScheme={props.colorScheme}
+              glassEffectStyle="regular"
+              isInteractive
+              className="h-11 w-11 items-center justify-center overflow-hidden rounded-full"
             >
-              <MessageStepButtons
-                disabled={!props.showScrollToEnd}
-                onStep={onStepMessage}
-                onSettle={onSettleMessageStep}
-                onHudChange={setStepScrubHud}
+              <NavCircleButton
+                accessibilityLabel={gt`Jump to last-read message`}
+                icon={LAST_READ_ICON}
+                onPress={props.onJumpToLastRead}
               />
-            </Animated.View>
+            </UniwindGlassView>
           ) : null}
 
-          <Animated.View
-            pointerEvents={props.showScrollToEnd ? "auto" : "none"}
-            accessibilityElementsHidden={!props.showScrollToEnd}
-            importantForAccessibility={props.showScrollToEnd ? "auto" : "no-hide-descendants"}
-            style={[arrowTransformStyle, arrowContentStyle]}
-          >
-            <ControlPill
-              accessibilityLabel={gt`Scroll to end`}
-              className="h-11 w-11 android:h-11 android:w-11 border border-border bg-glass-fallback shadow-md shadow-black/10"
-              disabled={!props.showScrollToEnd}
-              icon={SCROLL_TO_END_ICON}
-              onPress={props.onScrollToEnd}
-            />
-          </Animated.View>
-        </View>
-      ) : NATIVE_LIQUID_GLASS_SUPPORTED ? (
-        <UniwindGlassContainer
-          spacing={GLASS_MERGE_SPACING}
-          pointerEvents="box-none"
-          className="flex-row items-center gap-4"
-        >
-          {onStepMessage ? (
+          {showStepButtons && onStepMessage ? (
             <UniwindGlassView
+              key="step-nav"
               colorScheme={props.colorScheme}
               glassEffectStyle="regular"
               isInteractive
               className="h-11 overflow-hidden rounded-full"
             >
               <MessageStepButtons
+                canStepPrevious={canStepPrevious}
+                canStepNext={canStepNext}
                 onStep={onStepMessage}
                 onSettle={onSettleMessageStep}
                 onHudChange={setStepScrubHud}
               />
             </UniwindGlassView>
           ) : null}
-          <UniwindGlassView
-            colorScheme={props.colorScheme}
-            glassEffectStyle="regular"
-            isInteractive
-            className="h-11 w-11 items-center justify-center overflow-hidden rounded-full"
-          >
-            <ScrollToEndButton onPress={props.onScrollToEnd} />
-          </UniwindGlassView>
+
+          {showTrailingButton ? (
+            <UniwindGlassView
+              key="trailing-nav"
+              colorScheme={props.colorScheme}
+              glassEffectStyle="regular"
+              isInteractive
+              className="h-11 w-11 items-center justify-center overflow-hidden rounded-full"
+            >
+              <NavCircleButton
+                accessibilityLabel={
+                  trailingAction === "return-to-origin"
+                    ? gt`Back to previous message`
+                    : gt`Scroll to end`
+                }
+                icon={
+                  trailingAction === "return-to-origin" ? RETURN_TO_ORIGIN_ICON : SCROLL_TO_END_ICON
+                }
+                onPress={
+                  trailingAction === "return-to-origin" && props.onReturnToOrigin
+                    ? props.onReturnToOrigin
+                    : props.onScrollToEnd
+                }
+              />
+            </UniwindGlassView>
+          ) : null}
         </UniwindGlassContainer>
       ) : (
-        <View pointerEvents="box-none" className="flex-row items-center gap-4">
-          {onStepMessage ? (
-            <View className="h-11 overflow-hidden rounded-full border border-border bg-glass-fallback shadow-md shadow-black/10">
+        <View
+          pointerEvents="box-none"
+          className="flex-row items-center"
+          style={{ gap: METRICS.navGroupGap }}
+        >
+          {hasCapsule ? (
+            <View
+              pointerEvents={capsuleInteractive ? "box-none" : "none"}
+              className="h-11 items-center justify-center overflow-hidden rounded-full border border-border bg-glass-fallback shadow-md shadow-black/10"
+              style={
+                hasNavControls
+                  ? { marginRight: Math.max(0, METRICS.rowGap - METRICS.navGroupGap) }
+                  : undefined
+              }
+            >
+              {capsuleContent}
+            </View>
+          ) : null}
+
+          {showLastRead && props.onJumpToLastRead ? (
+            <ControlPill
+              key="last-read-nav"
+              accessibilityLabel={gt`Jump to last-read message`}
+              className="h-11 w-11 android:h-11 android:w-11 border border-border bg-glass-fallback shadow-md shadow-black/10"
+              icon={LAST_READ_ICON}
+              onPress={props.onJumpToLastRead}
+            />
+          ) : null}
+
+          {showStepButtons && onStepMessage ? (
+            <View
+              key="step-nav"
+              className="h-11 overflow-hidden rounded-full border border-border bg-glass-fallback shadow-md shadow-black/10"
+            >
               <MessageStepButtons
+                canStepPrevious={canStepPrevious}
+                canStepNext={canStepNext}
                 onStep={onStepMessage}
                 onSettle={onSettleMessageStep}
                 onHudChange={setStepScrubHud}
               />
             </View>
           ) : null}
-          <ControlPill
-            accessibilityLabel={gt`Scroll to end`}
-            className="h-11 w-11 border border-border bg-glass-fallback shadow-md shadow-black/10"
-            icon={SCROLL_TO_END_ICON}
-            onPress={props.onScrollToEnd}
-          />
+
+          {showTrailingButton ? (
+            <ControlPill
+              key="trailing-nav"
+              accessibilityLabel={
+                trailingAction === "return-to-origin"
+                  ? gt`Back to previous message`
+                  : gt`Scroll to end`
+              }
+              className="h-11 w-11 android:h-11 android:w-11 border border-border bg-glass-fallback shadow-md shadow-black/10"
+              icon={
+                trailingAction === "return-to-origin" ? RETURN_TO_ORIGIN_ICON : SCROLL_TO_END_ICON
+              }
+              onPress={
+                trailingAction === "return-to-origin" && props.onReturnToOrigin
+                  ? props.onReturnToOrigin
+                  : props.onScrollToEnd
+              }
+            />
+          ) : null}
         </View>
       )}
     </Animated.View>
@@ -854,34 +883,20 @@ function VisionCircularControlShell(props: {
   );
 }
 
-function VisionScrollToEndButton(props: {
+function VisionNavCircleButton(props: {
+  readonly accessibilityLabel: string;
+  readonly icon: AppSymbolViewProps["name"];
   readonly disabled?: boolean;
   readonly onPress: () => void;
 }) {
-  const gt = useGT();
-  const activatedOnPressInRef = useRef(false);
-  const handlePressIn = () => {
-    activatedOnPressInRef.current = true;
-    props.onPress();
-  };
-  const handlePressOut = () => {
-    setTimeout(() => {
-      activatedOnPressInRef.current = false;
-    }, 0);
-  };
-  const handlePress = () => {
-    if (activatedOnPressInRef.current) return;
-    props.onPress();
-  };
   return (
     <Pressable
       collapsable={false}
-      accessibilityLabel={gt`Scroll to end`}
+      accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
+      accessibilityState={{ disabled: props.disabled === true }}
       disabled={props.disabled}
-      onPress={handlePress}
-      onPressIn={handlePressIn}
-      onPressOut={handlePressOut}
+      onPress={props.onPress}
       style={({ pressed }) => ({
         width: METRICS.buttonSize,
         height: METRICS.buttonSize,
@@ -900,7 +915,7 @@ function VisionScrollToEndButton(props: {
           ) : null}
           <View pointerEvents="none" className="items-center justify-center">
             <SymbolView
-              name={SCROLL_TO_END_ICON}
+              name={props.icon}
               size={METRICS.navIconSize}
               weight="semibold"
               tintColorClassName="accent-icon"
@@ -913,14 +928,18 @@ function VisionScrollToEndButton(props: {
   );
 }
 
-function ScrollToEndButton(props: { readonly disabled?: boolean; readonly onPress: () => void }) {
-  const gt = useGT();
+function NavCircleButton(props: {
+  readonly accessibilityLabel: string;
+  readonly icon: AppSymbolViewProps["name"];
+  readonly disabled?: boolean;
+  readonly onPress: () => void;
+}) {
   return (
     <ControlPill
-      accessibilityLabel={gt`Scroll to end`}
+      accessibilityLabel={props.accessibilityLabel}
       className="h-11 w-11 bg-transparent"
       disabled={props.disabled}
-      icon={SCROLL_TO_END_ICON}
+      icon={props.icon}
       onPress={props.onPress}
     />
   );
@@ -932,7 +951,8 @@ function ScrollToEndButton(props: { readonly disabled?: boolean; readonly onPres
  */
 function MessageStepButtons(props: {
   readonly colorScheme?: "light" | "dark";
-  readonly disabled?: boolean;
+  readonly canStepPrevious?: boolean;
+  readonly canStepNext?: boolean;
   readonly useGlass?: boolean;
   readonly visible?: boolean;
   readonly onStep: (
@@ -944,7 +964,8 @@ function MessageStepButtons(props: {
 }) {
   // One for both arrows, so a finger on each cannot run two loops.
   const [scrub] = useState(createMessageStepScrub);
-  const { disabled = false, onStep, onSettle, onHudChange } = props;
+  const { canStepPrevious = true, canStepNext = true, onStep, onSettle, onHudChange } = props;
+  const bothDisabled = !canStepPrevious && !canStepNext;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the scrub the screen's step and settle handlers its next press uses
   useLayoutEffect(() => {
     scrub.setHandlers({
@@ -954,28 +975,28 @@ function MessageStepButtons(props: {
       ...(onHudChange ? { onHudChange } : {}),
     });
   }, [scrub, onStep, onSettle, onHudChange]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ends a hold when the arrows go inert under the finger, as at the end of the feed
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ends a hold when both arrows go inert
   useEffect(() => {
-    if (disabled) scrub.end();
-  }, [scrub, disabled]);
+    if (bothDisabled) scrub.end();
+  }, [scrub, bothDisabled]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops the scrub's repeat timer when the arrows unmount
   useEffect(() => () => scrub.dispose(), [scrub]);
 
   if (IS_RUNNING_ON_VISION) {
     const colorScheme = props.colorScheme ?? "dark";
     const useGlass = props.useGlass ?? NATIVE_LIQUID_GLASS_SUPPORTED;
-    const visible = props.visible ?? !disabled;
+    const visible = props.visible ?? true;
     return (
       <View
         pointerEvents={visible ? "box-none" : "none"}
         className="flex-row items-center"
-        style={{ gap: METRICS.stepPairGap, marginRight: METRICS.navGroupGap }}
+        style={{ gap: METRICS.stepPairGap }}
       >
         <VisionCircularControlShell colorScheme={colorScheme} useGlass={useGlass} visible={visible}>
-          <MessageStepButton direction="previous" disabled={disabled} scrub={scrub} />
+          <MessageStepButton direction="previous" disabled={!canStepPrevious} scrub={scrub} />
         </VisionCircularControlShell>
         <VisionCircularControlShell colorScheme={colorScheme} useGlass={useGlass} visible={visible}>
-          <MessageStepButton direction="next" disabled={disabled} scrub={scrub} />
+          <MessageStepButton direction="next" disabled={!canStepNext} scrub={scrub} />
         </VisionCircularControlShell>
       </View>
     );
@@ -983,9 +1004,9 @@ function MessageStepButtons(props: {
 
   return (
     <View className="h-11 flex-row items-center">
-      <MessageStepButton direction="previous" disabled={disabled} scrub={scrub} />
+      <MessageStepButton direction="previous" disabled={!canStepPrevious} scrub={scrub} />
       <View className="h-4 w-px bg-border" />
-      <MessageStepButton direction="next" disabled={disabled} scrub={scrub} />
+      <MessageStepButton direction="next" disabled={!canStepNext} scrub={scrub} />
     </View>
   );
 }
@@ -1004,20 +1025,31 @@ function MessageStepButton(props: {
   const lastBucketX = useSharedValue(0);
   const lastBucketY = useSharedValue(0);
   const pressedProgress = useSharedValue(0);
-  const handleBegin = () => scrub.begin(direction);
+  const activeHoldRef = useRef(false);
+  const handleBegin = () => {
+    activeHoldRef.current = true;
+    scrub.begin(direction);
+  };
   const handleOffset = (deltaXPt: number, deltaYPt: number) => scrub.setOffset(deltaXPt, deltaYPt);
-  const handleEnd = () => scrub.end();
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pressed highlight if the button disables mid-pinch
+  const handleEnd = () => {
+    activeHoldRef.current = false;
+    scrub.end();
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pressed highlight and stops an active hold if this direction reaches its boundary
   useEffect(() => {
     if (props.disabled) {
       pressedProgress.set(0);
+      if (activeHoldRef.current) {
+        activeHoldRef.current = false;
+        scrub.end();
+      }
     }
-  }, [props.disabled, pressedProgress]);
+  }, [props.disabled, pressedProgress, scrub]);
   const pressedOverlayStyle = useAnimatedStyle(() => ({
     opacity: pressedProgress.value * 0.55,
   }));
   const pressedContentStyle = useAnimatedStyle(() => ({
-    opacity: 1 - pressedProgress.value * 0.28,
+    opacity: props.disabled ? 0.36 : 1 - pressedProgress.value * 0.28,
     transform: [{ scale: 1 - pressedProgress.value * 0.06 }],
   }));
   // A pan never activates while the finger rests, so the press runs from begin to finalize and
@@ -1067,6 +1099,7 @@ function MessageStepButton(props: {
         collapsable={false}
         accessibilityRole="button"
         accessibilityLabel={previous ? gt`Previous message` : gt`Next message`}
+        accessibilityState={{ disabled: props.disabled }}
         disabled={props.disabled}
         onPress={(event) => {
           // A touch steps through the gesture; only an accessibility activation, which carries

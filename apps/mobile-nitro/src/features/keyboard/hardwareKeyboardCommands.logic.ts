@@ -22,6 +22,11 @@ export type HardwareKeyboardCommand =
   | "toggleSidebar"
   | "toggleInspector"
   | "cycleHost"
+  | "previousMessage"
+  | "nextMessage"
+  | "jumpToLastRead"
+  | "returnToOrigin"
+  | "scrollToEnd"
   | "previousImage"
   | "nextImage"
   // Native key capture reports the jump modifier held alone, and let go.
@@ -35,9 +40,11 @@ export type CommandHandler = (command: HardwareKeyboardCommand) => boolean | voi
 const handlers = new Map<HardwareKeyboardCommand, Set<CommandHandler>>();
 const registrationListeners = new Set<() => void>();
 let registrationVersion = 0;
+let registeredCommandsSnapshot: ReadonlySet<HardwareKeyboardCommand> = new Set();
 
 function notifyRegistrationChange() {
   registrationVersion += 1;
+  registeredCommandsSnapshot = new Set(handlers.keys());
   for (const listener of registrationListeners) listener();
 }
 
@@ -62,7 +69,7 @@ export function registerHardwareKeyboardCommand(
 }
 
 export function getRegisteredHardwareKeyboardCommands(): ReadonlySet<HardwareKeyboardCommand> {
-  return new Set(handlers.keys());
+  return registeredCommandsSnapshot;
 }
 
 export function getHardwareKeyboardCommandRegistrationVersion(): number {

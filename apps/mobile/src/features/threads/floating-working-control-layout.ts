@@ -6,7 +6,7 @@ export interface FloatingWorkingControlMetrics {
   readonly stepButtonWidth: number;
   /** Horizontal gap between Previous and Next step buttons (1px divider on phone/tablet, wide eye-target gap on Vision Pro). */
   readonly stepPairGap: number;
-  /** Horizontal gap between the step group and the Back-to-Playhead (scroll-to-end) button. */
+  /** Horizontal gap between adjacent navigation controls (`[ 🔖 ]`, `[ ∧ | ∨ ]`, `[ ↓̲ / ↩ ]`). */
   readonly navGroupGap: number;
   /** Horizontal gap between the status capsule and the navigation controls. */
   readonly rowGap: number;
@@ -16,7 +16,9 @@ export interface FloatingWorkingControlMetrics {
   readonly overlayOffset: number;
   /** Total list bottom coverage reserved for the floating controls above the composer. */
   readonly coverage: number;
-  /** Width of the Previous + Next step cluster including its trailing separation from Scroll-to-End. */
+  /** Standalone width of the `[ ∧ | ∨ ]` step pill without outer gaps. */
+  readonly stepGroupWidth: number;
+  /** Width of the Previous + Next step cluster including one trailing `navGroupGap`. */
   readonly messageStepsWidth: number;
   /** Optical SF Symbol size for navigation icons. */
   readonly navIconSize: number;
@@ -25,7 +27,10 @@ export interface FloatingWorkingControlMetrics {
 const COMPACT_CONTROL_HEIGHT = 38.5;
 const COMPACT_CONTROL_GAP = 8;
 const COMPACT_COMPOSER_CAPSULE_INSET = 6;
-const COMPACT_STEP_BUTTON_WIDTH = 40;
+const COMPACT_STEP_BUTTON_WIDTH = 44;
+const COMPACT_STEP_PAIR_GAP = 1;
+const COMPACT_NAV_GROUP_GAP = 8;
+const COMPACT_ROW_GAP = 12;
 const COMPACT_OVERLAY_OFFSET =
   COMPACT_CONTROL_HEIGHT + COMPACT_CONTROL_GAP - COMPACT_COMPOSER_CAPSULE_INSET;
 
@@ -42,6 +47,7 @@ export function resolveFloatingWorkingControlMetrics(
 ): FloatingWorkingControlMetrics {
   if (isVision) {
     const overlayOffset = VISION_NAV_BUTTON_SIZE + VISION_BOTTOM_GAP;
+    const stepGroupWidth = VISION_NAV_BUTTON_SIZE * 2 + VISION_STEP_PAIR_GAP;
     return {
       isVision: true,
       buttonSize: VISION_NAV_BUTTON_SIZE,
@@ -52,38 +58,67 @@ export function resolveFloatingWorkingControlMetrics(
       bottomGap: VISION_BOTTOM_GAP,
       overlayOffset,
       coverage: overlayOffset + VISION_BOTTOM_GAP,
-      messageStepsWidth: VISION_NAV_BUTTON_SIZE * 2 + VISION_STEP_PAIR_GAP + VISION_NAV_GROUP_GAP,
+      stepGroupWidth,
+      messageStepsWidth: stepGroupWidth + VISION_NAV_GROUP_GAP,
       navIconSize: 20,
     };
   }
 
+  const stepGroupWidth = COMPACT_STEP_BUTTON_WIDTH * 2 + COMPACT_STEP_PAIR_GAP;
   return {
     isVision: false,
     buttonSize: 44,
     stepButtonWidth: COMPACT_STEP_BUTTON_WIDTH,
-    stepPairGap: 1,
-    navGroupGap: 16,
-    rowGap: 14,
+    stepPairGap: COMPACT_STEP_PAIR_GAP,
+    navGroupGap: COMPACT_NAV_GROUP_GAP,
+    rowGap: COMPACT_ROW_GAP,
     bottomGap: COMPACT_CONTROL_GAP - COMPACT_COMPOSER_CAPSULE_INSET,
     overlayOffset: COMPACT_OVERLAY_OFFSET,
     coverage: COMPACT_OVERLAY_OFFSET + COMPACT_CONTROL_GAP,
-    messageStepsWidth: COMPACT_STEP_BUTTON_WIDTH * 2 + 16,
+    stepGroupWidth,
+    messageStepsWidth: stepGroupWidth + COMPACT_NAV_GROUP_GAP,
     navIconSize: 16,
   };
 }
 
 export function resolveFloatingWorkingControlHorizontalLayout(input: {
   readonly metrics: FloatingWorkingControlMetrics;
-  readonly showScrollToEnd: boolean;
-  readonly hasStepButtons: boolean;
+  readonly showLastRead?: boolean;
+  readonly showStepButtons?: boolean;
+  readonly showTrailingButton?: boolean;
+  /** Backwards-compatible alias for `showTrailingButton`. */
+  readonly showScrollToEnd?: boolean;
+  /** Backwards-compatible alias when `showStepButtons` is omitted. */
+  readonly hasStepButtons?: boolean;
 }) {
-  const stepsWidth = input.hasStepButtons ? input.metrics.messageStepsWidth : 0;
-  const scrollSlotWidth = input.metrics.isVision
-    ? input.metrics.buttonSize
-    : COMPACT_CONTROL_HEIGHT;
-  const reservedWidth = input.showScrollToEnd ? scrollSlotWidth + 32 + stepsWidth : 16;
-  const controlSeparation = (input.metrics.rowGap + scrollSlotWidth + stepsWidth) / 2;
+  const showLastRead = input.showLastRead === true;
+  const showTrailing = input.showTrailingButton ?? input.showScrollToEnd ?? false;
+  const showSteps = input.showStepButtons ?? (showTrailing && input.hasStepButtons === true);
+
+  const groupWidths: number[] = [];
+  if (showLastRead) {
+    groupWidths.push(input.metrics.buttonSize);
+  }
+  if (showSteps) {
+    groupWidths.push(input.metrics.stepGroupWidth);
+  }
+  if (showTrailing) {
+    groupWidths.push(input.metrics.buttonSize);
+  }
+
+  const navClusterWidth =
+    groupWidths.reduce((sum, width) => sum + width, 0) +
+    Math.max(0, groupWidths.length - 1) * input.metrics.navGroupGap;
+  const stepsWidth = showSteps
+    ? showTrailing
+      ? input.metrics.messageStepsWidth
+      : input.metrics.stepGroupWidth
+    : 0;
+  const reservedWidth = navClusterWidth > 0 ? navClusterWidth + input.metrics.rowGap + 32 : 16;
+  const controlSeparation = navClusterWidth > 0 ? (input.metrics.rowGap + navClusterWidth) / 2 : 0;
+
   return {
+    navClusterWidth,
     stepsWidth,
     reservedWidth,
     controlSeparation,

@@ -54,6 +54,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   ListDataSource,
@@ -110,7 +111,12 @@ import {
   filterCommandPaletteSubmenuItems,
   nextPaletteIndex,
 } from "./commandPaletteItems.ts";
-import { type HardwareKeyboardCommand, threadJumpIndex } from "./hardwareKeyboardCommands.ts";
+import {
+  getRegisteredHardwareKeyboardCommands,
+  type HardwareKeyboardCommand,
+  subscribeToHardwareKeyboardCommandRegistrations,
+  threadJumpIndex,
+} from "./hardwareKeyboardCommands.ts";
 
 export const PALETTE_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "commandPalette",
@@ -157,6 +163,11 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   moveWorkspace: "folder",
   toggleSidebar: "sidebar.left",
   toggleInspector: "sidebar.right",
+  previousMessage: "chevron.up",
+  nextMessage: "chevron.down",
+  jumpToLastRead: "bookmark.fill",
+  returnToOrigin: "arrow.uturn.backward",
+  scrollToEnd: "arrow.down.to.line",
 };
 
 const ROW_MIN_HEIGHT = 50;
@@ -371,6 +382,11 @@ function OpenCommandPaletteContent() {
   }, []);
 
   const activeThreadRef: ScopedThreadRef | null = activeRoute.threadRef;
+  const registeredCommands = useSyncExternalStore(
+    subscribeToHardwareKeyboardCommandRegistrations,
+    getRegisteredHardwareKeyboardCommands,
+    getRegisteredHardwareKeyboardCommands,
+  );
   const activeThread = useAtomValue(
     activeThreadRef
       ? environmentThreadShells.quietThreadShellAtom(activeThreadRef)
@@ -806,6 +822,51 @@ function OpenCommandPaletteContent() {
     }
 
     if (activeThreadRef) {
+      const messageTraversalActions = [
+        [
+          "jumpToLastRead",
+          m(msg("Jump to last-read message")),
+          ["last read", "unread", "bookmark", "zoom", "jump", "catch up", "message"],
+        ],
+        [
+          "returnToOrigin",
+          m(msg("Back to previous message")),
+          [
+            "back to previous message",
+            "back to message",
+            "return",
+            "origin",
+            "came from",
+            "bounce",
+          ],
+        ],
+        [
+          "previousMessage",
+          m(msg("Previous message")),
+          ["previous message", "previous", "up", "navigate", "scroll", "turn"],
+        ],
+        [
+          "nextMessage",
+          m(msg("Next message")),
+          ["next message", "next", "down", "navigate", "scroll", "turn"],
+        ],
+        [
+          "scrollToEnd",
+          m(msg("Scroll to end")),
+          ["scroll to end", "bottom", "latest", "newest", "jump to bottom"],
+        ],
+      ] as const;
+      actions.push(
+        ...messageTraversalActions
+          .filter(([command]) => registeredCommands.has(command))
+          .map(([command, title, searchTerms]) => ({
+            key: command,
+            kind: "action" as const,
+            title,
+            searchTerms,
+            run: () => runCommand(command),
+          })),
+      );
       const threadActions = [
         ["agents", m(msg("Agents")), ["agents", "subagents", "workers"]],
         ["files", m(msg("Go to file")), ["open", "files", "browse", "search"]],
@@ -969,6 +1030,7 @@ function OpenCommandPaletteContent() {
     projectThemesEnabled,
     projects,
     publishedThemes,
+    registeredCommands,
     threads,
     triageEnvironmentId,
     unreadCount,

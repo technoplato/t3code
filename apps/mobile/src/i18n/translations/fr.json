@@ -1800,6 +1800,8 @@
   "bb45f1f3e73b1a88": "Mixte",
   "09a67412d39b7c4d": "Turn off project themes",
   "010e39b006f1d5bd": "Turn on project themes",
+  "5548a161605d48c3": "Jump to last-read message",
+  "da1474be87334bf9": "Back to previous message",
   "17e45d6cdbbb63c0": ["Utilisez ", ["short"], " ou ", ["slash"], " pour ", ["example"], ". Laissez vide pour aucun préfixe."],
   "b61b6fd318d4cd4c": "Aucun préfixe",
   "ac0bb99e78eb6a77": "Enregistrer le préfixe",

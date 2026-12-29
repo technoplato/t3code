@@ -1800,6 +1800,8 @@
   "bb45f1f3e73b1a88": "Blandat",
   "09a67412d39b7c4d": "Turn off project themes",
   "010e39b006f1d5bd": "Turn on project themes",
+  "5548a161605d48c3": "Jump to last-read message",
+  "da1474be87334bf9": "Back to previous message",
   "17e45d6cdbbb63c0": ["Använd ", ["short"], " eller ", ["slash"], " för ", ["example"], ". Lämna tomt för inget prefix."],
   "b61b6fd318d4cd4c": "Inget prefix",
   "ac0bb99e78eb6a77": "Spara prefix",

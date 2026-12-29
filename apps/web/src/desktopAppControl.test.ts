@@ -294,6 +294,20 @@ describe("handleDesktopAppControlRequest", () => {
     expect(navRes.ok).toBe(true);
     expect(mocks.navigateMessage).toHaveBeenCalledWith("previous", 2);
 
+    const lastReadRes = await handleDesktopAppControlRequest(
+      makeRequest("navigate-message", { direction: "last-read" }),
+      deps,
+    );
+    expect(lastReadRes.ok).toBe(true);
+    expect(mocks.navigateMessage).toHaveBeenCalledWith("lastRead", 1);
+
+    const originRes = await handleDesktopAppControlRequest(
+      makeRequest("navigate-message", { direction: "back" }),
+      deps,
+    );
+    expect(originRes.ok).toBe(true);
+    expect(mocks.navigateMessage).toHaveBeenCalledWith("origin", 1);
+
     const scrollRes = await handleDesktopAppControlRequest(
       makeRequest("scroll", { direction: "down", amount: 0.5 }),
       deps,

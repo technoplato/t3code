@@ -573,12 +573,20 @@ export async function handleDesktopAppControlRequest(
                 ? "top"
                 : rawDirection === "bottom" || rawDirection === "latest" || rawDirection === "last"
                   ? "bottom"
-                  : null;
+                  : rawDirection === "lastRead" ||
+                      rawDirection === "last-read" ||
+                      rawDirection === "unread"
+                    ? "lastRead"
+                    : rawDirection === "origin" ||
+                        rawDirection === "return" ||
+                        rawDirection === "back"
+                      ? "origin"
+                      : null;
         if (direction === null) {
           return fail(
             request,
             "invalid-request",
-            `Unknown message direction "${rawDirection}". Expected previous, next, top, or bottom.`,
+            `Unknown message direction "${rawDirection}". Expected previous, next, top, bottom, lastRead, or origin.`,
           );
         }
         const chat = dependencies.getChatControl();
@@ -601,7 +609,11 @@ export async function handleDesktopAppControlRequest(
                 : "Next message"
               : direction === "top"
                 ? "Top of thread"
-                : "Bottom of thread";
+                : direction === "lastRead"
+                  ? "Last-read message"
+                  : direction === "origin"
+                    ? "Previous origin message"
+                    : "Bottom of thread";
         return ok(request, label, { direction, count });
       }
 

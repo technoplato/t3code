@@ -31,7 +31,18 @@ public final class T3KeyboardCommandsView: ExpoView {
        window?.t3FirstResponder is UITextInput {
       return false
     }
-    if action == #selector(openCommandPalette) || action == #selector(paletteNext) || action == #selector(palettePrevious) || action == #selector(paletteDismiss),
+    if action == #selector(previousMessage)
+        || action == #selector(nextMessage),
+       t3ActiveTextInputHasNonEmptyText(window?.t3FirstResponder) {
+      return false
+    }
+    if action == #selector(openCommandPalette)
+        || action == #selector(paletteNext)
+        || action == #selector(palettePrevious)
+        || action == #selector(paletteDismiss)
+        || action == #selector(jumpToLastRead)
+        || action == #selector(returnToOrigin)
+        || action == #selector(scrollToEnd),
        let input = window?.t3FirstResponder as? UITextInput,
        input.markedTextRange != nil {
       return false
@@ -66,6 +77,9 @@ public final class T3KeyboardCommandsView: ExpoView {
       enabledCommand("cycleHost", input: "h", modifiers: [.command, .shift], action: #selector(cycleHost), title: "Switch Environment"),
       enabledCommand("previousMessage", input: UIKeyCommand.inputUpArrow, modifiers: .command, action: #selector(previousMessage), title: "Previous Message"),
       enabledCommand("nextMessage", input: UIKeyCommand.inputDownArrow, modifiers: .command, action: #selector(nextMessage), title: "Next Message"),
+      enabledCommand("jumpToLastRead", input: "u", modifiers: [.command, .shift], action: #selector(jumpToLastRead), title: "Jump to Last-Read Message"),
+      enabledCommand("returnToOrigin", input: UIKeyCommand.inputUpArrow, modifiers: [.command, .alternate], action: #selector(returnToOrigin), title: "Back to Previous Message"),
+      enabledCommand("scrollToEnd", input: UIKeyCommand.inputDownArrow, modifiers: [.command, .alternate], action: #selector(scrollToEnd), title: "Scroll to End"),
       enabledCommand("previousImage", input: UIKeyCommand.inputLeftArrow, modifiers: [], action: #selector(previousImage), title: "Previous Image"),
       enabledCommand("nextImage", input: UIKeyCommand.inputRightArrow, modifiers: [], action: #selector(nextImage), title: "Next Image"),
     ].compactMap { $0 }
@@ -187,8 +201,22 @@ public final class T3KeyboardCommandsView: ExpoView {
   @objc private func cycleHost() { emit("cycleHost") }
   @objc private func previousMessage() { emit("previousMessage") }
   @objc private func nextMessage() { emit("nextMessage") }
+  @objc private func jumpToLastRead() { emit("jumpToLastRead") }
+  @objc private func returnToOrigin() { emit("returnToOrigin") }
+  @objc private func scrollToEnd() { emit("scrollToEnd") }
   @objc private func previousImage() { emit("previousImage") }
   @objc private func nextImage() { emit("nextImage") }
+
+  private func t3ActiveTextInputHasNonEmptyText(_ responder: UIResponder?) -> Bool {
+    guard let input = responder as? UITextInput else { return false }
+    if input.markedTextRange != nil || input.hasText { return true }
+    if let range = input.textRange(from: input.beginningOfDocument, to: input.endOfDocument),
+       let text = input.text(in: range),
+       !text.isEmpty {
+      return true
+    }
+    return false
+  }
 
   private func jumpModifierChanged(_ held: Bool) {
     if held, !enabledCommands.contains("thread.jump.1") { return }

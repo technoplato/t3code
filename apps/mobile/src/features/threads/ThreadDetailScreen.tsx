@@ -77,6 +77,15 @@ import {
   type ThreadScrollPositionEntry,
 } from "@t3tools/client-runtime/state/thread-scroll-position";
 import {
+  createInitialThreadTraversalState,
+  deriveThreadTraversalControls,
+  latestTraversableActivityMs,
+  transitionThreadTraversalState,
+  type ThreadTraversalItemAnchor,
+  type ThreadTraversalItemSummary,
+  type ThreadTraversalState,
+} from "@t3tools/client-runtime/state/thread-traversal";
+import {
   readMergedMobileThreadScrollPosition,
   recordMobileThreadScrollPosition,
 } from "../../state/thread-scroll-positions";
@@ -324,7 +333,11 @@ import {
   type ThreadComposerProps,
 } from "./ThreadComposer";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
-import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
+import {
+  ThreadFeed,
+  type ThreadFeedHistoryControls,
+  type ThreadFeedTraversalMetrics,
+} from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadHasSubagents, useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
@@ -534,7 +547,6 @@ function ColumnWidth(props: { readonly width: number | null; readonly children: 
     </WorkspaceSettledContentWidthContext>
   );
 }
-const MESSAGE_STEP_KEYBOARD_COMMANDS = ["previousMessage", "nextMessage"] as const;
 const NO_KEYBOARD_COMMANDS = [] as const;
 const USAGE_LIMITS_PANEL_GAP = 12;
 const FEED_END_GAP = 12;
@@ -1399,6 +1411,80 @@ function ThreadDetailBody(
       autoJump: null,
     };
   });
+  const screenIsFocused = useIsFocused();
+  const appIsActive = useAppActive();
+  const [traversableItems, setTraversableItems] = useState<
+    ReadonlyArray<ThreadTraversalItemSummary>
+  >([]);
+  const [traversalMetrics, setTraversalMetrics] = useState<ThreadFeedTraversalMetrics>({
+    isAtStart: true,
+    isAtEnd: true,
+    contentOverflows: false,
+    visibleItemIds: [],
+  });
+  const traversalMetricsRef = useRef<ThreadFeedTraversalMetrics>(traversalMetrics);
+  const userScrollActiveRef = useRef(false);
+  const [traversalState, setTraversalState] = useState<ThreadTraversalState>(() =>
+    createInitialThreadTraversalState({
+      preVisitLastVisitedAt: openingState.lastVisitedAt,
+      savedScrollPosition: openingState.savedScrollPosition,
+      viewing: (props.showContent ?? true) && !props.draftMode && screenIsFocused && appIsActive,
+    }),
+  );
+  const [traversalJump, setTraversalJump] = useState<{
+    readonly messageId: MessageId;
+    readonly from: number | null;
+  } | null>(null);
+  const visibleItemIdSet = useMemo(
+    () => new Set(traversalMetrics.visibleItemIds),
+    [traversalMetrics.visibleItemIds],
+  );
+  const latestActivityMs = useMemo(
+    () => latestTraversableActivityMs(traversableItems, props.selectedThread.updatedAt),
+    [traversableItems, props.selectedThread.updatedAt],
+  );
+  const isViewingThread =
+    (props.showContent ?? true) && !props.draftMode && screenIsFocused && appIsActive;
+  if (!props.draftMode && contentPresentationKind === "ready") {
+    const syncedTraversalState = transitionThreadTraversalState(traversalState, {
+      type: "syncViewport",
+      isAtEnd,
+      latestActivityMs,
+      visibleItemIds: visibleItemIdSet,
+      viewing: isViewingThread,
+    });
+    if (syncedTraversalState !== traversalState) {
+      setTraversalState(syncedTraversalState);
+    }
+  }
+  const traversalControls =
+    !props.draftMode && contentPresentationKind === "ready"
+      ? deriveThreadTraversalControls({
+          state: traversalState,
+          traversableItems,
+          visibleItemIds: visibleItemIdSet,
+          isAtStart: traversalMetrics.isAtStart,
+          isAtEnd,
+          contentOverflowsViewport: traversalMetrics.contentOverflows,
+          hasMoreHistory: props.historyControls?.hasMoreHistory ?? false,
+        })
+      : {
+          isScrollable: false,
+          showStepButtons: false,
+          canStepPrevious: false,
+          canStepNext: false,
+          lastReadTarget: null,
+          rawLastReadTarget: null,
+          returnToOriginTarget: null,
+          originAnchor: null,
+          trailingAction: null,
+        };
+  const hasFloatingNavControls =
+    traversalControls.lastReadTarget !== null ||
+    traversalControls.showStepButtons ||
+    traversalControls.trailingAction !== null;
+  const showFloatingControls = showFloatingStatus || hasFloatingNavControls;
+
   const openingAssistantMessagesFromRows = useQuietVisibleTurnItemsValue(
     openingState.resolved || props.draftMode ? null : rowsRef,
     selectAssistantOpeningMessages,
@@ -1438,7 +1524,10 @@ function ThreadDetailBody(
   if (jump !== null && openingState.autoJump !== null) {
     setOpeningState({ ...openingState, resolved: true, autoJump: null });
   }
-  const activeJump = jump ?? openingState.autoJump;
+  if (jump !== null && traversalJump !== null) {
+    setTraversalJump(null);
+  }
+  const activeJump = jump ?? traversalJump ?? openingState.autoJump;
   const activeJumpMessageId = activeJump?.messageId ?? null;
   const selectJumpMessageInRows = useMemo(
     () => (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) =>
@@ -1475,6 +1564,16 @@ function ThreadDetailBody(
   ) {
     setOpeningState({ ...openingState, autoJump: null });
   }
+  if (
+    jump === null &&
+    traversalJump !== null &&
+    !activeJumpLoaded &&
+    contentPresentationKind === "ready" &&
+    !historyForJump?.loading &&
+    (!historyForJump?.hasMoreHistory || historyForJump.error !== null)
+  ) {
+    setTraversalJump(null);
+  }
   // History down to the message in one request; another page if it is not
   // there yet.
   const loadEarlierForJump = useEffectEvent(() => {
@@ -1501,6 +1600,44 @@ function ThreadDetailBody(
     historyForJump?.loading,
     jump,
     selectedThreadKey,
+  ]);
+  const loadEarlierForLastRead = useEffectEvent(() => {
+    historyForJump?.onLoadEarlier();
+  });
+  if (traversalState.pendingLastReadPagination && contentPresentationKind === "ready") {
+    const rawTarget = traversalControls.rawLastReadTarget;
+    if (rawTarget?.kind === "item") {
+      setTraversalState((current) =>
+        transitionThreadTraversalState(current, { type: "didResolveLastReadPagination" }),
+      );
+      setTraversalJump({
+        messageId: MessageId.make(rawTarget.itemId),
+        from: traversalState.initialSavedAnchor !== null ? rawTarget.from : null,
+      });
+    } else if (
+      rawTarget === null ||
+      (!historyForJump?.loading &&
+        (!historyForJump?.hasMoreHistory || historyForJump.error !== null))
+    ) {
+      setTraversalState((current) =>
+        transitionThreadTraversalState(current, { type: "cancelLastReadPagination" }),
+      );
+    }
+  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pages earlier history while resolving an off-page `before-loaded-history` last-read boundary
+  useEffect(() => {
+    if (!traversalState.pendingLastReadPagination || contentPresentationKind !== "ready") return;
+    if (traversalControls.rawLastReadTarget?.kind !== "before-loaded-history") return;
+    if (historyForJump?.loading || !historyForJump?.hasMoreHistory || historyForJump.error !== null)
+      return;
+    loadEarlierForLastRead();
+  }, [
+    contentPresentationKind,
+    historyForJump?.error,
+    historyForJump?.hasMoreHistory,
+    historyForJump?.loading,
+    traversalControls.rawLastReadTarget,
+    traversalState.pendingLastReadPagination,
   ]);
   // Cross-device scroll position persistence: only records after the user moves the feed
   // (or after a new-answer landing settles), and flushes immediately on blur/unmount/switch.
@@ -1568,6 +1705,17 @@ function ThreadDetailBody(
   };
   const handleFeedUserScroll = () => {
     if (props.draftMode) return;
+    userScrollActiveRef.current = true;
+    if (traversalJump !== null) {
+      setTraversalJump(null);
+    }
+    setTraversalState((current) =>
+      transitionThreadTraversalState(current, {
+        type: "userScrolled",
+        visibleItemIds: new Set(traversalMetricsRef.current.visibleItemIds),
+        isAtEnd: isAtEndRef.current,
+      }),
+    );
     scrollSaveDirtyRef.current = true;
     scheduleScrollPositionSave();
   };
@@ -1579,19 +1727,38 @@ function ThreadDetailBody(
     isAtEndRef.current = nextIsAtEnd;
     setIsAtEnd(nextIsAtEnd);
   };
+  const handleTraversalMetricsChange = useStableCallback((next: ThreadFeedTraversalMetrics) => {
+    traversalMetricsRef.current = next;
+    setTraversalMetrics(next);
+    if (userScrollActiveRef.current && jump === null && traversalJump === null) {
+      setTraversalState((current) =>
+        transitionThreadTraversalState(current, {
+          type: "userScrolled",
+          visibleItemIds: new Set(next.visibleItemIds),
+          isAtEnd: next.isAtEnd,
+        }),
+      );
+    }
+  });
   const handleJumpedToMessage = () => {
-    const landedKind = jump === null ? openingState.autoJump?.kind : null;
+    const landedKind = jump === null && traversalJump === null ? openingState.autoJump?.kind : null;
+    const landedTraversalJump = jump === null && traversalJump !== null;
     if (jump !== null) {
       finishThreadMessageJump(selectedThreadKey);
+    }
+    if (traversalJump !== null) {
+      setTraversalJump(null);
     }
     if (openingState.autoJump !== null) {
       setOpeningState((current) =>
         current.autoJump === null ? current : { ...current, autoJump: null },
       );
     }
-    // Persist a new-answer or woke-answer landing once settled so leaving without scrolling still
-    // remembers the top of the answer instead of jumping to the bottom on next open.
-    if ((landedKind === "new-answer" || landedKind === "woke-answer") && !props.draftMode) {
+    // Persist a new-answer, woke-answer, or traversal jump landing once settled.
+    if (
+      (landedTraversalJump || landedKind === "new-answer" || landedKind === "woke-answer") &&
+      !props.draftMode
+    ) {
       scrollSaveDirtyRef.current = true;
       scheduleScrollPositionSave({ ignoreActiveJump: true });
     }
@@ -1810,7 +1977,7 @@ function ThreadDetailBody(
       // An in-flow question shares the room above it with the floating control.
       composerOverlapHeight:
         composerBottomInset +
-        (questionInFlow && showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0),
+        (questionInFlow && showFloatingControls ? FLOATING_WORKING_CONTROL_COVERAGE : 0),
     }),
   );
   // A question pads itself clear of the bottom inset, below the card's own height limit.
@@ -1889,7 +2056,7 @@ function ThreadDetailBody(
   const composerPopoverHeight = useSharedValue(0);
   const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef });
   const reduceMotion = useReducedMotion();
-  const floatingCoverageTarget = showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0;
+  const floatingCoverageTarget = showFloatingControls ? FLOATING_WORKING_CONTROL_COVERAGE : 0;
   const floatingControlCoverage = useDerivedValue(
     () => withTiming(floatingCoverageTarget, { duration: 180, reduceMotion: ReduceMotion.System }),
     [floatingCoverageTarget],
@@ -2099,6 +2266,11 @@ function ThreadDetailBody(
     }
 
     clearUsageLimitsFor(targetThreadKey);
+    userScrollActiveRef.current = false;
+    setTraversalJump(null);
+    setTraversalState((current) =>
+      transitionThreadTraversalState(current, { type: "userSentMessage" }),
+    );
 
     const nextAnchorMessageId = resolveThreadFeedSubmissionAnchor({
       currentAnchorMessageId: anchorMessageId,
@@ -2201,7 +2373,20 @@ function ThreadDetailBody(
     });
   });
 
+  const readCurrentViewportAnchor = (): ThreadTraversalItemAnchor | null => {
+    const view = feedViewReaderRef.current?.();
+    if (view && view.items.length > 0) {
+      const messageItem = view.items.find((item) => item.kind !== "tool") ?? view.items[0];
+      const anchor = messageItem ? threadScrollAnchorFromViewItems([messageItem]) : null;
+      if (anchor !== null) return anchor;
+    }
+    const firstVisibleId = traversalMetricsRef.current.visibleItemIds[0];
+    return firstVisibleId ? { itemId: firstVisibleId, from: 0 } : null;
+  };
+
   const scrollToEnd = () => {
+    userScrollActiveRef.current = false;
+    setTraversalJump(null);
     setEndFollowResetEpoch((current) => current + 1);
     persistCurrentScrollPosition("end");
     void scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false }).catch(() => {
@@ -2209,8 +2394,69 @@ function ThreadDetailBody(
     });
   };
   const handleScrollToEnd = () => {
+    const currentAnchor = readCurrentViewportAnchor();
+    setTraversalState((current) =>
+      transitionThreadTraversalState(current, {
+        type: "willJumpToEnd",
+        currentAnchor,
+        isAtEnd: isAtEndRef.current,
+      }),
+    );
     void Haptics.selectionAsync();
     scrollToEnd();
+  };
+  const handleJumpToLastRead = () => {
+    const target = traversalControls.rawLastReadTarget;
+    if (target === null) return;
+    userScrollActiveRef.current = false;
+    const currentAnchor = readCurrentViewportAnchor();
+    void Haptics.selectionAsync();
+    if (target.kind === "before-loaded-history") {
+      setTraversalState((current) =>
+        transitionThreadTraversalState(current, {
+          type: "willJumpToLastRead",
+          currentAnchor,
+          isAtEnd: isAtEndRef.current,
+          requiresPagination: true,
+        }),
+      );
+      return;
+    }
+    const useExactSavedOffset = traversalState.initialSavedAnchor !== null;
+    setTraversalState((current) =>
+      transitionThreadTraversalState(current, {
+        type: "willJumpToLastRead",
+        currentAnchor,
+        isAtEnd: isAtEndRef.current,
+        requiresPagination: false,
+      }),
+    );
+    setTraversalJump({
+      messageId: MessageId.make(target.itemId),
+      from: useExactSavedOffset ? target.from : null,
+    });
+  };
+  const handleReturnToOrigin = () => {
+    const origin = traversalControls.originAnchor;
+    if (origin === null) return;
+    userScrollActiveRef.current = false;
+    const currentAnchor = readCurrentViewportAnchor();
+    setTraversalState((current) =>
+      transitionThreadTraversalState(current, {
+        type: "willReturnToOrigin",
+        currentAnchor,
+        isAtEnd: isAtEndRef.current,
+      }),
+    );
+    void Haptics.selectionAsync();
+    if (origin.kind === "end") {
+      scrollToEnd();
+      return;
+    }
+    setTraversalJump({
+      messageId: MessageId.make(origin.itemId),
+      from: origin.from,
+    });
   };
 
   const showScrollToEndButton = !props.draftMode && contentPresentationKind === "ready" && !isAtEnd;
@@ -2219,6 +2465,7 @@ function ThreadDetailBody(
     direction: ThreadMessageStepDirection,
     request?: ThreadMessageStepRequest,
   ) => {
+    userScrollActiveRef.current = false;
     const outcome = messageStepRef.current?.step(direction, request) ?? "none";
     if (outcome === "end") {
       scrollToEnd();
@@ -2232,13 +2479,45 @@ function ThreadDetailBody(
     messageStepRef.current?.settle();
     if (scrollSaveDirtyRef.current) scheduleScrollPositionSave();
   };
-  useHardwareKeyboardCommand(
-    props.draftMode ? NO_KEYBOARD_COMMANDS : MESSAGE_STEP_KEYBOARD_COMMANDS,
-    (command) => {
-      const outcome = handleStepMessage(command === "previousMessage" ? "previous" : "next");
-      if (outcome === "row" || outcome === "end") void Haptics.selectionAsync();
-    },
-  );
+  const hasLastReadCommand = traversalControls.rawLastReadTarget !== null;
+  const hasOriginCommand = traversalControls.originAnchor !== null;
+  const canScrollToEndCommand = showScrollToEndButton;
+  const activeKeyboardCommands = useMemo(() => {
+    if (props.draftMode || contentPresentationKind !== "ready") return NO_KEYBOARD_COMMANDS;
+    const commands: Array<
+      "previousMessage" | "nextMessage" | "jumpToLastRead" | "returnToOrigin" | "scrollToEnd"
+    > = [];
+    if (traversalControls.canStepPrevious) commands.push("previousMessage");
+    if (traversalControls.canStepNext) commands.push("nextMessage");
+    if (hasLastReadCommand) commands.push("jumpToLastRead");
+    if (hasOriginCommand) commands.push("returnToOrigin");
+    if (canScrollToEndCommand) commands.push("scrollToEnd");
+    return commands.length > 0 ? commands : NO_KEYBOARD_COMMANDS;
+  }, [
+    canScrollToEndCommand,
+    contentPresentationKind,
+    hasLastReadCommand,
+    hasOriginCommand,
+    props.draftMode,
+    traversalControls.canStepNext,
+    traversalControls.canStepPrevious,
+  ]);
+  useHardwareKeyboardCommand(activeKeyboardCommands, (command) => {
+    if (command === "jumpToLastRead") {
+      handleJumpToLastRead();
+      return;
+    }
+    if (command === "returnToOrigin") {
+      handleReturnToOrigin();
+      return;
+    }
+    if (command === "scrollToEnd") {
+      handleScrollToEnd();
+      return;
+    }
+    const outcome = handleStepMessage(command === "previousMessage" ? "previous" : "next");
+    if (outcome === "row" || outcome === "end") void Haptics.selectionAsync();
+  });
   const { themeAppearance, themeVariables } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
 
@@ -2334,8 +2613,15 @@ function ThreadDetailBody(
       browserPreview={
         browserTabCount > 0 ? { count: browserTabCount, onPress: () => openBrowserPreview() } : null
       }
+      showLastRead={traversalControls.lastReadTarget !== null}
+      onJumpToLastRead={handleJumpToLastRead}
+      showStepButtons={traversalControls.showStepButtons}
+      canStepPrevious={traversalControls.canStepPrevious}
+      canStepNext={traversalControls.canStepNext}
+      trailingAction={traversalControls.trailingAction}
       showScrollToEnd={showScrollToEndButton}
       onScrollToEnd={handleScrollToEnd}
+      onReturnToOrigin={handleReturnToOrigin}
       onStepMessage={handleStepMessage}
       onSettleMessageStep={handleSettleMessageStep}
       agents={agentsSegment}
@@ -2412,7 +2698,7 @@ function ThreadDetailBody(
     contentBottomInset: questionInFlow
       ? 0
       : estimatedOverlayHeight +
-        (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP),
+        (showFloatingControls ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP),
     contentMaxWidth,
     historyControls: props.historyControls,
     contentSideInsets: deriveContentSideInsets(nativeMetrics),
@@ -2420,6 +2706,8 @@ function ThreadDetailBody(
     usesAutomaticContentInsets: props.usesAutomaticContentInsets,
     onHeaderMaterialVisibilityChange: props.onHeaderMaterialVisibilityChange,
     onIsAtEndChange: handleIsAtEndChange,
+    onTraversalItemsChange: setTraversableItems,
+    onTraversalMetricsChange: handleTraversalMetricsChange,
     skills: selectedProviderSkills,
     canCiteInThread,
     onCiteAssistantText: canCiteAssistantText ? handleCiteAssistantText : undefined,

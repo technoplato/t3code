@@ -43,7 +43,12 @@ import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
 import { CommandOutputPanel } from "./CommandOutputPanel";
 import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import { useThreadThinkingStore } from "../../threadThinkingStore";
-import { MessagesTimeline } from "./MessagesTimeline";
+import {
+  EMPTY_THREAD_TRAVERSAL_CONTROLS,
+  type ThreadTrailingEndAction,
+  type ThreadTraversalControls,
+} from "@t3tools/client-runtime/state/thread-traversal";
+import { MessagesTimeline, type TimelineTraversalNavigation } from "./MessagesTimeline";
 import { SecretRequestCard, fillPendingSecretRequest } from "./SecretRequestCard";
 import { TimelineMinimap } from "./TimelineMinimap";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
@@ -3703,4 +3708,329 @@ it("fills a secret request field that holds only whitespace from a composer past
   );
   expect(filled).toBe(true);
   expect(input.value).toBe("sk-test-dummy-value");
+});
+
+describe("MessagesTimeline message traversal", () => {
+  function TraversalFollowTimeline({
+    entries,
+    routeThreadKey,
+    openingLastVisitedAt,
+    openingLifecycle,
+    isWorking = false,
+    historyControls,
+  }: {
+    readonly entries: Entry[];
+    readonly routeThreadKey: string;
+    readonly openingLastVisitedAt?: string | null;
+    readonly openingLifecycle?: TimelineProps["openingLifecycle"];
+    readonly isWorking?: boolean;
+    readonly historyControls?: TimelineProps["historyControls"];
+  }) {
+    const [staticProps] = useState(baseProps);
+    const listRef = useRef<LegendListRef | null>(null);
+    const traversalRef = useRef<TimelineTraversalNavigation>(null);
+    const [controls, setControls] = useState<ThreadTraversalControls>(
+      EMPTY_THREAD_TRAVERSAL_CONTROLS,
+    );
+    const [, setTimelineAnchor] = useState<{
+      readonly threadKey: string | null;
+      readonly messageId: MessageId | null;
+    }>({ threadKey: routeThreadKey, messageId: null });
+    const follow = useTimelineFollow({
+      legendListRef: listRef,
+      composerTimelineInset: 0,
+      routeThreadKey,
+      activeThreadKey: routeThreadKey,
+      isServerThread: false,
+      detailLoaded: true,
+      conversationRows: [],
+      workRows: [],
+      threadStatus: "live",
+      activeActivityRun: null,
+      activeRunningTurnId: null,
+      timelineEntries: entries,
+      timelineAnchorMessageId: null,
+      setTimelineAnchor,
+    });
+    const trailingAction: ThreadTrailingEndAction = follow.showScrollToBottom
+      ? "scroll-to-end"
+      : controls.returnToOriginTarget !== null
+        ? "return-to-origin"
+        : null;
+    return (
+      <div className="relative flex h-80 w-[640px] flex-col">
+        <MessagesTimeline
+          {...staticProps}
+          isWorking={isWorking}
+          {...(historyControls !== undefined ? { historyControls } : {})}
+          listRef={listRef}
+          traversalNavigationRef={traversalRef}
+          onTraversalControlsChange={setControls}
+          onRequestScrollToEnd={() => follow.scrollToEnd(false)}
+          routeThreadKey={routeThreadKey}
+          displayThreadKey={routeThreadKey}
+          timelineEntries={entries}
+          openingLastVisitedAt={openingLastVisitedAt}
+          openingLifecycle={openingLifecycle}
+          liveFollowEnabled={follow.timelineLiveFollowEnabled}
+          onIsAtEndChange={follow.onIsAtEndChangeStable}
+          onViewportAttach={follow.attachTimelineViewport}
+        />
+        <ScrollToEndButton
+          summary={null}
+          bottom={4}
+          showScrollToEnd={follow.showScrollToBottom}
+          trailingAction={trailingAction}
+          showLastRead={controls.lastReadTarget !== null}
+          onJumpToLastRead={() => {
+            traversalRef.current?.jumpToLastRead();
+          }}
+          onScrollToEnd={() => {
+            traversalRef.current?.recordWillJumpToEnd();
+            follow.scrollToEnd(false);
+          }}
+          onReturnToOrigin={() => {
+            traversalRef.current?.returnToOrigin();
+          }}
+          showMessageNavigation={controls.showStepButtons}
+          canStepPrevious={controls.canStepPrevious}
+          canStepNext={controls.canStepNext || follow.showScrollToBottom}
+          onPreviousMessage={() => {
+            follow.navigateToAdjacentMessageStable("previous");
+          }}
+          onNextMessage={() => {
+            follow.navigateToAdjacentMessageStable("next");
+          }}
+        />
+      </div>
+    );
+  }
+
+  it("renders zero traversal buttons on a short single-screen chat", async () => {
+    const routeThreadKey = `environment-local:thread-short-${Math.random().toString(36).slice(2)}`;
+    const entries = [
+      message("Short question", {}, "short-user-0"),
+      message("Short reply", { role: "assistant" }, "short-assistant-0"),
+    ];
+    await using screen = await renderElement(
+      <TraversalFollowTimeline entries={entries} routeThreadKey={routeThreadKey} />,
+    );
+    await expect.element(page.getByText("Short reply")).toBeVisible();
+    expect(screen.container.querySelector("[data-timeline-message-nav]")).toBeNull();
+    expect(screen.container.querySelector("[data-jump-to-last-read]")).toBeNull();
+    expect(screen.container.querySelector("[data-scroll-to-end]")).toBeNull();
+    expect(screen.container.querySelector("[data-return-to-origin]")).toBeNull();
+  });
+
+  it("jumps to last-read, morphs Scroll to end into Back to message with persistent steppers, and restores intra-message origin offset", async () => {
+    const routeThreadKey = `environment-local:thread-traversal-${Math.random().toString(36).slice(2)}`;
+    const isoAtMinute = (minute: number) =>
+      `2026-03-17T19:${String(minute).padStart(2, "0")}:00.000Z`;
+    const tallParagraphs = Array.from(
+      { length: 22 },
+      (_, line) => `Detailed line ${line} explaining the traversal state machine invariants.`,
+    ).join("\n\n");
+    const entries = Array.from({ length: 12 }, (_, index) => {
+      const userTime = isoAtMinute(index * 2);
+      const assistantTime = isoAtMinute(index * 2 + 1);
+      return [
+        {
+          ...message(
+            `Question ${index}`,
+            { createdAt: userTime, updatedAt: userTime },
+            `trav-user-${index}`,
+          ),
+          createdAt: userTime,
+        },
+        {
+          ...message(
+            index === 3 ? `Tall answer 3\n\n${tallParagraphs}` : `Answer ${index}\n\nExtra line.`,
+            { role: "assistant", createdAt: assistantTime, updatedAt: assistantTime },
+            `trav-assistant-${index}`,
+          ),
+          createdAt: assistantTime,
+        },
+      ];
+    }).flat();
+
+    await using screen = await renderElement(
+      <TraversalFollowTimeline
+        entries={entries}
+        routeThreadKey={routeThreadKey}
+        openingLastVisitedAt={isoAtMinute(5)}
+        openingLifecycle="working"
+        isWorking
+      />,
+    );
+
+    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    await vi.waitFor(() => {
+      expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight + 200);
+      expect(viewport.scrollTop).toBeGreaterThan(0);
+    });
+
+    // At bottom of an overflowing thread with unread arrivals: Last read is shown and (^ | .) stays mounted.
+    const lastReadButton = await vi.waitFor(() => {
+      const btn = screen.container.querySelector<HTMLButtonElement>("[data-jump-to-last-read]");
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    const prevButton = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Previous message"]',
+    )!;
+    const nextButton = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Next message"]',
+    )!;
+    expect(prevButton.disabled).toBe(false);
+    expect(nextButton.disabled).toBe(true);
+
+    // 1. Click Last read -> lands on trav-assistant-2 (isoAtMinute(5)) and hides Last read once visible.
+    await userEvent.click(lastReadButton);
+    await vi.waitFor(() => {
+      const targetEl = screen.container.querySelector<HTMLElement>(
+        '[data-view-item-id="trav-assistant-2"]',
+      );
+      expect(targetEl).not.toBeNull();
+      const offset = targetEl!.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+      expect(offset).toBeGreaterThanOrEqual(-4);
+      expect(offset).toBeLessThan(80);
+      expect(screen.container.querySelector("[data-jump-to-last-read]")).toBeNull();
+    });
+
+    // 2. Scroll halfway through tall trav-assistant-3 so intra-message `from` is ~0.45.
+    const tallTarget = await vi.waitFor(() => {
+      const el = screen.container.querySelector<HTMLElement>(
+        '[data-view-item-id="trav-assistant-3"]',
+      );
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await act(() => {
+      const tallBounds = tallTarget.getBoundingClientRect();
+      const viewportBounds = viewport.getBoundingClientRect();
+      const deltaToHalfway = tallBounds.top - viewportBounds.top + tallBounds.height * 0.45;
+      viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: deltaToHalfway, bubbles: true }));
+      viewport.scrollTop += deltaToHalfway;
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+    const savedScrollTopBeforeEnd = viewport.scrollTop;
+    const scrollToEndBtn = await vi.waitFor(() => {
+      const btn = screen.container.querySelector<HTMLButtonElement>("[data-scroll-to-end]");
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+
+    // 3. Click Scroll to end -> returns to bottom and morphs into Back to message while (^ | .) stays mounted.
+    await userEvent.click(scrollToEndBtn);
+    // Simulate a late macOS trackpad momentum wheel tail right after jumping to end; it must not wipe originAnchor.
+    await act(() => {
+      viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: 18, bubbles: true }));
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+    const backToOriginBtn = await vi.waitFor(() => {
+      expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThan(20);
+      const btn = screen.container.querySelector<HTMLButtonElement>("[data-return-to-origin]");
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('button[aria-label="Previous message"]')
+        ?.disabled,
+    ).toBe(false);
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('button[aria-label="Next message"]')
+        ?.disabled,
+    ).toBe(true);
+
+    // 4. Click Back to message -> restores trav-assistant-3 and its intra-message scroll offset.
+    await userEvent.click(backToOriginBtn);
+    await vi.waitFor(() => {
+      const restoredEl = screen.container.querySelector<HTMLElement>(
+        '[data-view-item-id="trav-assistant-3"]',
+      );
+      expect(restoredEl).not.toBeNull();
+      const restoredBounds = restoredEl!.getBoundingClientRect();
+      const viewportBounds = viewport.getBoundingClientRect();
+      const restoredFraction = (viewportBounds.top - restoredBounds.top) / restoredBounds.height;
+      expect(restoredFraction).toBeGreaterThan(0.3);
+      expect(restoredFraction).toBeLessThan(0.6);
+      expect(Math.abs(viewport.scrollTop - savedScrollTopBeforeEnd)).toBeLessThan(60);
+    });
+  });
+
+  it("fires onLoadEarlier once per head during before-loaded-history pagination and cancels if a page fails to advance", async () => {
+    const routeThreadKey = `environment-local:thread-paginate-${Math.random().toString(36).slice(2)}`;
+    const isoAtMinute = (minute: number) =>
+      `2026-03-17T20:${String(minute).padStart(2, "0")}:00.000Z`;
+    const newerEntries = Array.from({ length: 8 }, (_, index) => {
+      const t = isoAtMinute(20 + index);
+      return {
+        ...message(
+          `Recent message ${index}\n\nLine 2\n\nLine 3`,
+          { createdAt: t, updatedAt: t },
+          `page-msg-${20 + index}`,
+        ),
+        createdAt: t,
+      };
+    });
+    const onLoadEarlier = vi.fn();
+
+    await using screen = await renderElement(
+      <TraversalFollowTimeline
+        entries={newerEntries}
+        routeThreadKey={routeThreadKey}
+        openingLastVisitedAt={isoAtMinute(5)}
+        openingLifecycle="working"
+        isWorking
+        historyControls={{
+          hasMoreHistory: true,
+          loading: false,
+          error: null,
+          onLoadEarlier,
+        }}
+      />,
+    );
+
+    const lastReadButton = await vi.waitFor(() => {
+      const btn = screen.container.querySelector<HTMLButtonElement>("[data-jump-to-last-read]");
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+
+    await userEvent.click(lastReadButton);
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+
+    // Re-rendering while loading becomes true and then false WITHOUT advancing rows[0] cancels pagination cleanly instead of looping.
+    await screen.rerender(
+      <TraversalFollowTimeline
+        entries={newerEntries}
+        routeThreadKey={routeThreadKey}
+        openingLastVisitedAt={isoAtMinute(5)}
+        openingLifecycle="working"
+        isWorking
+        historyControls={{
+          hasMoreHistory: true,
+          loading: true,
+          error: null,
+          onLoadEarlier,
+        }}
+      />,
+    );
+    await screen.rerender(
+      <TraversalFollowTimeline
+        entries={newerEntries}
+        routeThreadKey={routeThreadKey}
+        openingLastVisitedAt={isoAtMinute(5)}
+        openingLifecycle="working"
+        isWorking
+        historyControls={{
+          hasMoreHistory: true,
+          loading: false,
+          error: null,
+          onLoadEarlier,
+        }}
+      />,
+    );
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+  });
 });

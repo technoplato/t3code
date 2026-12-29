@@ -11,6 +11,7 @@ import {
   worktreeSetupSettledTurn,
 } from "@t3tools/client-runtime/worktree-setup";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import { isTraversableThreadItem } from "@t3tools/client-runtime/state/thread-traversal";
 import {
   isLiveSubagentTurnItem,
   countLiveSubagentTurnItems,
@@ -522,23 +523,8 @@ export function resolveTimelineContentScroll(
     : state.scroll;
 }
 
-function isNavigableMessageTimelineRow(row: MessagesTimelineRow | undefined): boolean {
-  // Text the agent showed with `send_to_user` reads as one of its replies.
-  if (row?.kind === "sent-message") {
-    return true;
-  }
-  if (row?.kind !== "message" || row.message.role === "system") {
-    return false;
-  }
-  if (
-    row.message.role === "assistant" &&
-    !row.message.streaming &&
-    row.suppressEmptyResponse === true &&
-    row.message.text.trim().length === 0
-  ) {
-    return false;
-  }
-  return true;
+export function isNavigableMessageTimelineRow(row: MessagesTimelineRow | undefined): boolean {
+  return isTraversableThreadItem(row, "all");
 }
 
 export function deriveNavigableMessageRowIndices(
@@ -877,6 +863,8 @@ export function timelineRowViewItem(
   switch (row.kind) {
     case "message":
       return row.message.role === "system" ? null : { id: row.message.id, kind: row.message.role };
+    case "sent-message":
+      return { id: row.id, kind: "sent-message" };
     case "proposed-plan":
       return { id: row.proposedPlan.id, kind: "plan" };
     case "event":

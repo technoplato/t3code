@@ -17,6 +17,24 @@ final class HybridKeyboardInsetView: HybridKeyboardInsetViewSpec {
   var contentRise: Double = 0 {
     didSet { view.contentRise = CGFloat(contentRise) }
   }
+
+  var showsNativeScrollToEnd: Bool = true {
+    didSet { view.showsNativeScrollToEnd = showsNativeScrollToEnd }
+  }
+
+  func scrollToEnd(animated: Bool) throws {
+    view.scrollToNewest(animated: animated)
+  }
+
+  func scrollToItem(index: Double, key: String, from: Double, animated: Bool) throws {
+    view.scrollToItem(index: Int(index), key: key, from: CGFloat(from), animated: animated)
+  }
+
+  func setOnScrollStateChange(
+    listener: (any Callback<(KeyboardInsetScrollState), Void>)?
+  ) throws {
+    view.onScrollStateChange = listener
+  }
 }
 
 /// Follows `keyboardLayoutGuide` through a hidden tracker view. UIKit lays the tracker out inside the
@@ -34,9 +52,20 @@ final class KeyboardInsetHostView: UIView {
   /// list is scrolled away from its newest row. Native, so scrolling never round-trips through JS.
   private let scrollToEnd = KeyboardInsetHostView.makeScrollToEndButton()
   private var offsetObservation: NSKeyValueObservation?
+  private var contentSizeObservation: NSKeyValueObservation?
   private var scrollToEndShown = false
+  private var userScrollLatched = false
+  private var lastEmittedScrollState: KeyboardInsetScrollState?
   /// The list painted with an ancestor's color so a theme change can repaint it.
   private weak var edgeFilledScrollView: UIScrollView?
+
+  var onScrollStateChange: (any Callback<(KeyboardInsetScrollState), Void>)? {
+    didSet {
+      updateScrollObservations()
+      lastEmittedScrollState = nil
+      emitScrollStateIfNeeded()
+    }
+  }
 
   override var backgroundColor: UIColor? {
     didSet {
@@ -54,6 +83,14 @@ final class KeyboardInsetHostView: UIView {
     didSet { if contentRise != oldValue { setNeedsLayout() } }
   }
 
+  var showsNativeScrollToEnd = true {
+    didSet {
+      if showsNativeScrollToEnd != oldValue {
+        updateScrollToEnd()
+      }
+    }
+  }
+
   override init(frame: CGRect) {
     super.init(frame: frame)
     tracker.isHidden = true
@@ -63,7 +100,8 @@ final class KeyboardInsetHostView: UIView {
     scrollToEnd.alpha = 0
     scrollToEnd.isHidden = true
     scrollToEnd.addAction(
-      UIAction { [weak self] _ in self?.scrollToNewest() }, for: .primaryActionTriggered)
+      UIAction { [weak self] _ in self?.scrollToNewest(animated: true) },
+      for: .primaryActionTriggered)
     addSubview(scrollToEnd)
     keyboardLayoutGuide.usesBottomSafeArea = false
     NSLayoutConstraint.activate([
@@ -103,6 +141,42 @@ final class KeyboardInsetHostView: UIView {
     lastSafeAreaRight = safeAreaInsets.right
     lastBottomSafeArea = safeAreaInsets.bottom
     setNeedsLayout()
+  }
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    let hit = super.hitTest(point, with: event)
+    let children = subviews.filter { $0 !== tracker && $0 !== scrollToEnd }
+    if let composer = children.last,
+      let hit,
+      hit.isDescendant(of: composer),
+      isPassThroughChromeContainer(hit, root: composer)
+    {
+      for child in children.dropLast().reversed() where !child.isHidden && child.alpha > 0.01 {
+        let childPoint = convert(point, to: child)
+        if let passThrough = child.hitTest(childPoint, with: event) {
+          return passThrough
+        }
+      }
+    }
+    return hit
+  }
+
+  private func isPassThroughChromeContainer(_ view: UIView, root: UIView) -> Bool {
+    var current: UIView? = view
+    while let node = current {
+      if node is UIControl || node is UIScrollView || node is UIVisualEffectView {
+        return false
+      }
+      if !(node.gestureRecognizers ?? []).isEmpty {
+        return false
+      }
+      if let bg = node.backgroundColor, bg != .clear, bg.cgColor.alpha > 0.001 {
+        return false
+      }
+      if node === root { return true }
+      current = node.superview
+    }
+    return false
   }
 
   override func layoutSubviews() {
@@ -198,17 +272,33 @@ final class KeyboardInsetHostView: UIView {
     }
   }
 
+  private func updateScrollObservations() {
+    guard let scrollView = insetScrollView, anchorsToEnd || onScrollStateChange != nil else {
+      offsetObservation = nil
+      contentSizeObservation = nil
+      return
+    }
+    if offsetObservation == nil {
+      offsetObservation = scrollView.observe(\.contentOffset) { [weak self] _, _ in
+        self?.updateScrollToEnd()
+        self?.emitScrollStateIfNeeded()
+      }
+    }
+    if contentSizeObservation == nil {
+      contentSizeObservation = scrollView.observe(\.contentSize) { [weak self] _, _ in
+        self?.updateScrollToEnd()
+        self?.emitScrollStateIfNeeded()
+      }
+    }
+  }
+
   private func applyAnchoring() {
     guard let scrollView = insetScrollView else { return }
     (scrollView as? EndAnchoredList)?.anchorsToEnd = anchorsToEnd
     if anchorsToEnd { updateListBackground(scrollView) }
-    if anchorsToEnd, offsetObservation == nil {
-      offsetObservation = scrollView.observe(\.contentOffset) { [weak self] _, _ in
-        self?.updateScrollToEnd()
-      }
-    } else if !anchorsToEnd {
-      offsetObservation = nil
-    }
+    updateScrollObservations()
+    updateScrollToEnd()
+    emitScrollStateIfNeeded()
   }
 
   /// UIKit's scroll-edge material samples the scroll view's own surface; over a clear list it falls
@@ -233,6 +323,8 @@ final class KeyboardInsetHostView: UIView {
       insetScrollView?.panGestureRecognizer.removeTarget(self, action: #selector(listPanned(_:)))
       insetScrollView = nil
       offsetObservation = nil
+      contentSizeObservation = nil
+      lastEmittedScrollState = nil
       if let scrollView = children.lazy.compactMap({ self.firstScrollView(in: $0) }).first {
         insetScrollView = scrollView
         scrollView.keyboardDismissMode = .interactive
@@ -252,7 +344,10 @@ final class KeyboardInsetHostView: UIView {
     scrollView.contentInset.bottom += delta
     scrollView.verticalScrollIndicatorInsets.bottom += indicatorDelta
     // A chat list pinned to its end keeps it in view itself as the inset changes.
-    if pinned { return }
+    if pinned {
+      emitScrollStateIfNeeded()
+      return
+    }
     let minY = -scrollView.adjustedContentInset.top
     let maxY = max(
       minY,
@@ -265,6 +360,7 @@ final class KeyboardInsetHostView: UIView {
       // if shrinking the inset leaves the offset past the new end.
       scrollView.contentOffset.y = maxY
     }
+    emitScrollStateIfNeeded()
   }
 
   // Interactive dismissal starts only once the finger reaches the keyboard, below the floating
@@ -275,8 +371,10 @@ final class KeyboardInsetHostView: UIView {
   @objc private func listPanned(_ pan: UIPanGestureRecognizer) {
     switch pan.state {
     case .began:
+      userScrollLatched = true
       dismissesKeyboardOnDrag =
         anchorsToEnd && tracker.frame.height - safeAreaInsets.bottom > 0
+      emitScrollStateIfNeeded()
     case .changed:
       guard dismissesKeyboardOnDrag,
         pan.translation(in: self).y > KeyboardInsetHostView.keyboardDismissDragDistance
@@ -311,9 +409,11 @@ final class KeyboardInsetHostView: UIView {
   }
 
   private func updateScrollToEnd() {
-    guard anchorsToEnd, let scrollView = insetScrollView else { return }
+    guard let scrollView = insetScrollView else { return }
     let end = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
-    let show = end - scrollView.contentOffset.y > KeyboardInsetHostView.scrollToEndThreshold
+    let show =
+      anchorsToEnd && showsNativeScrollToEnd
+        && end - scrollView.contentOffset.y > KeyboardInsetHostView.scrollToEndThreshold
     guard show != scrollToEndShown else { return }
     scrollToEndShown = show
     if show { scrollToEnd.isHidden = false }
@@ -324,8 +424,153 @@ final class KeyboardInsetHostView: UIView {
     }
   }
 
-  private func scrollToNewest() {
-    (insetScrollView as? EndAnchoredList)?.scrollToEnd(animated: true)
+  func scrollToNewest(animated: Bool) {
+    userScrollLatched = false
+    if anchorsToEnd {
+      (insetScrollView as? EndAnchoredList)?.anchorsToEnd = true
+    }
+    (insetScrollView as? EndAnchoredList)?.scrollToEnd(animated: animated)
+    DispatchQueue.main.async { [weak self] in
+      self?.emitScrollStateIfNeeded()
+    }
+  }
+
+  func scrollToItem(index: Int, key: String, from: CGFloat, animated: Bool) {
+    userScrollLatched = false
+    guard let collectionView = insetScrollView as? UICollectionView,
+      collectionView.numberOfSections > 0
+    else { return }
+    let itemCount = collectionView.numberOfItems(inSection: 0)
+    guard itemCount > 0 else { return }
+    let dataSource = collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, String>
+    let resolvedIndexPath =
+      (!key.isEmpty ? dataSource?.indexPath(for: key) : nil)
+      ?? (index >= 0 && index < itemCount ? IndexPath(item: index, section: 0) : nil)
+    guard let indexPath = resolvedIndexPath else { return }
+    (collectionView as? EndAnchoredList)?.anchorsToEnd = false
+    let clampedFrom = max(0, min(1, from))
+
+    let computeTargetY: (IndexPath) -> CGFloat? = { [weak collectionView] targetPath in
+      guard let collectionView,
+        let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(at: targetPath)
+      else { return nil }
+      let top = collectionView.adjustedContentInset.top
+      let bottom = collectionView.adjustedContentInset.bottom
+      let minY = -top
+      let contentHeight = collectionView.collectionViewLayout.collectionViewContentSize.height
+      let maxY = max(minY, contentHeight + bottom - collectionView.bounds.height)
+      let desired = attributes.frame.minY - top + clampedFrom * attributes.frame.height
+      return min(maxY, max(minY, desired))
+    }
+
+    guard let targetY = computeTargetY(indexPath) else { return }
+    collectionView.setContentOffset(
+      CGPoint(x: collectionView.contentOffset.x, y: targetY), animated: animated)
+    if !animated {
+      DispatchQueue.main.async { [weak self, weak collectionView] in
+        guard let self, let collectionView else { return }
+        let refreshedPath =
+          (!key.isEmpty
+            ? (collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, String>)?
+              .indexPath(for: key)
+            : nil) ?? indexPath
+        if let refinedY = computeTargetY(refreshedPath),
+          abs(refinedY - collectionView.contentOffset.y) > 1
+        {
+          collectionView.setContentOffset(
+            CGPoint(x: collectionView.contentOffset.x, y: refinedY), animated: false)
+        }
+        self.emitScrollStateIfNeeded()
+      }
+    } else {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+        self?.emitScrollStateIfNeeded()
+      }
+    }
+  }
+
+  private func emitScrollStateIfNeeded() {
+    guard let onScrollStateChange, let scrollView = insetScrollView, scrollView.bounds.height > 0
+    else { return }
+    if scrollView.isDragging {
+      userScrollLatched = true
+    }
+    let topInset = scrollView.adjustedContentInset.top
+    let bottomInset = scrollView.adjustedContentInset.bottom
+    let minY = -topInset
+    let contentHeight =
+      (scrollView as? UICollectionView)?.collectionViewLayout.collectionViewContentSize.height
+      ?? scrollView.contentSize.height
+    let endY = max(minY, contentHeight + bottomInset - scrollView.bounds.height)
+    let offsetY = scrollView.contentOffset.y
+    let atStart = offsetY <= minY + 8
+    let atEnd = endY - offsetY <= 24
+    let overflows = endY - minY > 8
+    if anchorsToEnd && atEnd && userScrollLatched && !scrollView.isDragging {
+      (scrollView as? EndAnchoredList)?.anchorsToEnd = true
+    }
+
+    var topVisibleKey = ""
+    var topVisibleIndex = -1
+    var topVisibleFrom = 0.0
+    var visibleStartIndex = -1
+    var visibleEndIndex = -1
+
+    if let collectionView = scrollView as? UICollectionView {
+      let usableTop = offsetY + topInset
+      let usableBottom = max(usableTop + 1, offsetY + scrollView.bounds.height - bottomInset)
+      let visibleRect = CGRect(
+        x: 0, y: usableTop, width: max(1, collectionView.bounds.width),
+        height: max(1, usableBottom - usableTop))
+      let cells = (collectionView.collectionViewLayout.layoutAttributesForElements(in: visibleRect)
+        ?? [])
+        .filter {
+          $0.representedElementCategory == .cell && $0.frame.maxY > usableTop + 1
+            && $0.frame.minY < usableBottom - 1
+        }
+        .sorted { $0.indexPath.item < $1.indexPath.item }
+      if let first = cells.first, let last = cells.last {
+        topVisibleIndex = first.indexPath.item
+        visibleStartIndex = first.indexPath.item
+        visibleEndIndex = last.indexPath.item
+        if let dataSource =
+          collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, String>
+        {
+          topVisibleKey = dataSource.itemIdentifier(for: first.indexPath) ?? ""
+        }
+        if first.frame.height > 0 {
+          let rawFrom = max(0, min(1, (usableTop - first.frame.minY) / first.frame.height))
+          topVisibleFrom = (Double(rawFrom) * 20).rounded() / 20
+        }
+      }
+    }
+
+    let next = KeyboardInsetScrollState(
+      atStart: atStart,
+      atEnd: atEnd,
+      overflows: overflows,
+      userScrolled: userScrollLatched,
+      topVisibleKey: topVisibleKey,
+      topVisibleIndex: Double(topVisibleIndex),
+      topVisibleFrom: topVisibleFrom,
+      visibleStartIndex: Double(visibleStartIndex),
+      visibleEndIndex: Double(visibleEndIndex))
+
+    if let prev = lastEmittedScrollState,
+      prev.atStart == next.atStart,
+      prev.atEnd == next.atEnd,
+      prev.overflows == next.overflows,
+      prev.userScrolled == next.userScrolled,
+      prev.topVisibleKey == next.topVisibleKey,
+      prev.topVisibleIndex == next.topVisibleIndex,
+      prev.topVisibleFrom == next.topVisibleFrom,
+      prev.visibleStartIndex == next.visibleStartIndex,
+      prev.visibleEndIndex == next.visibleEndIndex
+    {
+      return
+    }
+    lastEmittedScrollState = next
+    onScrollStateChange.callAndForget(next)
   }
 
   private func firstScrollView(in view: UIView) -> UIScrollView? {

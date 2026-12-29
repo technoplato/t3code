@@ -363,3 +363,27 @@ describe("extractKeybindingOverrides", () => {
     expect(mergeWithDefaultKeybindings(compactSidebarOverride)).toEqual(standardSidebarOverride);
   });
 });
+
+describe("chat message traversal default keybindings", () => {
+  it("guards Cmd+Up/Down against non-empty composer drafts while leaving Cmd+Opt+Up/Down and Cmd+Shift+U available", () => {
+    const previousRule = DEFAULT_KEYBINDINGS.find(
+      (rule) => rule.command === "chat.previousMessage",
+    );
+    const nextRule = DEFAULT_KEYBINDINGS.find((rule) => rule.command === "chat.nextMessage");
+    const lastReadRule = DEFAULT_KEYBINDINGS.find((rule) => rule.command === "chat.jumpToLastRead");
+    const originRule = DEFAULT_KEYBINDINGS.find((rule) => rule.command === "chat.returnToOrigin");
+    const endRule = DEFAULT_KEYBINDINGS.find((rule) => rule.command === "chat.scrollToEnd");
+
+    expect(previousRule?.when).toContain("composerFocus && composerEmpty");
+    expect(nextRule?.when).toContain("composerFocus && composerEmpty");
+    expect(lastReadRule?.when).toBe(
+      "!terminalFocus && !previewFocus && !modelPickerOpen && (!editableFocus || composerFocus)",
+    );
+    expect(originRule?.when).toBe(
+      "!terminalFocus && !previewFocus && !modelPickerOpen && (!editableFocus || composerFocus)",
+    );
+    expect(endRule?.when).toBe(
+      "!terminalFocus && !previewFocus && !modelPickerOpen && (!editableFocus || composerFocus)",
+    );
+  });
+});

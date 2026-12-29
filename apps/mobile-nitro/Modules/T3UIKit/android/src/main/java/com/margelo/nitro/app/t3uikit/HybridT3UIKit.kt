@@ -1785,6 +1785,13 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
       KeyEvent.KEYCODE_META_RIGHT,
     )
 
+    private fun activeEditTextHasNonEmptyText(): Boolean {
+      val focused =
+        activeSheet?.currentFocus ?: runCatching { AndroidHost.activity }.getOrNull()?.currentFocus
+      val edit = focused as? EditText ?: return false
+      return !edit.text.isNullOrEmpty()
+    }
+
     private fun hardwareCommandFor(event: KeyEvent): String? {
       if (!event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed && !event.isShiftPressed) {
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -1804,6 +1811,8 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
       if ((event.isCtrlPressed || event.isMetaPressed) && event.isAltPressed && !event.isShiftPressed) {
         return when (event.keyCode) {
           KeyEvent.KEYCODE_I -> "toggleInspector"
+          KeyEvent.KEYCODE_DPAD_UP -> "returnToOrigin"
+          KeyEvent.KEYCODE_DPAD_DOWN -> "scrollToEnd"
           else -> null
         }
       }
@@ -1816,6 +1825,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
           KeyEvent.KEYCODE_R -> "review"
           KeyEvent.KEYCODE_C -> "copyThreadReference"
           KeyEvent.KEYCODE_H -> "cycleHost"
+          KeyEvent.KEYCODE_U -> "jumpToLastRead"
           else -> null
         }
       }
@@ -1825,6 +1835,8 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
         KeyEvent.KEYCODE_F -> "focusSearch"
         KeyEvent.KEYCODE_LEFT_BRACKET -> "back"
         KeyEvent.KEYCODE_BACKSLASH -> "toggleSidebar"
+        KeyEvent.KEYCODE_DPAD_UP -> if (activeEditTextHasNonEmptyText()) null else "previousMessage"
+        KeyEvent.KEYCODE_DPAD_DOWN -> if (activeEditTextHasNonEmptyText()) null else "nextMessage"
         in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 ->
           "thread.jump.${event.keyCode - KeyEvent.KEYCODE_1 + 1}"
         else -> null

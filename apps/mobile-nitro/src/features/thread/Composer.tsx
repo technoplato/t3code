@@ -664,6 +664,8 @@ export const Composer = memo(function Composer(props: {
   readonly workspaceMissing?: boolean;
   /** Shown above the draft, like apps/mobile's new-task context controls. */
   readonly accessory?: React.ReactNode;
+  /** Whether `accessory` currently holds a blocking prompt or error that should keep the composer open instead of tucking into an orb. */
+  readonly hasBlockingAccessory?: boolean;
   readonly onFocusChange?: (focused: boolean) => void;
   /** Runs on each edit of the message. */
   readonly onEdit?: () => void;
@@ -1998,7 +2000,7 @@ export const Composer = memo(function Composer(props: {
       modelUnavailable ||
       advisory !== null ||
       message !== null ||
-      props.accessory !== undefined,
+      (props.hasBlockingAccessory ?? props.accessory !== undefined),
     isEmptyOrDraftThread: props.run === undefined || props.hasMessages !== true,
   });
 
@@ -2018,15 +2020,6 @@ export const Composer = memo(function Composer(props: {
     if (!isHiddenAsOrb) runPendingOrbAction();
   }, [isHiddenAsOrb]);
 
-  const orbOuterLayout = useMemo(
-    () => ({
-      position: "absolute" as const,
-      right: sides.right + 12,
-      bottom: composerBottom,
-    }),
-    [sides.right, composerBottom],
-  );
-
   if (isHiddenAsOrb) {
     return (
       <View
@@ -2039,62 +2032,65 @@ export const Composer = memo(function Composer(props: {
             citationInserters.delete(composerKey);
           };
         }}
-        layout={orbOuterLayout}
+        layout={outerLayout}
       >
-        <ComposerSurface radius={26}>
-          <View
-            layout={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 2,
-              paddingLeft: 4,
-              paddingRight: 4,
-              paddingTop: 4,
-              paddingBottom: 4,
-            }}
-          >
-            {showStop ? (
+        {props.accessory}
+        <View layout={{ alignSelf: "flex-end" }}>
+          <ComposerSurface radius={26}>
+            <View
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 2,
+                paddingLeft: 4,
+                paddingRight: 4,
+                paddingTop: 4,
+                paddingBottom: 4,
+              }}
+            >
+              {showStop ? (
+                <RoundButton
+                  icon="stop.fill"
+                  title={m(msg("Stop agent"))}
+                  onPress={onStop}
+                  enabled={canOperate}
+                  filled
+                  tone="danger"
+                  menu={canOperate ? <StopOverlay onStop={onStop} /> : null}
+                />
+              ) : showResume ? (
+                <RoundButton
+                  icon="play"
+                  title={m(msg("Resume thread"))}
+                  onPress={() => void resume()}
+                  filled
+                  enabled={!resuming}
+                />
+              ) : dictation.isAvailable ? (
+                <RoundButton
+                  icon="mic"
+                  title={m(msg("Start dictation"))}
+                  onPress={() => {
+                    pendingOrbActionRef.current = "dictate";
+                    setSummonedKey(composerKey);
+                  }}
+                  filled={false}
+                  enabled={editable}
+                />
+              ) : null}
               <RoundButton
-                icon="stop.fill"
-                title={m(msg("Stop agent"))}
-                onPress={onStop}
-                enabled={canOperate}
-                filled
-                tone="danger"
-                menu={canOperate ? <StopOverlay onStop={onStop} /> : null}
-              />
-            ) : showResume ? (
-              <RoundButton
-                icon="play"
-                title={m(msg("Resume thread"))}
-                onPress={() => void resume()}
-                filled
-                enabled={!resuming}
-              />
-            ) : dictation.isAvailable ? (
-              <RoundButton
-                icon="mic"
-                title={m(msg("Start dictation"))}
+                icon="square.and.pencil"
+                title={m(msg("Ask anything"))}
                 onPress={() => {
-                  pendingOrbActionRef.current = "dictate";
+                  pendingOrbActionRef.current = "focus";
                   setSummonedKey(composerKey);
                 }}
-                filled={false}
+                filled
                 enabled={editable}
               />
-            ) : null}
-            <RoundButton
-              icon="square.and.pencil"
-              title={m(msg("Ask anything"))}
-              onPress={() => {
-                pendingOrbActionRef.current = "focus";
-                setSummonedKey(composerKey);
-              }}
-              filled
-              enabled={editable}
-            />
-          </View>
-        </ComposerSurface>
+            </View>
+          </ComposerSurface>
+        </View>
       </View>
     );
   }

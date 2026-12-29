@@ -24,6 +24,9 @@ export type HardwareKeyboardCommand =
   | "cycleHost"
   | "previousMessage"
   | "nextMessage"
+  | "jumpToLastRead"
+  | "returnToOrigin"
+  | "scrollToEnd"
   | "previousImage"
   | "nextImage"
   // Native key capture reports the jump modifier held alone, and let go.

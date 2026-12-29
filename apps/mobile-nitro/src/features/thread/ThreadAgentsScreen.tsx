@@ -30,6 +30,7 @@ import {
   type ThreadSubagentOverviewRow,
   type ThreadTurnSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import type { ThreadTrailingEndAction } from "@t3tools/client-runtime/state/thread-traversal";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -826,50 +827,206 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   );
 }
 
+export interface ThreadStatusPillsTraversalProps {
+  readonly showLastRead: boolean;
+  readonly onJumpToLastRead: () => void;
+  readonly showStepButtons: boolean;
+  readonly canStepPrevious: boolean;
+  readonly canStepNext: boolean;
+  readonly onStepPrevious: () => void;
+  readonly onStepNext: () => void;
+  readonly trailingAction: ThreadTrailingEndAction;
+  readonly onScrollToEnd: () => void;
+  readonly onReturnToOrigin: () => void;
+}
+
 /**
  * apps/mobile's floating status pills above the composer: this turn's agents ("2/3", opening the
- * agents screen) beside the queue.
+ * agents screen) beside the queue and the Liquid Glass traversal controls.
  */
 export function ThreadStatusPills(props: {
   readonly threadRef: ScopedThreadRef;
   readonly queuedCount: number;
   readonly hasSubagents: boolean;
   readonly onOpenAgents?: (() => void) | undefined;
+  readonly traversal?: ThreadStatusPillsTraversalProps | undefined;
 }) {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const turn = useThreadTurnSubagents(props.threadRef);
   const agents = props.hasSubagents ? resolveSubagentPillSegment(turn, m) : null;
-  if (agents === null) return <QueuedPill target={props.threadRef} count={props.queuedCount} />;
+  const traversal = props.traversal;
+  const showLastRead = traversal?.showLastRead === true;
+  const showSteps = traversal?.showStepButtons === true;
+  const trailingAction = traversal?.trailingAction ?? null;
+  const hasTraversal = showLastRead || showSteps || trailingAction !== null;
+
+  if (agents === null && props.queuedCount === 0 && !hasTraversal) {
+    return null;
+  }
+  if (agents === null && !hasTraversal) {
+    return <QueuedPill target={props.threadRef} count={props.queuedCount} />;
+  }
+
   return (
-    <View layout={{ flexDirection: "row", justifyContent: "center", gap: 8 }}>
-      <Pressable
-        onPress={() =>
-          props.onOpenAgents !== undefined
-            ? props.onOpenAgents()
-            : navigation.push("ThreadAgents", props.threadRef)
-        }
-      >
+    <View
+      layout={{
+        flexDirection: "row",
+        justifyContent: "center",
+        alignItems: "center",
+        gap: 8,
+      }}
+    >
+      {agents !== null ? (
+        <Pressable
+          accessibilityTitle={m(msg`Open agents, ${{ agents: agents.accessibilityLabel }}`)}
+          onPress={() =>
+            props.onOpenAgents !== undefined
+              ? props.onOpenAgents()
+              : navigation.push("ThreadAgents", props.threadRef)
+          }
+          layout={{ flexShrink: 1, minWidth: 0 }}
+        >
+          <GlassSurface
+            cornerRadius={22}
+            interactive
+            layout={{
+              height: 44,
+              maxWidth: "100%",
+              flexShrink: 1,
+              minWidth: 0,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 8,
+              paddingLeft: 12,
+              paddingRight: 12,
+            }}
+          >
+            <Icon name="person.2" size={13} color={theme.foreground} />
+            <Text
+              fontSize={12}
+              fontWeight="medium"
+              color={theme.foreground}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              layout={{ flexShrink: 1 }}
+            >
+              {agents.label}
+            </Text>
+          </GlassSurface>
+        </Pressable>
+      ) : null}
+      <QueuedPill target={props.threadRef} count={props.queuedCount} />
+      {traversal && showLastRead ? (
+        <Pressable
+          key="last-read-nav"
+          accessibilityTitle={m(msg("Jump to last-read message"))}
+          onPress={traversal.onJumpToLastRead}
+          layout={{ flexShrink: 0 }}
+        >
+          <GlassSurface
+            cornerRadius={22}
+            interactive
+            layout={{
+              width: 44,
+              height: 44,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Icon name="bookmark.fill" size={15} color={theme.foreground} />
+          </GlassSurface>
+        </Pressable>
+      ) : null}
+      {traversal && showSteps ? (
         <GlassSurface
+          key="step-nav"
           cornerRadius={22}
           interactive
           layout={{
             height: 44,
+            flexShrink: 0,
             flexDirection: "row",
             alignItems: "center",
-            gap: 8,
-            paddingLeft: 12,
-            paddingRight: 12,
           }}
         >
-          <Icon name="person.2" size={13} color={theme.foreground} />
-          <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-            {agents.label}
-          </Text>
+          <Pressable
+            accessibilityTitle={m(msg("Previous message"))}
+            disabled={!traversal.canStepPrevious}
+            onPress={traversal.onStepPrevious}
+            layout={{
+              width: 44,
+              height: 44,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Icon
+              name="chevron.up"
+              size={15}
+              color={theme.foreground}
+              opacity={traversal.canStepPrevious ? 1 : 0.36}
+            />
+          </Pressable>
+          <View layout={{ width: 1, height: 16 }} style={{ background: theme.separator }} />
+          <Pressable
+            accessibilityTitle={m(msg("Next message"))}
+            disabled={!traversal.canStepNext}
+            onPress={traversal.onStepNext}
+            layout={{
+              width: 44,
+              height: 44,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Icon
+              name="chevron.down"
+              size={15}
+              color={theme.foreground}
+              opacity={traversal.canStepNext ? 1 : 0.36}
+            />
+          </Pressable>
         </GlassSurface>
-      </Pressable>
-      <QueuedPill target={props.threadRef} count={props.queuedCount} />
+      ) : null}
+      {traversal && trailingAction !== null ? (
+        <Pressable
+          key="trailing-nav"
+          accessibilityTitle={
+            trailingAction === "return-to-origin"
+              ? m(msg("Back to previous message"))
+              : m(msg("Scroll to end"))
+          }
+          onPress={
+            trailingAction === "return-to-origin"
+              ? traversal.onReturnToOrigin
+              : traversal.onScrollToEnd
+          }
+          layout={{ flexShrink: 0 }}
+        >
+          <GlassSurface
+            cornerRadius={22}
+            interactive
+            layout={{
+              width: 44,
+              height: 44,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Icon
+              name={
+                trailingAction === "return-to-origin"
+                  ? "arrow.uturn.backward"
+                  : "arrow.down.to.line"
+              }
+              size={15}
+              color={theme.foreground}
+            />
+          </GlassSurface>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

@@ -2,9 +2,7 @@ package com.margelo.nitro.app.t3uikit
 
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
@@ -12,6 +10,11 @@ import android.widget.ImageView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.LinearSmoothScroller
+import androidx.recyclerview.widget.RecyclerView
+import com.margelo.nitro.core.Callback
+import com.margelo.nitro.core.callAndForget
 import com.margelo.nitro.renderer.AndroidHost
 import com.margelo.nitro.renderer.EndAnchoredList
 import com.margelo.nitro.renderer.HybridListView
@@ -39,6 +42,26 @@ private constructor(
       host.contentRise = value.toFloat()
     }
 
+  override var showsNativeScrollToEnd: Boolean
+    get() = host.showsNativeScrollToEnd
+    set(value) {
+      host.showsNativeScrollToEnd = value
+    }
+
+  override fun scrollToEnd(animated: Boolean) {
+    host.scrollToNewest(animated)
+  }
+
+  override fun scrollToItem(index: Double, key: String, from: Double, animated: Boolean) {
+    host.scrollToItem(index.roundToInt(), from, animated)
+  }
+
+  override fun setOnScrollStateChange(
+    listener: Callback<(state: KeyboardInsetScrollState) -> Unit>?
+  ) {
+    host.onScrollStateChange = listener
+  }
+
   init {
     nativeState.bind(this)
   }
@@ -64,6 +87,36 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
   // How far the riding children currently lift for the keyboard.
   private var imeBottomPx = 0
   private var boundList: EndAnchoredList? = null
+  private var boundRecyclerView: RecyclerView? = null
+  private var lastDistanceFromEndPx = 0
+  private var userScrollLatched = false
+  private var lastEmittedScrollState: KeyboardInsetScrollState? = null
+
+  private val recyclerScrollListener = object : RecyclerView.OnScrollListener() {
+    override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+      if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+        userScrollLatched = true
+      }
+      emitScrollStateIfNeeded()
+    }
+
+    override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+      if (dy != 0 && recyclerView.scrollState == RecyclerView.SCROLL_STATE_DRAGGING) {
+        userScrollLatched = true
+      }
+      emitScrollStateIfNeeded()
+    }
+  }
+
+  private val recyclerLayoutListener =
+    View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> emitScrollStateIfNeeded() }
+
+  var onScrollStateChange: Callback<(state: KeyboardInsetScrollState) -> Unit>? = null
+    set(value) {
+      field = value
+      lastEmittedScrollState = null
+      emitScrollStateIfNeeded()
+    }
 
   var anchorsToEnd: Boolean = false
     set(value) {
@@ -81,10 +134,19 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
       applyInsetsToChildren()
     }
 
+  var showsNativeScrollToEnd: Boolean = true
+    set(value) {
+      if (field == value) return
+      field = value
+      setScrollToEndVisible(
+        anchorsToEnd && showsNativeScrollToEnd && lastDistanceFromEndPx > scrollToEndThresholdPx
+      )
+    }
+
   init {
     addView(scrollToEndButton)
     scrollToEndButton.setOnClickListener {
-      boundList?.scrollToEnd(animated = true)
+      scrollToNewest(animated = true)
     }
 
     ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
@@ -179,15 +241,27 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     return (imeWindowPx - belowView - lowestGap + (8 * density).roundToInt()).coerceAtLeast(0)
   }
 
-  private fun findEndAnchoredList(root: ViewGroup): EndAnchoredList? {
+  private fun findListShell(root: ViewGroup): HybridListView.ListViewShell? {
     for (i in 0 until root.childCount) {
       val child = root.getChildAt(i)
       if (child === scrollToEndButton) continue
       if (child is HybridListView.ListViewShell) {
-        return child.endAnchoredList
+        return child
       }
       if (child is ViewGroup) {
-        val found = findEndAnchoredList(child)
+        val found = findListShell(child)
+        if (found != null) return found
+      }
+    }
+    return null
+  }
+
+  private fun findRecyclerView(root: ViewGroup): RecyclerView? {
+    for (i in 0 until root.childCount) {
+      val child = root.getChildAt(i)
+      if (child is RecyclerView) return child
+      if (child is ViewGroup) {
+        val found = findRecyclerView(child)
         if (found != null) return found
       }
     }
@@ -195,17 +269,146 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
   }
 
   private fun syncBoundList() {
-    val found = findEndAnchoredList(this)
+    val shell = findListShell(this)
+    val found = shell?.endAnchoredList
+    val recycler = shell?.let { findRecyclerView(it) }
+    if (recycler !== boundRecyclerView) {
+      boundRecyclerView?.removeOnScrollListener(recyclerScrollListener)
+      boundRecyclerView?.removeOnLayoutChangeListener(recyclerLayoutListener)
+      boundRecyclerView = recycler
+      lastEmittedScrollState = null
+      recycler?.addOnScrollListener(recyclerScrollListener)
+      recycler?.addOnLayoutChangeListener(recyclerLayoutListener)
+    }
     if (found !== boundList) {
       boundList?.setOnScrollDistanceFromEndChanged(null)
       boundList = found
       if (found != null) {
         found.anchorsToEnd = anchorsToEnd
         found.setOnScrollDistanceFromEndChanged { distPx ->
-          setScrollToEndVisible(anchorsToEnd && distPx > scrollToEndThresholdPx)
+          lastDistanceFromEndPx = distPx
+          setScrollToEndVisible(
+            anchorsToEnd && showsNativeScrollToEnd && distPx > scrollToEndThresholdPx
+          )
+          emitScrollStateIfNeeded()
         }
       }
     }
+  }
+
+  fun scrollToNewest(animated: Boolean) {
+    userScrollLatched = false
+    if (anchorsToEnd) {
+      boundList?.anchorsToEnd = true
+    }
+    boundList?.scrollToEnd(animated = animated)
+    boundRecyclerView?.post { emitScrollStateIfNeeded() }
+  }
+
+  fun scrollToItem(index: Int, from: Double, animated: Boolean) {
+    userScrollLatched = false
+    val recycler = boundRecyclerView ?: return
+    val lm = recycler.layoutManager as? LinearLayoutManager ?: return
+    val itemCount = recycler.adapter?.itemCount ?: 0
+    if (index < 0 || index >= itemCount) return
+    boundList?.anchorsToEnd = false
+    val clampedFrom = from.coerceIn(0.0, 1.0)
+    if (animated && clampedFrom == 0.0) {
+      val scroller =
+        object : LinearSmoothScroller(recycler.context) {
+          override fun getVerticalSnapPreference(): Int = SNAP_TO_START
+        }
+      scroller.targetPosition = index
+      lm.startSmoothScroll(scroller)
+      recycler.postDelayed({ emitScrollStateIfNeeded() }, 280L)
+      return
+    }
+    lm.scrollToPositionWithOffset(index, 0)
+    recycler.post {
+      if (clampedFrom > 0.0) {
+        val cell = lm.findViewByPosition(index)
+        if (cell != null && cell.height > 0) {
+          val shift = (cell.height * clampedFrom).roundToInt()
+          if (shift > 0) {
+            recycler.scrollBy(0, shift)
+          }
+        }
+      }
+      emitScrollStateIfNeeded()
+    }
+  }
+
+  private fun emitScrollStateIfNeeded() {
+    val listener = onScrollStateChange ?: return
+    val recycler = boundRecyclerView ?: return
+    if (recycler.height <= 0) return
+    val lm = recycler.layoutManager as? LinearLayoutManager
+    val itemCount = recycler.adapter?.itemCount ?: 0
+    val usableTop = recycler.paddingTop
+    val usableBottom = (recycler.height - recycler.paddingBottom).coerceAtLeast(usableTop + 1)
+
+    val extent = recycler.computeVerticalScrollExtent()
+    val range = recycler.computeVerticalScrollRange()
+    val offset = recycler.computeVerticalScrollOffset()
+    val thresholdPx = (24 * density).roundToInt()
+    val startThresholdPx = (8 * density).roundToInt()
+
+    var distFromEndPx = (range - offset - extent).coerceAtLeast(0)
+    if (lm != null && itemCount > 0) {
+      val lastView = lm.findViewByPosition(itemCount - 1)
+      if (lastView != null) {
+        distFromEndPx = (lm.getDecoratedBottom(lastView) - usableBottom).coerceAtLeast(0)
+      }
+    }
+    var atStart = offset <= startThresholdPx
+    if (lm != null && itemCount > 0) {
+      val firstView = lm.findViewByPosition(0)
+      atStart = firstView != null && lm.getDecoratedTop(firstView) >= usableTop - startThresholdPx
+    }
+    val atEnd = itemCount == 0 || distFromEndPx <= thresholdPx
+    val overflows = !atStart || !atEnd || range > extent + startThresholdPx
+    if (anchorsToEnd && atEnd && userScrollLatched && recycler.scrollState == RecyclerView.SCROLL_STATE_IDLE) {
+      boundList?.anchorsToEnd = true
+    }
+
+    var topVisibleIndex = -1
+    var topVisibleFrom = 0.0
+    var visibleStartIndex = -1
+    var visibleEndIndex = -1
+    for (i in 0 until recycler.childCount) {
+      val child = recycler.getChildAt(i) ?: continue
+      val pos = recycler.getChildAdapterPosition(child)
+      if (pos == RecyclerView.NO_POSITION) continue
+      val top = lm?.getDecoratedTop(child) ?: child.top
+      val bottom = lm?.getDecoratedBottom(child) ?: child.bottom
+      if (bottom <= usableTop + 1 || top >= usableBottom - 1) continue
+      if (visibleStartIndex < 0 || pos < visibleStartIndex) {
+        visibleStartIndex = pos
+        topVisibleIndex = pos
+        val h = (bottom - top).coerceAtLeast(1)
+        val rawFrom = ((usableTop - top).toDouble() / h.toDouble()).coerceIn(0.0, 1.0)
+        topVisibleFrom = (rawFrom * 20.0).roundToInt() / 20.0
+      }
+      if (pos > visibleEndIndex) {
+        visibleEndIndex = pos
+      }
+    }
+
+    val next =
+      KeyboardInsetScrollState(
+        atStart = atStart,
+        atEnd = atEnd,
+        overflows = overflows,
+        userScrolled = userScrollLatched,
+        topVisibleKey = "",
+        topVisibleIndex = topVisibleIndex.toDouble(),
+        topVisibleFrom = topVisibleFrom,
+        visibleStartIndex = visibleStartIndex.toDouble(),
+        visibleEndIndex = visibleEndIndex.toDouble(),
+      )
+    if (lastEmittedScrollState == next) return
+    lastEmittedScrollState = next
+    listener.callAndForget(next)
   }
 
   private fun applyInsetsToChildren() {

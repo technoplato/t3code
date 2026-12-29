@@ -47,6 +47,8 @@ export function threadFeedViewItem(
   switch (row.type) {
     case "message":
       return { id: row.message.id, kind: row.message.role };
+    case "sent-message":
+      return { id: row.itemId, kind: "assistant" };
     case "activity-group": {
       const [activity] = row.activities;
       return activity ? { id: activity.id, kind: "tool" } : null;
@@ -60,7 +62,10 @@ export function threadFeedViewItem(
 
 /** Whether a link's id names this feed row: a message, or the record another row shows. */
 export function threadFeedEntryMatchesJumpId(entry: ThreadFeedRow, id: string): boolean {
-  return (entry.type === "message" && entry.id === id) || threadFeedViewItem(entry)?.id === id;
+  return (
+    ((entry.type === "message" || entry.type === "sent-message") && entry.id === id) ||
+    threadFeedViewItem(entry)?.id === id
+  );
 }
 
 /**

@@ -1,5 +1,5 @@
 import type { LegendListRef } from "@legendapp/list/react-native";
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import { isTraversableThreadItem } from "@t3tools/client-runtime/state/thread-traversal";
 import {
   CHAT_LIST_ANCHOR_OFFSET,
   resolveChatListMessageStep,
@@ -7,7 +7,7 @@ import {
   type ChatListStepOutcome,
 } from "@t3tools/shared/chatList";
 
-import { isCompactionCommandFeedEntry, type ThreadFeedRow } from "./pending-thread-feed";
+import type { ThreadFeedRow } from "./pending-thread-feed";
 import { threadFeedViewportStart } from "./thread-feed-view";
 
 export type ThreadMessageStepDirection = "previous" | "next";
@@ -85,31 +85,9 @@ export function threadMessageStepCandidates(
   const candidates: ChatListMessageStepCandidate[] = [];
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex];
-    // Text the agent showed with `send_to_user` reads as one of its replies.
-    if (row?.type === "sent-message") {
-      if (filter === "all" || filter === "assistant") {
-        candidates.push({ rowIndex, rowId: row.id });
-      }
-      continue;
+    if (row && isTraversableThreadItem(row, filter)) {
+      candidates.push({ rowIndex, rowId: row.id });
     }
-    if (row?.type !== "message" || isCompactionCommandFeedEntry(row)) continue;
-    const { role } = row.message;
-    if (role === "assistant") {
-      if (filter === "user") continue;
-      if (!row.message.streaming && row.message.text.trim().length === 0) continue;
-    } else if (role === "user") {
-      if (filter === "assistant") continue;
-      if (filter === "user") {
-        // Skip inter-agent coordination, scheduled automations, and system-injected prompts.
-        const { attribution } = resolveUserMessagePresentation(row.message);
-        if (attribution === "agent" || attribution === "automation" || attribution === "t3code") {
-          continue;
-        }
-      }
-    } else {
-      continue;
-    }
-    candidates.push({ rowIndex, rowId: row.id });
   }
   return candidates;
 }

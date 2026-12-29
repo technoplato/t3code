@@ -394,6 +394,10 @@ import {
   type ThreadMessageStepControl,
   type ThreadMessageStepFilter,
 } from "./thread-message-step";
+import {
+  collectTraversableThreadItems,
+  type ThreadTraversalItemSummary,
+} from "@t3tools/client-runtime/state/thread-traversal";
 import { ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
@@ -527,6 +531,13 @@ function nowTimestampMs(): number {
   return performance.now();
 }
 
+export interface ThreadFeedTraversalMetrics {
+  readonly isAtStart: boolean;
+  readonly isAtEnd: boolean;
+  readonly contentOverflows: boolean;
+  readonly visibleItemIds: ReadonlyArray<string>;
+}
+
 export interface ThreadFeedHistoryControls {
   readonly hasMoreHistory: boolean;
   readonly loading: boolean;
@@ -618,6 +629,8 @@ export interface ThreadFeedProps {
   readonly usesAutomaticContentInsets?: boolean;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onIsAtEndChange?: (isAtEnd: boolean) => void;
+  readonly onTraversalItemsChange?: (items: ReadonlyArray<ThreadTraversalItemSummary>) => void;
+  readonly onTraversalMetricsChange?: (metrics: ThreadFeedTraversalMetrics) => void;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly canCiteInThread?: boolean;
@@ -4122,7 +4135,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     },
     [readsHere],
   );
-  const { listRef, onIsAtEndChange, onHeaderMaterialVisibilityChange } = props;
+  const {
+    listRef,
+    onIsAtEndChange,
+    onHeaderMaterialVisibilityChange,
+    onTraversalItemsChange,
+    onTraversalMetricsChange,
+  } = props;
   const workflowOpening = useWorkflowOpening(props.detailRef);
   const guestShare = useThreadGuestShare(props.detailRef);
   const deviceType = useDeviceType();
@@ -5151,7 +5170,47 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     props.contentPresentation.kind === "unavailable" && props.queuedMessages.length === 0;
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const followStallTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const metricsStateRef = useRef({ settling, feedThreadKey, onIsAtEndChange });
+  const lastTraversalItemsRef = useRef<ReadonlyArray<ThreadTraversalItemSummary> | null>(null);
+  const lastTraversalMetricsRef = useRef<ThreadFeedTraversalMetrics | null>(null);
+  const headerSizeRef = useRef(usesNativeAutomaticInsets ? 0 : topContentInset);
+  const emitTraversalMetrics = (effectiveIsAtEnd: boolean) => {
+    if (!onTraversalMetricsChange) return;
+    const state = listRef.current?.getState();
+    if (!state) return;
+    const usableViewport = Math.max(0, state.scrollLength - anchorTopInset - bottomContentInset);
+    const itemsSize = Math.max(0, state.contentLength - headerSizeRef.current);
+    const contentOverflows =
+      !settling &&
+      state.scrollLength > 0 &&
+      (itemsSize > usableViewport + 4 || (!state.isAtStart && !effectiveIsAtEnd));
+    const view = readThreadFeedView(listRef.current, { anchorTopInset, bottomContentInset });
+    const visibleItemIds = view.items.filter((item) => item.kind !== "tool").map((item) => item.id);
+    const prev = lastTraversalMetricsRef.current;
+    if (
+      prev !== null &&
+      prev.isAtStart === state.isAtStart &&
+      prev.isAtEnd === effectiveIsAtEnd &&
+      prev.contentOverflows === contentOverflows &&
+      prev.visibleItemIds.length === visibleItemIds.length &&
+      prev.visibleItemIds.every((id, index) => id === visibleItemIds[index])
+    ) {
+      return;
+    }
+    const next: ThreadFeedTraversalMetrics = {
+      isAtStart: state.isAtStart,
+      isAtEnd: effectiveIsAtEnd,
+      contentOverflows,
+      visibleItemIds,
+    };
+    lastTraversalMetricsRef.current = next;
+    onTraversalMetricsChange(next);
+  };
+  const metricsStateRef = useRef({
+    settling,
+    feedThreadKey,
+    onIsAtEndChange,
+    emitTraversalMetrics,
+  });
   const clearFollowStallTimer = () => {
     if (followStallTimer.current !== null) {
       clearTimeout(followStallTimer.current);
@@ -5180,13 +5239,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (endState === "at-end") {
       clearFollowStallTimer();
       onIsAtEndChange?.(true);
+      emitTraversalMetrics(true);
       return;
     }
     if (endState === "away") {
       clearFollowStallTimer();
       onIsAtEndChange?.(false);
+      emitTraversalMetrics(false);
       return;
     }
+    emitTraversalMetrics(true);
     // Offset 0 before initial positioning and 1-frame streaming gaps catch up immediately;
     // if end following stays stalled off the end (e.g. expanded thoughts or tool calls),
     // reveal the jump-to-bottom and message-step buttons after the settle window.
@@ -5199,6 +5261,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         const latest = listRef.current?.getState();
         if (!latest || latest.isAtEnd) return;
         current.onIsAtEndChange?.(false);
+        current.emitTraversalMetrics(false);
       }, THREAD_FEED_FOLLOW_STALL_DEBOUNCE_MS);
     }
   };
@@ -5212,7 +5275,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const keyboardDismissDragOriginRef = useRef<number | null>(null);
   const reflowScrollPendingRef = useRef(false);
   const reflowSettleFrameRef = useRef<number | null>(null);
-  const headerSizeRef = useRef(usesNativeAutomaticInsets ? 0 : topContentInset);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the list's end state to report it to the parent
   useLayoutEffect(() => {
     if (
@@ -5222,12 +5284,18 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       clearTimeout(followStallTimer.current);
       followStallTimer.current = null;
     }
-    metricsStateRef.current = { settling, feedThreadKey, onIsAtEndChange };
+    metricsStateRef.current = {
+      settling,
+      feedThreadKey,
+      onIsAtEndChange,
+      emitTraversalMetrics,
+    };
     if (showingUnavailablePlaceholder) return;
     const state = listRef.current?.getState();
     if (!state) return;
     handleMetricsChange();
     const stops = [
+      state.listen("isAtStart", handleMetricsChange),
       state.listen("isAtEnd", handleMetricsChange),
       state.listen("isFollowingEnd", handleMetricsChange),
       state.listen("totalSize", handleMetricsChange),
@@ -5240,6 +5308,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   }, [
     listRef,
     handleMetricsChange,
+    emitTraversalMetrics,
     settling,
     feedThreadKey,
     onIsAtEndChange,
@@ -5377,6 +5446,26 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       failedRunIds,
     ],
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes deduplicated traversable message summaries to the parent traversal state machine without re-emitting on streaming text deltas
+  useLayoutEffect(() => {
+    if (!onTraversalItemsChange) return;
+    const next = collectTraversableThreadItems(groupedFeed);
+    const prev = lastTraversalItemsRef.current;
+    if (
+      prev !== null &&
+      prev.length === next.length &&
+      prev.every(
+        (item, index) =>
+          item.itemId === next[index]?.itemId &&
+          item.rowId === next[index]?.rowId &&
+          item.createdAtMs === next[index]?.createdAtMs,
+      )
+    ) {
+      return;
+    }
+    lastTraversalItemsRef.current = next;
+    onTraversalItemsChange(next);
+  }, [groupedFeed, onTraversalItemsChange]);
   const gapSeamsByRow = useMemo(
     () =>
       historyGapSeamsByRow(

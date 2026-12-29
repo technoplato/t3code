@@ -31,7 +31,7 @@ import { searchMatchHintLabel } from "@t3tools/shared/paletteSearchCopy";
 import { POP_DIRECTIONAL_ISOLATE, textDirectionIsolate } from "@t3tools/shared/textDirection";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react-native";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
@@ -104,7 +104,12 @@ import {
 } from "./commandPaletteItems";
 import { useMobileCommandPaletteThreadActions } from "./useMobileCommandPaletteThreadActions";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { parseActiveThreadPath, type HardwareKeyboardCommand } from "./hardwareKeyboardCommands";
+import {
+  getRegisteredHardwareKeyboardCommands,
+  parseActiveThreadPath,
+  subscribeToHardwareKeyboardCommandRegistrations,
+  type HardwareKeyboardCommand,
+} from "./hardwareKeyboardCommands";
 import { threadJumpIndex } from "./threadKeyboardShortcuts";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { openSettings } from "../settings/settings-navigation";
@@ -146,6 +151,11 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   review: PullRequestGlyph.pullRequest,
   copyThreadReference: "link",
   shareLink: "square.and.arrow.up",
+  previousMessage: "chevron.up",
+  nextMessage: "chevron.down",
+  jumpToLastRead: "bookmark.fill",
+  returnToOrigin: "arrow.uturn.backward",
+  scrollToEnd: { ios: "arrow.down.to.line", android: "keyboard_arrow_down" },
 };
 
 function itemIcon(item: CommandPaletteItem): AppSymbolName {
@@ -318,6 +328,11 @@ export function CommandPalette(props: {
   const threads = usePaletteThreadShells();
   const activeThreadRef = parseActiveThreadPath(props.pathname);
   const activeThread = useQuietThreadShell(activeThreadRef);
+  const registeredCommands = useSyncExternalStore(
+    subscribeToHardwareKeyboardCommandRegistrations,
+    getRegisteredHardwareKeyboardCommands,
+    getRegisteredHardwareKeyboardCommands,
+  );
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const updateProject = useAtomCommand(projectEnvironment.update, { reportFailure: false });
   const savePreferences = useAtomCommand(saveMobilePreferences);
@@ -743,6 +758,51 @@ export function CommandPalette(props: {
     }
     if (activeThreadRef) {
       actions.push(...currentThreadActionItems);
+      const messageTraversalActions = [
+        [
+          "jumpToLastRead",
+          gt`Jump to last-read message`,
+          ["last read", "unread", "bookmark", "zoom", "jump", "catch up", "message"],
+        ],
+        [
+          "returnToOrigin",
+          gt`Back to previous message`,
+          [
+            "back to previous message",
+            "back to message",
+            "return",
+            "origin",
+            "came from",
+            "bounce",
+          ],
+        ],
+        [
+          "previousMessage",
+          gt`Previous message`,
+          ["previous message", "previous", "up", "navigate", "scroll", "turn"],
+        ],
+        [
+          "nextMessage",
+          gt`Next message`,
+          ["next message", "next", "down", "navigate", "scroll", "turn"],
+        ],
+        [
+          "scrollToEnd",
+          gt`Scroll to end`,
+          ["scroll to end", "bottom", "latest", "newest", "jump to bottom"],
+        ],
+      ] as const;
+      actions.push(
+        ...messageTraversalActions
+          .filter(([command]) => registeredCommands.has(command))
+          .map(([command, title, searchTerms]) => ({
+            key: command,
+            kind: "action" as const,
+            title,
+            searchTerms,
+            run: () => runCommand(command),
+          })),
+      );
       const threadActions = [
         [
           "artifacts",
@@ -913,6 +973,7 @@ export function CommandPalette(props: {
     projectThemesEnabled,
     projects,
     publishedThemes,
+    registeredCommands,
     sidebarOrderedProjects,
     runCommand,
     savePreferences,

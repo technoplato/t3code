@@ -28,6 +28,7 @@ import pierre_bell_unread from "./pierre-android/bell_unread.svg";
 import pierre_bolt from "./pierre-android/bolt.svg";
 import pierre_book from "./pierre-android/book.svg";
 import pierre_bookmark from "./pierre-android/bookmark.svg";
+import pierre_bookmark_fill from "./pierre-android/bookmark_fill.svg";
 import pierre_box from "./pierre-android/box.svg";
 import pierre_brain from "./pierre-android/brain.svg";
 import pierre_branch from "./pierre-android/branch.svg";
@@ -195,6 +196,7 @@ export const pierreSymbolIcons: Record<string, ImageLoader> = {
   "arrow.down": pierre_arrow_down,
   "arrow.down.circle": pierre_squircle_arrow_down,
   "arrow.down.right.and.arrow.up.left": pierre_arrows_contract,
+  "arrow.down.to.line": pierre_arrow_tray_down,
   "arrow.left": pierre_arrow_left,
   "arrow.left.arrow.right": pierre_swap,
   "arrow.right": pierre_arrow_right,
@@ -223,6 +225,7 @@ export const pierreSymbolIcons: Record<string, ImageLoader> = {
   "bolt.horizontal.circle": pierre_bolt,
   book: pierre_book,
   bookmark: pierre_bookmark,
+  "bookmark.fill": pierre_bookmark_fill,
   bot: pierre_agent,
   brain: pierre_brain,
   "browser.app": pierre_desktop,

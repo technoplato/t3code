@@ -781,3 +781,86 @@ describe("isTerminalFindShortcut", () => {
     );
   });
 });
+
+describe("chat message traversal shortcuts in composer", () => {
+  it("yields Cmd+Up and Cmd+Down to non-empty composer drafts while keeping Cmd+Opt+Up/Down and Cmd+Shift+U active", () => {
+    const nonEmptyComposer = {
+      platform: "MacIntel",
+      context: {
+        composerFocus: true,
+        editableFocus: true,
+        composerEmpty: false,
+      },
+    };
+    const emptyComposer = {
+      platform: "MacIntel",
+      context: {
+        composerFocus: true,
+        editableFocus: true,
+        composerEmpty: true,
+      },
+    };
+
+    assert.isNull(
+      resolveChatShortcutCommand(
+        event({ key: "ArrowUp", metaKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        nonEmptyComposer,
+      ),
+    );
+    assert.isNull(
+      resolveChatShortcutCommand(
+        event({ key: "ArrowDown", metaKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        nonEmptyComposer,
+      ),
+    );
+    assert.strictEqual(
+      resolveChatShortcutCommand(
+        event({ key: "ArrowUp", metaKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        emptyComposer,
+      ),
+      "chat.previousMessage",
+    );
+    assert.strictEqual(
+      resolveChatShortcutCommand(
+        event({ key: "ArrowDown", metaKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        emptyComposer,
+      ),
+      "chat.nextMessage",
+    );
+    assert.strictEqual(
+      resolveChatShortcutCommand(
+        event({ key: "ArrowUp", metaKey: true, altKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        nonEmptyComposer,
+      ),
+      "chat.returnToOrigin",
+    );
+    assert.strictEqual(
+      resolveChatShortcutCommand(
+        event({ key: "ArrowDown", metaKey: true, altKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        nonEmptyComposer,
+      ),
+      "chat.scrollToEnd",
+    );
+    assert.strictEqual(
+      resolveChatShortcutCommand(
+        event({ key: "u", metaKey: true, shiftKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        nonEmptyComposer,
+      ),
+      "chat.jumpToLastRead",
+    );
+  });
+});
