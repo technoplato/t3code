@@ -9,13 +9,16 @@ import { createEnvironmentCommand } from "@t3tools/client-runtime/state/runtime"
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { AppState, Platform } from "react-native";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { runtime } from "../../lib/runtime";
 import { isRunningOnVision } from "../../native/vision";
+import * as MobilePreferences from "../../persistence/mobile-preferences";
 import * as MobileStorage from "../../persistence/mobile-storage";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { environmentShell } from "../../state/shell";
 import {
@@ -31,6 +34,7 @@ import {
   installDirectAppleLiveActivities,
 } from "./directLiveActivity";
 import {
+  buildDirectPushRegisterDeviceRequest,
   isThreadUnreadForBadge,
   resolveAppleDirectPushPlatform,
   shouldClearLocalThreadNotification,
@@ -137,6 +141,23 @@ async function loadPersistentDeviceId(): Promise<string | null> {
   }
 }
 
+async function loadNotificationsOnlyWhenNeeded(): Promise<boolean> {
+  const current = appAtomRegistry.get(mobilePreferencesAtom);
+  if (AsyncResult.isSuccess(current) && !current.waiting) {
+    return current.value.notificationsOnlyWhenNeeded === true;
+  }
+  try {
+    const loaded = await runtime.runPromise(
+      MobilePreferences.MobilePreferencesStore.pipe(Effect.flatMap((store) => store.load)),
+    );
+    return loaded.notificationsOnlyWhenNeeded === true;
+  } catch {
+    return AsyncResult.isSuccess(current)
+      ? current.value.notificationsOnlyWhenNeeded === true
+      : false;
+  }
+}
+
 async function runDirectPushRefresh(options?: {
   readonly promptIfUndetermined?: boolean;
   readonly force?: boolean;
@@ -176,9 +197,10 @@ async function runDirectPushRefresh(options?: {
     return currentState;
   }
 
-  const [deviceId, pushToken] = await Promise.all([
+  const [deviceId, pushToken, notificationsOnlyWhenNeeded] = await Promise.all([
     loadPersistentDeviceId(),
     resolveNativeApplePushToken(),
+    loadNotificationsOnlyWhenNeeded(),
   ]);
   const bundleId = Constants.expoConfig?.ios?.bundleIdentifier?.trim() ?? "";
 
@@ -195,7 +217,7 @@ async function runDirectPushRefresh(options?: {
 
   const apsEnvironment =
     getAppleApsEnvironment() ?? resolveApsEnvironment(Constants.expoConfig?.extra?.appVariant);
-  const payload: DirectPushRegisterDeviceRequest = {
+  const payload = buildDirectPushRegisterDeviceRequest({
     deviceId,
     label: resolveAppleDeviceLabel(),
     platform: resolveAppleDirectPushPlatform({
@@ -208,11 +230,8 @@ async function runDirectPushRefresh(options?: {
     notificationsEnabled: true,
     liveActivitiesEnabled: getDirectAppleLiveActivitiesEnabled(),
     liveActivityPushToStartToken: getDirectApplePushToStartToken(),
-    notifyOnCompletion: true,
-    notifyOnApproval: true,
-    notifyOnInput: true,
-    notifyOnFailure: true,
-  };
+    notificationsOnlyWhenNeeded,
+  });
   const signature = JSON.stringify(payload);
 
   const connectedSet = new Set(connectedEnvs);
@@ -373,6 +392,22 @@ export function installDirectApplePush(): () => void {
     { immediate: true },
   );
 
+  let lastObservedOnlyWhenNeeded: boolean | undefined;
+  const unsubPreferences = appAtomRegistry.subscribe(
+    mobilePreferencesAtom,
+    (result) => {
+      if (!AsyncResult.isSuccess(result) || result.waiting) return;
+      const next = result.value.notificationsOnlyWhenNeeded === true;
+      if (lastObservedOnlyWhenNeeded === next) return;
+      const changed = lastObservedOnlyWhenNeeded !== undefined;
+      lastObservedOnlyWhenNeeded = next;
+      if (changed) {
+        void refreshDirectApplePushRegistration({ force: true });
+      }
+    },
+    { immediate: true },
+  );
+
   const tokenSub = Notifications.addPushTokenListener((token) => {
     if (token.type === "ios" && typeof token.data === "string" && token.data.trim().length > 0) {
       observedTokenHex = token.data.trim();
@@ -397,6 +432,7 @@ export function installDirectApplePush(): () => void {
 
   return () => {
     disposeLiveActivities();
+    unsubPreferences();
     unsubConnectedEnvs();
     tokenSub.remove();
     appStateSub.remove();

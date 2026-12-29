@@ -4,6 +4,8 @@ import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestratio
 import * as DateTime from "effect/DateTime";
 
 import {
+  buildDirectPushRegisterDeviceRequest,
+  DIRECT_PUSH_PREFERENCES_VERSION,
   isThreadUnreadForBadge,
   resolveAppleDirectPushPlatform,
   shouldClearLocalThreadNotification,
@@ -86,5 +88,39 @@ describe("directPush.logic", () => {
     expect(resolveAppleDirectPushPlatform({ isVision: true, isPad: true })).toBe("visionos");
     expect(resolveAppleDirectPushPlatform({ isVision: false, isPad: true })).toBe("ipados");
     expect(resolveAppleDirectPushPlatform({ isVision: false, isPad: false })).toBe("ios");
+  });
+
+  it("derives direct-push alert preferences with preferencesVersion 2 from notificationsOnlyWhenNeeded (#3868)", () => {
+    const base = {
+      deviceId: "iphone-1",
+      label: "Michael's iPhone",
+      platform: "ios" as const,
+      bundleId: "xyz.pisspoursoftware.harness.t3",
+      apsEnvironment: "sandbox" as const,
+      pushToken: "apns-token",
+      notificationsEnabled: true,
+      liveActivitiesEnabled: true,
+      liveActivityPushToStartToken: null,
+    };
+
+    const onlyWhenNeeded = buildDirectPushRegisterDeviceRequest({
+      ...base,
+      notificationsOnlyWhenNeeded: true,
+    });
+    expect(onlyWhenNeeded.preferencesVersion).toBe(DIRECT_PUSH_PREFERENCES_VERSION);
+    expect(onlyWhenNeeded.notifyOnCompletion).toBe(false);
+    expect(onlyWhenNeeded.notifyOnApproval).toBe(true);
+    expect(onlyWhenNeeded.notifyOnInput).toBe(true);
+    expect(onlyWhenNeeded.notifyOnFailure).toBe(true);
+
+    const allAlerts = buildDirectPushRegisterDeviceRequest({
+      ...base,
+      notificationsOnlyWhenNeeded: false,
+    });
+    expect(allAlerts.preferencesVersion).toBe(DIRECT_PUSH_PREFERENCES_VERSION);
+    expect(allAlerts.notifyOnCompletion).toBe(true);
+    expect(allAlerts.notifyOnApproval).toBe(true);
+    expect(allAlerts.notifyOnInput).toBe(true);
+    expect(allAlerts.notifyOnFailure).toBe(true);
   });
 });

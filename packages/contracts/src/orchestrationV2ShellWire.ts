@@ -84,6 +84,8 @@ export const THREAD_SHELL_WIRE_POLICY = {
   latestRunBackgroundWake: { default: false },
   latestRunQuiet: { default: false },
   latestRunPermissionDenied: { default: false },
+  latestRunHasOutputSchema: { default: false },
+  latestRunAgentTriggered: { default: false },
   activeRunId: "null",
   activityRunStartedAt: "null",
   activityRunStatus: "null",

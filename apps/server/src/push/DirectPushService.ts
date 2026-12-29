@@ -25,11 +25,12 @@ import {
 import {
   buildDirectLiveActivityAggregate,
   type DirectLiveActivityAggregate,
+  isAutomatedQuietCompletion,
   subagentUserWait,
   type SubagentRequestAwareness,
 } from "@t3tools/shared/agentAwareness";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
-import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -54,9 +55,11 @@ import {
   createNodeDirectApnsTransport,
   type DirectApnsConfig,
   type DirectApnsTransport,
+  type DirectPushDelivery,
   directPushCollapseId,
   directPushLiveActivityTopic,
   loadDirectApnsConfig,
+  resolveDirectPushDelivery,
 } from "./DirectApnsClient.ts";
 
 export type DirectPushAlertKind = "completion" | "approval" | "input" | "failure";
@@ -64,6 +67,7 @@ export type DirectPushAlertKind = "completion" | "approval" | "input" | "failure
 const LIVE_ACTIVITY_STALE_AFTER_SECONDS = 10 * 60;
 const LIVE_ACTIVITY_DONE_DISMISSAL_SECONDS = 5 * 60;
 const LIVE_ACTIVITY_MAX_DEFERRAL_MS = 10_000;
+const MIN_EXPLICIT_COMPLETION_PREFERENCES_VERSION = 2;
 
 interface StoredDirectPushDevice {
   readonly deviceId: string;
@@ -79,6 +83,7 @@ interface StoredDirectPushDevice {
   readonly liveActivityPushToStartToken: string | null;
   readonly liveActivityServerActive: boolean;
   readonly liveActivityLastSignature: string | null;
+  readonly preferencesVersion: number;
   readonly notifyOnCompletion: boolean;
   readonly notifyOnApproval: boolean;
   readonly notifyOnInput: boolean;
@@ -123,6 +128,7 @@ export interface DirectPushEvaluationResult {
     readonly subtitle: string | null;
     readonly body: string;
     readonly completedAtMs: number | null;
+    readonly planReady?: boolean;
   };
 }
 
@@ -180,6 +186,22 @@ function delegatedUserWait(shell: OrchestrationV2ThreadShell) {
 }
 
 /**
+ * Deterministic key for a top-level thread's pending background task that requires user action.
+ */
+function backgroundUserActionKey(shell: OrchestrationV2ThreadShell): string | null {
+  let task: { readonly taskId: string; readonly at: string } | null = null;
+  for (const candidate of shell.pendingBackgroundTasks ?? []) {
+    if (candidate.needsUserAction !== true) continue;
+    const at = candidate.needsUserActionAt ?? "";
+    if (task === null || at > task.at || (at === task.at && candidate.taskId > task.taskId)) {
+      task = { taskId: candidate.taskId, at };
+    }
+  }
+  if (task === null) return null;
+  return task.at === "" ? task.taskId : `${task.taskId}@${task.at}`;
+}
+
+/**
  * Pure decision function for direct APNs notifications and cross-device read cleanup.
  */
 function evaluateDirectPushThread(input: {
@@ -225,7 +247,13 @@ function evaluateDirectPushThread(input: {
   const subtitle = input.projectTitle?.trim() || null;
 
   // 1. Live pending approvals / user input requests take precedence.
-  const pendingReq = shell.pendingRuntimeRequest;
+  // Internal provider auth refreshes and dynamic tool calls are not user approvals.
+  const pendingReq =
+    shell.pendingRuntimeRequest !== null &&
+    shell.pendingRuntimeRequest.kind !== "auth_refresh" &&
+    shell.pendingRuntimeRequest.kind !== "dynamic_tool_call"
+      ? shell.pendingRuntimeRequest
+      : null;
   if (pendingReq !== null) {
     const isInput = pendingReq.kind === "user_input";
     const kind: DirectPushAlertKind = isInput ? "input" : "approval";
@@ -245,6 +273,26 @@ function evaluateDirectPushThread(input: {
       },
     };
   }
+  if (backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? [])) {
+    const taskKey = backgroundUserActionKey(shell);
+    if (taskKey !== null) {
+      const alertKey = `input:background:${taskKey}`;
+      if (input.lastNotifiedAlertKey === alertKey) {
+        return { action: "none" };
+      }
+      return {
+        action: "alert",
+        alert: {
+          kind: "input",
+          alertKey,
+          title: "Input needed",
+          subtitle,
+          body: truncateText(threadTitle, MAX_PREVIEW_CHARS),
+          completedAtMs: null,
+        },
+      };
+    }
+  }
   if (shell.hasActionableProposedPlan && shell.status !== "running") {
     const alertKey = `input:plan:${shell.latestRunId ?? shell.id}`;
     if (input.lastNotifiedAlertKey === alertKey) {
@@ -259,6 +307,7 @@ function evaluateDirectPushThread(input: {
         subtitle,
         body: truncateText(threadTitle, MAX_PREVIEW_CHARS),
         completedAtMs: null,
+        planReady: true,
       },
     };
   }
@@ -267,15 +316,20 @@ function evaluateDirectPushThread(input: {
   // one stays, since agents start turns too and the next reply replaces it (same collapse id).
   if (shell.status === "running" || shell.status === "preparing" || shell.status === "starting") {
     if (existingAlert === null) return { action: "none" };
-    const isRequest = existingAlert.kind === "approval" || existingAlert.kind === "input";
-    return isRequest || isThreadReadForAlert(shell, existingAlert)
+    const isLiveRequest =
+      (existingAlert.kind === "approval" || existingAlert.kind === "input") &&
+      existingAlert.completedAtMs === null;
+    return isLiveRequest || isThreadReadForAlert(shell, existingAlert)
       ? { action: "clear" }
       : { action: "none" };
   }
 
   // 3. If an existing alert was read (on any device) or its attention request cleared, clean up!
   if (existingAlert !== null) {
-    if (existingAlert.kind === "approval" || existingAlert.kind === "input") {
+    if (
+      (existingAlert.kind === "approval" || existingAlert.kind === "input") &&
+      existingAlert.completedAtMs === null
+    ) {
       // Request is no longer pending; check if the thread immediately reached a new terminal state below.
       if (shell.status !== "completed" && shell.status !== "failed") {
         return { action: "clear" };
@@ -285,13 +339,21 @@ function evaluateDirectPushThread(input: {
     }
   }
 
-  // 4. Terminal states: completion or failure.
+  // 4. Terminal states: failure, permission-denied input, or completion.
   const completedAtMs = toEpochMs(shell.latestRunCompletedAt);
   const lastVisitedAtMs = toEpochMs(shell.lastVisitedAt);
   const alreadyRead =
     completedAtMs !== null && lastVisitedAtMs !== null && lastVisitedAtMs >= completedAtMs;
 
-  if (shell.status === "failed" && shell.latestRunStopRequested !== true) {
+  const suppressMachineFailure =
+    shell.delegatedFrom != null ||
+    (shell.latestRunHasOutputSchema === true && shell.createdBy === "agent");
+
+  if (
+    shell.status === "failed" &&
+    shell.latestRunStopRequested !== true &&
+    !suppressMachineFailure
+  ) {
     const runId = shell.latestRunId ?? String(completedAtMs ?? input.nowMs);
     const alertKey = `failure:${runId}`;
     if (alreadyRead) {
@@ -320,9 +382,37 @@ function evaluateDirectPushThread(input: {
 
   if (
     shell.status === "completed" &&
+    shell.latestRunPermissionDenied === true &&
     shell.latestRunStopRequested !== true &&
-    !monitorHoldsWakeCompletion(shell)
+    shell.delegatedFrom == null
   ) {
+    if (alreadyRead) {
+      return existingAlert ? { action: "clear" } : { action: "none" };
+    }
+    if (completedAtMs === null || completedAtMs < input.startedAtMs) {
+      return existingAlert && isThreadReadForAlert(shell, existingAlert)
+        ? { action: "clear" }
+        : { action: "none" };
+    }
+    const runId = shell.latestRunId ?? String(completedAtMs);
+    const alertKey = `input:permission-denied:${runId}`;
+    if (input.lastNotifiedAlertKey === alertKey) {
+      return { action: "none" };
+    }
+    return {
+      action: "alert",
+      alert: {
+        kind: "input",
+        alertKey,
+        title: "Input needed",
+        subtitle,
+        body: truncateText(threadTitle, MAX_PREVIEW_CHARS),
+        completedAtMs,
+      },
+    };
+  }
+
+  if (shell.status === "completed" && !isAutomatedQuietCompletion(shell)) {
     if (isThreadSnoozedForCompletion(shell, completedAtMs, input.nowMs)) {
       return existingAlert ? { action: "clear" } : { action: "none" };
     }
@@ -356,7 +446,14 @@ function evaluateDirectPushThread(input: {
     };
   }
 
-  if (existingAlert !== null && isThreadReadForAlert(shell, existingAlert)) {
+  // Preserve any older unread completion/failure alert when a later turn is suppressed
+  // as quiet/automated; only clear alerts that were read or live requests that are now resolved.
+  if (
+    existingAlert !== null &&
+    (isThreadReadForAlert(shell, existingAlert) ||
+      ((existingAlert.kind === "approval" || existingAlert.kind === "input") &&
+        existingAlert.completedAtMs === null))
+  ) {
     return { action: "clear" };
   }
 
@@ -528,7 +625,26 @@ function liveActivityThreadIds(
   return [...ids];
 }
 
-function deviceWantsAlertKind(device: StoredDirectPushDevice, kind: DirectPushAlertKind): boolean {
+function resolveEffectiveNotifyOnCompletion(
+  preferencesVersion: number | undefined,
+  notifyOnCompletion: boolean | undefined,
+): boolean {
+  // Pre-v2 mobile builds hardcoded notifyOnCompletion: true and hid the
+  // "Only when a thread needs you" toggle on Direct Push settings. Coerce legacy
+  // registrations to false until an updated build sends preferencesVersion >= 2.
+  if (
+    preferencesVersion === undefined ||
+    preferencesVersion < MIN_EXPLICIT_COMPLETION_PREFERENCES_VERSION
+  ) {
+    return false;
+  }
+  return notifyOnCompletion ?? true;
+}
+
+function deviceWantsAlertKind(
+  device: StoredDirectPushDevice,
+  kind: DirectPushAlertKind | "test",
+): boolean {
   if (!device.notificationsEnabled || device.pushToken.trim().length === 0) return false;
   switch (kind) {
     case "completion":
@@ -539,12 +655,18 @@ function deviceWantsAlertKind(device: StoredDirectPushDevice, kind: DirectPushAl
       return device.notifyOnInput;
     case "failure":
       return device.notifyOnFailure;
+    case "test":
+      return true;
   }
 }
 
 function normalizeStoredDevice(
   raw: Partial<StoredDirectPushDevice> & { readonly deviceId: string },
 ): StoredDirectPushDevice {
+  const preferencesVersion =
+    typeof raw.preferencesVersion === "number" && Number.isFinite(raw.preferencesVersion)
+      ? raw.preferencesVersion
+      : 1;
   return {
     deviceId: raw.deviceId,
     label: raw.label ?? "iOS device",
@@ -570,7 +692,11 @@ function normalizeStoredDevice(
     liveActivityServerActive: raw.liveActivityServerActive === true,
     liveActivityLastSignature:
       typeof raw.liveActivityLastSignature === "string" ? raw.liveActivityLastSignature : null,
-    notifyOnCompletion: raw.notifyOnCompletion ?? true,
+    preferencesVersion,
+    notifyOnCompletion: resolveEffectiveNotifyOnCompletion(
+      preferencesVersion,
+      raw.notifyOnCompletion,
+    ),
     notifyOnApproval: raw.notifyOnApproval ?? true,
     notifyOnInput: raw.notifyOnInput ?? true,
     notifyOnFailure: raw.notifyOnFailure ?? true,
@@ -853,7 +979,8 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   const fanOutAlert = Effect.fn("DirectPushService.fanOutAlert")(function* (input: {
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
-    readonly kind: DirectPushAlertKind;
+    readonly kind: DirectPushAlertKind | "test";
+    readonly delivery?: DirectPushDelivery;
     readonly title: string;
     readonly subtitle: string | null;
     readonly body: string;
@@ -866,6 +993,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       deviceWantsAlertKind(device, input.kind),
     );
     if (targets.length === 0) return [] as ReadonlyArray<DirectPushDeliveryOutcome>;
+    const delivery = input.delivery ?? resolveDirectPushDelivery(input.kind);
     const payload = buildDirectApnsAlertPayload({
       environmentId: input.environmentId,
       threadId: input.threadId,
@@ -875,6 +1003,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       badge: input.badge,
       deepLink: `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`,
       collapseId: input.collapseId,
+      delivery,
     });
     return yield* Effect.forEach(
       targets,
@@ -883,7 +1012,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
           config,
           device,
           pushType: "alert",
-          priority: "10",
+          priority: delivery.priority,
           collapseId: input.collapseId,
           payload,
         }),
@@ -1270,10 +1399,15 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
         };
         saveState();
         const badge = Object.keys(state.activeAlerts).length;
+        const delivery = resolveDirectPushDelivery(
+          decision.alert.kind,
+          decision.alert.planReady === true ? { planReady: true } : undefined,
+        );
         const outcomes = yield* fanOutAlert({
           environmentId,
           threadId,
           kind: decision.alert.kind,
+          delivery,
           title: decision.alert.title,
           subtitle: decision.alert.subtitle,
           body: decision.alert.body,
@@ -1362,6 +1496,10 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       input.liveActivitiesEnabled ?? existing?.liveActivitiesEnabled ?? true;
     const disabledLiveActivitiesWithToken =
       !nextLiveActivitiesEnabled && existing !== undefined && existing.liveActivityToken !== null;
+    const preferencesVersion =
+      typeof input.preferencesVersion === "number" && Number.isFinite(input.preferencesVersion)
+        ? input.preferencesVersion
+        : 1;
 
     nextDevices[input.deviceId] = {
       deviceId: input.deviceId,
@@ -1384,7 +1522,11 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       liveActivityLastSignature: nextLiveActivitiesEnabled
         ? (existing?.liveActivityLastSignature ?? null)
         : null,
-      notifyOnCompletion: input.notifyOnCompletion ?? true,
+      preferencesVersion,
+      notifyOnCompletion: resolveEffectiveNotifyOnCompletion(
+        preferencesVersion,
+        input.notifyOnCompletion,
+      ),
       notifyOnApproval: input.notifyOnApproval ?? true,
       notifyOnInput: input.notifyOnInput ?? true,
       notifyOnFailure: input.notifyOnFailure ?? true,
@@ -1455,7 +1597,8 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
               liveActivityPushToStartToken: null,
               liveActivityServerActive: false,
               liveActivityLastSignature: null,
-              notifyOnCompletion: true,
+              preferencesVersion: 1,
+              notifyOnCompletion: false,
               notifyOnApproval: true,
               notifyOnInput: true,
               notifyOnFailure: true,
@@ -1562,7 +1705,8 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
           : yield* fanOutAlert({
               environmentId,
               threadId,
-              kind: "completion",
+              kind: "test",
+              delivery: resolveDirectPushDelivery("test"),
               title: input.title ?? "Thread completed",
               subtitle: "T3 Code",
               body: input.body ?? "Direct APNs test notification from your personal Apple key.",
@@ -1585,6 +1729,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       return null;
     }
     const collapseId = directPushCollapseId(input.environmentId, `open:${input.threadId}`);
+    const delivery = resolveDirectPushDelivery("open-thread");
     const payload = buildDirectApnsAlertPayload({
       environmentId: input.environmentId,
       threadId: input.threadId,
@@ -1594,12 +1739,13 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       badge: Math.max(1, Object.keys(state.activeAlerts).length),
       deepLink: `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`,
       collapseId,
+      delivery,
     });
     return yield* sendToDeviceWithAutoEnv({
       config,
       device,
       pushType: "alert",
-      priority: "10",
+      priority: delivery.priority,
       collapseId,
       payload,
     });

@@ -42,7 +42,7 @@ interface ApnsLiveActivityRequest {
 
 interface ApnsPushNotificationRequest {
   readonly token: string;
-  readonly priority: "10";
+  readonly priority: "5" | "10";
   readonly payload: unknown;
 }
 
@@ -105,13 +105,30 @@ type MakeLiveActivityRequestInput =
       readonly alert?: ApnsLiveActivityAlert | null;
     });
 
-// Alert dictionaries wake the iOS screen and trigger haptics instead of silently refreshing.
-function liveActivityAlertPayload(alert: ApnsLiveActivityAlert) {
+function liveActivityAlertIsSilent(
+  alert: ApnsLiveActivityAlert,
+  state: RelayAgentActivityAggregateState | null,
+): boolean {
+  if (alert.silent === true) return true;
+  if (alert.silent === false) return false;
+  return (
+    state !== null &&
+    state.activities.length > 0 &&
+    state.activities.every((row) => row.phase === "completed")
+  );
+}
+
+// Alert dictionaries wake the iOS screen; omit `sound` on completed-only transitions so only
+// attention and failure alerts chime.
+function liveActivityAlertPayload(
+  alert: ApnsLiveActivityAlert,
+  state: RelayAgentActivityAggregateState | null,
+) {
   return {
     alert: {
       title: alert.title,
       body: alert.body,
-      sound: "default",
+      ...(liveActivityAlertIsSilent(alert, state) ? {} : { sound: "default" }),
     },
   };
 }
@@ -140,6 +157,7 @@ function makeLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLiveA
       },
       alert: input.alert
         ? {
+            ...input.alert,
             title: truncateText(input.alert.title, maxTextLength),
             body: truncateText(input.alert.body, maxTextLength),
           }
@@ -181,7 +199,7 @@ function buildLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLive
           timestamp,
           event: "end",
           ...(input.state ? { "content-state": contentState(input.state) } : {}),
-          ...(input.alert ? liveActivityAlertPayload(input.alert) : {}),
+          ...(input.alert ? liveActivityAlertPayload(input.alert, input.state) : {}),
           "dismissal-date":
             timestamp + (input.state ? DISMISS_AFTER_SECONDS : CONTENTLESS_DISMISS_AFTER_SECONDS),
         },
@@ -190,15 +208,18 @@ function buildLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLive
   }
 
   const state = input.state;
+  const wakingAlert = input.alert ? !liveActivityAlertIsSilent(input.alert, state) : false;
   return {
     token: input.token,
     event: input.event,
-    priority: input.event === "update" && !input.alert ? "5" : "10",
+    priority: input.event === "update" && !wakingAlert ? "5" : "10",
     payload: {
       aps: {
         timestamp,
         event: input.event,
-        ...(input.event === "update" && input.alert ? liveActivityAlertPayload(input.alert) : {}),
+        ...(input.event === "update" && input.alert
+          ? liveActivityAlertPayload(input.alert, state)
+          : {}),
         "content-state": contentState(state),
         "stale-date": staleDateSeconds(state, timestamp),
       },
@@ -227,16 +248,17 @@ function makePushNotificationRequest(input: {
   readonly token: string;
   readonly notification: ApnsNotificationPayload;
 }): ApnsPushNotificationRequest {
+  const isCompleted = input.notification.phase === "completed";
   return {
     token: input.token,
-    priority: "10",
+    priority: isCompleted ? "5" : "10",
     payload: {
       aps: {
         alert: {
           title: input.notification.title,
           body: input.notification.body,
         },
-        sound: "default",
+        ...(isCompleted ? { "interruption-level": "passive" } : { sound: "default" }),
         "thread-id": notificationThreadId(input.notification),
       },
       // Expo iOS exposes userInfo.body as notification.content.data for remote pushes.

@@ -30,6 +30,7 @@ import {
   type DirectApnsTransport,
   directPushCollapseId,
   directPushLiveActivityTopic,
+  resolveDirectPushDelivery,
   signDirectApnsJwt,
 } from "./DirectApnsClient.ts";
 import * as DirectPushService from "./DirectPushService.ts";
@@ -194,6 +195,8 @@ const PHONE = {
   apsEnvironment: "sandbox",
   pushToken: "token-iphone",
   notificationsEnabled: true,
+  preferencesVersion: 2,
+  notifyOnCompletion: true,
 } as const;
 
 describe("DirectApnsClient", () => {
@@ -223,7 +226,9 @@ describe("DirectApnsClient", () => {
     );
     assert.isTrue(verified);
 
-    const alertPayload = buildDirectApnsAlertPayload({
+    const completionDelivery = resolveDirectPushDelivery("completion");
+    assert.deepStrictEqual(completionDelivery, { interruptionLevel: "passive", priority: "5" });
+    const completionPayload = buildDirectApnsAlertPayload({
       environmentId: ENV_ID,
       threadId: THREAD_A,
       title: "Thread completed",
@@ -232,11 +237,63 @@ describe("DirectApnsClient", () => {
       badge: 2,
       deepLink: `/threads/${ENV_ID}/${THREAD_A}`,
       collapseId,
+      delivery: completionDelivery,
     });
-    assert.deepInclude(alertPayload.aps as Record<string, unknown>, {
+    const completionAps = completionPayload.aps as Record<string, unknown>;
+    assert.deepInclude(completionAps, {
       badge: 2,
+      "thread-id": `${ENV_ID}/${THREAD_A}`,
+      "interruption-level": "passive",
+    });
+    assert.isUndefined(completionAps.sound);
+
+    assert.deepStrictEqual(resolveDirectPushDelivery("approval"), {
+      interruptionLevel: "time-sensitive",
+      sound: "default",
+      priority: "10",
+    });
+    assert.deepStrictEqual(resolveDirectPushDelivery("input"), {
+      interruptionLevel: "time-sensitive",
+      sound: "default",
+      priority: "10",
+    });
+    assert.deepStrictEqual(resolveDirectPushDelivery("input", { planReady: true }), {
+      interruptionLevel: "active",
+      sound: "default",
+      priority: "10",
+    });
+    assert.deepStrictEqual(resolveDirectPushDelivery("failure"), {
+      interruptionLevel: "active",
+      sound: "default",
+      priority: "10",
+    });
+    assert.deepStrictEqual(resolveDirectPushDelivery("open-thread"), {
+      interruptionLevel: "active",
+      sound: "default",
+      priority: "10",
+    });
+    assert.deepStrictEqual(resolveDirectPushDelivery("test"), {
+      interruptionLevel: "active",
+      sound: "default",
+      priority: "10",
+    });
+
+    const approvalPayload = buildDirectApnsAlertPayload({
+      environmentId: ENV_ID,
+      threadId: THREAD_A,
+      title: "Approval needed",
+      subtitle: "t3code",
+      body: "Approve command",
+      badge: 1,
+      deepLink: `/threads/${ENV_ID}/${THREAD_A}`,
+      collapseId,
+      delivery: resolveDirectPushDelivery("approval"),
+    });
+    assert.deepInclude(approvalPayload.aps as Record<string, unknown>, {
+      badge: 1,
       sound: "default",
       "thread-id": `${ENV_ID}/${THREAD_A}`,
+      "interruption-level": "time-sensitive",
     });
 
     const clearPayload = buildDirectApnsClearPayload({
@@ -302,6 +359,8 @@ describe("DirectPushService", () => {
               apsEnvironment: "sandbox",
               pushToken: "token-iphone",
               notificationsEnabled: true,
+              preferencesVersion: 2,
+              notifyOnCompletion: true,
             });
             yield* service.registerDevice({
               deviceId: "ipad-1",
@@ -311,6 +370,8 @@ describe("DirectPushService", () => {
               apsEnvironment: "production",
               pushToken: "token-ipad",
               notificationsEnabled: true,
+              preferencesVersion: 2,
+              notifyOnCompletion: true,
             });
             yield* service.registerDevice({
               deviceId: "vision-1",
@@ -320,6 +381,8 @@ describe("DirectPushService", () => {
               apsEnvironment: "sandbox",
               pushToken: "token-vision",
               notificationsEnabled: true,
+              preferencesVersion: 2,
+              notifyOnCompletion: true,
             });
 
             // Thread A completes -> alerts all 3 devices (plus 1 sandbox self-heal retry for iPad), badge=1.
@@ -1159,5 +1222,479 @@ describe("DirectPushService", () => {
         );
       }
     }),
+  );
+
+  it.effect(
+    "applies Three Ps APNs delivery matrix across completion, approval, live input, plan review, failure, open-thread, and manual test pushes",
+    () =>
+      withTmpDir((tmpDir) =>
+        Effect.gen(function* () {
+          const approvalId = ThreadId.make("thread-approval");
+          const captainQuestionId = ThreadId.make("thread-captain-q");
+          const planId = ThreadId.make("thread-plan");
+          const failedId = ThreadId.make("thread-fail");
+          const completedId = ThreadId.make("thread-done");
+          const bgActionId = ThreadId.make("thread-bg-action");
+          const permDeniedId = ThreadId.make("thread-perm-denied");
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [
+              approvalId,
+              makeShell({
+                id: approvalId,
+                status: "running",
+                pendingRuntimeRequest: { id: "req-cmd" as never, kind: "command", createdAt: T1 },
+              }),
+            ],
+            [
+              captainQuestionId,
+              makeShell({
+                id: captainQuestionId,
+                status: "running",
+                captain: { promotedAt: "2026-12-05T20:00:00.000Z", status: "asking" },
+                pendingRuntimeRequest: {
+                  id: "req-cap-q" as never,
+                  kind: "user_input",
+                  createdAt: T1,
+                  blocking: false,
+                },
+              }),
+            ],
+            [
+              planId,
+              makeShell({
+                id: planId,
+                status: "completed",
+                hasActionableProposedPlan: true,
+                latestRunCompletedAt: T1,
+              }),
+            ],
+            [
+              failedId,
+              makeShell({
+                id: failedId,
+                status: "failed",
+                latestRunCompletedAt: T1,
+              }),
+            ],
+            [
+              completedId,
+              makeShell({
+                id: completedId,
+                status: "completed",
+                latestRunCompletedAt: T1,
+              }),
+            ],
+            [
+              bgActionId,
+              makeShell({
+                id: bgActionId,
+                status: "completed",
+                pendingBackgroundTasks: [
+                  {
+                    taskId: "oauth-login",
+                    kind: "command",
+                    awaited: true,
+                    needsUserAction: true,
+                    needsUserActionAt: "2026-12-05T20:01:00.000Z",
+                  },
+                ],
+                latestRunCompletedAt: T1,
+              }),
+            ],
+            [
+              permDeniedId,
+              makeShell({
+                id: permDeniedId,
+                status: "completed",
+                latestRunPermissionDenied: true,
+                latestRunCompletedAt: T1,
+              }),
+            ],
+          ]);
+          const sent: Array<Parameters<DirectApnsTransport["send"]>[0]> = [];
+
+          yield* Effect.gen(function* () {
+            const service = yield* DirectPushService.DirectPushService;
+            yield* service.registerDevice(PHONE);
+
+            for (const id of [
+              approvalId,
+              captainQuestionId,
+              planId,
+              failedId,
+              completedId,
+              bgActionId,
+              permDeniedId,
+            ]) {
+              yield* service.processThread(id);
+            }
+            yield* service.sendOpenThreadAlert({
+              deviceId: PHONE.deviceId,
+              environmentId: ENV_ID,
+              threadId: completedId,
+              title: "Open thread",
+              subtitle: "t3code",
+              body: "Tap to view",
+            });
+            yield* service.sendTest({ kind: "alert", threadId: completedId });
+
+            const profiles = sent.map((req) => {
+              const aps = req.payload.aps as Record<string, unknown>;
+              return {
+                priority: req.priority,
+                interruptionLevel: aps["interruption-level"],
+                sound: aps.sound,
+                title: (aps.alert as { readonly title?: string }).title,
+              };
+            });
+            assert.deepStrictEqual(profiles, [
+              {
+                priority: "10",
+                interruptionLevel: "time-sensitive",
+                sound: "default",
+                title: "Approval needed",
+              },
+              {
+                priority: "10",
+                interruptionLevel: "time-sensitive",
+                sound: "default",
+                title: "Input needed",
+              },
+              {
+                priority: "10",
+                interruptionLevel: "active",
+                sound: "default",
+                title: "Plan ready for review",
+              },
+              {
+                priority: "10",
+                interruptionLevel: "active",
+                sound: "default",
+                title: "Thread failed",
+              },
+              {
+                priority: "5",
+                interruptionLevel: "passive",
+                sound: undefined,
+                title: "Thread completed",
+              },
+              {
+                priority: "10",
+                interruptionLevel: "time-sensitive",
+                sound: "default",
+                title: "Input needed",
+              },
+              {
+                priority: "10",
+                interruptionLevel: "time-sensitive",
+                sound: "default",
+                title: "Input needed",
+              },
+              {
+                priority: "10",
+                interruptionLevel: "active",
+                sound: "default",
+                title: "Open thread",
+              },
+              {
+                priority: "10",
+                interruptionLevel: "active",
+                sound: "default",
+                title: "Thread completed",
+              },
+            ]);
+          }).pipe(Effect.provide(makeTestLayer({ tmpDir, shells, transport: okTransport(sent) })));
+        }),
+      ),
+  );
+
+  it.effect(
+    "suppresses quiet captains (preserving prior unread alerts #4029), outputSchema daemons, agent-triggered non-captains, delegated children, and internal requests",
+    () =>
+      withTmpDir((tmpDir) =>
+        Effect.gen(function* () {
+          const captainId = ThreadId.make("thread-captain");
+          const voiceListenerId = ThreadId.make("thread-voice-listener");
+          const voiceListenerFailId = ThreadId.make("thread-voice-listener-fail");
+          const agentMirrorId = ThreadId.make("thread-agent-mirror");
+          const delegatedId = ThreadId.make("thread-delegated");
+          const authRefreshId = ThreadId.make("thread-auth-refresh");
+          const dynamicToolId = ThreadId.make("thread-dynamic-tool");
+
+          const captainBase = makeShell({
+            id: captainId,
+            title: "captain scribe",
+            captain: { promotedAt: "2026-12-05T20:00:00.000Z", status: "active" },
+            latestRunId: "run-msg" as never,
+            latestRunCompletedAt: T1,
+            latestRunQuiet: false,
+            latestRunAgentTriggered: true,
+          });
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [captainId, captainBase],
+            [
+              voiceListenerId,
+              makeShell({
+                id: voiceListenerId,
+                title: "Chief Voice Listener",
+                createdBy: "agent",
+                latestRunHasOutputSchema: true,
+                latestRunAgentTriggered: true,
+                latestRunCompletedAt: T1,
+              }),
+            ],
+            [
+              voiceListenerFailId,
+              makeShell({
+                id: voiceListenerFailId,
+                title: "Voice Triage",
+                createdBy: "agent",
+                status: "failed",
+                latestRunHasOutputSchema: true,
+                latestRunAgentTriggered: true,
+                latestRunCompletedAt: T1,
+              }),
+            ],
+            [
+              agentMirrorId,
+              makeShell({
+                id: agentMirrorId,
+                title: "Mirror wake",
+                latestRunAgentTriggered: true,
+                latestRunCompletedAt: T1,
+              }),
+            ],
+            [
+              delegatedId,
+              makeShell({
+                id: delegatedId,
+                title: "Remote delegated child",
+                status: "failed",
+                delegatedFrom: {
+                  environmentId: ENV_ID,
+                  threadId: THREAD_A,
+                  title: "Parent thread",
+                },
+                latestRunCompletedAt: T1,
+              }),
+            ],
+            [
+              authRefreshId,
+              makeShell({
+                id: authRefreshId,
+                status: "running",
+                latestRunCompletedAt: null,
+                pendingRuntimeRequest: {
+                  id: "req-auth" as never,
+                  kind: "auth_refresh",
+                  createdAt: T1,
+                },
+              }),
+            ],
+            [
+              dynamicToolId,
+              makeShell({
+                id: dynamicToolId,
+                status: "running",
+                latestRunCompletedAt: null,
+                pendingRuntimeRequest: {
+                  id: "req-tool" as never,
+                  kind: "dynamic_tool_call",
+                  createdAt: T1,
+                },
+              }),
+            ],
+          ]);
+          const sent: Array<Parameters<DirectApnsTransport["send"]>[0]> = [];
+
+          yield* Effect.gen(function* () {
+            const service = yield* DirectPushService.DirectPushService;
+            yield* service.registerDevice(PHONE);
+
+            // 1. Captain turn that called message_user (latestRunQuiet: false) delivers passive completion.
+            yield* service.processThread(captainId);
+            assert.strictEqual(sent.length, 1);
+            assert.strictEqual(sent[0]?.priority, "5");
+            assert.strictEqual((yield* service.getStatus).activeAlertCount, 1);
+
+            // 2. Subsequent quiet captain heartbeat (latestRunQuiet: true) is suppressed AND preserves
+            // the prior unread message_user alert (zero new alert, zero clear).
+            shells.set(captainId, {
+              ...captainBase,
+              latestRunId: "run-quiet-heartbeat" as never,
+              latestRunCompletedAt: T2,
+              latestRunQuiet: true,
+            });
+            yield* service.processThread(captainId);
+            assert.strictEqual(sent.length, 1);
+            assert.strictEqual((yield* service.getStatus).activeAlertCount, 1);
+
+            // 3. Output-schema daemons (completed & agent-created failed), non-captain agent wakes,
+            // delegated children, auth_refresh, and dynamic_tool_call produce ZERO alerts.
+            for (const id of [
+              voiceListenerId,
+              voiceListenerFailId,
+              agentMirrorId,
+              delegatedId,
+              authRefreshId,
+              dynamicToolId,
+            ]) {
+              yield* service.processThread(id);
+            }
+            assert.strictEqual(sent.length, 1);
+          }).pipe(Effect.provide(makeTestLayer({ tmpDir, shells, transport: okTransport(sent) })));
+        }),
+      ),
+  );
+
+  it.effect(
+    "coerces legacy pre-v2 registrations and persisted state to notifyOnCompletion: false (#3868) while honoring v2 preferences",
+    () =>
+      withTmpDir((tmpDir) =>
+        Effect.gen(function* () {
+          const completedId = ThreadId.make("thread-done");
+          const questionId = ThreadId.make("thread-q");
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [completedId, makeShell({ id: completedId, latestRunCompletedAt: T1 })],
+            [
+              questionId,
+              makeShell({
+                id: questionId,
+                status: "running",
+                latestRunCompletedAt: null,
+                pendingRuntimeRequest: {
+                  id: "req-q" as never,
+                  kind: "user_input",
+                  createdAt: T1,
+                },
+              }),
+            ],
+          ]);
+
+          // Pre-seed a legacy persisted direct-push-state.json without preferencesVersion (simulating
+          // existing ~/.t3-custom/userdata/direct-push-state.json before mobile app rebuild).
+          const stateDir = NodePath.join(tmpDir, "userdata");
+          NodeFS.mkdirSync(stateDir, { recursive: true });
+          NodeFS.writeFileSync(
+            NodePath.join(stateDir, "direct-push-state.json"),
+            JSON.stringify({
+              version: 1,
+              devices: {
+                "legacy-disk": {
+                  deviceId: "legacy-disk",
+                  label: "Legacy iPhone on disk",
+                  platform: "ios",
+                  bundleId: "xyz.pisspoursoftware.harness.t3",
+                  apsEnvironment: "sandbox",
+                  pushToken: "token-legacy-disk",
+                  notificationsEnabled: true,
+                  notifyOnCompletion: true,
+                  notifyOnApproval: true,
+                  notifyOnInput: true,
+                  notifyOnFailure: true,
+                  updatedAt: "2026-12-29T10:00:00.000Z",
+                  lastSuccessAt: null,
+                  lastError: null,
+                },
+              },
+              activeAlerts: {},
+              lastNotifiedKeyByThread: {},
+            }),
+          );
+
+          const sent: Array<Parameters<DirectApnsTransport["send"]>[0]> = [];
+          const layer = Layer.effect(
+            DirectPushService.DirectPushService,
+            DirectPushService.makeWithOptions({
+              transport: okTransport(sent),
+              loadConfig: () => ({
+                teamId: "4EC72DECN9",
+                keyId: "Z3FFD294T4",
+                privateKeyPem: "fake",
+                source: "test",
+              }),
+              startedAtMs: DateTime.toEpochMillis(T0),
+            }),
+          ).pipe(
+            Layer.provideMerge(ServerConfig.layerTest(tmpDir, tmpDir)),
+            Layer.provideMerge(ServerSettings.layerTest({ completionPushOnlyFrom: [] })),
+            Layer.provide(NodeServices.layer),
+            Layer.provide(
+              Layer.succeed(ServerEnvironment.ServerEnvironment, {
+                getEnvironmentId: Effect.succeed(ENV_ID),
+              } as never),
+            ),
+            Layer.provide(
+              Layer.succeed(ThreadManagement.ThreadManagementService, {
+                getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+                listActiveShellIndex: () => Effect.succeed([]),
+                getShellSnapshot: () =>
+                  Effect.succeed({ snapshotSequence: 1, threads: [], archivedThreads: [] }),
+                streamDomainEvents: Stream.empty,
+              } as never),
+            ),
+            Layer.provide(
+              Layer.succeed(ProjectService.ProjectService, {
+                snapshot: Effect.succeed({ projects: [{ id: PROJECT_ID, title: "t3code" }] }),
+              } as never),
+            ),
+          );
+
+          yield* Effect.gen(function* () {
+            const service = yield* DirectPushService.DirectPushService;
+            // Register a legacy pre-v2 device over HTTP with notifyOnCompletion: true (no version).
+            yield* service.registerDevice({
+              deviceId: "legacy-http",
+              label: "Legacy iPad",
+              platform: "ipados",
+              bundleId: "xyz.pisspoursoftware.harness.t3",
+              apsEnvironment: "sandbox",
+              pushToken: "token-legacy-http",
+              notificationsEnabled: true,
+              notifyOnCompletion: true,
+            });
+            // Register a v2 device with "Only when a thread needs you" ON (notifyOnCompletion: false).
+            yield* service.registerDevice({
+              deviceId: "v2-quiet",
+              label: "v2 Quiet iPhone",
+              platform: "ios",
+              bundleId: "xyz.pisspoursoftware.harness.t3",
+              apsEnvironment: "sandbox",
+              pushToken: "token-v2-quiet",
+              notificationsEnabled: true,
+              preferencesVersion: 2,
+              notifyOnCompletion: false,
+            });
+            // Register a v2 device that explicitly opted INTO completion pushes.
+            yield* service.registerDevice({
+              deviceId: "v2-optin",
+              label: "v2 Opt-In Vision Pro",
+              platform: "visionos",
+              bundleId: "xyz.pisspoursoftware.harness.t3",
+              apsEnvironment: "sandbox",
+              pushToken: "token-v2-optin",
+              notificationsEnabled: true,
+              preferencesVersion: 2,
+              notifyOnCompletion: true,
+            });
+
+            // Completion reaches ONLY v2-optin (and silently with priority 5 / passive).
+            yield* service.processThread(completedId);
+            assert.deepStrictEqual(
+              sent.map((r) => [r.deviceToken, r.priority]),
+              [["token-v2-optin", "5"]],
+            );
+
+            // Live input question reaches ALL 4 devices (time-sensitive, priority 10).
+            sent.length = 0;
+            yield* service.processThread(questionId);
+            assert.sameMembers(
+              sent.map((r) => r.deviceToken),
+              ["token-legacy-disk", "token-legacy-http", "token-v2-quiet", "token-v2-optin"],
+            );
+            assert.isTrue(sent.every((r) => r.priority === "10"));
+          }).pipe(Effect.provide(layer));
+        }),
+      ),
   );
 });

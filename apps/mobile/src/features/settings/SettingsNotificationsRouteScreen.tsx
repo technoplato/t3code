@@ -211,7 +211,13 @@ function DirectPushSettingsNotificationsRouteScreen() {
   const liveActivitiesEnabled = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value.liveActivitiesEnabled !== false
     : true;
+  const savePreferences = useAtomCommand(saveMobilePreferences);
   const [liveActivityUpdating, setLiveActivityUpdating] = useState(false);
+  const [savingOnlyWhenNeeded, setSavingOnlyWhenNeeded] = useState(false);
+  const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
+  const notificationsOnlyWhenNeeded =
+    AsyncResult.isSuccess(preferencesResult) &&
+    preferencesResult.value.notificationsOnlyWhenNeeded === true;
 
   const handleToggle = async (enabled: boolean) => {
     if (!enabled) {
@@ -259,6 +265,16 @@ function DirectPushSettingsNotificationsRouteScreen() {
     setLiveActivityUpdating(false);
   };
 
+  const handleOnlyWhenNeededChange = async (value: boolean) => {
+    if (savingOnlyWhenNeeded) return;
+    setSavingOnlyWhenNeeded(true);
+    const saved = await savePreferences({ notificationsOnlyWhenNeeded: value });
+    if (saved._tag === "Success") {
+      await refreshDirectApplePushRegistration({ force: true });
+    }
+    setSavingOnlyWhenNeeded(false);
+  };
+
   return (
     <SettingsScreen title={gt`Notifications`}>
       <ScrollView
@@ -287,6 +303,14 @@ function DirectPushSettingsNotificationsRouteScreen() {
               (notificationStatus === "enabled" || directPush.permissionGranted)
             }
             onValueChange={(enabled) => void handleToggle(enabled)}
+          />
+          <SettingsSwitchRow
+            icon="person.badge.clock"
+            label={gt`Only when a thread needs you`}
+            subtitle={gt`Approvals, questions and failures. Finished turns stay quiet.`}
+            disabled={!directPush.supported || !preferencesReady || savingOnlyWhenNeeded}
+            value={notificationsOnlyWhenNeeded}
+            onValueChange={(value) => void handleOnlyWhenNeededChange(value)}
           />
           <SettingsSwitchRow
             icon="bolt.circle"
@@ -435,9 +459,12 @@ function ConfiguredSettingsNotificationsRouteScreen() {
     setSavingOnlyWhenNeeded(true);
     const saved = await savePreferences({ notificationsOnlyWhenNeeded: value });
     if (saved._tag === "Success") {
-      const registered = await runtime.runPromiseExit(
-        updateAgentAwarenessRegistrationPreferences({ notificationsOnlyWhenNeeded: value }),
-      );
+      const [registered] = await Promise.all([
+        runtime.runPromiseExit(
+          updateAgentAwarenessRegistrationPreferences({ notificationsOnlyWhenNeeded: value }),
+        ),
+        refreshDirectApplePushRegistration({ force: true }),
+      ]);
       if (Exit.isFailure(registered) && !Cause.hasInterruptsOnly(registered.cause)) {
         Dialog.alert(
           gt`Couldn't update notifications`,

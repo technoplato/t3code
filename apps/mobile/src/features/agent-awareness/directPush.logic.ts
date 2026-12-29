@@ -1,8 +1,15 @@
+import { resolveThreadAlertKinds } from "@t3tools/client-runtime/state/thread-alert-kinds";
 import { deriveUnreadNotificationFromShell } from "@t3tools/client-runtime/state/unread-notifications";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { DirectPushPlatform } from "@t3tools/contracts/directPush";
+import type {
+  DirectPushApsEnvironment,
+  DirectPushPlatform,
+  DirectPushRegisterDeviceRequest,
+} from "@t3tools/contracts/directPush";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
+
+export const DIRECT_PUSH_PREFERENCES_VERSION = 2;
 
 const BADGE_ENVIRONMENT_ID = EnvironmentId.make("badge");
 
@@ -46,4 +53,31 @@ export function resolveAppleDirectPushPlatform(input: {
   if (input.isVision) return "visionos";
   if (input.isPad) return "ipados";
   return "ios";
+}
+
+export function buildDirectPushRegisterDeviceRequest(input: {
+  readonly deviceId: string;
+  readonly label: string;
+  readonly platform: DirectPushPlatform;
+  readonly bundleId: string;
+  readonly apsEnvironment: DirectPushApsEnvironment;
+  readonly pushToken: string;
+  readonly notificationsEnabled: boolean;
+  readonly liveActivitiesEnabled: boolean;
+  readonly liveActivityPushToStartToken: string | null;
+  readonly notificationsOnlyWhenNeeded: boolean;
+}): DirectPushRegisterDeviceRequest {
+  return {
+    deviceId: input.deviceId,
+    label: input.label,
+    platform: input.platform,
+    bundleId: input.bundleId,
+    apsEnvironment: input.apsEnvironment,
+    pushToken: input.pushToken,
+    notificationsEnabled: input.notificationsEnabled,
+    liveActivitiesEnabled: input.liveActivitiesEnabled,
+    liveActivityPushToStartToken: input.liveActivityPushToStartToken,
+    preferencesVersion: DIRECT_PUSH_PREFERENCES_VERSION,
+    ...resolveThreadAlertKinds(input.notificationsOnlyWhenNeeded),
+  };
 }

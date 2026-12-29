@@ -9,6 +9,8 @@ import * as Option from "effect/Option";
 export interface AgentActivityAlert {
   readonly title: string;
   readonly body: string;
+  /** Completed-only transitions update silently without playing an alert sound. */
+  readonly silent?: boolean;
 }
 
 const TERMINAL_NOTIFICATION_FRESHNESS_MS = 2 * 60 * 1_000;
@@ -118,12 +120,18 @@ export function alertForActivityRows(
 ): AgentActivityAlert | null {
   const first = rows[0];
   if (!first) return null;
+  const silent = rows.every((row) => row.phase === "completed");
   if (rows.length === 1) {
-    return { title: first.threadTitle, body: `${first.status}: ${first.projectTitle}` };
+    return {
+      title: first.threadTitle,
+      body: `${first.status}: ${first.projectTitle}`,
+      ...(silent ? { silent: true } : {}),
+    };
   }
   return {
     title: `${rows.length} agents ${isAttentionPhase(first.phase) ? "need attention" : "finished"}`,
     body: rows.map((row) => row.threadTitle).join(", "),
+    ...(silent ? { silent: true } : {}),
   };
 }
 

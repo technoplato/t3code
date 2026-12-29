@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 
 import {
   buildDirectLiveActivityAggregate,
+  isAutomatedQuietCompletion,
   projectThreadAwarenessV2,
   subagentUserWait,
 } from "./agentAwareness.ts";
@@ -29,7 +30,12 @@ describe("projectThreadAwarenessV2", () => {
       Pick<
         OrchestrationV2ThreadShell,
         | "activityRunStatus"
+        | "captain"
+        | "delegatedFrom"
+        | "latestRunAgentTriggered"
         | "latestRunBackgroundWake"
+        | "latestRunHasOutputSchema"
+        | "latestRunQuiet"
         | "latestRunStopRequested"
         | "status"
         | "pendingBackgroundTasks"
@@ -276,20 +282,90 @@ describe("projectThreadAwarenessV2", () => {
     });
   });
 
-  it("does not present authentication refreshes as user approvals", () => {
+  it("does not present authentication refreshes or dynamic tool calls as user approvals", () => {
+    for (const kind of ["auth_refresh", "dynamic_tool_call"] as const) {
+      expect(
+        projectThreadAwarenessV2({
+          environmentId: "env-1" as EnvironmentId,
+          project,
+          thread: v2Thread({
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make(`request-${kind}`),
+              kind,
+              createdAt: updatedAt,
+            },
+          }),
+        }),
+      ).toMatchObject({ phase: "running", headline: "Agent is working" });
+    }
+  });
+
+  it("suppresses completed outputSchema daemons, non-captain agent-triggered turns, quiet captains, and background wakes while keeping human and captain message_user completions", () => {
+    const envId = "env-1" as EnvironmentId;
+    const captain = {
+      promotedAt: NOW,
+      status: "active",
+    };
+
+    expect(isAutomatedQuietCompletion({ latestRunStopRequested: true })).toBe(true);
+    expect(isAutomatedQuietCompletion({ latestRunQuiet: true })).toBe(true);
+    expect(isAutomatedQuietCompletion({ latestRunHasOutputSchema: true })).toBe(true);
+    expect(
+      isAutomatedQuietCompletion({
+        delegatedFrom: {
+          environmentId: envId,
+          threadId: "parent" as ThreadId,
+          title: "Parent thread",
+        },
+      }),
+    ).toBe(true);
+    expect(isAutomatedQuietCompletion({ latestRunAgentTriggered: true })).toBe(true);
+    expect(isAutomatedQuietCompletion({ latestRunBackgroundWake: true })).toBe(true);
+    expect(
+      isAutomatedQuietCompletion({
+        pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
+      }),
+    ).toBe(true);
+    expect(isAutomatedQuietCompletion({})).toBe(false);
+    expect(
+      isAutomatedQuietCompletion({
+        captain,
+        latestRunQuiet: false,
+        latestRunAgentTriggered: true,
+      }),
+    ).toBe(false);
+
+    // Output-schema daemon suppressed on completed
     expect(
       projectThreadAwarenessV2({
-        environmentId: "env-1" as EnvironmentId,
+        environmentId: envId,
+        project,
+        thread: v2Thread({ status: "completed", latestRunHasOutputSchema: true }),
+      }),
+    ).toBeNull();
+
+    // Non-captain agent-triggered turn suppressed on completed
+    expect(
+      projectThreadAwarenessV2({
+        environmentId: envId,
+        project,
+        thread: v2Thread({ status: "completed", latestRunAgentTriggered: true }),
+      }),
+    ).toBeNull();
+
+    // Captain turn that called message_user (latestRunQuiet: false) still publishes completed
+    expect(
+      projectThreadAwarenessV2({
+        environmentId: envId,
         project,
         thread: v2Thread({
-          pendingRuntimeRequest: {
-            id: RuntimeRequestId.make("request-auth-refresh"),
-            kind: "auth_refresh",
-            createdAt: updatedAt,
-          },
+          status: "completed",
+          captain,
+          latestRunQuiet: false,
+          latestRunAgentTriggered: true,
         }),
-      }),
-    ).toMatchObject({ phase: "running", headline: "Agent is working" });
+      })?.phase,
+    ).toBe("completed");
   });
 });
 

@@ -3026,6 +3026,10 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunQuiet: Schema.optional(Schema.Boolean),
   /** The latest run ended on tool calls the provider blocked itself. Absent from older servers. */
   latestRunPermissionDenied: Schema.optional(Schema.Boolean),
+  /** The latest run requested structured JSON output via `outputSchema`. Absent from older servers. */
+  latestRunHasOutputSchema: Schema.optional(Schema.Boolean),
+  /** The latest run's triggering message was authored by an agent or scheduled task. Absent from older servers. */
+  latestRunAgentTriggered: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   activityRunStatus: Schema.optional(
@@ -3138,6 +3142,8 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   latestRunBackgroundWake: OrchestrationV2ThreadShell.fields.latestRunBackgroundWake,
   latestRunQuiet: OrchestrationV2ThreadShell.fields.latestRunQuiet,
   latestRunPermissionDenied: OrchestrationV2ThreadShell.fields.latestRunPermissionDenied,
+  latestRunHasOutputSchema: OrchestrationV2ThreadShell.fields.latestRunHasOutputSchema,
+  latestRunAgentTriggered: OrchestrationV2ThreadShell.fields.latestRunAgentTriggered,
   activeRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.activeRunId),
   activityRunStartedAt: OrchestrationV2ThreadShell.fields.activityRunStartedAt,
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,

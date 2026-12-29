@@ -482,6 +482,142 @@ it("stays quiet for finished turns but still alerts approvals when only notifyin
   expect(state.sound).toHaveBeenCalledWith("input", expect.any(Function));
 });
 
+it("suppresses desktop notifications and sounds for outputSchema daemons and non-captain agent-triggered completions while keeping captain message_user completions", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  app.start();
+
+  const snapshot = (threads: ReadonlyArray<Record<string, unknown>>) => ({
+    status: "live",
+    snapshot: Option.some({ threads }),
+  });
+
+  state.shells.set(
+    "one",
+    snapshot([
+      {
+        ...toV2ThreadShell({
+          ...thread,
+          id: "voice-listener",
+          title: "Chief Voice Listener",
+          latestTurn: {
+            turnId: "turn-voice",
+            state: "completed",
+            completedAt: "2026-09-13T07:05:00.000Z",
+          },
+        }),
+        latestRunHasOutputSchema: true,
+        latestRunAgentTriggered: true,
+      },
+      {
+        ...toV2ThreadShell({
+          ...thread,
+          id: "mirror-wake",
+          title: "Mirror wake",
+          latestTurn: {
+            turnId: "turn-mirror",
+            state: "completed",
+            completedAt: "2026-09-13T07:05:01.000Z",
+          },
+        }),
+        latestRunAgentTriggered: true,
+      },
+      {
+        ...toV2ThreadShell({
+          ...thread,
+          id: "captain-scribe",
+          title: "captain scribe",
+          latestTurn: {
+            turnId: "turn-captain",
+            state: "completed",
+            completedAt: "2026-09-13T07:05:02.000Z",
+          },
+        }),
+        captain: { promotedAt: "2026-09-13T07:00:00.000Z", status: "active" },
+        latestRunQuiet: false,
+        latestRunAgentTriggered: true,
+      },
+    ]),
+  );
+
+  // Move from running -> completed on all three so only the captain message_user completion fires.
+  state.shells.set(
+    "one",
+    snapshot([
+      toV2ThreadShell({
+        ...thread,
+        id: "voice-listener",
+        title: "Chief Voice Listener",
+        latestTurn: { turnId: "turn-voice-2", state: "running", completedAt: null },
+      }),
+      toV2ThreadShell({
+        ...thread,
+        id: "mirror-wake",
+        title: "Mirror wake",
+        latestTurn: { turnId: "turn-mirror-2", state: "running", completedAt: null },
+      }),
+      toV2ThreadShell({
+        ...thread,
+        id: "captain-scribe",
+        title: "captain scribe",
+        latestTurn: { turnId: "turn-captain-2", state: "running", completedAt: null },
+      }),
+    ]),
+  );
+  state.shells.set(
+    "one",
+    snapshot([
+      {
+        ...toV2ThreadShell({
+          ...thread,
+          id: "voice-listener",
+          title: "Chief Voice Listener",
+          latestTurn: {
+            turnId: "turn-voice-2",
+            state: "completed",
+            completedAt: "2026-09-13T07:06:00.000Z",
+          },
+        }),
+        latestRunHasOutputSchema: true,
+        latestRunAgentTriggered: true,
+      },
+      {
+        ...toV2ThreadShell({
+          ...thread,
+          id: "mirror-wake",
+          title: "Mirror wake",
+          latestTurn: {
+            turnId: "turn-mirror-2",
+            state: "completed",
+            completedAt: "2026-09-13T07:06:01.000Z",
+          },
+        }),
+        latestRunAgentTriggered: true,
+      },
+      {
+        ...toV2ThreadShell({
+          ...thread,
+          id: "captain-scribe",
+          title: "captain scribe",
+          latestTurn: {
+            turnId: "turn-captain-2",
+            state: "completed",
+            completedAt: "2026-09-13T07:06:02.000Z",
+          },
+        }),
+        captain: { promotedAt: "2026-09-13T07:00:00.000Z", status: "active" },
+        latestRunQuiet: false,
+        latestRunAgentTriggered: true,
+      },
+    ]),
+  );
+
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]?.title).toBe("Thread completed");
+  expect(TestNotification.sent[0]?.options.body).toBe("captain scribe");
+  expect(state.sound).toHaveBeenCalledTimes(1);
+});
+
 it("clears the macOS badge on focus without withdrawing the clickable banner", async () => {
   await using app = setup();
   const onNotificationBadgeClear = vi.fn<(_listener: () => void) => () => void>(() => () => {});

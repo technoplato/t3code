@@ -222,7 +222,17 @@ describe("shared agent activity policy", () => {
         preferences,
         nowMs: 0,
       }),
-    ).toEqual({ title: "Thread", body: "Done: Project" });
+    ).toEqual({ title: "Thread", body: "Done: Project", silent: true });
+
+    const failedRow = { ...base.activities[0]!, phase: "failed" as const, status: "Failed" };
+    expect(
+      AgentActivityAlerts.alertForNewlyTerminal({
+        previousAggregate: base,
+        nextAggregate: { ...base, activeCount: 0, activities: [failedRow] },
+        preferences,
+        nowMs: 0,
+      }),
+    ).toEqual({ title: "Thread", body: "Failed: Project" });
     expect(
       AgentActivityAlerts.alertForNewlyTerminal({
         previousAggregate: base,

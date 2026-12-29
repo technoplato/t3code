@@ -18,6 +18,7 @@ export const DirectPushRegisterDeviceRequest = Schema.Struct({
   notificationsEnabled: Schema.Boolean,
   liveActivitiesEnabled: Schema.optional(Schema.Boolean),
   liveActivityPushToStartToken: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  preferencesVersion: Schema.optional(Schema.Number),
   notifyOnCompletion: Schema.optional(Schema.Boolean),
   notifyOnApproval: Schema.optional(Schema.Boolean),
   notifyOnInput: Schema.optional(Schema.Boolean),

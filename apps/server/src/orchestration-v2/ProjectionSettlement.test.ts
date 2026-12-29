@@ -897,3 +897,91 @@ it.effect("sql: settlement candidate sweep walks active shell index without temp
     );
   }).pipe(Effect.provide(layerSql)),
 );
+
+it.effect(
+  "populates latestRunHasOutputSchema and latestRunAgentTriggered identically across SQL, awareness, and memory shells without altering latestRunQuiet",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const addPrompt = Effect.fn(function* (input: {
+        readonly threadId: ThreadId;
+        readonly runId: RunId;
+        readonly createdBy: "user" | "agent";
+        readonly scheduledTaskId?: ScheduledTaskId;
+      }) {
+        const messageId = MessageId.make(`message:${input.runId}`);
+        yield* store.apply({
+          id: EventId.make(`event:${messageId}`),
+          type: "message.updated",
+          threadId: input.threadId,
+          occurredAt: old,
+          payload: {
+            createdBy: input.createdBy,
+            creationSource: input.createdBy === "agent" ? "mcp" : "web",
+            id: messageId,
+            threadId: input.threadId,
+            runId: input.runId,
+            nodeId: null,
+            role: "user",
+            text: "Prompt",
+            attachments: [],
+            streaming: false,
+            ...(input.scheduledTaskId ? { scheduledTaskId: input.scheduledTaskId } : {}),
+            createdAt: old,
+            updatedAt: old,
+          },
+        });
+      });
+
+      const human = yield* createThread("provenance-human");
+      const humanRun = yield* createRun(human, "completed", 1);
+      yield* addPrompt({ threadId: human, runId: humanRun, createdBy: "user" });
+
+      const daemon = yield* createThread("provenance-daemon", { createdBy: "agent" });
+      const daemonRun = yield* createRun(daemon, "completed", 1, {
+        outputSchema: { type: "object", properties: { ok: { type: "boolean" } } },
+      });
+      yield* addPrompt({ threadId: daemon, runId: daemonRun, createdBy: "agent" });
+
+      const scheduled = yield* createThread("provenance-scheduled");
+      const scheduledRun = yield* createRun(scheduled, "completed", 1);
+      yield* addPrompt({
+        threadId: scheduled,
+        runId: scheduledRun,
+        createdBy: "user",
+        scheduledTaskId: ScheduledTaskId.make("task:nightly"),
+      });
+
+      const captain = yield* createThread("provenance-captain", {
+        captain: { promotedAt: DateTime.formatIso(old), status: "active" },
+      });
+      const captainRun = yield* createRun(captain, "completed", 1);
+      yield* addPrompt({ threadId: captain, runId: captainRun, createdBy: "agent" });
+
+      const { threads: sqlThreads } = yield* store.getShellSnapshot({ location: "active" });
+      const { threads: awarenessThreads } = yield* store.getAgentAwarenessSnapshot();
+
+      const cases = [
+        [human, false, false, false],
+        [daemon, true, true, false],
+        [scheduled, false, true, true],
+        [captain, false, true, true],
+      ] as const;
+
+      for (const [threadId, hasOutputSchema, agentTriggered, isQuiet] of cases) {
+        const memory = ProjectionStore.threadShellFromProjection(
+          yield* store.getThreadProjection(threadId),
+        );
+        const sqlShell = sqlThreads.find((t) => t.id === threadId)!;
+        const awarenessShell = awarenessThreads.find((t) => t.id === threadId)!;
+        for (const shell of [memory, sqlShell, awarenessShell]) {
+          assert.equal(shell.latestRunHasOutputSchema, hasOutputSchema);
+          assert.equal(shell.latestRunAgentTriggered, agentTriggered);
+          assert.equal(shell.latestRunQuiet, isQuiet);
+        }
+        if (threadId === captain) {
+          assert.isDefined(awarenessShell.captain);
+        }
+      }
+    }).pipe(Effect.provide(layerSql)),
+);

@@ -75,6 +75,33 @@ describe("ApnsClient", () => {
           },
         },
       });
+
+      const silentCompletion = apns.makeLiveActivityRequest({
+        event: "update",
+        token: "token",
+        state: {
+          ...state,
+          activeCount: 0,
+          subtitle: "Agent work completed",
+          activities: [{ ...state.activities[0]!, phase: "completed", status: "Done" }],
+        },
+        alert: { title: "Thread", body: "Done: Project", silent: true },
+        nowEpochSeconds: Math.floor(now.epochMilliseconds / 1_000),
+        nowIso: DateTime.formatIso(now),
+      });
+      expect(silentCompletion.priority).toBe("5");
+      expect(silentCompletion.payload).toMatchObject({
+        aps: {
+          event: "update",
+          alert: {
+            title: "Thread",
+            body: "Done: Project",
+          },
+        },
+      });
+      expect(
+        (silentCompletion.payload as { aps: { alert: Record<string, unknown> } }).aps.alert.sound,
+      ).toBeUndefined();
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -120,6 +147,7 @@ describe("ApnsClient", () => {
         },
       });
 
+      expect(request.priority).toBe("10");
       expect(request.payload).toEqual({
         aps: {
           alert: {
@@ -127,6 +155,34 @@ describe("ApnsClient", () => {
             body: "Input: Project",
           },
           sound: "default",
+          "thread-id": "env/thread",
+        },
+        body: {
+          environmentId: "env",
+          threadId: "thread",
+          deepLink: "/threads/env/thread",
+        },
+      });
+
+      const completed = apns.makePushNotificationRequest({
+        token: "push-token",
+        notification: {
+          title: "Thread",
+          body: "Done: Project",
+          environmentId: "env",
+          threadId: "thread",
+          deepLink: "/threads/env/thread",
+          phase: "completed",
+        },
+      });
+      expect(completed.priority).toBe("5");
+      expect(completed.payload).toEqual({
+        aps: {
+          alert: {
+            title: "Thread",
+            body: "Done: Project",
+          },
+          "interruption-level": "passive",
           "thread-id": "env/thread",
         },
         body: {

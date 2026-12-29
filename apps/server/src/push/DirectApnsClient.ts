@@ -36,6 +36,52 @@ export interface DirectApnsSendResult {
   readonly apnsId: string | null;
 }
 
+export type DirectApnsInterruptionLevel = "passive" | "active" | "time-sensitive";
+
+export type DirectPushDeliveryKind =
+  | "completion"
+  | "approval"
+  | "input"
+  | "failure"
+  | "open-thread"
+  | "test";
+
+export interface DirectPushDeliveryOptions {
+  /** Non-blocking plan review alerts drop from time-sensitive to active. */
+  readonly planReady?: boolean;
+}
+
+export interface DirectPushDelivery {
+  readonly interruptionLevel: DirectApnsInterruptionLevel;
+  readonly sound?: "default";
+  readonly priority: "5" | "10";
+}
+
+/**
+ * Maps a Direct APNs notification kind to its Three Ps (Permission · Preference · POURIGE)
+ * iOS delivery profile. Completions are passive, silent, and priority 5 so they never
+ * pierce Driving Focus or Do Not Disturb.
+ */
+export function resolveDirectPushDelivery(
+  kind: DirectPushDeliveryKind,
+  options?: DirectPushDeliveryOptions,
+): DirectPushDelivery {
+  switch (kind) {
+    case "approval":
+      return { interruptionLevel: "time-sensitive", sound: "default", priority: "10" };
+    case "input":
+      return options?.planReady === true
+        ? { interruptionLevel: "active", sound: "default", priority: "10" }
+        : { interruptionLevel: "time-sensitive", sound: "default", priority: "10" };
+    case "failure":
+    case "open-thread":
+    case "test":
+      return { interruptionLevel: "active", sound: "default", priority: "10" };
+    case "completion":
+      return { interruptionLevel: "passive", priority: "5" };
+  }
+}
+
 export interface DirectApnsAlertInput {
   readonly environmentId: string;
   readonly threadId: string;
@@ -45,6 +91,7 @@ export interface DirectApnsAlertInput {
   readonly badge: number;
   readonly deepLink: string;
   readonly collapseId: string;
+  readonly delivery: DirectPushDelivery;
 }
 
 export interface DirectApnsClearInput {
@@ -96,10 +143,10 @@ export function buildDirectApnsAlertPayload(input: DirectApnsAlertInput): Record
           : {}),
         body: input.body,
       },
-      sound: "default",
+      ...(input.delivery.sound !== undefined ? { sound: input.delivery.sound } : {}),
       badge: Math.max(0, Math.floor(input.badge)),
       "thread-id": `${input.environmentId}/${input.threadId}`,
-      "interruption-level": "time-sensitive",
+      "interruption-level": input.delivery.interruptionLevel,
     },
     body: {
       kind: "agent_alert",

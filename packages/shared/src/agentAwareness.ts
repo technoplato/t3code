@@ -78,6 +78,7 @@ export function subagentUserWait(
     subagent &&
     request !== null &&
     request.kind !== "auth_refresh" &&
+    request.kind !== "dynamic_tool_call" &&
     (request.kind !== "user_input" || request.userOnly === true) &&
     // The activity run stays set when a follow-up is queued behind a blocked run.
     (thread.activityRunStatus != null || requestOutlivesRun(thread))
@@ -121,16 +122,54 @@ function buildAgentAwarenessDeepLink(input: {
   return `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`;
 }
 
+export type AutomatedQuietCompletionShell = Partial<
+  Pick<
+    OrchestrationV2ThreadShell,
+    | "captain"
+    | "delegatedFrom"
+    | "latestRunAgentTriggered"
+    | "latestRunBackgroundWake"
+    | "latestRunHasOutputSchema"
+    | "latestRunQuiet"
+    | "latestRunStopRequested"
+    | "pendingBackgroundTasks"
+  >
+>;
+
+/**
+ * True when a completed run was stopped, quiet, structured-output daemon work, remote
+ * delegated child work, non-captain agent-triggered work, or a background/monitor wake
+ * that should not raise a completion notification.
+ */
+export function isAutomatedQuietCompletion(shell: AutomatedQuietCompletionShell): boolean {
+  if (shell.latestRunStopRequested === true) return true;
+  if (shell.latestRunQuiet === true) return true;
+  if (shell.latestRunHasOutputSchema === true) return true;
+  if (shell.delegatedFrom != null) return true;
+  if (shell.captain == null && shell.latestRunAgentTriggered === true) return true;
+  return (
+    shell.latestRunBackgroundWake === true ||
+    backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
+    monitorHoldsWakeCompletion({
+      latestRunBackgroundWake: shell.latestRunBackgroundWake,
+      pendingBackgroundTasks: shell.pendingBackgroundTasks,
+    })
+  );
+}
+
 export interface ProjectThreadAwarenessV2Input {
   readonly environmentId: EnvironmentId;
   readonly project: Pick<Project, "title">;
   readonly thread: Pick<
     OrchestrationV2ThreadShell,
     | "activityRunStatus"
+    | "captain"
     | "delegatedFrom"
     | "id"
     | "lineage"
+    | "latestRunAgentTriggered"
     | "latestRunBackgroundWake"
+    | "latestRunHasOutputSchema"
     | "latestRunQuiet"
     | "latestRunStopRequested"
     | "modelSelection"
@@ -158,11 +197,8 @@ export function projectThreadAwarenessV2(
   }
   // A side chat only announces its result; its waits reach the user through its parent.
   if (sideChat && phase !== "completed" && phase !== "failed") return null;
-  // A stopped run, or a scheduled check that said nothing, has no result to announce.
-  if (
-    phase === "completed" &&
-    (thread.latestRunStopRequested === true || thread.latestRunQuiet === true)
-  ) {
+  // Stopped, quiet, structured-output daemon, delegated, non-captain agent-triggered, and wake runs stay quiet.
+  if (phase === "completed" && isAutomatedQuietCompletion(thread)) {
     return null;
   }
   // Like a local subagent's, a linked environment's task outcome reaches the user through its parent.
@@ -213,7 +249,8 @@ function resolveThreadAwarenessPhaseV2(
   if (thread.pendingRuntimeRequest?.kind === "user_input") return "waiting_for_input";
   if (
     thread.pendingRuntimeRequest !== null &&
-    thread.pendingRuntimeRequest.kind !== "auth_refresh"
+    thread.pendingRuntimeRequest.kind !== "auth_refresh" &&
+    thread.pendingRuntimeRequest.kind !== "dynamic_tool_call"
   ) {
     return "waiting_for_approval";
   }
