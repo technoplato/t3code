@@ -597,10 +597,10 @@ export const layer = Layer.effect(
     const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
     const isGoldStandardEnabled = Option.isSome(serverSettings)
       ? serverSettings.value.getSettings.pipe(
-          Effect.map((settings) => settings.goldStandardEnabled === true),
-          Effect.orElseSucceed(() => false),
+          Effect.map((settings) => settings.goldStandardEnabled !== false),
+          Effect.orElseSucceed(() => true),
         )
-      : Effect.succeed(false);
+      : Effect.succeed(true);
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.

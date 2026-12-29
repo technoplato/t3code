@@ -359,7 +359,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback: "off" as const,
       workflows: false,
       threadGroups: false,
-      goldStandard: false,
+      goldStandard: true,
     })),
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
@@ -1687,20 +1687,10 @@ const layerScribeTailToolkit = toolkitRegistration(
   ScribeTailHandlers.layer,
 ).pipe(Layer.provide(ScribeTailService.layer.pipe(Layer.provide(OrchestratorMcpService.layer))));
 
-// Server-only kill switch: register zero Gold Standard MCP tools while goldStandardEnabled is off.
-const layerGoldStandardToolkit = Layer.unwrap(
-  Effect.gen(function* () {
-    const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-    const enabled = Option.isSome(settings)
-      ? yield* settings.value.getSettings.pipe(
-          Effect.map((current) => current.goldStandardEnabled === true),
-          Effect.orElseSucceed(() => false),
-        )
-      : false;
-    return enabled
-      ? toolkitRegistration(GoldStandardToolkit, GoldStandardHandlers.layer)
-      : Layer.empty;
-  }),
+// Registered once and gated per-request by `goldStandardThreadsOnly` + `scope.goldStandard`.
+const layerGoldStandardToolkit = toolkitRegistration(
+  GoldStandardToolkit,
+  GoldStandardHandlers.layer,
 );
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);

@@ -1229,9 +1229,9 @@ export function createServerEnvironmentAtoms<R, E>(
       Atom.withLabel(`environment-data:server:thread-groups-enabled:${environmentId}`),
     ),
   );
-  /** Whether the environment's server-only Gold Standard switch is on. Off until its config loads. */
+  /** Whether the environment's server-only Gold Standard switch is on. On by default. */
   const goldStandardEnabledAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) => get(settingsValueAtom(environmentId))?.goldStandardEnabled === true).pipe(
+    Atom.make((get) => get(settingsValueAtom(environmentId))?.goldStandardEnabled !== false).pipe(
       Atom.withLabel(`environment-data:server:gold-standard-enabled:${environmentId}`),
     ),
   );

@@ -122,10 +122,10 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const isGoldStandardEnabled = Option.isSome(serverSettings)
     ? serverSettings.value.getSettings.pipe(
-        Effect.map((settings) => settings.goldStandardEnabled === true),
-        Effect.orElseSucceed(() => false),
+        Effect.map((settings) => settings.goldStandardEnabled !== false),
+        Effect.orElseSucceed(() => true),
       )
-    : Effect.succeed(false);
+    : Effect.succeed(true);
   const imports = yield* KeyedLock.make<ThreadId>();
 
   const historyEvents = (

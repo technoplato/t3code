@@ -1370,7 +1370,7 @@ export function resolveThreadStatusPill(input: {
 
   // Settled Gold Standard threads stay flagged in the sidebar rather than reading as plain Completed.
   if (
-    input.goldStandardEnabled === true &&
+    input.goldStandardEnabled !== false &&
     !thread.hasPendingUserInput &&
     thread.interactionMode === "gold-standard" &&
     isLatestRunSettled(thread.latestRun, thread.runtime)

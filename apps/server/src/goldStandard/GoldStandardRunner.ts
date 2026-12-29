@@ -252,6 +252,7 @@ export interface SelectedLiveModel {
   readonly providerInstanceId: ProviderInstanceId;
   readonly model: string;
   readonly family: "google" | "anthropic" | "openai" | "other";
+  readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string }> | undefined;
 }
 
 export interface GoldStandardChildAuditResult {
@@ -307,24 +308,59 @@ export class GoldStandardRunner extends Context.Service<
   GoldStandardRunnerShape
 >()("t3/goldStandard/GoldStandardRunner") {}
 
+type CapabilitiesModel = {
+  readonly id: string;
+  readonly options?:
+    | ReadonlyArray<{
+        readonly id: string;
+        readonly values?: ReadonlyArray<unknown> | undefined;
+      }>
+    | undefined;
+};
+
 type CapabilitiesProvider = {
   readonly providerInstanceId: ProviderInstanceId;
   readonly canRunChildTask: boolean;
-  readonly models: ReadonlyArray<{ readonly id: string }>;
+  readonly models: ReadonlyArray<CapabilitiesModel>;
   readonly quota?:
     | {
-        readonly windows?: ReadonlyArray<{ readonly remainingPercent?: number | null }> | null;
+        readonly exhausted?: boolean | undefined;
+        readonly windows?: ReadonlyArray<{
+          readonly remainingPercent?: number | null;
+          readonly models?: ReadonlyArray<string> | undefined;
+        }> | null;
       }
     | null
     | undefined;
 };
 
-function quotaScore(provider: CapabilitiesProvider): number {
+function quotaScore(provider: CapabilitiesProvider, modelId?: string): number {
+  if (provider.quota?.exhausted === true) return -1;
   const windows = provider.quota?.windows ?? [];
-  const percents = windows
+  const relevant =
+    modelId === undefined
+      ? windows
+      : windows.filter(
+          (w) => w.models === undefined || w.models.length === 0 || w.models.includes(modelId),
+        );
+  const chosen = relevant.length > 0 ? relevant : windows;
+  const percents = chosen
     .map((w) => w.remainingPercent)
     .filter((p): p is number => typeof p === "number");
   return percents.length > 0 ? Math.min(...percents) : 50;
+}
+
+function lowLatencyOptionsForModel(
+  model: CapabilitiesModel,
+): ReadonlyArray<{ readonly id: string; readonly value: string }> | undefined {
+  const opts = model.options ?? [];
+  for (const id of ["thought_level", "effort"] as const) {
+    const match = opts.find((opt) => opt.id === id);
+    if (match?.values?.includes("low")) {
+      return [{ id, value: "low" }];
+    }
+  }
+  return undefined;
 }
 
 function isLightweightModel(modelId: string): boolean {
@@ -384,31 +420,50 @@ export function selectLiveModelsFromCatalog(
   },
 ): ReadonlyArray<SelectedLiveModel> {
   const eligible = providers
-    .filter((provider) => provider.canRunChildTask)
+    .filter((provider) => provider.canRunChildTask && provider.quota?.exhausted !== true)
     .toSorted((a, b) => quotaScore(b) - quotaScore(a));
 
   const catalog: Array<SelectedLiveModel> = [];
   const seenModel = new Set<string>();
-  const addIfEligible = (provider: CapabilitiesProvider, modelId: string) => {
+  const addIfEligible = (provider: CapabilitiesProvider, modelEntry: CapabilitiesModel) => {
+    const modelId = modelEntry.id;
     if (seenModel.has(modelId)) return;
     if (options?.excludeModels?.has(modelId)) return;
     const family = inferModelFamily(modelId);
     if (options?.excludeFamilies?.has(family)) return;
     seenModel.add(modelId);
+    const fastOptions = options?.preferLightweight
+      ? lowLatencyOptionsForModel(modelEntry)
+      : undefined;
     catalog.push({
       providerInstanceId: provider.providerInstanceId,
       model: modelId,
       family,
+      ...(fastOptions === undefined ? {} : { options: fastOptions }),
     });
   };
 
   for (const preferred of preferredOrder) {
-    const provider = eligible.find((p) => p.models.some((m) => m.id === preferred));
-    if (provider) addIfEligible(provider, preferred);
+    const candidates = eligible
+      .map((provider) => ({
+        provider,
+        model: provider.models.find((m) => m.id === preferred),
+      }))
+      .filter(
+        (
+          entry,
+        ): entry is {
+          readonly provider: CapabilitiesProvider;
+          readonly model: CapabilitiesModel;
+        } => entry.model !== undefined,
+      )
+      .toSorted((a, b) => quotaScore(b.provider, preferred) - quotaScore(a.provider, preferred));
+    const best = candidates[0];
+    if (best) addIfEligible(best.provider, best.model);
   }
   for (const provider of eligible) {
     for (const model of provider.models) {
-      addIfEligible(provider, model.id);
+      addIfEligible(provider, model);
     }
   }
 
@@ -826,9 +881,25 @@ function collectUntrustedMetaAuditStrings(run: GoldStandardRunState): ReadonlyAr
   return strings;
 }
 
+const NON_TOOL_TURN_ITEM_TYPES: ReadonlySet<string> = new Set([
+  "user_message",
+  "assistant_message",
+  "reasoning",
+  "system_notice",
+  "notification",
+  "error",
+  "compaction",
+  "handoff",
+  "run_interrupt_request",
+  "run_interrupt_result",
+  "proposed_plan",
+  "todo_list",
+]);
+
 function extractPathsFromUnknown(value: unknown, out: Set<string>): void {
   if (typeof value === "string") {
-    const matches = value.match(/(?:\/[A-Za-z0-9._-]+){2,}/g);
+    const withoutUrls = value.replace(/(?:https?|t3-thread):\/\/\S+/gi, " ");
+    const matches = withoutUrls.match(/(?:\/[A-Za-z0-9._-]+){2,}/g);
     if (matches) {
       for (const match of matches) {
         const normalized = normalizeAuditPath(match);
@@ -1107,6 +1178,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
           target: {
             providerInstanceId: input.target.providerInstanceId,
             model: input.target.model,
+            ...(input.target.options === undefined ? {} : { options: [...input.target.options] }),
           },
         },
         {
@@ -1579,6 +1651,13 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
     }
     const rawPaths = new Set<string>();
     for (const item of projection.turnItems) {
+      const record = item as { readonly type?: string; readonly toolName?: string | null };
+      if (typeof record.type === "string" && NON_TOOL_TURN_ITEM_TYPES.has(record.type)) {
+        continue;
+      }
+      if (record.type === "dynamic_tool" && record.toolName === "t3_submit_output") {
+        continue;
+      }
       extractPathsFromUnknown(item, rawPaths);
     }
     const accessedPaths = yield* Effect.forEach([...rawPaths], (p) => canonicalizeAccessPath(p));

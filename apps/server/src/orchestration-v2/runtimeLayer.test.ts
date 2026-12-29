@@ -6839,200 +6839,264 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
       }),
     );
 
-    it.effect(
-      "refuses interactionMode gold-standard while goldStandardEnabled is off: runs turn as default with a visible system_notice (#4313)",
-      () =>
-        Effect.gen(function* () {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const threadId = ThreadId.make("gold-standard-switch-off-thread");
+    it.effect("allows interactionMode gold-standard by default (#4313)", () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("gold-standard-default-on-thread");
 
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`${threadId}:create`),
-            threadId,
-            projectId: queueResumeDisabledInstanceProjectId,
-            title: "Gold switch off turn",
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "gold-standard",
-            branch: null,
-            worktreePath: process.cwd(),
-            initialMessage: {
-              messageId: MessageId.make(`${threadId}:msg:1`),
-              text: "Try running in gold standard mode while the switch is off.",
-              attachments: [],
-            },
-          });
-
-          const created = yield* orchestrator.getThreadProjection(threadId);
-          assert.equal(created.thread.interactionMode, "default");
-          const notice = created.turnItems.find(
-            (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
-              item.type === "system_notice",
-          );
-          assert.isDefined(
-            notice,
-            "Expected a plain visible system_notice explaining Gold Standard mode is off",
-          );
-          assert.include(notice!.message.toLowerCase(), "gold standard");
-          assert.include(notice!.message.toLowerCase(), "default");
-
-          // Explicit thread.interaction-mode.set to gold-standard MUST be refused while switch is off.
-          const modeSetErr = yield* orchestrator
-            .dispatch({
-              type: "thread.interaction-mode.set",
-              commandId: CommandId.make(`${threadId}:set-gold`),
-              threadId,
-              interactionMode: "gold-standard",
-            })
-            .pipe(Effect.flip);
-          assert.instanceOf(modeSetErr, Orchestrator.OrchestratorDispatchError);
-        }),
-    );
-
-    it.effect(
-      "never writes gold-standard via thread.fork, delegated_task.request, or preexisting thread send while goldStandardEnabled is off (#4313)",
-      () =>
-        Effect.gen(function* () {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const events = yield* EventSink.EventSinkV2;
-          const now = yield* DateTime.now;
-
-          // Seed a preexisting thread that was saved with interactionMode: "gold-standard" while switch was on.
-          const preexistingId = ThreadId.make("gold-standard-preexisting-saved");
-          const seedRunId = RunId.make(`${preexistingId}:seed-run`);
-          yield* events.write({
-            events: [
-              {
-                id: EventId.make(`${preexistingId}:seed-created`),
-                type: "thread.created",
-                threadId: preexistingId,
-                providerInstanceId: modelSelection.instanceId,
-                occurredAt: now,
-                payload: {
-                  createdBy: "user",
-                  creationSource: "web",
-                  id: preexistingId,
-                  projectId: queueResumeDisabledInstanceProjectId,
-                  title: "Saved while switch was on",
-                  providerInstanceId: modelSelection.instanceId,
-                  modelSelection,
-                  runtimeMode: "full-access",
-                  interactionMode: "gold-standard",
-                  branch: null,
-                  worktreePath: process.cwd(),
-                  activeProviderThreadId: null,
-                  pullRequests: [],
-                  linkedPullRequest: null,
-                  branchPullRequest: null,
-                  lineage: {
-                    parentThreadId: null,
-                    relationshipToParent: null,
-                    rootThreadId: preexistingId,
-                  },
-                  forkedFrom: null,
-                  createdAt: now,
-                  updatedAt: now,
-                  archivedAt: null,
-                  settledOverride: null,
-                  settledAt: null,
-                  snoozedUntil: null,
-                  snoozedAt: null,
-                  lastVisitedAt: null,
-                  deletedAt: null,
-                },
-              },
-              {
-                id: EventId.make(`${preexistingId}:seed-run`),
-                type: "run.created",
-                threadId: preexistingId,
-                runId: seedRunId,
-                providerInstanceId: modelSelection.instanceId,
-                occurredAt: now,
-                payload: {
-                  id: seedRunId,
-                  threadId: preexistingId,
-                  ordinal: 1,
-                  providerInstanceId: modelSelection.instanceId,
-                  modelSelection,
-                  providerThreadId: null,
-                  userMessageId: MessageId.make(`${preexistingId}:seed-msg`),
-                  rootNodeId: null,
-                  activeAttemptId: null,
-                  status: "completed",
-                  requestedAt: now,
-                  startedAt: now,
-                  completedAt: now,
-                  checkpointId: null,
-                  contextHandoffId: null,
-                },
-              },
-            ],
-          });
-
-          // (c) Thread already saved with gold-standard still opens cleanly while switch is off.
-          const opened = yield* orchestrator.getThreadProjection(preexistingId);
-          assert.equal(opened.thread.id, preexistingId);
-
-          // (a) thread.fork from a preexisting gold-standard thread MUST write "default", never "gold-standard".
-          const forkedId = ThreadId.make("gold-standard-fork-while-off");
-          yield* orchestrator.dispatch({
-            type: "thread.fork",
-            commandId: CommandId.make(`${forkedId}:fork`),
-            sourceThreadId: preexistingId,
-            targetThreadId: forkedId,
-            sourcePoint: { type: "run", runId: seedRunId },
-            createdBy: "user",
-            creationSource: "web",
-          });
-          const forked = yield* orchestrator.getThreadProjection(forkedId);
-          assert.equal(forked.thread.interactionMode, "default");
-
-          // (c) Sending a turn on the preexisting gold-standard thread runs in default mode with a visible notice.
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`${preexistingId}:msg-after-off`),
-            threadId: preexistingId,
-            messageId: MessageId.make(`${preexistingId}:msg-after-off`),
-            text: "Continue after Gold Standard was turned off.",
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: queueResumeDisabledInstanceProjectId,
+          title: "Gold default on turn",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "gold-standard",
+          branch: null,
+          worktreePath: process.cwd(),
+          initialMessage: {
+            messageId: MessageId.make(`${threadId}:msg:1`),
+            text: "Run in gold standard mode by default.",
             attachments: [],
-            dispatchMode: { type: "start_immediately" },
-          });
-          const afterSend = yield* orchestrator.getThreadProjection(preexistingId);
-          assert.equal(afterSend.thread.interactionMode, "default");
-          const downgradeNotice = afterSend.turnItems.find(
-            (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
-              item.type === "system_notice",
-          );
-          assert.isDefined(downgradeNotice);
-          assert.include(downgradeNotice!.message.toLowerCase(), "gold standard");
-          assert.include(downgradeNotice!.message.toLowerCase(), "default");
+          },
+        });
 
-          // (a) delegated_task.request with gold-standard MUST write "default" on the child thread.
-          const activeParentRun = afterSend.runs.find((run) => run.rootNodeId !== null)!;
-          yield* orchestrator.dispatch({
-            type: "delegated_task.request",
-            createdBy: "agent",
-            creationSource: "mcp",
-            commandId: CommandId.make(`${preexistingId}:delegate-gold`),
-            parentThreadId: preexistingId,
-            parentRunId: activeParentRun.id,
-            parentNodeId: activeParentRun.rootNodeId!,
-            task: "Child requested with gold-standard while switch is off.",
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "gold-standard",
-            completionWake: "settled_only",
-          });
-          const delegatedChildId = (yield* orchestrator.getThreadProjection(preexistingId))
-            .subagents[0]!.childThreadId!;
-          const delegatedChild = yield* orchestrator.getThreadProjection(delegatedChildId);
-          assert.equal(delegatedChild.thread.interactionMode, "default");
-        }),
+        const created = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(created.thread.interactionMode, "gold-standard");
+      }),
     );
   },
 );
+
+const layerGoldStandardOffTest = Layer.mergeAll(
+  RuntimeLayer.layer,
+  RuntimeLayer.layerEventSink,
+  ProjectStore.layer,
+  ProjectionStore.layer,
+  EffectOutbox.layer,
+  ThreadCommandExecutor.layer,
+).pipe(
+  Layer.provide(layerGitWorkflowTest),
+  Layer.provide(layerProjectServiceTest),
+  Layer.provide(McpSessionRegistryTestkit.layer),
+  Layer.provide(McpProviderSessions.layer),
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(layerCheckpointStoreTest),
+  Layer.provide(layerServerConfig),
+  Layer.provide(
+    ServerSettings.layerTest({
+      goldStandardEnabled: false,
+      providerInstances: {
+        [alternateInstanceId]: { driver: "codex", enabled: true },
+      },
+      projectSettingsOverrides: {
+        [queueResumeDisabledInstanceProjectId]: {
+          providerInstances: { [alternateInstanceId]: { enabled: false } },
+        },
+      },
+    }),
+  ),
+  Layer.provide(layerTestProviderInstanceRegistry),
+  Layer.provide(layerPlatformTest),
+);
+
+it.layer(layerGoldStandardOffTest)("goldStandardEnabled explicitly off", (it) => {
+  it.effect(
+    "refuses interactionMode gold-standard while goldStandardEnabled is off: runs turn as default with a visible system_notice (#4313)",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("gold-standard-switch-off-thread");
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: queueResumeDisabledInstanceProjectId,
+          title: "Gold switch off turn",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "gold-standard",
+          branch: null,
+          worktreePath: process.cwd(),
+          initialMessage: {
+            messageId: MessageId.make(`${threadId}:msg:1`),
+            text: "Try running in gold standard mode while the switch is off.",
+            attachments: [],
+          },
+        });
+
+        const created = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(created.thread.interactionMode, "default");
+        const notice = created.turnItems.find(
+          (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
+            item.type === "system_notice",
+        );
+        assert.isDefined(
+          notice,
+          "Expected a plain visible system_notice explaining Gold Standard mode is off",
+        );
+        assert.include(notice!.message.toLowerCase(), "gold standard");
+        assert.include(notice!.message.toLowerCase(), "default");
+
+        // Explicit thread.interaction-mode.set to gold-standard MUST be refused while switch is off.
+        const modeSetErr = yield* orchestrator
+          .dispatch({
+            type: "thread.interaction-mode.set",
+            commandId: CommandId.make(`${threadId}:set-gold`),
+            threadId,
+            interactionMode: "gold-standard",
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(modeSetErr, Orchestrator.OrchestratorDispatchError);
+      }),
+  );
+
+  it.effect(
+    "never writes gold-standard via thread.fork, delegated_task.request, or preexisting thread send while goldStandardEnabled is off (#4313)",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const events = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+
+        // Seed a preexisting thread that was saved with interactionMode: "gold-standard" while switch was on.
+        const preexistingId = ThreadId.make("gold-standard-preexisting-saved");
+        const seedRunId = RunId.make(`${preexistingId}:seed-run`);
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`${preexistingId}:seed-created`),
+              type: "thread.created",
+              threadId: preexistingId,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                createdBy: "user",
+                creationSource: "web",
+                id: preexistingId,
+                projectId: queueResumeDisabledInstanceProjectId,
+                title: "Saved while switch was on",
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "gold-standard",
+                branch: null,
+                worktreePath: process.cwd(),
+                activeProviderThreadId: null,
+                pullRequests: [],
+                linkedPullRequest: null,
+                branchPullRequest: null,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: preexistingId,
+                },
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+                archivedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                snoozedUntil: null,
+                snoozedAt: null,
+                lastVisitedAt: null,
+                deletedAt: null,
+              },
+            },
+            {
+              id: EventId.make(`${preexistingId}:seed-run`),
+              type: "run.created",
+              threadId: preexistingId,
+              runId: seedRunId,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: seedRunId,
+                threadId: preexistingId,
+                ordinal: 1,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make(`${preexistingId}:seed-msg`),
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+
+        // (c) Thread already saved with gold-standard still opens cleanly while switch is off.
+        const opened = yield* orchestrator.getThreadProjection(preexistingId);
+        assert.equal(opened.thread.id, preexistingId);
+
+        // (a) thread.fork from a preexisting gold-standard thread MUST write "default", never "gold-standard".
+        const forkedId = ThreadId.make("gold-standard-fork-while-off");
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make(`${forkedId}:fork`),
+          sourceThreadId: preexistingId,
+          targetThreadId: forkedId,
+          sourcePoint: { type: "run", runId: seedRunId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const forked = yield* orchestrator.getThreadProjection(forkedId);
+        assert.equal(forked.thread.interactionMode, "default");
+
+        // (c) Sending a turn on the preexisting gold-standard thread runs in default mode with a visible notice.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${preexistingId}:msg-after-off`),
+          threadId: preexistingId,
+          messageId: MessageId.make(`${preexistingId}:msg-after-off`),
+          text: "Continue after Gold Standard was turned off.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const afterSend = yield* orchestrator.getThreadProjection(preexistingId);
+        assert.equal(afterSend.thread.interactionMode, "default");
+        const downgradeNotice = afterSend.turnItems.find(
+          (item): item is Extract<typeof item, { readonly type: "system_notice" }> =>
+            item.type === "system_notice",
+        );
+        assert.isDefined(downgradeNotice);
+        assert.include(downgradeNotice!.message.toLowerCase(), "gold standard");
+        assert.include(downgradeNotice!.message.toLowerCase(), "default");
+
+        // (a) delegated_task.request with gold-standard MUST write "default" on the child thread.
+        const activeParentRun = afterSend.runs.find((run) => run.rootNodeId !== null)!;
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make(`${preexistingId}:delegate-gold`),
+          parentThreadId: preexistingId,
+          parentRunId: activeParentRun.id,
+          parentNodeId: activeParentRun.rootNodeId!,
+          task: "Child requested with gold-standard while switch is off.",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "gold-standard",
+          completionWake: "settled_only",
+        });
+        const delegatedChildId = (yield* orchestrator.getThreadProjection(preexistingId))
+          .subagents[0]!.childThreadId!;
+        const delegatedChild = yield* orchestrator.getThreadProjection(delegatedChildId);
+        assert.equal(delegatedChild.thread.interactionMode, "default");
+      }),
+  );
+});

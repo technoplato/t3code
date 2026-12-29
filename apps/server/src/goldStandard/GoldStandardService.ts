@@ -359,16 +359,16 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     options?.maxReceiptLagSeconds ?? DEFAULT_MAX_RECEIPT_LAG_SECONDS,
   );
 
-  // Fail closed: off by default unless server setting `goldStandardEnabled` is explicitly true.
+  // On by default unless server setting `goldStandardEnabled` is explicitly false.
   const isGoldStandardEnabled =
     options?.enabled !== undefined
       ? Effect.succeed(options.enabled)
       : Option.isSome(settingsOption)
         ? settingsOption.value.getSettings.pipe(
-            Effect.map((settings) => settings.goldStandardEnabled === true),
-            Effect.orElseSucceed(() => false),
+            Effect.map((settings) => settings.goldStandardEnabled !== false),
+            Effect.orElseSucceed(() => true),
           )
-        : Effect.succeed(false);
+        : Effect.succeed(true);
 
   const requireGoldStandardEnabled: Effect.Effect<void, OrchestratorMcpFailure> = Effect.flatMap(
     isGoldStandardEnabled,

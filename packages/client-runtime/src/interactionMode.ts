@@ -10,11 +10,11 @@ import type { ServerSettings } from "@t3tools/contracts/settings";
 export const GOLD_STANDARD_INTERACTION_MODE: ProviderInteractionMode = "gold-standard";
 export const GOLD_STANDARD_SLASH_COMMAND = "/gold";
 
-/** Single client-side derivation from the server-only `goldStandardEnabled` setting (default off). */
+/** Single client-side derivation from the server-only `goldStandardEnabled` setting (default on). */
 export function isGoldStandardFeatureEnabled(
   settings: Pick<ServerSettings, "goldStandardEnabled"> | null | undefined,
 ): boolean {
-  return settings?.goldStandardEnabled === true;
+  return settings?.goldStandardEnabled !== false;
 }
 
 export function isGoldStandardInteractionMode(
@@ -32,7 +32,7 @@ export function goldStandardDisabledFallbackNotice(input: {
   readonly storedInteractionMode: ProviderInteractionMode | null | undefined;
   readonly goldStandardEnabled?: boolean | undefined;
 }): string | null {
-  if (input.goldStandardEnabled === true) return null;
+  if (input.goldStandardEnabled !== false) return null;
   return input.storedInteractionMode === GOLD_STANDARD_INTERACTION_MODE
     ? GOLD_STANDARD_DISABLED_NOTICE
     : null;
@@ -49,7 +49,7 @@ export function parseProviderInteractionMode(value: unknown): ProviderInteractio
  */
 export function resolveUserSendInteractionMode(
   mode: ProviderInteractionMode | null | undefined,
-  goldStandardEnabled = false,
+  goldStandardEnabled = true,
 ): ProviderInteractionMode {
   return goldStandardEnabled && mode === GOLD_STANDARD_INTERACTION_MODE
     ? GOLD_STANDARD_INTERACTION_MODE
@@ -58,7 +58,7 @@ export function resolveUserSendInteractionMode(
 
 export function toggleGoldStandardInteractionMode(
   mode: ProviderInteractionMode | null | undefined,
-  goldStandardEnabled = false,
+  goldStandardEnabled = true,
 ): ProviderInteractionMode {
   if (!goldStandardEnabled) return "default";
   return mode === "gold-standard" ? "default" : "gold-standard";
@@ -105,7 +105,7 @@ export function resolveGoldStandardPromptSubmission(input: {
   readonly hasAttachmentsOrContext: boolean;
   readonly goldStandardEnabled?: boolean | undefined;
 }): GoldStandardPromptSubmission {
-  const enabled = input.goldStandardEnabled === true;
+  const enabled = input.goldStandardEnabled !== false;
   const sendMode = resolveUserSendInteractionMode(input.currentMode, enabled);
   if (!enabled) {
     return {
@@ -151,7 +151,7 @@ export function isGoldStandardTurnUnproved(input: {
   readonly runVerified?: boolean | undefined;
   readonly goldStandardEnabled?: boolean | undefined;
 }): boolean {
-  if (input.goldStandardEnabled !== true) return false;
+  if (input.goldStandardEnabled === false) return false;
   const hasRun = input.runPhase !== null && input.runPhase !== undefined;
   const isVerified =
     input.runVerified !== undefined ? input.runVerified : input.runPhase === "verified";
@@ -201,7 +201,7 @@ export function buildGoldStandardStatusBadge(input: {
   readonly runStatus?: GoldStandardThreadRunStatus | undefined;
   readonly goldStandardEnabled?: boolean | undefined;
 }): GoldStandardStatusBadgeModel {
-  if (input.goldStandardEnabled !== true || input.runStatus === "off") {
+  if (input.goldStandardEnabled === false || input.runStatus === "off") {
     return HIDDEN_GOLD_STANDARD_BADGE;
   }
   const isGold = input.interactionMode === GOLD_STANDARD_INTERACTION_MODE;

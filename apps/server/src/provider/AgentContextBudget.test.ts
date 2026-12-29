@@ -346,14 +346,19 @@ const codexAdditionalContext = () =>
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
   it.effect(
-    "registers zero Gold Standard MCP tools when goldStandardEnabled is off (default) (#4313)",
+    "registers t3_gold_standard gated to goldStandardThreadsOnly so ordinary threads pay zero context (#4313)",
     () =>
       Effect.gen(function* () {
         const mcp = yield* McpServer.McpServer;
-        const goldTools = mcp.tools
-          .filter(({ tool }) => tool.name.startsWith("t3_gold_standard"))
-          .map(({ tool }) => tool.name);
-        expect(goldTools).toEqual([]);
+        const goldTools = mcp.tools.filter(({ tool }) => tool.name.startsWith("t3_gold_standard"));
+        expect(goldTools.map(({ tool }) => tool.name)).toEqual(["t3_gold_standard"]);
+        expect(
+          goldTools.every(
+            ({ annotations }) =>
+              Context.getOrUndefined(annotations, McpSchema.EnabledWhen) ===
+              McpInvocationContext.goldStandardThreadsOnly,
+          ),
+        ).toBe(true);
       }),
   );
 

@@ -191,7 +191,7 @@ function runtimeModeFor(value: string): OrchestrationV2AppThread["runtimeMode"] 
 
 function interactionModeFor(
   value: string,
-  goldStandardEnabled = false,
+  goldStandardEnabled = true,
 ): OrchestrationV2AppThread["interactionMode"] {
   if (value === "plan") return value;
   if (value === "gold-standard" && goldStandardEnabled) return value;
@@ -215,7 +215,7 @@ function nullableDateTime(value: string | null, fallback: DateTime.Utc): DateTim
 function importedThread(
   row: LegacyThreadRow,
   importedAt: DateTime.Utc,
-  goldStandardEnabled = false,
+  goldStandardEnabled = true,
 ): OrchestrationV2AppThread {
   const createdAt = dateTimeOr(row.created_at, dateTimeOr(row.updated_at, importedAt));
   const updatedAt = dateTimeOr(row.updated_at, createdAt);
@@ -360,10 +360,10 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const isGoldStandardEnabled = Option.isSome(serverSettings)
     ? serverSettings.value.getSettings.pipe(
-        Effect.map((settings) => settings.goldStandardEnabled === true),
-        Effect.orElseSucceed(() => false),
+        Effect.map((settings) => settings.goldStandardEnabled !== false),
+        Effect.orElseSucceed(() => true),
       )
-    : Effect.succeed(false);
+    : Effect.succeed(true);
   const transcriptImports = yield* KeyedLock.make<ThreadId>();
 
   // The sink commits the message and turn item together. A reservation can survive a

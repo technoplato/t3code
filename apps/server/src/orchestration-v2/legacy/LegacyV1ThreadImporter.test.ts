@@ -20,6 +20,7 @@ import * as LegacyV1ThreadImporter from "./LegacyV1ThreadImporter.ts";
 import * as ProjectionMaintenance from "../ProjectionMaintenance.ts";
 import * as ProjectionReplay from "../../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 
 import { layerReaderDatabase } from "../../persistence/testkit/SqliteRouting.ts";
 
@@ -786,6 +787,18 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
         yield* importer.reconcileShells;
         const imported = yield* projections.getThreadProjection(threadId);
         assert.equal(imported.thread.interactionMode, "default");
-      }),
+      }).pipe(
+        Effect.provide(
+          LegacyV1ThreadImporter.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                layerStoresProvided,
+                layerEventSinkProvided,
+                ServerSettings.layerTest({ goldStandardEnabled: false }),
+              ),
+            ),
+          ),
+        ),
+      ),
   );
 });

@@ -22,8 +22,8 @@ describe("interactionMode shared client-runtime logic", () => {
     assert.strictEqual(parseProviderInteractionMode(null), null);
   });
 
-  it("derives Gold Standard availability from server settings (off by default)", () => {
-    assert.strictEqual(isGoldStandardFeatureEnabled(null), false);
+  it("derives Gold Standard availability from server settings (on by default)", () => {
+    assert.strictEqual(isGoldStandardFeatureEnabled(null), true);
     assert.strictEqual(isGoldStandardFeatureEnabled({ goldStandardEnabled: false }), false);
     assert.strictEqual(isGoldStandardFeatureEnabled({ goldStandardEnabled: true }), true);
     assert.strictEqual(toggleGoldStandardInteractionMode("default", false), "default");
@@ -53,8 +53,17 @@ describe("interactionMode shared client-runtime logic", () => {
         text: "/gold",
         currentMode: "default",
         hasAttachmentsOrContext: false,
+        goldStandardEnabled: false,
       }),
       { kind: "send", text: "/gold", interactionMode: "default", modeChanged: false },
+    );
+    assert.deepStrictEqual(
+      resolveGoldStandardPromptSubmission({
+        text: "/gold",
+        currentMode: "default",
+        hasAttachmentsOrContext: false,
+      }),
+      { kind: "toggle-only", nextMode: "gold-standard" },
     );
     assert.deepStrictEqual(
       resolveGoldStandardPromptSubmission({

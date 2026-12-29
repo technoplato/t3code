@@ -1247,4 +1247,132 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         assert.strictEqual(noResp._tag, "MitosisRequired");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "ignores shared workspace paths and URLs in user_message / t3_submit_output while still catching real tool_call path overlap",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gold-live-isolation-" });
+        const proofFile = path.join(tmpDir, "proof.txt");
+        yield* fs.writeFileString(proofFile, "verified output\n");
+
+        const baseHarness = makeScriptedHarness({
+          parentMessages: [
+            {
+              id: MessageId.make("msg:live:1"),
+              role: "user",
+              createdBy: "user",
+              text: "Audit /Users/blackflag/Scribe and https://og.pisspoursoftware.xyz/recording/123 completely.",
+              createdAt: DateTime.makeUnsafe(NOW),
+            },
+          ],
+          onDelegate: (input) => {
+            if (input.title?.startsWith("Gold Scout")) {
+              return { output: { understood: "Understood.", questions: [] } };
+            }
+            if (input.title?.startsWith("Gold Meta-Auditor")) {
+              return { output: { passed: true, findings: [] } };
+            }
+            const calibValid =
+              input.task.includes("enforces the 60 req/min rate limit") ||
+              input.task.includes("measured p95 latency of 310 ms") ||
+              input.task.includes("and the CSV export button") ||
+              input.task.includes("in place with zero restarts of the background daemon");
+            if (input.title?.includes("P (")) {
+              return {
+                output: {
+                  composite: true,
+                  calibrationItemValid: calibValid,
+                  evidence: "Verified /Users/blackflag/Scribe cleanly.",
+                },
+              };
+            }
+            return {
+              output: {
+                constituentA: true,
+                constituentB: true,
+                calibrationItemValid: calibValid,
+                evidence: "A and B hold for /Users/blackflag/Scribe.",
+              },
+            };
+          },
+        });
+
+        // Wrap ThreadManagementService so every child thread carries realistic user_message,
+        // assistant_message, and t3_submit_output dynamic_tool items containing the same shared path/URL.
+        const realisticThreadsLayer = Layer.effect(
+          ThreadManagementService.ThreadManagementService,
+          Effect.gen(function* () {
+            const inner = yield* ThreadManagementService.ThreadManagementService;
+            return ThreadManagementService.ThreadManagementService.of({
+              ...inner,
+              getThreadProjection: (threadId) =>
+                inner.getThreadProjection(threadId).pipe(
+                  Effect.map((proj) => {
+                    if (proj === null || threadId === PARENT_THREAD_ID) return proj;
+                    return {
+                      ...proj,
+                      turnItems: [
+                        {
+                          id: TurnItemId.make(`ti:u:${threadId}`),
+                          type: "user_message",
+                          text: "Workspace /Users/blackflag/Scribe https://og.pisspoursoftware.xyz/recording/123",
+                        },
+                        {
+                          id: TurnItemId.make(`ti:submit:${threadId}`),
+                          type: "dynamic_tool",
+                          toolName: "t3_submit_output",
+                          input: { json: '{"evidence":"Checked /Users/blackflag/Scribe"}' },
+                        },
+                        {
+                          id: TurnItemId.make(`ti:a:${threadId}`),
+                          type: "assistant_message",
+                          text: "Submitted verdict for /Users/blackflag/Scribe.",
+                        },
+                        ...proj.turnItems,
+                      ] as never,
+                    };
+                  }),
+                ),
+            });
+          }),
+        ).pipe(Layer.provide(baseHarness.layer));
+
+        const runner = yield* GoldStandardRunner.make().pipe(
+          Effect.provide(
+            Layer.mergeAll(baseHarness.layer, realisticThreadsLayer, NodeServices.layer),
+          ),
+        );
+        const service = yield* GoldStandardService.makeGoldStandardService(
+          path.join(tmpDir, "runs"),
+          { runner },
+        );
+
+        yield* service.init(SCOPE, {
+          runId: "live-isolation",
+          rootClaim: "Audit Scribe",
+          ideas: [
+            {
+              id: "idea:1",
+              quote: "Audit /Users/blackflag/Scribe",
+              status: "verified",
+              cellId: "cell:root",
+            },
+          ],
+        });
+        yield* service.understand(SCOPE, { runId: "live-isolation" });
+        yield* service.evaluate(SCOPE, {
+          runId: "live-isolation",
+          cellId: "cell:root",
+          summary: "Audited /Users/blackflag/Scribe completely.",
+          externalArtifacts: [{ label: "Proof", pathOrUri: proofFile }],
+        });
+        const audited = yield* service.audit(SCOPE, { runId: "live-isolation" });
+        assert.strictEqual(audited.report.passed, true, audited.report.violations.join("; "));
+        assert.strictEqual(audited.report.isolationDisjoint, true);
+        assert.strictEqual(audited.report.isolationVerifiedFromThreads, true);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

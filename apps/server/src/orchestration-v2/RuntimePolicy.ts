@@ -179,8 +179,8 @@ export const layerFromProjectStore: Layer.Layer<
             ),
           ));
         const goldStandardEnabled = yield* serverSettings.getSettings.pipe(
-          Effect.map((settings) => settings.goldStandardEnabled === true),
-          Effect.orElseSucceed(() => false),
+          Effect.map((settings) => settings.goldStandardEnabled !== false),
+          Effect.orElseSucceed(() => true),
         );
         const effectiveInteractionMode =
           input.thread.interactionMode === "gold-standard" && !goldStandardEnabled

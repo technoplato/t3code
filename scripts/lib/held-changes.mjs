@@ -8,15 +8,7 @@ import * as NodePath from "node:path";
  * nothing reliable about its commit.
  * Take a line out once `until` has happened.
  */
-export const heldChanges = [
-  {
-    commit: "a4425063b79",
-    marker: "goldStandardEnabled",
-    name: "Gold Standard Mode (#4313)",
-    until: "both independent reviews of its off switch pass",
-    buildFrom: "release/without-gold-standard",
-  },
-];
+export const heldChanges = [];
 
 export function findHeldChanges(contains, held = heldChanges) {
   return held.filter((change) => contains(change.commit));

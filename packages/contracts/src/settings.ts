@@ -1810,10 +1810,10 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   /**
-   * Server-only switch for Gold Standard Mode. Off by default; omitted from client RPC
-   * patches and MCP tools so only editing the server settings file can enable it.
+   * Server-only switch for Gold Standard Mode. On by default; omitted from client RPC
+   * patches and MCP tools so only editing the server settings file or managed policy can turn it off.
    */
-  goldStandardEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  goldStandardEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
   guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**

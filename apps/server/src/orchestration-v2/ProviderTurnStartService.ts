@@ -3156,8 +3156,8 @@ export const layer: Layer.Layer<
         startedAt: run.startedAt ?? now,
       };
       const goldStandardEnabled = yield* serverSettings.getSettings.pipe(
-        Effect.map((settings) => settings.goldStandardEnabled === true),
-        Effect.orElseSucceed(() => false),
+        Effect.map((settings) => settings.goldStandardEnabled !== false),
+        Effect.orElseSucceed(() => true),
       );
       const effectiveInteractionMode =
         projection.thread.interactionMode === "gold-standard" && !goldStandardEnabled

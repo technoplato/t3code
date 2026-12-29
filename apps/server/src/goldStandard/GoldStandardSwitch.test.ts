@@ -1,4 +1,4 @@
-// Server-side `goldStandardEnabled` switch tests: off by default, non-client-mutable, fail-closed.
+// Server-side `goldStandardEnabled` switch tests: on by default, non-client-mutable, fail-closed when off.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -60,10 +60,10 @@ const VERIFIED_SUMMARY = {
   updatedAt: NOW,
 };
 
-describe("Gold Standard server switch — off by default (#4313)", () => {
-  it("defaults goldStandardEnabled to false and blocks client RPC and MCP tools from flipping it", () => {
+describe("Gold Standard server switch — on by default, server-controlled (#4313)", () => {
+  it("defaults goldStandardEnabled to true and blocks client RPC and MCP tools from mutating it", () => {
     const defaults = DEFAULT_SERVER_SETTINGS as Record<string, unknown>;
-    assert.strictEqual(defaults.goldStandardEnabled, false);
+    assert.strictEqual(defaults.goldStandardEnabled, true);
     assert.isFalse("goldStandardEnabled" in ClientServerSettingsPatch.fields);
     const envPrefFields = Object.keys(
       EnvironmentToolkit.tools.t3_environment_preferences_update.parametersSchema.fields,
@@ -119,7 +119,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         );
 
         const service = yield* GoldStandardService.makeGoldStandardService(dir).pipe(
-          Effect.provide(ServerSettings.layerTest({})),
+          Effect.provide(ServerSettings.layerTest({ goldStandardEnabled: false })),
         );
 
         // Starting a new run MUST be refused when off, writing no file on disk.
@@ -144,12 +144,13 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
   );
 
   it("(c) shared client helpers say hidden, /gold never toggles, and no client renders a badge when off (including runs already on disk)", () => {
-    // /gold must NEVER toggle when the server setting is off (default).
+    // /gold must NEVER toggle when the server setting is explicitly off.
     assert.deepStrictEqual(
       resolveGoldStandardPromptSubmission({
         text: "/gold",
         currentMode: "default",
         hasAttachmentsOrContext: false,
+        goldStandardEnabled: false,
       }),
       {
         kind: "send",
@@ -163,6 +164,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         text: "/gold verify this",
         currentMode: "default",
         hasAttachmentsOrContext: false,
+        goldStandardEnabled: false,
       }),
       {
         kind: "send",
@@ -171,14 +173,16 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         modeChanged: false,
       },
     );
-    assert.strictEqual(resolveUserSendInteractionMode("gold-standard"), "default");
+    assert.strictEqual(resolveUserSendInteractionMode("gold-standard", false), "default");
+    assert.strictEqual(resolveUserSendInteractionMode("gold-standard"), "gold-standard");
 
-    // Shared status badge helper MUST hide everything — never verified, never unproved — even with a verified run from disk!
+    // Shared status badge helper MUST hide everything — never verified, never unproved — when off!
     const badge = buildGoldStandardStatusBadge({
       interactionMode: "gold-standard",
       isRunning: false,
       hasAssistantReply: true,
       run: VERIFIED_SUMMARY,
+      goldStandardEnabled: false,
     });
     assert.strictEqual(badge.visible, false);
     assert.strictEqual(badge.verified, false);
@@ -191,6 +195,7 @@ describe("Gold Standard server switch — off by default (#4313)", () => {
         isRunning: false,
         hasAssistantReply: true,
         runPhase: "decomposing",
+        goldStandardEnabled: false,
       }),
       false,
     );

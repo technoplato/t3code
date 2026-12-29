@@ -1856,6 +1856,7 @@ it.effect(
       const sql = yield* SqlClient.SqlClient;
       const layer = makeScheduledTaskServiceLayer({
         sql,
+        settings: { goldStandardEnabled: false },
         scheduler: { register: () => Effect.void },
         decorateLaunch: (real) => ({
           ...real,

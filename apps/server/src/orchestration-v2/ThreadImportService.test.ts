@@ -59,7 +59,11 @@ const codexAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
   openSession: () => Effect.die("ThreadImportService test does not run the effect worker"),
 };
 
-const layerFor = (dispatched: Ref.Ref<ReadonlyArray<CommandId>>, rejectContinuation = false) => {
+const layerFor = (
+  dispatched: Ref.Ref<ReadonlyArray<CommandId>>,
+  rejectContinuation = false,
+  goldStandardEnabled = true,
+) => {
   const baseRuntime = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-import-service" },
     ProviderAdapterRegistry.layerFromAdapters([codexAdapter]),
@@ -67,6 +71,7 @@ const layerFor = (dispatched: Ref.Ref<ReadonlyArray<CommandId>>, rejectContinuat
       databaseLayer: SqlitePersistence.layerMemory,
       runEffectWorker: false,
       settings: {
+        goldStandardEnabled,
         providerInstances: {
           [modelSelection.instanceId]: { driver: codexAdapter.driver, enabled: true },
         },
@@ -197,6 +202,6 @@ it.effect(
         });
         const projection = yield* projections.getThreadProjection(imported.threadId);
         assert.equal(projection.thread.interactionMode, "default");
-      }).pipe(Effect.provide(layerFor(dispatched)));
+      }).pipe(Effect.provide(layerFor(dispatched, false, false)));
     }),
 );

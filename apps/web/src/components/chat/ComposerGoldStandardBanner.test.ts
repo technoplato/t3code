@@ -33,6 +33,7 @@ describe("ComposerGoldStandardBanner server switch gating", () => {
         isRunning: false,
         hasAssistantReply: true,
         run: VERIFIED_SUMMARY,
+        goldStandardEnabled: false,
       }),
     );
     assert.isNull(
