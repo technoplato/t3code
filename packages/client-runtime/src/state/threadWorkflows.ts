@@ -3,7 +3,6 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
   isCompactionCommandMessage,
   type OrchestrationV2ProviderCapabilities,
-  type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import { copySorted } from "@t3tools/shared/Array";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
@@ -364,7 +363,7 @@ export function canForkProjectedAssistantItem(input: {
  */
 export function resolveLatestThreadForkTarget(
   projection: Pick<
-    OrchestrationV2ThreadProjection,
+    Projection,
     "thread" | "runs" | "visibleTurnItems" | "providerThreads" | "providerSessions"
   >,
 ): ThreadForkSourceTarget | null {
@@ -379,10 +378,7 @@ export function resolveLatestThreadForkTarget(
     ),
   );
   const capabilitiesForProviderThreadId = (
-    providerThreadId:
-      | OrchestrationV2ThreadProjection["providerThreads"][number]["id"]
-      | null
-      | undefined,
+    providerThreadId: Projection["providerThreads"][number]["id"] | null | undefined,
   ) => {
     if (providerThreadId == null) return undefined;
     const providerThread = providerThreadById.get(providerThreadId);

@@ -308,7 +308,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.deviceAction]: "device",
   [WS_METHODS.subscribeDeviceState]: "device",
   [WS_METHODS.remoteOpenListDevices]: "remoteOpen",
-  [WS_METHODS.remoteOpenOpenThread]: "remoteOpen",
+  [WS_METHODS.remoteOpenThread]: "remoteOpen",
   [WS_METHODS.subscribeRemoteOpenEvents]: "remoteOpen",
   [WS_METHODS.subscribeServerConfig]: "server",
   [WS_METHODS.subscribeServerLifecycle]: "server",

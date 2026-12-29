@@ -163,7 +163,12 @@ function computeModelOptions(
             : null,
         ].filter(Boolean);
         const rawBadge = providerBadgeFor(entry.instanceId);
-        const providerBadge = group?.pooled ? { ...rawBadge, showBadge: false } : rawBadge;
+        const providerBadge =
+          rawBadge === undefined
+            ? undefined
+            : group?.pooled
+              ? { ...rawBadge, showBadge: false }
+              : rawBadge;
         return {
           key: entry.key,
           label: entry.name,
