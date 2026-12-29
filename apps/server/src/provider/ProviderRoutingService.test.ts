@@ -852,4 +852,96 @@ it.layer(NodeServices.layer)("ProviderRoutingService", (it) => {
         }).pipe(Effect.provide(layer));
       }),
   );
+
+  it.effect(
+    "keeps excluded logins pinned when explicitInstanceRequested is true with a matching driverKind while still failing over 0%-quota pooled logins",
+    () =>
+      Effect.gen(function* () {
+        const stateFilePath = yield* makeTempStateFile;
+        yield* TestClock.setTime(Date.parse("2026-12-29T17:30:00.000Z"));
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const checkedAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs - 15_000));
+        const futureReset = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 3 * 3_600_000));
+
+        const claudeIe = makeClaudeProvider("claude_ie");
+        const claudePooled = makeClaudeProvider("claude_sl", {
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "five_hour",
+                kind: "session",
+                label: "Session",
+                usedPercent: 10,
+                resetsAt: futureReset,
+              },
+            ],
+          },
+        });
+        const agyExhausted = makeAntigravityProvider("antigravity_2", {
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                familyId: "gemini",
+                label: "Gemini session",
+                usedPercent: 100,
+                resetsAt: futureReset,
+              },
+            ],
+          },
+        });
+        const agyHealthy = makeAntigravityProvider("antigravity_sl", {
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                familyId: "gemini",
+                label: "Gemini session",
+                usedPercent: 15,
+                resetsAt: futureReset,
+              },
+            ],
+          },
+        });
+        const layer = makeRoutingLayer({
+          providers: [claudeIe, claudePooled, agyExhausted, agyHealthy],
+          providerInstances: {
+            claude_ie: { driver: CLAUDE, enabled: true, routingTier: "excluded" },
+            claude_sl: { driver: CLAUDE, enabled: true },
+            antigravity_2: { driver: ANTIGRAVITY, enabled: true },
+            antigravity_sl: { driver: ANTIGRAVITY, enabled: true },
+          },
+          stateFilePath,
+          probeCreditLane: () => Effect.succeed({ status: "ok" as const }),
+        });
+
+        yield* Effect.gen(function* () {
+          const routing = yield* ProviderRouting.ProviderRoutingService;
+
+          const excludedInherited = yield* routing.resolveModelSelection({
+            modelSelection: { instanceId: claudeIe.instanceId, model: "claude-opus-5-6" },
+            driverKind: CLAUDE,
+            preferStickyInstanceId: claudeIe.instanceId,
+            explicitInstanceRequested: true,
+          });
+          assert.isFalse(excludedInherited.routed);
+          assert.isNull(excludedInherited.choice);
+          assert.strictEqual(excludedInherited.modelSelection.instanceId, "claude_ie");
+
+          const pooledFailover = yield* routing.resolveModelSelection({
+            modelSelection: { instanceId: agyExhausted.instanceId, model: "gemini-4-neon" },
+            driverKind: ANTIGRAVITY,
+            preferStickyInstanceId: agyExhausted.instanceId,
+            explicitInstanceRequested: true,
+          });
+          assert.isTrue(pooledFailover.routed);
+          assert.strictEqual(pooledFailover.modelSelection.instanceId, "antigravity_sl");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
 });

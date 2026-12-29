@@ -14,6 +14,7 @@ import {
   collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitNotices,
+  normalizeUsageWindowAt,
   remainingPercent,
 } from "@t3tools/shared/usageLimits";
 import { CacheSavings } from "@t3tools/shared/usageMerge";
@@ -58,12 +59,17 @@ const CalendarDay = UsageDay.check(
   ),
 );
 
-const reportWindow = (window: ServerProviderUsageWindow) => ({
-  ...window,
-  remainingPercent: remainingPercent(window),
-});
+const reportWindow = (window: ServerProviderUsageWindow, nowMs: number) => {
+  const normalized = normalizeUsageWindowAt(window, nowMs);
+  return {
+    ...normalized,
+    remainingPercent: remainingPercent(normalized, nowMs),
+  };
+};
 
-function limitsReport(snapshot: ServerConfigSnapshot, readAt: string) {
+function limitsReport(snapshot: ServerConfigSnapshot, readAt: string, fallbackNowMs = 0) {
+  const parsedReadAtMs = Date.parse(readAt);
+  const nowMs = Number.isFinite(parsedReadAtMs) ? parsedReadAtMs : fallbackNowMs;
   const presentations = new Map([
     [
       snapshot.environment.environmentId,
@@ -85,7 +91,7 @@ function limitsReport(snapshot: ServerConfigSnapshot, readAt: string) {
       sourceLabel: account.sourceLabel,
       limits: {
         checkedAt: account.limits.checkedAt,
-        windows: account.limits.windows.map(reportWindow),
+        windows: account.limits.windows.map((window) => reportWindow(window, nowMs)),
         ...(account.limits.resetCredits
           ? {
               resetCredits: {
@@ -102,7 +108,7 @@ function limitsReport(snapshot: ServerConfigSnapshot, readAt: string) {
       checkedAt: source.checkedAt,
       accounts: source.quotaAccounts?.map((account) => ({
         ...account,
-        windows: account.windows.map(reportWindow),
+        windows: account.windows.map((window) => reportWindow(window, nowMs)),
       })),
     })),
     notices: collectLimitNotices(presentations),
@@ -237,7 +243,8 @@ const runUsage = Effect.fn("cli.usage")(
                   return yield* new UsageCommandError({
                     message: "The server did not return a limits snapshot.",
                   });
-                return limitsReport(snapshot, DateTime.formatIso(yield* DateTime.now));
+                const now = yield* DateTime.now;
+                return limitsReport(snapshot, DateTime.formatIso(now), DateTime.toEpochMillis(now));
               }
               const summary = yield* client[WS_METHODS.serverGetUsageSummary]({
                 sinceDay,

@@ -990,10 +990,11 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
 
     // Never reroute an explicitly excluded instance (such as a custom local gateway or Claude IE)
     // when the caller intentionally targeted it by instanceId without a different driver override.
+    const targetDriver = requestedProvider?.driver ?? requestedConfig?.driver;
     if (
       input.explicitInstanceRequested !== false &&
-      input.driverKind === undefined &&
-      requestedConfig !== undefined &&
+      (input.driverKind === undefined || input.driverKind === targetDriver) &&
+      (requestedConfig !== undefined || requestedProvider !== undefined) &&
       isInstanceExcludedFromRouting(
         input.modelSelection.instanceId,
         requestedConfig,

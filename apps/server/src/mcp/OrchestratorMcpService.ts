@@ -2401,7 +2401,8 @@ const make = Effect.gen(function* () {
             ...(input.target?.model === undefined && inheritsSameDriver
               ? { preferStickyInstanceId: parentSelection.instanceId }
               : {}),
-            explicitInstanceRequested: false,
+            explicitInstanceRequested:
+              input.target?.model === undefined && requestedDriver === undefined,
           });
           if (routed.choice !== null) {
             instanceId = routed.choice.instanceId;

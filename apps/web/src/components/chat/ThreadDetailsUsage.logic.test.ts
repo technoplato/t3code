@@ -7,7 +7,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { describe, expect, it } from "vite-plus/test";
 
-import { poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
+import { limitReading, poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
 const checkedAt = "2026-10-30T11:59:00.000Z";
@@ -122,5 +122,26 @@ describe("resolveThreadDetailsLimits", () => {
       kind: "pool",
       rows: [{ label: "Session", left: 70, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
     });
+  });
+
+  it("normalizes elapsed single-window readings against now so expired 100% session windows roll over to 100% left / 0% used", () => {
+    const elapsedWindow = {
+      id: "five_hour",
+      kind: "session" as const,
+      label: "Session",
+      usedPercent: 100,
+      windowDurationMins: 300,
+      resetsAt: "2026-10-30T11:55:00.000Z",
+    };
+    const leftView = limitReading(elapsedWindow, now, false);
+    expect(leftView.left).toBe(100);
+    expect(leftView.displayed).toBe(100);
+    expect(leftView.tone).toBeNull();
+
+    const usedView = limitReading(elapsedWindow, now, true);
+    expect(usedView.left).toBe(100);
+    expect(usedView.displayed).toBe(0);
+    expect(usedView.fillPercent).toBe(0);
+    expect(usedView.tone).toBeNull();
   });
 });

@@ -351,8 +351,10 @@ describe("readAntigravityUsage", () => {
                 ),
               ]);
             }
-            // Unlabeled step rows for modelIds 1535, 1558, 1530, 1400, 1404, 1198.
-            for (const [offset, modelId] of [1535, 1558, 1530, 1400, 1404, 1198].entries()) {
+            // Unlabeled step rows for modelIds 1535, 1558, 1530, 1427, 1437, 1400, 1404, 1198.
+            for (const [offset, modelId] of [
+              1535, 1558, 1530, 1427, 1437, 1400, 1404, 1198,
+            ].entries()) {
               yield* db.run("INSERT INTO steps VALUES (?, ?)", [
                 10 + offset,
                 new Uint8Array(
@@ -378,6 +380,8 @@ describe("readAntigravityUsage", () => {
         assert.strictEqual(byKey.get("antigravity:11:unlabeled-1535"), "gemini-4-neon");
         assert.strictEqual(byKey.get("antigravity:11:unlabeled-1558"), "gemini-4-helium");
         assert.strictEqual(byKey.get("antigravity:11:unlabeled-1530"), "gemini-4-hydrogen");
+        assert.strictEqual(byKey.get("antigravity:11:unlabeled-1427"), "gemini-4-carbon");
+        assert.strictEqual(byKey.get("antigravity:11:unlabeled-1437"), "gemini-4-carbon");
         assert.strictEqual(byKey.get("antigravity:11:unlabeled-1400"), "claude-opus-5-5");
         assert.strictEqual(byKey.get("antigravity:11:unlabeled-1404"), "claude-sonnet-5-5");
         assert.strictEqual(byKey.get("antigravity:11:unlabeled-1198"), "gemini-3.5-flash-lite");

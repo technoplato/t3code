@@ -4082,6 +4082,143 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
+  it.effect(
+    "preserves excluded parent logins (claude_ie and custom gateways) on pure-inherited delegate_task without leaking to pooled logins",
+    () =>
+      Effect.gen(function* () {
+        const claudeDriver = ProviderDriverKind.make("claudeAgent");
+        const claudeIeId = ProviderInstanceId.make("claude_ie");
+        const colabId = ProviderInstanceId.make("colab_gateway");
+        const claudeSlId = ProviderInstanceId.make("claude_sl");
+        const opusModel: ServerProvider["models"][number] = {
+          slug: "claude-opus-5-6",
+          name: "Claude Opus 5.6",
+          isCustom: false,
+          capabilities: null,
+        };
+        const providers: ReadonlyArray<ServerProvider> = [
+          {
+            ...providerSnapshot({ instanceId: claudeIeId, driver: claudeDriver }),
+            models: [opusModel],
+          },
+          {
+            ...providerSnapshot({ instanceId: colabId, driver: claudeDriver }),
+            auth: { status: "authenticated", endpoint: "http://127.0.0.1:18105" },
+            models: [opusModel],
+          },
+          {
+            ...providerSnapshot({ instanceId: claudeSlId, driver: claudeDriver }),
+            models: [opusModel],
+            usageLimits: {
+              checkedAt: "2026-12-29T17:00:00.000Z",
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "Session",
+                  usedPercent: 10,
+                  resetsAt: "2026-12-29T21:00:00.000Z",
+                  windowDurationMins: 300,
+                },
+              ],
+            },
+          },
+        ];
+        const routingLayer = ProviderRouting.makeLayer({
+          localAccountsConfigPath: "/nonexistent/llm-accounts.json",
+          disableBackgroundReconcile: true,
+          disableCreditProbing: true,
+        }).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              ServerSettings.layerTest({
+                providerInstances: {
+                  [claudeIeId]: { driver: claudeDriver, enabled: true, routingTier: "excluded" },
+                  [claudeSlId]: { driver: claudeDriver, enabled: true },
+                },
+              }).pipe(Layer.orDie),
+              ProviderRegistryMock.layer(providers),
+            ),
+          ),
+        );
+
+        for (const excludedParentId of [claudeIeId, colabId] as const) {
+          const parentModelSelection: ModelSelection = {
+            instanceId: excludedParentId,
+            model: "claude-opus-5-6",
+          };
+          const task = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            runId: parentRunId,
+            parentNodeId,
+            driver: claudeDriver,
+            providerInstanceId: excludedParentId,
+            childThreadId,
+            prompt: "Stay on the excluded login.",
+            model: "claude-opus-5-6",
+            status: "running",
+          });
+          const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+          let delegated = false;
+
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const result = yield* service.delegateTask(scope, {
+              task: "Stay on the excluded login.",
+              mode: "async",
+              clientRequestId: `delegate-excluded-${excludedParentId}`,
+            });
+            assert.equal(result.status, "running");
+            const commands = yield* Ref.get(dispatched);
+            assert.lengthOf(commands, 1);
+            const request = commands[0] as {
+              readonly type: string;
+              readonly modelSelection: ModelSelection;
+            };
+            assert.equal(request.type, "delegated_task.request");
+            assert.deepEqual(request.modelSelection, {
+              instanceId: excludedParentId,
+              model: "claude-opus-5-6",
+            });
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers,
+                routing: routingLayer,
+                adapterInstanceIds: [claudeIeId, colabId, claudeSlId],
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    assertProviderInstanceEnabled: () => Effect.void,
+                    isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                    getThreadRecords: (tid) =>
+                      Effect.succeed(
+                        tid === parentThreadId
+                          ? parentProjection(delegated ? [task] : [], parentModelSelection)
+                          : childProjection,
+                      ),
+                    dispatch: (command) =>
+                      Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                        Effect.andThen(
+                          Effect.sync(() => {
+                            delegated = true;
+                          }),
+                        ),
+                        Effect.as({
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, task)],
+                        }),
+                      ),
+                  }),
+              }),
+            ),
+          );
+        }
+      }),
+  );
+
   describe("scheduled tasks at modes above the caller's", () => {
     const projectId = ProjectId.make("project:scheduled");
     const boundThreadId = ThreadId.make("thread:scheduled-bound");

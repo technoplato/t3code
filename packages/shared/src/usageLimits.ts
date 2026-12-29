@@ -1282,10 +1282,8 @@ export function resolveAntigravityModelQuotaFamily(
     Pick<ServerProviderUsageWindow, "id"> & { readonly familyId?: string | undefined }
   >,
 ): AntigravityQuotaFamily | null {
-  const base = model
-    .trim()
-    .toLowerCase()
-    .slice(model.lastIndexOf("/") + 1);
+  const trimmed = model.trim().toLowerCase();
+  const base = trimmed.slice(trimmed.lastIndexOf("/") + 1);
   if (base === "gemini" || base === "carbon" || base === "argon" || base === "3p") {
     if (
       (base === "carbon" || base === "argon") &&
@@ -1321,10 +1319,8 @@ export function antigravityWindowLimitsModel(
   >,
 ): boolean {
   // A hub can prefix model ids, such as "ag/gemini-3.1-pro".
-  const base = model
-    ?.trim()
-    .toLowerCase()
-    .slice(model.lastIndexOf("/") + 1);
+  const trimmed = model?.trim().toLowerCase();
+  const base = trimmed?.slice(trimmed.lastIndexOf("/") + 1);
   // An alias such as "fast" may route to either quota, so both hold it back.
   if (base === undefined || !/^(gemini|claude|gpt|3p|carbon|argon)/.test(base)) return true;
   const windowFamily = antigravityQuotaFamily(window.id, window.familyId);

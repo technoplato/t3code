@@ -521,7 +521,7 @@ describe("modelRouting", () => {
     expect(routedNeon?.instanceId).toBe("antigravity_sl");
     expect(routedNeon?.reason).toBe("earliest_reset");
 
-    // Model Picker pooled summary matches Usage -> Limits (87% session left before 12:30:02, 111% weekly once 5h elapses).
+    // Model Picker pooled summary matches Usage -> Limits (87% session left, +19% in 4m before 12:30:02; 111% weekly once 5h elapses).
     const summaryBeforeReset = summarizePooledQuotaForModel({
       providers: [antigravitySl, antigravityH22],
       providerInstances,
@@ -529,6 +529,7 @@ describe("modelRouting", () => {
       nowMs,
     });
     expect(summaryBeforeReset.remainingPercentSum).toBe(87);
+    expect(summaryBeforeReset.nextResetRestoresPercent).toBe(19);
 
     const summaryAfter5hElapse = summarizePooledQuotaForModel({
       providers: [antigravitySl, antigravityH22],
@@ -538,5 +539,182 @@ describe("modelRouting", () => {
     });
     // Once h22's 5h session elapses (87% + 100% = 187% session), tightest pool is weekly (92% + 19% = 111%).
     expect(summaryAfter5hElapse.remainingPercentSum).toBe(111);
+  });
+
+  it("caps session refill by structural familyId weekly remaining quota and scopes short 5h cooldowns to session without clobbering weekly headers", () => {
+    const nowMs = Date.parse("2026-12-29T17:26:00.000Z");
+    const models = [{ slug: "gemini-4-neon", name: "Gemini 4 Neon" }];
+
+    // Structural `familyId: "gemini"` without a `gemini-` prefix on window `id`.
+    const structuralCapped = makeProvider({
+      id: "antigravity_2",
+      driver: ANTIGRAVITY,
+      models,
+      usageLimits: {
+        checkedAt: "2026-12-29T17:25:00.000Z",
+        windows: [
+          {
+            id: "primary-session",
+            kind: "session",
+            familyId: "gemini",
+            label: "Gemini session",
+            usedPercent: 100,
+            resetsAt: "2026-12-29T17:30:00.000Z",
+          },
+          {
+            id: "primary-weekly",
+            kind: "weekly",
+            familyId: "gemini",
+            label: "Gemini weekly",
+            usedPercent: 81,
+            resetsAt: "2027-01-02T21:30:00.000Z",
+          },
+        ],
+      },
+    });
+    expect(
+      summarizePooledQuotaForModel({
+        providers: [structuralCapped],
+        model: "gemini-4-neon",
+        nowMs,
+      }),
+    ).toMatchObject({
+      remainingPercentSum: 0,
+      nextResetAtMs: Date.parse("2026-12-29T17:30:00.000Z"),
+      nextResetRestoresPercent: 19,
+    });
+
+    const structuralWeeklySpent = makeProvider({
+      id: "antigravity_2",
+      driver: ANTIGRAVITY,
+      models,
+      usageLimits: {
+        checkedAt: "2026-12-29T17:25:00.000Z",
+        windows: [
+          {
+            id: "primary-session",
+            kind: "session",
+            familyId: "gemini",
+            label: "Gemini session",
+            usedPercent: 0,
+          },
+          {
+            id: "primary-weekly",
+            kind: "weekly",
+            familyId: "gemini",
+            label: "Gemini weekly",
+            usedPercent: 100,
+            resetsAt: "2027-01-02T21:30:00.000Z",
+          },
+        ],
+      },
+    });
+    expect(
+      summarizePooledQuotaForModel({
+        providers: [structuralWeeklySpent],
+        model: "gemini-4-neon",
+        nowMs,
+      }),
+    ).toMatchObject({
+      remainingPercentSum: 0,
+      nextResetAtMs: Date.parse("2027-01-02T21:30:00.000Z"),
+      nextResetRestoresPercent: 100,
+    });
+
+    // Short 5h runtime cooldown recorded after the last usageLimits poll:
+    // - `model === null` weekly group header remains accurate (80% + 90% = 170% weekly left)
+    // - `model !== null` marks 5h-cooled accounts at 0% usable quota right now (`remainingPercentSum: 0` when all accounts are 5h-exhausted)
+    const fiveHourCooldownUntil = "2026-12-29T21:00:00.000Z";
+    const cooledA: ServerProvider = {
+      ...makeProvider({
+        id: "antigravity_2",
+        driver: ANTIGRAVITY,
+        models,
+        usageLimits: {
+          checkedAt: "2026-12-29T17:20:00.000Z",
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              familyId: "gemini",
+              label: "Gemini session",
+              usedPercent: 40,
+              resetsAt: fiveHourCooldownUntil,
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              familyId: "gemini",
+              label: "Gemini weekly",
+              usedPercent: 20,
+              resetsAt: "2027-01-03T17:00:00.000Z",
+            },
+          ],
+        },
+      }),
+      routingState: {
+        modelCooldowns: {
+          "gemini-4-neon": {
+            until: fiveHourCooldownUntil,
+            reason: "usage_limit",
+            recordedAt: "2026-12-29T17:25:00.000Z",
+          },
+        },
+      },
+    };
+    const cooledB: ServerProvider = {
+      ...makeProvider({
+        id: "antigravity_sl",
+        driver: ANTIGRAVITY,
+        models,
+        usageLimits: {
+          checkedAt: "2026-12-29T17:20:00.000Z",
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              familyId: "gemini",
+              label: "Gemini session",
+              usedPercent: 55,
+              resetsAt: "2026-12-29T21:30:00.000Z",
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              familyId: "gemini",
+              label: "Gemini weekly",
+              usedPercent: 10,
+              resetsAt: "2027-01-04T17:00:00.000Z",
+            },
+          ],
+        },
+      }),
+      routingState: {
+        modelCooldowns: {
+          "gemini-4-neon": {
+            until: "2026-12-29T21:30:00.000Z",
+            reason: "usage_limit",
+            recordedAt: "2026-12-29T17:25:00.000Z",
+          },
+        },
+      },
+    };
+
+    const groupHeaderSummary = summarizePooledQuotaForModel({
+      providers: [cooledA, cooledB],
+      model: null,
+      nowMs,
+    });
+    expect(groupHeaderSummary.remainingPercentSum).toBe(170);
+    expect(groupHeaderSummary.nextResetRestoresPercent).toBe(20);
+
+    const modelSummary = summarizePooledQuotaForModel({
+      providers: [cooledA, cooledB],
+      model: "gemini-4-neon",
+      nowMs,
+    });
+    expect(modelSummary.remainingPercentSum).toBe(0);
+    expect(modelSummary.nextResetAtMs).toBe(Date.parse(fiveHourCooldownUntil));
+    expect(modelSummary.nextResetRestoresPercent).toBe(80);
   });
 });

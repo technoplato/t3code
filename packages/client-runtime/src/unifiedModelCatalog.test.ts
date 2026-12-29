@@ -276,14 +276,43 @@ describe("buildUnifiedModelCatalog", () => {
     expect(google.planSummary).toBe("2 Ultra");
     expect(google.remainingPercentSum).toBe(95);
     expect(google.nextResetRestoresPercent).toBe(100);
-    // Every Gemini family model (including Carbon!) gets the 95% summed pool quota and routes to antigravity_sl.
+    // Every Gemini family model (including Carbon!) gets the 87% tightest usable session pool
+    // (antigravity_2 session suppressed by its 100% spent weekly; antigravity_sl at 87% session left, +13% at 13:30Z)
+    // and routes to antigravity_sl, while the group header reports the 95% weekly pool.
     for (const slug of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]) {
       const entry = google.models.find((m) => m.slug === slug)!;
       expect(entry.allExhausted).toBe(false);
       expect(entry.instanceId).toBe(agyColdStartSl.instanceId);
-      expect(entry.remainingPercentSum).toBe(95);
-      expect(entry.nextResetRestoresPercent).toBe(100);
+      expect(entry.remainingPercentSum).toBe(87);
+      expect(entry.nextResetRestoresPercent).toBe(13);
     }
+
+    // When both accounts hit a short 5h session cooldown, individual models report 0% usable / allExhausted
+    // while the weekly group header stays unaffected (95% weekly left).
+    const fiveHourCooledSl: ServerProvider = {
+      ...agyColdStartSl,
+      routingState: {
+        modelCooldowns: {
+          "gemini-4-neon": {
+            until: "2026-12-17T13:30:00.000Z",
+            reason: "usage_limit",
+            recordedAt: "2026-12-17T11:58:00.000Z",
+          },
+        },
+      },
+    };
+    const cooledCatalog = buildUnifiedModelCatalog({
+      providers: [agyExhausted, fiveHourCooledSl],
+      settings,
+      projectId: null,
+      nowMs,
+    });
+    const cooledGoogle = cooledCatalog.groups.find((g) => g.driverKind === ANTIGRAVITY)!;
+    expect(cooledGoogle.remainingPercentSum).toBe(95);
+    const cooledNeon = cooledGoogle.models.find((m) => m.slug === "gemini-4-neon")!;
+    expect(cooledNeon.allExhausted).toBe(true);
+    expect(cooledNeon.remainingPercentSum).toBe(0);
+    expect(cooledNeon.nextResetRestoresPercent).toBe(95);
 
     const anthropic = catalog.groups.find((g) => g.driverKind === CLAUDE)!;
     expect(anthropic.planSummary).toBe("2 Ultra");

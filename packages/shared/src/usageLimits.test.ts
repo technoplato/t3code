@@ -7,12 +7,14 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   type LimitAccount,
+  antigravityWindowLimitsModel,
   collectExternalUsageLinks,
   collectLimitNotices,
   collectProviderUsageLimits,
   normalizeUsageWindowAt,
   remainingPercent,
   resetCountdown,
+  resolveAntigravityModelQuotaFamily,
   sameUsageLimitCommandCoverage,
   withUsageLimitsCommands,
   collectHttpQuotaSources,
@@ -1682,5 +1684,18 @@ describe("external usage links", () => {
     const presentations = managed({ status });
     expect(collectExternalUsageLinks(presentations)).toHaveLength(links);
     expect(collectLimitNotices(presentations)).toHaveLength(notices);
+  });
+});
+
+describe("Antigravity model quota family trimming with slash prefixes", () => {
+  it("trims leading whitespace before slicing hub slash prefixes", () => {
+    expect(resolveAntigravityModelQuotaFamily("  ag/gemini-4-neon  ")).toBe("gemini");
+    expect(resolveAntigravityModelQuotaFamily("   hub/claude-opus-5-5 ")).toBe("3p");
+    expect(
+      antigravityWindowLimitsModel({ id: "gemini-5h", familyId: "gemini" }, "  ag/gemini-4-neon  "),
+    ).toBe(true);
+    expect(
+      antigravityWindowLimitsModel({ id: "3p-5h", familyId: "3p" }, "  ag/gemini-4-neon  "),
+    ).toBe(false);
   });
 });

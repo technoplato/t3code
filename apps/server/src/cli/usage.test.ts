@@ -21,6 +21,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
@@ -302,7 +303,13 @@ const decodeLimits = Schema.decodeUnknownEffect(
       accounts: Schema.Array(
         Schema.Struct({
           limits: Schema.Struct({
-            windows: Schema.Array(Schema.Struct({ remainingPercent: Schema.Number })),
+            windows: Schema.Array(
+              Schema.Struct({
+                usedPercent: Schema.Number,
+                remainingPercent: Schema.Number,
+                resetsAt: Schema.optional(Schema.String),
+              }),
+            ),
             resetCredits: Schema.Struct({ availableCount: Schema.Number }),
           }),
         }),
@@ -311,7 +318,13 @@ const decodeLimits = Schema.decodeUnknownEffect(
         Schema.Struct({
           accounts: Schema.Array(
             Schema.Struct({
-              windows: Schema.Array(Schema.Struct({ remainingPercent: Schema.Number })),
+              windows: Schema.Array(
+                Schema.Struct({
+                  usedPercent: Schema.Number,
+                  remainingPercent: Schema.Number,
+                  resetsAt: Schema.optional(Schema.String),
+                }),
+              ),
             }),
           ),
         }),
@@ -407,6 +420,25 @@ describe("t3 usage", () => {
           requests.filter((r) => r._tag === "Request").map((r) => r.tag),
           ["subscribeServerConfig"],
         );
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+  it.effect(
+    "normalizes elapsed windows against readAt so expired windows report 0% used / 100% remaining with no stale resetsAt",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-09-26T06:00:00Z"));
+        const { baseDir } = yield* setupServer(true);
+        yield* runCli(["usage", "limits", "--base-dir", baseDir]);
+        const text = (yield* TestConsole.logLines).join("\n");
+        const output = yield* decodeLimits(text);
+        assert.deepEqual(output.accounts[0]?.limits.windows[0], {
+          usedPercent: 0,
+          remainingPercent: 100,
+        });
+        assert.deepEqual(output.quotaSources[0]?.accounts[0]?.windows[0], {
+          usedPercent: 0,
+          remainingPercent: 100,
+        });
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
   it.effect("reads token totals over RPC without double-counting reasoning", () =>

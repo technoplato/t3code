@@ -708,6 +708,7 @@ export function summarizePooledQuotaForModel(input: {
       readonly kind: ServerProviderUsageWindow["kind"];
       readonly usedPercent: number;
       readonly remainingPercent: number;
+      readonly refillPercent: number;
       readonly futureResetMs: number | null;
     }>
   >();
@@ -736,63 +737,135 @@ export function summarizePooledQuotaForModel(input: {
     );
     if (windows.length === 0) continue;
     reportingInstanceIds.add(provider.instanceId);
+    const hasSessionWindow = windows.some((window) => window.kind === "session");
 
-    // Claude's overall weekly cap blocks model-scoped sub-caps (like Fable) and sessions;
-    // Codex and Antigravity weekly caps likewise suppress their matching session windows.
-    const claudeSharedWeekly =
+    // Claude's overall weekly cap blocks/caps model-scoped sub-caps (like Fable) and sessions;
+    // Codex and Antigravity weekly caps likewise suppress or cap their matching session windows.
+    const claudeSharedWeeklyWindow =
       provider.driver === "claudeAgent"
-        ? normalizedAllWindows.find(
-            (window) =>
-              window.id === "seven_day" && Math.max(0, Math.min(100, window.usedPercent)) >= 100,
-          )
+        ? normalizedAllWindows.find((window) => window.id === "seven_day")
         : undefined;
-    const codexSharedWeekly =
+    const codexSharedWeeklyWindow =
       provider.driver === "codex"
         ? normalizedAllWindows.find(
-            (window) =>
-              window.kind === "weekly" &&
-              window.id !== "individual" &&
-              Math.max(0, Math.min(100, window.usedPercent)) >= 100,
+            (window) => window.kind === "weekly" && window.id !== "individual",
           )
         : undefined;
 
     for (const window of windows) {
       const resetMs = parseResetMs(window.resetsAt);
-      const antigravitySpentWeekly =
+      const antigravityMatchingWeekly =
         provider.driver === "antigravity" && window.kind === "session"
           ? normalizedAllWindows.find(
               (candidate) =>
                 candidate.kind === "weekly" &&
-                Math.max(0, Math.min(100, candidate.usedPercent)) >= 100 &&
-                antigravityCooldownMatchesModel(candidate.id, window.id, normalizedAllWindows),
+                antigravityCooldownMatchesModel(
+                  candidate.familyId ?? candidate.id,
+                  window.familyId ?? window.id,
+                  normalizedAllWindows,
+                ),
             )
           : undefined;
-      const suppressingWeekly =
-        claudeSharedWeekly !== undefined &&
+      const matchingWeekly =
+        claudeSharedWeeklyWindow !== undefined &&
         (window.kind === "session" || window.id.startsWith(CLAUDE_SCOPED_WINDOW_PREFIX))
-          ? claudeSharedWeekly
-          : codexSharedWeekly !== undefined && window.kind === "session"
-            ? codexSharedWeekly
-            : antigravitySpentWeekly;
-      const suppressedResetMs = suppressingWeekly
-        ? Math.max(resetMs ?? 0, parseResetMs(suppressingWeekly.resetsAt) ?? 0) || null
-        : null;
+          ? claudeSharedWeeklyWindow
+          : codexSharedWeeklyWindow !== undefined && window.kind === "session"
+            ? codexSharedWeeklyWindow
+            : antigravityMatchingWeekly;
+      const clampedWindowUsed = Math.max(0, Math.min(100, window.usedPercent));
+      const clampedMatchingWeeklyUsed =
+        matchingWeekly !== undefined
+          ? Math.max(0, Math.min(100, matchingWeekly.usedPercent))
+          : null;
+      const suppressingWeekly =
+        matchingWeekly !== undefined &&
+        matchingWeekly !== window &&
+        clampedMatchingWeeklyUsed !== null &&
+        clampedMatchingWeeklyUsed >= 100
+          ? matchingWeekly
+          : undefined;
+      // A short 5h session cooldown (`activeCooldown.untilMs << weeklyResetMs`) must not clobber
+      // the weekly allotment to 100% used when a session window meters the 5h cooldown (or on the
+      // `model === null` weekly group header).
+      const isShortSessionCooldownOnWeekly =
+        cooldownLimited &&
+        window.kind === "weekly" &&
+        (input.model === null || hasSessionWindow) &&
+        resetMs !== null &&
+        activeCooldown.untilMs < resetMs - 60_000;
+      const windowCooldownLimited = cooldownLimited && !isShortSessionCooldownOnWeekly;
+
+      let suppressedResetMs: number | null = null;
+      let suppressedRefillPercent = 0;
+      if (suppressingWeekly !== undefined) {
+        const weeklyResetMs = parseResetMs(suppressingWeekly.resetsAt);
+        if (weeklyResetMs !== null) {
+          if (resetMs === null && clampedWindowUsed <= 0) {
+            suppressedResetMs = weeklyResetMs;
+            suppressedRefillPercent = 100;
+          } else if (resetMs !== null) {
+            if (resetMs <= weeklyResetMs) {
+              suppressedResetMs = weeklyResetMs;
+              suppressedRefillPercent = 100;
+            } else if (clampedWindowUsed >= 100) {
+              suppressedResetMs = resetMs;
+              suppressedRefillPercent = 100;
+            } else {
+              suppressedResetMs = weeklyResetMs;
+              suppressedRefillPercent = 100 - clampedWindowUsed;
+            }
+          } else {
+            suppressedResetMs = weeklyResetMs;
+            suppressedRefillPercent = 100 - clampedWindowUsed;
+          }
+        } else {
+          suppressedResetMs = resetMs;
+        }
+      }
+
       const usedPercent =
-        cooldownLimited || suppressingWeekly !== undefined
-          ? 100
-          : Math.max(0, Math.min(100, window.usedPercent));
+        windowCooldownLimited || suppressingWeekly !== undefined ? 100 : clampedWindowUsed;
       const remaining = 100 - usedPercent;
+      const futureResetMs =
+        suppressingWeekly !== undefined
+          ? windowCooldownLimited
+            ? Math.max(activeCooldown.untilMs, suppressedResetMs ?? 0) || null
+            : suppressedResetMs
+          : windowCooldownLimited
+            ? activeCooldown.untilMs
+            : resetMs;
+
+      let refillPercent =
+        suppressingWeekly !== undefined
+          ? suppressedRefillPercent
+          : windowCooldownLimited &&
+              window.kind === "weekly" &&
+              resetMs !== null &&
+              activeCooldown.untilMs < resetMs - 60_000
+            ? 100 - clampedWindowUsed
+            : usedPercent;
+      if (
+        suppressingWeekly === undefined &&
+        matchingWeekly !== undefined &&
+        matchingWeekly !== window &&
+        clampedMatchingWeeklyUsed !== null
+      ) {
+        const weeklyResetMs = parseResetMs(matchingWeekly.resetsAt);
+        if (!(weeklyResetMs !== null && futureResetMs !== null && weeklyResetMs <= futureResetMs)) {
+          const weeklyRemaining = Math.max(0, 100 - clampedMatchingWeeklyUsed);
+          refillPercent = Math.min(refillPercent, weeklyRemaining);
+        }
+      }
+
       const key = provider.driver === "codex" ? window.kind : `${window.kind}:${window.id}`;
       const list = byWindowKey.get(key);
       const entry = {
         kind: window.kind,
         usedPercent,
         remainingPercent: remaining,
-        futureResetMs: cooldownLimited
-          ? activeCooldown.untilMs
-          : suppressingWeekly !== undefined
-            ? suppressedResetMs
-            : resetMs,
+        refillPercent,
+        futureResetMs,
       };
       if (list) list.push(entry);
       else byWindowKey.set(key, [entry]);
@@ -815,7 +888,7 @@ export function summarizePooledQuotaForModel(input: {
     );
     const capacityPercent = members.length * 100;
     const upcomingResets = members
-      .filter((member) => member.futureResetMs !== null && member.usedPercent > 0)
+      .filter((member) => member.futureResetMs !== null && Math.round(member.refillPercent) > 0)
       .sort((left, right) => left.futureResetMs! - right.futureResetMs!);
     const nextReset = upcomingResets[0];
     return {
@@ -823,7 +896,7 @@ export function summarizePooledQuotaForModel(input: {
       remainingPercentSum: remainingSum,
       capacityPercent,
       nextResetAtMs: nextReset?.futureResetMs ?? null,
-      nextResetRestoresPercent: nextReset ? Math.round(nextReset.usedPercent) : null,
+      nextResetRestoresPercent: nextReset ? Math.round(nextReset.refillPercent) : null,
     };
   });
 
