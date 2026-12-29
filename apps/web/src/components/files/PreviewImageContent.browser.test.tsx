@@ -264,3 +264,108 @@ it("pages sibling images via toolbar, keyboard arrows (guarded on inputs and zoo
   await userEvent.click(page.getByRole("button", { name: "Close image preview" }));
   await expect.element(screen.getByText("3 / 3")).toBeVisible();
 });
+
+it("guards ArrowLeft/ArrowRight across tabs, trees, other panes, overlays, and inert or hidden previews", async () => {
+  const host = document.createElement("div");
+  host.style.cssText = "display:flex;flex-direction:column;width:600px;height:600px";
+  const slides = [
+    { name: "shot-1.png", src: png(320, 200) },
+    { name: "shot-2.png", src: png(320, 200) },
+    { name: "shot-3.png", src: png(320, 200) },
+  ];
+
+  function Harness(props: {
+    readonly previewInert?: boolean;
+    readonly previewHidden?: boolean;
+    readonly openOverlay?: boolean;
+  }) {
+    const [index, setIndex] = useState(0);
+    const current = slides[index]!;
+    return (
+      <div className="flex flex-1 flex-col">
+        <div data-workspace-area="conversation">
+          <button type="button">Chat button</button>
+        </div>
+        <div data-workspace-area="panel" className="flex flex-1 flex-col">
+          <div role="tablist">
+            <button type="button" role="tab" aria-selected="true">
+              Files tab
+            </button>
+          </div>
+          <div role="tree">
+            <button type="button" role="treeitem">
+              Tree row
+            </button>
+          </div>
+          {/* oxlint-disable-next-line shadcn/no-unknown-classes -- third-party Monaco root marker class */}
+          <div className="monaco-editor">
+            <button type="button">Editor node</button>
+          </div>
+          {/* oxlint-disable-next-line shadcn/no-unknown-classes -- third-party xterm root marker class */}
+          <div className="xterm">
+            <button type="button">Terminal node</button>
+          </div>
+          <div
+            inert={props.previewInert}
+            style={{ visibility: props.previewHidden ? "hidden" : "visible" }}
+            className="flex flex-1 flex-col"
+          >
+            <PreviewImageContent
+              src={current.src}
+              name={current.name}
+              mimeType="image/png"
+              siblingNav={{
+                index,
+                count: slides.length,
+                onNavigate: setIndex,
+                expandedItems: slides.map((slide) => ({
+                  src: slide.src,
+                  name: slide.name,
+                  mimeType: "image/png",
+                })),
+              }}
+            />
+          </div>
+        </div>
+        {props.openOverlay ? (
+          <div role="dialog" style={{ width: 100, height: 100 }}>
+            Foreign dialog
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  await using screen = await render(<Harness />, { container: host });
+  await expect.element(screen.getByText("1 / 3")).toBeVisible();
+
+  // Focus inside another pane, tab, tree, editor, or terminal must not page sibling images.
+  for (const label of ["Chat button", "Files tab", "Tree row", "Editor node", "Terminal node"]) {
+    await userEvent.click(screen.getByText(label));
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(screen.getByText("1 / 3")).toBeVisible();
+  }
+
+  // Open foreign dialog blocks arrow paging even when focus is inside the preview.
+  await screen.rerender(<Harness openOverlay />);
+  await userEvent.click(screen.getByRole("button", { name: "Fit image" }));
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(screen.getByText("1 / 3")).toBeVisible();
+
+  // Inert or visibility:hidden previews ignore arrow keys.
+  await screen.rerender(<Harness previewInert />);
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(screen.getByText("1 / 3")).toBeVisible();
+
+  await screen.rerender(<Harness previewHidden />);
+  await userEvent.keyboard("{ArrowRight}");
+  expect(host.textContent).toContain("1 / 3");
+
+  // Visible active preview accepts consecutive ArrowRight presses.
+  await screen.rerender(<Harness />);
+  await userEvent.click(screen.getByRole("button", { name: "Fit image" }));
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(screen.getByText("2 / 3")).toBeVisible();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(screen.getByText("3 / 3")).toBeVisible();
+});

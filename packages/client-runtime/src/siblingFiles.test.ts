@@ -122,6 +122,7 @@ describe("deriveSiblingImages", () => {
         { path: "shots/10.png", name: "10.png" },
       ],
       index: 1,
+      matchedInEntries: true,
     });
   });
 
@@ -135,13 +136,15 @@ describe("deriveSiblingImages", () => {
         { path: "shots/diagram.svg", name: "diagram.svg" },
       ],
       index: 3,
+      matchedInEntries: true,
     });
   });
 
-  it("preserves currentPath while directory listing is empty or truncated", () => {
+  it("preserves currentPath while directory listing is empty, truncated, or matches a directory", () => {
     expect(deriveSiblingImages([], "shots/5.png")).toEqual({
       items: [{ path: "shots/5.png", name: "5.png" }],
       index: 0,
+      matchedInEntries: false,
     });
     expect(deriveSiblingImages(folderEntries, "shots/5.png")).toEqual({
       items: [
@@ -151,6 +154,13 @@ describe("deriveSiblingImages", () => {
         { path: "shots/10.png", name: "10.png" },
       ],
       index: 2,
+      matchedInEntries: false,
+    });
+    const dirNamedPng: readonly ProjectEntry[] = [{ path: "shots/folder.png", kind: "directory" }];
+    expect(deriveSiblingImages(dirNamedPng, "shots/folder.png")).toEqual({
+      items: [{ path: "shots/folder.png", name: "folder.png" }],
+      index: 0,
+      matchedInEntries: false,
     });
   });
 
@@ -165,6 +175,7 @@ describe("deriveSiblingImages", () => {
         { path: "./~/b.png", name: "b.png" },
       ],
       index: 1,
+      matchedInEntries: true,
     });
   });
 
@@ -184,6 +195,7 @@ describe("deriveSiblingImages", () => {
         { path: "/tmp/shots/frame-10.png", name: "frame-10.png" },
       ],
       index: 1,
+      matchedInEntries: true,
     });
   });
 });

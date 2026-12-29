@@ -48,6 +48,8 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
   private var mountedPages: [Int: T3InlineZoomableImagePage] = [:]
   private var registeredIdentifiers: [Int: String] = [:]
   private var currentPage = 0
+  private var appliedCount = 0
+  private var appliedActiveURL = ""
   private var pendingConfigure = false
   private var hasLaidOut = false
   private var laidOutSize = CGSize.zero
@@ -103,6 +105,9 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    if window != nil && linkedPopGesture == nil {
+      linkInteractivePopGesture()
+    }
     let width = bounds.width
     let height = bounds.height
     guard width > 0, height > 0 else { return }
@@ -142,16 +147,23 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
     guard count > 0 else {
       teardownAllPages()
       currentPage = 0
+      appliedCount = 0
+      appliedActiveURL = ""
       pager.contentSize = bounds.size
       return
     }
 
     let clamped = max(0, min(count - 1, selectedIndex))
+    let countChanged = count != appliedCount
+    let nextActiveURL = urls[clamped]
+    let sameActiveImage = !appliedActiveURL.isEmpty && nextActiveURL == appliedActiveURL
     let pageChanged = clamped != currentPage
     if pageChanged {
       mountedPages[currentPage]?.resetZoom(animated: false)
       currentPage = clamped
     }
+    appliedCount = count
+    appliedActiveURL = nextActiveURL
 
     let width = bounds.width
     let height = bounds.height
@@ -161,10 +173,15 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
       pager.contentSize = CGSize(width: pageWidth * CGFloat(count), height: height)
       isLayingOut = false
 
-      if pageChanged {
+      if pageChanged || countChanged {
         let targetOffset = CGPoint(x: CGFloat(currentPage) * pageWidth, y: 0)
         if abs(pager.contentOffset.x - targetOffset.x) > 0.5 {
-          let animate = hasLaidOut && !UIAccessibility.isReduceMotionEnabled
+          // Snap silently on async folder hydration (1 -> N) or re-indexing the active image.
+          let animate =
+            hasLaidOut &&
+            !countChanged &&
+            !sameActiveImage &&
+            !UIAccessibility.isReduceMotionEnabled
           if animate {
             isProgrammaticScroll = true
             pager.setContentOffset(targetOffset, animated: true)
@@ -310,20 +327,24 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
   }
 
   private func shouldPagerBeginPan(_ pan: UIPanGestureRecognizer) -> Bool {
+    if window != nil && linkedPopGesture == nil {
+      linkInteractivePopGesture()
+    }
     guard urls.count > 1 else { return false }
     if mountedPages[currentPage]?.isZoomed == true { return false }
 
     let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
     let location = pan.location(in: self)
-    let leadingDistance = isRTL ? bounds.width - location.x : location.x
-    let velocity = pan.velocity(in: self)
     let translation = pan.translation(in: self)
+    let startX = location.x - translation.x
+    let leadingStart = isRTL ? bounds.width - startX : startX
+    let velocity = pan.velocity(in: self)
     let horizontalDelta = abs(velocity.x) > 0.1 ? velocity.x : translation.x
     let swipingTowardBack = isRTL ? horizontalDelta < 0 : horizontalDelta > 0
 
     if swipingTowardBack {
       if currentPage == 0 { return false }
-      if leadingDistance < Self.leadingEdgeYieldWidth { return false }
+      if leadingStart < Self.leadingEdgeYieldWidth { return false }
     }
     return true
   }
@@ -354,6 +375,7 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
     guard next != currentPage else { return }
     mountedPages[currentPage]?.resetZoom(animated: false)
     currentPage = next
+    appliedActiveURL = urls[next]
     reconcileSlidingWindow()
     updatePagerZoomLock()
     if notifyJS {
@@ -436,6 +458,7 @@ final class T3ImageGalleryView: ExpoView, UIScrollViewDelegate, UIDragInteractio
     guard urls.indices.contains(target) else { return false }
     mountedPages[currentPage]?.resetZoom(animated: false)
     currentPage = target
+    appliedActiveURL = urls[target]
     isProgrammaticScroll = true
     pager.setContentOffset(
       CGPoint(x: CGFloat(target) * pager.bounds.width, y: 0),
@@ -588,7 +611,11 @@ private final class T3InlineZoomableImagePage: UIScrollView, UIScrollViewDelegat
       setNeedsLayout()
 
       guard !urlString.isEmpty, let url = URL(string: urlString) else {
-        spinner.stopAnimating()
+        if shouldDecode {
+          spinner.startAnimating()
+        } else {
+          spinner.stopAnimating()
+        }
         return
       }
       startFetch(url: url, urlString: urlString)
@@ -596,6 +623,7 @@ private final class T3InlineZoomableImagePage: UIScrollView, UIScrollViewDelegat
     }
 
     if !shouldDecode {
+      spinner.stopAnimating()
       if imageView.image != nil || decodeTask != nil {
         evictDecodedImage()
       }
@@ -605,7 +633,11 @@ private final class T3InlineZoomableImagePage: UIScrollView, UIScrollViewDelegat
     if imageView.image == nil, decodeTask == nil {
       if let rawData {
         startDecode(data: rawData, urlString: urlString)
-      } else if downloadTask == nil, !urlString.isEmpty, let url = URL(string: urlString) {
+      } else if urlString.isEmpty {
+        spinner.startAnimating()
+      } else if downloadTask != nil {
+        spinner.startAnimating()
+      } else if let url = URL(string: urlString) {
         startFetch(url: url, urlString: urlString)
       }
     }

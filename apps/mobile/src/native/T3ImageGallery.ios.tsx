@@ -1,5 +1,11 @@
 import { requireNativeView } from "expo";
-import type { NativeSyntheticEvent, StyleProp, ViewProps, ViewStyle } from "react-native";
+import type {
+  NativeSyntheticEvent,
+  PressableProps,
+  StyleProp,
+  ViewProps,
+  ViewStyle,
+} from "react-native";
 
 interface NativeImageGalleryProps extends ViewProps {
   readonly urls: readonly string[];
@@ -22,6 +28,9 @@ export interface T3ImageGalleryProps {
   readonly selectedIndex: number;
   readonly onPageChange: (index: number) => void;
   readonly onTapPage: (index: number) => void;
+  readonly onLongPress?: PressableProps["onLongPress"];
+  readonly onPress?: PressableProps["onPress"];
+  readonly android_disableSound?: PressableProps["android_disableSound"];
   readonly style?: StyleProp<ViewStyle>;
 }
 

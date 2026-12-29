@@ -67,6 +67,8 @@ interface FileBrowserPanelProps {
   projectName: string;
   selectedPath: string | null;
   selectedPathRevealId: number;
+  /** Whether revealing an externally selected path steals DOM focus into the tree (default: true). */
+  focusSelectedOnReveal?: boolean;
   onOpenFile: (relativePath: string, tabMode?: FileTabMode) => void;
   onOpenFilePreview?: (relativePath: string) => void;
   onSelectedFilesChange?: (paths: readonly string[]) => void;
@@ -186,6 +188,7 @@ export default function FileBrowserPanel({
   projectName,
   selectedPath: requestedPath,
   selectedPathRevealId,
+  focusSelectedOnReveal = true,
   onOpenFile,
   onOpenFilePreview,
   onSelectedFilesChange,
@@ -694,14 +697,14 @@ export default function FileBrowserPanel({
     if ("expand" in selectedItem) selectedItem.expand();
     selectedItem.select();
     model.scrollToPath(selectedTreePath, {
-      focus: true,
+      focus: focusSelectedOnReveal,
       offset: "center",
     });
     followedRevealRef.current = selectedTreePath;
     queueMicrotask(() => {
       syncingSelectionRef.current = false;
     });
-  }, [entryKinds, model, selectedPath, selectedPathRevealId]);
+  }, [entryKinds, focusSelectedOnReveal, model, selectedPath, selectedPathRevealId]);
 
   return (
     <div

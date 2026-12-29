@@ -1,5 +1,6 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectEntry } from "@t3tools/contracts/project";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -9,6 +10,7 @@ import { COMPOSER_MENTION_DRAG_TYPE } from "~/components/chat/composerMentionDra
 import { isMacPlatform } from "~/lib/utils";
 import { render } from "../../../test/render";
 import FileBrowserPanel from "./FileBrowserPanel";
+import PreviewImageContent from "./PreviewImageContent";
 
 const entries: readonly ProjectEntry[] = [
   { path: "src", kind: "directory" },
@@ -401,5 +403,92 @@ describe("FileBrowserPanel", () => {
 
     await screen.unmount();
     expect(onSelectedFilesChange).toHaveBeenLastCalledWith([]);
+  });
+
+  it("keeps consecutive ArrowRight sibling image paging working without stealing focus into the explorer tree", async () => {
+    using _listing = withDirectoryListing([
+      { path: "shot-1.png", kind: "file" },
+      { path: "shot-2.png", kind: "file" },
+      { path: "shot-3.png", kind: "file" },
+    ]);
+    const makePng = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 160;
+      canvas.height = 100;
+      return canvas.toDataURL("image/png");
+    };
+    const slides = [
+      { path: "shot-1.png", src: makePng() },
+      { path: "shot-2.png", src: makePng() },
+      { path: "shot-3.png", src: makePng() },
+    ];
+
+    function PagerWithExplorer() {
+      const [index, setIndex] = useState(0);
+      const [revealId, setRevealId] = useState(1);
+      const [silentPath, setSilentPath] = useState<string | null>(null);
+      const current = slides[index]!;
+      return (
+        <div
+          data-workspace-area="panel"
+          style={{ display: "flex", width: "760px", height: "420px" }}
+        >
+          <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
+            <PreviewImageContent
+              src={current.src}
+              name={current.path}
+              mimeType="image/png"
+              siblingNav={{
+                index,
+                count: slides.length,
+                onNavigate: (nextIndex) => {
+                  const next = slides[nextIndex]!;
+                  setSilentPath(next.path);
+                  setIndex(nextIndex);
+                  setRevealId((id) => id + 1);
+                },
+                expandedItems: slides.map((slide) => ({
+                  src: slide.src,
+                  name: slide.path,
+                  mimeType: "image/png",
+                })),
+              }}
+            />
+          </div>
+          <div style={{ width: "240px", display: "flex", flexDirection: "column" }}>
+            <FileBrowserPanel
+              environmentId={EnvironmentId.make("env-files-paging")}
+              cwd="/repo-paging"
+              projectName="repo"
+              selectedPath={current.path}
+              selectedPathRevealId={revealId}
+              focusSelectedOnReveal={silentPath !== current.path}
+              onOpenFile={() => {}}
+              workspaceMutationId={null}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    await using screen = await render(<PagerWithExplorer />);
+    await vi.waitFor(() => expect(findTreeRow("shot-3.png")).not.toBeNull());
+    await expect.element(screen.getByText("1 / 3")).toBeVisible();
+
+    // Focus the preview toolbar, then press ArrowRight twice while FileBrowserPanel syncs selection.
+    await userEvent.click(screen.getByRole("button", { name: "Fit image" }));
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(screen.getByText("2 / 3")).toBeVisible();
+    await vi.waitFor(() =>
+      expect(findTreeRow("shot-2.png")?.getAttribute("aria-selected")).toBe("true"),
+    );
+
+    // Focus must not have been stolen into [data-file-browser-panel], so the 2nd ArrowRight works immediately.
+    expect(document.activeElement?.closest("[data-file-browser-panel]")).toBeNull();
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(screen.getByText("3 / 3")).toBeVisible();
+    await vi.waitFor(() =>
+      expect(findTreeRow("shot-3.png")?.getAttribute("aria-selected")).toBe("true"),
+    );
   });
 });

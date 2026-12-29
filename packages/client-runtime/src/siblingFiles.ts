@@ -35,6 +35,8 @@ export interface SiblingFileItem {
 export interface SiblingFilesResult {
   readonly items: ReadonlyArray<SiblingFileItem>;
   readonly index: number;
+  /** True when `currentPath` matched a real `kind: "file"` entry in the supplied directory listing. */
+  readonly matchedInEntries: boolean;
 }
 
 export interface DeriveSiblingImagesOptions {
@@ -169,7 +171,8 @@ export function deriveSiblingImages(
     }
   }
 
-  if (currentPath.trim().length > 0 && !itemsByKey.has(currentKey)) {
+  const matchedInEntries = itemsByKey.has(currentKey);
+  if (currentPath.trim().length > 0 && !matchedInEntries) {
     itemsByKey.set(currentKey, {
       path: currentPath,
       name: fileBasename(currentPath),
@@ -186,6 +189,7 @@ export function deriveSiblingImages(
   return {
     items,
     index: foundIndex >= 0 ? foundIndex : 0,
+    matchedInEntries,
   };
 }
 

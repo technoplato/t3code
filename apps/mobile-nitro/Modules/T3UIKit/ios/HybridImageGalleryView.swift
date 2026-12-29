@@ -90,6 +90,7 @@ final class ImageGalleryHostView: UIView, UIScrollViewDelegate {
 
   func configure(urls nextURLs: [String], initialIndex: Int, jumpToIndex: Bool) {
     let previousCount = urls.count
+    let previousActiveURL = urls.indices.contains(currentPage) ? urls[currentPage] : ""
     urls = nextURLs
     guard !urls.isEmpty else {
       teardownAllPages()
@@ -101,7 +102,8 @@ final class ImageGalleryHostView: UIView, UIScrollViewDelegate {
 
     let clamped = max(0, min(urls.count - 1, initialIndex))
     let countChanged = previousCount != urls.count
-    let shouldJump = (countChanged && previousCount == 0) || (jumpToIndex && clamped != currentPage)
+    let sameActiveImage = !previousActiveURL.isEmpty && urls[clamped] == previousActiveURL
+    let shouldJump = countChanged || (jumpToIndex && clamped != currentPage)
     if shouldJump {
       mountedPages[currentPage]?.resetZoom()
       currentPage = clamped
@@ -120,7 +122,13 @@ final class ImageGalleryHostView: UIView, UIScrollViewDelegate {
       if shouldJump {
         let targetOffset = CGPoint(x: CGFloat(currentPage) * width, y: 0)
         if abs(pager.contentOffset.x - targetOffset.x) > 0.5 {
-          let animate = hasLaidOut && previousCount > 0 && !UIAccessibility.isReduceMotionEnabled
+          // Snap silently on async folder hydration (1 -> N) or re-indexing the active image.
+          let animate =
+            hasLaidOut &&
+            previousCount > 0 &&
+            !countChanged &&
+            !sameActiveImage &&
+            !UIAccessibility.isReduceMotionEnabled
           if animate {
             isProgrammaticScroll = true
             pager.setContentOffset(targetOffset, animated: true)
@@ -139,6 +147,9 @@ final class ImageGalleryHostView: UIView, UIScrollViewDelegate {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    if window != nil && linkedPopGesture == nil {
+      linkInteractivePopGesture()
+    }
     let width = bounds.width
     let height = bounds.height
     guard width > 0, height > 0 else { return }
@@ -251,20 +262,24 @@ final class ImageGalleryHostView: UIView, UIScrollViewDelegate {
   }
 
   private func shouldPagerBeginPan(_ pan: UIPanGestureRecognizer) -> Bool {
+    if window != nil && linkedPopGesture == nil {
+      linkInteractivePopGesture()
+    }
     guard urls.count > 1 else { return false }
     if mountedPages[currentPage]?.isZoomed == true { return false }
 
     let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
     let location = pan.location(in: self)
-    let leadingDistance = isRTL ? bounds.width - location.x : location.x
-    let velocity = pan.velocity(in: self)
     let translation = pan.translation(in: self)
+    let startX = location.x - translation.x
+    let leadingStart = isRTL ? bounds.width - startX : startX
+    let velocity = pan.velocity(in: self)
     let horizontalDelta = abs(velocity.x) > 0.1 ? velocity.x : translation.x
     let swipingTowardBack = isRTL ? horizontalDelta < 0 : horizontalDelta > 0
 
     if swipingTowardBack {
       if currentPage == 0 { return false }
-      if leadingDistance < Self.leadingEdgeYieldWidth { return false }
+      if leadingStart < Self.leadingEdgeYieldWidth { return false }
     }
     return true
   }
@@ -468,7 +483,11 @@ private final class ZoomableImagePage: UIScrollView, UIScrollViewDelegate {
       setNeedsLayout()
 
       guard !urlString.isEmpty, let url = URL(string: urlString) else {
-        spinner.stopAnimating()
+        if shouldDecode {
+          spinner.startAnimating()
+        } else {
+          spinner.stopAnimating()
+        }
         return
       }
       startFetch(url: url, urlString: urlString)
@@ -476,6 +495,7 @@ private final class ZoomableImagePage: UIScrollView, UIScrollViewDelegate {
     }
 
     if !shouldDecode {
+      spinner.stopAnimating()
       if imageView.image != nil || decodeTask != nil {
         evictDecodedImage()
       }
@@ -485,7 +505,11 @@ private final class ZoomableImagePage: UIScrollView, UIScrollViewDelegate {
     if imageView.image == nil, decodeTask == nil {
       if let rawData {
         startDecode(data: rawData, urlString: urlString)
-      } else if task == nil, !urlString.isEmpty, let url = URL(string: urlString) {
+      } else if urlString.isEmpty {
+        spinner.startAnimating()
+      } else if task != nil {
+        spinner.startAnimating()
+      } else if let url = URL(string: urlString) {
         startFetch(url: url, urlString: urlString)
       }
     }

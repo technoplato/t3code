@@ -372,25 +372,20 @@ function AssetFile(
     0,
     Math.min(Math.max(0, siblings.length - 1), props.siblingIndex ?? 0),
   );
-  const prefetchIndices = useMemo(
+  const windowIndices = useMemo(
     () =>
       props.view === "image" && siblings.length > 1
-        ? windowedIndices(siblingIndex, siblings.length, 2).filter(
-            (index) => index !== siblingIndex,
-          )
+        ? windowedIndices(siblingIndex, siblings.length, 2)
         : [],
     [props.view, siblingIndex, siblings.length],
   );
-  const windowSet = useMemo(
-    () => new Set(windowedIndices(siblingIndex, siblings.length, 2)),
-    [siblingIndex, siblings.length],
-  );
+  const windowSet = useMemo(() => new Set(windowIndices), [windowIndices]);
   const siblingUrls = useMemo(
     () =>
       props.view === "image" && siblings.length > 1
         ? siblings.map((sibling, index) => {
             if (!windowSet.has(index)) return "";
-            if (index === siblingIndex) return url ?? "";
+            if (index === siblingIndex) return url ?? resolvedSiblings[sibling.path] ?? "";
             return resolvedSiblings[sibling.path] ?? "";
           })
         : undefined,
@@ -398,7 +393,7 @@ function AssetFile(
   );
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
-      {prefetchIndices.map((index) => {
+      {windowIndices.map((index) => {
         const sibling = siblings[index];
         if (!sibling) return null;
         return (

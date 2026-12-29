@@ -107,7 +107,7 @@ private class PagingGalleryScrollView(context: Context) : HorizontalScrollView(c
       teardownAllPages()
       row.removeAllViews()
       slots.clear()
-      val pageWidth = max(width, resources.displayMetrics.widthPixels)
+      val pageWidth = if (width > 0) width else resources.displayMetrics.widthPixels
       for (index in urls.indices) {
         val slot = FrameLayout(context)
         row.addView(slot, LinearLayout.LayoutParams(pageWidth, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -116,6 +116,9 @@ private class PagingGalleryScrollView(context: Context) : HorizontalScrollView(c
       currentPage = clamped
       pendingPage = clamped
       requestLayout()
+      if (width > 0) {
+        post { applyPendingPageScroll() }
+      }
     } else if (jumpToIndex && clamped != currentPage) {
       mountedPages[currentPage]?.resetZoom()
       currentPage = clamped
@@ -186,9 +189,24 @@ private class PagingGalleryScrollView(context: Context) : HorizontalScrollView(c
         slot.layoutParams = lp
       }
     }
-    val target = pendingPage ?: currentPage
+    pendingPage = pendingPage ?: currentPage
+    post { applyPendingPageScroll() }
+  }
+
+  override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+    super.onLayout(changed, l, t, r, b)
+    applyPendingPageScroll()
+  }
+
+  private fun applyPendingPageScroll() {
+    val target = pendingPage ?: return
+    val w = width
+    if (w <= 0 || urls.isEmpty()) return
+    val firstSlot = slots.firstOrNull()
+    if (firstSlot != null && firstSlot.width != w) return
     pendingPage = null
-    post { scrollTo(target * w, 0) }
+    val clamped = max(0, min(urls.size - 1, target))
+    scrollTo(clamped * w, 0)
   }
 
   override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -232,7 +250,10 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
   private var panY = 0f
   private var lastX = 0f
   private var lastY = 0f
-  private var loadGeneration = 0L
+  private var fetchGeneration = 0L
+  private var decodeGeneration = 0L
+  private var inFlightFetchUrl: String? = null
+  private var inFlightDecodeUrl: String? = null
   private var currentUrl = ""
   private var rawBytes: ByteArray? = null
   private var shouldDecode = false
@@ -286,12 +307,15 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
   }
 
   fun cancelAndEvict() {
-    loadGeneration++
+    fetchGeneration++
+    inFlightFetchUrl = null
     rawBytes = null
     evictBitmap()
   }
 
   fun evictBitmap() {
+    decodeGeneration++
+    inFlightDecodeUrl = null
     if (hasBitmap) {
       hasBitmap = false
       setImageBitmap(null)
@@ -354,10 +378,11 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
     if (currentUrl != urlString) {
       currentUrl = urlString
       rawBytes = null
+      inFlightFetchUrl = null
       evictBitmap()
-      loadGeneration++
+      fetchGeneration++
       if (urlString.isBlank()) return
-      startFetch(urlString, loadGeneration)
+      startFetch(urlString, fetchGeneration)
       return
     }
 
@@ -369,9 +394,11 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
     if (!hasBitmap) {
       val cachedBytes = rawBytes
       if (cachedBytes != null) {
-        startDecode(cachedBytes, urlString, ++loadGeneration)
-      } else if (urlString.isNotBlank()) {
-        startFetch(urlString, ++loadGeneration)
+        if (inFlightDecodeUrl != urlString) {
+          startDecode(cachedBytes, urlString, ++decodeGeneration)
+        }
+      } else if (urlString.isNotBlank() && inFlightFetchUrl != urlString) {
+        startFetch(urlString, ++fetchGeneration)
       }
     }
   }
@@ -403,6 +430,7 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
   }
 
   private fun startFetch(urlString: String, gen: Long) {
+    inFlightFetchUrl = urlString
     ioExecutor.execute {
       val bytes = runCatching {
         when {
@@ -429,25 +457,27 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
         }
       }.getOrNull()
       mainHandler.post {
-        if (loadGeneration != gen || currentUrl != urlString) return@post
+        if (fetchGeneration != gen || currentUrl != urlString) return@post
+        inFlightFetchUrl = null
         rawBytes = bytes
-        if (bytes != null && shouldDecode) {
-          startDecode(bytes, urlString, gen)
+        if (bytes != null && shouldDecode && !hasBitmap && inFlightDecodeUrl != urlString) {
+          startDecode(bytes, urlString, ++decodeGeneration)
         }
       }
     }
   }
 
   private fun startDecode(bytes: ByteArray, urlString: String, gen: Long) {
+    inFlightDecodeUrl = urlString
     ioExecutor.execute {
       val bitmap = runCatching { decodeSampledBitmap(bytes, urlString) }.getOrNull()
-      if (bitmap != null) {
-        mainHandler.post {
-          if (loadGeneration == gen && currentUrl == urlString && shouldDecode) {
-            hasBitmap = true
-            setImageBitmap(bitmap)
-            applyTransform()
-          }
+      mainHandler.post {
+        if (decodeGeneration != gen || currentUrl != urlString) return@post
+        inFlightDecodeUrl = null
+        if (bitmap != null && shouldDecode) {
+          hasBitmap = true
+          setImageBitmap(bitmap)
+          applyTransform()
         }
       }
     }

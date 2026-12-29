@@ -1,3 +1,6 @@
+import { RegistryProvider } from "@effect/atom-react";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { lazy, Suspense, useState } from "react";
 import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -7,6 +10,7 @@ import "~/index.css";
 import { act, render } from "../../../test/render";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { isMacPlatform } from "~/lib/utils";
+import { assetEnvironment } from "~/state/assets";
 import { PortalContainerContext } from "../ui/portal-container";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import { ZoomableImage } from "./ZoomableImage";
@@ -508,5 +512,43 @@ describe("ExpandedImageDialog", () => {
     });
     expect(onIndexChange).toHaveBeenCalledTimes(1);
     await expect.element(page.getByText("two.png (2/3)")).toBeVisible();
+  });
+
+  it("announces lazy image loading with role=status instead of role=alert", async () => {
+    const environmentId = EnvironmentId.make("env-loading-test");
+    const resource = {
+      _tag: "attachment" as const,
+      attachmentId: "att-loading-test",
+    };
+    const assetAtom = assetEnvironment.createUrl({ environmentId, input: { resource } });
+    await using _screen = await render(
+      <RegistryProvider initialValues={[[assetAtom, AsyncResult.initial(true)]]}>
+        <ExpandedImageDialog
+          preview={{
+            images: [
+              {
+                src: null,
+                name: "pending.png",
+                mimeType: "image/png",
+                actionsSource: {
+                  kind: "image",
+                  name: "pending.png",
+                  src: null,
+                  asset: { environmentId, resource },
+                },
+              },
+            ],
+            index: 0,
+          }}
+          onClose={vi.fn()}
+        />
+      </RegistryProvider>,
+      { router: false },
+    );
+
+    const status = page.getByRole("status");
+    await expect.element(status).toBeVisible();
+    await expect.element(status).toHaveTextContent("Loading image…");
+    expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 });

@@ -33,7 +33,7 @@ function SiblingImageUrlResolver(props: {
   readonly threadId: ThreadId | null;
   readonly siblingPath: string;
   readonly previewRevision: number;
-  readonly onResolved: (path: string, uri: string | null) => void;
+  readonly onResolved: (path: string, uri: string | null, revision: number) => void;
 }) {
   const { cwd, siblingPath, threadId, previewRevision, onResolved } = props;
   const resource = useMemo(
@@ -50,8 +50,8 @@ function SiblingImageUrlResolver(props: {
   const uri = state._tag === "Success" ? withRevisionParam(state.url, previewRevision) : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the sliding-window sibling URL into the parent gallery map
   useEffect(() => {
-    onResolved(siblingPath, uri);
-  }, [onResolved, siblingPath, uri]);
+    onResolved(siblingPath, uri, previewRevision);
+  }, [onResolved, previewRevision, siblingPath, uri]);
   return null;
 }
 
@@ -75,7 +75,15 @@ export function WorkspaceFileImagePreview(props: {
   const bottomInset = useUnadjustedBottomInset();
   const galleryId = useId();
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
-  const [resolvedByPath, setResolvedByPath] = useState<Readonly<Record<string, string>>>({});
+  const [resolvedState, setResolvedState] = useState<{
+    readonly revision: number;
+    readonly byPath: Readonly<Record<string, string>>;
+  }>({ revision: props.previewRevision, byPath: {} });
+  if (resolvedState.revision !== props.previewRevision) {
+    setResolvedState({ revision: props.previewRevision, byPath: {} });
+  }
+  const resolvedByPath =
+    resolvedState.revision === props.previewRevision ? resolvedState.byPath : {};
   const mediaActions = useMediaActions(props.actionsSource);
 
   const siblings = useMemo<ReadonlyArray<SiblingFileItem>>(
@@ -88,28 +96,29 @@ export function WorkspaceFileImagePreview(props: {
   const activeIndex = Math.max(0, Math.min(siblings.length - 1, props.activeIndex));
   const activeSibling = siblings[activeIndex]!;
 
-  const handleResolved = useCallback((path: string, uri: string | null) => {
-    setResolvedByPath((current) => {
+  const handleResolved = useCallback((path: string, uri: string | null, revision: number) => {
+    setResolvedState((current) => {
+      const base = current.revision === revision ? current.byPath : {};
       if (uri === null) {
-        if (!(path in current)) return current;
-        const next = { ...current };
+        if (!(path in base)) {
+          return current.revision === revision ? current : { revision, byPath: {} };
+        }
+        const next = { ...base };
         delete next[path];
-        return next;
+        return { revision, byPath: next };
       }
-      if (current[path] === uri) return current;
-      return { ...current, [path]: uri };
+      if (current.revision === revision && base[path] === uri) return current;
+      return { revision, byPath: { ...base, [path]: uri } };
     });
   }, []);
 
-  // Mint/subscribe ONLY within ±2 of activeIndex (excluding activeIndex, which already has `props.uri`).
-  const prefetchIndices = useMemo(
-    () => windowedIndices(activeIndex, siblings.length, 2).filter((index) => index !== activeIndex),
+  // Mint/subscribe across the full ±2 window (including activeIndex) so swiping away from a page
+  // never drops its URL to "" for a render and triggers native eviction/re-fetch.
+  const windowIndices = useMemo(
+    () => windowedIndices(activeIndex, siblings.length, 2),
     [activeIndex, siblings.length],
   );
-  const windowSet = useMemo(
-    () => new Set(windowedIndices(activeIndex, siblings.length, 2)),
-    [activeIndex, siblings.length],
-  );
+  const windowSet = useMemo(() => new Set(windowIndices), [windowIndices]);
 
   const sourceIdentifiers = useMemo(
     () => siblings.map((sibling) => `${galleryId}:${sibling.path}`),
@@ -120,7 +129,7 @@ export function WorkspaceFileImagePreview(props: {
     () =>
       siblings.map((sibling, index) => {
         if (!windowSet.has(index)) return "";
-        if (index === activeIndex) return props.uri ?? "";
+        if (index === activeIndex) return props.uri ?? resolvedByPath[sibling.path] ?? "";
         return resolvedByPath[sibling.path] ?? "";
       }),
     [activeIndex, props.uri, resolvedByPath, siblings, windowSet],
@@ -141,7 +150,9 @@ export function WorkspaceFileImagePreview(props: {
         draftCwd: props.threadId === null ? props.cwd : null,
       });
       const resolvedUrl =
-        index === activeIndex ? props.uri : (resolvedByPath[sibling.path] ?? null);
+        index === activeIndex
+          ? (props.uri ?? resolvedByPath[sibling.path] ?? null)
+          : (resolvedByPath[sibling.path] ?? null);
       const itemActionsSource: MediaActionsSource | undefined =
         index === activeIndex
           ? props.actionsSource
@@ -211,7 +222,7 @@ export function WorkspaceFileImagePreview(props: {
       className="relative flex-1 bg-subtle"
       style={{ marginTop: barOverlap, paddingBottom: bottomInset }}
     >
-      {prefetchIndices.map((index) => {
+      {windowIndices.map((index) => {
         const sibling = siblings[index];
         if (!sibling) return null;
         return (
@@ -227,17 +238,15 @@ export function WorkspaceFileImagePreview(props: {
         );
       })}
       <MediaActionsMenu media={mediaActions} style={{ flex: 1 }}>
-        <View className="flex-1">
-          <T3ImageGallery
-            urls={urls}
-            names={names}
-            sourceIdentifiers={sourceIdentifiers}
-            selectedIndex={activeIndex}
-            onPageChange={props.onSelectIndex}
-            onTapPage={handleOpenFullscreen}
-            style={{ flex: 1 }}
-          />
-        </View>
+        <T3ImageGallery
+          urls={urls}
+          names={names}
+          sourceIdentifiers={sourceIdentifiers}
+          selectedIndex={activeIndex}
+          onPageChange={props.onSelectIndex}
+          onTapPage={handleOpenFullscreen}
+          style={{ flex: 1 }}
+        />
       </MediaActionsMenu>
       {siblings.length > 1 && props.previewFailure !== null ? (
         <View

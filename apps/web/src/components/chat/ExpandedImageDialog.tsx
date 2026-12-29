@@ -513,9 +513,9 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 />
               ) : null
             ) : imageLoading ? (
-              <ExpandedMediaFailure>
+              <div role="status" className={EXPANDED_MEDIA_STATE_CLASS_NAME}>
                 <p>{gt`Loading image…`}</p>
-              </ExpandedMediaFailure>
+              </div>
             ) : resolvedImageSrc === null || failedImageSrc === resolvedImageSrc ? (
               <ExpandedMediaFailure>
                 <p>

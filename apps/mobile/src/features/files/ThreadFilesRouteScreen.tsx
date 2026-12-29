@@ -11,6 +11,7 @@ import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/files
 import { environmentSession } from "../../state/session";
 import {
   StackActions,
+  useIsFocused,
   useNavigation,
   usePreventRemove,
   type StaticScreenProps,
@@ -795,10 +796,10 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       : canPreview
         ? activeMode
         : "source";
+  const isFocused = useIsFocused();
   const siblingQuery =
     isRasterImageFile &&
     resolvedActiveMode === "preview" &&
-    !metadataPending &&
     directoryPath === null &&
     cwd !== null &&
     relativePath !== null
@@ -819,9 +820,14 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             includeSvg: false,
             hostDirectory: siblingQuery.isHostPath ? siblingQuery.parentDir : null,
           })
-        : { items: [], index: 0 },
+        : { items: [], index: 0, matchedInEntries: false },
     [relativePath, siblingEntriesQuery.data?.entries, siblingQuery],
   );
+  // Once the active folder listing confirms this sibling is a file, swiping to it must not
+  // fall back to the metadata LoadingScreen (which would unmount the inline pager and close fullscreen).
+  const isKnownSiblingImageFile =
+    siblingQuery !== null && siblingEntriesQuery.isSuccess && siblingImages.matchedInEntries;
+  const blockingMetadataPending = metadataPending && !isKnownSiblingImageFile;
   // Keep the horizontal image pager mounted across swipes within the same folder.
   const contentKey =
     siblingQuery !== null
@@ -843,6 +849,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     } as never);
   };
   const canKeyboardPageImages =
+    isFocused &&
     siblingQuery !== null &&
     siblingImages.items.length > 1 &&
     fullScreenPreview === null &&
@@ -887,7 +894,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     revision: `${fileData?.byteLength ?? 0}:${fileRefreshCount}`,
   });
   const assetPreviewPath =
-    !metadataPending &&
+    !blockingMetadataPending &&
     directoryPath === null &&
     (isBrowserFile || isPdf || isImageFile || isVideoFile || isAudioFile || isEpubFile)
       ? relativePath
@@ -1299,7 +1306,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     );
   }
 
-  if (metadataPending) {
+  if (blockingMetadataPending) {
     return withInspector(
       <LoadingScreen message={gt`Opening file...`} messagePlacement="above-spinner" />,
     );

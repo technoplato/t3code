@@ -8,13 +8,14 @@ import {
   PlusIcon,
   ScanIcon,
 } from "lucide-react";
+import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "~/components/chat/composerFocusRedirect";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import type { ExpandedImageItem } from "~/components/chat/ExpandedImagePreview";
 import { Spinner } from "~/components/ui/spinner";
 import { isContextMenuOpen } from "~/contextMenuFallback";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { observeResize } from "~/lib/observeResize";
-import { useOwnerWindow } from "~/lib/ownerWindow";
+import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { useNativeMediaDrag } from "~/useNativeMediaDrag";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
@@ -31,8 +32,35 @@ export interface SiblingImageNavigation {
   readonly expandedItems: readonly ExpandedImageItem[];
 }
 
-function isEditableOrTreeTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
+const BLOCKED_KEYBOARD_TARGET_SELECTOR = [
+  "input",
+  "textarea",
+  "select",
+  '[contenteditable="true"]',
+  '[contenteditable=""]',
+  '[contenteditable="plaintext-only"]',
+  '[role="textbox"]',
+  '[role="combobox"]',
+  '[role="searchbox"]',
+  '[role="tab"]',
+  '[role="tablist"]',
+  '[role="tree"]',
+  '[role="treeitem"]',
+  '[role="slider"]',
+  '[role="radio"]',
+  '[role="spinbutton"]',
+  '[role="menuitem"]',
+  '[role="option"]',
+  "[data-file-browser-panel]",
+  ".cm-editor",
+  ".monaco-editor",
+  ".xterm",
+].join(", ");
+
+const OPEN_FLOATING_LAYER_SELECTOR = `${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR}, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]`;
+
+function isBlockedKeyboardTarget(target: EventTarget | null): boolean {
+  if (!isElementOfAnyWindow(target)) return false;
   if (
     target instanceof HTMLInputElement ||
     target instanceof HTMLTextAreaElement ||
@@ -41,11 +69,27 @@ function isEditableOrTreeTarget(target: EventTarget | null): boolean {
   ) {
     return true;
   }
-  return Boolean(
-    target.closest(
-      'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="textbox"], [role="combobox"], [role="searchbox"], [data-file-browser-panel], .cm-editor',
-    ),
-  );
+  return Boolean(target.closest(BLOCKED_KEYBOARD_TARGET_SELECTOR));
+}
+
+function hasForeignOpenFloatingLayer(doc: Document, root: Element): boolean {
+  for (const layer of doc.querySelectorAll(OPEN_FLOATING_LAYER_SELECTOR)) {
+    if (layer.getClientRects().length === 0) continue;
+    const role = layer.getAttribute("role");
+    if (role === "menu" || role === "listbox") return true;
+    if (!layer.contains(root)) return true;
+  }
+  return false;
+}
+
+function isFocusInOtherPane(target: EventTarget | null, root: Element, doc: Document): boolean {
+  if (!isElementOfAnyWindow(target)) return false;
+  if (target === doc.body || target === doc.documentElement) return false;
+  if (root.contains(target)) return false;
+  const rootArea = root.closest("[data-workspace-area]");
+  const targetArea = target.closest("[data-workspace-area]");
+  if (targetArea !== null && targetArea !== rootArea) return true;
+  return target.closest('[data-slot="sidebar"], [data-side-chat-pane], nav, aside') !== null;
 }
 
 export default function PreviewImageContent(props: {
@@ -173,17 +217,20 @@ export default function PreviewImageContent(props: {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     const root = rootRef.current;
     if (!root || root.getClientRects().length === 0) return;
-    const target = event.target ?? ownerWindow.document.activeElement;
-    if (isEditableOrTreeTarget(target)) return;
-    if (target instanceof Element) {
-      const overlay = target.closest(
-        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
-      );
-      if (overlay) {
-        const role = overlay.getAttribute("role");
-        if (role === "menu" || role === "listbox" || !overlay.contains(root)) return;
-      }
+    if (root.closest("[inert]")) return;
+    if (ownerWindow.getComputedStyle(root).visibility === "hidden") return;
+
+    const doc = ownerWindow.document;
+    const activeElement = doc.activeElement;
+    if (isBlockedKeyboardTarget(event.target) || isBlockedKeyboardTarget(activeElement)) return;
+    if (hasForeignOpenFloatingLayer(doc, root)) return;
+    if (
+      isFocusInOtherPane(event.target, root, doc) ||
+      isFocusInOtherPane(activeElement, root, doc)
+    ) {
+      return;
     }
+
     // Preserve horizontal arrow scrolling whenever the image is zoomed wider than its viewport.
     const scroller = ref.current;
     if (scroller && scroller.scrollWidth > scroller.clientWidth + 1) return;
@@ -215,31 +262,26 @@ export default function PreviewImageContent(props: {
   const expandedItems: ExpandedImageItem[] =
     siblingNav && siblingNav.expandedItems.length > 0
       ? siblingNav.expandedItems.map((item, index) =>
-          index === siblingNav.index && natural.src
+          index === siblingNav.index && natural.src && item.actionsSource
             ? {
                 ...item,
-                src: natural.src,
-                ...(item.actionsSource
-                  ? {
-                      actionsSource: {
-                        ...item.actionsSource,
-                        copyImageSrc: natural.src,
-                      },
-                    }
-                  : {}),
+                actionsSource: {
+                  ...item.actionsSource,
+                  copyImageSrc: natural.src,
+                },
               }
             : item,
         )
       : [
           {
-            src: natural.src,
+            src: props.src,
             name: props.name,
             ...(props.mimeType ? { mimeType: props.mimeType } : {}),
             actionsSource: {
               kind: "image",
               name: props.name,
               src: props.src,
-              copyImageSrc: natural.src,
+              ...(natural.src ? { copyImageSrc: natural.src } : {}),
             },
           },
         ];

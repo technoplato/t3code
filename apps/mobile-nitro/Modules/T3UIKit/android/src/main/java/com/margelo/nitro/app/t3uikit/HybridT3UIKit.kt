@@ -1788,7 +1788,8 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     private fun hardwareCommandFor(event: KeyEvent): String? {
       if (!event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed && !event.isShiftPressed) {
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-          val focused = runCatching { AndroidHost.activity }.getOrNull()?.currentFocus
+          val focused =
+            activeSheet?.currentFocus ?: runCatching { AndroidHost.activity }.getOrNull()?.currentFocus
           if (focused is EditText) return null
           return if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) "previousImage" else "nextImage"
         }

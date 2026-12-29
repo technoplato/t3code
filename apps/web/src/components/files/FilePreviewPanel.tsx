@@ -1730,6 +1730,22 @@ function FilePreviewPanelContent({
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
+  // Sibling image paging keeps the explorer tree synced without stealing focus from arrow-key paging.
+  const [silentReveal, setSilentReveal] = useState<{
+    readonly path: string | null;
+    readonly maxRevealId: number;
+  } | null>(null);
+  const handleOpenSiblingImage = (nextPath: string, tabMode?: FileTabMode) => {
+    setSilentReveal({
+      path: resolveFilePreviewPath(nextPath, cwd),
+      maxRevealId: revealRequestId + 1,
+    });
+    onOpenFile(nextPath, tabMode);
+  };
+  const handleOpenFileWithFocus = (nextPath: string, tabMode?: FileTabMode) => {
+    setSilentReveal(null);
+    onOpenFile(nextPath, tabMode);
+  };
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
@@ -2121,7 +2137,7 @@ function FilePreviewPanelContent({
                 cwd={cwd}
                 environmentId={environmentId}
                 onNavigateFolder={navigateToFolder}
-                onOpenFile={onOpenFile}
+                onOpenFile={handleOpenFileWithFocus}
                 projectName={projectName}
                 relativePath={breadcrumbPath}
                 trail={breadcrumbTrail}
@@ -2413,7 +2429,7 @@ function FilePreviewPanelContent({
               alt={relativePath}
               workspaceMutationId={workspaceMutationId}
               refreshRevision={fileRefreshRevision}
-              onOpenFile={onOpenFile}
+              onOpenFile={handleOpenSiblingImage}
             />
           ) : relativePath && renderBrowserFile && absolutePath ? (
             <WorkspaceBrowserPreview
@@ -2587,8 +2603,14 @@ function FilePreviewPanelContent({
                     : trailChildOf(hostFolderPath, breadcrumbTrail ?? hostFolderPath)
                 }
                 selectedPathRevealId={revealRequestId}
-                onOpenFile={onOpenFile}
+                focusSelectedOnReveal={
+                  silentReveal === null ||
+                  silentReveal.path !== relativePath ||
+                  revealRequestId > silentReveal.maxRevealId
+                }
+                onOpenFile={handleOpenFileWithFocus}
                 onOpenFilePreview={(path) => {
+                  setSilentReveal(null);
                   setRenderMarkdownPreferred(true);
                   onOpenFile(path);
                 }}
