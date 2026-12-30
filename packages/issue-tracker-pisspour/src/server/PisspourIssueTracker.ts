@@ -7,6 +7,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import type {
   IssueActor,
   IssueCapabilities,
@@ -15,7 +16,7 @@ import type {
   IssueState,
   IssueTrackerScope,
   IssueViewerPermissions,
-  StandaloneIssueTrackerDescriptor,
+  LocalIssueTrackerDescriptor,
 } from "@t3tools/contracts/issue";
 import {
   IssueTrackerError,
@@ -26,7 +27,7 @@ import {
 import { PISSPOUR_HOST, PISSPOUR_KIND, parsePisspourIssueUrl } from "../shared/issueUrl.ts";
 import * as PisspourCli from "./PisspourCli.ts";
 
-const DESCRIPTOR: StandaloneIssueTrackerDescriptor = {
+const DESCRIPTOR: LocalIssueTrackerDescriptor = {
   tracker: PISSPOUR_KIND,
   displayName: "Pisspour",
   host: PISSPOUR_HOST,
@@ -80,8 +81,13 @@ function parseIssueKey(key: string): string | null {
   return /^[1-9][0-9]*$/.test(normalized) ? normalized : null;
 }
 
+const EPOCH_ISO = DateTime.formatIso(DateTime.makeUnsafe(0));
+
 function toIso(ms: number): string {
-  return DateTime.formatIso(DateTime.makeUnsafe(Number.isFinite(ms) ? ms : 0));
+  return Option.match(DateTime.make(ms), {
+    onNone: () => EPOCH_ISO,
+    onSome: DateTime.formatIso,
+  });
 }
 
 export function toPisspourState(status: string): IssueState {
@@ -214,6 +220,10 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PisspourCli.P
       getViewer: () => Cache.get(probeCache, "probe").pipe(Effect.map((probed) => probed.account)),
 
       listIssues: Effect.fn("PisspourIssueTracker.listIssues")(function* (input) {
+        // Pisspour brief listings carry no per-user mention identities; avoid returning unfiltered rows.
+        if (input.involvement === "mentioned") {
+          return { items: [], nextCursor: null };
+        }
         const hasClientFilters =
           input.state !== "all" ||
           input.involvement !== "all" ||
@@ -252,6 +262,11 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PisspourCli.P
             if (input.involvement === "assigned") {
               const viewer = input.viewer.toLowerCase();
               if (!item.assignees.some((actor) => actor.login.toLowerCase() === viewer)) {
+                return false;
+              }
+            } else if (input.involvement === "authored") {
+              const viewer = input.viewer.toLowerCase();
+              if (item.author?.login.toLowerCase() !== viewer) {
                 return false;
               }
             }

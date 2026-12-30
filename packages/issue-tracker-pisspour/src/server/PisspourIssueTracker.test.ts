@@ -295,72 +295,136 @@ describe("PisspourIssueTracker", () => {
     );
   });
 
-  it.effect("caches probeCredential and filters listIssues by state, product, and query", () => {
-    let versionCalls = 0;
-    const listArgs: Array<ReadonlyArray<string>> = [];
-    const hostLayer = makeFakeHost((input) => {
-      if (input.args[0] === "version") {
-        versionCalls += 1;
+  it.effect(
+    "caches probeCredential, binds equals-attached flags, and filters listIssues cleanly",
+    () => {
+      let versionCalls = 0;
+      const listCalls: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly outputMode: string | undefined;
+      }> = [];
+      const hostLayer = makeFakeHost((input) => {
+        if (input.args[0] === "version") {
+          versionCalls += 1;
+          return Effect.succeed({
+            exitCode: ChildProcessSpawner.ExitCode(0),
+            stdout: "1.33.0: commit abcdef\n",
+            stderr: "",
+            stdoutTruncated: false,
+            stderrTruncated: false,
+          });
+        }
+        listCalls.push({ args: input.args, outputMode: input.outputMode });
         return Effect.succeed({
           exitCode: ChildProcessSpawner.ExitCode(0),
-          stdout: "1.33.0: commit abcdef\n",
+          stdout: JSON.stringify([
+            SAMPLE_ISSUE,
+            {
+              ...SAMPLE_ISSUE,
+              id: "4749",
+              status: "Verified",
+              createdAtMs: 1e20,
+              updatedAtMs: 1798659000000,
+            },
+          ]),
           stderr: "",
           stdoutTruncated: false,
           stderrTruncated: false,
         });
-      }
-      listArgs.push(input.args);
-      return Effect.succeed({
-        exitCode: ChildProcessSpawner.ExitCode(0),
-        stdout: JSON.stringify([
-          SAMPLE_ISSUE,
-          { ...SAMPLE_ISSUE, id: "4749", status: "Verified", updatedAtMs: 1798659000000 },
-        ]),
-        stderr: "",
-        stdoutTruncated: false,
-        stderrTruncated: false,
       });
-    });
 
-    return Effect.gen(function* () {
-      const tracker = yield* PisspourDriver.make;
-      const first = yield* tracker.probeCredential({ token: "", fields: {} });
-      const second = yield* tracker.probeCredential({ token: "", fields: {} });
-      expect(first).toEqual({
-        account: "issues CLI 1.33.0",
-        workspace: PISSPOUR_HOST,
-        scopes: [{ key: "issues", name: "All issues" }],
-      });
-      expect(second).toEqual(first);
-      expect(versionCalls).toBe(1);
+      return Effect.gen(function* () {
+        const tracker = yield* PisspourDriver.make;
+        const first = yield* tracker.probeCredential({ token: "", fields: {} });
+        const second = yield* tracker.probeCredential({ token: "", fields: {} });
+        expect(first).toEqual({
+          account: "issues CLI 1.33.0",
+          workspace: PISSPOUR_HOST,
+          scopes: [{ key: "issues", name: "All issues" }],
+        });
+        expect(second).toEqual(first);
+        expect(versionCalls).toBe(1);
 
-      const page = yield* tracker.listIssues({
-        cwd: "/w/project",
-        host: PISSPOUR_HOST,
-        scope: "scribe",
-        involvement: "all",
-        state: "open",
-        limit: 10,
-        query: "pisspour",
-        sort: "updated",
-      });
-      expect(listArgs[0]).toEqual([
-        "list",
-        "--json",
-        "--brief",
-        "--product",
-        "scribe",
-        "--search",
-        "pisspour",
-        "--limit",
-        "200",
-      ]);
-      expect(page.items.map((item) => item.key)).toEqual(["4771"]);
-      expect(page.nextCursor).toBeNull();
-    }).pipe(
-      Effect.provide(Layer.mergeAll(hostLayer, NodeServices.layer)),
-      Effect.provideService(HostProcess.Environment, { PATH: "" }),
-      Effect.provideService(HostProcess.HomeDirectory, "/nonexistent-home"),
-    );
-  });
+        // Leading-dash query/product stay attached with `=` so Effect CLI cannot parse them as flags.
+        const page = yield* tracker.listIssues({
+          cwd: "/w/project",
+          host: PISSPOUR_HOST,
+          scope: "-scribe",
+          involvement: "all",
+          state: "open",
+          limit: 10,
+          query: "--help",
+          sort: "updated",
+        });
+        expect(listCalls[0]).toEqual({
+          args: [
+            "list",
+            "--json",
+            "--brief",
+            "--product=-scribe",
+            "--search=--help",
+            "--limit=200",
+          ],
+          outputMode: "error",
+        });
+        expect(page.items.map((item) => item.key)).toEqual(["4771"]);
+        expect(page.nextCursor).toBeNull();
+
+        // Out-of-range finite timestamps degrade cleanly to epoch ISO instead of throwing.
+        const closed = yield* tracker.listIssues({
+          cwd: "/w/project",
+          host: PISSPOUR_HOST,
+          scope: "issues",
+          involvement: "all",
+          state: "closed",
+          limit: 10,
+          sort: "updated",
+        });
+        expect(closed.items[0]?.createdAt).toBe("1970-01-01T00:00:00.000Z");
+
+        // Involvement filters never silently return unrelated rows.
+        const authoredMatch = yield* tracker.listIssues({
+          cwd: "/w/project",
+          host: PISSPOUR_HOST,
+          scope: "issues",
+          involvement: "authored",
+          viewer: "claude-code",
+          state: "all",
+          limit: 10,
+          sort: "updated",
+        });
+        expect(authoredMatch.items.map((item) => item.key)).toEqual(["4749", "4771"]);
+
+        const authoredMiss = yield* tracker.listIssues({
+          cwd: "/w/project",
+          host: PISSPOUR_HOST,
+          scope: "issues",
+          involvement: "authored",
+          viewer: "someone-else",
+          state: "all",
+          limit: 10,
+          sort: "updated",
+        });
+        expect(authoredMiss.items).toEqual([]);
+
+        const beforeMentioned = listCalls.length;
+        const mentioned = yield* tracker.listIssues({
+          cwd: "/w/project",
+          host: PISSPOUR_HOST,
+          scope: "issues",
+          involvement: "mentioned",
+          viewer: "claude-code",
+          state: "all",
+          limit: 10,
+          sort: "updated",
+        });
+        expect(mentioned).toEqual({ items: [], nextCursor: null });
+        expect(listCalls.length).toBe(beforeMentioned);
+      }).pipe(
+        Effect.provide(Layer.mergeAll(hostLayer, NodeServices.layer)),
+        Effect.provideService(HostProcess.Environment, { PATH: "" }),
+        Effect.provideService(HostProcess.HomeDirectory, "/nonexistent-home"),
+      );
+    },
+  );
 });

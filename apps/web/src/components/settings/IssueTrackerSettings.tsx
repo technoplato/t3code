@@ -6,6 +6,7 @@ import {
   issueTrackerBindingFor,
   issueTrackerBindings,
   issueTrackerConnectFailure,
+  issueTrackerList,
   issueTrackerScopeOptions,
   issueTrackerSummary,
 } from "@t3tools/client-runtime/state/issue-trackers";
@@ -14,7 +15,10 @@ import { T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ExternalLinkIcon, PlusIcon, XIcon } from "lucide-react";
 import { useState, type ElementType } from "react";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { IssueTrackerConnection, IssueTrackerConnectionList } from "@t3tools/contracts/issue";
+import type {
+  AnyIssueTrackerConnection,
+  IssueTrackerConnectionList,
+} from "@t3tools/contracts/issue";
 
 import { useEnvironmentQuery } from "../../state/query";
 import { issueTrackerEnvironment } from "../../state/issueTrackers";
@@ -57,7 +61,7 @@ export function IssueTrackerSettings({ environmentId }: { readonly environmentId
   );
   const canAddAccounts =
     useServerConfigs().get(environmentId)?.environment.capabilities.issueTrackerAccounts === true;
-  const trackers = query.data?.trackers ?? [];
+  const trackers = issueTrackerList(query.data);
   const accounts = query.data?.accounts ?? [];
   if (query.data === null && query.isPending) {
     return (
@@ -118,7 +122,7 @@ function TrackerRow({
   canAddAccount,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly tracker: IssueTrackerConnection;
+  readonly tracker: AnyIssueTrackerConnection;
   readonly bindings: IssueTrackerConnectionList["bindings"];
   readonly refreshing: boolean;
   readonly refreshFailed: boolean;
@@ -337,7 +341,7 @@ function ProjectBindings({
   refreshFailed,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly tracker: IssueTrackerConnection;
+  readonly tracker: AnyIssueTrackerConnection;
   readonly bindings: IssueTrackerConnectionList["bindings"];
   readonly refreshing: boolean;
   readonly refreshFailed: boolean;
@@ -442,7 +446,7 @@ function CredentialFieldRows({
   values,
   onChange,
 }: {
-  readonly tracker: IssueTrackerConnection;
+  readonly tracker: AnyIssueTrackerConnection;
   readonly inputId: string;
   readonly values: Readonly<Record<string, string>>;
   readonly onChange: (values: Readonly<Record<string, string>>) => void;
@@ -473,7 +477,7 @@ function AddAccountRow({
   failure,
   onAdd,
 }: {
-  readonly tracker: IssueTrackerConnection;
+  readonly tracker: AnyIssueTrackerConnection;
   readonly failure: string | null;
   readonly onAdd: (token: string, values: Readonly<Record<string, string>>) => Promise<boolean>;
 }) {

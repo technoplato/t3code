@@ -20,6 +20,9 @@ import {
   type IssueTrackerConnectInput,
   type IssueTrackerConnection,
   type IssueTrackerConnectionList,
+  type LocalIssueTrackerConnection,
+  type LocalIssueTrackerDescriptor,
+  type StandaloneIssueTrackerDescriptor,
 } from "@t3tools/contracts/issue";
 import {
   isStandaloneIssueTracker,
@@ -94,8 +97,19 @@ const make = Effect.gen(function* () {
   const accountFields = (accountId: IssueTrackerAccountId | null) =>
     accountId === null ? {} : { accountId };
 
+  type CredentialTrackerApi = StandaloneIssueTrackerApi & {
+    readonly standalone: StandaloneIssueTrackerDescriptor;
+  };
+  type LocalTrackerApi = StandaloneIssueTrackerApi & {
+    readonly standalone: LocalIssueTrackerDescriptor;
+  };
+  const isLocalTracker = (api: StandaloneIssueTrackerApi): api is LocalTrackerApi =>
+    api.standalone.credential === null;
+  const isCredentialTracker = (api: StandaloneIssueTrackerApi): api is CredentialTrackerApi =>
+    api.standalone.credential !== null;
+
   const disconnected = (
-    api: StandaloneIssueTrackerApi,
+    api: CredentialTrackerApi,
     accountId: IssueTrackerAccountId | null,
   ): IssueTrackerConnection => ({
     ...api.standalone,
@@ -125,7 +139,7 @@ const make = Effect.gen(function* () {
 
   /** The tracker's view of a stored credential; a refusal is status, not a failure. */
   const status = (
-    api: StandaloneIssueTrackerApi,
+    api: CredentialTrackerApi,
     accountId: IssueTrackerAccountId | null,
     credential: IssueTrackerCredential,
   ) =>
@@ -153,32 +167,29 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const current = (api: StandaloneIssueTrackerApi, accountId: IssueTrackerAccountId | null) => {
-    // Local CLI-backed trackers need no stored secret; probe the CLI directly (cached by the driver).
-    if (api.standalone.credential === null) {
-      return api.probeCredential({ token: "", fields: {} }).pipe(
-        Effect.map((probe): IssueTrackerConnection => ({
+  const currentLocal = (api: LocalTrackerApi) =>
+    api.probeCredential({ token: "", fields: {} }).pipe(
+      Effect.map((probe): LocalIssueTrackerConnection => ({
+        ...api.standalone,
+        connected: true,
+        account: probe.account,
+        detail: null,
+        ...(probe.workspace === undefined ? {} : { workspace: probe.workspace }),
+        scopes: probe.scopes,
+      })),
+      Effect.catch((error) =>
+        Effect.succeed<LocalIssueTrackerConnection>({
           ...api.standalone,
-          ...accountFields(accountId),
-          connected: true,
-          account: probe.account,
-          detail: null,
-          ...(probe.workspace === undefined ? {} : { workspace: probe.workspace }),
-          scopes: probe.scopes,
-        })),
-        Effect.catch((error) =>
-          Effect.succeed<IssueTrackerConnection>({
-            ...api.standalone,
-            ...accountFields(accountId),
-            connected: false,
-            account: null,
-            detail: IssueService.trackerDetail(error),
-            scopes: [],
-          }),
-        ),
-      );
-    }
-    return secrets.get(issueTrackerSecretName(api.kind, accountId)).pipe(
+          connected: false,
+          account: null,
+          detail: IssueService.trackerDetail(error),
+          scopes: [],
+        }),
+      ),
+    );
+
+  const current = (api: CredentialTrackerApi, accountId: IssueTrackerAccountId | null) =>
+    secrets.get(issueTrackerSecretName(api.kind, accountId)).pipe(
       Effect.mapError(secretFailure(api.kind, "The stored credential could not be read.")),
       Effect.flatMap((stored) =>
         Option.isNone(stored)
@@ -186,47 +197,55 @@ const make = Effect.gen(function* () {
           : status(api, accountId, decodeIssueTrackerCredential(stored.value)),
       ),
     );
-  };
 
   const list: IssueTrackerConnections["Service"]["list"] = Effect.all({
-    trackers: registry.standalone.pipe(
-      Effect.flatMap((trackers) =>
-        Effect.forEach(trackers, (api) => current(api, null), { concurrency: 4 }),
-      ),
-    ),
+    standalone: registry.standalone,
     accounts: bindings.listAccounts.pipe(
       Effect.mapError(secretFailure(anyTracker, "The saved accounts could not be read.")),
-      Effect.flatMap((accounts) =>
-        registry.standalone.pipe(
-          Effect.flatMap((standalone) =>
-            Effect.forEach(
-              accounts.flatMap((account) => {
-                const api = standalone.find((tracker) => tracker.kind === account.tracker);
-                return api === undefined ? [] : [{ api, accountId: account.accountId }];
-              }),
-              ({ api, accountId }) => current(api, accountId),
-              { concurrency: 4 },
-            ),
-          ),
-        ),
-      ),
     ),
     bindings: bindings.list().pipe(
       // No single tracker is at fault; the first registered one carries the report.
       Effect.mapError(secretFailure(anyTracker, "The project bindings could not be read.")),
     ),
   }).pipe(
-    Effect.map(({ trackers, accounts, bindings: bound }) => {
-      const all = [...bound];
-      return {
-        trackers,
-        accounts,
-        bindings: Object.fromEntries(all.filter(([, binding]) => binding.accountId === undefined)),
-        accountBindings: Object.fromEntries(
-          all.filter(([, binding]) => binding.accountId !== undefined),
+    Effect.flatMap(({ standalone, accounts: savedAccounts, bindings: bound }) =>
+      Effect.all({
+        trackers: Effect.forEach(
+          standalone.filter(isCredentialTracker),
+          (api) => current(api, null),
+          { concurrency: 4 },
         ),
-      };
-    }),
+        localTrackers: Effect.forEach(standalone.filter(isLocalTracker), currentLocal, {
+          concurrency: 4,
+        }),
+        accounts: Effect.forEach(
+          savedAccounts.flatMap((account) => {
+            const api = standalone.find(
+              (tracker): tracker is CredentialTrackerApi =>
+                tracker.kind === account.tracker && isCredentialTracker(tracker),
+            );
+            return api === undefined ? [] : [{ api, accountId: account.accountId }];
+          }),
+          ({ api, accountId }) => current(api, accountId),
+          { concurrency: 4 },
+        ),
+      }).pipe(
+        Effect.map(({ trackers, localTrackers, accounts }) => {
+          const all = [...bound];
+          return {
+            trackers,
+            accounts,
+            ...(localTrackers.length === 0 ? {} : { localTrackers }),
+            bindings: Object.fromEntries(
+              all.filter(([, binding]) => binding.accountId === undefined),
+            ),
+            accountBindings: Object.fromEntries(
+              all.filter(([, binding]) => binding.accountId !== undefined),
+            ),
+          };
+        }),
+      ),
+    ),
   );
 
   const isUnreadableSecretError = (error: ServerSecretStore.SecretStoreError): boolean =>
@@ -235,7 +254,7 @@ const make = Effect.gen(function* () {
     error.cause.reason._tag === "PermissionDenied";
 
   const disconnect = Effect.fn("IssueTrackerConnections.disconnect")(function* (
-    api: StandaloneIssueTrackerApi,
+    api: CredentialTrackerApi,
     accountId: IssueTrackerAccountId | null,
   ) {
     const secretName = issueTrackerSecretName(api.kind, accountId);
@@ -338,7 +357,7 @@ const make = Effect.gen(function* () {
     "IssueTrackerConnections.connect",
   )(function* (input) {
     const api = yield* requireTracker(input.tracker);
-    if (api.standalone.credential === null) {
+    if (!isCredentialTracker(api)) {
       return yield* new IssueTrackerConnectionError({
         tracker: input.tracker,
         reason: "failed",

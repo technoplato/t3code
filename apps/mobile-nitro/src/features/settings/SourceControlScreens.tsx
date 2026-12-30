@@ -7,6 +7,7 @@ import {
   issueTrackerBindingFor,
   issueTrackerBindings,
   issueTrackerConnectFailure,
+  issueTrackerList,
   issueTrackerScopeOptions,
   issueTrackerSummary,
 } from "@t3tools/client-runtime/state/issue-trackers";
@@ -24,7 +25,10 @@ import {
 } from "@t3tools/client-runtime/source-control-clients";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { IssueTrackerConnection, IssueTrackerConnectionList } from "@t3tools/contracts/issue";
+import type {
+  AnyIssueTrackerConnection,
+  IssueTrackerConnectionList,
+} from "@t3tools/contracts/issue";
 import type { SourceControlSignInPrompt } from "@t3tools/contracts/sourceControl";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -363,7 +367,7 @@ function EnvironmentTrackers(props: { readonly target: SettingsTarget }) {
   const m = useMessages();
   const { environmentId } = props.target;
   const query = useQuery(issueTrackerEnvironment.connections({ environmentId, input: {} }));
-  const trackers = (query.data?.trackers ?? []).flatMap((tracker) => [
+  const trackers = issueTrackerList(query.data).flatMap((tracker) => [
     tracker,
     ...(query.data?.accounts ?? []).filter((account) => account.tracker === tracker.tracker),
   ]);
@@ -836,7 +840,7 @@ export function IssueTrackerScreen() {
   const { environment, canWrite } = useDetailEnvironment(environmentId);
   const query = useQuery(issueTrackerEnvironment.connections({ environmentId, input: {} }));
   const canEdit = useAtomValue(issueTrackerEnvironment.connect.permissionAtom(environmentId));
-  const tracker = [...(query.data?.trackers ?? []), ...(query.data?.accounts ?? [])].find(
+  const tracker = [...issueTrackerList(query.data), ...(query.data?.accounts ?? [])].find(
     (entry) => entry.tracker === params.tracker && entry.accountId === params.accountId,
   );
   const disabled = !canWrite || !canEdit;
@@ -907,7 +911,7 @@ function IssueTrackerCredentialForm(props: {
   readonly title: string;
   readonly footer?: string;
   readonly environmentId: EnvironmentId;
-  readonly tracker: IssueTrackerConnection;
+  readonly tracker: AnyIssueTrackerConnection;
   readonly disabled: boolean;
   /** Saves the credential as a new account instead of replacing this one's. */
   readonly addAccount?: boolean;
@@ -1021,7 +1025,7 @@ const UNBOUND = "";
 /** One row per project of the environment: which of the tracker's scopes it reads, if any. */
 function IssueTrackerProjectsSection(props: {
   readonly environmentId: EnvironmentId;
-  readonly tracker: IssueTrackerConnection;
+  readonly tracker: AnyIssueTrackerConnection;
   readonly bindings: IssueTrackerConnectionList["bindings"];
   readonly refreshing: boolean;
   readonly refreshFailed: boolean;

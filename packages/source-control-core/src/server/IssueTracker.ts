@@ -5,6 +5,7 @@
 import * as Schema from "effect/Schema";
 import type * as Effect from "effect/Effect";
 import {
+  type AnyStandaloneIssueTrackerDescriptor,
   type IssueState,
   type IssueCandidates,
   type IssueCapabilities,
@@ -24,7 +25,6 @@ import {
   type IssueTrackerKind,
   type IssueTrackerScope,
   type IssueViewerPermissions,
-  type StandaloneIssueTrackerDescriptor,
   IssueTrackerKind as IssueTrackerKindSchema,
 } from "@t3tools/contracts/issue";
 import type { IssueLink } from "../shared/definition.ts";
@@ -234,7 +234,7 @@ export interface IssueTrackerCredential {
  * then only the project's root, which such a tracker ignores.
  */
 export interface StandaloneIssueTrackerApi extends IssueTrackerApi {
-  readonly standalone: StandaloneIssueTrackerDescriptor;
+  readonly standalone: AnyStandaloneIssueTrackerDescriptor;
   /** Retains the workspace identity so canonical URLs can disambiguate repeated scope keys. */
   readonly parseIssueUrl: (url: URL) => (IssueLink & { readonly workspace: string }) | null;
   /**

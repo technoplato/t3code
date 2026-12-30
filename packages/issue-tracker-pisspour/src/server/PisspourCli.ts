@@ -141,6 +141,7 @@ export const make: Effect.Effect<
         allowNonZeroExit: true,
         timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         maxOutputBytes: MAX_OUTPUT_BYTES,
+        outputMode: "error",
         concurrency: CLI_CONCURRENCY,
       })
       .pipe(
@@ -237,13 +238,13 @@ export const make: Effect.Effect<
     function* (input) {
       const args = ["list", "--json", "--brief"];
       if (input.product !== undefined && input.product !== "issues") {
-        args.push("--product", input.product);
+        args.push(`--product=${input.product}`);
       }
       if (input.query !== undefined && input.query.trim().length > 0) {
-        args.push("--search", input.query.trim());
+        args.push(`--search=${input.query.trim()}`);
       }
       if (input.limit !== undefined) {
-        args.push("--limit", String(input.limit));
+        args.push(`--limit=${input.limit}`);
       }
       const stdout = yield* runCli({
         operation: "listIssues",

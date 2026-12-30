@@ -3,8 +3,8 @@ import {
   IssueTrackerConnectionError,
   MAX_ISSUE_TRACKER_ADDITIONAL_SCOPES,
   issueTrackerBindingScopes,
+  type AnyIssueTrackerConnection,
   type IssueTrackerBindProjectInput,
-  type IssueTrackerConnection,
   type IssueTrackerConnectionList,
   type IssueTrackerProjectBinding,
 } from "@t3tools/contracts/issue";
@@ -92,6 +92,13 @@ export function issueTrackerConnectFailure(error: unknown): string | null {
   return error instanceof Error ? error.message : null;
 }
 
+/** Every standalone tracker (credential-backed and local CLI-backed) in registration order. */
+export function issueTrackerList(
+  list: IssueTrackerConnectionList | null | undefined,
+): ReadonlyArray<AnyIssueTrackerConnection> {
+  return [...(list?.trackers ?? []), ...(list?.localTrackers ?? [])];
+}
+
 /** Every project's binding, whichever account it was made with. */
 export function issueTrackerBindings(
   list: IssueTrackerConnectionList | null | undefined,
@@ -102,7 +109,7 @@ export function issueTrackerBindings(
 /** Whether a project binding reads through this account of the tracker. */
 function issueTrackerBindingIsFor(
   binding: IssueTrackerProjectBinding,
-  tracker: Pick<IssueTrackerConnection, "tracker" | "accountId">,
+  tracker: Pick<AnyIssueTrackerConnection, "tracker" | "accountId">,
 ): boolean {
   return binding.tracker === tracker.tracker && binding.accountId === tracker.accountId;
 }
@@ -112,7 +119,7 @@ function issueTrackerBindingIsFor(
  * to one of its scopes, so the line says how many are, and what to do when none is.
  */
 export function issueTrackerSummary(
-  tracker: IssueTrackerConnection,
+  tracker: AnyIssueTrackerConnection,
   bindings: IssueTrackerConnectionList["bindings"],
   resolve: M = mSource,
 ): string {
@@ -162,7 +169,7 @@ export function issueTrackerSummary(
       );
 }
 
-type TrackerAccount = Pick<IssueTrackerConnection, "tracker" | "accountId">;
+type TrackerAccount = Pick<AnyIssueTrackerConnection, "tracker" | "accountId">;
 
 export function boundIssueTrackerScopes(
   tracker: TrackerAccount,
@@ -201,7 +208,7 @@ export function issueTrackerBindInput(
 }
 
 export function issueTrackerScopeOptions(
-  tracker: IssueTrackerConnection,
+  tracker: AnyIssueTrackerConnection,
   bound: ReadonlyArray<string>,
 ): ReadonlyArray<{ readonly key: string; readonly name: string; readonly addable: boolean }> {
   const offered = new Set(tracker.scopes.map((scope) => scope.key));
@@ -213,7 +220,7 @@ export function issueTrackerScopeOptions(
 }
 
 export function hasIssueTrackerTeams(
-  tracker: IssueTrackerConnection,
+  tracker: AnyIssueTrackerConnection,
   bindings: IssueTrackerConnectionList["bindings"],
 ): boolean {
   return (

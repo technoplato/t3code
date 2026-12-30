@@ -618,42 +618,57 @@ export const IssueLinkedThreadsResult = Schema.Struct({
 });
 export type IssueLinkedThreadsResult = typeof IssueLinkedThreadsResult.Type;
 
-/**
- * A tracker that is not a git host: it is reached with its own credential rather than a
- * checkout's, and a project opts into it by binding one of the tracker's scopes. Everything a
- * client needs to draw the connect flow for any such tracker without knowing which one it is.
- */
-export const StandaloneIssueTrackerDescriptor = Schema.Struct({
+const StandaloneIssueTrackerBaseFields = {
   tracker: IssueTrackerKind,
   displayName: TrimmedNonEmptyString,
   /** Where the tracker is served from; what `IssueRef.host` carries for its issues. */
   host: TrimmedNonEmptyString,
   /** What the tracker calls its container, in the singular: "team" on Linear, "project" on Jira. */
   scopeNoun: TrimmedNonEmptyString,
-  /** Null for a local CLI-backed tracker that needs no stored credential in Settings. */
-  credential: Schema.NullOr(
-    Schema.Struct({
-      /** What the tracker calls the credential: "Personal API key", "API token". */
-      label: TrimmedNonEmptyString,
-      /** Where to mint one, or null when the tracker has no stable page for it. */
-      helpUrl: Schema.NullOr(TrimmedNonEmptyString),
-      /**
-       * What the tracker must be told beside the secret, in the order a form asks: a Jira site, the
-       * account's email. None of it is secret. Absent for a tracker its key alone identifies.
-       */
-      fields: Schema.optional(
-        Schema.Array(
-          Schema.Struct({
-            key: TrimmedNonEmptyString,
-            label: TrimmedNonEmptyString,
-            placeholder: Schema.NullOr(TrimmedNonEmptyString),
-          }),
-        ),
-      ),
-    }),
+};
+
+export const StandaloneIssueTrackerCredential = Schema.Struct({
+  /** What the tracker calls the credential: "Personal API key", "API token". */
+  label: TrimmedNonEmptyString,
+  /** Where to mint one, or null when the tracker has no stable page for it. */
+  helpUrl: Schema.NullOr(TrimmedNonEmptyString),
+  /**
+   * What the tracker must be told beside the secret, in the order a form asks: a Jira site, the
+   * account's email. None of it is secret. Absent for a tracker its key alone identifies.
+   */
+  fields: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        key: TrimmedNonEmptyString,
+        label: TrimmedNonEmptyString,
+        placeholder: Schema.NullOr(TrimmedNonEmptyString),
+      }),
+    ),
   ),
 });
+export type StandaloneIssueTrackerCredential = typeof StandaloneIssueTrackerCredential.Type;
+
+/**
+ * A tracker that is not a git host: it is reached with its own credential rather than a
+ * checkout's, and a project opts into it by binding one of the tracker's scopes. Everything a
+ * client needs to draw the connect flow for any such tracker without knowing which one it is.
+ */
+export const StandaloneIssueTrackerDescriptor = Schema.Struct({
+  ...StandaloneIssueTrackerBaseFields,
+  credential: StandaloneIssueTrackerCredential,
+});
 export type StandaloneIssueTrackerDescriptor = typeof StandaloneIssueTrackerDescriptor.Type;
+
+/** A local CLI-backed standalone tracker that stores no credential in Settings. */
+export const LocalIssueTrackerDescriptor = Schema.Struct({
+  ...StandaloneIssueTrackerBaseFields,
+  credential: Schema.Null,
+});
+export type LocalIssueTrackerDescriptor = typeof LocalIssueTrackerDescriptor.Type;
+
+export type AnyStandaloneIssueTrackerDescriptor =
+  | StandaloneIssueTrackerDescriptor
+  | LocalIssueTrackerDescriptor;
 
 export const MAX_ISSUE_TRACKER_ADDITIONAL_SCOPES = 250;
 
@@ -686,33 +701,48 @@ export const IssueTrackerScope = Schema.Struct({
 });
 export type IssueTrackerScope = typeof IssueTrackerScope.Type;
 
+const IssueTrackerConnectionStatusFields = {
+  /** Which of the tracker's accounts this is; absent for its first. */
+  accountId: Schema.optional(IssueTrackerAccountId),
+  /** A credential is stored, or for a local CLI tracker, the CLI is available. */
+  connected: Schema.Boolean,
+  /** Who the credential signs in as, or null when there is none or it was refused. */
+  account: Schema.NullOr(TrimmedNonEmptyString),
+  /** Why a stored credential or local CLI did not work, when it did not. */
+  detail: Schema.NullOr(TrimmedNonEmptyString),
+  /** The workspace the tracker reaches, as its issue URLs name it; links elsewhere are foreign. */
+  workspace: Schema.optional(TrimmedNonEmptyString),
+  scopes: Schema.Array(IssueTrackerScope),
+  /** What was saved for each of `credential.fields`, so a form can show and resend it. */
+  fields: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+};
+
 /**
  * A standalone tracker as the settings page sees it: the descriptor, whether a credential is
  * stored and still works, and the scopes it can reach. `scopes` is empty until connected.
  */
 export const IssueTrackerConnection = Schema.Struct({
   ...StandaloneIssueTrackerDescriptor.fields,
-  /** Which of the tracker's accounts this is; absent for its first. */
-  accountId: Schema.optional(IssueTrackerAccountId),
-  /** A credential is stored. It may still be rejected, which `account` being null reports. */
-  connected: Schema.Boolean,
-  /** Who the credential signs in as, or null when there is none or it was refused. */
-  account: Schema.NullOr(TrimmedNonEmptyString),
-  /** Why a stored credential did not work, when it did not. */
-  detail: Schema.NullOr(TrimmedNonEmptyString),
-  /** The workspace the credential reaches, as its issue URLs name it; links elsewhere are foreign. */
-  workspace: Schema.optional(TrimmedNonEmptyString),
-  scopes: Schema.Array(IssueTrackerScope),
-  /** What was saved for each of `credential.fields`, so a form can show and resend it. */
-  fields: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  ...IssueTrackerConnectionStatusFields,
 });
 export type IssueTrackerConnection = typeof IssueTrackerConnection.Type;
 
+/** A local CLI-backed standalone tracker carried separately so older clients decode `trackers`. */
+export const LocalIssueTrackerConnection = Schema.Struct({
+  ...LocalIssueTrackerDescriptor.fields,
+  ...IssueTrackerConnectionStatusFields,
+});
+export type LocalIssueTrackerConnection = typeof LocalIssueTrackerConnection.Type;
+
+export type AnyIssueTrackerConnection = IssueTrackerConnection | LocalIssueTrackerConnection;
+
 export const IssueTrackerConnectionList = Schema.Struct({
-  /** Each standalone tracker's first account. */
+  /** Each credential-backed standalone tracker's first account. */
   trackers: Schema.Array(IssueTrackerConnection),
   /** The accounts added beside a tracker's first, oldest first. Absent from older servers. */
   accounts: Schema.optional(Schema.Array(IssueTrackerConnection)),
+  /** Local CLI-backed standalone trackers (no stored credentials). Absent from older servers. */
+  localTrackers: Schema.optional(Schema.Array(LocalIssueTrackerConnection)),
   /**
    * Which standalone tracker scopes each project bound with a tracker's first account reads. A
    * project bound with an added account is in `accountBindings` instead, so older clients never

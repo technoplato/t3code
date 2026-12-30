@@ -95,6 +95,7 @@ const VITE_TASK_TEST_PACKAGES = new Set([
   "@t3tools/evals",
   "@t3tools/issue-tracker-jira",
   "@t3tools/issue-tracker-linear",
+  "@t3tools/issue-tracker-pisspour",
   "@t3tools/marketing",
   "@t3tools/mobile",
   "@t3tools/oxlint-plugin-t3code",

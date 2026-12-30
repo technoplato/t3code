@@ -1,4 +1,5 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -38,6 +39,17 @@ vi.mock("../state/entities", () => ({
         name: "repo",
       },
     },
+    {
+      id: ProjectId.make("preferred-project"),
+      environmentId,
+      repositoryIdentity: {
+        canonicalKey: "github.com/owner/other",
+        provider: SourceControlProviderKind.make("github"),
+        displayName: "owner/other",
+        owner: "owner",
+        name: "other",
+      },
+    },
   ],
 }));
 
@@ -69,6 +81,48 @@ describe("useOpenIssueLink", () => {
     expect(state.openIssue).toHaveBeenCalledWith(
       threadRef,
       expect.objectContaining({ tracker: "github", scope: "owner/repo", key: "1" }),
+    );
+  });
+
+  it("opens an unbound Pisspour link using preferredProjectId", () => {
+    setup();
+    const event = click();
+    const pisspourUrl = "https://issues.pisspoursoftware.xyz/issues/4771";
+    const trackers = {
+      trackers: [],
+      localTrackers: [
+        {
+          tracker: IssueTrackerKind.make("pisspour"),
+          displayName: "Pisspour",
+          host: "issues.pisspoursoftware.xyz",
+          scopeNoun: "product",
+          credential: null,
+          connected: true,
+          account: "issues CLI 1.33.0",
+          detail: null,
+          workspace: "issues.pisspoursoftware.xyz",
+          scopes: [{ key: "issues", name: "All issues" }],
+        },
+      ],
+      bindings: {},
+    };
+    expect(
+      useOpenIssueLink(threadRef)(
+        event,
+        pisspourUrl,
+        environmentId,
+        trackers,
+        ProjectId.make("preferred-project"),
+      ),
+    ).toBe(true);
+    expect(state.openIssue).toHaveBeenCalledWith(
+      threadRef,
+      expect.objectContaining({
+        projectId: "preferred-project",
+        tracker: "pisspour",
+        scope: "issues",
+        key: "4771",
+      }),
     );
   });
 });

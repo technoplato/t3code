@@ -17,6 +17,7 @@ import {
 } from "@t3tools/issue-tracker-pisspour/shared/issueUrl";
 
 import { sourceControlClients } from "./sourceControlClients.ts";
+import { issueTrackerList } from "./state/issueTrackers.ts";
 import type { EnvironmentProject } from "./state/shell.ts";
 
 type LinkProject = Pick<EnvironmentProject, "id" | "environmentId" | "repositoryIdentity">;
@@ -111,7 +112,7 @@ function resolveStandaloneIssueLink<Project extends LinkProject>(
   if (parsed === null || trackers === undefined) return null;
   const { tracker, link } = parsed;
   const accounts = new Set(
-    [...trackers.trackers, ...(trackers.accounts ?? [])]
+    [...issueTrackerList(trackers), ...(trackers.accounts ?? [])]
       .filter(
         (connection) =>
           connection.tracker === tracker &&

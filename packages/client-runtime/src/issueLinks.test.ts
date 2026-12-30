@@ -107,7 +107,7 @@ describe("resolveIssueLinkTarget", () => {
     ]).toEqual(["p2", "p1"]);
   });
 
-  it("resolves a Pisspour URL via unbound primary fallback using preferredProjectId", () => {
+  it("resolves a Pisspour URL via localTrackers unbound primary fallback using preferredProjectId", () => {
     const pisspour = {
       tracker: IssueTrackerKind.make("pisspour"),
       displayName: "Pisspour",
@@ -120,7 +120,7 @@ describe("resolveIssueLinkTarget", () => {
       workspace: "issues.pisspoursoftware.xyz",
       scopes: [{ key: "issues", name: "All issues" }],
     };
-    const trackers = { trackers: [pisspour], bindings: {} };
+    const trackers = { trackers: [], localTrackers: [pisspour], bindings: {} };
     expect(
       resolveIssueLinkTarget({
         url: "https://issues.pisspoursoftware.xyz/issues/4771",
@@ -147,7 +147,8 @@ describe("resolveIssueLinkTarget", () => {
         url: "https://issues.pisspoursoftware.xyz/issues/4771",
         projects,
         trackers: {
-          trackers: [{ ...pisspour, connected: false, account: null }],
+          trackers: [],
+          localTrackers: [{ ...pisspour, connected: false, account: null }],
           bindings: {},
         },
       }),

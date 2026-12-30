@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { IssueTrackerConnectionList } from "@t3tools/contracts/issue";
 import { resolveIssueLinkTarget } from "@t3tools/client-runtime/issue-links";
@@ -29,10 +29,11 @@ export function useOpenIssueLink(
   targetUrl: string,
   targetEnvironmentId?: EnvironmentId,
   trackers?: IssueTrackerConnectionList,
+  preferredProjectId?: ProjectId,
 ) => boolean {
   const navigate = useNavigate();
   const router = useRouter();
-  return (event, targetUrl, targetEnvironmentId, trackers) => {
+  return (event, targetUrl, targetEnvironmentId, trackers, preferredProjectId) => {
     // Shift and Alt keep their browser meaning (new window, download), as on commit links.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
     const resolvedPanelRef = panelRef ?? threadRef;
@@ -45,6 +46,7 @@ export function useOpenIssueLink(
     const target = resolveIssueLinkTarget({
       url: targetUrl,
       projects: readProjects().filter((project) => project.environmentId === environmentId),
+      preferredProjectId,
       trackers,
     });
     if (target === null) return false;

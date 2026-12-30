@@ -3,6 +3,7 @@ import type { StaticScreenProps } from "@react-navigation/native";
 import {
   hasIssueTrackerTeams,
   issueTrackerBindings,
+  issueTrackerList,
   issueTrackerSummary,
 } from "@t3tools/client-runtime/state/issue-trackers";
 import {
@@ -178,7 +179,7 @@ export function SettingsIssueTrackerRouteScreen({
     issueTrackerEnvironment.connections({ environmentId, input: {} }),
   );
   const canEdit = useAtomValue(issueTrackerEnvironment.connect.permissionAtom(environmentId));
-  const tracker = [...(query.data?.trackers ?? []), ...(query.data?.accounts ?? [])].find(
+  const tracker = [...issueTrackerList(query.data), ...(query.data?.accounts ?? [])].find(
     (entry) => entry.tracker === route.params.tracker && entry.accountId === route.params.accountId,
   );
   const disabled = !canWrite || !canEdit;

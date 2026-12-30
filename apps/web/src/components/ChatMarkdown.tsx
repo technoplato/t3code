@@ -2049,7 +2049,13 @@ const CHAT_MARKDOWN_COMPONENTS = {
             if (
               !href ||
               openChangeRequestLink(event, href, undefined, environmentId ?? undefined) ||
-              openIssueLink(event, href, environmentId ?? undefined, issueTrackers)
+              openIssueLink(
+                event,
+                href,
+                environmentId ?? undefined,
+                issueTrackers,
+                resolvedProjectId,
+              )
             ) {
               return;
             }

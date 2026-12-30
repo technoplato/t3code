@@ -4,12 +4,16 @@ import {
   issueTrackerBindingFor,
   issueTrackerBindings,
   issueTrackerConnectFailure,
+  issueTrackerList,
   issueTrackerScopeOptions,
   issueTrackerSummary,
 } from "@t3tools/client-runtime/state/issue-trackers";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { IssueTrackerConnection, IssueTrackerConnectionList } from "@t3tools/contracts/issue";
+import type {
+  AnyIssueTrackerConnection,
+  IssueTrackerConnectionList,
+} from "@t3tools/contracts/issue";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
@@ -90,7 +94,7 @@ function EnvironmentTrackers(props: {
   const query = useEnvironmentQuery(
     issueTrackerEnvironment.connections({ environmentId, input: {} }),
   );
-  const firstAccounts = query.data?.trackers ?? [];
+  const firstAccounts = issueTrackerList(query.data);
   const trackers = firstAccounts.flatMap((tracker) => [
     tracker,
     ...(query.data?.accounts ?? []).filter((account) => account.tracker === tracker.tracker),
@@ -150,7 +154,7 @@ export function IssueTrackerMark(props: { readonly tracker: string }) {
 /** The credential field for one tracker, with what replaces, removes or creates it. */
 export function IssueTrackerCredentialForm(props: {
   readonly environmentId: EnvironmentId;
-  readonly tracker: IssueTrackerConnection;
+  readonly tracker: AnyIssueTrackerConnection;
   readonly disabled: boolean;
   /** Saves the credential as a new account instead of replacing this one's. */
   readonly addAccount?: boolean;
@@ -276,7 +280,7 @@ export function IssueTrackerCredentialForm(props: {
 /** One row per project of the environment: which of the tracker's scopes it reads, if any. */
 export function IssueTrackerProjectRows(props: {
   readonly environmentId: EnvironmentId;
-  readonly tracker: IssueTrackerConnection;
+  readonly tracker: AnyIssueTrackerConnection;
   readonly bindings: IssueTrackerConnectionList["bindings"];
   readonly refreshing: boolean;
   readonly refreshFailed: boolean;
