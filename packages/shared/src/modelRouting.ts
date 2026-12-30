@@ -1558,6 +1558,64 @@ export function selectRoutedInstance(input: {
   };
 }
 
+export interface PooledLoginAvailability {
+  /** The login that can take the model now, or the one that is back first. */
+  readonly instanceId: ProviderInstanceId;
+  readonly ready: boolean;
+  /** When it can: the time of the reading if it is ready, null when unknown. */
+  readonly availableAtMs: number | null;
+}
+
+/**
+ * When the pool of a limited thread can serve its model again, on any login. Null when the router
+ * would not move the thread, so only its own login's reset counts.
+ */
+export function pooledLoginAvailability(input: {
+  readonly modelSelection: Pick<ModelSelection, "instanceId" | "model">;
+  readonly projectId: ProjectId | null;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly settings: Pick<
+    ServerSettings,
+    "modelRouting" | "providerInstances" | "projectSettingsOverrides"
+  >;
+  readonly cooldowns?: ReadonlyMap<string, RuntimeCooldown> | undefined;
+  readonly nowMs: number;
+}): PooledLoginAvailability | null {
+  const { settings, modelSelection } = input;
+  const { instanceId } = modelSelection;
+  const pooled = arePooledRoutingInstances({
+    leftInstanceId: instanceId,
+    rightInstanceId: instanceId,
+    providers: input.providers,
+    providerInstances: settings.providerInstances,
+    routingSettings: settings.modelRouting,
+  });
+  if (!pooled || !settings.modelRouting.autoFailoverOnLimit) return null;
+  const choice = selectRoutedInstance({
+    model: modelSelection.model,
+    driverKind:
+      input.providers.find((provider) => provider.instanceId === instanceId)?.driver ??
+      settings.providerInstances[instanceId]?.driver,
+    providers: input.providers.filter((provider) =>
+      resolveProjectProviderInstanceEnabled(settings, input.projectId, provider.instanceId),
+    ),
+    providerInstances: settings.providerInstances,
+    routingSettings: settings.modelRouting,
+    nowMs: input.nowMs,
+    cooldowns: input.cooldowns,
+  });
+  // API credits are a paid lane: a paused thread waits for a subscription.
+  const first = choice?.candidates.find((candidate) => candidate.tier === "subscription");
+  if (first === undefined) return null;
+  const ready = first.cooldown === null && first.quota.status !== "exhausted";
+  const blockedUntil = blockedUntilMs(first);
+  return {
+    instanceId: first.provider.instanceId,
+    ready,
+    availableAtMs: ready ? input.nowMs : Number.isFinite(blockedUntil) ? blockedUntil : null,
+  };
+}
+
 /**
  * If a saved selection points to an older version in an enabled SOTA family (e.g. `claude-fable-5-1`
  * when `claude-fable-5-2` is live), returns the upgraded selection with the newest SOTA slug.

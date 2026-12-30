@@ -263,7 +263,9 @@ export type ProjectionRecoveryKind =
 export type ProjectionLimitRecoveryCandidate = Pick<
   OrchestrationV2ThreadShell,
   | "id"
+  | "projectId"
   | "providerInstanceId"
+  | "modelSelection"
   | "status"
   | "lastErrorClass"
   | "latestRunId"
@@ -7915,7 +7917,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             !options.activeLimitsOnly && row.refusals > 0 ? row.continuation_of_run_id : null;
           candidates.push({
             id: thread.id,
+            projectId: thread.projectId,
             providerInstanceId: thread.providerInstanceId,
+            modelSelection: thread.modelSelection,
             status: "failed",
             lastErrorClass: summary.lastErrorClass,
             usageLimitResetAt:

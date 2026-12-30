@@ -43,6 +43,8 @@ import {
   isInstanceExcludedFromRouting,
   isUsageLimitCooldownSuperseded,
   matchesExcludedRoutingPattern,
+  type PooledLoginAvailability,
+  pooledLoginAvailability,
   POOLED_ROUTING_DRIVERS,
   resolveInstanceRoutingTier,
   resolveSotaModelFamilies,
@@ -341,6 +343,12 @@ export interface ProviderRoutingServiceShape {
   readonly resolveModelSelection: (
     input: ResolveModelSelectionInput,
   ) => Effect.Effect<ResolveModelSelectionResult>;
+
+  /** When any login of the selection's pool can take its model. Null when it is not pooled. */
+  readonly pooledLoginAvailability: (input: {
+    readonly modelSelection: ModelSelection;
+    readonly projectId: ProjectId;
+  }) => Effect.Effect<PooledLoginAvailability | null>;
 
   readonly recordLimitHit: (input: RecordLimitHitInput) => Effect.Effect<void>;
 
@@ -972,6 +980,20 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     }
 
     yield* probeUnverifiedCreditLanes(targets);
+  });
+
+  const pooledAvailability: ProviderRoutingServiceShape["pooledLoginAvailability"] = Effect.fn(
+    "ProviderRoutingService.pooledLoginAvailability",
+  )(function* (input) {
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    if (settings === undefined) return null;
+    return pooledLoginAvailability({
+      ...input,
+      settings,
+      providers: yield* providerRegistry.getProviders,
+      cooldowns: yield* Ref.get(cooldownsRef),
+      nowMs: DateTime.toEpochMillis(yield* DateTime.now),
+    });
   });
 
   const resolveModelSelection: ProviderRoutingServiceShape["resolveModelSelection"] = Effect.fn(
@@ -1808,6 +1830,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
 
   return {
     resolveModelSelection,
+    pooledLoginAvailability: pooledAvailability,
     recordLimitHit,
     clearUsageLimitCooldown,
     clearCooldown,

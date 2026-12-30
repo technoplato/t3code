@@ -331,8 +331,13 @@ import {
 import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderRouting from "../provider/ProviderRoutingService.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import {
+  limitRecoveryCommand,
+  limitRecoveryLeftModel,
+  limitRecoverySnoozed,
+} from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -626,8 +631,20 @@ export interface OrchestratorV2DispatchResult {
   readonly replayed?: true;
 }
 
+export interface LimitedQueueStart {
+  /** Whether this login may take one more paused thread now. */
+  readonly claimLogin: (instanceId: ProviderInstanceId) => boolean;
+  /** Told when the pool can next serve the queue, null when unknown. */
+  readonly onWait: (availableAtMs: number | null) => void;
+}
+
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
+  /** Starts a queue that waits on a spent login as soon as another login of its pool can serve it. */
+  readonly resumeLimitedQueue: (
+    threadId: ThreadId,
+    limited: LimitedQueueStart,
+  ) => Effect.Effect<void, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
     threadId: ThreadId,
@@ -2243,6 +2260,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const routing = yield* Effect.serviceOption(ProviderRouting.ProviderRoutingService);
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -2297,6 +2315,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       ),
     );
+
+  /** The selection on a login of its pool that can serve it now, or when one next can. */
+  const pooledLogin = Effect.fn("Orchestrator.pooledLogin")(function* (
+    projectId: ProjectId,
+    modelSelection: ModelSelection,
+  ) {
+    if (Option.isNone(routing)) return null;
+    const pool = yield* routing.value.pooledLoginAvailability({ projectId, modelSelection });
+    if (pool === null) return null;
+    return {
+      availableAtMs: pool.availableAtMs,
+      selection: pool.ready ? { ...modelSelection, instanceId: pool.instanceId } : undefined,
+    };
+  });
 
   /** Unsupported goal controls can become new objectives in native providers. */
   const ensureGoalCommandSupported = Effect.fn("Orchestrator.ensureGoalCommandSupported")(
@@ -3361,6 +3393,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
         readonly latestRunEnded?: boolean;
         readonly userStarted?: boolean;
+        /** Start only a queue that waits on a spent login. */
+        readonly limited?: LimitedQueueStart;
       },
     ) {
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
@@ -3436,22 +3470,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
-      const modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
+      let modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
+      // A limited provider would fail and consume every waiting message.
+      if (
+        usageLimitHoldsQueue(
+          projection,
+          modelSelection.instanceId,
+          options?.userStarted === true ? undefined : yield* DateTime.now,
+        )
+      ) {
+        // The limited run itself comes first: its own recovery continues it before the queue.
+        if (usageLimitHoldsQueue(projection, modelSelection.instanceId)) return;
+        const wait = yield* pooledLogin(projection.thread.projectId, modelSelection);
+        if (wait?.selection === undefined) {
+          options?.limited?.onWait(wait?.availableAtMs ?? null);
+          return;
+        }
+        if (options?.limited?.claimLogin(wait.selection.instanceId) === false) return;
+        modelSelection = wait.selection;
+      } else if (options?.limited !== undefined) {
+        return;
+      }
       const queuedRun = {
         ...storedQueuedRun,
         modelSelection,
         providerInstanceId: modelSelection.instanceId,
       };
-      // A limited provider would fail and consume every waiting message.
-      if (
-        usageLimitHoldsQueue(
-          projection,
-          queuedRun.providerInstanceId,
-          options?.userStarted === true ? undefined : yield* DateTime.now,
-        )
-      ) {
-        return;
-      }
       // Waits without a hold: lowering the thread's mode starts the queue again.
       if (isRuntimeModeAbove(projection.thread.runtimeMode, runtimeModeCeiling?.maxRuntimeMode)) {
         return;
@@ -4925,6 +4969,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (cause) =>
         new OrchestratorDispatchError({
           commandId: CommandId.make("command:system:resume-queued-runs"),
+          commandType: "message.dispatch",
+          cause,
+        }),
+    ),
+  );
+
+  const resumeLimitedQueue = Effect.fn("Orchestrator.resumeLimitedQueue")(
+    function* (threadId: ThreadId, limited: LimitedQueueStart) {
+      if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
+      yield* threadDispatch.withLock(
+        threadId,
+        startNextQueuedRun(threadId, { latestRunEnded: true, limited }),
+      );
+    },
+    Effect.mapError(
+      (cause) =>
+        new OrchestratorDispatchError({
+          commandId: CommandId.make("command:system:resume-limited-queue"),
           commandType: "message.dispatch",
           cause,
         }),
@@ -7073,6 +7135,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       command.limitRecovery.autoResume ?? previousRecovery?.autoResume ?? false,
                     snooze: command.limitRecovery.snooze ?? previousRecovery?.snooze ?? false,
                     requestId: command.commandId,
+                    model: thread.modelSelection.model,
                   };
           return {
             ...thread,
@@ -9729,6 +9792,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
       const recovery = projection.thread.limitRecovery;
       const now = yield* DateTime.now;
+      const nowMs = DateTime.toEpochMillis(now);
+      const early = command.usageLimitPoolReady === true;
+      const snoozed =
+        recovery != null &&
+        limitRecoverySnoozed(recovery, projection.thread.snoozedUntil, nowMs, early);
       if (
         run?.id !== command.usageLimitContinuationOfRunId ||
         threadShellFromProjection(projection).lastErrorClass !== "usage_limit" ||
@@ -9737,14 +9805,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         recovery.runId !== run.id ||
         recovery.resetAt !==
           usageLimitRecoveryResetAt(run, projection.runs, projection.turnItems) ||
-        Date.parse(recovery.resetAt) > DateTime.toEpochMillis(now) ||
+        (!early && Date.parse(recovery.resetAt) > nowMs) ||
+        limitRecoveryLeftModel(recovery, projection.thread.modelSelection.model) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
         projection.thread.settledOverride === "settled" ||
         projection.thread.providerInstanceId !== run.providerInstanceId ||
         projection.runtimeRequests.some((request) => request.status === "pending") ||
-        (projection.thread.snoozedUntil != null &&
-          DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now))
+        snoozed
       ) {
         yield* emit(
           events,
@@ -9760,10 +9828,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             recovery.runId === command.usageLimitContinuationOfRunId &&
             (projection.thread.archivedAt !== null ||
               projection.thread.providerInstanceId !== run?.providerInstanceId ||
+              limitRecoveryLeftModel(recovery, projection.thread.modelSelection.model) ||
               projection.runtimeRequests.some((request) => request.status === "pending") ||
-              (projection.thread.snoozedUntil != null &&
-                DateTime.toEpochMillis(projection.thread.snoozedUntil) >
-                  DateTime.toEpochMillis(now)))
+              snoozed)
               ? { limitRecovery: { ...recovery, requestId: command.commandId } }
               : {}),
           },
@@ -21937,6 +22004,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           now: yield* DateTime.now,
           autoResume: false,
           snooze: false,
+          includePendingResumes: command.usageLimitPoolReady === true,
         })
         .pipe(mapDispatchError(command));
       const recovery = candidate?.limitRecovery;
@@ -23477,6 +23545,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
+    resumeLimitedQueue,
     recoverDelegatedTasks,
     recoverDelegatedTask,
     cancelDelegatedTask,

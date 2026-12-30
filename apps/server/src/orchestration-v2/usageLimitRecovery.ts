@@ -1,15 +1,36 @@
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2LimitRecovery,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
+
+/** The user moved the thread to another model, so its paused work is no longer the server's to restart. */
+export const limitRecoveryLeftModel = (recovery: OrchestrationV2LimitRecovery, model: string) =>
+  recovery.model !== undefined && recovery.model !== model;
+
+/** A snooze the recovery set ends with the limit; one the user chose still holds the thread. */
+export function limitRecoverySnoozed(
+  recovery: OrchestrationV2LimitRecovery,
+  snoozedUntil: DateTime.Utc | null | undefined,
+  nowMs: number,
+  early: boolean,
+): boolean {
+  if (snoozedUntil == null) return false;
+  const untilMs = DateTime.toEpochMillis(snoozedUntil);
+  const ownSnooze = recovery.snooze === true && untilMs === Date.parse(recovery.resetAt);
+  return untilMs > nowMs && !(early && ownSnooze);
+}
 
 export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
   autoResume: boolean,
   nowMs: number,
   snooze = false,
+  poolReady = false,
 ): OrchestrationV2Command | null {
   if (
     thread.status !== "failed" ||
@@ -52,10 +73,13 @@ export function limitRecoveryCommand(
       },
     };
   }
+  const early = resetMs > nowMs;
+  // A refused continuation keeps its own retry delay, or a ready login would use up its retries.
+  if (early && (!poolReady || thread.refusedContinuationOfRunId !== undefined)) return null;
   if (
     !recovery.autoResume ||
-    resetMs > nowMs ||
-    (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
+    limitRecoveryLeftModel(recovery, thread.modelSelection.model) ||
+    limitRecoverySnoozed(recovery, thread.snoozedUntil, nowMs, early)
   )
     return null;
   const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}`;
@@ -65,6 +89,7 @@ export function limitRecoveryCommand(
     messageId: MessageId.make(`limit-resume:${deliveryIdentity}`),
     threadId: thread.id,
     usageLimitContinuationOfRunId: thread.latestRunId,
+    ...(early ? { usageLimitPoolReady: true as const } : {}),
     ...(recovery.requestId === undefined
       ? {}
       : { usageLimitRecoveryRequestId: recovery.requestId }),

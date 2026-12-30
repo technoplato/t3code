@@ -1,15 +1,22 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
   MessageId,
   ProjectId,
+  ProviderThreadId,
+  NodeId,
   RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as Clock from "effect/Clock";
@@ -18,6 +25,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -27,6 +35,9 @@ import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProviderRouting from "../provider/ProviderRoutingService.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
@@ -38,7 +49,10 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import {
   makeRun,
+  makeProviderThread,
   makeThread,
+  makeTurnItem,
+  providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
   turnItemUpdatedEvent,
@@ -170,6 +184,295 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
   }),
 );
 
+const claudeDriver = ProviderDriverKind.make("claudeAgent");
+const spentLogin = ProviderInstanceId.make("claude_spent");
+const otherLogin = ProviderInstanceId.make("claude_other");
+const pausedSelection = { instanceId: spentLogin, model: "claude-opus-5-6" };
+
+const poolProvider = (
+  instanceId: ProviderInstanceId,
+  usedPercent: number,
+  resetsAt: string,
+): ServerProvider => ({
+  instanceId,
+  driver: claudeDriver,
+  enabled: true,
+  installed: true,
+  version: "2.1.354",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-12-30T18:00:00.000Z",
+  models: ["claude-opus-5-6", "claude-haiku-5-5"].map((slug) => ({
+    slug,
+    name: slug,
+    isCustom: false,
+    capabilities: null,
+  })),
+  slashCommands: [],
+  skills: [],
+  usageLimits: {
+    checkedAt: "2026-12-30T18:00:00.000Z",
+    windows: [{ id: "five_hour", kind: "session", label: "Session", usedPercent, resetsAt }],
+  },
+});
+
+/** The real login router over two spent logins, and an `open` that gives the other one quota. */
+const pausedPool = Effect.gen(function* () {
+  const startMs = Date.parse("2026-12-30T18:00:00.000Z");
+  yield* TestClock.setTime(startMs);
+  const at = (minutes: number) => DateTime.makeUnsafe(startMs + minutes * 60_000);
+  const ownReset = DateTime.formatIso(at(24 * 60));
+  const otherReset = DateTime.formatIso(at(60));
+  const readings = yield* PubSub.unbounded<ReadonlyArray<ServerProvider>>();
+  let providers = [
+    poolProvider(spentLogin, 100, ownReset),
+    poolProvider(otherLogin, 100, otherReset),
+  ];
+  const settings = {
+    autoResumeLimitedThreads: true,
+    providerInstances: {
+      [spentLogin]: { driver: claudeDriver, enabled: true },
+      [otherLogin]: { driver: claudeDriver, enabled: true },
+    },
+    modelRouting: { enabled: true },
+  };
+  const layerRegistry = Layer.effect(
+    ProviderRegistry.ProviderRegistry,
+    Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
+      ...registry,
+      getProviders: Effect.sync(() => providers),
+      streamChanges: Stream.fromPubSub(readings),
+    })),
+  ).pipe(Layer.provide(ProviderRegistryMock.layer()));
+  const layerRouting = ProviderRouting.makeLayer({
+    disableBackgroundReconcile: true,
+    disableCreditProbing: true,
+  }).pipe(
+    Layer.provideMerge(layerRegistry),
+    Layer.provide(Layer.merge(ServerSettings.layerTest(settings), NodeServices.layer)),
+  );
+  const adapters = [spentLogin, otherLogin].map((instanceId) =>
+    McpToolkitSupport.makeScriptedProviderAdapter({
+      instanceId,
+      driver: claudeDriver,
+      model: pausedSelection.model,
+      cwd: process.cwd(),
+      capabilities: ClaudeProviderCapabilities,
+      turns: [],
+    }),
+  );
+  const sweeps = new Map<string, Effect.Effect<void>>();
+  const layerScheduler = Layer.succeed(Scheduler.Scheduler, {
+    register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+      Effect.gen(function* () {
+        const context = yield* Effect.context<R>();
+        sweeps.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+      }),
+  });
+  const layer = UsageLimitRecoveryWorker.layer.pipe(
+    Layer.provide(Layer.merge(layerScheduler, ServerSettings.layerTest(settings))),
+    Layer.provideMerge(
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "usage-limit-pool" },
+        ProviderAdapterRegistry.layerFromAdapters(adapters),
+        { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false, settings },
+      ),
+    ),
+    Layer.provideMerge(layerRouting),
+  );
+  return {
+    at,
+    ownReset,
+    layer,
+    sweep: Effect.suspend(() => sweeps.get("usage-limit-recovery")!),
+    openOther: Effect.suspend(() => {
+      providers = [providers[0]!, poolProvider(otherLogin, 4, otherReset)];
+      return PubSub.publish(readings, providers);
+    }).pipe(Effect.andThen(Effect.yieldNow), Effect.andThen(TestClock.adjust("1 second"))),
+  };
+});
+
+/** A thread whose last run stopped on the spent login's limit, armed to resume at its reset. */
+const seedPausedThread = Effect.fn("seedPausedThread")(function* (
+  name: string,
+  pool: Effect.Success<typeof pausedPool>,
+  thread: Partial<OrchestrationV2AppThread> = {},
+  autoResume = true,
+) {
+  const sink = yield* EventSink.EventSinkV2;
+  const at = pool.at(0);
+  const threadId = ThreadId.make(`thread:${name}`);
+  const runId = RunId.make(`run:${name}`);
+  const nodeId = NodeId.make(`node:${name}`);
+  yield* sink.write({
+    events: [
+      threadCreatedEvent(
+        `event:${name}:thread`,
+        makeThread(threadId, at, {
+          providerInstanceId: spentLogin,
+          modelSelection: pausedSelection,
+          limitRecovery: {
+            runId,
+            resetAt: pool.ownReset,
+            autoResume,
+            model: pausedSelection.model,
+          },
+          ...thread,
+        }),
+        at,
+      ),
+      runEvent(
+        `event:${name}:run`,
+        "run.created",
+        makeRun(threadId, runId, at, {
+          providerInstanceId: spentLogin,
+          modelSelection: pausedSelection,
+          rootNodeId: nodeId,
+          status: "failed",
+          completedAt: at,
+        }),
+        at,
+      ),
+      turnItemUpdatedEvent(
+        `event:${name}:limit`,
+        makeTurnItem(threadId, TurnItemId.make(`item:${name}`), at, {
+          type: "error",
+          status: "failed",
+          runId,
+          nodeId,
+          failure: {
+            class: "usage_limit",
+            message: "Limit reached.",
+            code: null,
+            retryable: true,
+            resetAt: pool.ownReset,
+          },
+        }),
+        at,
+      ),
+    ],
+  });
+  return threadId;
+});
+
+const startedOn = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const { runs } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
+    return runs
+      .filter((run) => run.status !== "queued" && run.status !== "failed")
+      .map((run) => `${run.providerInstanceId} ${run.modelSelection.model}`);
+  });
+
+it.effect("paused threads resume as soon as another login of the pool has quota", () =>
+  Effect.gen(function* () {
+    const pool = yield* pausedPool;
+    yield* Effect.gen(function* () {
+      const paused = yield* Effect.forEach(["a", "b", "c"], (name) => seedPausedThread(name, pool));
+      const kept = [
+        yield* seedPausedThread("stopped", pool, {}, false),
+        yield* seedPausedThread("settled", pool, { settledOverride: "settled" }),
+        yield* seedPausedThread("snoozed", pool, { snoozedUntil: pool.at(300) }),
+        yield* seedPausedThread("moved", pool, {
+          modelSelection: { ...pausedSelection, model: "claude-haiku-5-5" },
+        }),
+      ];
+      const started = Effect.forEach(paused, startedOn);
+
+      yield* pool.sweep;
+      assert.deepEqual(yield* started, [[], [], []]);
+
+      yield* pool.openOther;
+      yield* pool.sweep;
+      const resumed = [`${otherLogin} ${pausedSelection.model}`];
+      assert.deepEqual(yield* started, [resumed, resumed, []]);
+      yield* pool.sweep;
+      yield* pool.sweep;
+      assert.deepEqual(yield* started, [resumed, resumed, resumed]);
+      assert.deepEqual(yield* Effect.forEach(kept, startedOn), [[], [], [], []]);
+    }).pipe(Effect.provide(pool.layer));
+  }),
+);
+
+it.effect("a paused thread resumes at another login's reset without a new reading", () =>
+  Effect.gen(function* () {
+    const pool = yield* pausedPool;
+    yield* Effect.gen(function* () {
+      const threadId = yield* seedPausedThread("waiting", pool);
+      yield* pool.sweep;
+      yield* TestClock.adjust("59 minutes");
+      yield* pool.sweep;
+      assert.deepEqual(yield* startedOn(threadId), []);
+      yield* TestClock.adjust("2 minutes");
+      yield* pool.sweep;
+      assert.deepEqual(yield* startedOn(threadId), [`${otherLogin} ${pausedSelection.model}`]);
+    }).pipe(Effect.provide(pool.layer));
+  }),
+);
+
+it.effect("a message queued on a spent login starts on the login that has quota", () =>
+  Effect.gen(function* () {
+    const pool = yield* pausedPool;
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const threadId = yield* seedPausedThread("queue", pool, {}, false);
+      const providerThread = makeProviderThread(
+        threadId,
+        ProviderThreadId.make("provider-thread:queue"),
+        pool.at(1),
+        { driver: claudeDriver, providerInstanceId: otherLogin },
+      );
+      const laterRun = makeRun(threadId, RunId.make("run:queue:later"), pool.at(1), {
+        ordinal: 2,
+        providerThreadId: providerThread.id,
+        providerInstanceId: otherLogin,
+        modelSelection: { ...pausedSelection, instanceId: otherLogin },
+        status: "running",
+      });
+      yield* sink.write({
+        events: [
+          providerThreadUpdatedEvent("event:queue:provider", providerThread, pool.at(1)),
+          runEvent("event:queue:later", "run.created", laterRun, pool.at(1)),
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("queue-message"),
+        threadId,
+        messageId: MessageId.make("message:queued"),
+        text: "Then tidy up.",
+        attachments: [],
+        modelSelection: pausedSelection,
+        dispatchMode: { type: "queue_after_active" },
+        explicitQueue: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* sink.write({
+        events: [
+          runEvent(
+            "event:queue:later-done",
+            "run.updated",
+            { ...laterRun, status: "completed", completedAt: pool.at(2) },
+            pool.at(2),
+          ),
+        ],
+      });
+      const queuedRun = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
+        runs.find((run) => run.userMessageId === "message:queued")!,
+      );
+      yield* pool.sweep;
+      assert.equal((yield* queuedRun).status, "queued");
+
+      yield* pool.openOther;
+      yield* pool.sweep;
+      const started = yield* queuedRun;
+      assert.notEqual(started.status, "queued");
+      assert.deepEqual(started.modelSelection, { ...pausedSelection, instanceId: otherLogin });
+    }).pipe(Effect.provide(pool.layer));
+  }),
+);
+
 const HOUR_MS = 60 * 60 * 1000;
 const nowMs = Date.parse("2026-10-19T12:00:00.000Z");
 
@@ -177,7 +480,12 @@ const failedThread = (failedAgoMs: number, resetAgoMs: number) => {
   const failedAt = DateTime.makeUnsafe(nowMs - failedAgoMs);
   const candidate: ProjectionStore.ProjectionLimitRecoveryCandidate = {
     id: ThreadId.make("thread:limited"),
+    projectId: ProjectId.make("project:limited"),
     providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-test",
+    },
     status: "failed",
     lastErrorClass: "usage_limit",
     usageLimitResetAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs - resetAgoMs)),
