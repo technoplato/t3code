@@ -11146,6 +11146,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           });
         });
 
+        let unpromptedOutcome:
+          | {
+              readonly sessionId: string;
+              readonly check: Fiber.Fiber<AcpPromptOutcomeCheck>;
+            }
+          | undefined;
+        /** Marks where the session's log ends, without holding up the turn that just ended. */
+        const watchUnpromptedOutcome = Effect.fnUntraced(function* (sessionId: string) {
+          if (flavor.watchPromptOutcome === undefined || !defersFinalizeForBackgroundWork) return;
+          const check = yield* flavor
+            .watchPromptOutcome(sessionId)
+            .pipe(Effect.forkIn(sessionScope, { startImmediately: true }));
+          unpromptedOutcome = { sessionId, check };
+        });
+
         const finalizeTurn = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           status: "completed" | "interrupted" | "failed" | "cancelled",
@@ -11467,6 +11482,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* reconcileSettledDetachedAwaitedTasks(context.nativeThreadId, endedIds);
             }
           }
+          if (settledStatus === "completed") yield* watchUnpromptedOutcome(context.nativeThreadId);
           yield* Ref.set(activeTurn, null);
           // Until now, a late chunk or repeated update could still rewrite the turn's row.
           for (const [terminalKey, terminal] of agentTerminalsById) {
@@ -11491,6 +11507,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
           }
           yield* Deferred.succeed(context.completed, undefined).pipe(Effect.ignore);
+        });
+
+        // A turn the agent woke for itself, or work after a prompt settled, has no prompt result
+        // to check, so a spent quota would pass for a finished reply.
+        const unpromptedUsageLimit = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          if (unpromptedOutcome?.sessionId !== context.nativeThreadId) return undefined;
+          const outcome = yield* Fiber.join(unpromptedOutcome.check).pipe(
+            Effect.flatMap((check) => check({ stopReason: "end_turn" })),
+            Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
+            Effect.catchCause((cause) =>
+              Effect.logError("failed to check an unprompted ACP turn's outcome", {
+                driver,
+                cause,
+              }).pipe(Effect.as(undefined)),
+            ),
+          );
+          return typeof outcome === "object" && outcome.failure.class === "usage_limit"
+            ? outcome.failure
+            : undefined;
         });
 
         const hasPendingReply = (context: ActiveAcpTurn) =>
@@ -11527,6 +11562,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               return;
             }
             const status = context.promptSettledStatus ?? "completed";
+            const usageLimit =
+              status === "completed" ? yield* unpromptedUsageLimit(context) : undefined;
+            if (!stillCurrent()) return;
+            if (usageLimit !== undefined) {
+              yield* terminalizeOpenForegroundTools(context, "failed");
+              yield* finalizeTurn(context, "failed", usageLimit);
+              return;
+            }
             yield* finalizeTurn(context, status);
           }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
           yield* options.testHooks?.onDeferredFinalizeScheduled?.(debounce) ?? Effect.void;
@@ -12611,6 +12654,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       : false;
                   if (context.finalized) return;
                   if (deferredBackgroundWork || pendingReply) {
+                    yield* watchUnpromptedOutcome(context.nativeThreadId);
+                    if (context.finalized) return;
                     if (!pendingReply && !pendingSteerReply) {
                       yield* settlePendingPromptSteers(context, status);
                     }
@@ -13222,6 +13267,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 : yield* flavor.watchPromptOutcome(requestedSessionId);
             context.turnOutcomeCheck = checkPromptOutcome;
             context.inactivityOutcomeCheck = checkPromptOutcome;
+            unpromptedOutcome = undefined;
             const promptGeneration = yield* Ref.get(runtimeCallbackGeneration);
             const promptOptions = {
               dispatched: context.promptDispatched,

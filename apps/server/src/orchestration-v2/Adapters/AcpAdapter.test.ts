@@ -5037,6 +5037,41 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("fails a turn the agent woke for itself when it ends on a usage limit", () =>
+    Effect.gen(function* () {
+      const quota = {
+        class: "usage_limit",
+        message: "Quota reached.",
+        code: "RESOURCE_EXHAUSTED",
+        retryable: true,
+        resetAt: "2026-12-30T22:54:27.000Z",
+      } as const;
+      let limited = false;
+      const acp = yield* openAcpHarness({
+        continuation: true,
+        flavor: {
+          deferFinalizeForBackgroundWork: true,
+          enablePostSettleContinuation: true,
+          watchPromptOutcome: () =>
+            Effect.succeed(() =>
+              Effect.sync(() =>
+                limited ? { failure: quota, threadDisposition: "reusable" as const } : undefined,
+              ),
+            ),
+        },
+      });
+      assert.equal((yield* acp.thread.turn("turn 1")).terminal.status, "completed");
+
+      limited = true;
+      yield* acp.controller().emitSessionUpdate(u.msg("Individual quota reached."));
+      const woken = yield* acp.thread.startTurn("Background task completed.", acp.continuation);
+      yield* TestClock.adjust("3 seconds");
+      const terminal = yield* woken.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      assert.deepEqual(terminal.failure, quota);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect.each(["joined", "abandoned"] as const)(
     "a stalled Stop holds the next turn when its caller %s",
     (mode) =>
