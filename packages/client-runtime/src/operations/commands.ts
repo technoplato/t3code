@@ -1049,9 +1049,11 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       interactionMode: input.interactionMode,
       workspaceStrategy,
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
-      ...(bootstrap?.captain === true || bootstrap?.captainKind === "chief"
-        ? { captain: true }
-        : {}),
+      ...(bootstrap?.captain === undefined
+        ? bootstrap?.captainKind !== undefined
+          ? { captain: true }
+          : {}
+        : { captain: bootstrap.captain }),
       ...(bootstrap?.captainKind === undefined ? {} : { captainKind: bootstrap.captainKind }),
       initialMessage: {
         messageId: input.message.messageId,

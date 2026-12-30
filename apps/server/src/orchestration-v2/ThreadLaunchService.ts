@@ -1786,7 +1786,11 @@ const make = Effect.gen(function* () {
                 : { reviewPullRequest: input.reviewPullRequest }),
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
               ...(input.group === undefined ? {} : { group: input.group }),
-              ...(input.captain === true || input.captainKind === "chief" ? { captain: true } : {}),
+              ...(input.captain === undefined
+                ? input.captainKind !== undefined
+                  ? { captain: true }
+                  : {}
+                : { captain: input.captain }),
               ...(input.captainKind === undefined ? {} : { captainKind: input.captainKind }),
               ...(input.importedNativeThread === undefined
                 ? {}

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
 import { NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -21,6 +21,7 @@ import {
   make,
   parseTailStreamLine,
   selectHydrogenProvider,
+  type ScribeTailLifecycleEvent,
   type ScribeTailProcessHandle,
 } from "./ScribeTailService.ts";
 
@@ -163,6 +164,33 @@ describe("ScribeTailService", () => {
     expect(multiBatch).toContain("recording:all");
     expect(multiBatch).toContain("[rec:638] #210");
     expect(multiBatch).toContain("[rec:R631] #12");
+
+    const parsedPhone = parseTailStreamLine(
+      JSON.stringify({
+        type: "record",
+        recording: "rec-uuid-638",
+        folder: "638 - Dec 29, 2026",
+        device: "phone",
+        record: { kind: "segment.final", index: 215, speaker: "🎩", text: "Phone mic line" },
+      }),
+    );
+    const parsedIpad = parseTailStreamLine(
+      JSON.stringify({
+        type: "record",
+        recording: "rec-uuid-638",
+        folder: "638 - Dec 29, 2026",
+        device: "ipad",
+        record: { kind: "segment.final", index: 216, speaker: "🎩", text: "iPad mic line" },
+      }),
+    );
+    expect(parsedPhone?.device).toBe("phone");
+    const crossMicBatch = formatSpeechBatchMessage(
+      [parsedPhone!, parsedIpad!],
+      { context: null, flags: [], logTo: [], heartbeatSeconds: 0 },
+      { recording: "all" },
+    );
+    expect(crossMicBatch).toContain("[rec:rec-uuid-638 · R638/phone] #215");
+    expect(crossMicBatch).toContain("[rec:rec-uuid-638 · R638/ipad] #216");
   });
 
   it.effect(
@@ -404,16 +432,23 @@ describe("ScribeTailService", () => {
         const scopeA = { thread: { threadId: threadA } } as unknown as McpInvocationScope;
         const scopeB = { thread: { threadId: threadB } } as unknown as McpInvocationScope;
 
-        const lifecycleQueue =
-          yield* Queue.unbounded<Pick<OrchestrationV2DomainEvent, "type" | "threadId">>();
+        const lifecycleQueue = yield* Queue.unbounded<ScribeTailLifecycleEvent>();
         const cancelledSignal = yield* Queue.unbounded<string>();
         const cancelledTasks: Array<{
           readonly taskId: NodeId;
           readonly reason?: string | undefined;
         }> = [];
         const spawnedArgs: Array<ReadonlyArray<string>> = [];
+        const captainKinds = new Map<ThreadId, "chief" | "project" | null>([
+          [threadA, "chief"],
+          [threadB, "project"],
+        ]);
         let killedCount = 0;
         let failNextSpawnWithStderr: string | null = null;
+        let holdNextDelegate: {
+          readonly started: Deferred.Deferred<void>;
+          readonly block: Deferred.Deferred<void>;
+        } | null = null;
         let taskSeq = 0;
 
         const orchestratorStub: Pick<
@@ -436,14 +471,22 @@ describe("ScribeTailService", () => {
               ],
             } as never),
           delegateTask: () => {
+            const held = holdNextDelegate;
+            holdNextDelegate = null;
             taskSeq += 1;
             const childId = ThreadId.make(`thread-child-${taskSeq}`);
-            return Effect.succeed({
+            const result = {
               taskId: NodeId.make(`task-${taskSeq}`),
               childThreadId: childId,
               link: `t3-thread://v2/env/${childId}`,
               status: "running",
-            } as never);
+            } as never;
+            return held === null
+              ? Effect.succeed(result)
+              : Deferred.succeed(held.started, undefined).pipe(
+                  Effect.andThen(Deferred.await(held.block)),
+                  Effect.as(result),
+                );
           },
           sendToThread: () =>
             Effect.succeed({ delivery: "started", runId: RunId.make("run-1") } as never),
@@ -478,6 +521,7 @@ describe("ScribeTailService", () => {
               };
             },
             syncCliContext: () => {},
+            resolveThreadCaptainKind: (id) => Effect.succeed(captainKinds.get(id) ?? null),
             lifecycleEvents: Stream.fromQueue(lifecycleQueue),
             batchQuietMs: 5,
             batchMaxWaitMs: 100,
@@ -536,6 +580,49 @@ describe("ScribeTailService", () => {
           expect(deletedReason).toBe("Thread deleted");
           expect((yield* svc.status(scopeB)).active).toBe(false);
           expect(cancelledTasks.some((entry) => entry.reason === "Thread deleted")).toBe(true);
+
+          // 4. Downgrading a Chief watcher with recording: "all" tears down and frees "all",
+          // and demoting a project captain watcher tears down too.
+          const chiefAll = yield* svc.start(scopeA, { recording: "all" });
+          expect(chiefAll.active).toBe(true);
+          yield* Queue.offer(lifecycleQueue, {
+            type: "thread.tool-overrides-updated",
+            threadId: threadA,
+            payload: { captain: { promotedAt: "2026-12-29T12:00:00.000Z" as never } },
+          });
+          const downgradedReason = yield* Queue.take(cancelledSignal);
+          expect(downgradedReason).toBe(
+            "Chief of captains downgraded while tailing all recordings",
+          );
+          expect((yield* svc.status(scopeA)).active).toBe(false);
+
+          const bCurrent = yield* svc.start(scopeB, { recording: "current" });
+          expect(bCurrent.active).toBe(true);
+          yield* Queue.offer(lifecycleQueue, {
+            type: "thread.tool-overrides-updated",
+            threadId: threadB,
+            payload: { captain: null },
+          });
+          const demotedReason = yield* Queue.take(cancelledSignal);
+          expect(demotedReason).toBe("Captain demoted");
+          expect((yield* svc.status(scopeB)).active).toBe(false);
+
+          // 5. Interrupting start mid-delegateTask kills the spawned tail process and releases recording: "all".
+          const killsBeforeInterrupt = killedCount;
+          const startedDelegate = yield* Deferred.make<void>();
+          const blockDelegate = yield* Deferred.make<void>();
+          holdNextDelegate = { started: startedDelegate, block: blockDelegate };
+          const startFiber = yield* Effect.forkChild(svc.start(scopeA, { recording: "all" }));
+          yield* Deferred.await(startedDelegate);
+          yield* Fiber.interrupt(startFiber);
+          expect(killedCount).toBe(killsBeforeInterrupt + 1);
+          expect((yield* svc.status(scopeA)).active).toBe(false);
+
+          // Because allRecordingOwner was released on interrupt, threadB can claim recording: "all" immediately.
+          captainKinds.set(threadB, "chief");
+          const reclaimed = yield* svc.start(scopeB, { recording: "all" });
+          expect(reclaimed.active).toBe(true);
+          yield* svc.stop(scopeB);
         }).pipe(Effect.provide(testLayer));
       }),
   );

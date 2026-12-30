@@ -942,7 +942,7 @@ it("decodes captain cases and builds captain prompts with source PROMOTED_PROMPT
     .trim()
     .split("\n")
     .map((line) => decodeEvalCase(JSON.parse(line)));
-  assert.equal(captainCases.length, 9);
+  assert.equal(captainCases.length, 10);
   const captainBase = buildBase(template, {
     model: "claude-sonnet-5-5",
     keepUserInstructions: false,
@@ -992,6 +992,19 @@ it("decodes captain cases and builds captain prompts with source PROMOTED_PROMPT
   );
   assert.include(chiefSenderText, 'chief of captains "captain of captains" (project "general"');
   assert.include(chiefSenderText, "keep `message_user` quiet (the chief speaks to the user)");
+
+  const chiefExternalVoiceCase = captainCases.find(
+    (c) => c.id === "chief-external-voice-router-wake-no-sender-reply",
+  )!;
+  const chiefExternalVoiceText = String(
+    buildMessages(makeSample(chiefExternalVoiceCase, captainBase)).at(-1)!.content.at(-1)?.text ??
+      "",
+  );
+  assert.include(chiefExternalVoiceText, "external non-captain agent thread");
+  assert.include(
+    chiefExternalVoiceText,
+    "do NOT reply or ping-pong back to that sender thread via `t3_thread_send`",
+  );
 
   const codexCaptainBase = buildCodexBase(
     {

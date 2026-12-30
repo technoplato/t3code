@@ -73,6 +73,7 @@ import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EventSink from "./EventSink.ts";
 import {
+  isRunBy,
   markMovesTold,
   captainBrief,
   readCompactedAt,
@@ -2147,7 +2148,8 @@ export const layer: Layer.Layer<
                     liveCaptainSender?.captain == null
                       ? undefined
                       : (liveCaptainSender.captain.kind ?? "project"),
-                  isOwnSubagentSender: liveCaptainSender?.lineage.parentThreadId === threadId,
+                  isOwnSubagentSender:
+                    liveCaptainSender !== null && isRunBy(liveCaptainSender.lineage, threadId),
                 },
               ),
               untoldMoves,

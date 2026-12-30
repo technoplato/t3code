@@ -6115,20 +6115,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (!command.captain && command.captainKind !== undefined) {
         return yield* refuse("Cannot set captainKind when captain is false.");
       }
-      const currentKind: CaptainKind | null =
-        thread.captain == null ? null : (thread.captain.kind ?? "project");
-      const targetKind: CaptainKind | null = command.captain
-        ? (command.captainKind ?? "project")
-        : null;
-      if (currentKind === targetKind) {
-        return yield* refuse(
-          targetKind === null
-            ? "This thread is not a captain."
-            : targetKind === "chief"
-              ? "This thread is already a captain (chief)."
-              : "This thread is already a captain.",
-        );
-      }
       // Turning the setting off never strands a captain: it can still go back to a normal thread.
       if (command.captain) yield* ensureCaptainModeOn(command);
       if (command.captain && !canBeCaptain(thread)) {
@@ -6137,9 +6123,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (thread.archivedAt !== null) {
         return yield* refuse("Unarchive the thread first.");
       }
+      const currentKind: CaptainKind | null =
+        thread.captain == null ? null : (thread.captain.kind ?? "project");
+      const targetKind: CaptainKind | null = command.captain
+        ? (command.captainKind ?? "project")
+        : null;
       if (targetKind === "chief") {
         yield* ensureNoOtherActiveChief(command, thread.id);
       }
+      if (currentKind === targetKind) return;
     }
     if (command.type === "thread.group.set") {
       // Older clients drop the icon, so the membership check reads only id and name.
@@ -13627,6 +13619,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const captain = yield* findThread(command.captainThreadId);
       if (captain === null || captain.deletedAt !== null || captain.captain == null) {
         return yield* refuse("The other thread is not a captain.");
+      }
+      if (captain.captain.kind === "chief") {
+        return yield* refuse(
+          "The chief of captains routes through project captains and cannot take over threads.",
+        );
       }
       if (captain.archivedAt !== null || thread.archivedAt !== null) {
         return yield* refuse("Unarchive the thread first.");
@@ -22020,8 +22017,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||
           command.type === "queued-run.reorder" ||
-          // A group the thread already has changes nothing; a launch claims its command id this way.
+          // A group or captain role the thread already has changes nothing.
           command.type === "thread.group.set" ||
+          command.type === "thread.captain.set" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({

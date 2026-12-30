@@ -157,8 +157,32 @@ describe("captain", () => {
       senderCaptainKind: "project",
       isOwnSubagentSender: false,
     });
-    expect(peerToChief).toContain("came from a project captain or peer thread");
+    expect(peerToChief).toContain("came from a project captain");
+    expect(peerToChief).toContain("Synthesize verified outcomes");
     expect(peerToChief).toContain('never send empty "got it" or "thanks" replies');
+
+    // 5. External non-captain agent thread (e.g. Scribe Voice Triage / voice router) -> Chief:
+    // framed as voice/external dispatch (forward verbatim words + links, never reply back to sender thread).
+    const voiceRouterMsg = {
+      id: MessageId.make("m-voice-router"),
+      role: "user" as const,
+      text: '[rec:638] #929-932 🎩: "make karaoke mode draggable" https://scribe.example/rec/638 /tmp/shot.png',
+      createdBy: "agent" as const,
+      scheduledTaskId: undefined,
+      senderThreadId: ThreadId.make("mcp:194b25aa-2857-4946-9e4f-d8f480b99ba8"),
+      linkedSender: undefined,
+    };
+    const externalVoiceToChief = withCaptainNote(voiceRouterMsg.text, voiceRouterMsg, {
+      captainKind: "chief",
+      senderCaptainKind: undefined,
+      isOwnSubagentSender: false,
+    });
+    expect(externalVoiceToChief).toContain("external non-captain agent thread");
+    expect(externalVoiceToChief).toContain(
+      "do NOT reply or ping-pong back to that sender thread via `t3_thread_send`",
+    );
+    expect(externalVoiceToChief).toContain("dispatch the user's exact verbatim words");
+    expect(externalVoiceToChief).not.toContain("Synthesize verified outcomes");
   });
 
   it("renders chief of captains attribution in withMessageSenderNote and role notices", () => {

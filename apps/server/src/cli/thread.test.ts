@@ -1228,7 +1228,10 @@ it.effect(
         return Effect.die(`unexpected ${tool} call`);
       });
 
-      // 1. t3 thread captain <id> --chief --pin
+      // 1. t3 thread captain <id> --chief --pin (and idempotent re-run on already-chief thread)
+      yield* run(["captain", threadId, "--chief", "--pin", "--base-dir", baseDir]).pipe(
+        toolSession,
+      );
       yield* run(["captain", threadId, "--chief", "--pin", "--base-dir", baseDir]).pipe(
         toolSession,
       );
@@ -1255,6 +1258,14 @@ it.effect(
       yield* run(["show", threadId, "--messages", "0", "--base-dir", baseDir]).pipe(toolSession);
 
       assert.deepStrictEqual(calls, [
+        {
+          tool: "t3_thread_captain_set",
+          args: { threadId, captain: true, kind: "chief" },
+        },
+        {
+          tool: "t3_thread_organize",
+          args: { threadId, action: "pin" },
+        },
         {
           tool: "t3_thread_captain_set",
           args: { threadId, captain: true, kind: "chief" },

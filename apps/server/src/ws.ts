@@ -4052,9 +4052,11 @@ const layerWsRpc = (
                         interactionMode: input.interactionMode,
                         workspaceStrategy,
                         ...(input.group === undefined ? {} : { group: input.group }),
-                        ...(input.captain === true || input.captainKind === "chief"
-                          ? { captain: true }
-                          : {}),
+                        ...(input.captain === undefined
+                          ? input.captainKind !== undefined
+                            ? { captain: true }
+                            : {}
+                          : { captain: input.captain }),
                         ...(input.captainKind === undefined
                           ? {}
                           : { captainKind: input.captainKind }),

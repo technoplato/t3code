@@ -692,6 +692,30 @@ describe("Spec: Captains", () => {
             assert.isDefined(shell?.captain?.kindChangedAt);
           }),
 
+          // Re-applying chief on an already-chief thread is an idempotent no-op (no unload, no duplicate notice, timestamps untouched).
+          Story.advance("1 minute"),
+          Story.when(Thread.captain(chief, true, "chief")),
+          Story.projection(chief, (projection) => {
+            const chiefNotices = projection.turnItems.filter(
+              (item) =>
+                item.type === "system_notice" && item.message === "Became the chief of captains",
+            );
+            assert.lengthOf(chiefNotices, 1);
+          }),
+
+          // Explicit captain: false with captainKind: "chief" is rejected rather than silently promoted.
+          Story.when(
+            Thread.create(secondChief, {
+              title: "conflicting chief",
+              captain: false,
+              captainKind: "chief",
+            }),
+          ),
+          Story.rejected(
+            "OrchestratorDispatchError",
+            /Cannot set captainKind when captain is false/,
+          ),
+
           // Landmine 3: creating or promoting a second active Chief is rejected naming existing Chief's title and threadId.
           Story.when(
             Thread.create(secondChief, {
@@ -711,9 +735,19 @@ describe("Spec: Captains", () => {
             /already has an active chief of captains: "captain of captains" \(threadId: thread:chief-of-chiefs\)/,
           ),
 
-          // Next turn on chief delivers CHIEF_PROMOTED_PROMPT; Landmine 2: stopping turn clears status WITHOUT wiping kind: "chief"!
+          // Chief routes through project captains and cannot take over user threads directly.
+          Story.when(Thread.create(Thread.ref("ordinary-user-thread"), { title: "user task" })),
+          Story.when(Thread.moveToCaptain(Thread.ref("ordinary-user-thread"), chief)),
+          Story.rejected(
+            "OrchestratorDispatchError",
+            /chief of captains routes through project captains and cannot take over threads/,
+          ),
+
+          // Next turn on chief delivers CHIEF_PROMOTED_PROMPT; re-running chief while running is a safe no-op,
+          // and stopping turn clears status WITHOUT wiping kind: "chief"!
           Story.when(Thread.send(chief, "route my voice tasks")),
           Story.turnStarts(chief, /You are the chief of captains \(Captain of Captains\)/),
+          Story.when(Thread.captain(chief, true, "chief")),
           Story.when(Thread.setStatus(chief, "Routing tasks")),
           Story.shell(chief, (shell) => {
             assert.strictEqual(shell?.captain?.status, "Routing tasks");

@@ -248,6 +248,24 @@ it.effect(
         const chiefThread = (yield* orchestrator.getThreadProjection(targetId)).thread;
         expect(chiefThread.captain?.kind).toBe("chief");
 
+        // Re-running t3_thread_captain_set on an already-chief thread succeeds idempotently so --pin still lands.
+        const idempotentChief = yield* toolkit
+          .handle("t3_thread_captain_set", {
+            threadId: targetId,
+            captain: true,
+            kind: "chief",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(idempotentChief.at(-1)?.isFailure).toBe(false);
+        const pinnedChief = yield* toolkit
+          .handle("t3_thread_organize", {
+            threadId: targetId,
+            action: "pin",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(pinnedChief.at(-1)?.isFailure).toBe(false);
+        expect((yield* orchestrator.getThreadProjection(targetId)).thread.pinnedAt).not.toBeNull();
+
         const demoted = yield* toolkit
           .handle("t3_thread_captain_set", {
             threadId: targetId,

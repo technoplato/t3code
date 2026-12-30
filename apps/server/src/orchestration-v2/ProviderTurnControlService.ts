@@ -22,7 +22,13 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
-import { markMovesTold, readUntoldMoves, withCaptainNote, withUntoldMoves } from "./captain.ts";
+import {
+  isRunBy,
+  markMovesTold,
+  readUntoldMoves,
+  withCaptainNote,
+  withUntoldMoves,
+} from "./captain.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -479,7 +485,8 @@ export const layer: Layer.Layer<
                       liveSender?.captain == null
                         ? undefined
                         : (liveSender.captain.kind ?? "project"),
-                    isOwnSubagentSender: liveSender?.lineage.parentThreadId === input.threadId,
+                    isOwnSubagentSender:
+                      liveSender !== null && isRunBy(liveSender.lineage, input.threadId),
                   }),
                   untoldMoves,
                 );

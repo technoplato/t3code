@@ -215,8 +215,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ),
     title: TrimmedNonEmptyString,
     generateTitle: Schema.optional(Schema.Boolean),
-    captain: Schema.optional(Schema.Boolean),
-    captainKind: Schema.optional(CaptainKind),
+    captain: Schema.optional(
+      Schema.Boolean.annotate({ description: "Outside clients / CLI only." }),
+    ),
+    captainKind: Schema.optional(
+      CaptainKind.annotate({ description: "Outside clients / CLI only." }),
+    ),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
