@@ -48,7 +48,7 @@ import {
   OrchestrationV2ForceStopThreadError,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
+import { isInstanceAllowedForProjectCarry } from "@t3tools/shared/modelRouting";
 import type {
   ActiveThreadListEntry,
   ProjectionRecordField,
@@ -108,6 +108,7 @@ import {
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRouting from "../provider/ProviderRoutingService.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem, wasCutOwingOutput } from "./runOutput.ts";
@@ -822,8 +823,19 @@ const make = Effect.gen(function* () {
   const agentScope = yield* AgentScope;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const providerRegistryOption = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
+
+  const findProviderSnapshot = (instanceId: ProviderInstanceId) =>
+    Option.isSome(providerRegistryOption)
+      ? providerRegistryOption.value.getProviders.pipe(
+          Effect.map((providers) =>
+            providers.find((candidate) => candidate.instanceId === instanceId),
+          ),
+          Effect.orElseSucceed(() => undefined),
+        )
+      : Effect.undefined;
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
@@ -832,10 +844,17 @@ const make = Effect.gen(function* () {
         Effect.flatMap((receipt) =>
           Option.isSome(receipt)
             ? Effect.void
-            : serverSettings.getSettings.pipe(
-                Effect.orDie,
-                Effect.flatMap((current) =>
-                  resolveProjectProviderInstanceEnabled(current, input.projectId, input.instanceId)
+            : Effect.all([
+                serverSettings.getSettings.pipe(Effect.orDie),
+                findProviderSnapshot(input.instanceId),
+              ]).pipe(
+                Effect.flatMap(([current, provider]) =>
+                  isInstanceAllowedForProjectCarry({
+                    instanceId: input.instanceId,
+                    provider,
+                    settings: current,
+                    projectId: input.projectId,
+                  })
                     ? Effect.void
                     : new ThreadManagementProviderInstanceDisabledError({
                         projectId: input.projectId,
@@ -848,10 +867,17 @@ const make = Effect.gen(function* () {
 
   const isProviderInstanceEnabledForProject: ThreadManagementServiceShape["isProviderInstanceEnabledForProject"] =
     (input) =>
-      serverSettings.getSettings.pipe(
-        Effect.orDie,
-        Effect.map((current) =>
-          resolveProjectProviderInstanceEnabled(current, input.projectId, input.instanceId),
+      Effect.all([
+        serverSettings.getSettings.pipe(Effect.orDie),
+        findProviderSnapshot(input.instanceId),
+      ]).pipe(
+        Effect.map(([current, provider]) =>
+          isInstanceAllowedForProjectCarry({
+            instanceId: input.instanceId,
+            provider,
+            settings: current,
+            projectId: input.projectId,
+          }),
         ),
       );
 

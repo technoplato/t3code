@@ -15,6 +15,7 @@ import {
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import { type UnifiedSettings } from "@t3tools/contracts/settings";
+import { isInstanceAllowedForProjectCarry } from "@t3tools/shared/modelRouting";
 import { getComposerPromptInjectionState, getComposerProviderState } from "./composerProviderState";
 import { resolveComposerProviderSelection } from "../ChatView.logic";
 
@@ -55,6 +56,15 @@ export function useComposerProviderModel(
     providerStatuses,
     settings,
     activeProjectId,
+  ).filter(
+    (entry) =>
+      (threadStarted && lockedInstanceId != null && entry.instanceId === lockedInstanceId) ||
+      isInstanceAllowedForProjectCarry({
+        instanceId: entry.instanceId,
+        provider: entry.snapshot,
+        settings,
+        projectId: activeProjectId,
+      }),
   );
   const selection = resolveComposerProviderSelection({
     entries: providerInstanceEntries,

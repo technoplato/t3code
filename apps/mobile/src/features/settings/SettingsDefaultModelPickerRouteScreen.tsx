@@ -1,5 +1,4 @@
 import { useNavigation } from "@react-navigation/native";
-import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
@@ -15,34 +14,8 @@ import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import {
   planMobileScopedSettingsPatch,
   resolveMobileSettingsTargets,
-  type ScopedMobileSettingsTarget,
 } from "./settings-scoped-server";
 import { useSettingsWriter } from "./useSettingsWriter";
-
-const AUTO_SETTLE_SETTING_KEYS: ReadonlySet<string> = new Set([
-  "sidebarAutoSettleOnMerge",
-  "sidebarAutoSettleAfterDays",
-  "autoResumeLimitedThreads",
-  "snoozeLimitedThreads",
-]);
-
-function planDefaultModelWrites(
-  targets: readonly ScopedMobileSettingsTarget[],
-  projectSelected: boolean,
-  patch: ServerSettingsPatch,
-) {
-  const capable = targets.filter((target) => supportsSharedSettingsSync(target.environment));
-  const others = targets.filter((target) => !supportsSharedSettingsSync(target.environment));
-  const othersPatch = Object.fromEntries(
-    Object.entries(patch).filter(([key]) => !AUTO_SETTLE_SETTING_KEYS.has(key)),
-  ) as ServerSettingsPatch;
-  return [
-    ...planMobileScopedSettingsPatch(capable, projectSelected, patch),
-    ...(Object.keys(othersPatch).length > 0
-      ? planMobileScopedSettingsPatch(others, projectSelected, othersPatch)
-      : []),
-  ];
-}
 
 export function SettingsDefaultModelPickerRouteScreen() {
   const gt = useGT();
@@ -83,7 +56,7 @@ export function SettingsDefaultModelPickerRouteScreen() {
 
   const applyPatch = (patch: ServerSettingsPatch) => {
     if (!canWrite) return;
-    const writes = planDefaultModelWrites(targets, projectSelected, patch);
+    const writes = planMobileScopedSettingsPatch(targets, projectSelected, patch);
     if (writes.length > 0) {
       void writeSettings(targets, writes);
     }

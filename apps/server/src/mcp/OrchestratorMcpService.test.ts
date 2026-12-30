@@ -3153,6 +3153,241 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     }),
   );
 
+  it.effect(
+    "isolates excluded company providers in orchestrator_capabilities and cross-project delegate_task",
+    () =>
+      Effect.gen(function* () {
+        const silviaProjectId = ProjectId.make("project:silvia");
+        const scribeProjectId = ProjectId.make("project:scribe");
+        const workClaudeId = ProviderInstanceId.make("claude_ie");
+        const workAgyId = ProviderInstanceId.make("antigravity_ie");
+        const personalAgyId = ProviderInstanceId.make("antigravity_sl");
+        const claudeDriver = ProviderDriverKind.make("claudeAgent");
+        const agyDriver = ProviderDriverKind.make("antigravity");
+        const silviaParentId = ThreadId.make("thread:silvia-parent");
+        const scribeParentId = ThreadId.make("thread:scribe-parent");
+        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+        let delegatedCount = 0;
+
+        const silviaParent = makeThreadProjection(silviaParentId, {
+          thread: {
+            projectId: silviaProjectId,
+            providerInstanceId: workClaudeId,
+            modelSelection: { instanceId: workClaudeId, model: "claude-opus-5-6" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          },
+          runs: [
+            makeRun({
+              id: parentRunId,
+              threadId: silviaParentId,
+              rootNodeId: parentNodeId,
+              providerInstanceId: workClaudeId,
+              modelSelection: { instanceId: workClaudeId, model: "claude-opus-5-6" },
+            }),
+          ],
+        });
+        const scribeParent = makeThreadProjection(scribeParentId, {
+          thread: {
+            projectId: scribeProjectId,
+            providerInstanceId: personalAgyId,
+            modelSelection: { instanceId: personalAgyId, model: "gemini-4-neon" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          },
+          runs: [
+            makeRun({
+              id: parentRunId,
+              threadId: scribeParentId,
+              rootNodeId: parentNodeId,
+              providerInstanceId: personalAgyId,
+              modelSelection: { instanceId: personalAgyId, model: "gemini-4-neon" },
+            }),
+          ],
+        });
+        const silviaScope: McpInvocationScope = {
+          ...scope,
+          thread: {
+            threadId: silviaParentId,
+            providerSessionId: "provider-session:silvia",
+            providerInstanceId: workClaudeId,
+          },
+        };
+        const scribeScope: McpInvocationScope = {
+          ...scope,
+          thread: {
+            threadId: scribeParentId,
+            providerSessionId: "provider-session:scribe",
+            providerInstanceId: personalAgyId,
+          },
+        };
+        const silviaTask = makeSubagent({
+          id: taskId,
+          threadId: silviaParentId,
+          runId: parentRunId,
+          parentNodeId,
+          providerInstanceId: personalAgyId,
+          childThreadId,
+          prompt: "Cross-project task",
+          model: "gemini-4-neon",
+          status: "running",
+        });
+        const scribeTask = makeSubagent({
+          id: NodeId.make("node:mcp-providers-task-scribe"),
+          threadId: scribeParentId,
+          runId: parentRunId,
+          parentNodeId,
+          providerInstanceId: workAgyId,
+          childThreadId,
+          prompt: "Cross-project task",
+          model: "gemini-4-neon",
+          status: "running",
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+          // (b) orchestrator_capabilities from Scribe must not expose claude_ie as runnable.
+          const scribeCaps = yield* service.capabilities(scribeScope, {});
+          const claudeIeCap = scribeCaps.providers.find(
+            (entry) => entry.providerInstanceId === workClaudeId,
+          );
+          assert.isDefined(claudeIeCap);
+          assert.equal(claudeIeCap?.canRunChildTask, false);
+          const personalCap = scribeCaps.providers.find(
+            (entry) => entry.providerInstanceId === personalAgyId,
+          );
+          assert.equal(personalCap?.canRunChildTask, true);
+
+          // (a) Silvia on claude_ie delegating into Scribe never runs Scribe on claude_ie.
+          const toScribe = yield* service.delegateTask(silviaScope, {
+            task: "Check Scribe recording",
+            target: { projectId: scribeProjectId },
+            isolation: "shared",
+            mode: "async",
+            clientRequestId: "delegate-silvia-to-scribe-1",
+          });
+          assert.equal(toScribe.status, "running");
+
+          // (c) Scribe on antigravity_sl delegating into Silvia uses Silvia's pinned work default.
+          const toSilvia = yield* service.delegateTask(scribeScope, {
+            task: "Build Silvia view",
+            target: { projectId: silviaProjectId },
+            isolation: "shared",
+            mode: "async",
+            clientRequestId: "delegate-scribe-to-silvia-1",
+          });
+          assert.equal(toSilvia.status, "running");
+
+          const commands = yield* Ref.get(dispatched);
+          assert.equal(commands.length, 2);
+          const scribeReq = commands[0] as {
+            modelSelection: { instanceId: string; model: string };
+          };
+          const silviaReq = commands[1] as {
+            modelSelection: { instanceId: string; model: string };
+          };
+          assert.equal(scribeReq.modelSelection.instanceId, personalAgyId);
+          assert.equal(silviaReq.modelSelection.instanceId, workAgyId);
+          assert.equal(silviaReq.modelSelection.model, "gemini-4-neon");
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              settings: {
+                defaultModelSelection: { instanceId: personalAgyId, model: "gemini-4-neon" },
+                providerInstances: {
+                  [personalAgyId]: { driver: agyDriver, enabled: true },
+                  [workClaudeId]: {
+                    driver: claudeDriver,
+                    enabled: true,
+                    routingTier: "excluded",
+                  },
+                  [workAgyId]: {
+                    driver: agyDriver,
+                    enabled: false,
+                    routingTier: "excluded",
+                  },
+                },
+                projectSettingsOverrides: {
+                  [silviaProjectId]: {
+                    providerInstances: {
+                      [workClaudeId]: { enabled: true },
+                      [workAgyId]: { enabled: true },
+                    },
+                    defaultModelSelection: { instanceId: workAgyId, model: "gemini-4-neon" },
+                  },
+                },
+              },
+              providers: [
+                providerSnapshot({
+                  instanceId: personalAgyId,
+                  driver: agyDriver,
+                  model: "gemini-4-neon",
+                }),
+                providerSnapshot({
+                  instanceId: workClaudeId,
+                  driver: claudeDriver,
+                  model: "claude-opus-5-6",
+                }),
+                providerSnapshot({
+                  instanceId: workAgyId,
+                  driver: agyDriver,
+                  model: "gemini-4-neon",
+                }),
+              ],
+              adapterInstanceIds: [personalAgyId, workClaudeId, workAgyId],
+              wrapThreadLaunch: (real) =>
+                ThreadLaunchService.ThreadLaunchService.of({
+                  ...real,
+                  isNonGitProject: () => Effect.succeed(true),
+                }),
+              wrapProjects: (real) =>
+                ProjectService.ProjectService.of({
+                  ...real,
+                  getById: (id) =>
+                    Effect.succeedSome(
+                      makeProject({
+                        id,
+                        title: id === silviaProjectId ? "Silvia" : "Scribe",
+                        workspaceRoot:
+                          id === silviaProjectId ? "/projects/silvia" : "/projects/scribe",
+                      }),
+                    ),
+                }),
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  hasReceipt: () => Effect.succeed(false),
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(
+                      threadId === silviaParentId
+                        ? { ...silviaParent, subagents: delegatedCount > 0 ? [silviaTask] : [] }
+                        : threadId === scribeParentId
+                          ? { ...scribeParent, subagents: delegatedCount > 1 ? [scribeTask] : [] }
+                          : childProjection,
+                    ),
+                  dispatch: (command) =>
+                    Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                      Effect.andThen(
+                        Effect.sync(() => {
+                          delegatedCount += 1;
+                          return delegatedCount;
+                        }),
+                      ),
+                      Effect.map((count) => ({
+                        sequence: count,
+                        storedEvents: [
+                          subagentUpdatedEvent(count, count === 1 ? silviaTask : scribeTask),
+                        ],
+                      })),
+                    ),
+                }),
+            }),
+          ),
+        );
+      }),
+  );
+
   it.effect.each(["async", "wait"] as const)(
     "prepares a delegated child whose %s caller goes away after its run commits",
     (mode) =>

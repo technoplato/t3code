@@ -36,7 +36,6 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { AcpRegistryUrlAuthAction } from "@t3tools/contracts/acpRegistry";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -61,7 +60,7 @@ import { openUrl, t3Platform } from "../../platform/native.ts";
 
 import type { SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment } from "../../state/server.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
@@ -126,10 +125,6 @@ export function ProvidersScreen() {
               <ModelRoutingNitroSection
                 key={`routing:${environment.environmentId}`}
                 environment={environment}
-                canWriteSettings={readEnvironmentScope(
-                  environment.environmentId,
-                  AuthSettingsWriteScope,
-                )}
               />
             ))}
         {online.length === 0 || projectSelected ? null : (

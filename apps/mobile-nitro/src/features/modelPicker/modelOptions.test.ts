@@ -150,5 +150,28 @@ describe("buildModelOptions", () => {
     expect(
       findModelOption(config, scribeOptions, { instanceId: workId, model: "gemini-4-neon" }),
     ).toBeNull();
+
+    // Isolation also holds when modelRouting.enabled is false and a work login is globally enabled.
+    const routingOffConfig = {
+      ...config,
+      settings: {
+        ...config.settings,
+        modelRouting: { ...DEFAULT_SERVER_SETTINGS.modelRouting, enabled: false },
+        providerInstances: {
+          [personalId]: { driver: agyDriver, enabled: true },
+          [workId]: { driver: agyDriver, enabled: true, routingTier: "excluded" },
+        },
+      },
+    } as unknown as ServerConfig;
+    expect(
+      buildModelOptions(routingOffConfig, null, scribeId).some(
+        (o) => o.selection.instanceId === workId,
+      ),
+    ).toBe(false);
+    expect(
+      buildModelOptions(routingOffConfig, null, silviaId).some(
+        (o) => o.selection.instanceId === workId,
+      ),
+    ).toBe(true);
   });
 });

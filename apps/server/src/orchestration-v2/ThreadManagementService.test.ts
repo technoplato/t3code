@@ -267,6 +267,69 @@ it.effect(
   },
 );
 
+it.effect(
+  "assertProviderInstanceEnabled rejects routing-excluded company accounts in non-opted-in projects while allowing opted-in projects",
+  () => {
+    const scribeProjectId = ProjectId.make("project:scribe-isolation");
+    const silviaProjectId = ProjectId.make("project:silvia-isolation");
+    const workInstanceId = ProviderInstanceId.make("claude_ie");
+    const layer = makeLayer({
+      adapters: [makeStubAdapter(workInstanceId)],
+      settings: {
+        providerInstances: {
+          [workInstanceId]: {
+            driver: "claudeAgent",
+            enabled: true,
+            routingTier: "excluded",
+          },
+        },
+        projectSettingsOverrides: {
+          [silviaProjectId]: {
+            providerInstances: { [workInstanceId]: { enabled: true } },
+          },
+        },
+      },
+    });
+
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+
+      const scribeError = yield* Effect.flip(
+        threads.assertProviderInstanceEnabled({
+          commandId: CommandId.make("command:scribe:excluded-check"),
+          projectId: scribeProjectId,
+          instanceId: workInstanceId,
+        }),
+      );
+      expect(scribeError).toBeInstanceOf(
+        ThreadManagementService.ThreadManagementProviderInstanceDisabledError,
+      );
+      expect(scribeError).toMatchObject({
+        projectId: scribeProjectId,
+        instanceId: workInstanceId,
+      });
+      expect(
+        yield* threads.isProviderInstanceEnabledForProject({
+          projectId: scribeProjectId,
+          instanceId: workInstanceId,
+        }),
+      ).toBe(false);
+
+      yield* threads.assertProviderInstanceEnabled({
+        commandId: CommandId.make("command:silvia:opted-in-check"),
+        projectId: silviaProjectId,
+        instanceId: workInstanceId,
+      });
+      expect(
+        yield* threads.isProviderInstanceEnabledForProject({
+          projectId: silviaProjectId,
+          instanceId: workInstanceId,
+        }),
+      ).toBe(true);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
 const startRunningTurn = Effect.fn(function* (threadId: ThreadId) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const eventSink = yield* EventSink.EventSinkV2;

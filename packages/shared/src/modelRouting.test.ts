@@ -9,6 +9,7 @@ import {
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { firstListedModel, isProviderRunnable, replaceHiddenModel } from "./listedModels.ts";
 import {
   cooldownLookupKey,
   evaluateRoutingQuota,
@@ -434,6 +435,61 @@ describe("modelRouting", () => {
         projectId: scribeId,
       }),
     ).toBe(false);
+
+    const claudeIeId = ProviderInstanceId.make("claude_ie");
+    const claudePersonalId = ProviderInstanceId.make("claude_h22");
+    const listedSettings = {
+      ...carrySettings,
+      providerInstances: {
+        ...carrySettings.providerInstances,
+        [claudePersonalId]: { driver: CLAUDE, enabled: true },
+      },
+      providerModelPreferences: {
+        [claudePersonalId]: { hiddenModels: ["claude-opus-5-5"], modelOrder: [] },
+      },
+    };
+    const listedProviders = [
+      makeProvider({
+        id: "claude_ie",
+        driver: CLAUDE,
+        models: [{ slug: "claude-opus-5-6", name: "Claude Opus 5.6" }],
+      }),
+      makeProvider({
+        id: "claude_h22",
+        driver: CLAUDE,
+        models: [
+          { slug: "claude-opus-5-5", name: "Claude Opus 5.5" },
+          { slug: "claude-opus-5-6", name: "Claude Opus 5.6" },
+        ],
+      }),
+    ];
+    const claudeIeProvider = listedProviders[0]!;
+    expect(isProviderRunnable({ settings: listedSettings }, scribeId, claudeIeProvider)).toBe(
+      false,
+    );
+    expect(
+      firstListedModel({ settings: listedSettings, providers: listedProviders }, scribeId, null),
+    ).toEqual({ instanceId: claudePersonalId, model: "claude-opus-5-6" });
+    expect(
+      replaceHiddenModel({ settings: listedSettings, providers: listedProviders }, scribeId, {
+        instanceId: claudePersonalId,
+        model: "claude-opus-5-5",
+      }),
+    ).toEqual({ instanceId: claudePersonalId, model: "claude-opus-5-6" });
+    expect(
+      isProviderRunnable(
+        {
+          settings: {
+            ...listedSettings,
+            projectSettingsOverrides: {
+              [silviaId]: { providerInstances: { [claudeIeId]: { enabled: true } } },
+            },
+          },
+        },
+        silviaId,
+        claudeIeProvider,
+      ),
+    ).toBe(true);
   });
 
   it("evaluates Antigravity weekly exhaustion cleanly", () => {

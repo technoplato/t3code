@@ -391,6 +391,47 @@ describe("mobile model options", () => {
       expect(resolveDefaultableModelSelection(config, workSelection, scribeId)).toBeNull();
       expect(resolveDefaultableModelSelection(config, workSelection, null)).toBeNull();
       expect(resolveSelectableModelSelection(config, workSelection, scribeId)).toBeNull();
+
+      // Isolation also holds when unified routing is turned off and work Claude is globally enabled.
+      const workClaude = ProviderInstanceId.make("claude_ie");
+      const routingOffConfig = {
+        providers: [
+          {
+            instanceId: workClaude,
+            driver: "claudeAgent",
+            displayName: "claude-ie",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            models: [
+              {
+                slug: "claude-opus-5-6",
+                name: "Claude Opus 5.6",
+                isCustom: false,
+                capabilities: null,
+              },
+            ],
+          },
+        ],
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          modelRouting: { ...DEFAULT_SERVER_SETTINGS.modelRouting, enabled: false },
+          providerInstances: {
+            [workClaude]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              routingTier: "excluded",
+              enabled: true,
+            },
+          },
+          projectSettingsOverrides: {
+            [silviaId]: { providerInstances: { [workClaude]: { enabled: true } } },
+          },
+        },
+      } as unknown as ServerConfig;
+      expect(buildModelOptions(routingOffConfig, null, undefined, scribeId)).toEqual([]);
+      expect(
+        buildModelOptions(routingOffConfig, null, undefined, silviaId).map((o) => o.slug),
+      ).toEqual(["claude-opus-5-6"]);
     });
   });
 });

@@ -23,13 +23,7 @@ import {
   resolveReportedProviderEnabled,
 } from "@t3tools/contracts/settings";
 import { normalizeSelectionOptions } from "@t3tools/shared/model";
-import {
-  isCustomHostedProviderInstance,
-  isInstanceAllowedForProjectCarry,
-  isInstanceExcludedFromRouting,
-  isProjectOptedIntoProviderInstance,
-  matchesExcludedInstancePatterns,
-} from "@t3tools/shared/modelRouting";
+import { isInstanceAllowedForProjectCarry } from "@t3tools/shared/modelRouting";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
@@ -511,21 +505,16 @@ function computeModelOptions(
     ) {
       continue;
     }
-    if (config?.settings?.modelRouting?.enabled) {
-      const instanceConfig = config.settings.providerInstances[provider.instanceId];
-      const routing = config.settings.modelRouting;
-      const excludedAndUnopted =
-        isInstanceExcludedFromRouting(provider.instanceId, instanceConfig, provider, routing) &&
-        !(
-          isCustomHostedProviderInstance(instanceConfig, provider) &&
-          !matchesExcludedInstancePatterns(provider.instanceId, instanceConfig, provider, routing)
-        ) &&
-        !isProjectOptedIntoProviderInstance({
-          settings: config.settings,
-          projectId,
-          instanceId: provider.instanceId,
-        });
-      if (excludedAndUnopted) continue;
+    if (
+      config?.settings &&
+      !isInstanceAllowedForProjectCarry({
+        instanceId: provider.instanceId,
+        provider,
+        settings: config.settings,
+        projectId,
+      })
+    ) {
+      continue;
     }
 
     const providerLabel = resolveProviderInstanceDisplayName(provider);

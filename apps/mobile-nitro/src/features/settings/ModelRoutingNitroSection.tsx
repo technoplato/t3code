@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import {
   DEFAULT_EXCLUDED_ROUTING_PATTERNS,
   DEFAULT_MODEL_ROUTING_SETTINGS,
@@ -19,7 +20,7 @@ import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
@@ -39,13 +40,11 @@ function formatResetCountdown(iso: string | null): string | null {
   return `${Math.round(totalHours / 24)}d`;
 }
 
-export function ModelRoutingNitroSection(props: {
-  readonly environment: SettingsTarget;
-  readonly canWriteSettings: boolean;
-}) {
+export function ModelRoutingNitroSection(props: { readonly environment: SettingsTarget }) {
   const m = useMessages();
   const theme = useTheme();
   const environmentId = props.environment.environmentId;
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const routing: ModelRoutingSettings =
     props.environment.serverConfig.settings?.modelRouting ?? DEFAULT_MODEL_ROUTING_SETTINGS;
 
@@ -73,7 +72,7 @@ export function ModelRoutingNitroSection(props: {
   const familyById = new Map(
     (status?.families ?? []).map((family) => [family.familyId, family] as const),
   );
-  const disabled = !props.canWriteSettings;
+  const disabled = !canWriteSettings;
 
   const patchRouting = (patch: Partial<ModelRoutingSettings>) => {
     void runAtomCommand(

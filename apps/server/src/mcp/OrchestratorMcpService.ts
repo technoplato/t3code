@@ -92,10 +92,7 @@ import {
   type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts/server";
-import {
-  resolveProjectProviderInstanceEnabled,
-  type ServerSettings as ServerSettingsValues,
-} from "@t3tools/contracts/settings";
+import { type ServerSettings as ServerSettingsValues } from "@t3tools/contracts/settings";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
   getProviderOptionCurrentValue,
@@ -106,8 +103,14 @@ import { foldSearchText, normalizeProjectPathForComparison } from "@t3tools/shar
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { runQuotaExhausted, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
-import { replaceHiddenModel } from "@t3tools/shared/listedModels";
+import { firstListedModel, replaceHiddenModel } from "@t3tools/shared/listedModels";
+import {
+  isInstanceAllowedForProjectCarry,
+  isInstanceExcludedFromRouting,
+  isProjectOptedIntoProviderInstance,
+} from "@t3tools/shared/modelRouting";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
@@ -2355,8 +2358,102 @@ const make = Effect.gen(function* () {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+    const rawServerSettings =
+      input.skipProjectEnablementFilter === true
+        ? undefined
+        : yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    const resolvedProject =
+      rawServerSettings === undefined
+        ? undefined
+        : resolveProjectSettings(rawServerSettings, effectiveProjectId);
+    const parentSelection = input.parent.thread.modelSelection;
+    const parentProvider = input.providers.find(
+      (provider) => provider.instanceId === parentSelection.instanceId,
+    );
+    const isCrossProject = effectiveProjectId !== input.parent.thread.projectId;
+    const isAllowedForTargetProject = (provider: ServerProvider) => {
+      if (rawServerSettings === undefined) return true;
+      const hasConfiguredInstance =
+        Object.hasOwn(rawServerSettings.providerInstances, provider.instanceId) ||
+        rawServerSettings.projectSettingsOverrides?.[effectiveProjectId]?.providerInstances?.[
+          provider.instanceId
+        ] !== undefined;
+      if (hasConfiguredInstance) {
+        return isInstanceAllowedForProjectCarry({
+          instanceId: provider.instanceId,
+          provider,
+          settings: rawServerSettings,
+          projectId: effectiveProjectId,
+        });
+      }
+      if (
+        isInstanceExcludedFromRouting(
+          provider.instanceId,
+          undefined,
+          provider,
+          rawServerSettings.modelRouting,
+        )
+      ) {
+        return isProjectOptedIntoProviderInstance({
+          settings: rawServerSettings,
+          projectId: effectiveProjectId,
+          instanceId: provider.instanceId,
+        });
+      }
+      return provider.enabled;
+    };
+    const parentAllowedInTargetProject =
+      parentProvider !== undefined
+        ? isAllowedForTargetProject(parentProvider)
+        : rawServerSettings === undefined ||
+          isInstanceAllowedForProjectCarry({
+            instanceId: parentSelection.instanceId,
+            settings: rawServerSettings,
+            projectId: effectiveProjectId,
+          });
+    const shouldOverrideCrossProjectParent =
+      isCrossProject &&
+      requestedInstanceId === undefined &&
+      input.skipProjectEnablementFilter !== true &&
+      ((resolvedProject?.sources.defaultModelSelection === "project" &&
+        input.target?.model === undefined &&
+        requestedDriver === undefined) ||
+        !parentAllowedInTargetProject);
+    const crossProjectTargetDefault =
+      shouldOverrideCrossProjectParent &&
+      input.target?.model === undefined &&
+      requestedDriver === undefined &&
+      resolvedProject !== undefined
+        ? (resolveNewThreadModelSelection({
+            defaultSelection: replaceHiddenModel(
+              { settings: resolvedProject.settings, providers: input.providers },
+              effectiveProjectId,
+              resolvedProject.settings.defaultModelSelection,
+            ),
+            fallbackSelection: replaceHiddenModel(
+              { settings: resolvedProject.settings, providers: input.providers },
+              effectiveProjectId,
+              resolvedProject.settings.fallbackModelSelection,
+            ),
+            settings: resolvedProject.settings,
+            providers: input.providers,
+            projectId: effectiveProjectId,
+            now: yield* Clock.currentTimeMillis,
+          }).selection ??
+          firstListedModel(
+            { settings: resolvedProject.settings, providers: input.providers },
+            effectiveProjectId,
+            null,
+          ))
+        : null;
+    const baseSelection = crossProjectTargetDefault ?? parentSelection;
+    const baseProvider = input.providers.find(
+      (provider) => provider.instanceId === baseSelection.instanceId,
+    );
+    const canInheritBaseSelection =
+      crossProjectTargetDefault !== null || !isCrossProject || parentAllowedInTargetProject;
     let instanceId = requestedInstanceId;
-    let routedModelOverride: string | undefined;
+    let routedModelOverride: string | undefined = crossProjectTargetDefault?.model;
     let routedInheritedSameDriverModel = false;
 
     if (instanceId === undefined) {
@@ -2368,21 +2465,20 @@ const make = Effect.gen(function* () {
         const healthyRoutableProviders = input.providers.filter(
           (provider) =>
             orchestrationCapableInstanceIds.has(provider.instanceId) &&
-            providerConstraints(provider, true).length === 0,
-        );
-        const parentSelection = input.parent.thread.modelSelection;
-        const parentProvider = input.providers.find(
-          (provider) => provider.instanceId === parentSelection.instanceId,
+            providerConstraints(provider, true).length === 0 &&
+            ((!isCrossProject && provider.instanceId === parentSelection.instanceId) ||
+              isAllowedForTargetProject(provider)),
         );
         const inheritsSameDriver =
-          requestedDriver === undefined || parentProvider?.driver === requestedDriver;
+          canInheritBaseSelection &&
+          (requestedDriver === undefined || baseProvider?.driver === requestedDriver);
         let candidateModel = input.target?.model;
         if (candidateModel === undefined) {
           if (inheritsSameDriver) {
-            candidateModel = parentSelection.model;
+            candidateModel = baseSelection.model;
           } else {
             const driverCandidate = healthyRoutableProviders.find(
-              (provider) => provider.driver === requestedDriver,
+              (provider) => requestedDriver === undefined || provider.driver === requestedDriver,
             );
             candidateModel =
               driverCandidate === undefined
@@ -2393,27 +2489,34 @@ const make = Effect.gen(function* () {
         if (candidateModel !== undefined) {
           const routed = yield* routingOption.value.resolveModelSelection({
             modelSelection: {
-              instanceId: parentSelection.instanceId,
+              instanceId: baseSelection.instanceId,
               model: candidateModel,
             },
             projectId: input.skipProjectEnablementFilter === true ? undefined : effectiveProjectId,
             driverKind:
               input.target?.model === undefined
-                ? (requestedDriver ?? parentProvider?.driver)
+                ? (requestedDriver ?? (canInheritBaseSelection ? baseProvider?.driver : undefined))
                 : requestedDriver,
             providersOverride: healthyRoutableProviders,
             ...(input.target?.model === undefined && inheritsSameDriver
-              ? { preferStickyInstanceId: parentSelection.instanceId }
+              ? { preferStickyInstanceId: baseSelection.instanceId }
               : {}),
             explicitInstanceRequested:
-              input.target?.model === undefined && requestedDriver === undefined,
+              canInheritBaseSelection &&
+              input.target?.model === undefined &&
+              requestedDriver === undefined,
           });
           if (routed.choice !== null) {
             instanceId = routed.choice.instanceId;
             if (input.target?.model !== undefined || routed.routed) {
               routedModelOverride = routed.choice.model;
             }
-            if (input.target?.model === undefined && inheritsSameDriver && routed.routed) {
+            if (
+              crossProjectTargetDefault === null &&
+              input.target?.model === undefined &&
+              inheritsSameDriver &&
+              routed.routed
+            ) {
               routedInheritedSameDriverModel = true;
             }
           }
@@ -2436,9 +2539,9 @@ const make = Effect.gen(function* () {
       const healthyCandidates = candidates.filter(
         (candidate) => providerConstraints(candidate, true).length === 0,
       );
-      const inheritedCandidate = healthyCandidates.find(
-        (candidate) => candidate.instanceId === input.parent.thread.modelSelection.instanceId,
-      );
+      const inheritedCandidate = canInheritBaseSelection
+        ? healthyCandidates.find((candidate) => candidate.instanceId === baseSelection.instanceId)
+        : undefined;
       const orderedCandidates = [
         ...(inheritedCandidate === undefined ? [] : [inheritedCandidate]),
         ...healthyCandidates.filter((candidate) => candidate !== inheritedCandidate),
@@ -2446,10 +2549,11 @@ const make = Effect.gen(function* () {
       for (const candidate of orderedCandidates) {
         const enabledForProject =
           input.skipProjectEnablementFilter === true ||
-          (yield* threadManagement.isProviderInstanceEnabledForProject({
-            projectId: effectiveProjectId,
-            instanceId: candidate.instanceId,
-          }));
+          (isAllowedForTargetProject(candidate) &&
+            (yield* threadManagement.isProviderInstanceEnabledForProject({
+              projectId: effectiveProjectId,
+              instanceId: candidate.instanceId,
+            })));
         if (enabledForProject) {
           instanceId = candidate.instanceId;
           break;
@@ -2464,7 +2568,25 @@ const make = Effect.gen(function* () {
         );
       }
     }
-    instanceId ??= input.parent.thread.modelSelection.instanceId;
+    if (instanceId === undefined && !canInheritBaseSelection) {
+      const fallbackCandidate = input.providers.find(
+        (candidate) =>
+          orchestrationCapableInstanceIds.has(candidate.instanceId) &&
+          providerConstraints(candidate, true).length === 0 &&
+          isAllowedForTargetProject(candidate) &&
+          (input.target?.model === undefined ||
+            advertisedModel(candidate, input.target.model) !== undefined),
+      );
+      if (fallbackCandidate !== undefined) {
+        instanceId = fallbackCandidate.instanceId;
+      } else {
+        return yield* failure(
+          "provider_unavailable",
+          `No provider instance is enabled for project ${effectiveProjectId}.`,
+        );
+      }
+    }
+    instanceId ??= baseSelection.instanceId;
 
     const provider = input.providers.find((candidate) => candidate.instanceId === instanceId);
     if (provider === undefined) {
@@ -3645,12 +3767,20 @@ const make = Effect.gen(function* () {
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
       const enabledForCaller = (provider: ServerProvider) =>
-        parent === undefined ||
-        resolveProjectProviderInstanceEnabled(
-          settings,
-          parent.thread.projectId,
-          provider.instanceId,
-        );
+        parent === undefined && !Object.hasOwn(settings.providerInstances, provider.instanceId)
+          ? provider.enabled &&
+            !isInstanceExcludedFromRouting(
+              provider.instanceId,
+              undefined,
+              provider,
+              settings.modelRouting,
+            )
+          : isInstanceAllowedForProjectCarry({
+              instanceId: provider.instanceId,
+              provider,
+              settings,
+              projectId: parent?.thread.projectId ?? null,
+            });
       const providerInstances = yield* Effect.serviceOption(
         ProviderInstanceRegistry.ProviderInstanceRegistry,
       );

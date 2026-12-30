@@ -559,6 +559,12 @@ const launchesThread = McpToolAccess.startsThreads(
               }),
           ),
         );
+      const availableProviders =
+        replaying || (caller === undefined && projectSettings === undefined)
+          ? []
+          : yield* ProviderRegistry.ProviderRegistry.pipe(
+              Effect.flatMap((registry) => registry.getProviders),
+            );
       // A caller outside a thread (or in a different project whose model may not cross into
       // this project, or where this project pins its own default model) starts with the
       // project's effective defaults, as the composer does.
@@ -572,6 +578,9 @@ const launchesThread = McpToolAccess.startsThreads(
               : rawServerSettings !== undefined &&
                   !isInstanceAllowedForProjectCarry({
                     instanceId: caller.modelSelection.instanceId,
+                    provider: availableProviders.find(
+                      (candidate) => candidate.instanceId === caller.modelSelection.instanceId,
+                    ),
                     settings: rawServerSettings,
                     projectId,
                   })
@@ -581,9 +590,7 @@ const launchesThread = McpToolAccess.startsThreads(
         inheritedCallerModelSelection === undefined ? projectSettings : undefined;
       const models = projectDefaults && {
         settings: projectDefaults,
-        providers: yield* ProviderRegistry.ProviderRegistry.pipe(
-          Effect.flatMap((registry) => registry.getProviders),
-        ),
+        providers: availableProviders,
       };
       const modelSelection =
         launchedModel ??

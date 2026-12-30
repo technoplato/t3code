@@ -13,6 +13,7 @@ import {
   type UnifiedModelEntry,
   type UnifiedModelGroup,
 } from "@t3tools/client-runtime/unified-model-catalog";
+import { isInstanceAllowedForProjectCarry } from "@t3tools/shared/modelRouting";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -667,12 +668,22 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return instanceIds.size > 0 ? instanceIds : undefined;
   })();
 
+  const isPickerEntryAllowed = (entry: ProviderInstanceEntry) =>
+    !effectiveServerSettings ||
+    (lockedProvider !== null && entry.instanceId === props.activeInstanceId) ||
+    isInstanceAllowedForProjectCarry({
+      instanceId: entry.instanceId,
+      provider: entry.snapshot,
+      settings: effectiveServerSettings,
+      projectId: props.projectId ?? null,
+    });
+
   const flatModels = (() => {
     const out: ModelPickerItem[] = [];
     const seenKeys = new Set<string>();
     for (const [instanceId, models] of modelOptionsByInstance) {
       const entry = entryByInstanceId.get(instanceId);
-      if (!entry) {
+      if (!entry || !isPickerEntryAllowed(entry)) {
         continue;
       }
       for (const model of models) {
@@ -935,7 +946,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return disabled;
   })();
   const sidebarInstanceEntries = (() => {
-    const enabledEntries = instanceEntries.filter(isProviderInstancePickerVisible);
+    const enabledEntries = instanceEntries.filter(
+      (entry) => isProviderInstancePickerVisible(entry) && isPickerEntryAllowed(entry),
+    );
     if (!isLocked) {
       return enabledEntries;
     }

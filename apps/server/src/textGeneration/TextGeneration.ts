@@ -11,8 +11,10 @@ import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settin
 import * as DateTime from "effect/DateTime";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import {
+  isCustomHostedProviderInstance,
   isInstanceExcludedFromRouting,
   isProjectOptedIntoProviderInstance,
+  matchesExcludedInstancePatterns,
 } from "@t3tools/shared/modelRouting";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
@@ -115,16 +117,29 @@ export const make = Effect.gen(function* () {
         projectId ?? null,
         selection.instanceId,
       );
+    const selectedInstanceConfig = currentSettings?.providerInstances[selection.instanceId];
+    const selectedCustomHosted =
+      currentSettings !== undefined &&
+      isCustomHostedProviderInstance(selectedInstanceConfig, selected) &&
+      !matchesExcludedInstancePatterns(
+        selection.instanceId,
+        selectedInstanceConfig,
+        selected,
+        currentSettings.modelRouting,
+      );
     const selectedExcludedWithoutProjectOptIn =
       currentSettings !== undefined &&
+      !selectedCustomHosted &&
       isInstanceExcludedFromRouting(
         selection.instanceId,
-        currentSettings.providerInstances[selection.instanceId],
+        selectedInstanceConfig,
         selected,
         currentSettings.modelRouting,
       ) &&
       currentSettings.textGenerationModelSelection.instanceId !== selection.instanceId &&
       currentSettings.speechPostProcessingModelSelection?.instanceId !== selection.instanceId &&
+      currentSettings.sourceControlWriterModelSelection?.instanceId !== selection.instanceId &&
+      currentSettings.reviewGuideModelSelection?.instanceId !== selection.instanceId &&
       !isProjectOptedIntoProviderInstance({
         settings: currentSettings,
         projectId: projectId ?? null,

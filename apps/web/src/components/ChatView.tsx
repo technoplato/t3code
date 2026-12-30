@@ -13,6 +13,7 @@ import {
 } from "./chat/runtimeModeConfig";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { isInstanceAllowedForProjectCarry } from "@t3tools/shared/modelRouting";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
@@ -1806,12 +1807,24 @@ export default function ChatView(props: ChatViewProps) {
     automaticEnvironment,
     autoUpdateEnvironments,
   });
+  const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
+  const lockedComposerInstanceId = activeRuntime?.providerInstanceId ?? activeThreadModelInstanceId;
   const providerInstanceEntries = providerInstanceEntriesFor(
     providerStatuses,
     settings,
     activeProject?.id ?? null,
+  ).filter(
+    (entry) =>
+      (lockedProvider !== null &&
+        lockedComposerInstanceId != null &&
+        entry.instanceId === lockedComposerInstanceId) ||
+      isInstanceAllowedForProjectCarry({
+        instanceId: entry.instanceId,
+        provider: entry.snapshot,
+        settings,
+        projectId: activeProject?.id ?? null,
+      }),
   );
-  const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
   const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
     entries: providerInstanceEntries,
     candidateInstanceIds: [
@@ -1821,7 +1834,7 @@ export default function ChatView(props: ChatViewProps) {
       activeProjectDefaultModelSelection?.instanceId,
     ],
     lockedProvider,
-    lockedInstanceId: activeRuntime?.providerInstanceId ?? activeThreadModelInstanceId,
+    lockedInstanceId: lockedComposerInstanceId,
   });
   const selectedProvider = selectedProviderEntry?.driverKind ?? requestedDriverKind;
   const activeProviderInstanceId = selectedProviderEntry?.instanceId ?? null;

@@ -8,6 +8,7 @@ import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { resolveReportedProviderEnabled, type ServerSettings } from "@t3tools/contracts/settings";
 import { readCustomModelEntries } from "./model.ts";
+import { isInstanceAllowedForProjectCarry } from "./modelRouting.ts";
 
 export type ModelListSource = {
   readonly settings: ServerSettings;
@@ -53,6 +54,12 @@ export function isProviderRunnable(
     (!isProviderDriverKind(provider.driver) ||
       isManagedDriverAllowed(managedPolicy, provider.driver)) &&
     resolveReportedProviderEnabled(settings, projectId, provider) &&
+    isInstanceAllowedForProjectCarry({
+      instanceId: provider.instanceId,
+      provider,
+      settings,
+      projectId,
+    }) &&
     provider.installed &&
     provider.auth.status !== "unauthenticated" &&
     provider.availability !== "unavailable"

@@ -224,7 +224,7 @@ function computeModelOptions(
   for (const provider of config?.providers ?? []) {
     if (!usable(provider)) continue;
     if (
-      config?.settings?.modelRouting?.enabled &&
+      config?.settings &&
       !isInstanceAllowedForProjectCarry({
         instanceId: provider.instanceId,
         provider,
