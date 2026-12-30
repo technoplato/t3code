@@ -15,6 +15,8 @@ import {
   type OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import {
   usageLimitBlockedRun,
@@ -34,6 +36,7 @@ import {
   presentRunStop,
   threadRuntimeHasInterruptibleRun,
   deriveThreadPendingBackgroundTasks,
+  threadLimitResumeAt,
 } from "./threadExecution.ts";
 
 const now = DateTime.makeUnsafe("2026-07-28T10:00:00.000Z");
@@ -708,6 +711,87 @@ describe("usageLimitNoticeResetAt", () => {
         recovery: limitRecovery,
         snoozedUntilMs: snoozedUntil === null ? null : Date.parse(snoozedUntil),
         nowMs: Date.parse(now),
+      }),
+    ).toBe(expected);
+  });
+});
+
+describe("threadLimitResumeAt", () => {
+  const nowMs = Date.parse("2026-12-30T18:00:00.000Z");
+  const ownReset = "2026-12-31T18:00:00.000Z";
+  const otherReset = "2026-12-30T19:00:00.000Z";
+  const userSnooze = "2026-12-30T21:00:00.000Z";
+  const driver = ProviderDriverKind.make("antigravity");
+  const model = "gemini-4-neon";
+  const login = (id: string, usedPercent: number, resetsAt: string): ServerProvider => ({
+    instanceId: ProviderInstanceId.make(id),
+    driver,
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-30T18:00:00.000Z",
+    models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+    usageLimits: {
+      checkedAt: "2026-12-30T18:00:00.000Z",
+      windows: [
+        {
+          id: "gemini-5h",
+          kind: "session",
+          familyId: "gemini",
+          label: "Session",
+          usedPercent,
+          resetsAt,
+        },
+      ],
+    },
+  });
+  const runId = RunId.make("limited-run");
+  const recovery = { runId, resetAt: ownReset, autoResume: true, snooze: false, model };
+  const { model: _model, ...olderServer } = recovery;
+  const spent = login("antigravity", 100, ownReset);
+  const back = login("antigravity_2", 100, otherReset);
+  const open = login("antigravity_2", 10, otherReset);
+
+  it.each([
+    ["another login's earlier reset", back, recovery, null, otherReset],
+    ["now while another login has quota", open, recovery, null, "2026-12-30T18:00:00.000Z"],
+    ["a later snooze the user chose", back, recovery, userSnooze, userSnooze],
+    [
+      "the early time over its own snooze",
+      back,
+      { ...recovery, snooze: true },
+      ownReset,
+      otherReset,
+    ],
+    ["its own reset on a server that waits for it", back, olderServer, null, ownReset],
+    ["nothing after a move to another model", back, { ...recovery, model: "other" }, null, null],
+    ["nothing once auto-resume is off", back, { ...recovery, autoResume: false }, null, null],
+  ] as const)("gives %s", (_label, other, limitRecovery, snoozedUntil, expected) => {
+    expect(
+      threadLimitResumeAt({
+        thread: {
+          projectId: v2Projection.thread.projectId,
+          modelSelection: { instanceId: spent.instanceId, model },
+          latestRun: { runId } as never,
+          runtime: { usageLimitResetAt: ownReset } as never,
+          limitRecovery,
+          snoozedUntil,
+        },
+        resetAt: ownReset,
+        providers: [spent, other],
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: {
+            [spent.instanceId]: { driver, enabled: true },
+            [other.instanceId]: { driver, enabled: true },
+          },
+          modelRouting: { ...DEFAULT_SERVER_SETTINGS.modelRouting, enabled: true },
+        },
+        nowMs,
       }),
     ).toBe(expected);
   });

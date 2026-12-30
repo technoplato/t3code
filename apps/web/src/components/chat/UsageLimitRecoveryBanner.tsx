@@ -28,6 +28,8 @@ type RecoveryProps = {
   runId: RunId;
   errorCode: string | null;
   resetAt: string | null;
+  /** When the server continues the thread on its own, or null when it will not. */
+  resumeAt: string | null;
   isRetry: boolean;
   stoppedAt: string;
   settled: boolean;
@@ -47,10 +49,7 @@ function parseEpochMs(isoDate: string | null): number | null {
 }
 
 function limitRecoveryScheduleState(
-  props: Pick<
-    RecoveryProps,
-    "runId" | "resetAt" | "stoppedAt" | "settled" | "requestPending" | "recovery" | "snoozedUntil"
-  >,
+  props: Pick<RecoveryProps, "resetAt" | "resumeAt" | "stoppedAt" | "settled" | "requestPending">,
 ) {
   // The server refuses recovery changes while a request is pending.
   const canSchedule =
@@ -58,19 +57,8 @@ function limitRecoveryScheduleState(
     !props.requestPending &&
     props.resetAt !== null &&
     Date.parse(props.resetAt) > Date.parse(props.stoppedAt);
-  const resumes =
-    canSchedule &&
-    props.recovery?.runId === props.runId &&
-    props.recovery.resetAt === props.resetAt &&
-    props.recovery.autoResume;
-  const displayAt =
-    resumes &&
-    props.resetAt &&
-    props.snoozedUntil &&
-    Date.parse(props.snoozedUntil) > Date.parse(props.resetAt)
-      ? props.snoozedUntil
-      : props.resetAt;
-  return { canSchedule, resumes, displayAt };
+  const resumes = canSchedule && props.resumeAt !== null;
+  return { canSchedule, resumes, displayAt: resumes ? props.resumeAt : props.resetAt };
 }
 
 export function useUsageLimitRecoveryBannerItem(
@@ -101,7 +89,8 @@ function usageLimitRecoveryBannerItem(
   const recoveryActions = canSchedule ? (
     <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
   ) : null;
-  const resumesUpcoming = resumes && !displayPassed;
+  // A login that is ready before the reset takes a few seconds to reach every paused thread.
+  const resumesUpcoming = resumes && !(displayPassed && resetPassed);
   const shownAt = resumesUpcoming ? displayAt : resetAt;
   const formattedTime = shownAt
     ? formatUpcomingTimestamp(shownAt, timestampFormat, undefined, undefined, resolve)
@@ -157,14 +146,20 @@ function usageLimitRecoveryBannerItem(
   };
 }
 
-function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: RecoveryProps) {
+function RecoveryActions({
+  runId,
+  resetAt,
+  resumeAt,
+  recovery,
+  snoozedUntil,
+  onChange,
+}: RecoveryProps) {
   const m = useMessages();
   const gt = useGT();
   const [pendingAction, setPendingAction] = useState<"resume" | "snooze" | null>(null);
   const pending = pendingAction !== null;
 
-  const scheduled =
-    recovery?.runId === runId && recovery.resetAt === resetAt && recovery.autoResume;
+  const scheduled = resumeAt !== null;
   // The server leaves snoozedUntil in place after the timer wakes the thread,
   // so a snooze whose reset has passed is no longer active.
   const resetPassed = useDeadlinePassed(resetAt === null ? null : Date.parse(resetAt));

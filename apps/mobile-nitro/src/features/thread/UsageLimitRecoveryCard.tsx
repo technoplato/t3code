@@ -1,9 +1,11 @@
+import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   limitRecoveryOwnsSnooze,
   threadLimitNoticeResetAt,
+  threadLimitResumeAt,
 } from "@t3tools/client-runtime/state/thread-execution";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -19,6 +21,7 @@ import { Text, View } from "nitro-ui-renderer";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { copyText, t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { serverEnvironment } from "../../state/server.ts";
 import { useDeadlinePassed, useNowAfter } from "../../state/threadList.ts";
 import { threadEnvironment } from "../../state/threads.ts";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -68,16 +71,11 @@ function UsageLimitRecoveryCardContent(props: {
         thread.latestRun?.completedAt ?? thread.latestRun?.requestedAt ?? thread.updatedAt,
       );
   const resetPassed = useDeadlinePassed(resetAt === null ? null : Date.parse(resetAt));
-  const scheduled =
-    recovery?.runId === runId && recovery?.resetAt === resetAt && recovery?.autoResume;
-  const displayAt =
-    canSchedule &&
-    scheduled &&
-    resetAt &&
-    thread.snoozedUntil &&
-    Date.parse(thread.snoozedUntil) > Date.parse(resetAt)
-      ? thread.snoozedUntil
-      : resetAt;
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const resumeAt = threadLimitResumeAt({ thread, resetAt, providers, settings, nowMs });
+  const scheduled = resumeAt !== null;
+  const displayAt = canSchedule && scheduled ? resumeAt : resetAt;
   const displayPassed = useDeadlinePassed(displayAt === null ? null : Date.parse(displayAt));
   const code = thread.runtime?.lastErrorCode;
   // OpenAI's partner guidelines specify the ChatGPT notice and its action.
@@ -91,7 +89,8 @@ function UsageLimitRecoveryCardContent(props: {
   )
     return null;
   const resumes = canSchedule && scheduled;
-  const resumesUpcoming = resumes && !displayPassed;
+  // A login that is ready before the reset takes a few seconds to reach every paused thread.
+  const resumesUpcoming = resumes && !(displayPassed && resetPassed);
   const isRetry = resetAt !== (thread.runtime.usageLimitResetAt ?? null);
   const retryPending = displayPassed && isRetry;
   const shownAt = resumesUpcoming ? displayAt : resetAt;

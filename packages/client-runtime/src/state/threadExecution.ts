@@ -41,6 +41,7 @@ import {
   resolveSelectableModel,
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
+import { pooledLoginAvailability } from "@t3tools/shared/modelRouting";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
@@ -712,6 +713,49 @@ export function threadLimitNoticeResetAt(thread: EnvironmentThreadShell, nowMs: 
     snoozedUntilMs: thread.snoozedUntil ? Date.parse(thread.snoozedUntil) : null,
     nowMs,
   });
+}
+
+/**
+ * When the server will continue a limited thread: at its login's reset, or as soon as another
+ * login of the pool can serve it. Null when it will not continue on its own.
+ */
+export function threadLimitResumeAt(input: {
+  readonly thread: Pick<
+    EnvironmentThreadShell,
+    "projectId" | "modelSelection" | "latestRun" | "limitRecovery" | "runtime" | "snoozedUntil"
+  >;
+  readonly resetAt: string | null;
+  readonly providers: ReadonlyArray<ServerProvider> | null | undefined;
+  readonly settings: Parameters<typeof pooledLoginAvailability>[0]["settings"] | null | undefined;
+  readonly nowMs: number;
+}): string | null {
+  const { thread, resetAt, providers, settings, nowMs } = input;
+  const recovery = thread.limitRecovery;
+  const runId = thread.latestRun?.runId;
+  if (resetAt === null || !recovery?.autoResume) return null;
+  if (recovery.runId !== runId || recovery.resetAt !== resetAt) return null;
+  if (recovery.model !== undefined && recovery.model !== thread.modelSelection.model) return null;
+  // Servers that wait for the login's own reset send no model, and a refused retry keeps its delay.
+  const pool =
+    recovery.model === undefined ||
+    resetAt !== thread.runtime?.usageLimitResetAt ||
+    !providers ||
+    !settings
+      ? null
+      : pooledLoginAvailability({
+          modelSelection: thread.modelSelection,
+          projectId: thread.projectId,
+          providers,
+          settings,
+          nowMs,
+        });
+  const resumeMs = Math.min(Date.parse(resetAt), pool?.availableAtMs ?? Infinity);
+  const { snoozedUntil } = thread;
+  const chosenSnooze =
+    snoozedUntil && !limitRecoveryOwnsSnooze({ runId, resetAt, recovery, snoozedUntil })
+      ? Date.parse(snoozedUntil)
+      : 0;
+  return DateTime.formatIso(DateTime.makeUnsafe(Math.max(resumeMs, chosenSnooze)));
 }
 
 export function threadLimitRecoveryOwnsSnooze(

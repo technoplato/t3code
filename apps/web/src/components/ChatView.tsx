@@ -163,6 +163,7 @@ import {
   shellPendingBackgroundTasks,
   limitRecoveryOwnsSnooze,
   threadLimitNoticeResetAt,
+  threadLimitResumeAt,
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
   resolveWorkflowOpening,
@@ -3568,6 +3569,13 @@ export default function ChatView(props: ChatViewProps) {
           runId: limitRecoveryRun.runId,
           errorCode: serverRuntime?.lastErrorCode ?? null,
           resetAt: limitRecoveryResetAt,
+          resumeAt: threadLimitResumeAt({
+            thread: activeThreadShell,
+            resetAt: limitRecoveryResetAt,
+            providers: providerStatuses,
+            settings: serverConfig?.settings,
+            nowMs: limitRecoveryNowMs,
+          }),
           isRetry: limitRecoveryResetAt !== (activeThreadShell.runtime?.usageLimitResetAt ?? null),
           stoppedAt:
             limitRecoveryRun.completedAt ??
