@@ -291,6 +291,80 @@ describe("findConflictingBindings and conflict resolution state machine", () => 
     ]);
   });
 
+  it("returns to capturing the displaced command when cancelling a secondary conflict mid-chain", () => {
+    const keybindings = compileResolvedKeybindingsConfig([
+      { key: "mod+b", command: "sidebar.toggle" },
+      { key: "mod+d", command: "terminal.split", when: "terminalFocus" },
+      { key: "mod+d", command: "diff.toggle", when: "!terminalFocus" },
+      { key: "mod+j", command: "terminal.toggle" },
+    ]);
+    const capturing = startKeybindingCapture(keybindings, {
+      command: "sidebar.toggle",
+      title: "Sidebar: Toggle",
+    });
+    const collided = receiveCapturedShortcut(capturing, keybindings, {
+      key: "mod+d",
+      platform: "MacIntel",
+    });
+    expect(collided.state.phase).toBe("resolvingConflict");
+    if (collided.state.phase !== "resolvingConflict") return;
+
+    const step1 = resolveConflictWithRebind(collided.state, keybindings, (cmd) => cmd);
+    expect(step1.state.phase).toBe("capturing");
+    if (step1.state.phase !== "capturing") return;
+    expect(step1.state.target.command).toBe("terminal.split");
+    expect(step1.state.queue).toHaveLength(1);
+
+    // Pressing a key that collides with another command enters a secondary conflict for terminal.split.
+    const secondary = receiveCapturedShortcut(step1.state, keybindings, {
+      key: "mod+j",
+      platform: "MacIntel",
+    });
+    expect(secondary.state.phase).toBe("resolvingConflict");
+    if (secondary.state.phase !== "resolvingConflict") return;
+    expect(secondary.state.target.command).toBe("terminal.split");
+    expect(secondary.state.queue).toHaveLength(1);
+
+    // Cancelling the secondary conflict returns to capturing terminal.split without dropping diff.toggle.
+    const backToCapture = cancelKeybindingRebind(secondary.state);
+    expect(backToCapture.phase).toBe("capturing");
+    if (backToCapture.phase !== "capturing") return;
+    expect(backToCapture.target.command).toBe("terminal.split");
+    expect(backToCapture.queue.map((item) => item.command)).toEqual(["diff.toggle"]);
+
+    // Skipping terminal.split then advances to diff.toggle.
+    const nextQueued = cancelKeybindingRebind(backToCapture);
+    expect(nextQueued.phase).toBe("capturing");
+    if (nextQueued.phase !== "capturing") return;
+    expect(nextQueued.target.command).toBe("diff.toggle");
+  });
+
+  it("derives displaced currentRule from the actual unbind op when a conflicting command has another active rule", () => {
+    const keybindings = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([
+        { key: "mod+j", command: "terminal.toggle" },
+        { key: "f8", command: "terminal.toggle" },
+      ]),
+    );
+    const conflicts = findConflictingBindings(keybindings, {
+      command: "sidebar.toggle",
+      key: "f8",
+      platform: "MacIntel",
+    });
+    expect(conflicts).toHaveLength(1);
+    const plan = planResolveConflictsRebind(keybindings, {
+      targetCommand: "sidebar.toggle",
+      proposedKey: "f8",
+      conflicts,
+      resolveTitle: (cmd) => cmd,
+    });
+    expect(plan.ops[0]).toEqual({
+      kind: "remove",
+      input: { command: "terminal.toggle", key: "f8" },
+    });
+    expect(plan.displacedTargets[0]?.currentRule).toBeNull();
+  });
+
   it("exposes pure conflict resolution planners directly", () => {
     const conflicts = findConflictingBindings(defaults, {
       command: "sidebar.toggle",

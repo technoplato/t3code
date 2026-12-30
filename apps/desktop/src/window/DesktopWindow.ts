@@ -630,6 +630,16 @@ export const make = Effect.gen(function* () {
   const windowChromes = new WeakMap<Electron.BrowserWindow, DesktopWindowChrome>();
   const pendingPopoutChromes = new Map<string, DesktopWindowChrome>();
   const keybindingCaptureWebContentsIds = new Set<number>();
+  const clearKeybindingCapture = (target: Electron.BrowserWindow, webContentsId?: number) => {
+    const destroyed = target.isDestroyed();
+    const id = webContentsId ?? (destroyed ? undefined : target.webContents.id);
+    if (id !== undefined) {
+      keybindingCaptureWebContentsIds.delete(id);
+    }
+    if (!destroyed) {
+      target.webContents.setIgnoreMenuShortcuts(false);
+    }
+  };
   const isRendererOwnedMenuShortcut = (input: Electron.Input): boolean => {
     const modifier = environment.platform === "darwin" ? input.meta : input.control;
     if (!modifier || input.alt) return false;
@@ -1172,16 +1182,18 @@ export const make = Effect.gen(function* () {
           void runPromise(electronShell.openExternal(url));
         }
       });
+      const popoutWebContentsId = popout.webContents.id;
+      popout.webContents.on("did-navigate", () => {
+        clearKeybindingCapture(popout, popoutWebContentsId);
+      });
+      popout.webContents.on("render-process-gone", () => {
+        clearKeybindingCapture(popout, popoutWebContentsId);
+      });
       popout.on("blur", () => {
-        if (
-          keybindingCaptureWebContentsIds.delete(popout.webContents.id) &&
-          !popout.isDestroyed()
-        ) {
-          popout.webContents.setIgnoreMenuShortcuts(false);
-        }
+        clearKeybindingCapture(popout, popoutWebContentsId);
       });
       popout.once("closed", () => {
-        keybindingCaptureWebContentsIds.delete(popout.webContents.id);
+        clearKeybindingCapture(popout, popoutWebContentsId);
         threadPopouts.delete(frameName);
         pendingPopoutChromes.delete(frameName);
         if (threadPopouts.size === 0 && !window.isDestroyed()) {
@@ -1189,12 +1201,16 @@ export const make = Effect.gen(function* () {
         }
       });
     });
+    const mainWebContentsId = window.webContents.id;
     // A pop-out is empty once the page that draws it reloads, crashes or closes.
     const closeThreadPopouts = () => {
       for (const popout of threadPopouts.values()) popout.destroy();
     };
     // A committed load replaces the page. A link that `will-navigate` cancels does not.
-    window.webContents.on("did-navigate", closeThreadPopouts);
+    window.webContents.on("did-navigate", () => {
+      clearKeybindingCapture(window, mainWebContentsId);
+      closeThreadPopouts();
+    });
     const altMenuTap =
       environment.platform === "darwin"
         ? undefined
@@ -1213,9 +1229,7 @@ export const make = Effect.gen(function* () {
       window.on("blur", altMenuTap.reset);
     }
     window.on("blur", () => {
-      if (keybindingCaptureWebContentsIds.delete(window.webContents.id) && !window.isDestroyed()) {
-        window.webContents.setIgnoreMenuShortcuts(false);
-      }
+      clearKeybindingCapture(window, mainWebContentsId);
     });
     // A focused Browser page receives the keys instead of the app page.
     window.webContents.on("did-attach-webview", (_event, contents) => {
@@ -1446,6 +1460,7 @@ export const make = Effect.gen(function* () {
       },
     );
     window.webContents.on("render-process-gone", (_event, details) => {
+      clearKeybindingCapture(window, mainWebContentsId);
       closeThreadPopouts();
       const recoverable =
         details.reason === "crashed" ||
@@ -1545,7 +1560,7 @@ export const make = Effect.gen(function* () {
     }
 
     window.on("closed", () => {
-      keybindingCaptureWebContentsIds.delete(window.webContents.id);
+      clearKeybindingCapture(window, mainWebContentsId);
       clearDevelopmentLoadRetry();
       clearBoundsPersist();
       if (remoteRequestHeaderOwner === window) {

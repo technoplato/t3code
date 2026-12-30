@@ -1,3 +1,4 @@
+internal import Foundation
 internal import ObjectiveC
 internal import NitroModules
 public import UIKit
@@ -319,7 +320,7 @@ final class T3JumpModifierMonitor {
     let token: String
     switch key.keyCode {
     case .keyboardEscape: token = "esc"
-    case .keyboardReturnOrEnter, .keyboardKeypadEnter: token = "enter"
+    case .keyboardReturnOrEnter, .keypadEnter: token = "enter"
     case .keyboardTab: token = "tab"
     case .keyboardSpacebar: token = "space"
     case .keyboardDeleteOrBackspace: token = "backspace"

@@ -65,6 +65,7 @@ public final class T3KeyboardCommandsView: ExpoView {
     if id == "commandPalette"
         || id == "paletteNext"
         || id == "palettePrevious"
+        || id == "paletteSubmit"
         || id == "paletteDismiss"
         || id == "jumpToLastRead"
         || id == "returnToOrigin"
@@ -155,14 +156,19 @@ public final class T3KeyboardCommandsView: ExpoView {
 
   func setCaptureNextKey(_ active: Bool) {
     captureNextKey = active
+    syncCaptureHandler()
+    refreshResponderCommands()
+  }
+
+  private func syncCaptureHandler() {
+    let shouldCapture = captureNextKey && window != nil
     jumpModifierMonitor?.setCaptureHandler(
-      active
+      shouldCapture
         ? { [weak self] shortcut in
             self?.onCapturedShortcut(["shortcut": shortcut])
           }
         : nil
     )
-    refreshResponderCommands()
   }
 
   private func refreshResponderCommands() {
@@ -266,6 +272,11 @@ public final class T3KeyboardCommandsView: ExpoView {
 
   public override func didMoveToWindow() {
     super.didMoveToWindow()
+    if window == nil {
+      jumpModifierMonitor?.setCaptureHandler(nil)
+      return
+    }
+    syncCaptureHandler()
     reclaimFirstResponderIfAvailable()
   }
 
@@ -412,7 +423,7 @@ final class T3JumpModifierMonitor {
     let token: String
     switch key.keyCode {
     case .keyboardEscape: token = "esc"
-    case .keyboardReturnOrEnter, .keyboardKeypadEnter: token = "enter"
+    case .keyboardReturnOrEnter, .keypadEnter: token = "enter"
     case .keyboardTab: token = "tab"
     case .keyboardSpacebar: token = "space"
     case .keyboardDeleteOrBackspace: token = "backspace"

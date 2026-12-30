@@ -511,27 +511,42 @@ export function planResolveConflictsRebind(
   readonly ops: ReadonlyArray<KeybindingMutationOp>;
   readonly displacedTargets: ReadonlyArray<KeybindingRebindTarget>;
 } {
-  const ops = planResolveConflictsRemove(keybindings, input);
+  const ops: KeybindingMutationOp[] = [];
+  const displacedTargets: KeybindingRebindTarget[] = [];
   const total = input.conflicts.length;
-  const displacedTargets: KeybindingRebindTarget[] = input.conflicts.map((conflict, index) => {
-    const defaults = defaultRulesForCommand(conflict.command);
-    const matchedDefault =
-      defaultKeyForRule(conflict.command, conflict.rule) ?? defaults[0] ?? null;
-    const tombstoneRule: ResolvedKeybindingRule | null = matchedDefault
-      ? {
-          command: conflict.command,
-          shortcut: matchedDefault.shortcut,
-          whenAst: { type: "identifier", name: "false" },
-        }
-      : null;
-    return {
+  let simulated = keybindings;
+  for (const [index, conflict] of input.conflicts.entries()) {
+    const unbindOp = planUnbindKeybinding(simulated, conflict.rule);
+    ops.push(unbindOp);
+    simulated = applyUnbindLocally(simulated, conflict.rule, unbindOp);
+    let currentRule: ResolvedKeybindingRule | null = null;
+    if (unbindOp.kind === "upsert") {
+      const shortcut = parseKeybindingShortcut(unbindOp.input.key) ?? conflict.rule.shortcut;
+      const whenAst = unbindOp.input.when
+        ? (parseKeybindingWhenExpression(unbindOp.input.when) ?? undefined)
+        : undefined;
+      currentRule = {
+        command: unbindOp.input.command,
+        shortcut,
+        ...(whenAst ? { whenAst } : {}),
+      };
+    }
+    displacedTargets.push({
       command: conflict.command,
       title: input.resolveTitle(conflict.command),
-      currentRule: tombstoneRule,
+      currentRule,
       when: conflict.when.length > 0 ? conflict.when : undefined,
       displaced: { index, total },
-    };
-  });
+    });
+  }
+  ops.push(
+    planAssignKeybinding(simulated, {
+      command: input.targetCommand,
+      key: input.proposedKey,
+      when: input.targetWhen,
+      replace: input.replace,
+    }),
+  );
   return { ops, displacedTargets };
 }
 
@@ -729,6 +744,13 @@ export function resetCurrentRebindTarget(
 
 export function cancelKeybindingRebind(state: KeybindingRebindState): KeybindingRebindState {
   if (state.phase === "idle") return state;
+  if (state.phase === "resolvingConflict" && state.target.displaced !== undefined) {
+    return {
+      phase: "capturing",
+      target: state.target,
+      queue: state.queue,
+    };
+  }
   if (state.phase === "capturing" && state.target.displaced !== undefined) {
     return advanceQueue(state.queue);
   }

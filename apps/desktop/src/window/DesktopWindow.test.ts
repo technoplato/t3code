@@ -642,13 +642,30 @@ describe("DesktopWindow", () => {
         beforeInput(event, { ...input, key: "N", shift: true, isAutoRepeat: true });
         assert.isTrue(prevented);
 
-        // Active keybinding capture ignores all menu accelerators (like Cmd+R) until turned off or blurred.
+        // Active keybinding capture ignores all menu accelerators (like Cmd+R) until turned off, blurred, navigated, or crashed.
         yield* desktopWindow.setKeybindingCaptureActive(true, fakeWindow.window.webContents.id);
         assert.isTrue(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
         beforeInput(event, { ...input, key: "r", isAutoRepeat: false });
         assert.isTrue(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
 
         fakeWindow.windowListeners.get("blur")?.();
+        assert.isFalse(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+        beforeInput(event, { ...input, key: "r", isAutoRepeat: false });
+        assert.isFalse(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+
+        yield* desktopWindow.setKeybindingCaptureActive(true, fakeWindow.window.webContents.id);
+        assert.isTrue(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+        fakeWindow.webContentsListeners.get("did-navigate")?.();
+        assert.isFalse(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+        beforeInput(event, { ...input, key: "r", isAutoRepeat: false });
+        assert.isFalse(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+
+        yield* desktopWindow.setKeybindingCaptureActive(true, fakeWindow.window.webContents.id);
+        assert.isTrue(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+        fakeWindow.webContentsListeners.get("render-process-gone")?.(
+          {},
+          { reason: "clean-exit", exitCode: 0 },
+        );
         assert.isFalse(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
         beforeInput(event, { ...input, key: "r", isAutoRepeat: false });
         assert.isFalse(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);

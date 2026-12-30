@@ -1236,6 +1236,7 @@ export function CommandPalette(props: {
     if (closing.current) return;
     closing.current = true;
     pendingAction.current = run ?? null;
+    setRebindState(IDLE_KEYBINDING_REBIND_STATE);
     setVisible(false);
     // iOS may drop onDismiss during presentation or competing sheets; a fallback clears stale palette state.
     dismissFallback.current = setTimeout(handleDismissed, 400);

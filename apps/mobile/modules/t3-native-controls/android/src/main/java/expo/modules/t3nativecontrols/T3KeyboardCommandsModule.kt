@@ -66,10 +66,17 @@ class T3KeyboardCommandsView(
         val obj = array.optJSONObject(i) ?: continue
         val command = obj.optString("command")
         if (command.isEmpty()) continue
+        val rawKey = obj.optString("key").lowercase()
+        val normalizedKey =
+          when (rawKey) {
+            " " -> "space"
+            "escape" -> "esc"
+            else -> rawKey
+          }
         parsed[command] =
           CustomShortcutBinding(
             command = command,
-            key = obj.optString("key").lowercase(),
+            key = normalizedKey,
             meta = obj.optBoolean("meta", false),
             ctrl = obj.optBoolean("ctrl", false),
             alt = obj.optBoolean("alt", false),
@@ -89,6 +96,7 @@ class T3KeyboardCommandsView(
   }
 
   override fun onDetachedFromWindow() {
+    captureNextKey = false
     keyCapture?.let { capture ->
       capture.detach()
       val window = appContext.currentActivity?.window

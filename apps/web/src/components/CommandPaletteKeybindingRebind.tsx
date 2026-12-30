@@ -147,7 +147,9 @@ export function CommandPaletteKeybindingRebindPanel(props: {
       if (isBareEscape(event)) {
         event.preventDefault();
         event.stopPropagation();
-        props.onCancel();
+        if (!props.isSaving) {
+          props.onCancel();
+        }
         return;
       }
       if (isBareTab(event)) return;
@@ -303,7 +305,9 @@ export function CommandPaletteKeybindingRebindPanel(props: {
     if (isBareEscape(event)) {
       event.preventDefault();
       event.stopPropagation();
-      props.onCancel();
+      if (!props.isSaving) {
+        props.onCancel();
+      }
       return;
     }
     if (event.key === "ArrowDown") {

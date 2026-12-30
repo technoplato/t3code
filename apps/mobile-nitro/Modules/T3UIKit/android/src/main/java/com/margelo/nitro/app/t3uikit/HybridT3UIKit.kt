@@ -1486,10 +1486,17 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
         val obj = array.optJSONObject(i) ?: continue
         val command = obj.optString("command")
         if (command.isEmpty()) continue
+        val rawKey = obj.optString("key").lowercase()
+        val normalizedKey =
+          when (rawKey) {
+            " " -> "space"
+            "escape" -> "esc"
+            else -> rawKey
+          }
         parsed[command] =
           CustomHardwareShortcut(
             command = command,
-            key = obj.optString("key").lowercase(),
+            key = normalizedKey,
             meta = obj.optBoolean("meta", false),
             ctrl = obj.optBoolean("ctrl", false),
             alt = obj.optBoolean("alt", false),
