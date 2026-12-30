@@ -2469,14 +2469,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const runtime = Option.getOrUndefined(
       yield* providerSessions.get(owner.providerSessionId, { touchActivity: false }),
     );
+    const holdMs = Math.max(runtime?.idleTimeoutMs ?? 0, runtime?.detachedCommandHoldMs ?? 0);
     if (
       runtime?.backgroundTasksEndWithProcess !== true ||
       runtime.providerSession.capabilities.sessions.supportsMultipleProviderThreadsPerSession ||
-      runtime.idleTimeoutMs === undefined ||
+      holdMs <= 0 ||
       runtime.hasRunningDetachedCommand === undefined
     )
       return false;
-    const deadline = DateTime.toEpochMillis(owner.updatedAt) + runtime.idleTimeoutMs;
+    const deadline = DateTime.toEpochMillis(owner.updatedAt) + holdMs;
     if (DateTime.toEpochMillis(yield* DateTime.now) >= deadline) return false;
     return yield* runtime.hasRunningDetachedCommand.pipe(
       Effect.catchCause(() => Effect.succeed(true)),

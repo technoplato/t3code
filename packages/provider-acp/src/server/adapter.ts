@@ -13755,6 +13755,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ...(flavor.postSettleCommandHold === undefined
             ? {}
             : {
+                detachedCommandHoldMs: Duration.toMillis(
+                  Duration.fromInputUnsafe(flavor.postSettleCommandHold.timeout),
+                ),
                 hasRunningDetachedCommand: Effect.gen(function* () {
                   const sessionId = yield* Ref.get(activeSessionId);
                   if (sessionId === null) return false;

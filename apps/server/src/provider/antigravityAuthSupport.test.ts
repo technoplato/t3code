@@ -1078,6 +1078,21 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
             command: "/usr/bin/disabled-tool",
             disabled: true,
           },
+          "--": {
+            command: "/usr/bin/dashdash-tool",
+          },
+          "--keep-hours": {
+            command: "/usr/bin/flag-tool",
+          },
+          "bad/name": {
+            command: "/usr/bin/slash-tool",
+          },
+          "bad\\name": {
+            command: "/usr/bin/backslash-tool",
+          },
+          "../escape": {
+            command: "/usr/bin/traversal-tool",
+          },
         },
       },
       null,
@@ -1123,6 +1138,21 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         "disabled-stdio": {
           command: "/usr/bin/disabled-tool",
           disabled: true,
+        },
+        "--": {
+          command: "/usr/bin/dashdash-tool",
+        },
+        "--keep-hours": {
+          command: "/usr/bin/flag-tool",
+        },
+        "bad/name": {
+          command: "/usr/bin/slash-tool",
+        },
+        "bad\\name": {
+          command: "/usr/bin/backslash-tool",
+        },
+        "../escape": {
+          command: "/usr/bin/traversal-tool",
         },
       },
     });
@@ -1221,6 +1251,18 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
             "remote-http": { url: "https://example.com/mcp" },
           },
         });
+
+        // Non-executable lazy-mcp file on POSIX must not be used.
+        if ((yield* HostProcess.Platform) !== "win32") {
+          yield* fs.chmod(lazyMcpPath, 0o644);
+          yield* prepareAntigravityProfile({
+            profileDirectory,
+            userHome,
+            baseEnv: { PATH: path.dirname(process.execPath) },
+          });
+          expect(yield* fs.readFileString(profileMcpConfig)).toBe(rawGlobalConfig);
+          yield* fs.chmod(lazyMcpPath, 0o755);
+        }
 
         // If lazy-mcp is later removed, managed profile copies revert to the unwrapped global config.
         yield* fs.remove(lazyMcpPath);

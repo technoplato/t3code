@@ -2370,7 +2370,10 @@ export const layerWithOptions = (
                   input?.exclude !== undefined &&
                   entry.runtime.providerSessionId === input.exclude
                 ) {
-                  excludedIdleCount += 1;
+                  // Opening a session for an active/queued turn does not consume an idle resident slot.
+                  if (!(yield* hasActiveRunOrLiveRequest(entry))) {
+                    excludedIdleCount += 1;
+                  }
                   continue;
                 }
                 if (yield* hasActiveRunOrLiveRequest(entry)) continue;
@@ -2394,6 +2397,13 @@ export const layerWithOptions = (
                 ) {
                   continue;
                 }
+                if (yield* hasActiveRunOrLiveRequest(latest)) {
+                  continue;
+                }
+                const { hasPendingWork } = yield* readIdlePinState(latest);
+                if (hasPendingWork) {
+                  continue;
+                }
                 yield* Effect.forEach(
                   latest.idleThreadUnloads,
                   ([providerThreadId, pending]) =>
@@ -2411,6 +2421,13 @@ export const layerWithOptions = (
                   reason: "idle_timeout",
                   cancelIdleFiber: true,
                   onlyIfIdleFiber: idleFiber,
+                  // Checked atomically under candidate.requestEventPermit right before Ref.modify
+                  // so a late live runtime_request, compaction, or queued run cannot be evicted.
+                  keepIf: Effect.gen(function* () {
+                    if ((yield* Ref.get(latest.preparingCompactions)) > 0) return true;
+                    if ((yield* Ref.get(latest.readyCompactions)).size > 0) return true;
+                    return yield* hasActiveRunOrLiveRequest(latest);
+                  }),
                 }).pipe(
                   Effect.tap(() =>
                     Ref.get(sessions).pipe(
@@ -4650,7 +4667,10 @@ export const layerWithOptions = (
             )
             .pipe(
               Effect.tap(() =>
-                evictExcessIdleSessions({ exclude: input.providerSessionId }).pipe(Effect.ignore),
+                evictExcessIdleSessions({ exclude: input.providerSessionId }).pipe(
+                  Effect.ignore,
+                  Effect.forkIn(layerScope, { startImmediately: true }),
+                ),
               ),
             ),
         isLive: (providerSessionId) =>

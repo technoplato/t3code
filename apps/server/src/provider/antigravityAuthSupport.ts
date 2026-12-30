@@ -399,6 +399,17 @@ function isLazyMcpCommand(command: string, lazyMcpPath: string): boolean {
   return base === "lazy-mcp" || base === "lazy-mcp.exe";
 }
 
+function isSafeLazyMcpServerName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name !== "--" &&
+    !name.startsWith("-") &&
+    !name.includes("/") &&
+    !name.includes("\\") &&
+    !name.includes("..")
+  );
+}
+
 /**
  * Wraps eligible stdio `mcpServers` entries with `lazy-mcp` so `agy acp` sessions do not eagerly
  * spawn heavy MCP child trees when tools are only listed. Leaves `t3-code`, HTTP/SSE servers,
@@ -422,7 +433,7 @@ export function wrapAntigravityMcpConfigWithLazyMcp(
   let changed = false;
   const nextMcpServers: Record<string, unknown> = {};
   for (const [name, entry] of Object.entries(parsed.mcpServers)) {
-    if (name === "t3-code" || !isPlainRecord(entry)) {
+    if (name === "t3-code" || !isSafeLazyMcpServerName(name) || !isPlainRecord(entry)) {
       nextMcpServers[name] = entry;
       continue;
     }
@@ -463,9 +474,17 @@ const isExecutableLazyMcpFile = (
   platform: NodeJS.Platform,
 ) =>
   fs.stat(candidate).pipe(
-    Effect.map(
-      (info) => info.type === "File" && (platform === "win32" || (info.mode & 0o111) !== 0),
-    ),
+    Effect.flatMap((info) => {
+      if (info.type !== "File") return Effect.succeed(false);
+      if (platform === "win32") return Effect.succeed(true);
+      if ((info.mode & 0o111) === 0) return Effect.succeed(false);
+      return Effect.promise(() =>
+        NodeFSP.access(candidate, NodeFSP.constants.X_OK).then(
+          () => true,
+          () => false,
+        ),
+      );
+    }),
     Effect.orElseSucceed(() => false),
   );
 
@@ -538,7 +557,10 @@ const syncAntigravityUserMcpConfig = Effect.fn("syncAntigravityUserMcpConfig")(f
           .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.void));
         if (previousCopy !== undefined) {
           delete copies[MCP_CONFIG_KEY];
-          yield* fs.writeFileString(manifestPath, encodeRuleCopies(copies));
+          yield* writeFileStringAtomically({
+            filePath: manifestPath,
+            contents: encodeRuleCopies(copies),
+          });
         }
         return "synced" as const;
       }
@@ -559,7 +581,10 @@ const syncAntigravityUserMcpConfig = Effect.fn("syncAntigravityUserMcpConfig")(f
     ) {
       if (previousCopy !== undefined) {
         delete copies[MCP_CONFIG_KEY];
-        yield* fs.writeFileString(manifestPath, encodeRuleCopies(copies));
+        yield* writeFileStringAtomically({
+          filePath: manifestPath,
+          contents: encodeRuleCopies(copies),
+        });
       }
       return "profile-owned" as const;
     }
@@ -582,7 +607,10 @@ const syncAntigravityUserMcpConfig = Effect.fn("syncAntigravityUserMcpConfig")(f
     }
     if (previousCopy !== desired) {
       copies[MCP_CONFIG_KEY] = desired;
-      yield* fs.writeFileString(manifestPath, encodeRuleCopies(copies));
+      yield* writeFileStringAtomically({
+        filePath: manifestPath,
+        contents: encodeRuleCopies(copies),
+      });
     }
     return "synced" as const;
   }).pipe(

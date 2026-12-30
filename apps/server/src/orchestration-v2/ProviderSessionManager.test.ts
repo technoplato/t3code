@@ -3901,6 +3901,284 @@ it.effect(
     }),
 );
 
+it.effect(
+  "ProviderSessionManagerV2 does not stall open() behind slow LRU eviction and protects victims via atomic keepIf",
+  () =>
+    Effect.gen(function* () {
+      // Part A: open() forks eviction so a slow victim close never blocks a new turn's open().
+      {
+        const state = yield* Ref.make(emptyState);
+        const scopeCloseReached = yield* Deferred.make<void>();
+        const scopeCloseGate = yield* Deferred.make<void>();
+        const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+        yield* Effect.gen(function* () {
+          const eventSink = yield* EventSink.EventSinkV2;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const now = yield* DateTime.now;
+          const makeSession = Effect.fnUntraced(function* (slug: string) {
+            const threadId = ThreadId.make(`thread-lru-nonblock-${slug}`);
+            const providerSessionId = yield* idAllocator.allocate.providerSession({
+              providerInstanceId: modelSelection.instanceId,
+              threadId,
+            });
+            yield* eventSink.write({
+              events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+            });
+            return { threadId, providerSessionId };
+          });
+          const s1 = yield* makeSession("1");
+          const s2 = yield* makeSession("2");
+          yield* manager.open({ ...s1, modelSelection, runtimePolicy });
+          // open(s2) returns immediately even while s1's scope close is gated on scopeCloseGate.
+          yield* manager.open({ ...s2, modelSelection, runtimePolicy });
+          assert.isTrue(yield* manager.isLive(s2.providerSessionId));
+          yield* Deferred.await(scopeCloseReached);
+          assert.isFalse(yield* Deferred.isDone(scopeCloseGate));
+          yield* Deferred.succeed(scopeCloseGate, undefined);
+          assert.equal(yield* Queue.take(eventStreamsEnded), s1.providerSessionId);
+          assert.isFalse(yield* manager.isLive(s1.providerSessionId));
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              state,
+              capabilities: ExclusiveCapabilities,
+              canResumeAfterRestart: true,
+              idleTimeoutMs: 30 * 60_000,
+              maxIdleResidentSessions: 1,
+              hangSessionScopeClose: true,
+              scopeCloseReached,
+              scopeCloseGate,
+              eventStreamsEnded,
+            }),
+          ),
+          Effect.scoped,
+        );
+      }
+
+      // Part B: keepIf closes TOCTOU windows for compaction, queued runs, and live runtime_requests,
+      // and opening a session with an active/queued run keeps all cap idle slots warm.
+      {
+        const state = yield* Ref.make(emptyState);
+        const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+        const compactionStarted = yield* Deferred.make<void>();
+        const compactionFinish = yield* Deferred.make<void>();
+        const probeCounts = new Map<string, number>();
+        const onSecondProbe = new Map<string, Effect.Effect<void>>();
+        const probeCompleted = yield* Queue.unbounded<ProviderSessionId>();
+
+        yield* Effect.gen(function* () {
+          const eventSink = yield* EventSink.EventSinkV2;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const now = yield* DateTime.now;
+          const makeSession = Effect.fnUntraced(function* (slug: string) {
+            const threadId = ThreadId.make(`thread-lru-keepif-${slug}`);
+            const providerSessionId = yield* idAllocator.allocate.providerSession({
+              providerInstanceId: modelSelection.instanceId,
+              threadId,
+            });
+            yield* eventSink.write({
+              events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+            });
+            return { threadId, providerSessionId };
+          });
+
+          const victimCompact = yield* makeSession("compact");
+          const victimQueued = yield* makeSession("queued");
+          const victimRequest = yield* makeSession("request");
+          const victimEvicted = yield* makeSession("evicted");
+          const openingActive = yield* makeSession("opening-active");
+          const opener = yield* makeSession("opener");
+
+          const compactRuntime = yield* manager.open({
+            ...victimCompact,
+            modelSelection,
+            runtimePolicy,
+          });
+          const compactThread = makeProviderThread({
+            idAllocator,
+            threadId: victimCompact.threadId,
+            providerSessionId: victimCompact.providerSessionId,
+            now,
+          });
+          yield* manager.open({ ...victimQueued, modelSelection, runtimePolicy });
+          yield* manager.open({ ...victimRequest, modelSelection, runtimePolicy });
+          yield* manager.open({ ...victimEvicted, modelSelection, runtimePolicy });
+
+          // Seed a queued run on openingActive BEFORE opening it: opening a session for a real
+          // turn must not count as an idle slot or evict existing idle sessions down to cap - 1.
+          const openingRunId = idAllocator.derive.run({
+            threadId: openingActive.threadId,
+            ordinal: 1,
+          });
+          const openingNodeId = idAllocator.derive.rootNode({ runId: openingRunId });
+          yield* eventSink.write({
+            events: [
+              {
+                id: yield* idAllocator.allocate.event({ threadId: openingActive.threadId }),
+                type: "run.created",
+                threadId: openingActive.threadId,
+                runId: openingRunId,
+                nodeId: openingNodeId,
+                driver: CODEX_DRIVER,
+                occurredAt: now,
+                payload: makeRun(openingActive.threadId, openingRunId, now, { status: "queued" }),
+              },
+            ],
+          });
+          yield* manager.open({ ...openingActive, modelSelection, runtimePolicy });
+          // Wait for the scan of all 4 idle sessions to finish without evicting any of them.
+          for (let i = 0; i < 4; i++) {
+            yield* Queue.take(probeCompleted);
+          }
+          for (const id of [
+            victimCompact.providerSessionId,
+            victimQueued.providerSessionId,
+            victimRequest.providerSessionId,
+            victimEvicted.providerSessionId,
+            openingActive.providerSessionId,
+          ]) {
+            assert.isTrue(yield* manager.isLive(id));
+          }
+
+          // Arm TOCTOU injections on the 2nd probe right before releaseEntry so keepIf protects them.
+          probeCounts.clear();
+          const compactFiberRef: Array<Fiber.Fiber<void, never>> = [];
+          onSecondProbe.set(
+            String(victimCompact.providerSessionId),
+            Effect.gen(function* () {
+              const fiber = yield* compactRuntime.prepareCompaction!({
+                providerThread: compactThread,
+                modelSelection,
+              }).pipe(Effect.scoped, Effect.ignore, Effect.forkDetach({ startImmediately: true }));
+              compactFiberRef.push(fiber);
+              yield* Deferred.await(compactionStarted);
+            }),
+          );
+          const queuedRunId = idAllocator.derive.run({
+            threadId: victimQueued.threadId,
+            ordinal: 1,
+          });
+          const queuedNodeId = idAllocator.derive.rootNode({ runId: queuedRunId });
+          onSecondProbe.set(
+            String(victimQueued.providerSessionId),
+            eventSink
+              .write({
+                events: [
+                  {
+                    id: yield* idAllocator.allocate.event({ threadId: victimQueued.threadId }),
+                    type: "run.created",
+                    threadId: victimQueued.threadId,
+                    runId: queuedRunId,
+                    nodeId: queuedNodeId,
+                    driver: CODEX_DRIVER,
+                    occurredAt: now,
+                    payload: makeRun(victimQueued.threadId, queuedRunId, now, { status: "queued" }),
+                  },
+                ],
+              })
+              .pipe(Effect.orDie, Effect.asVoid),
+          );
+          const reqRunId = idAllocator.derive.run({
+            threadId: victimRequest.threadId,
+            ordinal: 1,
+          });
+          const reqNodeId = idAllocator.derive.rootNode({ runId: reqRunId });
+          onSecondProbe.set(
+            String(victimRequest.providerSessionId),
+            eventSink
+              .write({
+                events: [
+                  {
+                    id: yield* idAllocator.allocate.event({ threadId: victimRequest.threadId }),
+                    type: "runtime-request.updated",
+                    threadId: victimRequest.threadId,
+                    nodeId: reqNodeId,
+                    driver: CODEX_DRIVER,
+                    occurredAt: now,
+                    payload: {
+                      id: RuntimeRequestId.make("req-live-keepif"),
+                      nodeId: reqNodeId,
+                      providerTurnId: null,
+                      nativeRequestRef: null,
+                      kind: "user_input",
+                      status: "pending",
+                      responseCapability: {
+                        type: "live",
+                        providerSessionId: victimRequest.providerSessionId,
+                      },
+                      createdAt: now,
+                      resolvedAt: null,
+                    },
+                  },
+                ],
+              })
+              .pipe(Effect.orDie, Effect.asVoid),
+          );
+
+          // Opening 4 more idle sessions pushes excess to 4, testing all 3 TOCTOU victims plus victimEvicted.
+          const opener2 = yield* makeSession("opener-2");
+          const opener3 = yield* makeSession("opener-3");
+          const opener4 = yield* makeSession("opener-4");
+          yield* manager.open({ ...opener, modelSelection, runtimePolicy });
+          yield* manager.open({ ...opener2, modelSelection, runtimePolicy });
+          yield* manager.open({ ...opener3, modelSelection, runtimePolicy });
+          yield* manager.open({ ...opener4, modelSelection, runtimePolicy });
+
+          // victimEvicted is the only unguarded victim and gets evicted cleanly.
+          assert.equal(yield* Queue.take(eventStreamsEnded), victimEvicted.providerSessionId);
+          assert.isFalse(yield* manager.isLive(victimEvicted.providerSessionId));
+          // All 3 TOCTOU victims were saved by per-victim re-check + atomic keepIf.
+          assert.isTrue(yield* manager.isLive(victimCompact.providerSessionId));
+          assert.isTrue(yield* manager.isLive(victimQueued.providerSessionId));
+          assert.isTrue(yield* manager.isLive(victimRequest.providerSessionId));
+
+          yield* Deferred.succeed(compactionFinish, undefined);
+          for (const fiber of compactFiberRef) {
+            yield* Fiber.join(fiber);
+          }
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              state,
+              capabilities: ExclusiveCapabilities,
+              canResumeAfterRestart: true,
+              idleTimeoutMs: 30 * 60_000,
+              maxIdleResidentSessions: 4,
+              prepareCompaction: () =>
+                Deferred.succeed(compactionStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(compactionFinish)),
+                  Effect.as({
+                    nativeThreadId: "compacted-copy",
+                    sourceNativeThreadId: "native-thread",
+                    cutPoint: "cut",
+                  }),
+                ),
+              hasPendingBackgroundWorkForSession: (id) =>
+                Effect.gen(function* () {
+                  const key = String(id);
+                  const count = (probeCounts.get(key) ?? 0) + 1;
+                  probeCounts.set(key, count);
+                  if (count === 2) {
+                    const hook = onSecondProbe.get(key);
+                    if (hook !== undefined) {
+                      onSecondProbe.delete(key);
+                      yield* hook;
+                    }
+                  }
+                  yield* Queue.offer(probeCompleted, id);
+                  return false;
+                }),
+              eventStreamsEnded,
+            }),
+          ),
+          Effect.scoped,
+        );
+      }
+    }),
+);
+
 it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_output.delta", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

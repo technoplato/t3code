@@ -1096,11 +1096,14 @@ describe("AntigravityAdapter profile MCP wait", () => {
 });
 
 describe("AntigravityAdapter session open", () => {
-  it.effect("keeps an opened session open for 4 minutes of idle", () =>
-    Effect.gen(function* () {
-      const agy = yield* openAgyHarness();
-      assert.equal(agy.harness.session.idleTimeoutMs, 4 * 60_000);
-    }).pipe(Effect.provide(layerSession)),
+  it.effect(
+    "keeps an opened session open for 4 minutes of idle while preserving 30m detached command hold",
+    () =>
+      Effect.gen(function* () {
+        const agy = yield* openAgyHarness();
+        assert.equal(agy.harness.session.idleTimeoutMs, 4 * 60_000);
+        assert.equal(agy.harness.session.detachedCommandHoldMs, 30 * 60_000);
+      }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect.each([

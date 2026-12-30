@@ -942,6 +942,8 @@ export interface ProviderAdapterSessionRuntime {
   readonly holdsSkillHooks?: Effect.Effect<boolean>;
   /** A command can still report its exit after its wait expires. Do not pin idle sessions for it. */
   readonly hasRunningDetachedCommand?: Effect.Effect<boolean>;
+  /** How long a quiet detached command keeps a delegated thread from auto-settling. */
+  readonly detachedCommandHoldMs?: number;
   /** Root-subscription probe; replacement checks opt in to subagents owned by the live process. */
   readonly hasPendingBackgroundWorkForThread?: (
     providerThread: OrchestrationV2ProviderThread,
