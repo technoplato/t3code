@@ -102,6 +102,8 @@ function makeTestLayer(input: {
   readonly events?: Stream.Stream<{ readonly type: string; readonly threadId: ThreadId }>;
   /** Runs once each read has its value, so a test can record it, or change threads behind it. */
   readonly onLoad?: (load: ShellLoad) => Effect.Effect<unknown, "unreadable">;
+  readonly liveActivityCooldownMs?: number;
+  readonly maxPushLogBytes?: number;
 }) {
   const onLoad = input.onLoad ?? (() => Effect.void);
   const active = () => [...input.shells.values()].filter((shell) => shell.archivedAt === null);
@@ -117,6 +119,10 @@ function makeTestLayer(input: {
       transport: input.transport,
       loadConfig: () => config,
       startedAtMs: DateTime.toEpochMillis(T0),
+      ...(input.liveActivityCooldownMs === undefined
+        ? {}
+        : { liveActivityCooldownMs: input.liveActivityCooldownMs }),
+      ...(input.maxPushLogBytes === undefined ? {} : { maxPushLogBytes: input.maxPushLogBytes }),
     }),
   ).pipe(
     Layer.provideMerge(ServerConfig.layerTest(input.tmpDir, { prefix: "t3-direct-push-" })),
@@ -1069,61 +1075,336 @@ describe("DirectPushService", () => {
     ),
   );
 
-  it.effect("does not load settled or archived threads for the Live Activity", () =>
+  it.effect(
+    "does not load idle unsettled, settled, or archived threads for the Live Activity",
+    () =>
+      withTmpDir((tmpDir) =>
+        Effect.gen(function* () {
+          const id = (name: string) => ThreadId.make(`thread-${name}`);
+          const settled = { settledOverride: "settled", settledAt: T2 } as const;
+          const child = (name: string, parent: ThreadId, waits: boolean) => ({
+            ...(waits ? question(id(name)) : makeShell({ id: id(name) })),
+            creationSource: "mcp" as const,
+            activityRunStatus: waits ? ("running" as const) : null,
+            lineage: {
+              rootThreadId: parent,
+              parentThreadId: parent,
+              relationshipToParent: "subagent" as const,
+            },
+          });
+          const waiting = child("asking-child", id("settled-parent"), true);
+          const all: ReadonlyArray<OrchestrationV2ThreadShell> = [
+            makeShell({ id: THREAD_A, ...RUNNING }),
+            makeShell({ id: id("finished") }),
+            makeShell({ id: id("settled"), ...settled }),
+            makeShell({ id: id("archived"), archivedAt: T2 }),
+            child("finished-child", THREAD_A, false),
+            // Settled, yet the panel still shows them: one works on, one waits through its child.
+            makeShell({ id: id("settled-running"), ...settled, ...RUNNING }),
+            makeShell({ id: id("settled-parent"), ...settled }),
+            {
+              ...waiting,
+              pendingRuntimeRequest: { ...waiting.pendingRuntimeRequest!, userOnly: true },
+            },
+          ];
+          const { loads, sent } = yield* burst({
+            tmpDir,
+            shells: new Map(all.map((shell) => [shell.id, shell])),
+            events: [THREAD_A],
+          });
+          const panel = loads.findLast((load) => load.kind === "panel");
+          assert.sameMembers(
+            [...(panel?.ids ?? [])],
+            [THREAD_A, id("settled-running"), id("settled-parent"), id("asking-child")],
+          );
+          const shown = sent.findLast((push) => push.pushType === "liveactivity")!.payload.aps as {
+            readonly "content-state": { readonly props: string };
+          };
+          const { activities } = JSON.parse(shown["content-state"].props) as {
+            readonly activities: ReadonlyArray<{ readonly threadId: string }>;
+          };
+          assert.sameMembers(
+            activities.map((row) => row.threadId),
+            [THREAD_A, id("settled-running"), id("settled-parent")],
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "ignores turn-item.updated streaming bursts without invoking processThread or syncLiveActivities",
+    () =>
+      withTmpDir((tmpDir) =>
+        Effect.gen(function* () {
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_A, makeShell({ id: THREAD_A, ...RUNNING })],
+          ]);
+          const queue = yield* Queue.unbounded<{
+            readonly type: string;
+            readonly threadId: ThreadId;
+            readonly taken?: Deferred.Deferred<void>;
+          }>();
+          const emit = Effect.fnUntraced(function* (
+            events: ReadonlyArray<{ readonly type: string; readonly threadId: ThreadId }>,
+          ) {
+            for (const event of events) yield* Queue.offer(queue, event);
+            const taken = yield* Deferred.make<void>();
+            yield* Queue.offer(queue, { type: "test.marker", threadId: THREAD_A, taken });
+            yield* Deferred.await(taken);
+          });
+          const events = Stream.fromQueue(queue).pipe(
+            Stream.tap((event) =>
+              event.taken === undefined ? Effect.void : Deferred.succeed(event.taken, undefined),
+            ),
+          );
+          const loads: Array<ShellLoad> = [];
+          const sent: Array<Parameters<DirectApnsTransport["send"]>[0]> = [];
+
+          yield* Effect.gen(function* () {
+            const service = yield* DirectPushService.DirectPushService;
+            yield* service.registerDevice({ ...PHONE, liveActivitiesEnabled: true });
+            yield* service.registerLiveActivity({
+              deviceId: PHONE.deviceId,
+              activityId: "act-stream",
+              activityPushToken: "live-token-stream",
+            });
+            loads.length = 0;
+            sent.length = 0;
+            yield* service.start();
+
+            yield* emit(
+              Array.from({ length: 200 }, () => ({
+                type: "turn-item.updated",
+                threadId: THREAD_A,
+              })),
+            );
+            yield* service.drain;
+
+            assert.deepStrictEqual(loads, []);
+            assert.deepStrictEqual(sent, []);
+
+            // A real run transition still wakes DirectPushService immediately.
+            shells.set(THREAD_A, makeShell({ id: THREAD_A, latestRunCompletedAt: T2 }));
+            yield* emit([{ type: "run.updated", threadId: THREAD_A }]);
+            yield* service.drain;
+
+            assert.include(
+              loads.map((load) => load.kind),
+              "thread",
+            );
+            assert.strictEqual(sent.filter((req) => req.pushType === "alert").length, 1);
+            assert.strictEqual(sent.filter((req) => req.pushType === "liveactivity").length, 1);
+          }).pipe(
+            Effect.provide(
+              makeTestLayer({
+                tmpDir,
+                shells,
+                transport: okTransport(sent),
+                events,
+                onLoad: (load) => Effect.sync(() => void loads.push(load)),
+              }),
+            ),
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "coalesces rapid multi-thread lifecycle transitions under the Live Activity cooldown window",
+    () =>
+      withTmpDir((tmpDir) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("1 minute");
+          const threadC = ThreadId.make("thread-c");
+          const threadD = ThreadId.make("thread-d");
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_A, makeShell({ id: THREAD_A, ...RUNNING })],
+            [THREAD_B, makeShell({ id: THREAD_B, ...RUNNING })],
+            [threadC, makeShell({ id: threadC, ...RUNNING })],
+            [threadD, makeShell({ id: threadD, ...RUNNING })],
+          ]);
+          const pump = yield* makePump;
+          const loads: Array<ShellLoad> = [];
+          const sent: Array<Parameters<DirectApnsTransport["send"]>[0]> = [];
+          const firstPanel = yield* Deferred.make<void>();
+          const secondPanel = yield* Deferred.make<void>();
+          let started = false;
+          let panelCount = 0;
+
+          yield* Effect.gen(function* () {
+            const service = yield* DirectPushService.DirectPushService;
+            yield* service.registerDevice({ ...PHONE, liveActivitiesEnabled: true });
+            yield* service.registerLiveActivity({
+              deviceId: PHONE.deviceId,
+              activityId: "act-cooldown",
+              activityPushToken: "live-token-cooldown",
+            });
+            loads.length = 0;
+            panelCount = 0;
+            started = true;
+            yield* service.start();
+
+            // First transition runs immediately (leading edge) and starts the 2.5s cooldown.
+            yield* pump.send([THREAD_A]);
+            yield* Deferred.await(firstPanel);
+            assert.strictEqual(panelCount, 1);
+
+            // Rapid transitions across multiple threads within the 2.5s cooldown must NOT resync.
+            for (const id of [THREAD_B, threadC, threadD]) {
+              yield* TestClock.adjust("500 millis");
+              yield* pump.send([id]);
+            }
+            // Wait until alertWorker finishes reading threadD's shell (1.5s elapsed < 2.5s cooldown).
+            assert.strictEqual(panelCount, 1);
+
+            // Advancing past the 2.5s cooldown runs ONE coalesced trailing sync covering B, C, D.
+            yield* TestClock.adjust("1500 millis");
+            yield* Deferred.await(secondPanel);
+            assert.strictEqual(panelCount, 2);
+
+            // Draining afterwards performs no redundant third panel scan.
+            yield* service.drain;
+            assert.strictEqual(panelCount, 2);
+          }).pipe(
+            Effect.provide(
+              makeTestLayer({
+                tmpDir,
+                shells,
+                transport: okTransport(sent),
+                events: pump.events,
+                liveActivityCooldownMs: 2_500,
+                onLoad: (load) =>
+                  Effect.gen(function* () {
+                    if (!started) return;
+                    loads.push(load);
+                    if (load.kind !== "panel") return;
+                    panelCount += 1;
+                    if (panelCount === 1) yield* Deferred.succeed(firstPanel, undefined);
+                    if (panelCount === 2) yield* Deferred.succeed(secondPanel, undefined);
+                  }),
+              }),
+            ),
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "queries only mayBeLive and previously-tracked Live Activity threads out of 300 idle unsettled threads, and cleanly ends when tracked threads complete",
+    () =>
+      withTmpDir((tmpDir) =>
+        Effect.gen(function* () {
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_A, makeShell({ id: THREAD_A, title: "Active task", ...RUNNING })],
+          ]);
+          for (let i = 0; i < 300; i += 1) {
+            const idleId = ThreadId.make(`thread-idle-${i}`);
+            shells.set(
+              idleId,
+              makeShell({
+                id: idleId,
+                title: `Idle historical ${i}`,
+                status: "completed",
+                settledOverride: null,
+                latestRunCompletedAt: T1,
+              }),
+            );
+          }
+
+          const loads: Array<ShellLoad> = [];
+          const sent: Array<Parameters<DirectApnsTransport["send"]>[0]> = [];
+
+          yield* Effect.gen(function* () {
+            const service = yield* DirectPushService.DirectPushService;
+            yield* service.registerDevice({ ...PHONE, liveActivitiesEnabled: true });
+            yield* service.registerLiveActivity({
+              deviceId: PHONE.deviceId,
+              activityId: "act-narrow",
+              activityPushToken: "live-token-narrow",
+            });
+
+            const initialPanels = loads.filter((load) => load.kind === "panel");
+            assert.strictEqual(initialPanels.length, 1);
+            assert.deepStrictEqual(initialPanels[0]?.ids, [THREAD_A]);
+
+            // When THREAD_A completes, mayBeLive becomes false, yet it is still queried once
+            // because it was tracked on the Live Activity — allowing a clean APNs `end` event.
+            loads.length = 0;
+            shells.set(
+              THREAD_A,
+              makeShell({
+                id: THREAD_A,
+                title: "Active task",
+                status: "completed",
+                latestRunCompletedAt: T2,
+                updatedAt: T2,
+              }),
+            );
+            yield* service.processThread(THREAD_A);
+
+            const endPanels = loads.filter((load) => load.kind === "panel");
+            assert.isNotEmpty(endPanels);
+            for (const panel of endPanels) {
+              assert.deepStrictEqual(panel.ids, [THREAD_A]);
+            }
+            const liveActivityEvents = sent
+              .filter((req) => req.pushType === "liveactivity")
+              .map((req) => (req.payload.aps as { readonly event?: string }).event);
+            assert.deepStrictEqual(liveActivityEvents, ["update", "end"]);
+
+            // Once ended and idle, re-registering a Live Activity with 0 active threads skips
+            // getShellSnapshot altogether instead of scanning the 300 idle unsettled threads.
+            loads.length = 0;
+            yield* service.registerLiveActivity({
+              deviceId: PHONE.deviceId,
+              activityId: "act-narrow-2",
+              activityPushToken: "live-token-narrow-2",
+            });
+            assert.strictEqual(loads.filter((load) => load.kind === "panel").length, 0);
+          }).pipe(
+            Effect.provide(
+              makeTestLayer({
+                tmpDir,
+                shells,
+                transport: okTransport(sent),
+                onLoad: (load) => Effect.sync(() => void loads.push(load)),
+              }),
+            ),
+          );
+        }),
+      ),
+  );
+
+  it.effect("rotates direct-push-log.jsonl asynchronously once it exceeds maxPushLogBytes", () =>
     withTmpDir((tmpDir) =>
       Effect.gen(function* () {
-        const id = (name: string) => ThreadId.make(`thread-${name}`);
-        const settled = { settledOverride: "settled", settledAt: T2 } as const;
-        const child = (name: string, parent: ThreadId, waits: boolean) => ({
-          ...(waits ? question(id(name)) : makeShell({ id: id(name) })),
-          creationSource: "mcp" as const,
-          activityRunStatus: waits ? ("running" as const) : null,
-          lineage: {
-            rootThreadId: parent,
-            parentThreadId: parent,
-            relationshipToParent: "subagent" as const,
-          },
-        });
-        const waiting = child("asking-child", id("settled-parent"), true);
-        const all: ReadonlyArray<OrchestrationV2ThreadShell> = [
-          makeShell({ id: THREAD_A, ...RUNNING }),
-          makeShell({ id: id("finished") }),
-          makeShell({ id: id("settled"), ...settled }),
-          makeShell({ id: id("archived"), archivedAt: T2 }),
-          child("finished-child", THREAD_A, false),
-          // Settled, yet the panel still shows them: one works on, one waits through its child.
-          makeShell({ id: id("settled-running"), ...settled, ...RUNNING }),
-          makeShell({ id: id("settled-parent"), ...settled }),
-          {
-            ...waiting,
-            pendingRuntimeRequest: { ...waiting.pendingRuntimeRequest!, userOnly: true },
-          },
-        ];
-        const { loads, sent } = yield* burst({
-          tmpDir,
-          shells: new Map(all.map((shell) => [shell.id, shell])),
-          events: [THREAD_A],
-        });
-        const panel = loads.findLast((load) => load.kind === "panel");
-        assert.sameMembers(
-          [...(panel?.ids ?? [])],
-          [
-            THREAD_A,
-            id("finished"),
-            id("settled-running"),
-            id("settled-parent"),
-            id("asking-child"),
-          ],
-        );
-        const shown = sent.findLast((push) => push.pushType === "liveactivity")!.payload.aps as {
-          readonly "content-state": { readonly props: string };
-        };
-        const { activities } = JSON.parse(shown["content-state"].props) as {
-          readonly activities: ReadonlyArray<{ readonly threadId: string }>;
-        };
-        assert.sameMembers(
-          activities.map((row) => row.threadId),
-          [THREAD_A, id("finished"), id("settled-running"), id("settled-parent")],
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [THREAD_A, makeShell({ id: THREAD_A, title: "Alpha", latestRunCompletedAt: T1 })],
+          [THREAD_B, makeShell({ id: THREAD_B, title: "Beta", latestRunCompletedAt: T2 })],
+        ]);
+        const sent: Array<Parameters<DirectApnsTransport["send"]>[0]> = [];
+
+        yield* Effect.gen(function* () {
+          const service = yield* DirectPushService.DirectPushService;
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          yield* service.registerDevice(PHONE);
+          yield* service.processThread(THREAD_A);
+          yield* service.processThread(THREAD_B);
+
+          const activeLog = NodePath.join(stateDir, "direct-push-log.jsonl");
+          const rotatedLog = `${activeLog}.1`;
+          assert.isTrue(NodeFS.existsSync(activeLog));
+          assert.isTrue(NodeFS.existsSync(rotatedLog));
+          assert.strictEqual(readPushLog(stateDir).length, 1);
+        }).pipe(
+          Effect.provide(
+            makeTestLayer({
+              tmpDir,
+              shells,
+              transport: okTransport(sent),
+              maxPushLogBytes: 250,
+            }),
+          ),
         );
       }),
     ),

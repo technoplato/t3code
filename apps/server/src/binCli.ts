@@ -416,11 +416,81 @@ export const runCliWith = (
     ),
   );
 
+const OUTBOUND_HTTPS_CLI_SUBCOMMANDS = new Set([
+  "start",
+  "serve",
+  "update",
+  "up",
+  "connect",
+  "feedback",
+  "environment",
+  "policy",
+  "auth",
+]);
+
+const LOCAL_ONLY_CLI_SUBCOMMANDS = new Set([
+  "help",
+  "acp-mcp-bridge",
+  "acp-mcp-call",
+  "app",
+  "pair",
+  "mcp",
+  "browser",
+  "project",
+  "thread",
+  "usage",
+  "workflow",
+  "status",
+  "service",
+  "install",
+  "uninstall",
+  "__service-launcher",
+  "__claude-history",
+  "__speech-worker",
+  "__ssh-helper",
+  "__service-preflight",
+  "theme",
+  "trace",
+  "doctor",
+  "triage",
+]);
+
+/**
+ * On macOS, `tls.getCACertificates("system")` triggers `SecTrustEvaluate` via `trustd` for every
+ * certificate in the user's Keychain (500+ evaluations on developer Macs). Load OS root CAs only
+ * for server launches and subcommands that make outbound HTTPS requests, skipping help/version
+ * and local loopback or offline CLI invocations.
+ */
+export function shouldTrustSystemCertificatesForCli(args: ReadonlyArray<string>): boolean {
+  const beforeDoubleDash: Array<string> = [];
+  for (const arg of args) {
+    if (arg === "--") break;
+    if (
+      arg === "--help" ||
+      arg === "-h" ||
+      arg === "--version" ||
+      arg === "-v" ||
+      /^--completions(?:=|$)/.test(arg)
+    ) {
+      return false;
+    }
+    beforeDoubleDash.push(arg);
+  }
+  for (const arg of beforeDoubleDash) {
+    if (OUTBOUND_HTTPS_CLI_SUBCOMMANDS.has(arg)) return true;
+    if (LOCAL_ONLY_CLI_SUBCOMMANDS.has(arg)) return false;
+  }
+  // No known subcommand -> bare server launch (`t3`, `t3 --bootstrap-fd 3`, `t3 ./project`).
+  return true;
+}
+
 export function runCli() {
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
-  trustSystemCertificates();
   const args = process.argv.slice(2);
+  if (shouldTrustSystemCertificatesForCli(args)) {
+    trustSystemCertificates();
+  }
   // A child started over IPC (a service launcher) has no one to answer.
   const interactive =
     Boolean(process.stdin.isTTY && process.stdout.isTTY) && process.send === undefined;

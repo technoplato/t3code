@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Persists small direct-push token registry atomically beside stateDir.
-import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -34,6 +34,8 @@ import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2Pe
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
@@ -67,6 +69,8 @@ export type DirectPushAlertKind = "completion" | "approval" | "input" | "failure
 const LIVE_ACTIVITY_STALE_AFTER_SECONDS = 10 * 60;
 const LIVE_ACTIVITY_DONE_DISMISSAL_SECONDS = 5 * 60;
 const LIVE_ACTIVITY_MAX_DEFERRAL_MS = 10_000;
+const LIVE_ACTIVITY_COOLDOWN_MS = 2_500;
+const MAX_PUSH_LOG_BYTES = 5 * 1024 * 1024;
 const MIN_EXPLICIT_COMPLETION_PREFERENCES_VERSION = 2;
 
 interface StoredDirectPushDevice {
@@ -462,13 +466,13 @@ function evaluateDirectPushThread(input: {
 
 function shouldObserveEvent(event: Pick<OrchestrationV2DomainEvent, "type">): boolean {
   switch (event.type) {
+    case "thread.created":
     case "run.created":
     case "run.updated":
     case "runtime-request.updated":
     case "subagent.updated":
     case "provider-thread.updated":
     case "plan.updated":
-    case "turn-item.updated":
     case "thread.metadata-updated":
     case "thread.visited":
     case "thread.visit-recorded":
@@ -604,17 +608,18 @@ function collectPendingSubagentRequestsByTopLevelThread(
 }
 
 /**
- * The threads the Live Activity can draw: unsettled ones, settled ones that still work or wait,
- * and the parents a waiting child is shown under. Everything else is history it never shows.
+ * The threads the Live Activity can draw: live/waiting threads (`mayBeLive`), threads currently
+ * tracked on the Live Activity (so a live -> completed transition still sends a clean Done/end
+ * update), and any ancestors a waiting child is shown under. Idle historical threads are skipped.
  */
 function liveActivityThreadIds(
   index: ReadonlyArray<ActiveShellIndexEntry>,
+  trackedThreadIds: ReadonlySet<ThreadId>,
 ): ReadonlyArray<ThreadId> {
   const byId = new Map(index.map((entry) => [entry.id, entry]));
   const ids = new Set<ThreadId>();
   for (const entry of index) {
-    const listed = isListedThreadLineage(entry.lineage);
-    if (!entry.mayBeLive && !(listed && entry.settledOverride !== "settled")) continue;
+    if (!entry.mayBeLive && !trackedThreadIds.has(entry.id)) continue;
     let current: ActiveShellIndexEntry | undefined = entry;
     while (current !== undefined && !ids.has(current.id)) {
       ids.add(current.id);
@@ -708,12 +713,13 @@ function normalizeStoredDevice(
   };
 }
 
-function readPersistedState(statePath: string): PersistedDirectPushState {
-  if (!NodeFS.existsSync(statePath)) return EMPTY_STATE;
+async function readPersistedState(statePath: string): Promise<{
+  readonly state: PersistedDirectPushState;
+  readonly prunedStaleCompletions: boolean;
+}> {
   try {
-    const parsed = JSON.parse(
-      NodeFS.readFileSync(statePath, "utf8"),
-    ) as Partial<PersistedDirectPushState>;
+    const raw = await NodeFSP.readFile(statePath, "utf8");
+    const parsed = JSON.parse(raw) as Partial<PersistedDirectPushState>;
     const rawDevices = parsed.devices && typeof parsed.devices === "object" ? parsed.devices : {};
     const devices: Record<string, StoredDirectPushDevice> = {};
     for (const [id, entry] of Object.entries(rawDevices)) {
@@ -744,26 +750,9 @@ function readPersistedState(statePath: string): PersistedDirectPushState {
           ? parsed.lastNotifiedKeyByThread
           : {},
     };
-    if (prunedStaleCompletions) {
-      writePersistedState(statePath, normalized);
-    }
-    return normalized;
+    return { state: normalized, prunedStaleCompletions };
   } catch {
-    return EMPTY_STATE;
-  }
-}
-
-function writePersistedState(statePath: string, state: PersistedDirectPushState): void {
-  try {
-    NodeFS.mkdirSync(NodePath.dirname(statePath), { recursive: true });
-    const tempPath = `${statePath}.tmp.${process.pid}`;
-    NodeFS.writeFileSync(tempPath, `${JSON.stringify(state, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    NodeFS.renameSync(tempPath, statePath);
-  } catch {
-    // Non-fatal persistence failure; state remains in memory
+    return { state: EMPTY_STATE, prunedStaleCompletions: false };
   }
 }
 
@@ -809,15 +798,67 @@ const formatEpochMs = (epochMs: number) => DateTime.formatIso(DateTime.makeUnsaf
 const logDevices = (outcomes: ReadonlyArray<DirectPushDeliveryOutcome>) =>
   outcomes.map(({ deviceId, label, ok, reason }) => ({ deviceId, label, ok, reason }));
 
-function appendPushLog(logPath: string, entry: DirectPushLogEntry | DirectPushCardLogEntry): void {
+async function writePersistedStateAsync(
+  statePath: string,
+  state: PersistedDirectPushState,
+  seq: number,
+): Promise<void> {
   try {
-    NodeFS.appendFileSync(logPath, `${JSON.stringify(entry)}\n`, {
+    await NodeFSP.mkdir(NodePath.dirname(statePath), { recursive: true });
+    const tempPath = `${statePath}.tmp.${process.pid}.${seq}`;
+    await NodeFSP.writeFile(tempPath, `${JSON.stringify(state, null, 2)}\n`, {
       encoding: "utf8",
       mode: 0o600,
     });
+    await NodeFSP.rename(tempPath, statePath);
+  } catch {
+    // Non-fatal persistence failure; state remains in memory
+  }
+}
+
+async function appendPushLogAsync(input: {
+  readonly logPath: string;
+  readonly entry: DirectPushLogEntry | DirectPushCardLogEntry;
+  readonly maxPushLogBytes: number;
+  readonly approxLogBytes: number | null;
+  readonly logDirEnsured: boolean;
+}): Promise<{ readonly approxLogBytes: number | null; readonly logDirEnsured: boolean }> {
+  let { approxLogBytes, logDirEnsured } = input;
+  try {
+    if (!logDirEnsured) {
+      await NodeFSP.mkdir(NodePath.dirname(input.logPath), { recursive: true });
+      logDirEnsured = true;
+    }
+    if (approxLogBytes === null) {
+      try {
+        approxLogBytes = (await NodeFSP.stat(input.logPath)).size;
+      } catch {
+        approxLogBytes = 0;
+      }
+    }
+    const line = `${JSON.stringify(input.entry)}\n`;
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    if (
+      input.maxPushLogBytes > 0 &&
+      approxLogBytes + lineBytes > input.maxPushLogBytes &&
+      approxLogBytes > 0
+    ) {
+      try {
+        await NodeFSP.rename(input.logPath, `${input.logPath}.1`);
+      } catch {
+        // Ignore if logPath disappeared before rotation.
+      }
+      approxLogBytes = 0;
+    }
+    await NodeFSP.appendFile(input.logPath, line, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    approxLogBytes += lineBytes;
   } catch {
     // Non-fatal: a full disk must not stop alerts.
   }
+  return { approxLogBytes, logDirEnsured };
 }
 
 export class DirectPushService extends Context.Service<
@@ -850,6 +891,8 @@ export interface DirectPushServiceOptions {
   readonly transport?: DirectApnsTransport;
   readonly loadConfig?: (stateDir: string) => DirectApnsConfig | null;
   readonly startedAtMs?: number;
+  readonly liveActivityCooldownMs?: number;
+  readonly maxPushLogBytes?: number;
 }
 
 export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(function* (
@@ -867,18 +910,54 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   const statePath = NodePath.join(serverConfig.stateDir, "direct-push-state.json");
   const logPath = NodePath.join(serverConfig.stateDir, "direct-push-log.jsonl");
   const startedAtMs = options.startedAtMs ?? (yield* DateTime.now).epochMilliseconds;
+  const liveActivityCooldownMs = options.liveActivityCooldownMs ?? LIVE_ACTIVITY_COOLDOWN_MS;
+  const maxPushLogBytes = options.maxPushLogBytes ?? MAX_PUSH_LOG_BYTES;
 
-  let state: PersistedDirectPushState = readPersistedState(statePath);
-  const saveState = () => {
-    const entries = Object.entries(state.lastNotifiedKeyByThread);
-    if (entries.length > MAX_REMEMBERED_KEYS) {
-      state = {
-        ...state,
-        lastNotifiedKeyByThread: Object.fromEntries(entries.slice(-MAX_REMEMBERED_KEYS)),
-      };
-    }
-    writePersistedState(statePath, state);
-  };
+  let stateWriteSeq = 0;
+  const writeStateAtomically = (snapshot: PersistedDirectPushState): Effect.Effect<void> =>
+    Effect.promise(() => writePersistedStateAsync(statePath, snapshot, ++stateWriteSeq));
+
+  const persistedOnBoot = yield* Effect.promise(() => readPersistedState(statePath));
+  let state: PersistedDirectPushState = persistedOnBoot.state;
+  if (persistedOnBoot.prunedStaleCompletions) {
+    yield* writeStateAtomically(state);
+  }
+
+  // Coalesces rapid state mutations into serialized async atomic writes off the event loop.
+  const stateSaveWorker = yield* makeMergingWorker((_key: "state") =>
+    Effect.suspend(() => writeStateAtomically(state)),
+  );
+  const saveState = (): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const entries = Object.entries(state.lastNotifiedKeyByThread);
+      if (entries.length > MAX_REMEMBERED_KEYS) {
+        state = {
+          ...state,
+          lastNotifiedKeyByThread: Object.fromEntries(entries.slice(-MAX_REMEMBERED_KEYS)),
+        };
+      }
+      return stateSaveWorker.enqueue("state");
+    });
+
+  let approxLogBytes: number | null = null;
+  let logDirEnsured = false;
+  // Serializes async JSONL log appends and rotates the file once it exceeds maxPushLogBytes.
+  const logWriteWorker = yield* makeDrainableWorker(
+    (entry: DirectPushLogEntry | DirectPushCardLogEntry) =>
+      Effect.promise(async () => {
+        const next = await appendPushLogAsync({
+          logPath,
+          entry,
+          maxPushLogBytes,
+          approxLogBytes,
+          logDirEnsured,
+        });
+        approxLogBytes = next.approxLogBytes;
+        logDirEnsured = next.logDirEnsured;
+      }),
+  );
+  const appendPushLog = (entry: DirectPushLogEntry | DirectPushCardLogEntry): Effect.Effect<void> =>
+    Effect.asVoid(logWriteWorker.enqueue(entry));
 
   const sendToDeviceWithAutoEnv = Effect.fn("DirectPushService.sendToDevice")(function* (input: {
     readonly config: DirectApnsConfig;
@@ -960,11 +1039,11 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
             },
           },
         };
-        saveState();
+        yield* saveState();
       } else if (!result.ok && result.status === 410) {
         const { [input.device.deviceId]: _removed, ...restDevices } = state.devices;
         state = { ...state, devices: restDevices };
-        saveState();
+        yield* saveState();
       } else {
         state = {
           ...state,
@@ -980,7 +1059,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
             },
           },
         };
-        saveState();
+        yield* saveState();
       }
     }
 
@@ -1102,7 +1181,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
         priority: "10",
         payload,
       });
-      logCard(
+      yield* logCard(
         "end",
         liveActivityChanges(input.device.liveActivityLastSignature, input.aggregate),
         input.aggregate,
@@ -1125,7 +1204,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
               },
             },
           };
-          saveState();
+          yield* saveState();
         }
       }
       return outcome;
@@ -1139,7 +1218,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
     outcome: DirectPushDeliveryOutcome,
     nowMs: number,
   ) =>
-    appendPushLog(logPath, {
+    appendPushLog({
       event: "card",
       action,
       why,
@@ -1152,11 +1231,21 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       sentAt: formatEpochMs(nowMs),
     });
 
+  // Threads currently tracked on the Live Activity (or recently transitioned from live), so
+  // live -> completed transitions still load the finishing thread for Done/end payloads without
+  // scanning hundreds of idle historical unsettled threads on every sync.
+  let liveActivityTrackedThreadIds = new Set<ThreadId>();
+
   const liveActivityThreads = threads.listActiveShellIndex().pipe(
-    Effect.flatMap((index) =>
-      threads.getShellSnapshot({ location: "active", threadIds: liveActivityThreadIds(index) }),
-    ),
-    Effect.map((snapshot) => snapshot.threads),
+    Effect.flatMap((index) => {
+      const threadIds = liveActivityThreadIds(index, liveActivityTrackedThreadIds);
+      if (threadIds.length === 0) {
+        return Effect.succeed([] as ReadonlyArray<OrchestrationV2ThreadShell>);
+      }
+      return threads
+        .getShellSnapshot({ location: "active", threadIds })
+        .pipe(Effect.map((snapshot) => snapshot.threads));
+    }),
   );
 
   const syncLiveActivities = Effect.fn("DirectPushService.syncLiveActivities")(
@@ -1209,6 +1298,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       if (items === null) return [] as ReadonlyArray<DirectPushDeliveryOutcome>;
 
       const outcomes: Array<DirectPushDeliveryOutcome> = [];
+      let latestAggregate: DirectLiveActivityAggregate | null = null;
       for (const device of targets) {
         const liveToken = device.liveActivityToken;
         if (!liveToken) continue;
@@ -1218,6 +1308,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
           nowMs,
           urlScheme: device.bundleId,
         });
+        latestAggregate = aggregate;
         const signature = liveActivityAggregateSignature(aggregate);
 
         if (aggregate.activeCount > 0) {
@@ -1240,7 +1331,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
             payload,
           });
           outcomes.push(outcome);
-          logCard(
+          yield* logCard(
             "update",
             liveActivityChanges(device.liveActivityLastSignature, aggregate),
             aggregate,
@@ -1261,7 +1352,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
                   },
                 },
               };
-              saveState();
+              yield* saveState();
             }
           }
           continue;
@@ -1278,6 +1369,13 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
           });
           if (outcome) outcomes.push(outcome);
         }
+      }
+
+      if (latestAggregate !== null) {
+        liveActivityTrackedThreadIds =
+          latestAggregate.activeCount > 0
+            ? new Set(latestAggregate.activities.map((row) => row.threadId))
+            : new Set();
       }
 
       return outcomes;
@@ -1328,6 +1426,16 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
         : (projectSnapshot.projects.find((p) => p.id === shell.projectId)?.title ?? null);
 
     const nowMs = (yield* DateTime.now).epochMilliseconds;
+    // Keep actionable proposed-plan threads tracked for the Live Activity even after their run ends.
+    if (
+      shell !== null &&
+      shell.hasActionableProposedPlan &&
+      shell.settledOverride !== "settled" &&
+      shell.archivedAt === null &&
+      shell.deletedAt === null
+    ) {
+      liveActivityTrackedThreadIds.add(threadId);
+    }
     const existingAlert = state.activeAlerts[threadId] ?? null;
     const lastNotifiedAlertKey = state.lastNotifiedKeyByThread[threadId] ?? null;
     const topLevelShell =
@@ -1355,7 +1463,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
           [threadId]: decision.alert.alertKey,
         },
       };
-      saveState();
+      yield* saveState();
       decision = { action: existingAlert ? "clear" : "none" };
     }
 
@@ -1372,7 +1480,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
             [threadId]: decision.alert.alertKey,
           },
         };
-        saveState();
+        yield* saveState();
         const staleLiveRequest =
           existingAlert !== null &&
           (existingAlert.kind === "approval" || existingAlert.kind === "input") &&
@@ -1389,7 +1497,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
         if (existingAlert) {
           const { [threadId]: _cleared, ...remainingAlerts } = state.activeAlerts;
           state = { ...state, activeAlerts: remainingAlerts };
-          saveState();
+          yield* saveState();
           const badge = Object.keys(state.activeAlerts).length;
           const outcomes = yield* fanOutClear({
             environmentId,
@@ -1398,7 +1506,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
             badge,
           });
           const readAtMs = toEpochMs(shell?.lastVisitedAt);
-          appendPushLog(logPath, {
+          yield* appendPushLog({
             event: "clear",
             threadId,
             threadTitle: shell?.title ?? null,
@@ -1439,7 +1547,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
             [threadId]: decision.alert.alertKey,
           },
         };
-        saveState();
+        yield* saveState();
         const badge = Object.keys(state.activeAlerts).length;
         const delivery = resolveDirectPushDelivery(
           decision.alert.kind,
@@ -1456,7 +1564,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
           collapseId,
           badge,
         });
-        appendPushLog(logPath, {
+        yield* appendPushLog({
           event: "push",
           threadId,
           ...(topLevelShell === null ? {} : { topLevelThreadId: topLevelShell.id }),
@@ -1479,11 +1587,43 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   });
 
   // Its own worker, so no alert waits on a panel that reads many threads.
+  // Enforces a real trailing cooldown between syncs so rapid multi-thread transitions coalesce
+  // instead of rescanning SQLite multiple times per second.
+  let hasSyncedLiveActivity = false;
   let liveActivitySyncedAtMs = 0;
+  let liveActivityRequestedVersion = 0;
+  let liveActivitySyncedVersion = 0;
+  let liveActivityDraining = false;
+  let liveActivityFlush = yield* Deferred.make<void>();
+  const flushLiveActivityCooldown = Effect.suspend(() => {
+    const current = liveActivityFlush;
+    return Effect.gen(function* () {
+      liveActivityFlush = yield* Deferred.make<void>();
+      yield* Deferred.succeed(current, undefined);
+    });
+  });
+
   const liveActivityWorker = yield* makeMergingWorker((_key: "live-activity") =>
     Effect.gen(function* () {
+      if (liveActivitySyncedVersion >= liveActivityRequestedVersion) return;
+      if (hasSyncedLiveActivity && liveActivityCooldownMs > 0 && !liveActivityDraining) {
+        const nowMs = (yield* DateTime.now).epochMilliseconds;
+        const remainingMs = liveActivityCooldownMs - (nowMs - liveActivitySyncedAtMs);
+        if (remainingMs > 0) {
+          const flush = liveActivityFlush;
+          yield* Effect.raceFirst(
+            Effect.sleep(Duration.millis(remainingMs)),
+            Deferred.await(flush),
+          );
+        }
+      }
+      if (liveActivitySyncedVersion >= liveActivityRequestedVersion) return;
+      const targetVersion = liveActivityRequestedVersion;
+      hasSyncedLiveActivity = true;
       liveActivitySyncedAtMs = (yield* DateTime.now).epochMilliseconds;
       yield* syncLiveActivities();
+      liveActivitySyncedAtMs = (yield* DateTime.now).epochMilliseconds;
+      liveActivitySyncedVersion = Math.max(liveActivitySyncedVersion, targetVersion);
     }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
@@ -1494,6 +1634,10 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       ),
     ),
   );
+  const requestLiveActivitySync = Effect.suspend(() => {
+    liveActivityRequestedVersion += 1;
+    return liveActivityWorker.enqueue("live-activity");
+  });
   const alertWorker = yield* makeMergingWorker((threadId: ThreadId, othersWait: () => boolean) =>
     Effect.gen(function* () {
       yield* processThreadUnsafe(threadId).pipe(
@@ -1511,10 +1655,23 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       // first, but events that never pause must not freeze the panel.
       const nowMs = (yield* DateTime.now).epochMilliseconds;
       if (othersWait() && nowMs - liveActivitySyncedAtMs < LIVE_ACTIVITY_MAX_DEFERRAL_MS) return;
-      yield* liveActivityWorker.enqueue("live-activity");
+      yield* requestLiveActivitySync;
     }),
   );
-  const drain = Effect.andThen(alertWorker.drain, liveActivityWorker.drain);
+  const drain = Effect.gen(function* () {
+    yield* alertWorker.drain;
+    liveActivityDraining = true;
+    yield* flushLiveActivityCooldown;
+    yield* liveActivityWorker.drain;
+    yield* stateSaveWorker.drain;
+    yield* logWriteWorker.drain;
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        liveActivityDraining = false;
+      }),
+    ),
+  );
 
   const registerDevice = Effect.fn("DirectPushService.registerDevice")(function* (
     input: DirectPushRegisterDeviceRequest,
@@ -1577,7 +1734,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
       lastError: existing?.pushToken === input.pushToken ? (existing?.lastError ?? null) : null,
     };
     state = { ...state, devices: nextDevices };
-    saveState();
+    yield* saveState();
 
     const apnsConfig = resolveApnsConfig();
     if (disabledLiveActivitiesWithToken && apnsConfig && existing) {
@@ -1650,7 +1807,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
             },
           },
         };
-        saveState();
+        yield* saveState();
       }
     } else {
       const tokenChanged = existing.liveActivityToken !== nextToken;
@@ -1672,7 +1829,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
           },
         },
       };
-      saveState();
+      yield* saveState();
     }
 
     const apnsConfig = resolveApnsConfig();
@@ -1691,11 +1848,11 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   });
 
   const unregisterDevice = (deviceId: string): Effect.Effect<void> =>
-    Effect.sync(() => {
-      if (!(deviceId in state.devices)) return;
+    Effect.suspend(() => {
+      if (!(deviceId in state.devices)) return Effect.void;
       const { [deviceId]: _removed, ...rest } = state.devices;
       state = { ...state, devices: rest };
-      saveState();
+      return saveState();
     });
 
   const getStatus: Effect.Effect<DirectPushStatusResponse> = Effect.gen(function* () {

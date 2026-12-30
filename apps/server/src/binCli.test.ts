@@ -8,7 +8,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as TestConsole from "effect/testing/TestConsole";
 
-import { makeCli, runCliWith } from "./binCli.ts";
+import { makeCli, runCliWith, shouldTrustSystemCertificatesForCli } from "./binCli.ts";
 
 const CliTestLayer = Layer.mergeAll(
   NodeServices.layer,
@@ -58,3 +58,60 @@ it.effect("runCliWith renders full subcommand help for `t3 --help true service`"
     assert.include(output, "status");
   }).pipe(Effect.provide(Layer.merge(CliTestLayer, Layer.fresh(TestConsole.layer)))),
 );
+
+it("loads OS system CAs only for server launches and outbound HTTPS CLI subcommands", () => {
+  for (const args of [
+    [],
+    ["--bootstrap-fd", "3"],
+    ["./my-project"],
+    ["start"],
+    ["serve", "--port", "3773"],
+    ["update"],
+    ["up", "--connect"],
+    ["connect", "status"],
+    ["feedback", "submit"],
+    ["environment", "link"],
+    ["policy", "show"],
+    ["auth", "status"],
+  ]) {
+    assert.isTrue(shouldTrustSystemCertificatesForCli(args), `expected true for ${args.join(" ")}`);
+  }
+
+  for (const args of [
+    ["--help"],
+    ["-h"],
+    ["--version"],
+    ["-v"],
+    ["--completions", "zsh"],
+    ["--completions=zsh"],
+    ["update", "--help"],
+    ["serve", "-h"],
+    ["help"],
+    ["thread", "list"],
+    ["--base-dir", "/tmp/t3", "thread", "list"],
+    ["thread", "start", "update"],
+    ["project", "list"],
+    ["usage", "--json"],
+    ["status", "--json"],
+    ["pair"],
+    ["app", "."],
+    ["browser", "open", "https://example.com"],
+    ["workflow", "list"],
+    ["theme", "get"],
+    ["trace", "tail"],
+    ["service", "status"],
+    ["install"],
+    ["uninstall"],
+    ["mcp"],
+    ["doctor"],
+    ["triage"],
+    ["__claude-history", "getSessionMessages", "sess-1"],
+    ["__ssh-helper", "pick-port"],
+    ["acp-mcp-call", "task_status", "{}"],
+  ]) {
+    assert.isFalse(
+      shouldTrustSystemCertificatesForCli(args),
+      `expected false for ${args.join(" ")}`,
+    );
+  }
+});
