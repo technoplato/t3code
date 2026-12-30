@@ -107,9 +107,57 @@ describe("resolveIssueLinkTarget", () => {
     ]).toEqual(["p2", "p1"]);
   });
 
+  it("resolves a Pisspour URL via unbound primary fallback using preferredProjectId", () => {
+    const pisspour = {
+      tracker: IssueTrackerKind.make("pisspour"),
+      displayName: "Pisspour",
+      host: "issues.pisspoursoftware.xyz",
+      scopeNoun: "product",
+      credential: null,
+      connected: true,
+      account: "issues CLI 1.33.0",
+      detail: null,
+      workspace: "issues.pisspoursoftware.xyz",
+      scopes: [{ key: "issues", name: "All issues" }],
+    };
+    const trackers = { trackers: [pisspour], bindings: {} };
+    expect(
+      resolveIssueLinkTarget({
+        url: "https://issues.pisspoursoftware.xyz/issues/4771",
+        projects,
+        preferredProjectId: "p2",
+        trackers,
+      })?.ref,
+    ).toEqual({
+      projectId: "p2",
+      tracker: "pisspour",
+      host: "issues.pisspoursoftware.xyz",
+      scope: "issues",
+      key: "4771",
+    });
+    expect(
+      resolveIssueLinkTarget({
+        url: "https://issues.pisspoursoftware.xyz/issues/4771#evidence-logs",
+        projects,
+        trackers,
+      })?.ref.projectId,
+    ).toBe("p1");
+    expect(
+      resolveIssueLinkTarget({
+        url: "https://issues.pisspoursoftware.xyz/issues/4771",
+        projects,
+        trackers: {
+          trackers: [{ ...pisspour, connected: false, account: null }],
+          bindings: {},
+        },
+      }),
+    ).toBeNull();
+  });
+
   it.each([
     "https://github.com.evil.example/acme/web/issues/7",
     "https://github.com/acme/web/pull/7",
+    "https://issues.pisspoursoftware.xyz.evil.example/issues/4771",
   ])("leaves %s an ordinary link", (url) => {
     expect(resolveIssueLinkTarget({ url, projects })).toBeNull();
   });
@@ -118,6 +166,7 @@ describe("resolveIssueLinkTarget", () => {
 describe("mayContainStandaloneIssueLink", () => {
   it.each([
     ["[issue](https://linear.app/acme/issue/WEB-17)", true],
+    ["[issue](https://issues.pisspoursoftware.xyz/issues/4771)", true],
     ["[issue](https://github.com/acme/web/issues/7)", false],
   ])("classifies %s as %s", (text, expected) => {
     expect(mayContainStandaloneIssueLink(text)).toBe(expected);

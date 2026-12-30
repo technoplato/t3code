@@ -630,25 +630,28 @@ export const StandaloneIssueTrackerDescriptor = Schema.Struct({
   host: TrimmedNonEmptyString,
   /** What the tracker calls its container, in the singular: "team" on Linear, "project" on Jira. */
   scopeNoun: TrimmedNonEmptyString,
-  credential: Schema.Struct({
-    /** What the tracker calls the credential: "Personal API key", "API token". */
-    label: TrimmedNonEmptyString,
-    /** Where to mint one, or null when the tracker has no stable page for it. */
-    helpUrl: Schema.NullOr(TrimmedNonEmptyString),
-    /**
-     * What the tracker must be told beside the secret, in the order a form asks: a Jira site, the
-     * account's email. None of it is secret. Absent for a tracker its key alone identifies.
-     */
-    fields: Schema.optional(
-      Schema.Array(
-        Schema.Struct({
-          key: TrimmedNonEmptyString,
-          label: TrimmedNonEmptyString,
-          placeholder: Schema.NullOr(TrimmedNonEmptyString),
-        }),
+  /** Null for a local CLI-backed tracker that needs no stored credential in Settings. */
+  credential: Schema.NullOr(
+    Schema.Struct({
+      /** What the tracker calls the credential: "Personal API key", "API token". */
+      label: TrimmedNonEmptyString,
+      /** Where to mint one, or null when the tracker has no stable page for it. */
+      helpUrl: Schema.NullOr(TrimmedNonEmptyString),
+      /**
+       * What the tracker must be told beside the secret, in the order a form asks: a Jira site, the
+       * account's email. None of it is secret. Absent for a tracker its key alone identifies.
+       */
+      fields: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            key: TrimmedNonEmptyString,
+            label: TrimmedNonEmptyString,
+            placeholder: Schema.NullOr(TrimmedNonEmptyString),
+          }),
+        ),
       ),
-    ),
-  }),
+    }),
+  ),
 });
 export type StandaloneIssueTrackerDescriptor = typeof StandaloneIssueTrackerDescriptor.Type;
 

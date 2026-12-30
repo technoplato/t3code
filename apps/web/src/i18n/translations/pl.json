@@ -1327,11 +1327,13 @@
     ]
   ],
   "12ebc88b678d7a97": "Zgłoszeń tego hosta nie można jeszcze przeglądać.",
+  "8d6410ed65ad48b4": "Nie połączono. Zainstaluj lokalne CLI, aby używać tego systemu zgłoszeń.",
   "bee6095ec0820dd2": "Nie połączono. Dodaj swój osobisty klucz API, aby wyświetlić jego zgłoszenia.",
   "6c9e9697e0097edd": "Nie połączono. Dodaj swój token API, aby wyświetlić jego zgłoszenia.",
   "15054a99a0bf2e22": "Zapisane poświadczenie zostało odrzucone.",
   "d1b3f4aa69283c36": ["Połączono jako ", ["account"], " · brak powiązanych projektów. Powiąż jeden z zespołem Linear, aby wyświetlić jego zgłoszenia."],
   "020ad88a80ac8aa5": ["Połączono jako ", ["account"], " · brak powiązanych projektów. Powiąż jeden z projektem Jira, aby wyświetlić jego zgłoszenia."],
+  "f591901adee885f5": ["Połączono jako ", ["account"], " · brak powiązanych projektów. Powiąż jeden z produktem Pisspour, aby wyświetlić jego zgłoszenia."],
   "38eeb45ad3f80152": [
     [
       "count",
@@ -9609,6 +9611,9 @@
   "6098c24bf1ab71d1": "Nie udało się wczytać trackerów zgłoszeń",
   "81166a3a6d78cf1e": ["Najpierw wpisz ", ["field"], "."],
   "0d38cd39d91bbb34": ["Przełącz szczegóły: ", ["tracker"]],
+  "d66c89c85b27574a": "Lokalne CLI",
+  "6814567854ebbbd5": "Korzysta z lokalnego CLI na tym komputerze. Zapisane poświadczenia nie są potrzebne.",
+  "8afb54295ae68e81": "Zainstaluj lokalne CLI na tym komputerze, aby używać tego systemu zgłoszeń.",
   "97b38194c60f3fc7": ["Odłącz ", ["tracker"]],
   "0aa4351f9b03a0f4": ["Wybierz jeden lub więcej ", ["scope"], " ", ["tracker"], " dla każdego projektu. Ich zgłoszenia wyświetlają się obok zgłoszeń samego repozytorium, a agenci zakładają nowe zgłoszenia w pierwszym z nich, chyba że zostaną poproszeni o inny."],
   "15c195c21d74e854": [["scope"], " ", ["tracker"], " dla ", ["project"]],

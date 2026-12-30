@@ -945,4 +945,106 @@ describe("IssueService with a standalone tracker", () => {
       expect(scope).toMatchObject({ tracker: LINEAR, scope: "ENG" });
     }).pipe(Effect.scoped),
   );
+
+  it.effect(
+    "resolves Pisspour URLs without project binding and surfaces tool-missing cleanly",
+    () =>
+      Effect.gen(function* () {
+        const PISSPOUR = IssueTrackerKind.make("pisspour");
+        let toolMissing = false;
+        const pisspour: StandaloneIssueTrackerApi = {
+          ...fakeTracker({
+            capabilities: {
+              create: false,
+              edit: false,
+              comment: false,
+              labels: false,
+              assignees: false,
+              reactions: false,
+              templates: false,
+              linkedPullRequests: false,
+              events: false,
+              search: true,
+            },
+            getIssue: (input) =>
+              toolMissing
+                ? Effect.fail(
+                    new IssueTrackerError({
+                      tracker: PISSPOUR,
+                      operation: "getIssue",
+                      reason: "missing-tool",
+                      detail: "The `issues` CLI is not installed on this machine.",
+                    }),
+                  )
+                : Effect.succeed({
+                    ...issue(input.key),
+                    url: `https://issues.pisspoursoftware.xyz/issues/${input.key}`,
+                    displayKey: `#${input.key}`,
+                    title: "Support Pisspour URLs",
+                  }),
+          }),
+          kind: PISSPOUR,
+          standalone: {
+            tracker: PISSPOUR,
+            displayName: "Pisspour",
+            host: "issues.pisspoursoftware.xyz",
+            scopeNoun: "product",
+            credential: null,
+          },
+          parseIssueUrl: (url) =>
+            url.href === "https://issues.pisspoursoftware.xyz/issues/4771"
+              ? {
+                  host: "issues.pisspoursoftware.xyz",
+                  workspace: "issues.pisspoursoftware.xyz",
+                  scope: "issues",
+                  key: "4771",
+                }
+              : null,
+          probeCredential: () =>
+            Effect.succeed({
+              account: "issues CLI 1.33.0",
+              workspace: "issues.pisspoursoftware.xyz",
+              scopes: [{ key: "issues", name: "All issues" }],
+            }),
+        };
+
+        const service = yield* makeService({
+          projects: [project({ id: "web", repository: "acme/web" })],
+          trackers: [fakeTracker(), fakeStandaloneTracker(), pisspour],
+        });
+
+        const resolved = yield* service.resolveUrl(
+          "https://issues.pisspoursoftware.xyz/issues/4771",
+          "web" as ProjectId,
+        );
+        expect(resolved).toMatchObject({
+          projectId: "web",
+          tracker: PISSPOUR,
+          host: "issues.pisspoursoftware.xyz",
+          scope: "issues",
+          key: "4771",
+          writable: true,
+          issue: { displayKey: "#4771", title: "Support Pisspour URLs" },
+        });
+
+        toolMissing = true;
+        expect(
+          yield* Effect.flip(
+            service.resolveUrl(
+              "https://issues.pisspoursoftware.xyz/issues/4771",
+              "web" as ProjectId,
+            ),
+          ),
+        ).toMatchObject({
+          _tag: "IssueUnavailableError",
+          reason: "tool-missing",
+          tracker: PISSPOUR,
+        });
+
+        // GitHub and Linear remain completely unaffected when Pisspour's CLI is absent.
+        expect(
+          yield* service.resolveUrl("https://github.com/acme/web/issues/7", "web" as ProjectId),
+        ).toMatchObject({ tracker: GITHUB, key: "7" });
+      }).pipe(Effect.scoped),
+  );
 });

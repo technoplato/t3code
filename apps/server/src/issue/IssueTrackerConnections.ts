@@ -153,8 +153,32 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const current = (api: StandaloneIssueTrackerApi, accountId: IssueTrackerAccountId | null) =>
-    secrets.get(issueTrackerSecretName(api.kind, accountId)).pipe(
+  const current = (api: StandaloneIssueTrackerApi, accountId: IssueTrackerAccountId | null) => {
+    // Local CLI-backed trackers need no stored secret; probe the CLI directly (cached by the driver).
+    if (api.standalone.credential === null) {
+      return api.probeCredential({ token: "", fields: {} }).pipe(
+        Effect.map((probe): IssueTrackerConnection => ({
+          ...api.standalone,
+          ...accountFields(accountId),
+          connected: true,
+          account: probe.account,
+          detail: null,
+          ...(probe.workspace === undefined ? {} : { workspace: probe.workspace }),
+          scopes: probe.scopes,
+        })),
+        Effect.catch((error) =>
+          Effect.succeed<IssueTrackerConnection>({
+            ...api.standalone,
+            ...accountFields(accountId),
+            connected: false,
+            account: null,
+            detail: IssueService.trackerDetail(error),
+            scopes: [],
+          }),
+        ),
+      );
+    }
+    return secrets.get(issueTrackerSecretName(api.kind, accountId)).pipe(
       Effect.mapError(secretFailure(api.kind, "The stored credential could not be read.")),
       Effect.flatMap((stored) =>
         Option.isNone(stored)
@@ -162,6 +186,7 @@ const make = Effect.gen(function* () {
           : status(api, accountId, decodeIssueTrackerCredential(stored.value)),
       ),
     );
+  };
 
   const list: IssueTrackerConnections["Service"]["list"] = Effect.all({
     trackers: registry.standalone.pipe(
@@ -313,6 +338,13 @@ const make = Effect.gen(function* () {
     "IssueTrackerConnections.connect",
   )(function* (input) {
     const api = yield* requireTracker(input.tracker);
+    if (api.standalone.credential === null) {
+      return yield* new IssueTrackerConnectionError({
+        tracker: input.tracker,
+        reason: "failed",
+        detail: `${api.standalone.displayName} uses the local CLI and does not take a stored credential.`,
+      });
+    }
     const addAccount = input.addAccount === true;
     const token = input.token;
     if (token === null) {

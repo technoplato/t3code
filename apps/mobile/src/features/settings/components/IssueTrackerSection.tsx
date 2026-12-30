@@ -48,6 +48,10 @@ const TRACKER_MARKS: Partial<Record<string, { readonly box: number; readonly pat
     box: 100,
     path: "M1.225 61.523c-.222-.949.908-1.546 1.597-.857l36.512 36.512c.69.69.092 1.82-.857 1.597C20.15 94.612 5.388 79.85 1.225 61.523ZM.002 46.889a.99.99 0 0 0 .29.76l52.062 52.061a.99.99 0 0 0 .76.29c2.765-.169 5.47-.559 8.1-1.152.75-.169 1.014-1.084.47-1.63L2.784 38.32c-.545-.545-1.46-.28-1.63.47A50.229 50.229 0 0 0 .002 46.89ZM4.472 29.34a.99.99 0 0 0 .208 1.104l64.878 64.877a.99.99 0 0 0 1.104.208 50.293 50.293 0 0 0 5.807-3.132.99.99 0 0 0 .154-1.53L9.135 23.38a.99.99 0 0 0-1.53.154 50.29 50.29 0 0 0-3.132 5.807ZM12.293 18.229c-.309-.309-.334-.803-.045-1.13C21.376 6.626 34.637 0 49.45 0 76.869 0 99.1 22.231 99.1 49.65c0 14.813-6.626 28.074-17.099 37.202-.327.29-.821.264-1.13-.045L12.293 18.23Z",
   },
+  pisspour: {
+    box: 24,
+    path: "M12 2.25C8.1 7.2 5 11.15 5 14.75A7 7 0 0 0 19 14.75C19 11.15 15.9 7.2 12 2.25ZM12 12A2.75 2.75 0 1 1 12 17.5A2.75 2.75 0 1 1 12 12Z",
+  },
 };
 
 /**
@@ -155,12 +159,24 @@ export function IssueTrackerCredentialForm(props: {
   const { environmentId, tracker } = props;
   const connect = useAtomCommand(issueTrackerEnvironment.connect, { reportFailure: false });
   const [draft, setDraft] = useState("");
-  const fields = tracker.credential.fields ?? [];
+  const credential = tracker.credential;
+  const fields = credential?.fields ?? [];
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>(
     props.addAccount ? {} : (tracker.fields ?? {}),
   );
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  if (credential === null) {
+    return (
+      <View className="p-4">
+        <Text selectable className="text-sm text-foreground-muted">
+          {tracker.connected && tracker.account !== null
+            ? gt`Uses the local CLI on this machine. No stored credential is needed.`
+            : (tracker.detail ?? gt`Install the local CLI on this machine to use this tracker.`)}
+        </Text>
+      </View>
+    );
+  }
   const complete = fields.every((field) => drafts[field.key]?.trim());
   const submit = async (token: string | null) => {
     if (token !== null && !complete) return;
@@ -190,7 +206,7 @@ export function IssueTrackerCredentialForm(props: {
     const error = squashAtomCommandFailure(result);
     setFailure(issueTrackerConnectFailure(error) ?? gt`The request failed.`);
   };
-  const helpUrl = tracker.credential.helpUrl;
+  const helpUrl = credential.helpUrl;
   const locked = props.disabled || busy;
   const replacing = tracker.connected && !props.addAccount;
   return (
@@ -208,10 +224,8 @@ export function IssueTrackerCredentialForm(props: {
         />
       ))}
       <SecretTextInput
-        accessibilityLabel={tracker.credential.label}
-        placeholder={
-          replacing ? gt`Saved. Enter a new value to replace it` : tracker.credential.label
-        }
+        accessibilityLabel={credential.label}
+        placeholder={replacing ? gt`Saved. Enter a new value to replace it` : credential.label}
         value={draft}
         onChangeText={setDraft}
         onSubmitEditing={(value) => {

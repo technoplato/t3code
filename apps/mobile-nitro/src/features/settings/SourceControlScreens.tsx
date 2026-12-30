@@ -849,7 +849,9 @@ export function IssueTrackerScreen() {
   }
   const bindings = issueTrackerBindings(query.data);
   const usable = tracker.connected && tracker.account !== null;
+  const credential = tracker.credential;
   const canAddAccount =
+    credential !== null &&
     params.accountId === undefined &&
     (tracker.connected ||
       (query.data?.accounts ?? []).some((account) => account.tracker === tracker.tracker)) &&
@@ -857,12 +859,25 @@ export function IssueTrackerScreen() {
   return (
     <SettingsPage lazy>
       <Note>{issueTrackerSummary(tracker, bindings, m)}</Note>
-      <IssueTrackerCredentialForm
-        title={tracker.credential.label}
-        environmentId={environmentId}
-        tracker={tracker}
-        disabled={disabled}
-      />
+      {credential === null ? (
+        <GroupedSection title={m(msg("Local CLI"))}>
+          <TextBlock
+            lines={[
+              usable
+                ? m(msg("Uses the local CLI on this machine. No stored credential is needed."))
+                : (tracker.detail ??
+                  m(msg("Install the local CLI on this machine to use this tracker."))),
+            ]}
+          />
+        </GroupedSection>
+      ) : (
+        <IssueTrackerCredentialForm
+          title={credential.label}
+          environmentId={environmentId}
+          tracker={tracker}
+          disabled={disabled}
+        />
+      )}
       {usable && hasIssueTrackerTeams(tracker, bindings) ? (
         <IssueTrackerProjectsSection
           environmentId={environmentId}
@@ -899,12 +914,14 @@ function IssueTrackerCredentialForm(props: {
 }) {
   const m = useMessages();
   const { environmentId, tracker } = props;
-  const fields = tracker.credential.fields ?? [];
+  const credential = tracker.credential;
+  const fields = credential?.fields ?? [];
   const initialDrafts = props.addAccount ? {} : (tracker.fields ?? {});
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>(initialDrafts);
   const [generation, setGeneration] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  if (credential === null) return null;
   const complete = fields.every((field) => drafts[field.key]?.trim());
   const submit = async (token: string | null) => {
     if (token !== null && !complete) return;
@@ -941,7 +958,7 @@ function IssueTrackerCredentialForm(props: {
     const error = squashAtomCommandFailure(result);
     setFailure(issueTrackerConnectFailure(error) ?? mNow(msg("The request failed.")));
   };
-  const helpUrl = tracker.credential.helpUrl;
+  const helpUrl = credential.helpUrl;
   const locked = props.disabled || busy;
   const replacing = tracker.connected && !props.addAccount;
   return (
@@ -967,8 +984,8 @@ function IssueTrackerCredentialForm(props: {
                 : m(msg({ context: "verb, connects an issue tracker" })`Connect`)
           }
           {...(replacing ? { subtitle: m(msg("Saved. Enter a new value to replace it")) } : {})}
-          promptTitle={tracker.credential.label}
-          placeholder={tracker.credential.label}
+          promptTitle={credential.label}
+          placeholder={credential.label}
           confirmText={
             replacing
               ? m(msg({ context: "verb, replaces a saved credential" })`Replace`)

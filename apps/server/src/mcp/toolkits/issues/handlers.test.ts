@@ -637,4 +637,114 @@ describe("issue toolkit handlers", () => {
       ),
     );
   });
+
+  it.effect("reads, links, and unlinks Pisspour issue URLs without per-project binding", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const PISSPOUR = IssueTrackerKind.make("pisspour");
+        const url = "https://issues.pisspoursoftware.xyz/issues/4771";
+        const pisspour: StandaloneIssueTrackerApi = {
+          kind: PISSPOUR,
+          capabilities: {
+            create: false,
+            edit: false,
+            comment: false,
+            labels: false,
+            assignees: false,
+            reactions: false,
+            templates: false,
+            linkedPullRequests: false,
+            events: false,
+            search: true,
+          },
+          standalone: {
+            tracker: PISSPOUR,
+            displayName: "Pisspour",
+            host: "issues.pisspoursoftware.xyz",
+            scopeNoun: "product",
+            credential: null,
+          },
+          parseIssueUrl: (link) =>
+            link.href === url
+              ? {
+                  host: "issues.pisspoursoftware.xyz",
+                  workspace: "issues.pisspoursoftware.xyz",
+                  scope: "issues",
+                  key: "4771",
+                }
+              : null,
+          probeCredential: () =>
+            Effect.succeed({
+              account: "issues CLI 1.33.0",
+              workspace: "issues.pisspoursoftware.xyz",
+              scopes: [{ key: "issues", name: "All issues" }],
+            }),
+          getViewer: () => Effect.succeed("issues CLI 1.33.0"),
+          listIssues: () => Effect.succeed({ items: [], nextCursor: null }),
+          getComments: () => Effect.succeed({ comments: [], nextCursor: null }),
+          getIssue: ({ key }) =>
+            key === "4771"
+              ? Effect.succeed({
+                  ...detail,
+                  reactions: [],
+                  key: "4771",
+                  displayKey: "#4771",
+                  title: "Support Pisspour URLs",
+                  url,
+                  body: "Support Pisspour URLs end-to-end.",
+                })
+              : Effect.fail(
+                  new IssueTrackerError({
+                    tracker: PISSPOUR,
+                    operation: "getIssue",
+                    reason: "not-found",
+                    detail: "Pisspour has no issue by that number.",
+                  }),
+                ),
+        };
+        const harness = yield* makeHarness({
+          trackers: [pisspour],
+          issueOverrides: null,
+        });
+
+        const read = yield* harness.call("read_issue", { url });
+        expect(read).toMatchObject({
+          tracker: PISSPOUR,
+          host: "issues.pisspoursoftware.xyz",
+          scope: "issues",
+          key: "4771",
+          displayKey: "#4771",
+          title: "Support Pisspour URLs",
+          url,
+        });
+
+        const linked = yield* harness.call("link_issue", { url });
+        expect(linked).toMatchObject({
+          tracker: PISSPOUR,
+          host: "issues.pisspoursoftware.xyz",
+          scope: "issues",
+          key: "4771",
+          url,
+          alreadyLinked: false,
+        });
+
+        const listed = yield* harness.call("list_thread_issues", {});
+        expect(listed.issues).toMatchObject([
+          {
+            tracker: PISSPOUR,
+            key: "4771",
+            displayKey: "#4771",
+            title: "Support Pisspour URLs",
+            url,
+          },
+        ]);
+
+        const relinked = yield* harness.call("link_issue", { url });
+        expect(relinked.alreadyLinked).toBe(true);
+
+        const unlinked = yield* harness.call("unlink_issue", { url });
+        expect(unlinked.wasLinked).toBe(true);
+      }),
+    ),
+  );
 });

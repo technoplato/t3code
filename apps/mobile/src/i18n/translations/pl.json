@@ -2042,6 +2042,9 @@
   "21ee7467133d7804": "Wpisano. Zapisz, aby zachować",
   "0fa47bab705b125d": "Zapisano. Wpisz nową wartość, aby ją zastąpić",
   "20a26851a7d52523": "Usuń",
+  "d66c89c85b27574a": "Lokalne CLI",
+  "6814567854ebbbd5": "Korzysta z lokalnego CLI na tym komputerze. Zapisane poświadczenia nie są potrzebne.",
+  "8afb54295ae68e81": "Zainstaluj lokalne CLI na tym komputerze, aby używać tego systemu zgłoszeń.",
   "de1ce76602af2a2d": "Inne konto",
   "27bc969b35a90c51": ["Połącz drugi obszar roboczy lub użytkownika ", ["tracker"], "."],
   "4a2528bddfc4b083": "Żądanie nie powiodło się.",
@@ -4394,11 +4397,13 @@
     ]
   ],
   "12ebc88b678d7a97": "Zgłoszeń nie można jeszcze przeglądać dla tego hosta.",
+  "8d6410ed65ad48b4": "Nie połączono. Zainstaluj lokalne CLI, aby używać tego systemu zgłoszeń.",
   "bee6095ec0820dd2": "Nie połączono. Dodaj swój osobisty klucz API, aby wyświetlić jego zgłoszenia.",
   "6c9e9697e0097edd": "Nie połączono. Dodaj swój token API, aby wyświetlić jego zgłoszenia.",
   "15054a99a0bf2e22": "Zapisane poświadczenie zostało odrzucone.",
   "d1b3f4aa69283c36": ["Połączono jako ", ["account"], " · brak jeszcze podłączonych projektów. Powiąż jeden z zespołem Linear, aby wyświetlić jego zgłoszenia."],
   "020ad88a80ac8aa5": ["Połączono jako ", ["account"], " · brak jeszcze podłączonych projektów. Powiąż jeden z projektem Jira, aby wyświetlić jego zgłoszenia."],
+  "f591901adee885f5": ["Połączono jako ", ["account"], " · brak powiązanych projektów. Powiąż jeden z produktem Pisspour, aby wyświetlić jego zgłoszenia."],
   "38eeb45ad3f80152": [
     [
       "count",

@@ -185,6 +185,7 @@ export function SettingsIssueTrackerRouteScreen({
   const usable = tracker?.connected === true && tracker.account !== null;
   const canAddAccount =
     tracker !== undefined &&
+    tracker.credential !== null &&
     route.params.accountId === undefined &&
     (tracker.connected ||
       (query.data?.accounts ?? []).some((account) => account.tracker === tracker.tracker)) &&
@@ -198,7 +199,7 @@ export function SettingsIssueTrackerRouteScreen({
           <Text selectable className="px-2 text-sm text-foreground-muted">
             {issueTrackerSummary(tracker, issueTrackerBindings(query.data), messages)}
           </Text>
-          <SettingsSection title={tracker.credential.label}>
+          <SettingsSection title={tracker.credential?.label ?? gt`Local CLI`}>
             <IssueTrackerCredentialForm
               environmentId={environmentId}
               tracker={tracker}

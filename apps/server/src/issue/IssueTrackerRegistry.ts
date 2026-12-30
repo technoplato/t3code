@@ -3,7 +3,10 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import type * as FileSystem from "effect/FileSystem";
+import type * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
+import type * as Path from "effect/Path";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
@@ -11,6 +14,8 @@ import {
   type IssueTrackerApi,
   type StandaloneIssueTrackerApi,
 } from "@t3tools/source-control-core/server/IssueTracker";
+import type * as IssueTrackerHost from "@t3tools/source-control-core/server/IssueTrackerHost";
+import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 
 import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import * as IssueTrackerHostLive from "./IssueTrackerHostLive.ts";
@@ -38,10 +43,25 @@ export function fromTrackers(
   };
 }
 
-/** Trackers that are not a git host's own. Each signs requests with a credential from Settings. */
-const STANDALONE_TRACKERS = new Map([
+type StandaloneTrackerRequirements =
+  | HttpClient.HttpClient
+  | IssueTrackerHost.IssueTrackerHost
+  | SourceControlHost.SourceControlHost
+  | FileSystem.FileSystem
+  | Path.Path;
+
+type StandaloneTrackerImport = () => Promise<{
+  readonly make: Effect.Effect<StandaloneIssueTrackerApi, never, StandaloneTrackerRequirements>;
+}>;
+
+/** Trackers that are not a git host's own. Each signs requests with a credential from Settings or a local CLI. */
+const STANDALONE_TRACKERS = new Map<IssueTrackerKind, StandaloneTrackerImport>([
   [IssueTrackerKind.make("linear"), () => import("@t3tools/issue-tracker-linear/server/driver")],
   [IssueTrackerKind.make("jira"), () => import("@t3tools/issue-tracker-jira/server/driver")],
+  [
+    IssueTrackerKind.make("pisspour"),
+    () => import("@t3tools/issue-tracker-pisspour/server/driver"),
+  ],
 ]);
 
 const make = Effect.gen(function* () {

@@ -196,4 +196,105 @@ describe("IssueTrackerConnections", () => {
       expect(Object.keys(yield* readSecrets)).toHaveLength(1);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect("probes CLI-backed trackers without reading or writing secrets", () => {
+    const PISSPOUR = IssueTrackerKind.make("pisspour");
+    let available = true;
+    const cliTracker: StandaloneIssueTrackerApi = {
+      kind: PISSPOUR,
+      capabilities: {
+        create: false,
+        edit: false,
+        comment: false,
+        labels: false,
+        assignees: false,
+        reactions: false,
+        templates: false,
+        linkedPullRequests: false,
+        events: false,
+        search: true,
+      },
+      standalone: {
+        tracker: PISSPOUR,
+        displayName: "Pisspour",
+        host: "issues.pisspoursoftware.xyz",
+        scopeNoun: "product",
+        credential: null,
+      },
+      getViewer: unexpectedTrackerCall("getViewer"),
+      listIssues: unexpectedTrackerCall("listIssues"),
+      getIssue: unexpectedTrackerCall("getIssue"),
+      getComments: unexpectedTrackerCall("getComments"),
+      parseIssueUrl: () => null,
+      probeCredential: () =>
+        available
+          ? Effect.succeed({
+              account: "issues CLI 1.33.0",
+              workspace: "issues.pisspoursoftware.xyz",
+              scopes: [{ key: "issues", name: "All issues" }],
+            })
+          : Effect.fail(
+              new IssueTrackerError({
+                tracker: PISSPOUR,
+                operation: "version",
+                reason: "missing-tool",
+                detail: "The `issues` CLI is not installed on this machine.",
+              }),
+            ),
+    };
+    const configLayer = ServerConfig.layerTest(process.cwd(), {
+      prefix: "t3-issue-tracker-cli-connections-test-",
+    });
+    const layer = IssueTrackerConnections.layer.pipe(
+      Layer.provideMerge(IssueTrackerBindings.layer),
+      Layer.provideMerge(ServerSecretStore.layer),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          SqlitePersistence.layerMemory,
+          configLayer,
+          Layer.succeed(
+            IssueTrackerRegistry.IssueTrackerRegistry,
+            IssueTrackerRegistry.fromTrackers([cliTracker]),
+          ),
+        ),
+      ),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    return Effect.gen(function* () {
+      const connections = yield* IssueTrackerConnections.IssueTrackerConnections;
+      expect(yield* connections.list).toMatchObject({
+        trackers: [
+          {
+            tracker: PISSPOUR,
+            credential: null,
+            connected: true,
+            account: "issues CLI 1.33.0",
+            workspace: "issues.pisspoursoftware.xyz",
+            detail: null,
+          },
+        ],
+      });
+      expect(yield* readSecrets).toEqual({});
+
+      available = false;
+      expect(yield* connections.list).toMatchObject({
+        trackers: [
+          {
+            tracker: PISSPOUR,
+            credential: null,
+            connected: false,
+            account: null,
+            detail: "The `issues` CLI is not installed on this machine.",
+          },
+        ],
+      });
+      expect(
+        yield* Effect.flip(connections.connect({ tracker: PISSPOUR, token: "unused" })),
+      ).toMatchObject({
+        tracker: PISSPOUR,
+        reason: "failed",
+      });
+      expect(yield* readSecrets).toEqual({});
+    }).pipe(Effect.provide(layer));
+  });
 });

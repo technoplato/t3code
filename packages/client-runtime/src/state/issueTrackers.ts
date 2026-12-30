@@ -117,6 +117,11 @@ export function issueTrackerSummary(
   resolve: M = mSource,
 ): string {
   if (!tracker.connected) {
+    if (tracker.credential === null) {
+      return (
+        tracker.detail ?? resolve(msg("Not connected. Install the local CLI to use this tracker."))
+      );
+    }
     // Mid-sentence case, keeping an acronym: "personal API key", "API token".
     const credential = tracker.credential.label
       .split(" ")
@@ -142,6 +147,7 @@ export function issueTrackerSummary(
         [
           msg`Connected as ${{ account: tracker.account }} · no projects linked yet. Link one to a Linear team to list its issues.`,
           msg`Connected as ${{ account: tracker.account }} · no projects linked yet. Link one to a Jira project to list its issues.`,
+          msg`Connected as ${{ account: tracker.account }} · no projects linked yet. Link one to a Pisspour product to list its issues.`,
         ],
         resolve,
       )

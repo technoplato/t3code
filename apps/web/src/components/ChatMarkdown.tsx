@@ -1961,6 +1961,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           ? resolveIssueLinkTarget({
               url: href,
               projects: issueProjects,
+              preferredProjectId: resolvedProjectId,
               trackers: issueTrackers,
             })
           : null;

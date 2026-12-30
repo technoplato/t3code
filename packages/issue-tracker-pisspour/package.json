@@ -1,0 +1,21 @@
+{
+  "name": "@t3tools/issue-tracker-pisspour",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./shared/issueUrl": "./src/shared/issueUrl.ts",
+    "./server/driver": "./src/server/driver.ts"
+  },
+  "dependencies": {
+    "@t3tools/contracts": "workspace:*",
+    "@t3tools/shared": "workspace:*",
+    "@t3tools/source-control-core": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "catalog:",
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

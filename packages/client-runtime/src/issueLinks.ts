@@ -10,6 +10,11 @@ import {
   LINEAR_KIND,
   parseLinearIssueUrl,
 } from "@t3tools/issue-tracker-linear/shared/issueUrl";
+import {
+  PISSPOUR_HOST,
+  PISSPOUR_KIND,
+  parsePisspourIssueUrl,
+} from "@t3tools/issue-tracker-pisspour/shared/issueUrl";
 
 import { sourceControlClients } from "./sourceControlClients.ts";
 import type { EnvironmentProject } from "./state/shell.ts";
@@ -63,32 +68,38 @@ function parseIssueLink(
 
 function parseStandaloneIssueLink(url: string) {
   try {
-    const link = parseLinearIssueUrl(new URL(url));
-    return link === null ? null : { tracker: LINEAR_KIND, link };
+    const parsedUrl = new URL(url);
+    const linear = parseLinearIssueUrl(parsedUrl);
+    if (linear !== null) return { tracker: LINEAR_KIND, link: linear };
+    const pisspour = parsePisspourIssueUrl(parsedUrl);
+    if (pisspour !== null) return { tracker: PISSPOUR_KIND, link: pisspour };
+    return null;
   } catch {
     return null;
   }
 }
 
-/** Whether `url` is a standalone tracker's issue link, which only bindings can resolve. */
+/** Whether `url` is a standalone tracker's issue link, which needs tracker status or bindings to resolve. */
 export function isStandaloneIssueLink(url: string): boolean {
   return parseStandaloneIssueLink(url) !== null;
 }
 
-const LINEAR_LINK_HINT_PATTERN = new RegExp(
-  `${LINEAR_HOST.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?::\\d*)?/`,
+const STANDALONE_LINK_HINT_PATTERN = new RegExp(
+  `(?:${[LINEAR_HOST, PISSPOUR_HOST]
+    .map((host) => host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|")})(?::\\d*)?/`,
   "i",
 );
 
 /** A cheap pre-check, so text without such a link never asks for the bindings. */
 export function mayContainStandaloneIssueLink(text: string): boolean {
-  return LINEAR_LINK_HINT_PATTERN.test(text);
+  return STANDALONE_LINK_HINT_PATTERN.test(text);
 }
 
 /**
- * A standalone tracker link resolves through the project bound to its scope, else any bound to
- * the tracker, and only through an account whose credential reaches the workspace it names: team
- * keys repeat across workspaces, so a link elsewhere stays an ordinary link.
+ * Resolves through the project bound to the scope, else any bound to the tracker, else the
+ * preferred project when unbound (matching `IssueService.resolveUrl`). Only accounts reaching
+ * the link's workspace match.
  */
 function resolveStandaloneIssueLink<Project extends LinkProject>(
   url: string,
@@ -104,6 +115,7 @@ function resolveStandaloneIssueLink<Project extends LinkProject>(
       .filter(
         (connection) =>
           connection.tracker === tracker &&
+          connection.connected &&
           connection.account !== null &&
           connection.workspace?.toLowerCase() === link.workspace.toLowerCase(),
       )
@@ -124,14 +136,31 @@ function resolveStandaloneIssueLink<Project extends LinkProject>(
     issueTrackerBindingScopes(candidate.binding).find((key) => key.toLowerCase() === scope);
   const own = preferFirst(onTracker.filter((candidate) => boundScope(candidate) !== undefined));
   const lender = own ?? preferFirst(onTracker);
-  if (lender === undefined) return null;
+  if (lender !== undefined) {
+    return {
+      project: lender.project,
+      ref: {
+        projectId: lender.project.id,
+        tracker: lender.binding.tracker,
+        host: link.host,
+        scope: (own && boundScope(own)) ?? link.scope,
+        key: link.key,
+      },
+    };
+  }
+  if (!accounts.has(null)) return null;
+  const fallback =
+    (preferredProjectId === undefined
+      ? undefined
+      : projects.find((project) => project.id === preferredProjectId)) ?? projects[0];
+  if (fallback === undefined) return null;
   return {
-    project: lender.project,
+    project: fallback,
     ref: {
-      projectId: lender.project.id,
-      tracker: lender.binding.tracker,
+      projectId: fallback.id,
+      tracker,
       host: link.host,
-      scope: (own && boundScope(own)) ?? link.scope,
+      scope: link.scope,
       key: link.key,
     },
   };
