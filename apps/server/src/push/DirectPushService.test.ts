@@ -99,7 +99,11 @@ function makeTestLayer(input: {
   readonly shells: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
   readonly transport: DirectApnsTransport;
   readonly completionPushOnlyFrom?: ReadonlyArray<string>;
-  readonly events?: Stream.Stream<{ readonly type: string; readonly threadId: ThreadId }>;
+  readonly events?: Stream.Stream<{
+    readonly type: string;
+    readonly threadId: ThreadId;
+    readonly payload?: unknown;
+  }>;
   /** Runs once each read has its value, so a test can record it, or change threads behind it. */
   readonly onLoad?: (load: ShellLoad) => Effect.Effect<unknown, "unreadable">;
   readonly liveActivityCooldownMs?: number;
@@ -148,6 +152,7 @@ function makeTestLayer(input: {
               ...shell,
               mayBeLive: shell.status === "running" || shell.pendingRuntimeRequest !== null,
               hasRemoteTasks: false,
+              hasActionableProposedPlan: shell.hasActionableProposedPlan,
             }));
             return onLoad({ kind: "index", ids: [] }).pipe(Effect.as(index));
           }),
@@ -1132,20 +1137,31 @@ describe("DirectPushService", () => {
   );
 
   it.effect(
-    "ignores turn-item.updated streaming bursts without invoking processThread or syncLiveActivities",
+    "ignores streaming turn-item.updated deltas and todo_list plan updates while observing state-changing turn items",
     () =>
       withTmpDir((tmpDir) =>
         Effect.gen(function* () {
+          const secretThread = ThreadId.make("thread-secret-wait");
+          const linkThread = ThreadId.make("thread-link-wait");
+          const bgEndThread = ThreadId.make("thread-bg-end");
           const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
             [THREAD_A, makeShell({ id: THREAD_A, ...RUNNING })],
+            [secretThread, makeShell({ id: secretThread, ...RUNNING })],
+            [linkThread, makeShell({ id: linkThread, ...RUNNING })],
+            [bgEndThread, makeShell({ id: bgEndThread, ...RUNNING })],
           ]);
           const queue = yield* Queue.unbounded<{
             readonly type: string;
             readonly threadId: ThreadId;
+            readonly payload?: unknown;
             readonly taken?: Deferred.Deferred<void>;
           }>();
           const emit = Effect.fnUntraced(function* (
-            events: ReadonlyArray<{ readonly type: string; readonly threadId: ThreadId }>,
+            events: ReadonlyArray<{
+              readonly type: string;
+              readonly threadId: ThreadId;
+              readonly payload?: unknown;
+            }>,
           ) {
             for (const event of events) yield* Queue.offer(queue, event);
             const taken = yield* Deferred.make<void>();
@@ -1172,28 +1188,68 @@ describe("DirectPushService", () => {
             sent.length = 0;
             yield* service.start();
 
-            yield* emit(
-              Array.from({ length: 200 }, () => ({
+            // 200 high-frequency streaming deltas + todo_list progress updates must be ignored.
+            yield* emit([
+              ...Array.from({ length: 100 }, () => ({
                 type: "turn-item.updated",
                 threadId: THREAD_A,
+                payload: { type: "assistant_message", status: "running" },
               })),
-            );
+              ...Array.from({ length: 50 }, () => ({
+                type: "turn-item.updated",
+                threadId: THREAD_A,
+                payload: { type: "reasoning", status: "running" },
+              })),
+              ...Array.from({ length: 50 }, () => ({
+                type: "turn-item.updated",
+                threadId: THREAD_A,
+                payload: { type: "command_execution", status: "running" },
+              })),
+              {
+                type: "plan.updated",
+                threadId: THREAD_A,
+                payload: { kind: "todo_list" },
+              },
+            ]);
             yield* service.drain;
 
             assert.deepStrictEqual(loads, []);
             assert.deepStrictEqual(sent, []);
 
-            // A real run transition still wakes DirectPushService immediately.
-            shells.set(THREAD_A, makeShell({ id: THREAD_A, latestRunCompletedAt: T2 }));
-            yield* emit([{ type: "run.updated", threadId: THREAD_A }]);
+            // State-changing turn items (secret_request, link_request, terminal background work)
+            // MUST still wake DirectPushService.
+            shells.set(secretThread, question(secretThread));
+            yield* emit([
+              {
+                type: "turn-item.updated",
+                threadId: secretThread,
+                payload: { type: "secret_request", status: "waiting" },
+              },
+            ]);
             yield* service.drain;
+            assert.deepStrictEqual(alertedThreads(sent), [secretThread]);
 
-            assert.include(
-              loads.map((load) => load.kind),
-              "thread",
-            );
-            assert.strictEqual(sent.filter((req) => req.pushType === "alert").length, 1);
-            assert.strictEqual(sent.filter((req) => req.pushType === "liveactivity").length, 1);
+            shells.set(linkThread, question(linkThread));
+            yield* emit([
+              {
+                type: "turn-item.updated",
+                threadId: linkThread,
+                payload: { type: "link_request", status: "waiting" },
+              },
+            ]);
+            yield* service.drain;
+            assert.deepStrictEqual(alertedThreads(sent), [secretThread, linkThread]);
+
+            shells.set(bgEndThread, makeShell({ id: bgEndThread, latestRunCompletedAt: T2 }));
+            yield* emit([
+              {
+                type: "turn-item.updated",
+                threadId: bgEndThread,
+                payload: { type: "command_execution", status: "completed" },
+              },
+            ]);
+            yield* service.drain;
+            assert.deepStrictEqual(alertedThreads(sent), [secretThread, linkThread, bgEndThread]);
           }).pipe(
             Effect.provide(
               makeTestLayer({
@@ -1201,6 +1257,115 @@ describe("DirectPushService", () => {
                 shells,
                 transport: okTransport(sent),
                 events,
+                onLoad: (load) => Effect.sync(() => void loads.push(load)),
+              }),
+            ),
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "surfaces unsettled actionable proposed-plan threads from the active shell index on boot without scanning idle threads",
+    () =>
+      withTmpDir((tmpDir) =>
+        Effect.gen(function* () {
+          const planThread = ThreadId.make("thread-boot-plan");
+          const settledPlanThread = ThreadId.make("thread-settled-plan");
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [
+              planThread,
+              makeShell({
+                id: planThread,
+                title: "Review deployment plan",
+                status: "completed",
+                hasActionableProposedPlan: true,
+                latestRunCompletedAt: T1,
+              }),
+            ],
+            [
+              settledPlanThread,
+              makeShell({
+                id: settledPlanThread,
+                title: "Settled plan",
+                status: "completed",
+                hasActionableProposedPlan: true,
+                settledOverride: "settled",
+                settledAt: T2,
+                latestRunCompletedAt: T1,
+              }),
+            ],
+          ]);
+          for (let i = 0; i < 300; i += 1) {
+            const idleId = ThreadId.make(`thread-plan-idle-${i}`);
+            shells.set(
+              idleId,
+              makeShell({ id: idleId, status: "completed", latestRunCompletedAt: T1 }),
+            );
+          }
+
+          const loads: Array<ShellLoad> = [];
+          const sent: Array<Parameters<DirectApnsTransport["send"]>[0]> = [];
+
+          yield* Effect.gen(function* () {
+            const service = yield* DirectPushService.DirectPushService;
+            yield* service.registerDevice({ ...PHONE, liveActivitiesEnabled: true });
+            // Register Live Activity on boot with zero prior events.
+            yield* service.registerLiveActivity({
+              deviceId: PHONE.deviceId,
+              activityId: "act-boot-plan",
+              activityPushToken: "live-token-boot-plan",
+            });
+
+            const panels = loads.filter((load) => load.kind === "panel");
+            assert.strictEqual(panels.length, 1);
+            assert.deepStrictEqual(panels[0]?.ids, [planThread]);
+
+            const updates = sent.filter((req) => req.pushType === "liveactivity");
+            assert.strictEqual(updates.length, 1);
+            const aps = updates[0]!.payload.aps as {
+              readonly event: string;
+              readonly "content-state": { readonly props: string };
+            };
+            assert.strictEqual(aps.event, "update");
+            const props = JSON.parse(aps["content-state"].props) as {
+              readonly activeCount: number;
+              readonly activities: ReadonlyArray<{
+                readonly threadId: string;
+                readonly phase: string;
+              }>;
+            };
+            assert.strictEqual(props.activeCount, 1);
+            assert.deepStrictEqual(
+              props.activities.map((row) => [row.threadId, row.phase]),
+              [[planThread, "waiting_for_input"]],
+            );
+
+            // Clearing the proposed plan ends the Live Activity cleanly.
+            loads.length = 0;
+            shells.set(
+              planThread,
+              makeShell({
+                id: planThread,
+                title: "Review deployment plan",
+                status: "completed",
+                hasActionableProposedPlan: false,
+                latestRunCompletedAt: T1,
+              }),
+            );
+            yield* service.processThread(planThread);
+            assert.deepStrictEqual(
+              sent
+                .filter((req) => req.pushType === "liveactivity")
+                .map((req) => (req.payload.aps as { readonly event?: string }).event),
+              ["update", "end"],
+            );
+          }).pipe(
+            Effect.provide(
+              makeTestLayer({
+                tmpDir,
+                shells,
+                transport: okTransport(sent),
                 onLoad: (load) => Effect.sync(() => void loads.push(load)),
               }),
             ),
@@ -1996,10 +2161,18 @@ describe("DirectPushService", () => {
           const queue = yield* Queue.unbounded<{
             readonly type: string;
             readonly threadId: ThreadId;
+            readonly payload?: unknown;
             readonly taken?: Deferred.Deferred<void>;
           }>();
-          const emit = Effect.fnUntraced(function* (type: string, threadId: ThreadId) {
-            yield* Queue.offer(queue, { type, threadId });
+          const emit = Effect.fnUntraced(function* (
+            type: string,
+            threadId: ThreadId,
+            payload?: unknown,
+          ) {
+            yield* Queue.offer(
+              queue,
+              payload === undefined ? { type, threadId } : { type, threadId, payload },
+            );
             const taken = yield* Deferred.make<void>();
             yield* Queue.offer(queue, { type: "test.marker", threadId, taken });
             yield* Deferred.await(taken);
@@ -2060,7 +2233,7 @@ describe("DirectPushService", () => {
             assert.strictEqual(sent.length, 2);
             assert.strictEqual(sent[1]?.pushType, "background");
 
-            // plan.updated triggers plan-ready alert and clears it when plan is no longer active.
+            // plan.updated ignores todo_list updates and alerts/clears on proposed_plan transitions.
             shells.set(
               planThread,
               makeShell({
@@ -2070,7 +2243,11 @@ describe("DirectPushService", () => {
                 latestRunCompletedAt: T1,
               }),
             );
-            yield* emit("plan.updated", planThread);
+            yield* emit("plan.updated", planThread, { kind: "todo_list" });
+            yield* service.drain;
+            assert.strictEqual(sent.length, 2);
+
+            yield* emit("plan.updated", planThread, { kind: "proposed_plan" });
             yield* service.drain;
             assert.strictEqual(sent.length, 3);
             assert.strictEqual(sent[2]?.pushType, "alert");
@@ -2088,7 +2265,7 @@ describe("DirectPushService", () => {
                 latestRunCompletedAt: T1,
               }),
             );
-            yield* emit("plan.updated", planThread);
+            yield* emit("plan.updated", planThread, { kind: "proposed_plan" });
             yield* service.drain;
             assert.strictEqual(sent.length, 4);
             assert.strictEqual(sent[3]?.pushType, "background");

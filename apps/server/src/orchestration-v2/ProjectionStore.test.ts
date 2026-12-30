@@ -203,6 +203,11 @@ const assertShellIndexCoversShells = Effect.fnUntraced(function* () {
   assert.deepEqual(index.map(trimmed), shells.map(trimmed));
   shells.forEach((shell, position) => {
     if (isLiveSubagentShell(shell)) assert.isTrue(index[position]?.mayBeLive, shell.id);
+    assert.equal(
+      index[position]?.hasActionableProposedPlan,
+      shell.hasActionableProposedPlan,
+      shell.id,
+    );
   });
 });
 

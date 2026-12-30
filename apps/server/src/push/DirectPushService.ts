@@ -28,9 +28,13 @@ import {
   isAutomatedQuietCompletion,
   subagentUserWait,
   type SubagentRequestAwareness,
+  turnItemCanChangeUserWait,
 } from "@t3tools/shared/agentAwareness";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
-import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkNeedsUserAction,
+  turnItemUpdateCanEndBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -464,7 +468,7 @@ function evaluateDirectPushThread(input: {
   return { action: "none" };
 }
 
-function shouldObserveEvent(event: Pick<OrchestrationV2DomainEvent, "type">): boolean {
+function shouldObserveEvent(event: OrchestrationV2DomainEvent): boolean {
   switch (event.type) {
     case "thread.created":
     case "run.created":
@@ -472,7 +476,6 @@ function shouldObserveEvent(event: Pick<OrchestrationV2DomainEvent, "type">): bo
     case "runtime-request.updated":
     case "subagent.updated":
     case "provider-thread.updated":
-    case "plan.updated":
     case "thread.metadata-updated":
     case "thread.visited":
     case "thread.visit-recorded":
@@ -481,6 +484,13 @@ function shouldObserveEvent(event: Pick<OrchestrationV2DomainEvent, "type">): bo
     case "thread.settled":
     case "thread.snoozed":
       return true;
+    case "plan.updated":
+      return event.payload.kind === "proposed_plan";
+    case "turn-item.updated":
+      return (
+        turnItemCanChangeUserWait(event.payload) ||
+        turnItemUpdateCanEndBackgroundWork(event.payload)
+      );
     default:
       return false;
   }
@@ -608,9 +618,10 @@ function collectPendingSubagentRequestsByTopLevelThread(
 }
 
 /**
- * The threads the Live Activity can draw: live/waiting threads (`mayBeLive`), threads currently
- * tracked on the Live Activity (so a live -> completed transition still sends a clean Done/end
- * update), and any ancestors a waiting child is shown under. Idle historical threads are skipped.
+ * The threads the Live Activity can draw: live/waiting threads (`mayBeLive`), unsettled threads
+ * with an active proposed plan (`hasActionableProposedPlan`), threads currently tracked on the
+ * Live Activity (so a live -> completed transition still sends a clean Done/end update), and any
+ * ancestors a waiting child is shown under. Idle historical threads are skipped.
  */
 function liveActivityThreadIds(
   index: ReadonlyArray<ActiveShellIndexEntry>,
@@ -619,7 +630,9 @@ function liveActivityThreadIds(
   const byId = new Map(index.map((entry) => [entry.id, entry]));
   const ids = new Set<ThreadId>();
   for (const entry of index) {
-    if (!entry.mayBeLive && !trackedThreadIds.has(entry.id)) continue;
+    const hasActionablePlan =
+      entry.hasActionableProposedPlan === true && entry.settledOverride !== "settled";
+    if (!entry.mayBeLive && !hasActionablePlan && !trackedThreadIds.has(entry.id)) continue;
     let current: ActiveShellIndexEntry | undefined = entry;
     while (current !== undefined && !ids.has(current.id)) {
       ids.add(current.id);
@@ -803,15 +816,16 @@ async function writePersistedStateAsync(
   state: PersistedDirectPushState,
   seq: number,
 ): Promise<void> {
+  const tempPath = `${statePath}.tmp.${process.pid}.${seq}`;
   try {
     await NodeFSP.mkdir(NodePath.dirname(statePath), { recursive: true });
-    const tempPath = `${statePath}.tmp.${process.pid}.${seq}`;
     await NodeFSP.writeFile(tempPath, `${JSON.stringify(state, null, 2)}\n`, {
       encoding: "utf8",
       mode: 0o600,
     });
     await NodeFSP.rename(tempPath, statePath);
   } catch {
+    await NodeFSP.unlink(tempPath).catch(() => {});
     // Non-fatal persistence failure; state remains in memory
   }
 }
@@ -856,6 +870,8 @@ async function appendPushLogAsync(input: {
     });
     approxLogBytes += lineBytes;
   } catch {
+    logDirEnsured = false;
+    approxLogBytes = null;
     // Non-fatal: a full disk must not stop alerts.
   }
   return { approxLogBytes, logDirEnsured };
@@ -958,6 +974,15 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   );
   const appendPushLog = (entry: DirectPushLogEntry | DirectPushCardLogEntry): Effect.Effect<void> =>
     Effect.asVoid(logWriteWorker.enqueue(entry));
+
+  // Registered immediately after worker creation so LIFO scope finalization flushes pending
+  // async state/log writes before makeDrainableWorker shuts down their queues.
+  yield* Effect.addFinalizer(() =>
+    Effect.all([stateSaveWorker.drain, logWriteWorker.drain], { concurrency: "unbounded" }).pipe(
+      Effect.timeoutOption(Duration.seconds(2)),
+      Effect.ignore,
+    ),
+  );
 
   const sendToDeviceWithAutoEnv = Effect.fn("DirectPushService.sendToDevice")(function* (input: {
     readonly config: DirectApnsConfig;
@@ -1426,16 +1451,6 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
         : (projectSnapshot.projects.find((p) => p.id === shell.projectId)?.title ?? null);
 
     const nowMs = (yield* DateTime.now).epochMilliseconds;
-    // Keep actionable proposed-plan threads tracked for the Live Activity even after their run ends.
-    if (
-      shell !== null &&
-      shell.hasActionableProposedPlan &&
-      shell.settledOverride !== "settled" &&
-      shell.archivedAt === null &&
-      shell.deletedAt === null
-    ) {
-      liveActivityTrackedThreadIds.add(threadId);
-    }
     const existingAlert = state.activeAlerts[threadId] ?? null;
     const lastNotifiedAlertKey = state.lastNotifiedKeyByThread[threadId] ?? null;
     const topLevelShell =
@@ -1593,7 +1608,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   let liveActivitySyncedAtMs = 0;
   let liveActivityRequestedVersion = 0;
   let liveActivitySyncedVersion = 0;
-  let liveActivityDraining = false;
+  let liveActivityDrainCount = 0;
   let liveActivityFlush = yield* Deferred.make<void>();
   const flushLiveActivityCooldown = Effect.suspend(() => {
     const current = liveActivityFlush;
@@ -1606,11 +1621,13 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   const liveActivityWorker = yield* makeMergingWorker((_key: "live-activity") =>
     Effect.gen(function* () {
       if (liveActivitySyncedVersion >= liveActivityRequestedVersion) return;
-      if (hasSyncedLiveActivity && liveActivityCooldownMs > 0 && !liveActivityDraining) {
+      if (hasSyncedLiveActivity && liveActivityCooldownMs > 0 && liveActivityDrainCount === 0) {
+        // Capture flush Deferred before yielding DateTime.now so a concurrent drain() cannot
+        // replace liveActivityFlush in the window before raceFirst awaits it.
+        const flush = liveActivityFlush;
         const nowMs = (yield* DateTime.now).epochMilliseconds;
         const remainingMs = liveActivityCooldownMs - (nowMs - liveActivitySyncedAtMs);
-        if (remainingMs > 0) {
-          const flush = liveActivityFlush;
+        if (remainingMs > 0 && liveActivityDrainCount === 0) {
           yield* Effect.raceFirst(
             Effect.sleep(Duration.millis(remainingMs)),
             Deferred.await(flush),
@@ -1660,18 +1677,20 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
   );
   const drain = Effect.gen(function* () {
     yield* alertWorker.drain;
-    liveActivityDraining = true;
-    yield* flushLiveActivityCooldown;
-    yield* liveActivityWorker.drain;
+    yield* Effect.acquireUseRelease(
+      Effect.suspend(() => {
+        liveActivityDrainCount += 1;
+        return flushLiveActivityCooldown;
+      }),
+      () => liveActivityWorker.drain,
+      () =>
+        Effect.sync(() => {
+          liveActivityDrainCount = Math.max(0, liveActivityDrainCount - 1);
+        }),
+    );
     yield* stateSaveWorker.drain;
     yield* logWriteWorker.drain;
-  }).pipe(
-    Effect.ensuring(
-      Effect.sync(() => {
-        liveActivityDraining = false;
-      }),
-    ),
-  );
+  });
 
   const registerDevice = Effect.fn("DirectPushService.registerDevice")(function* (
     input: DirectPushRegisterDeviceRequest,

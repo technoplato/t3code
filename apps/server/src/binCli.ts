@@ -455,32 +455,107 @@ const LOCAL_ONLY_CLI_SUBCOMMANDS = new Set([
   "triage",
 ]);
 
+const ROOT_VALUE_FLAGS = new Set([
+  "--mode",
+  "--port",
+  "--host",
+  "--base-dir",
+  "--dev-url",
+  "--bootstrap-fd",
+  "--tailscale-serve-port",
+  "--log-level",
+]);
+
+const SUBCOMMAND_BOOLEAN_FLAGS = new Set([
+  "--json",
+  "--tailscale",
+  "--no-browser",
+  "--lan",
+  "--check",
+  "--yes",
+  "--force",
+  "--quiet",
+  "--verbose",
+  "--connect",
+  "--headless",
+]);
+
+function isHelpOrVersionFlag(arg: string): boolean {
+  return (
+    arg === "--help" ||
+    arg === "-h" ||
+    arg === "--version" ||
+    arg === "-v" ||
+    /^--completions(?:=|$)/.test(arg)
+  );
+}
+
+function isExplicitHttpsArg(arg: string): boolean {
+  if (/^https:\/\//i.test(arg)) return true;
+  const eqIndex = arg.indexOf("=");
+  return eqIndex > 0 && arg.startsWith("-") && /^https:\/\//i.test(arg.slice(eqIndex + 1));
+}
+
 /**
  * On macOS, `tls.getCACertificates("system")` triggers `SecTrustEvaluate` via `trustd` for every
  * certificate in the user's Keychain (500+ evaluations on developer Macs). Load OS root CAs only
- * for server launches and subcommands that make outbound HTTPS requests, skipping help/version
- * and local loopback or offline CLI invocations.
+ * for server launches, explicit `https://` targets, `pair --tailscale`, and subcommands that make
+ * outbound HTTPS requests, skipping help/version and local loopback or offline CLI invocations.
  */
 export function shouldTrustSystemCertificatesForCli(args: ReadonlyArray<string>): boolean {
-  const beforeDoubleDash: Array<string> = [];
-  for (const arg of args) {
+  let subcommand: string | undefined;
+  let subcommandIndex = -1;
+  let sawExplicitHttps = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
     if (arg === "--") break;
-    if (
-      arg === "--help" ||
-      arg === "-h" ||
-      arg === "--version" ||
-      arg === "-v" ||
-      /^--completions(?:=|$)/.test(arg)
-    ) {
+    if (isExplicitHttpsArg(arg)) sawExplicitHttps = true;
+    if (isHelpOrVersionFlag(arg)) return false;
+    if (ROOT_VALUE_FLAGS.has(arg)) {
+      const next = args[i + 1];
+      if (next !== undefined && /^https:\/\//i.test(next)) sawExplicitHttps = true;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    subcommand = arg;
+    subcommandIndex = i;
+    break;
+  }
+
+  // No positional subcommand -> bare server launch (`t3`, `t3 --bootstrap-fd 3`, `t3 --base-dir status`).
+  if (subcommand === undefined) return true;
+
+  let pairTailscale = false;
+  let previousCouldTakeValue = false;
+  for (let i = subcommandIndex + 1; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--") break;
+    if (isExplicitHttpsArg(arg)) sawExplicitHttps = true;
+
+    if (!previousCouldTakeValue && isHelpOrVersionFlag(arg)) {
       return false;
     }
-    beforeDoubleDash.push(arg);
+
+    if (subcommand === "pair" && !previousCouldTakeValue) {
+      if (arg === "--tailscale" || arg === "--tailscale=true") {
+        pairTailscale = true;
+      }
+    }
+
+    if (previousCouldTakeValue) {
+      previousCouldTakeValue = false;
+    } else if (arg.startsWith("-") && !arg.includes("=") && !SUBCOMMAND_BOOLEAN_FLAGS.has(arg)) {
+      previousCouldTakeValue = true;
+    }
   }
-  for (const arg of beforeDoubleDash) {
-    if (OUTBOUND_HTTPS_CLI_SUBCOMMANDS.has(arg)) return true;
-    if (LOCAL_ONLY_CLI_SUBCOMMANDS.has(arg)) return false;
-  }
-  // No known subcommand -> bare server launch (`t3`, `t3 --bootstrap-fd 3`, `t3 ./project`).
+
+  if (sawExplicitHttps) return true;
+  if (subcommand === "pair") return pairTailscale;
+  if (OUTBOUND_HTTPS_CLI_SUBCOMMANDS.has(subcommand)) return true;
+  if (LOCAL_ONLY_CLI_SUBCOMMANDS.has(subcommand)) return false;
+  // Unknown first positional argument is treated as bare server `cwd` (`t3 ./my-project`).
   return true;
 }
 

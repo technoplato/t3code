@@ -882,6 +882,8 @@ export interface ActiveShellIndexEntry extends Pick<
   readonly mayBeLive: boolean;
   /** Whether it delegated a task to a linked environment, whose clients nest that task under it. */
   readonly hasRemoteTasks: boolean;
+  /** Whether an active proposed plan is awaiting user review. */
+  readonly hasActionableProposedPlan?: boolean;
 }
 
 /** What thread listings filter and order an active thread by, without building its shell. */
@@ -15115,6 +15117,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly snoozed_until: string | null;
         readonly may_be_live: number;
         readonly has_remote_tasks: number;
+        readonly has_actionable_proposed_plan: number;
       }>`
         SELECT
           t.thread_id,
@@ -15142,7 +15145,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             SELECT thread_id FROM orchestration_v2_projection_subagents
               INDEXED BY orchestration_v2_projection_subagents_remote_idx
             WHERE ${sql.literal(REMOTE_DELEGATED_TASK_CONDITION)}
-          ) AS has_remote_tasks
+          ) AS has_remote_tasks,
+          -- One list for the whole read, so Live Activities can surface active proposed plans
+          -- without scanning idle unsettled threads or changing mayBeLive semantics.
+          t.thread_id IN (
+            SELECT plan.thread_id FROM orchestration_v2_projection_plans plan
+            WHERE plan.kind = 'proposed_plan' AND plan.status = 'active'
+          ) AS has_actionable_proposed_plan
         -- Pinned: with ANALYZE stats SQLite may pick project_settled_idx and seek every row.
         FROM orchestration_v2_projection_threads t
           INDEXED BY orchestration_v2_projection_threads_active_shell_idx
@@ -15173,6 +15182,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
         mayBeLive: row.may_be_live === 1,
         hasRemoteTasks: row.has_remote_tasks === 1,
+        hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
       }));
     }, Effect.mapError(shellSnapshotReadError));
 
