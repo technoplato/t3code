@@ -243,6 +243,38 @@ export function formatQuotaLine(
   };
 }
 
+/** One rounded unit, e.g. "59m", "3h" or "2d". */
+export function formatCompactResetDelta(deltaMs: number): string | null {
+  if (!Number.isFinite(deltaMs) || deltaMs <= 0) return null;
+  const totalMinutes = Math.max(1, Math.round(deltaMs / MINUTE));
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const totalHours = Math.round(totalMinutes / 60);
+  if (totalHours < 48) return `${totalHours}h`;
+  return `${Math.round(totalHours / 24)}d`;
+}
+
+/** What a picker says for a model or a group no pooled account can serve right now. */
+export function formatPoolLimit(
+  limit: { readonly nextAvailableAtMs: number | null; readonly weeklyPercentLeft: number | null },
+  now: number,
+  resolve: M = mSource,
+): QuotaLineCopy {
+  const time =
+    limit.nextAvailableAtMs === null
+      ? null
+      : formatCompactResetDelta(limit.nextAvailableAtMs - now);
+  const full = time
+    ? resolve(msg`All pooled accounts are exhausted. Next reset in ${{ time }}.`)
+    : resolve(msg("All pooled accounts for this model are currently exhausted."));
+  return {
+    short: time ? resolve(msg`Reset ${{ time }}`) : resolve(msg("Spent")),
+    full:
+      limit.weeklyPercentLeft === null
+        ? full
+        : `${full} ${resolve(msg`${{ percent: limit.weeklyPercentLeft }}% of the weekly limit is left.`)}`,
+  };
+}
+
 /** Compact reset countdown for model picker headers, e.g. "↻ 1d 4h" or "↻ now". */
 export function formatQuotaResetShort(
   window: Pick<ProviderQuotaWindow, "resetsAt"> | null,

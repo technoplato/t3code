@@ -1,3 +1,4 @@
+import { formatPoolLimit } from "@t3tools/shared/usageLimitsCopy";
 import { describe, expect, it } from "vite-plus/test";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
@@ -315,6 +316,17 @@ describe("buildUnifiedModelCatalog", () => {
     expect(cooledNeon.allExhausted).toBe(true);
     expect(cooledNeon.remainingPercentSum).toBe(0);
     expect(cooledNeon.nextResetRestoresPercent).toBe(95);
+    // The header names the same block as the rows, not the weekly pool nobody can use (#4808).
+    expect(google.limit).toBeNull();
+    expect(cooledNeon.nextResetAtMs).toBe(Date.parse("2026-12-17T13:30:00.000Z"));
+    expect(cooledGoogle.limit).toEqual({
+      nextAvailableAtMs: cooledNeon.nextResetAtMs,
+      weeklyPercentLeft: 95,
+    });
+    expect(formatPoolLimit(cooledGoogle.limit!, nowMs)).toEqual({
+      short: "Reset 2h",
+      full: "All pooled accounts are exhausted. Next reset in 2h. 95% of the weekly limit is left.",
+    });
 
     const anthropic = catalog.groups.find((g) => g.driverKind === CLAUDE)!;
     expect(anthropic.planSummary).toBe("2 Ultra");

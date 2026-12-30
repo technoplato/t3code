@@ -84,6 +84,8 @@ import {
   type ProviderQuotaLine,
 } from "@t3tools/client-runtime/provider-quota-remaining";
 import {
+  formatCompactResetDelta,
+  formatPoolLimit,
   formatQuotaLine,
   formatQuotaResetShort,
   formatWeeklyResetFull,
@@ -167,15 +169,6 @@ const EMPTY_MODEL_FAVORITES: ReadonlyArray<{
 }> = [];
 const FAVORITES_SECTION_KEY = "section:favorites";
 const NO_PROVIDER_QUOTAS: ReadonlyMap<string, ProviderQuotaLine> = new Map();
-
-function formatCompactResetDelta(deltaMs: number): string | null {
-  if (!Number.isFinite(deltaMs) || deltaMs <= 0) return null;
-  const totalMinutes = Math.max(1, Math.round(deltaMs / 60_000));
-  if (totalMinutes < 60) return `${totalMinutes}m`;
-  const totalHours = Math.round(totalMinutes / 60);
-  if (totalHours < 48) return `${totalHours}h`;
-  return `${Math.round(totalHours / 24)}d`;
-}
 
 function quotaBadge(
   line: ProviderQuotaLine,
@@ -871,10 +864,11 @@ function ThreadSettingsModelListRow(props: {
           : null;
     if (poolStatus.allExhausted) {
       return {
-        short: resetShort ? gt`Reset ${{ time: resetShort }}` : gt`Spent`,
-        full: resetShort
-          ? gt`All pooled accounts are exhausted. Next reset in ${{ time: resetShort }}.`
-          : gt`All pooled accounts for this model are currently exhausted.`,
+        ...formatPoolLimit(
+          { nextAvailableAtMs: poolStatus.nextResetAtMs, weeklyPercentLeft: null },
+          session.now,
+          m,
+        ),
         tone: "exhausted",
         stale: false,
       };
@@ -1399,26 +1393,22 @@ function ThreadSettingsMainContent(props: {
           ? subscriptionAccounts.length
           : (unifiedGroup?.accounts.length ?? 0)) - avatarAccounts.length,
       );
-      const groupAllExhausted =
-        item.group !== undefined &&
-        item.group.models.length > 0 &&
-        item.group.models.every((entry) => entry.unifiedPoolStatus?.allExhausted === true);
-      const unifiedHeaderQuota: QuotaBadge | undefined =
-        unifiedGroup?.pooled &&
-        unifiedGroup.remainingPercentSum !== null &&
-        (unifiedGroup.remainingPercentSum > 0 || groupAllExhausted)
+      const unifiedHeaderQuota: QuotaBadge | undefined = !unifiedGroup?.pooled
+        ? undefined
+        : unifiedGroup.limit
           ? {
-              short: `${unifiedGroup.remainingPercentSum}%`,
-              full: gt`${{ percent: unifiedGroup.remainingPercentSum }}% left`,
-              tone:
-                unifiedGroup.remainingPercentSum <= 0
-                  ? "exhausted"
-                  : unifiedGroup.remainingPercentSum <= 20
-                    ? "low"
-                    : "remaining",
+              ...formatPoolLimit(unifiedGroup.limit, session.now, m),
+              tone: "exhausted",
               stale: false,
             }
-          : undefined;
+          : unifiedGroup.remainingPercentSum !== null && unifiedGroup.remainingPercentSum > 0
+            ? {
+                short: `${unifiedGroup.remainingPercentSum}%`,
+                full: gt`${{ percent: unifiedGroup.remainingPercentSum }}% left`,
+                tone: unifiedGroup.remainingPercentSum <= 20 ? "low" : "remaining",
+                stale: false,
+              }
+            : undefined;
       const resolvedHeaderQuota = unifiedHeaderQuota ?? headerQuota;
       return (
         <View

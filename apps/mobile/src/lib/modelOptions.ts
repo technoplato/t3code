@@ -8,6 +8,7 @@ import {
   buildUnifiedModelCatalog,
   isPooledRoutingInstance,
   type UnifiedGroupAccount,
+  type UnifiedGroupLimit,
 } from "@t3tools/client-runtime/unified-model-catalog";
 import { msg, type M, mSource } from "gt-react-native";
 
@@ -90,6 +91,7 @@ export type ProviderGroup = {
     readonly remainingPercentSum: number | null;
     readonly nextResetAtMs: number | null;
     readonly nextResetRestoresPercent: number | null;
+    readonly limit: UnifiedGroupLimit | null;
   };
 };
 
@@ -716,6 +718,7 @@ export function buildUnifiedMobileProviderGroups(input: {
       remainingPercentSum: group.remainingPercentSum,
       nextResetAtMs: group.nextResetAtMs,
       nextResetRestoresPercent: group.nextResetRestoresPercent,
+      limit: group.limit,
     },
     models: group.models.map((entry) => {
       const providerSnapshot = config.providers.find(

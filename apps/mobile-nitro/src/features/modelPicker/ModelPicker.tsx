@@ -32,6 +32,7 @@ import {
   resolveModelFavoriteSlug,
   resolveModelPreferences,
 } from "@t3tools/shared/serverSettings";
+import { formatPoolLimit } from "@t3tools/shared/usageLimitsCopy";
 import { T3UIKit } from "app-t3uikit";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
@@ -97,6 +98,7 @@ import {
   withOption,
 } from "./modelOptions.ts";
 import { ProviderIcon, ProviderInstanceIcon } from "./ProviderIcon.tsx";
+import { useNowMinuteMs } from "../usage/UsageLimits.tsx";
 
 type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
 export type DraftModelPickerTarget = {
@@ -794,6 +796,7 @@ function ModelPickerContent() {
       (favorite) => `${favorite.provider}:${resolveModelFavoriteSlug(providers, favorite)}`,
     ),
   );
+  const now = useNowMinuteMs();
   const groups = groupByProvider(options);
   const validRailChoice =
     railChoice !== null &&
@@ -1066,7 +1069,9 @@ function ModelPickerContent() {
         type: "header",
         key: `header:${activeGroup.providerKey}`,
         data: {
-          title: activeGroup.providerLabel,
+          title: activeGroup.limit
+            ? `${activeGroup.providerLabel} · ${formatPoolLimit(activeGroup.limit, now, m).short}`
+            : activeGroup.providerLabel,
           driver: activeGroup.driver,
           iconUrl: activeGroup.providerIconUrl,
           icon: null,

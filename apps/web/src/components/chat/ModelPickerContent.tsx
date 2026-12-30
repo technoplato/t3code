@@ -48,7 +48,11 @@ import {
   weeklyResetWindow,
   type ProviderQuota,
 } from "@t3tools/client-runtime/provider-quota-remaining";
-import { formatQuotaResetShort } from "@t3tools/shared/usageLimitsCopy";
+import {
+  formatCompactResetDelta,
+  formatPoolLimit,
+  formatQuotaResetShort,
+} from "@t3tools/shared/usageLimitsCopy";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
 import { getProviderStatusMessage, hasProviderSetup } from "./ProviderStatusBanner";
 import {
@@ -205,15 +209,6 @@ const ROW_UNITS = 8;
 const SUB_PROVIDER_ROW_UNITS = 11;
 const ROW_SEPARATOR_UNITS = 0.5;
 const LIST_CHROME_UNITS = 15.5;
-
-function formatCompactResetDelta(deltaMs: number): string | null {
-  if (!Number.isFinite(deltaMs) || deltaMs <= 0) return null;
-  const totalMinutes = Math.max(1, Math.round(deltaMs / 60_000));
-  if (totalMinutes < 60) return `${totalMinutes}m`;
-  const totalHours = Math.round(totalMinutes / 60);
-  if (totalHours < 48) return `${totalHours}h`;
-  return `${Math.round(totalHours / 24)}d`;
-}
 
 function ModelListSeparator() {
   return <div className="h-0.5" />;
@@ -824,11 +819,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           ? gt`resets in ${{ time: resetShort }}`
           : null;
     if (entry.allExhausted) {
+      const copy = formatPoolLimit(
+        { nextAvailableAtMs: entry.nextResetAtMs, weeklyPercentLeft: null },
+        quotaNow,
+        messages,
+      );
       return {
-        quotaShort: resetShort ? gt`Reset ${{ time: resetShort }}` : gt`Spent`,
-        quotaFull: resetShort
-          ? gt`All pooled accounts are exhausted. Next reset in ${{ time: resetShort }}.`
-          : gt`All pooled accounts for this model are currently exhausted.`,
+        quotaShort: copy.short,
+        quotaFull: copy.full,
         quotaTone: "exhausted" as const,
         quotaStale: false,
       };
@@ -1534,12 +1532,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                         : account.displayName,
                     )
                     .join(", ");
-                  const groupAllExhausted =
-                    unifiedGroup.models.length > 0 &&
-                    unifiedGroup.models.every((entry) => entry.allExhausted);
-                  const tooltipQuota =
-                    unifiedGroup.remainingPercentSum !== null &&
-                    (unifiedGroup.remainingPercentSum > 0 || groupAllExhausted)
+                  const limit = unifiedGroup.limit
+                    ? formatPoolLimit(unifiedGroup.limit, quotaNow, messages)
+                    : null;
+                  const tooltipQuota = limit
+                    ? limit.full
+                    : unifiedGroup.remainingPercentSum !== null &&
+                        unifiedGroup.remainingPercentSum > 0
                       ? resetShort &&
                         unifiedGroup.nextResetRestoresPercent !== null &&
                         unifiedGroup.nextResetRestoresPercent > 0
@@ -1607,19 +1606,20 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                           </span>
                         ) : null}
                       </div>
-                      {unifiedGroup.remainingPercentSum !== null &&
-                      (unifiedGroup.remainingPercentSum > 0 || groupAllExhausted) ? (
+                      {limit ||
+                      (unifiedGroup.remainingPercentSum !== null &&
+                        unifiedGroup.remainingPercentSum > 0) ? (
                         <span
                           className={cn(
                             "shrink-0 text-2xs font-medium tabular-nums",
-                            unifiedGroup.remainingPercentSum <= 0
+                            limit
                               ? "text-destructive-foreground"
-                              : unifiedGroup.remainingPercentSum <= 20
+                              : (unifiedGroup.remainingPercentSum ?? 0) <= 20
                                 ? "text-warning-foreground"
                                 : "text-muted-foreground",
                           )}
                         >
-                          {unifiedGroup.remainingPercentSum}%
+                          {limit ? limit.short : `${unifiedGroup.remainingPercentSum}%`}
                         </span>
                       ) : null}
                     </div>

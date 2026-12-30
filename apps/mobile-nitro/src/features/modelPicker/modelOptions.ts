@@ -18,6 +18,7 @@ import {
 import {
   buildUnifiedModelCatalog,
   isPooledRoutingInstance,
+  type UnifiedGroupLimit,
 } from "@t3tools/client-runtime/unified-model-catalog";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 import { isInstanceAllowedForProjectCarry } from "@t3tools/shared/modelRouting";
@@ -30,6 +31,8 @@ export type ModelOption = {
   readonly providerLabel: string;
   readonly providerIconUrl: string | null;
   readonly providerBadge: ProviderInstanceBadge | undefined;
+  /** Its group's limit while no pooled account can serve; formatted where the clock is live. */
+  readonly groupLimit?: UnifiedGroupLimit;
   readonly driver: string;
   readonly isDefault: boolean;
   readonly isLegacy: boolean;
@@ -45,6 +48,7 @@ export type ProviderGroup = {
   readonly providerLabel: string;
   readonly providerIconUrl: string | null;
   readonly providerBadge: ProviderInstanceBadge | undefined;
+  readonly limit: UnifiedGroupLimit | null;
   readonly driver: string;
   readonly models: ReadonlyArray<ModelOption>;
 };
@@ -170,16 +174,10 @@ function computeModelOptions(
         const group = groupByKey.get(entry.groupKey);
         const provider = providerById.get(entry.instanceId);
         const model = provider?.models.find((candidate) => candidate.slug === entry.slug);
-        const groupAllExhausted =
-          group !== undefined &&
-          group.models.length > 0 &&
-          group.models.every((candidate) => candidate.allExhausted);
         const headerParts = [
           entry.groupLabel,
           group?.planSummary,
-          group?.remainingPercentSum !== null &&
-          group?.remainingPercentSum !== undefined &&
-          (group.remainingPercentSum > 0 || groupAllExhausted)
+          group && !group.limit && group.remainingPercentSum !== null && group.remainingPercentSum > 0
             ? `${group.remainingPercentSum}%`
             : null,
         ].filter(Boolean);
@@ -198,6 +196,7 @@ function computeModelOptions(
           providerLabel: group?.pooled ? headerParts.join(" · ") : entry.groupLabel,
           providerIconUrl: group?.pooled ? null : (provider?.iconUrl ?? null),
           providerBadge,
+          ...(group?.pooled && group.limit ? { groupLimit: group.limit } : {}),
           driver: entry.driverKind,
           isDefault: false,
           isLegacy: entry.isLegacy,
@@ -292,6 +291,7 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
         providerLabel: option.providerLabel,
         providerIconUrl: option.providerIconUrl,
         providerBadge: option.providerBadge,
+        limit: option.groupLimit ?? null,
         driver: option.driver,
         models: [option],
       });

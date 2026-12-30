@@ -30,6 +30,7 @@ import {
   matchesExcludedInstancePatterns,
   mergePooledModelCapabilities,
   POOLED_ROUTING_DRIVERS,
+  type PooledModelQuotaSummary,
   providerRoutingCooldown,
   resolveSotaModelFamilies,
   selectRoutedInstance,
@@ -81,6 +82,12 @@ export interface UnifiedModelEntry {
   readonly allExhausted: boolean;
 }
 
+/** Why no account of a group can serve any of its models, while its weekly pool may still have room. */
+export interface UnifiedGroupLimit {
+  readonly nextAvailableAtMs: number | null;
+  readonly weeklyPercentLeft: number | null;
+}
+
 export interface UnifiedModelGroup {
   readonly groupKey: string;
   readonly groupLabel: string;
@@ -94,6 +101,8 @@ export interface UnifiedModelGroup {
   readonly capacityPercent: number | null;
   readonly nextResetAtMs: number | null;
   readonly nextResetRestoresPercent: number | null;
+  /** Set only while every model of the group is out of accounts. */
+  readonly limit: UnifiedGroupLimit | null;
   readonly models: ReadonlyArray<UnifiedModelEntry>;
 }
 
@@ -190,6 +199,19 @@ export function isPooledRoutingInstance(input: {
   return !isInstanceExcludedFromRouting(input.instanceId, instanceConfig, input.provider, routing);
 }
 
+function groupLimit(
+  models: ReadonlyArray<UnifiedModelEntry>,
+  quota: PooledModelQuotaSummary,
+): UnifiedGroupLimit | null {
+  if (!models.every((entry) => entry.allExhausted)) return null;
+  const resets = models.flatMap((entry) => entry.nextResetAtMs ?? []);
+  return {
+    nextAvailableAtMs: resets.length > 0 ? Math.min(...resets) : null,
+    weeklyPercentLeft:
+      quota.windowKind === "weekly" && quota.remainingPercentSum ? quota.remainingPercentSum : null,
+  };
+}
+
 /**
  * Builds the bundled Google / Anthropic (plus any other authenticated non-pooled provider)
  * model catalog shared across Web, Desktop, Mobile, and Mobile Nitro when unified routing is on.
@@ -280,6 +302,7 @@ export function buildUnifiedModelCatalog(input: {
     let creditLaneCount = 0;
     let nextUsableResetMs: number | null = null;
     let nextAnyResetMs: number | null = null;
+    let nextAvailableMs: number | null = null;
     for (const provider of matching) {
       const tier = input.settings.providerInstances[provider.instanceId]?.routingTier;
       if (tier === "credits") {
@@ -308,8 +331,12 @@ export function buildUnifiedModelCatalog(input: {
         ) {
           nextUsableResetMs = effectiveResetMs;
         }
+      } else {
+        const backAtMs = Math.max(quota.availableAtMs ?? 0, cooldown?.untilMs ?? 0);
+        if (backAtMs > 0) nextAvailableMs = Math.min(nextAvailableMs ?? backAtMs, backAtMs);
       }
     }
+    const allExhausted = matching.length > 0 && availableAccountCount === 0;
     const totalAccountCount =
       subscriptionAccountCount + creditLaneCount > 0
         ? subscriptionAccountCount + creditLaneCount
@@ -336,10 +363,14 @@ export function buildUnifiedModelCatalog(input: {
       creditLaneCount,
       remainingPercentSum: pooledQuota.remainingPercentSum,
       capacityPercent: pooledQuota.capacityPercent,
-      nextResetAtMs: pooledQuota.nextResetAtMs ?? nextUsableResetMs ?? nextAnyResetMs,
+      nextResetAtMs:
+        (allExhausted ? nextAvailableMs : null) ??
+        pooledQuota.nextResetAtMs ??
+        nextUsableResetMs ??
+        nextAnyResetMs,
       nextResetRestoresPercent: pooledQuota.nextResetRestoresPercent,
       reportingAccountCount: pooledQuota.reportingAccountCount,
-      allExhausted: matching.length > 0 && availableAccountCount === 0,
+      allExhausted,
     };
   };
 
@@ -533,6 +564,7 @@ export function buildUnifiedModelCatalog(input: {
         capacityPercent: groupQuota.capacityPercent,
         nextResetAtMs: groupQuota.nextResetAtMs,
         nextResetRestoresPercent: groupQuota.nextResetRestoresPercent,
+        limit: groupLimit(groupModels, groupQuota),
         models: groupModels,
       });
     }
@@ -583,7 +615,7 @@ export function buildUnifiedModelCatalog(input: {
         creditLaneCount: 0,
         remainingPercentSum: quota.remainingPercent,
         capacityPercent: quota.remainingPercent !== null ? 100 : null,
-        nextResetAtMs: quota.allotmentResetAtMs,
+        nextResetAtMs: quota.availableAtMs ?? quota.allotmentResetAtMs,
         nextResetRestoresPercent:
           quota.remainingPercent !== null && quota.remainingPercent < 100
             ? 100 - quota.remainingPercent
@@ -627,6 +659,7 @@ export function buildUnifiedModelCatalog(input: {
         capacityPercent: standaloneQuota.capacityPercent,
         nextResetAtMs: standaloneQuota.nextResetAtMs,
         nextResetRestoresPercent: standaloneQuota.nextResetRestoresPercent,
+        limit: groupLimit(groupModels, standaloneQuota),
         models: groupModels,
       });
     }
