@@ -316,7 +316,7 @@ describe("buildUnifiedModelCatalog", () => {
     expect(cooledNeon.allExhausted).toBe(true);
     expect(cooledNeon.remainingPercentSum).toBe(0);
     expect(cooledNeon.nextResetRestoresPercent).toBe(95);
-    // The header names the same block as the rows, not the weekly pool nobody can use (#4808).
+    // The header names the same block as the rows, not the weekly pool nobody can use.
     expect(google.limit).toBeNull();
     expect(cooledNeon.nextResetAtMs).toBe(Date.parse("2026-12-17T13:30:00.000Z"));
     expect(cooledGoogle.limit).toEqual({

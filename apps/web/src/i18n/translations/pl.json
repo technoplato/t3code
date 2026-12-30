@@ -14365,6 +14365,7 @@
   "730c218900beb1e7": "Thread",
   "35bf2371fa9c6d20": "Global",
   "13f0cac5dac09ff9": "Spent",
+  "a1ab95cc52e8b549": ["Pozostało ", ["percent"], "% limitu tygodniowego."],
   "b948cafda67ec758": ["All pooled accounts are exhausted. Next reset in ", ["time"], "."],
   "c011f3884a3d006f": "All pooled accounts for this model are currently exhausted.",
   "ef928cf5a45be852": [["percent"], "% subscription reserve left · ", ["refill"]],

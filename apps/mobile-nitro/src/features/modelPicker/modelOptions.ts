@@ -177,7 +177,10 @@ function computeModelOptions(
         const headerParts = [
           entry.groupLabel,
           group?.planSummary,
-          group && !group.limit && group.remainingPercentSum !== null && group.remainingPercentSum > 0
+          group &&
+          !group.limit &&
+          group.remainingPercentSum !== null &&
+          group.remainingPercentSum > 0
             ? `${group.remainingPercentSum}%`
             : null,
         ].filter(Boolean);

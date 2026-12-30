@@ -554,12 +554,14 @@ export function antigravityCooldownMatchesModel(
   return leftFamily !== null && leftFamily === rightFamily;
 }
 
+/** A login this low may refuse its next turn, so it serves only when no fuller login can. */
+const NEARLY_SPENT_PERCENT = 1;
+/** Google can refuse while its meter still shows a sliver, so a sliver lifts only an older refusal. */
+const NEARLY_SPENT_RETRY_MS = 60 * 60_000;
+
 /**
- * Returns true when a `usage_limit` cooldown has been superseded by a valid `usageLimits`
- * snapshot proving that every metering window for the model/bucket now has > 0% remaining.
- *
- * - Entries with `recordedAtMs`: require `checkedAtMs > recordedAtMs`.
- * - Legacy undated entries (`recordedAtMs === undefined`): require a valid `checkedAtMs <= nowMs`.
+ * True when a `usageLimits` reading taken after a `usage_limit` refusal shows every window of the
+ * model has quota left. An undated refusal accepts any reading.
  */
 export function isUsageLimitCooldownSuperseded(
   provider: Pick<ServerProvider, "driver" | "auth" | "usageLimits"> | undefined,
@@ -588,7 +590,12 @@ export function isUsageLimitCooldownSuperseded(
     return windowMetersModel(provider.driver, window, model, limits.windows);
   });
   if (meteringWindows.length === 0) return false;
-  return meteringWindows.every((window) => remainingPercent(window, nowMs) > 0);
+  const sliverCounts =
+    cooldown.recordedAtMs === undefined ||
+    checkedAtMs - cooldown.recordedAtMs >= NEARLY_SPENT_RETRY_MS;
+  return meteringWindows.every(
+    (window) => remainingPercent(window, nowMs) > (sliverCounts ? 0 : NEARLY_SPENT_PERCENT),
+  );
 }
 
 export function providerRoutingCooldown(
@@ -909,6 +916,17 @@ export function summarizePooledQuotaForModel(input: {
         activeCooldown.untilMs < resetMs - 60_000;
       const windowCooldownLimited = cooldownLimited && !isShortSessionCooldownOnWeekly;
 
+      // A model cannot draw on a week whose short session window is spent until that one resets.
+      const spentSessionResetMs =
+        input.model !== null && window.kind === "weekly" && clampedWindowUsed < 100
+          ? windows.reduce<number | null>((latest, candidate) => {
+              const until = parseResetMs(candidate.resetsAt);
+              return candidate.kind === "session" && candidate.usedPercent >= 100 && until !== null
+                ? Math.max(latest ?? 0, until)
+                : latest;
+            }, null)
+          : null;
+
       let suppressedResetMs: number | null = null;
       let suppressedRefillPercent = 0;
       if (suppressingWeekly !== undefined) {
@@ -938,7 +956,9 @@ export function summarizePooledQuotaForModel(input: {
       }
 
       const usedPercent =
-        windowCooldownLimited || suppressingWeekly !== undefined ? 100 : clampedWindowUsed;
+        windowCooldownLimited || suppressingWeekly !== undefined || spentSessionResetMs !== null
+          ? 100
+          : clampedWindowUsed;
       const remaining = 100 - usedPercent;
       const futureResetMs =
         suppressingWeekly !== undefined
@@ -947,7 +967,7 @@ export function summarizePooledQuotaForModel(input: {
             : suppressedResetMs
           : windowCooldownLimited
             ? activeCooldown.untilMs
-            : resetMs;
+            : (spentSessionResetMs ?? resetMs);
 
       let refillPercent =
         suppressingWeekly !== undefined
@@ -957,7 +977,9 @@ export function summarizePooledQuotaForModel(input: {
               resetMs !== null &&
               activeCooldown.untilMs < resetMs - 60_000
             ? 100 - clampedWindowUsed
-            : usedPercent;
+            : spentSessionResetMs !== null
+              ? 100 - clampedWindowUsed
+              : usedPercent;
       if (
         suppressingWeekly === undefined &&
         matchingWeekly !== undefined &&
@@ -1314,9 +1336,6 @@ export interface RoutedInstanceChoice {
   readonly candidates: ReadonlyArray<RankedRoutingCandidate>;
 }
 
-/** A login this low may refuse its next turn, so it serves only when no fuller login can. */
-const NEARLY_SPENT_PERCENT = 1;
-
 function quotaRank(quota: RoutingQuotaReading): number {
   switch (quota.status) {
     case "remaining":
@@ -1481,11 +1500,14 @@ export function selectRoutedInstance(input: {
   ];
 
   // Preserve ongoing thread continuity when the thread's current instance still has usable quota.
+  // One about to be refused lets go as soon as a login with real room can take over.
+  const fullerLoginReady = subscriptionLanes.some((candidate) => quotaRank(candidate.quota) === 0);
   if (input.preferStickyInstanceId) {
     const sticky = ready.find(
       (candidate) =>
         candidate.provider.instanceId === input.preferStickyInstanceId &&
         candidate.quota.status !== "exhausted" &&
+        !(fullerLoginReady && quotaRank(candidate.quota) === 2) &&
         (candidate.tier !== "credits" || input.routingSettings.preferApiCreditsFirst),
     );
     if (sticky) {

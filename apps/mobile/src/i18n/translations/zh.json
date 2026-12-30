@@ -7806,6 +7806,7 @@
   "13f0cac5dac09ff9": "Spent",
   "b948cafda67ec758": ["All pooled accounts are exhausted. Next reset in ", ["time"], "."],
   "c011f3884a3d006f": "All pooled accounts for this model are currently exhausted.",
+  "a1ab95cc52e8b549": ["每周限额还剩 ", ["percent"], "%。"],
   "44c78a5f3259d3ec": ["Credits · ", ["percent"], "%"],
   "ec862d197fafa23c": "Credits",
   "2d0035a329483977": ["Uses complementary API credits first (", ["lanes"], " lanes). ", ["percent"], "% subscription reserve left."],

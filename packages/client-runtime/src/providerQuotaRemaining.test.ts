@@ -219,7 +219,7 @@ describe("quotaLineFor", () => {
     expect(
       line([usageWindow("five_hour", 100, 2 * HOUR), usageWindow("seven_day", 100, 72 * HOUR)]),
     ).toMatchObject({ _tag: "Exhausted", window: { id: "seven_day", resetsAt: iso(72 * HOUR) } });
-    // Providers still serve the last fraction of a percent (#4808).
+    // Providers still serve the last fraction of a percent.
     expect(line([usageWindow("seven_day", 99.6, 72 * HOUR)])).toMatchObject({
       _tag: "Remaining",
       remainingPercent: 1,

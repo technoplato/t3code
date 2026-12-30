@@ -745,6 +745,7 @@ describe("modelRouting", () => {
     const route = (
       providers: ReadonlyArray<ServerProvider>,
       cooldowns: ReadonlyArray<readonly [string, RuntimeCooldown]>,
+      current = "antigravity",
     ) =>
       selectRoutedInstance({
         model: "gemini-4-neon",
@@ -753,17 +754,18 @@ describe("modelRouting", () => {
         routingSettings: DEFAULT_MODEL_ROUTING_SETTINGS,
         nowMs,
         cooldowns: new Map(cooldowns),
-        preferStickyInstanceId: ProviderInstanceId.make("antigravity"),
+        preferStickyInstanceId: ProviderInstanceId.make(current),
       });
 
-    // The blocks of h22 and sl are older than a reading that shows quota left.
+    // Blocks from this morning are older than a reading that shows quota left.
+    const thisMorning = "2026-12-30T12:50:00.000Z";
     expect(
       route(
         [ld, h22, sl],
         [
           ldBlock,
-          block("antigravity_2", "2027-01-02T21:52:47.000Z"),
-          block("antigravity_sl", "2026-12-31T17:38:22.000Z"),
+          block("antigravity_2", "2027-01-02T21:52:47.000Z", thisMorning),
+          block("antigravity_sl", "2026-12-31T17:38:22.000Z", thisMorning),
         ],
       ),
     ).toMatchObject({ instanceId: "antigravity_sl", reason: "earliest_reset" });
@@ -774,9 +776,25 @@ describe("modelRouting", () => {
       [40, "2027-01-06T00:00:00.000Z"],
     );
     expect(route([ld, h22, sl, fuller], [ldBlock])?.instanceId).toBe("antigravity_z");
+    expect(route([ld, h22, sl, fuller], [ldBlock], "antigravity_2")?.instanceId).toBe(
+      "antigravity_z",
+    );
+    expect(route([ld, h22, sl], [ldBlock], "antigravity_2")).toMatchObject({
+      instanceId: "antigravity_2",
+      reason: "sticky",
+    });
 
-    // Refused after the last reading, all three are blocked: wait on the one that is back first.
-    const refusedAt = "2026-12-30T21:59:50.000Z";
+    // The 51% of the login waiting on its session is not usable yet; it returns first.
+    expect(
+      summarizePooledQuotaForModel({ providers: [ld, h22, sl], model: "gemini-4-neon", nowMs }),
+    ).toMatchObject({
+      remainingPercentSum: 1,
+      nextResetAtMs: Date.parse("2026-12-30T22:54:27.000Z"),
+      nextResetRestoresPercent: 51,
+    });
+
+    // A sliver on the meter does not lift a fresh refusal: wait on the one that is back first.
+    const refusedAt = "2026-12-30T21:55:00.000Z";
     expect(
       route(
         [h22, sl, ld],
