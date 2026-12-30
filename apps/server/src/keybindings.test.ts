@@ -363,6 +363,54 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
+  it.effect(
+    "migrates stock mod+shift+n chat.newLocal to window.new while keeping custom overrides",
+    () =>
+      Effect.gen(function* () {
+        const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+        yield* writeKeybindingsConfig(keybindingsConfigPath, [
+          { key: "mod+shift+n", command: "chat.newLocal", when: "!terminalFocus" },
+        ]);
+
+        const keybindings = yield* Keybindings.Keybindings;
+        yield* keybindings.syncDefaultKeybindingsOnStartup;
+
+        const persisted = yield* readKeybindingsConfig(keybindingsConfigPath);
+        assert.deepEqual(
+          persisted.filter((entry) => entry.command === "window.new"),
+          [{ key: "mod+shift+n", command: "window.new" }],
+        );
+        assert.deepEqual(
+          persisted.filter((entry) => entry.command === "chat.newLocal"),
+          [{ key: "mod+alt+shift+n", command: "chat.newLocal", when: "!terminalFocus" }],
+        );
+      }).pipe(Effect.provide(layerKeybindings())),
+  );
+
+  it.effect("preserves custom user mod+shift+n bindings during window.new migration", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      yield* writeKeybindingsConfig(keybindingsConfigPath, [
+        { key: "mod+shift+n", command: "script.custom-action.run" },
+        { key: "mod+alt+shift+k", command: "chat.newLocal", when: "!terminalFocus" },
+      ]);
+
+      const keybindings = yield* Keybindings.Keybindings;
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+
+      const persisted = yield* readKeybindingsConfig(keybindingsConfigPath);
+      assert.isFalse(persisted.some((entry) => entry.command === "window.new"));
+      assert.deepEqual(
+        persisted.filter((entry) => entry.key === "mod+shift+n"),
+        [{ key: "mod+shift+n", command: "script.custom-action.run" }],
+      );
+      assert.deepEqual(
+        persisted.filter((entry) => entry.command === "chat.newLocal"),
+        [{ key: "mod+alt+shift+k", command: "chat.newLocal", when: "!terminalFocus" }],
+      );
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
   it.effect("skips conflicting default keybindings on startup and logs a detailed warning", () => {
     const messages: string[] = [];
     const logger = Logger.make(({ message }) => {

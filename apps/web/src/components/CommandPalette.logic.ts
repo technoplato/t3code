@@ -272,6 +272,8 @@ export interface CommandPaletteItem {
   readonly titleLeadingContent?: ReactNode;
   readonly titleTrailingContent?: ReactNode;
   readonly shortcutCommand?: KeybindingCommand;
+  /** True for positional jump badges (thread.jump.1..9) on thread rows, which are not rebindable via Cmd+K. */
+  readonly shortcutCommandIsPositional?: boolean;
   /** For a command bound only inside a focused panel, the context its shortcut applies in. */
   readonly shortcutContext?: Partial<ShortcutMatchContext>;
   readonly secondary?: boolean;
@@ -415,14 +417,33 @@ export function findHighlightedCommandPaletteItem(
   return null;
 }
 
+export function isRebindableCommandPaletteItem(
+  item: CommandPaletteActionItem | CommandPaletteSubmenuItem | null,
+): item is (CommandPaletteActionItem | CommandPaletteSubmenuItem) & {
+  readonly shortcutCommand: KeybindingCommand;
+} {
+  if (!item || !item.shortcutCommand || item.shortcutCommandIsPositional === true) return false;
+  if (
+    item.threadRef !== undefined &&
+    (THREAD_JUMP_KEYBINDING_COMMANDS as ReadonlyArray<string>).includes(item.shortcutCommand)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function enumerateCommandPaletteItems(
   items: ReadonlyArray<CommandPaletteActionItem>,
 ): CommandPaletteActionItem[] {
   return items.map((item, index) => {
     const shortcutCommand = THREAD_JUMP_KEYBINDING_COMMANDS[index];
-    if (shortcutCommand) return { ...item, shortcutCommand };
+    if (shortcutCommand) return { ...item, shortcutCommand, shortcutCommandIsPositional: true };
 
-    const { shortcutCommand: _shortcutCommand, ...itemWithoutShortcut } = item;
+    const {
+      shortcutCommand: _shortcutCommand,
+      shortcutCommandIsPositional: _positional,
+      ...itemWithoutShortcut
+    } = item;
     return itemWithoutShortcut;
   });
 }

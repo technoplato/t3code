@@ -1,8 +1,8 @@
 # Keybindings
 
-Customize keyboard shortcuts in **Settings → Keybindings** on web and desktop. That page lists every available command ID and default binding.
+Customize keyboard shortcuts in **Settings → Keybindings** on web and desktop, or press `mod+k` again while any bindable command is highlighted inside the Command Palette to rebind it in place (with conflict resolution). That page lists every available command ID and default binding.
 
-To free a default shortcut, choose **Unassign** from its row menu (**Reset to default** restores it).
+To free a default shortcut, choose **Unassign** from its row menu (**Reset to default** restores it), or choose **Remove shortcut** inside the Command Palette rebind prompt.
 
 > Note: `mod` means `Cmd` on macOS and `Ctrl` on Windows and Linux.
 
@@ -42,8 +42,8 @@ Remap under **Copy Link or Thread** and **Copy Number** in **Settings → Keybin
 
 ## Hardware keyboards on iPad and Android
 
-- **iPad**: `Cmd+1`–`Cmd+9` open the first nine visible threads. Hold `Cmd` to see each thread's number; the numbers stay put until you let go, even if new activity reorders the list. `Cmd+K` opens the command palette (prefix with `>` for actions only); `Cmd+Shift+H` cycles host on a new thread. `Cmd+Up` and `Cmd+Down` jump between messages in a thread (on touch screens, scroll up and use the up/down buttons beside the scroll-to-end button; long-press to step through your messages or responses only). `Return` sends (`Shift+Return` for newline; `Cmd+Return` for opposite follow-up). Change Return behavior in **Settings → Keyboard**.
-- **Android**: `Ctrl+1`–`Ctrl+9` open threads the same way, and holding `Ctrl` shows their numbers. `Ctrl+Up` and `Ctrl+Down` jump between messages in a thread. Same composer Return behavior using `Ctrl` instead of `Cmd`. The on-screen keyboard's Return always inserts a newline.
+- **iPad**: `Cmd+1`–`Cmd+9` open the first nine visible threads. Hold `Cmd` to see each thread's number; the numbers stay put until you let go, even if new activity reorders the list. `Cmd+K` opens the command palette (prefix with `>` for actions only; press `Cmd+K` on a highlighted command to rebind its shortcut); `Cmd+Shift+N` opens a new window on multi-window iPadOS and visionOS; `Cmd+Shift+H` cycles host on a new thread. `Cmd+Up` and `Cmd+Down` jump between messages in a thread (on touch screens, scroll up and use the up/down buttons beside the scroll-to-end button; long-press to step through your messages or responses only). `Return` sends (`Shift+Return` for newline; `Cmd+Return` for opposite follow-up). Change Return behavior in **Settings → Keyboard**.
+- **Android**: `Ctrl+1`–`Ctrl+9` open threads the same way, and holding `Ctrl` shows their numbers. `Ctrl+K` opens the command palette (press `Ctrl+K` again on a highlighted command to rebind its shortcut). `Ctrl+Up` and `Ctrl+Down` jump between messages in a thread. Same composer Return behavior using `Ctrl` instead of `Cmd`. The on-screen keyboard's Return always inserts a newline.
 
 ## Edit the configuration file
 
@@ -109,7 +109,8 @@ The last matching rule in `keybindings.json` wins, even across different command
 - `navigation.back` (`mod+[`) / `navigation.forward` (`mod+]`): Moves through visited pages.
 - On desktop, `Ctrl+Tab` (`thread.next`) and `Ctrl+Shift+Tab` (`thread.previous`) cycle through the sidebar in the same order as `mod+1` through `mod+9`. Browsers reserve these shortcuts for tabs.
 - To switch by visit history, assign shortcuts to `thread.recent.next` and `thread.recent.previous` in **Settings → Keybindings**. With a Ctrl shortcut, hold Ctrl to see the list, press Tab to move, then release Ctrl to open the selected thread. Press Escape to cancel.
-- `chat.new` / `chat.newLocal` / `chat.newWithoutProject` (`mod+alt+n`): Start new threads using your [new-thread defaults](./thread-sidebar.md#start-a-thread) or [without a project](./thread-sidebar.md#start-without-a-project).
+- `window.new` (`mod+shift+n`): Opens a new app window (desktop, web, and multi-window iPadOS/visionOS).
+- `chat.new` (`mod+n` / `mod+shift+o`) / `chat.newLocal` (`mod+alt+shift+n`) / `chat.newWithoutProject` (`mod+alt+n`): Start new threads using your [new-thread defaults](./thread-sidebar.md#start-a-thread) or [without a project](./thread-sidebar.md#start-without-a-project).
 
 ## Reserved and platform shortcuts
 

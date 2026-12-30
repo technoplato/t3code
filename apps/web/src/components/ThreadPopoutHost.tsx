@@ -14,6 +14,7 @@ import { useCustomThemes } from "../hooks/useCustomThemes";
 import { useEnvironmentThemeDefinitions } from "../hooks/useEnvironmentTheme";
 import { syncDesktopWindowChrome } from "../hooks/useTheme";
 import { OwnerWindowContext } from "../lib/ownerWindow";
+import { openNewAppWindow } from "../lib/openThreadInNewWindow";
 import { resolveWindowChrome } from "../themePalette";
 import { usePopoutWindowTheme, WindowThemeContext } from "../windowTheme";
 import { moveWorkspaceFocus, startWorkspaceFocusIn } from "../lib/workspaceFocus";
@@ -100,6 +101,12 @@ function startPopoutWindow(view: Window): () => void {
     event.preventDefault();
     event.stopPropagation();
     dispatchPreviewAction("toggle-panel", view);
+  };
+  commands["window.new"] = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    void openNewAppWindow();
   };
   const moveFocus = (direction: 1 | -1) => (event: KeyboardEvent) => {
     if (event.isComposing) return false;

@@ -20,6 +20,7 @@ import {
   type ReactNode,
   type RefObject,
   useDeferredValue,
+  useEffect,
   useReducer,
   useRef,
   useState,
@@ -44,6 +45,7 @@ import {
   omitUnsetWhenConditions,
   unsetWhenCondition,
 } from "@t3tools/client-runtime/keybinding-when";
+import { planUnbindKeybinding } from "@t3tools/client-runtime/keybinding-rebind";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -768,6 +770,17 @@ function isBareEscape(event: KeyboardEvent<HTMLInputElement>) {
   );
 }
 
+function useDesktopKeybindingCapture(isRecording: boolean) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- suppresses native Electron menu accelerators while recording a keybinding in settings
+  useEffect(() => {
+    if (!isRecording) return;
+    void window.desktopBridge?.setKeybindingCaptureActive?.(true);
+    return () => {
+      void window.desktopBridge?.setKeybindingCaptureActive?.(false);
+    };
+  }, [isRecording]);
+}
+
 function useKeybindingRowEditor({
   row,
   allRows,
@@ -781,6 +794,7 @@ function useKeybindingRowEditor({
   const [draft, setDraft] = useReducer(keybindingRowDraftReducer, row, createKeybindingRowDraft);
   const pillRef = useRef<HTMLButtonElement>(null);
   const { keyDraft, whenDraft, isRecording, isWhenDraftValid } = draft;
+  useDesktopKeybindingCapture(isRecording);
   const whenDraftExpression = whenAstToExpression(omitUnsetWhenConditions(whenDraft));
   const isDirty = keyDraft !== row.key || whenDraftExpression !== row.when;
   const conflictLabels = keybindingConflictLabels(
@@ -1179,6 +1193,7 @@ function useNewKeybindingDraft({
     isWhenDraftValid: true,
   });
   const { keyDraft, whenDraft, isRecording, isWhenDraftValid } = draft;
+  useDesktopKeybindingCapture(isRecording);
   const whenDraftExpression = whenAstToExpression(omitUnsetWhenConditions(whenDraft));
   const conflictLabels = keybindingConflictLabels(
     allRows,
@@ -1521,6 +1536,7 @@ function useKeybindingCatalog() {
   const m = useMessages();
   const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []);
   return {
+    merged,
     commandOptions: buildKeybindingCommandOptions(merged, m),
     allRows: buildKeybindingRows(merged, navigator.platform, sendShortcut, m),
   };
@@ -1570,7 +1586,7 @@ export function KeybindingsSettingsPanel() {
     if (searchTargetId.startsWith("keybinding-")) setQuery("");
   }
   const whenVariables = buildWhenVariableOptions();
-  const { commandOptions, allRows } = useKeybindingCatalog();
+  const { merged: mergedKeybindings, commandOptions, allRows } = useKeybindingCatalog();
   const rows = filterKeybindingRows(allRows, query, m);
   const groups = groupKeybindingRows(rows);
   // Building every row takes a long frame, so the page opens at once and the list fills in
@@ -1651,13 +1667,20 @@ export function KeybindingsSettingsPanel() {
       )
     )
       return;
+    const op = row.binding
+      ? planUnbindKeybinding(mergedKeybindings, row.binding)
+      : ({ kind: "remove", input: rowKeybindingTarget(row) } as const);
+    if (op.kind === "upsert") {
+      saveKeybinding(op.input);
+      return;
+    }
     setSavingCommand(row.command);
     void (async () => {
       const results = await Promise.all(
         connectedEnvironments.map((target) =>
           removeKeybindingMutation({
             environmentId: target.environmentId,
-            input: rowKeybindingTarget(row),
+            input: op.input,
           }),
         ),
       );

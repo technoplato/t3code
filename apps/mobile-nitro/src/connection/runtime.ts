@@ -149,7 +149,7 @@ const layerHost = Layer.mergeAll(
 const layerHostWithRelay = Relay.layer.pipe(Layer.provideMerge(layerHost));
 
 export const serverConfigOptions = {
-  omitKeybindings: true,
+  keybindingsOverridesOnly: true,
   sparseSettings: true,
   environmentThemes: true,
   usageLimitSources: true,

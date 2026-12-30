@@ -4,6 +4,7 @@ import { msg, mSource, select, type M } from "gt-react";
 import {
   dispatchCommandPalette,
   isCommandPaletteMounted,
+  triggerCommandPaletteRebind,
   useCommandPaletteStore,
 } from "../commandPaletteStore";
 import { overlayModeForCommand } from "../components/CommandPalette.logic";
@@ -12,6 +13,7 @@ import { toggleThemeEditorForTheme } from "../components/settings/themeEditorSto
 import { closeThreadHistoryMenu } from "../components/sidebar/threadHistoryMenuStore";
 import { toastManager } from "../components/ui/toast";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
+import { openNewAppWindow } from "../lib/openThreadInNewWindow";
 import { closeOpenModelPickers } from "../modelPickerVisibility";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { readPagePanelRef } from "../state/pagePanel";
@@ -39,6 +41,14 @@ const toggleOverlay =
     if (mode === null) return false;
     consume(event);
     if (event.repeat) return;
+    if (mode === "command") {
+      const current = useCommandPaletteStore.getState();
+      if (current.open && current.mode === "command") {
+        // Pressing Cmd+K inside the open Command Palette starts rebinding instead of closing it.
+        triggerCommandPaletteRebind();
+        return;
+      }
+    }
     dispatchCommandPalette({ _tag: "ToggleMode", mode });
   };
 
@@ -116,6 +126,11 @@ export function installCommandPaletteCommands(
         closeThreadHistoryMenu();
         closeOpenModelPickers();
         void router.navigate({ to: "/usage" });
+      },
+      "window.new": (event) => {
+        consume(event);
+        if (event.repeat) return;
+        void openNewAppWindow();
       },
       "commandPalette.toggle": toggleOverlay("commandPalette.toggle"),
       "filePicker.toggle": toggleOverlay("filePicker.toggle"),

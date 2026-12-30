@@ -313,6 +313,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   probeRemoteEditors: () => ipcRenderer.invoke(IpcChannels.PROBE_REMOTE_EDITORS_CHANNEL, undefined),
   pasteAsText: () => ipcRenderer.invoke(IpcChannels.PASTE_AS_TEXT_CHANNEL, undefined),
   openWindow: (options) => ipcRenderer.invoke(IpcChannels.OPEN_WINDOW_CHANNEL, options),
+  setKeybindingCaptureActive: (active) =>
+    ipcRenderer.invoke(IpcChannels.SET_KEYBINDING_CAPTURE_ACTIVE_CHANNEL, active),
   onMenuAction: (listener) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, action: unknown) => {
       if (typeof action !== "string") return;

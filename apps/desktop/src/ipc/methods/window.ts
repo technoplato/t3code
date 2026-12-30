@@ -624,6 +624,16 @@ export const openWindow = DesktopIpc.makeIpcMethod({
   }),
 });
 
+export const setKeybindingCaptureActive = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.SET_KEYBINDING_CAPTURE_ACTIVE_CHANNEL,
+  payload: Schema.Boolean,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.setKeybindingCaptureActive")(function* (active, event) {
+    const desktopWindow = yield* DesktopWindow.DesktopWindow;
+    yield* desktopWindow.setKeybindingCaptureActive(active, event?.sender.id);
+  }),
+});
+
 export const revealWindow = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REVEAL_WINDOW_CHANNEL,
   payload: Schema.Undefined,

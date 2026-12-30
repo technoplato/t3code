@@ -181,6 +181,10 @@ export class DesktopWindow extends Context.Service<
       input: DesktopWindowChromeInput,
       senderWebContentsId?: number,
     ) => Effect.Effect<void>;
+    readonly setKeybindingCaptureActive: (
+      active: boolean,
+      senderWebContentsId?: number,
+    ) => Effect.Effect<void>;
     readonly syncAppearance: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/window/DesktopWindow") {}
@@ -625,6 +629,13 @@ export const make = Effect.gen(function* () {
   const threadPopouts = new Map<string, Electron.BrowserWindow>();
   const windowChromes = new WeakMap<Electron.BrowserWindow, DesktopWindowChrome>();
   const pendingPopoutChromes = new Map<string, DesktopWindowChrome>();
+  const keybindingCaptureWebContentsIds = new Set<number>();
+  const isRendererOwnedMenuShortcut = (input: Electron.Input): boolean => {
+    const modifier = environment.platform === "darwin" ? input.meta : input.control;
+    if (!modifier || input.alt) return false;
+    const key = input.key.toLowerCase();
+    return (!input.shift && key === "w") || (input.shift && key === "n");
+  };
   // The theme as of the last sync, for the title bar of a pop-out opened after it.
   let shouldUseDarkColors = false;
 
@@ -1140,8 +1151,19 @@ export const make = Effect.gen(function* () {
         returnToDisplayAfterRestore(popout, readPopoutState);
       }
       popout.webContents.setWindowOpenHandler(openWebLink);
-      // A focused pop-out must not let the quit shortcut skip its confirmation.
-      popout.webContents.on("before-input-event", quitShortcutHandler);
+      // A focused pop-out must not let the quit shortcut skip its confirmation, and renderer-owned
+      // chords (Cmd/Ctrl+W, Cmd/Ctrl+Shift+N) stay in the renderer instead of firing menu actions.
+      popout.webContents.on("before-input-event", (event, input) => {
+        quitShortcutHandler(event, input);
+        if (popout.isDestroyed()) return;
+        const rendererOwned = isRendererOwnedMenuShortcut(input);
+        popout.webContents.setIgnoreMenuShortcuts(
+          keybindingCaptureWebContentsIds.has(popout.webContents.id) || rendererOwned,
+        );
+        if (input.type === "keyDown" && input.isAutoRepeat && rendererOwned) {
+          event.preventDefault();
+        }
+      });
       if (isWsl) WslImagePaste.trackWslImagePaste(popout.webContents);
       // The document must stay the empty one the app draws into.
       popout.webContents.on("will-navigate", (event, url) => {
@@ -1150,7 +1172,16 @@ export const make = Effect.gen(function* () {
           void runPromise(electronShell.openExternal(url));
         }
       });
+      popout.on("blur", () => {
+        if (
+          keybindingCaptureWebContentsIds.delete(popout.webContents.id) &&
+          !popout.isDestroyed()
+        ) {
+          popout.webContents.setIgnoreMenuShortcuts(false);
+        }
+      });
       popout.once("closed", () => {
+        keybindingCaptureWebContentsIds.delete(popout.webContents.id);
         threadPopouts.delete(frameName);
         pendingPopoutChromes.delete(frameName);
         if (threadPopouts.size === 0 && !window.isDestroyed()) {
@@ -1181,6 +1212,11 @@ export const make = Effect.gen(function* () {
     if (altMenuTap) {
       window.on("blur", altMenuTap.reset);
     }
+    window.on("blur", () => {
+      if (keybindingCaptureWebContentsIds.delete(window.webContents.id) && !window.isDestroyed()) {
+        window.webContents.setIgnoreMenuShortcuts(false);
+      }
+    });
     // A focused Browser page receives the keys instead of the app page.
     window.webContents.on("did-attach-webview", (_event, contents) => {
       contents.on("before-input-event", (inputEvent, input) => {
@@ -1216,17 +1252,14 @@ export const make = Effect.gen(function* () {
         event.preventDefault();
         if (!input.isAutoRepeat) window.setFullScreen(false);
       }
-      // Cmd/Ctrl+W reaches the renderer; DevTools uses the native menu shortcut.
+      // Cmd/Ctrl+W and Cmd/Ctrl+Shift+N reach the renderer; DevTools / windowless menu keep native accelerators.
+      const rendererOwned = isRendererOwnedMenuShortcut(input);
       window.webContents.setIgnoreMenuShortcuts(
-        (environment.platform === "darwin" ? input.meta : input.control) &&
-          !input.alt &&
-          !input.shift &&
-          input.key.toLowerCase() === "w",
+        keybindingCaptureWebContentsIds.has(window.webContents.id) || rendererOwned,
       );
-      // A held Cmd/Ctrl+W closes one tab or terminal, not each one behind it.
+      // A held Cmd/Ctrl+W or Cmd/Ctrl+Shift+N acts once instead of repeating.
       if (input.type !== "keyDown" || !input.isAutoRepeat) return;
-      const modifier = environment.platform === "darwin" ? input.meta : input.control;
-      if (modifier && !input.alt && !input.shift && input.key.toLowerCase() === "w") {
+      if (rendererOwned) {
         event.preventDefault();
       }
     });
@@ -1512,6 +1545,7 @@ export const make = Effect.gen(function* () {
     }
 
     window.on("closed", () => {
+      keybindingCaptureWebContentsIds.delete(window.webContents.id);
       clearDevelopmentLoadRetry();
       clearBoundsPersist();
       if (remoteRequestHeaderOwner === window) {
@@ -1836,6 +1870,25 @@ export const make = Effect.gen(function* () {
           environment.platform,
           input.chrome,
         );
+      },
+    ),
+    setKeybindingCaptureActive: Effect.fn("desktop.window.setKeybindingCaptureActive")(
+      function* (active, senderWebContentsId) {
+        const matched =
+          senderWebContentsId === undefined
+            ? Option.none()
+            : yield* electronWindow.appWindowByWebContentsId(senderWebContentsId);
+        const targetWindow = Option.isSome(matched)
+          ? matched
+          : yield* electronWindow.focusedAppWindowOrMain;
+        if (Option.isNone(targetWindow) || targetWindow.value.isDestroyed()) return;
+        const contents = targetWindow.value.webContents;
+        if (active) {
+          keybindingCaptureWebContentsIds.add(contents.id);
+        } else {
+          keybindingCaptureWebContentsIds.delete(contents.id);
+        }
+        contents.setIgnoreMenuShortcuts(active);
       },
     ),
     syncAppearance: Effect.gen(function* () {

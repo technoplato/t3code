@@ -113,6 +113,7 @@ function layerDesktopWindow(
     threadPopout: () => Effect.succeedNone,
     runMainContentsCommand: () => Effect.void,
     setWindowChrome: () => Effect.void,
+    setKeybindingCaptureActive: () => Effect.void,
     syncAppearance: Effect.void,
   });
 }

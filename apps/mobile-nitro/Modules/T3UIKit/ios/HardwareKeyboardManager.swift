@@ -2,6 +2,16 @@ internal import ObjectiveC
 internal import NitroModules
 public import UIKit
 
+private struct T3CustomShortcutBinding: Decodable {
+  let command: String
+  let key: String
+  let meta: Bool
+  let ctrl: Bool
+  let alt: Bool
+  let shift: Bool
+  let mod: Bool
+}
+
 /// Global hardware keyboard command manager for T3 Nitro.
 /// `AppDelegate` exposes its `keyCommands` so shortcuts work across every tab, pushed screen,
 /// focused text field, and presented sheet without injecting hidden first-responder views.
@@ -11,7 +21,10 @@ public final class T3HardwareKeyboardManager {
   public static let commandSelector = Selector(("handleT3HardwareKeyboardCommand:"))
 
   private var enabledCommands = Set<String>()
+  private var customBindings: [String: T3CustomShortcutBinding] = [:]
   private var listener: (any Callback<(String), Void>)?
+  private var captureActive = false
+  private var captureListener: (any Callback<(String), Void>)?
   private var cachedCommands: [UIKeyCommand]?
   private var jumpModifierMonitor: T3JumpModifierMonitor?
   private var jumpModifierReported = false
@@ -21,29 +34,76 @@ public final class T3HardwareKeyboardManager {
   func configure(enabledCommands: [String], onCommand: (any Callback<(String), Void>)?) {
     let next = Set(enabledCommands)
     self.listener = onCommand
-    if jumpModifierMonitor == nil {
-      jumpModifierMonitor = T3JumpModifierMonitor { held in
-        MainActor.assumeIsolated { T3HardwareKeyboardManager.shared.jumpModifierChanged(held) }
-      }
-    }
+    ensureMonitor()
     if next != self.enabledCommands {
       self.enabledCommands = next
       self.cachedCommands = nil
     }
   }
 
+  func setCustomBindings(json: String) {
+    guard let data = json.data(using: .utf8),
+      let decoded = try? JSONDecoder().decode([T3CustomShortcutBinding].self, from: data)
+    else {
+      customBindings = [:]
+      cachedCommands = nil
+      return
+    }
+    var next: [String: T3CustomShortcutBinding] = [:]
+    for entry in decoded {
+      next[entry.command] = entry
+    }
+    customBindings = next
+    cachedCommands = nil
+  }
+
+  func setCapture(active: Bool, onCapturedShortcut: (any Callback<(String), Void>)?) {
+    ensureMonitor()
+    captureActive = active
+    captureListener = active ? onCapturedShortcut : nil
+    cachedCommands = nil
+    jumpModifierMonitor?.setCaptureHandler(
+      active
+        ? { [weak self] shortcut in
+            MainActor.assumeIsolated {
+              self?.captureListener?.callAndForget(shortcut)
+            }
+          }
+        : nil
+    )
+  }
+
+  private func ensureMonitor() {
+    if jumpModifierMonitor == nil {
+      jumpModifierMonitor = T3JumpModifierMonitor { held in
+        MainActor.assumeIsolated { T3HardwareKeyboardManager.shared.jumpModifierChanged(held) }
+      }
+    }
+  }
+
   public func keyCommands() -> [UIKeyCommand]? {
+    if captureActive { return nil }
     guard listener != nil, !enabledCommands.isEmpty else { return nil }
     if let cachedCommands { return cachedCommands }
     var commands: [UIKeyCommand] = []
-    let add = { (id: String, input: String, modifiers: UIKeyModifierFlags, title: String) in
+    let add = { (id: String, defaultInput: String, defaultModifiers: UIKeyModifierFlags, title: String) in
       guard self.enabledCommands.contains(id) else { return }
+      let resolvedInput: String
+      let resolvedModifiers: UIKeyModifierFlags
+      if let custom = self.customBindings[id] {
+        guard let mappedInput = Self.uiKeyInput(for: custom.key) else { return }
+        resolvedInput = mappedInput
+        resolvedModifiers = Self.uiKeyModifiers(for: custom)
+      } else {
+        resolvedInput = defaultInput
+        resolvedModifiers = defaultModifiers
+      }
       let command = UIKeyCommand(
         title: title,
         image: nil,
         action: Self.commandSelector,
-        input: input,
-        modifierFlags: modifiers,
+        input: resolvedInput,
+        modifierFlags: resolvedModifiers,
         propertyList: id)
       command.discoverabilityTitle = title
       command.wantsPriorityOverSystemBehavior = true
@@ -52,6 +112,9 @@ public final class T3HardwareKeyboardManager {
 
     add("commandPalette", "k", .command, "Command Palette")
     add("newTask", "n", .command, "New Thread")
+    if UIApplication.shared.supportsMultipleScenes {
+      add("newWindow", "n", [.command, .shift], "New Window")
+    }
     add("focusSearch", "f", .command, "Find")
     add("paletteNext", UIKeyCommand.inputDownArrow, [], "Next Result")
     add("palettePrevious", UIKeyCommand.inputUpArrow, [], "Previous Result")
@@ -80,7 +143,37 @@ public final class T3HardwareKeyboardManager {
     return commands
   }
 
+  private static func uiKeyInput(for key: String) -> String? {
+    let normalized = key.lowercased()
+    if normalized.isEmpty { return nil }
+    switch normalized {
+    case "arrowup": return UIKeyCommand.inputUpArrow
+    case "arrowdown": return UIKeyCommand.inputDownArrow
+    case "arrowleft": return UIKeyCommand.inputLeftArrow
+    case "arrowright": return UIKeyCommand.inputRightArrow
+    case "escape", "esc": return UIKeyCommand.inputEscape
+    case "space", " ": return " "
+    case "enter": return "\r"
+    case "tab": return "\t"
+    case "pageup": return UIKeyCommand.inputPageUp
+    case "pagedown": return UIKeyCommand.inputPageDown
+    case "home": return UIKeyCommand.inputHome
+    case "end": return UIKeyCommand.inputEnd
+    default: return normalized
+    }
+  }
+
+  private static func uiKeyModifiers(for binding: T3CustomShortcutBinding) -> UIKeyModifierFlags {
+    var flags: UIKeyModifierFlags = []
+    if binding.meta || binding.mod { flags.insert(.command) }
+    if binding.ctrl { flags.insert(.control) }
+    if binding.alt { flags.insert(.alternate) }
+    if binding.shift { flags.insert(.shift) }
+    return flags
+  }
+
   public func canPerform(sender: Any?) -> Bool {
+    if captureActive { return false }
     guard listener != nil, let command = sender as? UIKeyCommand,
       let id = command.propertyList as? String, enabledCommands.contains(id)
     else { return false }
@@ -103,11 +196,13 @@ public final class T3HardwareKeyboardManager {
   }
 
   public func handle(_ command: UIKeyCommand) {
+    if captureActive { return }
     guard let id = command.propertyList as? String, enabledCommands.contains(id) else { return }
     listener?.callAndForget(id)
   }
 
   private func jumpModifierChanged(_ held: Bool) {
+    if captureActive { return }
     if held, !enabledCommands.contains("thread.jump.1") { return }
     if held == jumpModifierReported { return }
     jumpModifierReported = held
@@ -144,8 +239,7 @@ private extension UIView {
   }
 }
 
-/// Reports ⌘ held on its own. It reads every key press in `UIApplication.sendEvent`, because a
-/// focused text field takes presses before any responder of ours would see them.
+/// Reports ⌘ held on its own, and captures a single shortcut chord while keybinding capture is active.
 final class T3JumpModifierMonitor {
   private static let monitors = NSHashTable<T3JumpModifierMonitor>.weakObjects()
   private static let digitKeys: Set<UIKeyboardHIDUsage> = [
@@ -163,6 +257,7 @@ final class T3JumpModifierMonitor {
   }()
 
   private let onChange: (Bool) -> Void
+  private var onCapture: ((String) -> Void)?
   private var held = false
   private var observer: NSObjectProtocol?
 
@@ -182,8 +277,86 @@ final class T3JumpModifierMonitor {
     if let observer { NotificationCenter.default.removeObserver(observer) }
   }
 
-  fileprivate static func observe(_ event: UIPressesEvent) {
-    for monitor in monitors.allObjects { monitor.observe(event) }
+  func setCaptureHandler(_ handler: ((String) -> Void)?) {
+    onCapture = handler
+    if handler != nil { set(false) }
+  }
+
+  fileprivate static func observe(_ event: UIPressesEvent) -> Bool {
+    var captured = false
+    for monitor in monitors.allObjects {
+      if monitor.observeCapture(event) {
+        captured = true
+      }
+      monitor.observe(event)
+    }
+    return captured
+  }
+
+  private func observeCapture(_ event: UIPressesEvent) -> Bool {
+    guard let onCapture else { return false }
+    for press in event.allPresses {
+      guard press.phase == .began, let key = press.key else { continue }
+      if let shortcut = Self.canonicalShortcut(for: key) {
+        onCapture(shortcut)
+        return true
+      }
+    }
+    return false
+  }
+
+  private static func canonicalShortcut(for key: UIKey) -> String? {
+    switch key.keyCode {
+    case .keyboardLeftGUI, .keyboardRightGUI,
+         .keyboardLeftControl, .keyboardRightControl,
+         .keyboardLeftShift, .keyboardRightShift,
+         .keyboardLeftAlt, .keyboardRightAlt,
+         .keyboardCapsLock:
+      return nil
+    default:
+      break
+    }
+    let token: String
+    switch key.keyCode {
+    case .keyboardEscape: token = "esc"
+    case .keyboardReturnOrEnter, .keyboardKeypadEnter: token = "enter"
+    case .keyboardTab: token = "tab"
+    case .keyboardSpacebar: token = "space"
+    case .keyboardDeleteOrBackspace: token = "backspace"
+    case .keyboardDeleteForward: token = "delete"
+    case .keyboardUpArrow: token = "arrowup"
+    case .keyboardDownArrow: token = "arrowdown"
+    case .keyboardLeftArrow: token = "arrowleft"
+    case .keyboardRightArrow: token = "arrowright"
+    case .keyboardHome: token = "home"
+    case .keyboardEnd: token = "end"
+    case .keyboardPageUp: token = "pageup"
+    case .keyboardPageDown: token = "pagedown"
+    case .keyboardF1: token = "f1"
+    case .keyboardF2: token = "f2"
+    case .keyboardF3: token = "f3"
+    case .keyboardF4: token = "f4"
+    case .keyboardF5: token = "f5"
+    case .keyboardF6: token = "f6"
+    case .keyboardF7: token = "f7"
+    case .keyboardF8: token = "f8"
+    case .keyboardF9: token = "f9"
+    case .keyboardF10: token = "f10"
+    case .keyboardF11: token = "f11"
+    case .keyboardF12: token = "f12"
+    default:
+      let chars = key.charactersIgnoringModifiers.lowercased()
+      guard chars.count == 1 else { return nil }
+      token = chars == " " ? "space" : chars
+    }
+    var parts: [String] = []
+    let flags = key.modifierFlags
+    if flags.contains(.command) { parts.append("mod") }
+    if flags.contains(.control) { parts.append("ctrl") }
+    if flags.contains(.alternate) { parts.append("alt") }
+    if flags.contains(.shift) { parts.append("shift") }
+    parts.append(token)
+    return parts.joined(separator: "+")
   }
 
   private func observe(_ event: UIPressesEvent) {
@@ -216,7 +389,9 @@ final class T3JumpModifierMonitor {
 extension UIApplication {
   /// Swapped with `sendEvent(_:)`, so this call runs the original.
   @objc fileprivate func t3JumpModifierSendEvent(_ event: UIEvent) {
+    if let presses = event as? UIPressesEvent, T3JumpModifierMonitor.observe(presses) {
+      return
+    }
     t3JumpModifierSendEvent(event)
-    if let presses = event as? UIPressesEvent { T3JumpModifierMonitor.observe(presses) }
   }
 }

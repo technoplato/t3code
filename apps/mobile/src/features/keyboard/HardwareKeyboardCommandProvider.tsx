@@ -1,7 +1,9 @@
+import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { msg, useMessages } from "gt-react-native";
-import { Platform } from "react-native";
+import { buildMobileCustomShortcutOverrides } from "@t3tools/client-runtime/keybinding-rebind";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import { mergeWithDefaultKeybindings } from "@t3tools/shared/keybindings";
+import { msg, useMessages } from "gt-react-native";
 import {
   createContext,
   use,
@@ -15,6 +17,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { Platform } from "react-native";
 import { copyThreadReference } from "../../lib/copyThreadReference";
 
 import {
@@ -23,6 +26,7 @@ import {
 } from "../layout/workspace/workspace-selection-store";
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
 import { useQuietThreadShell } from "../../state/entities";
+import { environmentPresentations } from "../../state/presentation";
 import { openNewWindow, supportsMultipleWindows } from "../../native/multiWindow";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { GitActionProgress } from "../../state/use-vcs-action-state";
@@ -239,9 +243,20 @@ export function HardwareKeyboardCommandProvider({
     [closePalette, customSnoozeThread, onCommand, paletteOpen, pathname, snoozeThread],
   );
 
+  const serverConfigs = useAtomValue(environmentPresentations.serverConfigsAtom);
+  const customBindingsJson = useMemo(() => {
+    const primaryConfig = serverConfigs.values().next().value;
+    const merged = mergeWithDefaultKeybindings(primaryConfig?.keybindings ?? []);
+    return JSON.stringify(buildMobileCustomShortcutOverrides(merged));
+  }, [serverConfigs]);
+
   return (
     <CommandPaletteContext value={palette}>
-      <T3KeyboardCommands enabledCommands={enabledCommands} onCommand={onCommand}>
+      <T3KeyboardCommands
+        enabledCommands={enabledCommands}
+        customBindingsJson={customBindingsJson}
+        onCommand={onCommand}
+      >
         {children}
       </T3KeyboardCommands>
       <GitActionProgressOverlay progress={copyFeedback} onDismiss={dismissCopyFeedback} />

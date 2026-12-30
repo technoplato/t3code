@@ -48,6 +48,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   AuthFilesystemReadScope,
 } from "@t3tools/contracts/auth";
@@ -181,7 +182,20 @@ import {
   useThreadHasSubagents,
   waitForProject,
 } from "../state/entities";
+import {
+  IDLE_KEYBINDING_REBIND_STATE,
+  cancelKeybindingRebind,
+  receiveCapturedShortcut,
+  resetCurrentRebindTarget,
+  resolveConflictWithRebind,
+  resolveConflictWithRemove,
+  startKeybindingCapture,
+  unbindCurrentRebindTarget,
+  type KeybindingMutationOp,
+  type KeybindingRebindState,
+} from "@t3tools/client-runtime/keybinding-rebind";
 import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
+import { canOpenThreadInNewWindow, openNewAppWindow } from "../lib/openThreadInNewWindow";
 import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import {
   resolveThreadActionProjectRef,
@@ -206,6 +220,7 @@ import { resolvePastedPath } from "@t3tools/shared/path";
 import {
   closeCommandPaletteWithoutReturnFocus,
   getCommandPaletteReturnFocus,
+  registerCommandPaletteRebindHandler,
   useCommandPalettePopupMount,
   useCommandPaletteStore,
 } from "../commandPaletteStore";
@@ -243,6 +258,7 @@ import {
   buildCommandPaletteRows,
   enumerateCommandPaletteItems,
   findHighlightedCommandPaletteItem,
+  isRebindableCommandPaletteItem,
   type CommandPaletteActionItem,
   type CommandPaletteOpenIntent,
   type CommandPaletteProject,
@@ -270,6 +286,11 @@ import {
 } from "./CommandPalette.logic";
 import { resolveEnvironmentOptionLabel } from "./BranchToolbar.logic";
 import { CommandPaletteContent, type PendingInputSelection } from "./CommandPaletteContent";
+import {
+  CommandPaletteKeybindingRebindPanel,
+  CommandPaletteRebindFooterHint,
+} from "./CommandPaletteKeybindingRebind";
+import { commandLabel } from "./settings/KeybindingsSettings.logic";
 import {
   selectCommandPaletteClientSettings,
   useEnvironmentLookups,
@@ -578,6 +599,37 @@ function OpenCommandPaletteDialog(props: {
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
+  const upsertKeybinding = useAtomCommand(serverEnvironment.upsertKeybinding, {
+    reportFailure: false,
+  });
+  const removeKeybinding = useAtomCommand(serverEnvironment.removeKeybinding, {
+    reportFailure: false,
+  });
+  const [rebindState, setRebindState] = useState<KeybindingRebindState>(
+    IDLE_KEYBINDING_REBIND_STATE,
+  );
+  const [isSavingRebind, setIsSavingRebind] = useState(false);
+  const [rebindNotice, setRebindNotice] = useState<string | null>(null);
+  const rebindNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showRebindNotice = (notice: string) => {
+    setRebindNotice(notice);
+    if (rebindNoticeTimerRef.current !== null) {
+      clearTimeout(rebindNoticeTimerRef.current);
+    }
+    rebindNoticeTimerRef.current = setTimeout(() => {
+      rebindNoticeTimerRef.current = null;
+      setRebindNotice(null);
+    }, 2500);
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the temporary rebind hint timer on unmount
+  useEffect(
+    () => () => {
+      if (rebindNoticeTimerRef.current !== null) {
+        clearTimeout(rebindNoticeTimerRef.current);
+      }
+    },
+    [],
+  );
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
@@ -1812,6 +1864,18 @@ function OpenCommandPaletteDialog(props: {
       icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "chat.newWithoutProject",
       run: () => startScratchThread(scratchTargetEnvironmentId),
+    });
+  }
+
+  if (canOpenThreadInNewWindow()) {
+    actionItems.push({
+      kind: "action",
+      value: "action:new-window",
+      searchTerms: ["new window", "window", "open", "workspace"],
+      title: gt`New window`,
+      icon: <AppWindowIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "window.new",
+      run: () => openNewAppWindow(),
     });
   }
 
@@ -3631,7 +3695,114 @@ function OpenCommandPaletteDialog(props: {
           : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
             getCommandPaletteInputPlaceholder(paletteMode, messages));
   const isSubmenu = paletteMode === "submenu" || paletteMode === "submenu-browse";
+  const isSpecialFlow =
+    renameThreadFlow !== null ||
+    newProjectFlow !== null ||
+    addProjectCloneFlow !== null ||
+    workspaceFolder !== null ||
+    isBrowsing;
+  const connectedEnvironments = environments.filter(
+    (environment) => environment.connection.phase === "connected",
+  );
+  const canWriteKeybindings =
+    connectedEnvironments.length > 0 &&
+    connectedEnvironments.every((target) =>
+      readEnvironmentScope(target.environmentId, AuthSettingsWriteScope),
+    );
+  const applyKeybindingOps = async (
+    ops: ReadonlyArray<KeybindingMutationOp>,
+    successTitle?: string,
+  ): Promise<boolean> => {
+    if (ops.length === 0) return true;
+    const writableTargets = environments.filter(
+      (environment) =>
+        environment.connection.phase === "connected" &&
+        readEnvironmentScope(environment.environmentId, AuthSettingsWriteScope),
+    );
+    if (writableTargets.length === 0) {
+      showRebindNotice(gt`This connection can view keybindings but cannot change them.`);
+      return false;
+    }
+    setIsSavingRebind(true);
+    let failedError: unknown = null;
+    for (const op of ops) {
+      const results = await Promise.all(
+        writableTargets.map((target) =>
+          op.kind === "upsert"
+            ? upsertKeybinding({ environmentId: target.environmentId, input: op.input })
+            : removeKeybinding({ environmentId: target.environmentId, input: op.input }),
+        ),
+      );
+      const failure = results.find((result) => result._tag === "Failure");
+      if (failure && !isAtomCommandInterrupted(failure)) {
+        failedError = squashAtomCommandFailure(failure);
+        break;
+      }
+    }
+    setIsSavingRebind(false);
+    if (failedError !== null) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Unable to save keybinding`,
+          description:
+            failedError instanceof Error
+              ? (thrownErrorMessage(failedError, messages) ?? failedError.message)
+              : gt`The keybinding was not saved.`,
+        }),
+      );
+      return false;
+    }
+    if (successTitle) {
+      toastManager.add({
+        id: "command-palette-keybinding-saved",
+        title: successTitle,
+        timeout: 2000,
+      });
+    }
+    return true;
+  };
+
+  const startRebindHighlightedItem = useStableCallback(() => {
+    if (rebindState.phase !== "idle") return;
+    if (isSpecialFlow) {
+      showRebindNotice(gt`Select a command to change its shortcut.`);
+      return;
+    }
+    const highlightedItem = findActiveItem(highlight.getState().value);
+    if (!isRebindableCommandPaletteItem(highlightedItem)) {
+      showRebindNotice(gt`Select a command to change its shortcut.`);
+      return;
+    }
+    if (!canWriteKeybindings) {
+      showRebindNotice(gt`This connection can view keybindings but cannot change them.`);
+      return;
+    }
+    setRebindNotice(null);
+    const title =
+      highlightedItem.searchTitle ??
+      (typeof highlightedItem.title === "string"
+        ? highlightedItem.title
+        : commandLabel(highlightedItem.shortcutCommand, messages));
+    setRebindState(
+      startKeybindingCapture(keybindings, {
+        command: highlightedItem.shortcutCommand,
+        title,
+      }),
+    );
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this palette mount as the target for a second Cmd+K press so it enters rebind mode instead of closing
+  useEffect(() => {
+    registerCommandPaletteRebindHandler(startRebindHighlightedItem);
+    return () => registerCommandPaletteRebindHandler(null);
+  }, [startRebindHighlightedItem]);
+
   const handleSubmenuEscape = useStableCallback((): boolean => {
+    if (rebindState.phase !== "idle") {
+      setRebindState((current) => cancelKeybindingRebind(current));
+      return true;
+    }
     if (!isSubmenu) return false;
     popView();
     return true;
@@ -3755,6 +3926,15 @@ function OpenCommandPaletteDialog(props: {
       platform: navigator.platform,
       context: { modelPickerOpen: false, editableFocus: true },
     });
+    if (command === "commandPalette.toggle") {
+      (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        startRebindHighlightedItem();
+      }
+      return;
+    }
     if (command === "thread.pin") {
       const highlightedItem = findActiveItem(highlightedItemValue);
       if (highlightedItem?.kind === "action" && highlightedItem.pin) {
@@ -4223,6 +4403,78 @@ function OpenCommandPaletteDialog(props: {
     </span>
   ) : null;
 
+  if (rebindState.phase !== "idle") {
+    return (
+      <CommandPaletteKeybindingRebindPanel
+        state={rebindState}
+        keybindings={keybindings}
+        isSaving={isSavingRebind}
+        onCaptureKey={(key) => {
+          const transition = receiveCapturedShortcut(rebindState, keybindings, {
+            key,
+            platform: navigator.platform,
+          });
+          if (transition.ops.length === 0) {
+            setRebindState(transition.state);
+            return;
+          }
+          void (async () => {
+            const saved = await applyKeybindingOps(
+              transition.ops,
+              gt`Shortcut updated for ${{ command: rebindState.target.title }}`,
+            );
+            if (saved) setRebindState(transition.state);
+          })();
+        }}
+        onRemoveShortcut={() => {
+          const transition = unbindCurrentRebindTarget(rebindState, keybindings);
+          void (async () => {
+            const saved = await applyKeybindingOps(
+              transition.ops,
+              gt`Shortcut removed for ${{ command: rebindState.target.title }}`,
+            );
+            if (saved) setRebindState(transition.state);
+          })();
+        }}
+        onResetToDefault={() => {
+          const transition = resetCurrentRebindTarget(rebindState, keybindings);
+          void (async () => {
+            const saved = await applyKeybindingOps(
+              transition.ops,
+              gt`Shortcut reset for ${{ command: rebindState.target.title }}`,
+            );
+            if (saved) setRebindState(transition.state);
+          })();
+        }}
+        onResolveWithRebind={() => {
+          const transition = resolveConflictWithRebind(rebindState, keybindings, (cmd) =>
+            commandLabel(cmd, messages),
+          );
+          void (async () => {
+            const saved = await applyKeybindingOps(
+              transition.ops,
+              gt`Shortcut updated for ${{ command: rebindState.target.title }}`,
+            );
+            if (saved) setRebindState(transition.state);
+          })();
+        }}
+        onResolveWithRemove={() => {
+          const transition = resolveConflictWithRemove(rebindState, keybindings);
+          void (async () => {
+            const saved = await applyKeybindingOps(
+              transition.ops,
+              gt`Shortcut updated for ${{ command: rebindState.target.title }}`,
+            );
+            if (saved) setRebindState(transition.state);
+          })();
+        }}
+        onCancel={() => {
+          setRebindState((current) => cancelKeybindingRebind(current));
+        }}
+      />
+    );
+  }
+
   return (
     <CommandPaletteContent
       key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${renameThreadFlow ? "rename-thread" : newProjectFlow ? "new-project" : (addProjectCloneFlow?.step ?? "none")}`}
@@ -4230,15 +4482,28 @@ function OpenCommandPaletteDialog(props: {
       autoHighlight={autoHighlightsFirstRow ? "always" : false}
       footerActionLabel={footerActionLabel}
       footerHints={
-        canOpenHighlightInNewWindow ? (
-          <KbdGroup>
-            <Kbd>{submitModifierLabel}</Kbd>
-            <Kbd>Enter</Kbd>
-            <span>
-              <T>New window</T>
+        <>
+          {canOpenHighlightInNewWindow ? (
+            <KbdGroup>
+              <Kbd>{submitModifierLabel}</Kbd>
+              <Kbd>Enter</Kbd>
+              <span>
+                <T>New window</T>
+              </span>
+            </KbdGroup>
+          ) : null}
+          <CommandPaletteRebindFooterHint
+            highlight={highlight}
+            findActiveItem={findActiveItem}
+            keybindings={keybindings}
+            enabled={canWriteKeybindings && !isSpecialFlow}
+          />
+          {rebindNotice ? (
+            <span role="status" className="text-xs text-muted-foreground">
+              {rebindNotice}
             </span>
-          </KbdGroup>
-        ) : null
+          ) : null}
+        </>
       }
       footerTrailing={footerTrailing}
       inputAccessory={inputAccessory}

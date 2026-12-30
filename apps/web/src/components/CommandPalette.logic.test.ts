@@ -7,7 +7,9 @@ import {
   buildNestedSearchItems,
   buildProjectActionItems,
   buildThreadActionItems,
+  enumerateCommandPaletteItems,
   filterCommandPaletteGroups,
+  isRebindableCommandPaletteItem,
   reduceCommandPaletteUiState,
   resolveAddProjectEntry,
   createCommandPaletteSearchState,
@@ -33,6 +35,36 @@ describe("reduceCommandPaletteUiState", () => {
       openIntent: { kind: "add-project" },
       session: 3,
     });
+  });
+});
+
+describe("isRebindableCommandPaletteItem", () => {
+  it("allows action shortcuts and rejects positional thread jump badges", () => {
+    const [enumeratedThread] = enumerateCommandPaletteItems([
+      {
+        kind: "action",
+        value: "thread:local:t1",
+        threadRef: { environmentId: LOCAL_ENVIRONMENT_ID, threadId: ThreadId.make("t1") },
+        title: "Recent thread",
+        searchTerms: ["Recent thread"],
+        icon: null,
+        run: async () => undefined,
+      },
+    ]);
+    expect(enumeratedThread?.shortcutCommand).toBe("thread.jump.1");
+    expect(isRebindableCommandPaletteItem(enumeratedThread ?? null)).toBe(false);
+
+    expect(
+      isRebindableCommandPaletteItem({
+        kind: "action",
+        value: "action:new-window",
+        title: "New window",
+        searchTerms: ["new window"],
+        icon: null,
+        shortcutCommand: "window.new",
+        run: async () => undefined,
+      }),
+    ).toBe(true);
   });
 });
 

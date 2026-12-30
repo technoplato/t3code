@@ -122,6 +122,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "chat.jumpToLastRead",
   "chat.returnToOrigin",
   "chat.scrollToEnd",
+  "window.new",
   "editor.openFavorite",
   "usage.cost",
   "usage.tokens",

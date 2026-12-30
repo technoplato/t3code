@@ -332,7 +332,7 @@ export const make = Effect.gen(function* () {
         submenu: [
           {
             label: m(msg("New Window")),
-            accelerator: "CmdOrCtrl+Alt+N",
+            accelerator: "CmdOrCtrl+Shift+N",
             click: newWindowClick,
           },
           { type: "separator" as const },

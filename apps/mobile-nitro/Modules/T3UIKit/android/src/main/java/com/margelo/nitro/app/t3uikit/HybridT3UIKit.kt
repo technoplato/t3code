@@ -1478,6 +1478,38 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     hardwareCommandCallback = onCommand
   }
 
+  override fun setHardwareKeyboardCustomBindings(bindingsJson: String) {
+    val parsed = mutableMapOf<String, CustomHardwareShortcut>()
+    runCatching {
+      val array = org.json.JSONArray(bindingsJson)
+      for (i in 0 until array.length()) {
+        val obj = array.optJSONObject(i) ?: continue
+        val command = obj.optString("command")
+        if (command.isEmpty()) continue
+        parsed[command] =
+          CustomHardwareShortcut(
+            command = command,
+            key = obj.optString("key").lowercase(),
+            meta = obj.optBoolean("meta", false),
+            ctrl = obj.optBoolean("ctrl", false),
+            alt = obj.optBoolean("alt", false),
+            shift = obj.optBoolean("shift", false),
+            mod = obj.optBoolean("mod", false),
+          )
+      }
+    }
+    customHardwareBindings = parsed
+  }
+
+  override fun setHardwareKeyboardCapture(
+    active: Boolean,
+    onCapturedShortcut: Callback<(shortcut: String) -> Unit>?,
+  ) {
+    hardwareCaptureActive = active
+    hardwareCaptureCallback = if (active) onCapturedShortcut else null
+    if (active) releaseJumpModifier()
+  }
+
   // Like apps/mobile's dictation pill: 16 dp above a composer's height over the navigation bar, or
   // above the tab bar and compose button where they reach higher.
   private fun voicePillBottom(decor: View, dp: (Int) -> Int): Int {
@@ -1735,14 +1767,38 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     private var fabLifter: Snackbar? = null
     private var activeSheet: BottomSheetDialog? = null
     private var voicePillView: LinearLayout? = null
+    private data class CustomHardwareShortcut(
+      val command: String,
+      val key: String,
+      val meta: Boolean,
+      val ctrl: Boolean,
+      val alt: Boolean,
+      val shift: Boolean,
+      val mod: Boolean,
+    )
+
     private var enabledHardwareCommands: Set<String> = emptySet()
+    private var customHardwareBindings: Map<String, CustomHardwareShortcut> = emptyMap()
     private var hardwareCommandCallback: Callback<(command: String) -> Unit>? = null
+    private var hardwareCaptureActive: Boolean = false
+    private var hardwareCaptureCallback: Callback<(shortcut: String) -> Unit>? = null
     var composeTabCallback: Callback<() -> Unit>? = null
       private set
 
     private var jumpModifierReported = false
 
     fun handleHardwareKeyEvent(event: KeyEvent): Boolean {
+      if (hardwareCaptureActive) {
+        if (event.keyCode in CAPTURE_MODIFIER_KEYS) return false
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+          val shortcut = canonicalShortcutFor(event)
+          if (shortcut != null) {
+            hardwareCaptureCallback?.callAndForget(shortcut)
+            return true
+          }
+        }
+        return event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP
+      }
       trackJumpModifier(event)
       if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return false
       val callback = hardwareCommandCallback ?: return false
@@ -1798,7 +1854,99 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
       return !edit.text.isNullOrEmpty()
     }
 
+    private val CAPTURE_MODIFIER_KEYS = setOf(
+      KeyEvent.KEYCODE_CTRL_LEFT,
+      KeyEvent.KEYCODE_CTRL_RIGHT,
+      KeyEvent.KEYCODE_META_LEFT,
+      KeyEvent.KEYCODE_META_RIGHT,
+      KeyEvent.KEYCODE_SHIFT_LEFT,
+      KeyEvent.KEYCODE_SHIFT_RIGHT,
+      KeyEvent.KEYCODE_ALT_LEFT,
+      KeyEvent.KEYCODE_ALT_RIGHT,
+      KeyEvent.KEYCODE_CAPS_LOCK,
+    )
+
+    private fun hardwareKeyTokenFor(event: KeyEvent): String? =
+      when (event.keyCode) {
+        KeyEvent.KEYCODE_ESCAPE -> "esc"
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "enter"
+        KeyEvent.KEYCODE_TAB -> "tab"
+        KeyEvent.KEYCODE_SPACE -> "space"
+        KeyEvent.KEYCODE_DEL -> "backspace"
+        KeyEvent.KEYCODE_FORWARD_DEL -> "delete"
+        KeyEvent.KEYCODE_DPAD_UP -> "arrowup"
+        KeyEvent.KEYCODE_DPAD_DOWN -> "arrowdown"
+        KeyEvent.KEYCODE_DPAD_LEFT -> "arrowleft"
+        KeyEvent.KEYCODE_DPAD_RIGHT -> "arrowright"
+        KeyEvent.KEYCODE_MOVE_HOME -> "home"
+        KeyEvent.KEYCODE_MOVE_END -> "end"
+        KeyEvent.KEYCODE_PAGE_UP -> "pageup"
+        KeyEvent.KEYCODE_PAGE_DOWN -> "pagedown"
+        KeyEvent.KEYCODE_LEFT_BRACKET -> "["
+        KeyEvent.KEYCODE_RIGHT_BRACKET -> "]"
+        KeyEvent.KEYCODE_BACKSLASH -> "\\"
+        KeyEvent.KEYCODE_SEMICOLON -> ";"
+        KeyEvent.KEYCODE_APOSTROPHE -> "'"
+        KeyEvent.KEYCODE_COMMA -> ","
+        KeyEvent.KEYCODE_PERIOD -> "."
+        KeyEvent.KEYCODE_SLASH -> "/"
+        KeyEvent.KEYCODE_MINUS -> "-"
+        KeyEvent.KEYCODE_EQUALS -> "="
+        KeyEvent.KEYCODE_GRAVE -> "`"
+        in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z ->
+          ('a' + (event.keyCode - KeyEvent.KEYCODE_A)).toString()
+        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 ->
+          ('0' + (event.keyCode - KeyEvent.KEYCODE_0)).toString()
+        in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 ->
+          "f${event.keyCode - KeyEvent.KEYCODE_F1 + 1}"
+        else -> null
+      }
+
+    private fun canonicalShortcutFor(event: KeyEvent): String? {
+      val token = hardwareKeyTokenFor(event) ?: return null
+      val parts = mutableListOf<String>()
+      if (event.isCtrlPressed) parts.add("mod")
+      if (event.isMetaPressed) parts.add("meta")
+      if (event.isAltPressed) parts.add("alt")
+      if (event.isShiftPressed) parts.add("shift")
+      parts.add(token)
+      return parts.joinToString("+")
+    }
+
+    private fun matchesCustomShortcut(event: KeyEvent, binding: CustomHardwareShortcut): Boolean {
+      if (binding.key.isEmpty()) return false
+      val token = hardwareKeyTokenFor(event) ?: return false
+      if (token != binding.key) return false
+      val expectsCtrl = binding.ctrl || binding.mod
+      val expectsMeta = binding.meta
+      val primaryMatches =
+        if (binding.mod && !binding.ctrl && !binding.meta) {
+          event.isCtrlPressed || event.isMetaPressed
+        } else {
+          event.isCtrlPressed == expectsCtrl && event.isMetaPressed == expectsMeta
+        }
+      if (!primaryMatches) return false
+      return event.isAltPressed == binding.alt && event.isShiftPressed == binding.shift
+    }
+
     private fun hardwareCommandFor(event: KeyEvent): String? {
+      for ((command, binding) in customHardwareBindings) {
+        if (!enabledHardwareCommands.contains(command)) continue
+        if (matchesCustomShortcut(event, binding)) {
+          if ((command == "previousMessage" || command == "nextMessage") && activeEditTextHasNonEmptyText()) {
+            return null
+          }
+          return command
+        }
+      }
+      val defaultCommand = defaultHardwareCommandFor(event)
+      if (defaultCommand != null && customHardwareBindings.containsKey(defaultCommand)) {
+        return null
+      }
+      return defaultCommand
+    }
+
+    private fun defaultHardwareCommandFor(event: KeyEvent): String? {
       if (!event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed && !event.isShiftPressed) {
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
           val focused =
@@ -1826,6 +1974,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
       if (!primaryMod) return null
       if (event.isShiftPressed) {
         return when (event.keyCode) {
+          KeyEvent.KEYCODE_N -> "newWindow"
           KeyEvent.KEYCODE_F -> "files"
           KeyEvent.KEYCODE_T -> "terminal"
           KeyEvent.KEYCODE_R -> "review"

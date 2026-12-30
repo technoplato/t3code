@@ -1,0 +1,357 @@
+import { describe, expect, it } from "vite-plus/test";
+import {
+  DEFAULT_KEYBINDINGS,
+  compileResolvedKeybindingsConfig,
+  mergeWithDefaultKeybindings,
+} from "@t3tools/shared/keybindings";
+
+import {
+  IDLE_KEYBINDING_REBIND_STATE,
+  buildMobileCustomShortcutOverrides,
+  cancelKeybindingRebind,
+  findConflictingBindings,
+  mobilePaletteKeyToKeybindingCommand,
+  mobileShortcutLabelForPaletteItem,
+  planAssignKeybinding,
+  planResetKeybindingToDefault,
+  planResolveConflictsRebind,
+  planResolveConflictsRemove,
+  planUnbindKeybinding,
+  receiveCapturedShortcut,
+  resetCurrentRebindTarget,
+  resolveConflictWithRebind,
+  resolveConflictWithRemove,
+  startKeybindingCapture,
+  unbindCurrentRebindTarget,
+  whenClausesOverlap,
+} from "./keybindingRebind.ts";
+
+describe("whenClausesOverlap", () => {
+  it("distinguishes mutually exclusive contexts from overlapping ones", () => {
+    expect(whenClausesOverlap("terminalFocus", "!terminalFocus")).toBe(false);
+    expect(whenClausesOverlap("previewFocus", "!terminalFocus && !previewFocus")).toBe(false);
+    expect(whenClausesOverlap("!terminalFocus", "!terminalFocus && !previewFocus")).toBe(true);
+    expect(whenClausesOverlap("", "!terminalFocus")).toBe(true);
+    expect(whenClausesOverlap("false", "")).toBe(false);
+    expect(whenClausesOverlap("usagePageOpen && isMac", "usagePageOpen && !isMac")).toBe(false);
+  });
+});
+
+describe("planUnbindKeybinding", () => {
+  it("emits a tombstone upsert when unbinding the last active rule for a command with defaults", () => {
+    const custom = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([{ key: "mod+g", command: "terminal.toggle" }]),
+    );
+    const rule = custom.find((entry) => entry.command === "terminal.toggle")!;
+    expect(planUnbindKeybinding(custom, rule)).toEqual({
+      kind: "upsert",
+      input: {
+        command: "terminal.toggle",
+        key: "mod+j",
+        when: "false",
+        replace: {
+          command: "terminal.toggle",
+          key: "mod+g",
+        },
+      },
+    });
+  });
+
+  it("emits remove when a command has another active rule and target is custom", () => {
+    const custom = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([
+        { key: "mod+j", command: "terminal.toggle" },
+        { key: "f8", command: "terminal.toggle" },
+      ]),
+    );
+    const extra = custom.find(
+      (entry) => entry.command === "terminal.toggle" && entry.shortcut.key === "f8",
+    )!;
+    expect(planUnbindKeybinding(custom, extra)).toEqual({
+      kind: "remove",
+      input: {
+        command: "terminal.toggle",
+        key: "f8",
+      },
+    });
+  });
+
+  it("emits remove when a command has no default binding", () => {
+    const custom = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([{ key: "mod+alt+p", command: "thread.popout" }]),
+    );
+    const rule = custom.find((entry) => entry.command === "thread.popout")!;
+    expect(planUnbindKeybinding(custom, rule)).toEqual({
+      kind: "remove",
+      input: {
+        command: "thread.popout",
+        key: "mod+alt+p",
+      },
+    });
+  });
+});
+
+describe("planAssignKeybinding and planResetKeybindingToDefault", () => {
+  it("restores defaultWhen when rebinding an unassigned tombstone", () => {
+    const keybindings = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([
+        { key: "mod+shift+s", command: "thread.settle", when: "false" },
+      ]),
+    );
+    expect(
+      planAssignKeybinding(keybindings, {
+        command: "thread.settle",
+        key: "mod+alt+s",
+      }),
+    ).toEqual({
+      kind: "upsert",
+      input: {
+        command: "thread.settle",
+        key: "mod+alt+s",
+        when: "!terminalFocus",
+        replace: {
+          command: "thread.settle",
+          key: "mod+shift+s",
+          when: "false",
+        },
+      },
+    });
+  });
+
+  it("resets a customized command back to its default key and when", () => {
+    const keybindings = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([
+        { key: "mod+alt+s", command: "thread.settle", when: "!terminalFocus" },
+      ]),
+    );
+    expect(planResetKeybindingToDefault(keybindings, "thread.settle")).toEqual({
+      kind: "upsert",
+      input: {
+        command: "thread.settle",
+        key: "mod+shift+s",
+        when: "!terminalFocus",
+        replace: {
+          command: "thread.settle",
+          key: "mod+alt+s",
+          when: "!terminalFocus",
+        },
+      },
+    });
+  });
+});
+
+describe("findConflictingBindings and conflict resolution state machine", () => {
+  const defaults = compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS);
+
+  it("ignores tombstones and self-rebinding, and detects overlapping conflicts", () => {
+    const withTombstone = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([
+        { key: "mod+j", command: "terminal.toggle", when: "false" },
+      ]),
+    );
+    expect(
+      findConflictingBindings(withTombstone, {
+        command: "sidebar.toggle",
+        key: "mod+j",
+        platform: "MacIntel",
+      }),
+    ).toEqual([]);
+
+    expect(
+      findConflictingBindings(defaults, {
+        command: "sidebar.toggle",
+        key: "mod+b",
+        platform: "MacIntel",
+      }),
+    ).toEqual([]);
+
+    const conflicts = findConflictingBindings(defaults, {
+      command: "sidebar.toggle",
+      key: "mod+j",
+      platform: "MacIntel",
+    });
+    expect(conflicts.map((entry) => entry.command)).toEqual(["terminal.toggle"]);
+  });
+
+  it("runs capture -> resolvingConflict -> remove conflicting shortcut cleanly", () => {
+    const capturing = startKeybindingCapture(defaults, {
+      command: "sidebar.toggle",
+      title: "Sidebar: Toggle",
+    });
+    const collided = receiveCapturedShortcut(capturing, defaults, {
+      key: "mod+j",
+      platform: "MacIntel",
+    });
+    expect(collided.ops).toEqual([]);
+    expect(collided.state.phase).toBe("resolvingConflict");
+    if (collided.state.phase !== "resolvingConflict") return;
+    expect(collided.state.conflicts.map((c) => c.command)).toEqual(["terminal.toggle"]);
+
+    const resolved = resolveConflictWithRemove(collided.state, defaults);
+    expect(resolved.state).toEqual(IDLE_KEYBINDING_REBIND_STATE);
+    expect(resolved.ops).toEqual([
+      {
+        kind: "upsert",
+        input: {
+          command: "terminal.toggle",
+          key: "mod+j",
+          when: "false",
+          replace: { command: "terminal.toggle", key: "mod+j" },
+        },
+      },
+      {
+        kind: "upsert",
+        input: {
+          command: "sidebar.toggle",
+          key: "mod+j",
+          replace: { command: "sidebar.toggle", key: "mod+b" },
+        },
+      },
+    ]);
+  });
+
+  it("chains sequential rebinding for multiple conflicting commands and supports cancel/skip", () => {
+    const keybindings = compileResolvedKeybindingsConfig([
+      { key: "mod+b", command: "sidebar.toggle" },
+      { key: "mod+d", command: "terminal.split", when: "terminalFocus" },
+      { key: "mod+d", command: "diff.toggle", when: "!terminalFocus" },
+    ]);
+    const capturing = startKeybindingCapture(keybindings, {
+      command: "sidebar.toggle",
+      title: "Sidebar: Toggle",
+    });
+    const collided = receiveCapturedShortcut(capturing, keybindings, {
+      key: "mod+d",
+      platform: "MacIntel",
+    });
+    expect(collided.state.phase).toBe("resolvingConflict");
+    if (collided.state.phase !== "resolvingConflict") return;
+    expect(collided.state.conflicts.map((c) => c.command)).toEqual([
+      "terminal.split",
+      "diff.toggle",
+    ]);
+
+    const step1 = resolveConflictWithRebind(collided.state, keybindings, (cmd) => cmd);
+    expect(step1.ops).toHaveLength(3);
+    expect(step1.state.phase).toBe("capturing");
+    if (step1.state.phase !== "capturing") return;
+    expect(step1.state.target.command).toBe("terminal.split");
+    expect(step1.state.target.displaced).toEqual({ index: 0, total: 2 });
+    expect(step1.state.queue).toHaveLength(1);
+
+    // Skipping the first displaced command advances to the second.
+    const step2 = cancelKeybindingRebind(step1.state);
+    expect(step2.phase).toBe("capturing");
+    if (step2.phase !== "capturing") return;
+    expect(step2.target.command).toBe("diff.toggle");
+    expect(step2.target.displaced).toEqual({ index: 1, total: 2 });
+
+    // Assigning a free key to the second finishes the flow.
+    const finished = receiveCapturedShortcut(step2, keybindings, {
+      key: "mod+alt+d",
+      platform: "MacIntel",
+    });
+    expect(finished.state).toEqual(IDLE_KEYBINDING_REBIND_STATE);
+    expect(finished.ops).toEqual([
+      {
+        kind: "upsert",
+        input: {
+          command: "diff.toggle",
+          key: "mod+alt+d",
+          when: "!terminalFocus",
+          replace: { command: "diff.toggle", key: "mod+d", when: "false" },
+        },
+      },
+    ]);
+  });
+
+  it("supports unbind and reset directly from capture state", () => {
+    const custom = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([{ key: "mod+g", command: "terminal.toggle" }]),
+    );
+    const capturing = startKeybindingCapture(custom, {
+      command: "terminal.toggle",
+      title: "Terminal: Toggle",
+    });
+    const unbound = unbindCurrentRebindTarget(capturing, custom);
+    expect(unbound.state).toEqual(IDLE_KEYBINDING_REBIND_STATE);
+    expect(unbound.ops[0]?.kind).toBe("upsert");
+
+    const reset = resetCurrentRebindTarget(capturing, custom);
+    expect(reset.state).toEqual(IDLE_KEYBINDING_REBIND_STATE);
+    expect(reset.ops).toEqual([
+      {
+        kind: "upsert",
+        input: {
+          command: "terminal.toggle",
+          key: "mod+j",
+          replace: { command: "terminal.toggle", key: "mod+g" },
+        },
+      },
+    ]);
+  });
+
+  it("exposes pure conflict resolution planners directly", () => {
+    const conflicts = findConflictingBindings(defaults, {
+      command: "sidebar.toggle",
+      key: "mod+j",
+      platform: "MacIntel",
+    });
+    expect(
+      planResolveConflictsRemove(defaults, {
+        targetCommand: "sidebar.toggle",
+        proposedKey: "mod+j",
+        conflicts,
+      }),
+    ).toHaveLength(2);
+    expect(
+      planResolveConflictsRebind(defaults, {
+        targetCommand: "sidebar.toggle",
+        proposedKey: "mod+j",
+        conflicts,
+        resolveTitle: (cmd) => cmd,
+      }).displacedTargets,
+    ).toHaveLength(1);
+  });
+});
+
+describe("mobile keybinding mapping helpers", () => {
+  it("maps mobile palette keys to canonical commands and emits custom overrides only", () => {
+    expect(mobilePaletteKeyToKeybindingCommand("newWindow")).toBe("window.new");
+    expect(mobilePaletteKeyToKeybindingCommand("newTask")).toBe("chat.new");
+    expect(mobilePaletteKeyToKeybindingCommand("unknown")).toBeNull();
+
+    const defaults = compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS);
+    expect(buildMobileCustomShortcutOverrides(defaults)).toEqual([]);
+    expect(mobileShortcutLabelForPaletteItem("newWindow", defaults, true)).toBe("⇧⌘N");
+
+    const customized = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([
+        { key: "mod+alt+w", command: "window.new" },
+        { key: "mod+b", command: "sidebar.toggle", when: "false" },
+      ]),
+    );
+    expect(buildMobileCustomShortcutOverrides(customized)).toEqual([
+      {
+        command: "newWindow",
+        key: "w",
+        meta: false,
+        ctrl: false,
+        alt: true,
+        shift: false,
+        mod: true,
+      },
+      {
+        command: "toggleSidebar",
+        key: "",
+        meta: false,
+        ctrl: false,
+        alt: false,
+        shift: false,
+        mod: false,
+      },
+    ]);
+    expect(mobileShortcutLabelForPaletteItem("newWindow", customized, true)).toBe("⌥⌘W");
+    expect(mobileShortcutLabelForPaletteItem("toggleSidebar", customized, true)).toBeNull();
+  });
+});

@@ -631,6 +631,27 @@ describe("DesktopWindow", () => {
         );
         beforeInput(event, { ...input, key: "r", isAutoRepeat: false });
         assert.isFalse(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+
+        // Cmd+Shift+N is also renderer-owned when an app window is focused, and repeats are blocked.
+        prevented = false;
+        beforeInput(event, { ...input, key: "N", shift: true, isAutoRepeat: false });
+        assert.isFalse(prevented);
+        assert.isTrue(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+
+        prevented = false;
+        beforeInput(event, { ...input, key: "N", shift: true, isAutoRepeat: true });
+        assert.isTrue(prevented);
+
+        // Active keybinding capture ignores all menu accelerators (like Cmd+R) until turned off or blurred.
+        yield* desktopWindow.setKeybindingCaptureActive(true, fakeWindow.window.webContents.id);
+        assert.isTrue(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+        beforeInput(event, { ...input, key: "r", isAutoRepeat: false });
+        assert.isTrue(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+
+        fakeWindow.windowListeners.get("blur")?.();
+        assert.isFalse(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+        beforeInput(event, { ...input, key: "r", isAutoRepeat: false });
+        assert.isFalse(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
       }).pipe(Effect.provide(layer));
     }),
   );

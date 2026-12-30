@@ -9,6 +9,17 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
+import org.json.JSONArray
+
+private data class CustomShortcutBinding(
+  val command: String,
+  val key: String,
+  val meta: Boolean,
+  val ctrl: Boolean,
+  val alt: Boolean,
+  val shift: Boolean,
+  val mod: Boolean,
+)
 
 class T3KeyboardCommandsModule : Module() {
   override fun definition() = ModuleDefinition {
@@ -18,7 +29,13 @@ class T3KeyboardCommandsModule : Module() {
       Prop("enabledCommands") { view: T3KeyboardCommandsView, commands: List<String> ->
         view.enabledCommands = commands.toSet()
       }
-      Events("onCommand")
+      Prop("customBindingsJson") { view: T3KeyboardCommandsView, json: String ->
+        view.setCustomBindingsJson(json)
+      }
+      Prop("captureNextKey") { view: T3KeyboardCommandsView, active: Boolean ->
+        view.captureNextKey = active
+      }
+      Events("onCommand", "onCapturedShortcut")
     }
   }
 }
@@ -28,14 +45,41 @@ class T3KeyboardCommandsView(
   appContext: AppContext
 ) : ExpoView(context, appContext) {
   private val onCommand by EventDispatcher()
+  private val onCapturedShortcut by EventDispatcher()
   var enabledCommands = emptySet<String>()
+  var captureNextKey = false
+  private var customBindings: Map<String, CustomShortcutBinding> = emptyMap()
   private val jumpModifier = JumpModifierTracker { held ->
+    if (captureNextKey) return@JumpModifierTracker false
     if (held && !enabledCommands.contains("thread.jump.1")) return@JumpModifierTracker false
     onCommand(mapOf("command" to if (held) "threadJumpHold" else "threadJumpRelease"))
     true
   }
 
   private var keyCapture: KeyCaptureCallback? = null
+
+  fun setCustomBindingsJson(json: String) {
+    val parsed = mutableMapOf<String, CustomShortcutBinding>()
+    runCatching {
+      val array = JSONArray(json)
+      for (i in 0 until array.length()) {
+        val obj = array.optJSONObject(i) ?: continue
+        val command = obj.optString("command")
+        if (command.isEmpty()) continue
+        parsed[command] =
+          CustomShortcutBinding(
+            command = command,
+            key = obj.optString("key").lowercase(),
+            meta = obj.optBoolean("meta", false),
+            ctrl = obj.optBoolean("ctrl", false),
+            alt = obj.optBoolean("alt", false),
+            shift = obj.optBoolean("shift", false),
+            mod = obj.optBoolean("mod", false),
+          )
+      }
+    }
+    customBindings = parsed
+  }
 
   // Keys reach views only along the focus path, and often nothing is focused, so capture them
   // where the activity's window receives them.
@@ -65,6 +109,17 @@ class T3KeyboardCommandsView(
   }
 
   private fun handleKeyEvent(event: KeyEvent): Boolean {
+    if (captureNextKey) {
+      if (event.keyCode in MODIFIER_KEYCODES) return false
+      if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+        val shortcut = canonicalShortcut(event)
+        if (shortcut != null) {
+          onCapturedShortcut(mapOf("shortcut" to shortcut))
+          return true
+        }
+      }
+      return event.action == KeyEvent.ACTION_UP || event.action == KeyEvent.ACTION_DOWN
+    }
     jumpModifier.onKeyEvent(event)
     val command = commandFor(event)?.takeIf { enabledCommands.contains(it) } ?: return false
     onCommand(mapOf("command" to command))
@@ -83,21 +138,53 @@ class T3KeyboardCommandsView(
     return !edit.text.isNullOrEmpty()
   }
 
+  private fun matchesCustomBinding(event: KeyEvent, binding: CustomShortcutBinding): Boolean {
+    if (binding.key.isEmpty()) return false
+    val keyToken = keyTokenFor(event) ?: return false
+    if (keyToken != binding.key) return false
+    val expectsCtrl = binding.ctrl || binding.mod
+    val expectsMeta = binding.meta
+    val primaryMatches =
+      if (binding.mod && !binding.ctrl && !binding.meta) {
+        event.isCtrlPressed || event.isMetaPressed
+      } else {
+        event.isCtrlPressed == expectsCtrl && event.isMetaPressed == expectsMeta
+      }
+    if (!primaryMatches) return false
+    return event.isAltPressed == binding.alt && event.isShiftPressed == binding.shift
+  }
+
   private fun commandFor(event: KeyEvent): String? {
     val pressed = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
     if (!pressed) return null
-    val primaryMod = event.isCtrlPressed || event.isMetaPressed
-    return if (!primaryMod) {
-      plainCommandFor(event)
-    } else {
-      modifiedCommandFor(event)
+    for ((command, binding) in customBindings) {
+      if (!enabledCommands.contains(command)) continue
+      if (matchesCustomBinding(event, binding)) {
+        if (command in NON_EMPTY_TEXT_GUARDED_COMMANDS && activeEditTextHasNonEmptyText()) {
+          return null
+        }
+        return command
+      }
     }
+    val primaryMod = event.isCtrlPressed || event.isMetaPressed
+    val defaultCommand =
+      if (!primaryMod) {
+        plainCommandFor(event)
+      } else {
+        modifiedCommandFor(event)
+      }
+    if (defaultCommand != null && customBindings.containsKey(defaultCommand)) {
+      return null
+    }
+    return defaultCommand
   }
 
   private fun plainCommandFor(event: KeyEvent): String? {
     val noModifiers = !event.isAltPressed && !event.isShiftPressed
+    if (!noModifiers) return null
+    PALETTE_PLAIN_COMMANDS[event.keyCode]?.let { return it }
     val outsideEditor = appContext.currentActivity?.currentFocus !is EditText
-    return if (noModifiers && outsideEditor) PLAIN_COMMANDS[event.keyCode] else null
+    return if (outsideEditor) PLAIN_COMMANDS[event.keyCode] else null
   }
 
   private fun modifiedCommandFor(event: KeyEvent): String? =
@@ -115,14 +202,35 @@ class T3KeyboardCommandsView(
     }
 
   private companion object {
+    val MODIFIER_KEYCODES =
+      setOf(
+        KeyEvent.KEYCODE_CTRL_LEFT,
+        KeyEvent.KEYCODE_CTRL_RIGHT,
+        KeyEvent.KEYCODE_META_LEFT,
+        KeyEvent.KEYCODE_META_RIGHT,
+        KeyEvent.KEYCODE_SHIFT_LEFT,
+        KeyEvent.KEYCODE_SHIFT_RIGHT,
+        KeyEvent.KEYCODE_ALT_LEFT,
+        KeyEvent.KEYCODE_ALT_RIGHT,
+        KeyEvent.KEYCODE_CAPS_LOCK,
+      )
     val NON_EMPTY_TEXT_GUARDED_COMMANDS = setOf("previousMessage", "nextMessage")
     val PLAIN_COMMANDS =
       mapOf(
         KeyEvent.KEYCODE_DPAD_LEFT to "previousImage",
         KeyEvent.KEYCODE_DPAD_RIGHT to "nextImage"
       )
+    val PALETTE_PLAIN_COMMANDS =
+      mapOf(
+        KeyEvent.KEYCODE_DPAD_DOWN to "paletteNext",
+        KeyEvent.KEYCODE_DPAD_UP to "palettePrevious",
+        KeyEvent.KEYCODE_ENTER to "paletteSubmit",
+        KeyEvent.KEYCODE_NUMPAD_ENTER to "paletteSubmit",
+        KeyEvent.KEYCODE_ESCAPE to "paletteDismiss"
+      )
     val CTRL_SHIFT_COMMANDS =
       mapOf(
+        KeyEvent.KEYCODE_N to "newWindow",
         KeyEvent.KEYCODE_C to "copyThreadReference",
         KeyEvent.KEYCODE_H to "cycleHost",
         KeyEvent.KEYCODE_U to "jumpToLastRead"
@@ -134,9 +242,57 @@ class T3KeyboardCommandsView(
       )
     val CTRL_COMMANDS =
       mapOf(
+        KeyEvent.KEYCODE_K to "commandPalette",
         KeyEvent.KEYCODE_DPAD_UP to "previousMessage",
         KeyEvent.KEYCODE_DPAD_DOWN to "nextMessage"
       )
+
+    fun keyTokenFor(event: KeyEvent): String? =
+      when (event.keyCode) {
+        KeyEvent.KEYCODE_ESCAPE -> "esc"
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "enter"
+        KeyEvent.KEYCODE_TAB -> "tab"
+        KeyEvent.KEYCODE_SPACE -> "space"
+        KeyEvent.KEYCODE_DEL -> "backspace"
+        KeyEvent.KEYCODE_FORWARD_DEL -> "delete"
+        KeyEvent.KEYCODE_DPAD_UP -> "arrowup"
+        KeyEvent.KEYCODE_DPAD_DOWN -> "arrowdown"
+        KeyEvent.KEYCODE_DPAD_LEFT -> "arrowleft"
+        KeyEvent.KEYCODE_DPAD_RIGHT -> "arrowright"
+        KeyEvent.KEYCODE_MOVE_HOME -> "home"
+        KeyEvent.KEYCODE_MOVE_END -> "end"
+        KeyEvent.KEYCODE_PAGE_UP -> "pageup"
+        KeyEvent.KEYCODE_PAGE_DOWN -> "pagedown"
+        KeyEvent.KEYCODE_LEFT_BRACKET -> "["
+        KeyEvent.KEYCODE_RIGHT_BRACKET -> "]"
+        KeyEvent.KEYCODE_BACKSLASH -> "\\"
+        KeyEvent.KEYCODE_SEMICOLON -> ";"
+        KeyEvent.KEYCODE_APOSTROPHE -> "'"
+        KeyEvent.KEYCODE_COMMA -> ","
+        KeyEvent.KEYCODE_PERIOD -> "."
+        KeyEvent.KEYCODE_SLASH -> "/"
+        KeyEvent.KEYCODE_MINUS -> "-"
+        KeyEvent.KEYCODE_EQUALS -> "="
+        KeyEvent.KEYCODE_GRAVE -> "`"
+        in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z ->
+          ('a' + (event.keyCode - KeyEvent.KEYCODE_A)).toString()
+        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 ->
+          ('0' + (event.keyCode - KeyEvent.KEYCODE_0)).toString()
+        in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 ->
+          "f${event.keyCode - KeyEvent.KEYCODE_F1 + 1}"
+        else -> null
+      }
+
+    fun canonicalShortcut(event: KeyEvent): String? {
+      val token = keyTokenFor(event) ?: return null
+      val parts = mutableListOf<String>()
+      if (event.isCtrlPressed) parts.add("mod")
+      if (event.isMetaPressed) parts.add("meta")
+      if (event.isAltPressed) parts.add("alt")
+      if (event.isShiftPressed) parts.add("shift")
+      parts.add(token)
+      return parts.joinToString("+")
+    }
   }
 }
 

@@ -1212,6 +1212,8 @@ export interface DesktopBridge {
   revealWindow: () => Promise<void>;
   /** Open a new desktop window, optionally starting at an in-app route path. */
   openWindow?: (options?: { readonly path?: string }) => Promise<void>;
+  /** Ignore native Electron menu accelerators while the renderer is capturing a shortcut. */
+  setKeybindingCaptureActive?: (active: boolean) => Promise<void>;
   /**
    * A thread pop-out is an empty window this page draws into. The main process refuses
    * `window.open`, so this lets the next `window.open("about:blank", name)` through.

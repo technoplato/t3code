@@ -15,8 +15,31 @@ import {
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts/keybindings";
+import {
+  IDLE_KEYBINDING_REBIND_STATE,
+  buildMobileCustomShortcutOverrides,
+  cancelKeybindingRebind,
+  defaultRulesForCommand,
+  formatShortcutForDisplay,
+  isCommandCustomized,
+  isTombstoneKeybindingRule,
+  mobilePaletteKeyToKeybindingCommand,
+  mobileShortcutLabelForPaletteItem,
+  receiveCapturedShortcut,
+  resetCurrentRebindTarget,
+  resolveConflictWithRebind,
+  resolveConflictWithRemove,
+  startKeybindingCapture,
+  unbindCurrentRebindTarget,
+  type KeybindingMutationOp,
+  type KeybindingRebindState,
+} from "@t3tools/client-runtime/keybinding-rebind";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import {
+  THREAD_JUMP_KEYBINDING_COMMANDS,
+  type ResolvedKeybindingsConfig,
+} from "@t3tools/contracts/keybindings";
+import { mergeWithDefaultKeybindings } from "@t3tools/shared/keybindings";
 import {
   foldSearchQuery,
   isMessageWordMatch,
@@ -168,6 +191,7 @@ function PaletteRow(props: {
   readonly item: CommandPaletteResult;
   readonly index: number;
   readonly selected: boolean;
+  readonly shortcutLabel: string | null;
   readonly searchMatch?: EnvironmentThreadSearchMatch;
   readonly searchQuery: string;
   readonly onSelect: () => void;
@@ -293,11 +317,17 @@ function PaletteRow(props: {
             }
           />
         ) : null}
-        {props.index < 9 ? (
+        {props.shortcutLabel ? (
+          <NativeText
+            className={cn("shrink-0 text-right text-sm tabular-nums", mutedForegroundClassName)}
+          >
+            {props.shortcutLabel}
+          </NativeText>
+        ) : props.index < 9 ? (
           <NativeText
             className={cn("w-8 shrink-0 text-right text-sm tabular-nums", mutedForegroundClassName)}
           >
-            ⌘{props.index + 1}
+            {Platform.OS === "ios" ? `⌘${props.index + 1}` : `Ctrl+${props.index + 1}`}
           </NativeText>
         ) : null}
       </View>
@@ -335,6 +365,12 @@ export function CommandPalette(props: {
   );
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const updateProject = useAtomCommand(projectEnvironment.update, { reportFailure: false });
+  const upsertKeybinding = useAtomCommand(serverEnvironment.upsertKeybinding, {
+    reportFailure: false,
+  });
+  const removeKeybinding = useAtomCommand(serverEnvironment.removeKeybinding, {
+    reportFailure: false,
+  });
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const boringSidebarEnabled = useAtomValue(mobilePreferencesAtom, (prefs) =>
     AsyncResult.isSuccess(prefs) ? prefs.value.boringSidebarEnabled === true : null,
@@ -348,6 +384,13 @@ export function CommandPalette(props: {
   // Ranking is relative to when the palette opened, so rows do not reorder as time passes.
   const [now] = useState(() => Date.now());
   const [selection, setSelection] = useState<string | null>(null);
+  const [rebindState, setRebindState] = useState<KeybindingRebindState>(
+    IDLE_KEYBINDING_REBIND_STATE,
+  );
+  const [conflictOptionIndex, setConflictOptionIndex] = useState(0);
+  const [isSavingRebind, setIsSavingRebind] = useState(false);
+  const [rebindNotice, setRebindNotice] = useState<string | null>(null);
+  const rebindNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [visible, setVisible] = useState(true);
   const pendingAction = useRef<(() => void) | null>(null);
   const closing = useRef(false);
@@ -385,6 +428,43 @@ export function CommandPalette(props: {
   );
   // Without providers, so a provider status push leaves the palette alone.
   const serverConfigs = useAtomValue(environmentPresentations.serverConfigsAtom);
+  const mergedKeybindings = useMemo<ResolvedKeybindingsConfig>(() => {
+    const firstConfig = serverConfigs.values().next().value;
+    return mergeWithDefaultKeybindings(firstConfig?.keybindings ?? []);
+  }, [serverConfigs]);
+  const customBindingsJson = useMemo(
+    () => JSON.stringify(buildMobileCustomShortcutOverrides(mergedKeybindings)),
+    [mergedKeybindings],
+  );
+  const isApplePlatform = Platform.OS === "ios";
+  const keybindingPlatform = isApplePlatform ? "MacIntel" : "Linux";
+  const writableKeybindingEnvironmentIds = useMemo(
+    () =>
+      searchEnvironmentIds.filter((environmentId) =>
+        readEnvironmentScope(environmentId, AuthSettingsWriteScope),
+      ),
+    [searchEnvironmentIds],
+  );
+  const canWriteKeybindings = writableKeybindingEnvironmentIds.length > 0;
+  const showRebindNotice = (notice: string) => {
+    setRebindNotice(notice);
+    if (rebindNoticeTimerRef.current !== null) {
+      clearTimeout(rebindNoticeTimerRef.current);
+    }
+    rebindNoticeTimerRef.current = setTimeout(() => {
+      rebindNoticeTimerRef.current = null;
+      setRebindNotice(null);
+    }, 2500);
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the temporary rebind hint timer on unmount
+  useEffect(
+    () => () => {
+      if (rebindNoticeTimerRef.current !== null) {
+        clearTimeout(rebindNoticeTimerRef.current);
+      }
+    },
+    [],
+  );
   const currentThreadActionItems = useMobileCommandPaletteThreadActions({
     activeThread,
     serverConfig: activeThreadRef ? serverConfigs.get(activeThreadRef.environmentId) : undefined,
@@ -1161,9 +1241,143 @@ export function CommandPalette(props: {
     dismissFallback.current = setTimeout(handleDismissed, 400);
   }
 
+  const applyKeybindingOps = async (ops: ReadonlyArray<KeybindingMutationOp>): Promise<boolean> => {
+    if (ops.length === 0) return true;
+    if (writableKeybindingEnvironmentIds.length === 0) {
+      showRebindNotice(gt`This connection can view keybindings but cannot change them.`);
+      return false;
+    }
+    setIsSavingRebind(true);
+    let failed = false;
+    for (const op of ops) {
+      const results = await Promise.all(
+        writableKeybindingEnvironmentIds.map((environmentId) =>
+          op.kind === "upsert"
+            ? upsertKeybinding({ environmentId, input: op.input })
+            : removeKeybinding({ environmentId, input: op.input }),
+        ),
+      );
+      if (results.some((result) => result._tag === "Failure")) {
+        failed = true;
+        break;
+      }
+    }
+    setIsSavingRebind(false);
+    if (failed) {
+      showRebindNotice(gt`Unable to save keybinding`);
+      return false;
+    }
+    return true;
+  };
+
+  const titleForCommand = (command: string): string => {
+    const match = items.find((entry) => mobilePaletteKeyToKeybindingCommand(entry.key) === command);
+    return match?.title ?? command;
+  };
+
+  const startRebindSelectedItem = () => {
+    if (rebindState.phase !== "idle") return;
+    const item = results[selectedIndex];
+    const canonical =
+      item && item.kind === "action" ? mobilePaletteKeyToKeybindingCommand(item.key) : null;
+    if (!canonical || !item) {
+      showRebindNotice(gt`Select a command to change its shortcut.`);
+      return;
+    }
+    if (!canWriteKeybindings) {
+      showRebindNotice(gt`This connection can view keybindings but cannot change them.`);
+      return;
+    }
+    setRebindNotice(null);
+    setConflictOptionIndex(0);
+    setRebindState(
+      startKeybindingCapture(mergedKeybindings, {
+        command: canonical,
+        title: item.title,
+      }),
+    );
+  };
+
+  const handleCapturedShortcut = (shortcut: string) => {
+    if (rebindState.phase !== "capturing" || isSavingRebind) return;
+    if (shortcut === "esc" || shortcut === "escape") {
+      setRebindState((current) => cancelKeybindingRebind(current));
+      return;
+    }
+    const transition = receiveCapturedShortcut(rebindState, mergedKeybindings, {
+      key: shortcut,
+      platform: keybindingPlatform,
+    });
+    if (transition.ops.length === 0) {
+      setConflictOptionIndex(0);
+      setRebindState(transition.state);
+      return;
+    }
+    void (async () => {
+      const saved = await applyKeybindingOps(transition.ops);
+      if (saved) setRebindState(transition.state);
+    })();
+  };
+
+  const handleRemoveShortcut = () => {
+    if (rebindState.phase !== "capturing" || isSavingRebind) return;
+    const transition = unbindCurrentRebindTarget(rebindState, mergedKeybindings);
+    void (async () => {
+      const saved = await applyKeybindingOps(transition.ops);
+      if (saved) setRebindState(transition.state);
+    })();
+  };
+
+  const handleResetShortcut = () => {
+    if (rebindState.phase !== "capturing" || isSavingRebind) return;
+    const transition = resetCurrentRebindTarget(rebindState, mergedKeybindings);
+    void (async () => {
+      const saved = await applyKeybindingOps(transition.ops);
+      if (saved) setRebindState(transition.state);
+    })();
+  };
+
+  const handleResolveConflictRebind = () => {
+    if (rebindState.phase !== "resolvingConflict" || isSavingRebind) return;
+    const transition = resolveConflictWithRebind(rebindState, mergedKeybindings, titleForCommand);
+    void (async () => {
+      const saved = await applyKeybindingOps(transition.ops);
+      if (saved) setRebindState(transition.state);
+    })();
+  };
+
+  const handleResolveConflictRemove = () => {
+    if (rebindState.phase !== "resolvingConflict" || isSavingRebind) return;
+    const transition = resolveConflictWithRemove(rebindState, mergedKeybindings);
+    void (async () => {
+      const saved = await applyKeybindingOps(transition.ops);
+      if (saved) setRebindState(transition.state);
+    })();
+  };
+
   function onCommand(command: HardwareKeyboardCommand) {
+    if (rebindState.phase === "resolvingConflict") {
+      if (command === "paletteDismiss") {
+        setRebindState((current) => cancelKeybindingRebind(current));
+      } else if (command === "paletteNext") {
+        setConflictOptionIndex((index) => (index + 1) % 3);
+      } else if (command === "palettePrevious") {
+        setConflictOptionIndex((index) => (index + 2) % 3);
+      } else if (command === "paletteSubmit") {
+        if (conflictOptionIndex === 0) handleResolveConflictRebind();
+        else if (conflictOptionIndex === 1) handleResolveConflictRemove();
+        else setRebindState((current) => cancelKeybindingRebind(current));
+      }
+      return;
+    }
+    if (rebindState.phase === "capturing") {
+      if (command === "paletteDismiss") {
+        setRebindState((current) => cancelKeybindingRebind(current));
+      }
+      return;
+    }
     if (command === "commandPalette") {
-      close();
+      startRebindSelectedItem();
     } else if (command === "paletteDismiss") {
       if (submenuStack.length > 0) {
         popSubmenu();
@@ -1181,17 +1395,39 @@ export function CommandPalette(props: {
     }
   }
 
+  const selectedItem = results[selectedIndex];
+  const canRebindSelectedItem =
+    canWriteKeybindings &&
+    selectedItem?.kind === "action" &&
+    mobilePaletteKeyToKeybindingCommand(selectedItem.key) !== null;
+
   return (
     <Modal
       visible={visible}
       transparent
       animationType="fade"
       onShow={() => inputRef.current?.focus()}
-      onRequestClose={() => close()}
+      onRequestClose={() => {
+        if (rebindState.phase !== "idle") {
+          setRebindState((current) => cancelKeybindingRebind(current));
+          return;
+        }
+        close();
+      }}
       onDismiss={handleDismissed}
     >
       <GestureHandlerRootView className="flex-1">
-        <T3KeyboardCommands enabledCommands={PALETTE_COMMANDS} onCommand={onCommand}>
+        <T3KeyboardCommands
+          enabledCommands={
+            rebindState.phase === "resolvingConflict"
+              ? [...PALETTE_COMMANDS, "paletteSubmit"]
+              : PALETTE_COMMANDS
+          }
+          customBindingsJson={customBindingsJson}
+          captureNextKey={rebindState.phase === "capturing"}
+          onCommand={onCommand}
+          onCapturedShortcut={handleCapturedShortcut}
+        >
           <KeyboardAvoidingView
             behavior="padding"
             className="flex-1 items-center justify-center py-4"
@@ -1218,127 +1454,293 @@ export function CommandPalette(props: {
                 borderRadius: 20,
               }}
             >
-              <View className="px-3 pb-2.5 pt-3.5">
-                <View className="h-[38px] flex-row items-center gap-1.5 pr-2.5 pl-[11px]">
-                  {activeSubmenuEntry ? (
+              {rebindState.phase === "capturing" ? (
+                <View className="flex-1 justify-between p-5">
+                  <View className="gap-4">
+                    <View className="flex-row items-center justify-between gap-3">
+                      <View className="min-w-0 flex-1 gap-1">
+                        <Text className="text-xs text-foreground-muted">
+                          {rebindState.target.displaced
+                            ? gt`Rebind conflict ${{ step: rebindState.target.displaced.index + 1 }} of ${{ total: rebindState.target.displaced.total }}`
+                            : gt`Change keyboard shortcut`}
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          className="text-base font-t3-semibold text-foreground"
+                        >
+                          {rebindState.target.title}
+                        </Text>
+                      </View>
+                      <NativeText className="text-sm text-foreground-muted">
+                        {rebindState.target.currentRule &&
+                        !isTombstoneKeybindingRule(rebindState.target.currentRule)
+                          ? formatShortcutForDisplay(
+                              rebindState.target.currentRule.shortcut,
+                              isApplePlatform,
+                            )
+                          : gt({ context: "keyboard shortcut with no key assigned" })`Unassigned`}
+                      </NativeText>
+                    </View>
+                    <View className="items-center justify-center rounded-xl border border-dashed border-border bg-subtle px-4 py-8">
+                      <Text className="text-base font-t3-medium text-foreground">
+                        {isSavingRebind ? gt`Saving shortcut…` : gt`Press new shortcut…`}
+                      </Text>
+                      <Text className="mt-1 text-center text-xs text-foreground-muted">
+                        <T>Press the key combination you want to assign, or press Esc to cancel.</T>
+                      </Text>
+                    </View>
+                  </View>
+                  <View className="flex-row flex-wrap justify-end gap-2">
+                    {rebindState.target.currentRule &&
+                    !isTombstoneKeybindingRule(rebindState.target.currentRule) ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={isSavingRebind}
+                        onPress={handleRemoveShortcut}
+                        className="rounded-lg border border-border px-3 py-2 active:opacity-75"
+                      >
+                        <Text className="text-sm text-foreground">
+                          <T>Remove shortcut</T>
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                    {defaultRulesForCommand(rebindState.target.command).length > 0 &&
+                    isCommandCustomized(mergedKeybindings, rebindState.target.command) ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={isSavingRebind}
+                        onPress={handleResetShortcut}
+                        className="rounded-lg border border-border px-3 py-2 active:opacity-75"
+                      >
+                        <Text className="text-sm text-foreground">
+                          <T>Reset to default</T>
+                        </Text>
+                      </Pressable>
+                    ) : null}
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={gt`Back`}
-                      onPress={popSubmenu}
-                      className="flex-row items-center gap-1 rounded-lg bg-subtle px-2 py-1 active:opacity-75"
+                      disabled={isSavingRebind}
+                      onPress={() => setRebindState((current) => cancelKeybindingRebind(current))}
+                      className="rounded-lg px-3 py-2 active:opacity-75"
                     >
-                      <SymbolView
-                        name="chevron.left"
-                        size={12}
-                        tintColorClassName="accent-foreground-secondary"
-                      />
-                      <Text className="text-xs font-t3-medium text-foreground-secondary">
-                        {activeSubmenuEntry.title}
+                      <Text className="text-sm text-foreground-muted">
+                        {rebindState.target.displaced ? <T>Skip</T> : <T>Cancel</T>}
                       </Text>
                     </Pressable>
-                  ) : (
-                    <SymbolView
-                      name="magnifyingglass"
-                      size={15}
-                      tintColorClassName="accent-foreground-muted"
-                      type="monochrome"
-                    />
-                  )}
-                  <TextInput
-                    ref={inputRef}
-                    accessibilityLabel={
-                      activeSubmenuEntry
-                        ? activeSubmenuEntry.title
-                        : gt`Search commands, projects, and threads`
-                    }
-                    placeholder={
-                      activeSubmenuEntry
-                        ? gt`Filter options…`
-                        : gt`Search commands, projects, and threads…`
-                    }
-                    placeholderTextColorClassName="accent-placeholder"
-                    autoCorrect={false}
-                    autoCapitalize="none"
-                    clearButtonMode="while-editing"
-                    className="min-h-[34px] flex-1 px-0 py-0 font-sans text-base text-foreground"
-                    value={query}
-                    onKeyPress={({ nativeEvent }) => {
-                      if (
-                        nativeEvent.key === "Backspace" &&
-                        query.length === 0 &&
-                        submenuStack.length > 0
-                      ) {
-                        popSubmenu();
-                      }
-                    }}
-                    onChangeText={(value) => {
-                      setQuery(value);
-                      setSelection(null);
-                      // The follow effect stays idle when the top row and its key are unchanged,
-                      // so a touch-scrolled list would otherwise keep its old offset.
-                      listRef.current?.scrollToOffset({ offset: 0, animated: false });
-                    }}
-                    returnKeyType="go"
-                    submitBehavior="submit"
-                    onSubmitEditing={() => {
-                      const item = results[selectedIndex];
-                      if (item) activateResult(item);
-                    }}
-                  />
+                  </View>
                 </View>
-              </View>
-              {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- The palette is a modal with no navigation header to register with. */}
-              <LegendList
-                ref={listRef}
-                data={results}
-                extraData={{
-                  selectedKey,
-                  contentMatchByKey,
-                  query: search.query,
-                }}
-                keyboardShouldPersistTaps="handled"
-                keyExtractor={(item) => item.key}
-                estimatedItemSize={ROW_MIN_HEIGHT}
-                recycleItems
-                contentContainerStyle={{ paddingBottom: 8 }}
-                ListEmptyComponent={
-                  <Text className="p-5 text-center text-foreground-muted">
-                    {search.isPending
-                      ? gt`Searching…`
-                      : search.failed
-                        ? gt`Couldn't search messages`
-                        : gt`No results`}
-                  </Text>
-                }
-                // Message results from slower environments may still arrive below.
-                ListFooterComponent={
-                  results.length > 0 && search.isPending && !query.startsWith(">") ? (
-                    <Text className="px-5 pt-2 text-xs text-foreground-muted">
-                      <T>Searching messages…</T>
-                    </Text>
-                  ) : undefined
-                }
-                renderItem={({ item, index }) => (
-                  <>
-                    {item.fromMessages && !item.leads && !results[index - 1]?.fromMessages ? (
-                      <Text
-                        className="px-5 pt-2 text-xs text-foreground-muted"
-                        style={{ minHeight: 26 }}
+              ) : rebindState.phase === "resolvingConflict" ? (
+                <View className="flex-1 justify-between p-5">
+                  <View className="gap-3">
+                    <View className="flex-row items-center justify-between gap-3">
+                      <View className="min-w-0 flex-1 gap-1">
+                        <Text className="text-base font-t3-semibold text-foreground">
+                          <T>Shortcut already assigned</T>
+                        </Text>
+                        <Text className="text-xs text-foreground-muted">
+                          {gt`Already used by ${{ commands: rebindState.conflicts.map((c) => titleForCommand(c.command)).join(", ") }}.`}
+                        </Text>
+                      </View>
+                      <NativeText className="text-sm font-t3-medium text-foreground">
+                        {formatShortcutForDisplay(rebindState.proposedShortcut, isApplePlatform)}
+                      </NativeText>
+                    </View>
+                    <View className="gap-2">
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={isSavingRebind}
+                        onPress={() => handleResolveConflictRebind()}
+                        className={cn(
+                          "rounded-xl border px-3 py-3 active:opacity-75",
+                          conflictOptionIndex === 0
+                            ? "border-primary/55 bg-primary/20"
+                            : "border-border",
+                        )}
                       >
-                        <T>In messages</T>
+                        <Text className="text-sm font-t3-medium text-foreground">
+                          {rebindState.conflicts.length === 1
+                            ? gt`Change conflicting shortcut`
+                            : gt`Change conflicting shortcuts`}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={isSavingRebind}
+                        onPress={() => handleResolveConflictRemove()}
+                        className={cn(
+                          "rounded-xl border px-3 py-3 active:opacity-75",
+                          conflictOptionIndex === 1
+                            ? "border-primary/55 bg-primary/20"
+                            : "border-border",
+                        )}
+                      >
+                        <Text className="text-sm font-t3-medium text-foreground">
+                          {rebindState.conflicts.length === 1
+                            ? gt`Remove conflicting shortcut`
+                            : gt`Remove conflicting shortcuts`}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={isSavingRebind}
+                        onPress={() => setRebindState((current) => cancelKeybindingRebind(current))}
+                        className={cn(
+                          "rounded-xl border px-3 py-3 active:opacity-75",
+                          conflictOptionIndex === 2
+                            ? "border-primary/55 bg-primary/20"
+                            : "border-border",
+                        )}
+                      >
+                        <Text className="text-sm font-t3-medium text-foreground">{gt`Cancel`}</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </View>
+              ) : (
+                <>
+                  <View className="px-3 pb-2.5 pt-3.5">
+                    <View className="h-[38px] flex-row items-center gap-1.5 pr-2.5 pl-[11px]">
+                      {activeSubmenuEntry ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={gt`Back`}
+                          onPress={popSubmenu}
+                          className="flex-row items-center gap-1 rounded-lg bg-subtle px-2 py-1 active:opacity-75"
+                        >
+                          <SymbolView
+                            name="chevron.left"
+                            size={12}
+                            tintColorClassName="accent-foreground-secondary"
+                          />
+                          <Text className="text-xs font-t3-medium text-foreground-secondary">
+                            {activeSubmenuEntry.title}
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        <SymbolView
+                          name="magnifyingglass"
+                          size={15}
+                          tintColorClassName="accent-foreground-muted"
+                          type="monochrome"
+                        />
+                      )}
+                      <TextInput
+                        ref={inputRef}
+                        accessibilityLabel={
+                          activeSubmenuEntry
+                            ? activeSubmenuEntry.title
+                            : gt`Search commands, projects, and threads`
+                        }
+                        placeholder={
+                          activeSubmenuEntry
+                            ? gt`Filter options…`
+                            : gt`Search commands, projects, and threads…`
+                        }
+                        placeholderTextColorClassName="accent-placeholder"
+                        autoCorrect={false}
+                        autoCapitalize="none"
+                        clearButtonMode="while-editing"
+                        className="min-h-[34px] flex-1 px-0 py-0 font-sans text-base text-foreground"
+                        value={query}
+                        onKeyPress={({ nativeEvent }) => {
+                          if (
+                            nativeEvent.key === "Backspace" &&
+                            query.length === 0 &&
+                            submenuStack.length > 0
+                          ) {
+                            popSubmenu();
+                          }
+                        }}
+                        onChangeText={(value) => {
+                          setQuery(value);
+                          setSelection(null);
+                          // The follow effect stays idle when the top row and its key are unchanged,
+                          // so a touch-scrolled list would otherwise keep its old offset.
+                          listRef.current?.scrollToOffset({ offset: 0, animated: false });
+                        }}
+                        returnKeyType="go"
+                        submitBehavior="submit"
+                        onSubmitEditing={() => {
+                          const item = results[selectedIndex];
+                          if (item) activateResult(item);
+                        }}
+                      />
+                    </View>
+                  </View>
+                  {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- The palette is a modal with no navigation header to register with. */}
+                  <LegendList
+                    ref={listRef}
+                    data={results}
+                    extraData={{
+                      selectedKey,
+                      contentMatchByKey,
+                      query: search.query,
+                      mergedKeybindings,
+                    }}
+                    keyboardShouldPersistTaps="handled"
+                    keyExtractor={(item) => item.key}
+                    estimatedItemSize={ROW_MIN_HEIGHT}
+                    recycleItems
+                    contentContainerStyle={{ paddingBottom: 8 }}
+                    ListEmptyComponent={
+                      <Text className="p-5 text-center text-foreground-muted">
+                        {search.isPending
+                          ? gt`Searching…`
+                          : search.failed
+                            ? gt`Couldn't search messages`
+                            : gt`No results`}
                       </Text>
-                    ) : null}
-                    <PaletteRow
-                      item={item}
-                      index={index}
-                      selected={item.key === selectedKey}
-                      searchMatch={item.fromMessages ? contentMatchByKey.get(item.key) : undefined}
-                      searchQuery={search.query}
-                      onSelect={() => activateResult(item)}
-                    />
-                  </>
-                )}
-              />
+                    }
+                    // Message results from slower environments may still arrive below.
+                    ListFooterComponent={
+                      results.length > 0 && search.isPending && !query.startsWith(">") ? (
+                        <Text className="px-5 pt-2 text-xs text-foreground-muted">
+                          <T>Searching messages…</T>
+                        </Text>
+                      ) : undefined
+                    }
+                    renderItem={({ item, index }) => (
+                      <>
+                        {item.fromMessages && !item.leads && !results[index - 1]?.fromMessages ? (
+                          <Text
+                            className="px-5 pt-2 text-xs text-foreground-muted"
+                            style={{ minHeight: 26 }}
+                          >
+                            <T>In messages</T>
+                          </Text>
+                        ) : null}
+                        <PaletteRow
+                          item={item}
+                          index={index}
+                          selected={item.key === selectedKey}
+                          shortcutLabel={
+                            item.kind === "action"
+                              ? mobileShortcutLabelForPaletteItem(
+                                  item.key,
+                                  mergedKeybindings,
+                                  isApplePlatform,
+                                )
+                              : null
+                          }
+                          searchMatch={
+                            item.fromMessages ? contentMatchByKey.get(item.key) : undefined
+                          }
+                          searchQuery={search.query}
+                          onSelect={() => activateResult(item)}
+                        />
+                      </>
+                    )}
+                  />
+                  {rebindNotice || canRebindSelectedItem ? (
+                    <View className="flex-row items-center justify-between border-t border-border px-4 py-2">
+                      <Text className="text-xs text-foreground-muted">
+                        {rebindNotice ??
+                          (isApplePlatform ? gt`⌘K Rebind shortcut` : gt`Ctrl+K Rebind shortcut`)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </>
+              )}
             </GlassSurface>
           </KeyboardAvoidingView>
         </T3KeyboardCommands>

@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
+import { buildMobileCustomShortcutOverrides } from "@t3tools/client-runtime/keybinding-rebind";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import { mergeWithDefaultKeybindings } from "@t3tools/shared/keybindings";
 import * as Atom from "effect/reactivity/Atom";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
@@ -16,9 +18,16 @@ import {
   toggleActiveSidebar,
 } from "../../navigation/rootNavigation.ts";
 import { subscribeTabSplitLayout } from "../../navigation/splitView.ts";
+import { environmentPresentations } from "../../state/environments.ts";
 import { beginNewChat } from "../../state/newChat.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
-import { copyText, hideToast, setHardwareKeyboardCommands, showToast } from "../../ui/uikit.ts";
+import {
+  copyText,
+  hideToast,
+  setHardwareKeyboardCommands,
+  setHardwareKeyboardCustomBindings,
+  showToast,
+} from "../../ui/uikit.ts";
 import {
   commandPaletteOpenAtom,
   handleCommandPaletteKey,
@@ -78,11 +87,21 @@ export function HardwareKeyboardCommandProvider() {
     [activeThread, activeThreadRef, m],
   );
 
+  const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
+  const customBindingsJson = useMemo(() => {
+    const firstConfig = presentationById.values().next().value?.serverConfig;
+    const merged = mergeWithDefaultKeybindings(firstConfig?.keybindings ?? []);
+    return JSON.stringify(buildMobileCustomShortcutOverrides(merged));
+  }, [presentationById]);
+
   const enabledCommands = useMemo((): ReadonlyArray<HardwareKeyboardCommand> => {
     if (paletteOpen) return PALETTE_HARDWARE_COMMANDS;
     const commands = new Set<HardwareKeyboardCommand>(getRegisteredHardwareKeyboardCommands());
     commands.add("commandPalette");
     commands.add("newTask");
+    // Gated natively behind UIApplication.shared.supportsMultipleScenes in HardwareKeyboardManager.swift
+    // (Info.plist currently sets UIApplicationSupportsMultipleScenes = false).
+    commands.add("newWindow");
     if (
       activeRoute.name !== "Chats" &&
       activeRoute.name !== "OverflowChats" &&
@@ -132,7 +151,7 @@ export function HardwareKeyboardCommandProvider() {
         return;
       }
 
-      if (command === "newTask") {
+      if (command === "newTask" || command === "newWindow") {
         beginNewChat();
         openNewChatWithDraft();
         return;
@@ -171,6 +190,10 @@ export function HardwareKeyboardCommandProvider() {
     registerCommandPaletteCommandRunner(onCommand);
     return () => registerCommandPaletteCommandRunner(null);
   }, [onCommand]);
+
+  useEffect(() => {
+    setHardwareKeyboardCustomBindings(customBindingsJson);
+  }, [customBindingsJson]);
 
   useEffect(() => {
     setHardwareKeyboardCommands(enabledCommands, (raw) => {

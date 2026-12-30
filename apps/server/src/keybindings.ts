@@ -162,6 +162,14 @@ const LATE_DEFAULT_KEYBINDINGS: ReadonlyArray<{
     add: defaultKeybinding("usage.period.quarter", "mod+alt+4"),
     replaceWith: defaultKeybinding("usage.period.quarter", "mod+shift+4"),
   },
+  // Cmd+Shift+N now opens a new window; move untouched stock chat.newLocal bindings to Cmd+Alt+Shift+N.
+  {
+    id: "window.new:mod+shift+n",
+    match: { key: "mod+shift+n", command: "chat.newLocal", when: "!terminalFocus" },
+    onlyStock: true,
+    replaceWith: defaultKeybinding("chat.newLocal", "mod+alt+shift+n"),
+    add: defaultKeybinding("window.new", "mod+shift+n"),
+  },
 ];
 
 function keybindingShortcutContext(rule: KeybindingRule): string | null {
@@ -593,6 +601,7 @@ const make = Effect.gen(function* () {
       for (const { add } of matchedDefaults) {
         if (
           add &&
+          !missingDefaults.some((entry) => isSameKeybindingRule(entry, add)) &&
           !customConfig.some(
             (entry) =>
               hasSameShortcutContext(entry, add) ||

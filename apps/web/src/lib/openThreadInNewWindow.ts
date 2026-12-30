@@ -11,6 +11,14 @@ export function canOpenThreadInNewWindow(): boolean {
   );
 }
 
+export async function openNewAppWindow(): Promise<void> {
+  if (typeof window.desktopBridge?.openWindow === "function") {
+    await window.desktopBridge.openWindow();
+    return;
+  }
+  window.open(new URL("/", window.location.href).toString(), "_blank", "noopener,noreferrer");
+}
+
 export async function openThreadInNewWindow(ref: ScopedThreadRef): Promise<void> {
   const path = buildThreadWindowPath(ref);
   if (typeof window.desktopBridge?.openWindow === "function") {

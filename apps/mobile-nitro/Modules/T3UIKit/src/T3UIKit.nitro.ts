@@ -367,13 +367,23 @@ export declare class T3UIKit extends HybridObject {
   waitForScrollIdle(): Promise<void>;
 
   /**
-   * Configures global hardware keyboard shortcuts (`commandPalette`, `newTask`, `focusSearch`,
-   * `back`, `files`, `terminal`, `review`, `copyThreadReference`, `toggleSidebar`, `toggleInspector`, `cycleHost`,
-   * `paletteNext`, `palettePrevious`, `paletteDismiss`, `thread.jump.1`..`thread.jump.9`).
+   * Configures global hardware keyboard shortcuts (`commandPalette`, `newTask`, `newWindow`,
+   * `focusSearch`, `back`, `files`, `terminal`, `review`, `copyThreadReference`, `toggleSidebar`,
+   * `toggleInspector`, `cycleHost`, `paletteNext`, `palettePrevious`, `paletteDismiss`,
+   * `thread.jump.1`..`thread.jump.9`).
    */
   setHardwareKeyboardCommands(
     enabledCommands: string[],
     onCommand: ((command: string) => void) | undefined,
+  ): void;
+
+  /** Applies JSON-encoded custom hardware keyboard shortcut overrides. */
+  setHardwareKeyboardCustomBindings(bindingsJson: string): void;
+
+  /** Enables or disables single-chord hardware keyboard capture for shortcut rebinding. */
+  setHardwareKeyboardCapture(
+    active: boolean,
+    onCapturedShortcut: ((shortcut: string) => void) | undefined,
   ): void;
 
   /**

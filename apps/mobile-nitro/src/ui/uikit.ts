@@ -424,6 +424,21 @@ export function setHardwareKeyboardCommands(
   native.setHardwareKeyboardCommands([...enabledCommands], onCommand);
 }
 
+/** See T3UIKit.setHardwareKeyboardCustomBindings. */
+export function setHardwareKeyboardCustomBindings(bindingsJson: string): void {
+  native ??= new T3UIKit();
+  native.setHardwareKeyboardCustomBindings(bindingsJson);
+}
+
+/** See T3UIKit.setHardwareKeyboardCapture. */
+export function setHardwareKeyboardCapture(
+  active: boolean,
+  onCapturedShortcut: ((shortcut: string) => void) | undefined,
+): void {
+  native ??= new T3UIKit();
+  native.setHardwareKeyboardCapture(active, onCapturedShortcut);
+}
+
 /** See T3UIKit.showVoicePill. */
 export function showVoicePill(input: {
   readonly phase: string;

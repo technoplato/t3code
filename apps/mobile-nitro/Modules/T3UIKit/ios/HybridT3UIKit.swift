@@ -545,6 +545,25 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
     }
   }
 
+  func setHardwareKeyboardCustomBindings(bindingsJson: String) throws {
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        T3HardwareKeyboardManager.shared.setCustomBindings(json: bindingsJson)
+      }
+    }
+  }
+
+  func setHardwareKeyboardCapture(
+    active: Bool, onCapturedShortcut: (any Callback<(String), Void>)?
+  ) throws {
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        T3HardwareKeyboardManager.shared.setCapture(
+          active: active, onCapturedShortcut: onCapturedShortcut)
+      }
+    }
+  }
+
   func showVoicePill(
     phase: String,
     label: String,

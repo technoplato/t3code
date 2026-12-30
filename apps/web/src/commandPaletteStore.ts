@@ -95,6 +95,19 @@ export function useCommandPalettePopupMount(): void {
 // landings), so its shortcuts must stay inert elsewhere.
 let mountedPalettes = 0;
 
+let activeRebindHandler: (() => void) | null = null;
+
+/** Registers the open palette's Cmd+K rebind handler so a second Cmd+K never dismisses it. */
+export function registerCommandPaletteRebindHandler(handler: (() => void) | null): void {
+  activeRebindHandler = handler;
+}
+
+export function triggerCommandPaletteRebind(): boolean {
+  if (!activeRebindHandler) return false;
+  activeRebindHandler();
+  return true;
+}
+
 export function isCommandPaletteMounted(): boolean {
   return mountedPalettes > 0;
 }
