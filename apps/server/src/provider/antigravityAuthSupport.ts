@@ -380,6 +380,224 @@ const isSymlink = (fs: FileSystem.FileSystem, filePath: string) =>
     Effect.orElseSucceed(() => false),
   );
 
+const MCP_CONFIG_KEY = "config/mcp_config.json";
+const HTTP_MCP_SERVER_TYPES: ReadonlySet<string> = new Set([
+  "http",
+  "sse",
+  "streamable-http",
+  "streamableHttp",
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isLazyMcpCommand(command: string, lazyMcpPath: string): boolean {
+  if (command === lazyMcpPath) return true;
+  const normalized = command.replaceAll("\\", "/");
+  const base = normalized.slice(normalized.lastIndexOf("/") + 1).toLowerCase();
+  return base === "lazy-mcp" || base === "lazy-mcp.exe";
+}
+
+/**
+ * Wraps eligible stdio `mcpServers` entries with `lazy-mcp` so `agy acp` sessions do not eagerly
+ * spawn heavy MCP child trees when tools are only listed. Leaves `t3-code`, HTTP/SSE servers,
+ * disabled entries, and already-wrapped entries untouched.
+ */
+export function wrapAntigravityMcpConfigWithLazyMcp(
+  rawConfig: string,
+  lazyMcpPath: string,
+): string {
+  const trimmed = rawConfig.trim();
+  if (trimmed.length === 0) return rawConfig;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawConfig);
+  } catch {
+    return rawConfig;
+  }
+  if (!isPlainRecord(parsed) || !isPlainRecord(parsed.mcpServers)) {
+    return rawConfig;
+  }
+  let changed = false;
+  const nextMcpServers: Record<string, unknown> = {};
+  for (const [name, entry] of Object.entries(parsed.mcpServers)) {
+    if (name === "t3-code" || !isPlainRecord(entry)) {
+      nextMcpServers[name] = entry;
+      continue;
+    }
+    const serverType = typeof entry.type === "string" ? entry.type.trim() : undefined;
+    const isHttpOrSse =
+      (serverType !== undefined && HTTP_MCP_SERVER_TYPES.has(serverType)) ||
+      (typeof entry.url === "string" && entry.url.trim().length > 0) ||
+      (typeof entry.serverUrl === "string" && entry.serverUrl.trim().length > 0) ||
+      (typeof entry.httpUrl === "string" && entry.httpUrl.trim().length > 0);
+    const command = typeof entry.command === "string" ? entry.command.trim() : "";
+    const args = entry.args;
+    const hasValidArgs =
+      args === undefined || (Array.isArray(args) && args.every((arg) => typeof arg === "string"));
+    if (
+      entry.disabled === true ||
+      isHttpOrSse ||
+      command.length === 0 ||
+      !hasValidArgs ||
+      isLazyMcpCommand(command, lazyMcpPath)
+    ) {
+      nextMcpServers[name] = entry;
+      continue;
+    }
+    nextMcpServers[name] = {
+      ...entry,
+      command: lazyMcpPath,
+      args: [name, "--", command, ...(args ?? [])],
+    };
+    changed = true;
+  }
+  if (!changed) return rawConfig;
+  return `${JSON.stringify({ ...parsed, mcpServers: nextMcpServers }, null, 2)}\n`;
+}
+
+const isExecutableLazyMcpFile = (
+  fs: FileSystem.FileSystem,
+  candidate: string,
+  platform: NodeJS.Platform,
+) =>
+  fs.stat(candidate).pipe(
+    Effect.map(
+      (info) => info.type === "File" && (platform === "win32" || (info.mode & 0o111) !== 0),
+    ),
+    Effect.orElseSucceed(() => false),
+  );
+
+const resolveAntigravityLazyMcpPath = Effect.fn("resolveAntigravityLazyMcpPath")(function* (input: {
+  readonly userHome: string;
+  readonly baseEnv: NodeJS.ProcessEnv;
+  readonly platform: NodeJS.Platform;
+}): Effect.fn.Return<string | undefined, never, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const configured = input.baseEnv.T3_LAZY_MCP_PATH;
+  const candidate =
+    configured !== undefined
+      ? configured.trim()
+      : path.join(input.userHome, "Scribe", "tools", "lazy-mcp");
+  if (candidate.length === 0) return undefined;
+  return (yield* isExecutableLazyMcpFile(fs, candidate, input.platform)) ? candidate : undefined;
+});
+
+/**
+ * Materializes a profile-local `config/mcp_config.json` wrapped with `lazy-mcp` when the proxy
+ * binary exists on the host, atomically replacing any legacy symlink to `~/.gemini/config/mcp_config.json`
+ * without ever modifying the user's global file or overwriting a profile-owned config.
+ */
+const syncAntigravityUserMcpConfig = Effect.fn("syncAntigravityUserMcpConfig")(function* (input: {
+  readonly profileDirectory: string;
+  readonly userHome: string;
+  readonly lazyMcpPath: string | undefined;
+}): Effect.fn.Return<
+  "synced" | "profile-owned" | "unmanaged",
+  never,
+  FileSystem.FileSystem | Path.Path
+> {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const userMcpConfig = path.join(input.userHome, ".gemini", "config", "mcp_config.json");
+  const profileMcpConfig = path.join(input.profileDirectory, "config", "mcp_config.json");
+  const manifestPath = path.join(input.profileDirectory, ".t3-rule-copies.json");
+  const readOptional = (file: string) =>
+    fs.readFileString(file).pipe(Effect.orElseSucceed((): string | undefined => undefined));
+
+  return yield* Effect.gen(function* () {
+    const manifestText = yield* readOptional(manifestPath);
+    const copies: Record<string, string> = {
+      ...Option.getOrElse(decodeRuleCopies(manifestText), () => ({})),
+    };
+    const previousCopy = copies[MCP_CONFIG_KEY];
+    if (input.lazyMcpPath === undefined && previousCopy === undefined) {
+      return "unmanaged" as const;
+    }
+    if (yield* isSymlink(fs, path.dirname(profileMcpConfig))) {
+      return "profile-owned" as const;
+    }
+    const linkTarget = yield* fs.readLink(profileMcpConfig).pipe(
+      Effect.map((target): string | undefined => target),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const isLegacyLink =
+      linkTarget !== undefined &&
+      path.resolve(path.dirname(profileMcpConfig), linkTarget) === path.resolve(userMcpConfig);
+    if (linkTarget !== undefined && !isLegacyLink) {
+      return "profile-owned" as const;
+    }
+    const current = isLegacyLink ? undefined : yield* readOptional(profileMcpConfig);
+    const source = yield* readOptional(userMcpConfig);
+    if (source === undefined) {
+      if (isLegacyLink || (current !== undefined && (current === "" || current === previousCopy))) {
+        yield* fs
+          .remove(profileMcpConfig)
+          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.void));
+        if (previousCopy !== undefined) {
+          delete copies[MCP_CONFIG_KEY];
+          yield* fs.writeFileString(manifestPath, encodeRuleCopies(copies));
+        }
+        return "synced" as const;
+      }
+      return current !== undefined ? ("profile-owned" as const) : ("synced" as const);
+    }
+
+    const desired =
+      input.lazyMcpPath === undefined
+        ? source
+        : wrapAntigravityMcpConfigWithLazyMcp(source, input.lazyMcpPath);
+    if (
+      !isLegacyLink &&
+      current !== undefined &&
+      current !== "" &&
+      current !== previousCopy &&
+      current !== desired &&
+      current !== source
+    ) {
+      if (previousCopy !== undefined) {
+        delete copies[MCP_CONFIG_KEY];
+        yield* fs.writeFileString(manifestPath, encodeRuleCopies(copies));
+      }
+      return "profile-owned" as const;
+    }
+
+    yield* fs.makeDirectory(path.dirname(profileMcpConfig), { recursive: true });
+    if (isLegacyLink) {
+      // writeFileStringAtomically follows symlinks; rename directly to replace the link atomically.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const tempPath = yield* fs.makeTempFileScoped({
+            directory: path.dirname(profileMcpConfig),
+            prefix: "t3-mcp-",
+          });
+          yield* fs.writeFileString(tempPath, desired);
+          yield* fs.rename(tempPath, profileMcpConfig);
+        }),
+      );
+    } else if (current !== desired) {
+      yield* writeFileStringAtomically({ filePath: profileMcpConfig, contents: desired });
+    }
+    if (previousCopy !== desired) {
+      copies[MCP_CONFIG_KEY] = desired;
+      yield* fs.writeFileString(manifestPath, encodeRuleCopies(copies));
+    }
+    return "synced" as const;
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(
+        "Antigravity user MCP configuration could not be synced into the profile.",
+        {
+          profileMcpConfig,
+          error,
+        },
+      ).pipe(Effect.as("unmanaged" as const)),
+    ),
+  );
+});
+
 const ProfileSkillsConfigPath = Schema.Struct({ path: Schema.String });
 const ProfileSkillsConfigJson = Schema.fromJsonString(
   Schema.Struct({
@@ -516,6 +734,7 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
   readonly userHome: string;
   readonly platform: NodeJS.Platform;
   readonly linkSkillDirectories: boolean;
+  readonly linkMcpConfig: boolean;
 }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -534,14 +753,16 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
     // File symlinks need elevation or Developer Mode on Windows, so config files are copied there.
     ...(input.platform === "win32"
       ? []
-      : antigravityUserConfigFiles.map(
-          (segments) =>
-            [
-              path.join(input.profileDirectory, ...segments),
-              path.join(userGemini, ...segments),
-              "file",
-            ] as const,
-        )),
+      : antigravityUserConfigFiles
+          .filter((segments) => input.linkMcpConfig || segments.join("/") !== MCP_CONFIG_KEY)
+          .map(
+            (segments) =>
+              [
+                path.join(input.profileDirectory, ...segments),
+                path.join(userGemini, ...segments),
+                "file",
+              ] as const,
+          )),
   ] as const) {
     yield* Effect.gen(function* () {
       const parentDir = path.dirname(link);
@@ -596,6 +817,7 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
     readonly profileDirectory: string;
     readonly userHome: string;
     readonly clearLegacySkillsCopy: boolean;
+    readonly copyMcpConfig: boolean;
   }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -609,6 +831,7 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
     if (input.clearLegacySkillsCopy) delete copies["config/skills.json"];
     for (const segments of antigravityUserConfigFiles) {
       const key = segments.join("/");
+      if (!input.copyMcpConfig && key === MCP_CONFIG_KEY) continue;
       const link = path.join(input.profileDirectory, ...segments);
       const target = path.join(input.userHome, ".gemini", ...segments);
       yield* Effect.gen(function* () {
@@ -867,17 +1090,29 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     profileDirectory: geminiHome,
     userHome,
   });
+  const lazyMcpPath = yield* resolveAntigravityLazyMcpPath({
+    userHome,
+    baseEnv: input.baseEnv ?? process.env,
+    platform,
+  });
+  const mcpSync = yield* syncAntigravityUserMcpConfig({
+    profileDirectory: geminiHome,
+    userHome,
+    lazyMcpPath,
+  });
   yield* linkAntigravityUserConfig({
     profileDirectory: geminiHome,
     userHome,
     platform,
     linkSkillDirectories: skillsSync !== "synced",
+    linkMcpConfig: mcpSync === "unmanaged",
   });
   if (platform === "win32") {
     yield* copyAntigravityUserConfigFiles({
       profileDirectory: geminiHome,
       userHome,
       clearLegacySkillsCopy: skillsSync !== "failed",
+      copyMcpConfig: mcpSync === "unmanaged",
     });
   }
   return profile;

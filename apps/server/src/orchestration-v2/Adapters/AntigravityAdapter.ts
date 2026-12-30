@@ -81,7 +81,7 @@ import {
 
 import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
 
-const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
+const ANTIGRAVITY_IDLE_TIMEOUT_MS = 4 * 60_000;
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
 // Updates agy sends only once it works on a prompt, unlike session metadata.
 const ANTIGRAVITY_PROMPT_ACTIVITY: ReadonlySet<string> = new Set([

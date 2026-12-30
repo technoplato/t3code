@@ -28,6 +28,7 @@ import {
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
   prepareIsolatedAntigravityTextProfile,
+  wrapAntigravityMcpConfigWithLazyMcp,
 } from "./antigravityAuthSupport.ts";
 
 const authorizationUrl =
@@ -1033,6 +1034,202 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           baseEnv: serverEnvWithLeakedFlag,
         });
         expect(overrideSpawn.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+      }),
+  );
+
+  it("wraps eligible stdio MCP entries with lazy-mcp while leaving t3-code, HTTP/SSE, disabled, and already-wrapped entries untouched", () => {
+    const lazyMcpPath = "/Users/example/Scribe/tools/lazy-mcp";
+    const source = JSON.stringify(
+      {
+        mcpServers: {
+          gmail: {
+            command: "/opt/homebrew/bin/node",
+            args: ["/path/to/gmail/dist/index.js"],
+            env: { GMAIL_OAUTH_PATH: "/path/to/oauth.json" },
+          },
+          executor: {
+            command: "/Users/example/.local/bin/executor",
+            args: ["mcp"],
+          },
+          iMCP: {
+            command: "/Applications/iMCP.app/Contents/MacOS/imcp-server",
+            env: { IMCP_CLIENT_CREDENTIAL: "cred" },
+          },
+          "cua-driver": {
+            command: "/Users/example/.local/bin/cua-driver",
+            args: ["mcp"],
+          },
+          "t3-code": {
+            command: "/usr/bin/node",
+            args: ["t3-bridge.js"],
+          },
+          "already-wrapped": {
+            command: "/custom/bin/lazy-mcp",
+            args: ["already-wrapped", "--", "/usr/bin/tool"],
+          },
+          "remote-http": {
+            type: "http",
+            url: "https://example.com/mcp",
+          },
+          "remote-sse": {
+            serverUrl: "http://127.0.0.1:5283/mcp",
+          },
+          "disabled-stdio": {
+            command: "/usr/bin/disabled-tool",
+            disabled: true,
+          },
+        },
+      },
+      null,
+      2,
+    );
+
+    const wrapped = wrapAntigravityMcpConfigWithLazyMcp(source, lazyMcpPath);
+    expect(decodeJson(wrapped)).toEqual({
+      mcpServers: {
+        gmail: {
+          command: lazyMcpPath,
+          args: ["gmail", "--", "/opt/homebrew/bin/node", "/path/to/gmail/dist/index.js"],
+          env: { GMAIL_OAUTH_PATH: "/path/to/oauth.json" },
+        },
+        executor: {
+          command: lazyMcpPath,
+          args: ["executor", "--", "/Users/example/.local/bin/executor", "mcp"],
+        },
+        iMCP: {
+          command: lazyMcpPath,
+          args: ["iMCP", "--", "/Applications/iMCP.app/Contents/MacOS/imcp-server"],
+          env: { IMCP_CLIENT_CREDENTIAL: "cred" },
+        },
+        "cua-driver": {
+          command: lazyMcpPath,
+          args: ["cua-driver", "--", "/Users/example/.local/bin/cua-driver", "mcp"],
+        },
+        "t3-code": {
+          command: "/usr/bin/node",
+          args: ["t3-bridge.js"],
+        },
+        "already-wrapped": {
+          command: "/custom/bin/lazy-mcp",
+          args: ["already-wrapped", "--", "/usr/bin/tool"],
+        },
+        "remote-http": {
+          type: "http",
+          url: "https://example.com/mcp",
+        },
+        "remote-sse": {
+          serverUrl: "http://127.0.0.1:5283/mcp",
+        },
+        "disabled-stdio": {
+          command: "/usr/bin/disabled-tool",
+          disabled: true,
+        },
+      },
+    });
+    // Wrapping is strictly idempotent.
+    expect(wrapAntigravityMcpConfigWithLazyMcp(wrapped, lazyMcpPath)).toBe(wrapped);
+  });
+
+  it.effect(
+    "materializes lazy-mcp wrapped mcp_config.json when lazy-mcp exists, replaces legacy symlinks without editing global config, and passes through unchanged when absent",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const userMcpConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
+        const profileMcpConfig = path.join(profileDirectory, "config", "mcp_config.json");
+        const lazyMcpPath = path.join(userHome, "Scribe", "tools", "lazy-mcp");
+
+        const rawGlobalConfig = JSON.stringify(
+          {
+            mcpServers: {
+              executor: { command: "/usr/local/bin/executor", args: ["mcp"] },
+              gmail: { command: "/usr/local/bin/node", args: ["gmail.js"] },
+              "remote-http": { url: "https://example.com/mcp" },
+            },
+          },
+          null,
+          2,
+        );
+        yield* fs.makeDirectory(path.dirname(userMcpConfig), { recursive: true });
+        yield* fs.writeFileString(userMcpConfig, rawGlobalConfig);
+
+        // Without lazy-mcp installed, original entries pass through unchanged.
+        yield* prepareAntigravityProfile({
+          profileDirectory,
+          userHome,
+          baseEnv: { PATH: path.dirname(process.execPath) },
+        });
+        expect(yield* fs.readFileString(profileMcpConfig)).toBe(rawGlobalConfig);
+
+        // Install lazy-mcp executable in ~/Scribe/tools/lazy-mcp; next prepare replaces any legacy symlink atomically.
+        yield* fs.makeDirectory(path.dirname(lazyMcpPath), { recursive: true });
+        yield* fs.writeFileString(lazyMcpPath, "#!/bin/sh\nexit 0\n");
+        if ((yield* HostProcess.Platform) !== "win32") {
+          yield* fs.chmod(lazyMcpPath, 0o755);
+        }
+        yield* prepareAntigravityProfile({
+          profileDirectory,
+          userHome,
+          baseEnv: { PATH: path.dirname(process.execPath) },
+        });
+        expect(
+          yield* fs.readLink(profileMcpConfig).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ),
+        ).toBe(false);
+        expect(yield* fs.readFileString(userMcpConfig)).toBe(rawGlobalConfig);
+        expect(decodeJson(yield* fs.readFileString(profileMcpConfig))).toEqual({
+          mcpServers: {
+            executor: {
+              command: lazyMcpPath,
+              args: ["executor", "--", "/usr/local/bin/executor", "mcp"],
+            },
+            gmail: {
+              command: lazyMcpPath,
+              args: ["gmail", "--", "/usr/local/bin/node", "gmail.js"],
+            },
+            "remote-http": { url: "https://example.com/mcp" },
+          },
+        });
+
+        // T3_LAZY_MCP_PATH override selects an explicit lazy-mcp executable path.
+        const customLazyMcp = path.join(temporaryDirectory, "custom-lazy-mcp");
+        yield* fs.writeFileString(customLazyMcp, "#!/bin/sh\nexit 0\n");
+        if ((yield* HostProcess.Platform) !== "win32") {
+          yield* fs.chmod(customLazyMcp, 0o755);
+        }
+        yield* prepareAntigravityProfile({
+          profileDirectory,
+          userHome,
+          baseEnv: { PATH: path.dirname(process.execPath), T3_LAZY_MCP_PATH: customLazyMcp },
+        });
+        expect(decodeJson(yield* fs.readFileString(profileMcpConfig))).toEqual({
+          mcpServers: {
+            executor: {
+              command: customLazyMcp,
+              args: ["executor", "--", "/usr/local/bin/executor", "mcp"],
+            },
+            gmail: {
+              command: customLazyMcp,
+              args: ["gmail", "--", "/usr/local/bin/node", "gmail.js"],
+            },
+            "remote-http": { url: "https://example.com/mcp" },
+          },
+        });
+
+        // If lazy-mcp is later removed, managed profile copies revert to the unwrapped global config.
+        yield* fs.remove(lazyMcpPath);
+        yield* prepareAntigravityProfile({
+          profileDirectory,
+          userHome,
+          baseEnv: { PATH: path.dirname(process.execPath) },
+        });
+        expect(yield* fs.readFileString(profileMcpConfig)).toBe(rawGlobalConfig);
       }),
   );
 });
