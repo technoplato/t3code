@@ -4,12 +4,23 @@ import { vendorCliInstallCommand } from "@t3tools/shared/vendorCliInstall";
 
 import { PiSettings } from "./settings.ts";
 
+function detectClientInstallPlatform(): "windows" | "linux" {
+  const nav = (
+    globalThis as {
+      readonly navigator?: { readonly platform?: string; readonly userAgent?: string };
+    }
+  ).navigator;
+  return /\bWin(?:32|64|dows)\b/i.test(`${nav?.platform ?? ""} ${nav?.userAgent ?? ""}`)
+    ? "windows"
+    : "linux";
+}
+
 export const piClient = defineProviderClient({
   driverKind: ProviderDriverKind.make("pi"),
   label: "Pi",
   acpRegistryAgentIds: ["pi-acp"],
   settingsSchema: PiSettings,
-  installCommand: vendorCliInstallCommand("pi", "darwin"),
+  installCommand: vendorCliInstallCommand("pi", detectClientInstallPlatform()),
   icon: {
     viewBox: "165.29 165.29 469.43 469.43",
     fill: { light: "#0F0F0F", dark: "#F5F5F5" },

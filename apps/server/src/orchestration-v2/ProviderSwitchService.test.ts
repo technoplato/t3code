@@ -194,3 +194,90 @@ it.effect(
       ),
     ),
 );
+
+it.effect(
+  "plans create_with_handoff and releases stale sessions when an instance changes driver in place",
+  () =>
+    Effect.gen(function* () {
+      const colabId = ProviderInstanceId.make("colab");
+      const claudeDriver = ProviderDriverKind.make("claudeAgent");
+      const piDriver = ProviderDriverKind.make("pi");
+      const staleClaudeSessionId = ProviderSessionId.make("session_colab_claude");
+      let planSelectionCalled = false;
+      const piAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+        instanceId: colabId,
+        driver: piDriver,
+        getCapabilities: () => Effect.succeed(capabilitiesWithoutModelSwitch),
+        planSelectionTransition: () => {
+          planSelectionCalled = true;
+          return Effect.succeed({ type: "apply_on_next_turn" });
+        },
+        openSession: () => Effect.die("ProviderSwitchService tests do not open sessions."),
+      };
+      const layer = ProviderSwitch.layer.pipe(
+        Layer.provide(
+          ProviderAdapterRegistry.layerFromAdapters([piAdapter], {
+            continuationKeys: { [colabId]: "pi:instance:colab" },
+          }),
+        ),
+      );
+      const result = yield* Effect.gen(function* () {
+        const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
+        return yield* service.plan({
+          projection: {
+            thread: {
+              id: ThreadId.make("thread_colab_driver_migration"),
+              activeProviderThreadId: ProviderThreadId.make("provider-thread:colab:claude"),
+              modelSelection: { instanceId: colabId, model: "claude-sonnet-4-6" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              worktreePath: "/repo",
+            },
+            providerSessions: [
+              {
+                id: staleClaudeSessionId,
+                driver: claudeDriver,
+                providerInstanceId: colabId,
+                status: "ready",
+                cwd: "/repo",
+                capabilities: capabilitiesWithoutModelSwitch,
+                updatedAt: now,
+              },
+            ],
+            providerThreads: [
+              {
+                id: ProviderThreadId.make("provider-thread:colab:claude"),
+                driver: claudeDriver,
+                providerInstanceId: colabId,
+                providerSessionId: staleClaudeSessionId,
+                appThreadId: ThreadId.make("thread_colab_driver_migration"),
+                ownerNodeId: null,
+                nativeThreadRef: {
+                  driver: claudeDriver,
+                  nativeId: "claude-session-123",
+                  strength: "strong",
+                },
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ],
+          } as unknown as OrchestrationV2ThreadProjection,
+          targetModelSelection: {
+            instanceId: colabId,
+            model: "openai-compatible/OBLITERATUS/NemoChonk-Nano-95B-A7B-OBLITERATED",
+          },
+        });
+      }).pipe(Effect.provide(layer));
+
+      assert.isFalse(planSelectionCalled);
+      assert.isFalse(result.instanceChanged);
+      assert.equal(result.transition.type, "create_with_handoff");
+      assert.deepEqual(result.releaseProviderSessionIds, [staleClaudeSessionId]);
+    }),
+);

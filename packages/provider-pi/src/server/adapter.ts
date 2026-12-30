@@ -48,6 +48,8 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -118,7 +120,11 @@ import {
   T3_PI_INTERACTION_MODE_ENV,
 } from "./mcpExtensionSource.ts";
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
-import { resolvePiInstanceEnvironment } from "./endpointModels.ts";
+import {
+  PI_ENDPOINT_PROVIDER_ID,
+  ensurePiEndpointModelsMaterialized,
+  resolvePiInstanceEnvironment,
+} from "./endpointModels.ts";
 import { piHome } from "./usage.ts";
 
 export const PI_PROVIDER = ProviderDriverKind.make("pi");
@@ -4174,30 +4180,88 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           }
         } else if (modelDrifted || modelSelection.model !== appliedModel) {
           // Extensions and models.json edits can add providers after the first discovery.
-          if (findReportedPiModel(modelSelection.model, discoveredModels) === undefined) {
+          let matchedReported = findReportedPiModel(modelSelection.model, discoveredModels);
+          if (matchedReported === undefined) {
             yield* discoverModels();
+            matchedReported = findReportedPiModel(modelSelection.model, discoveredModels);
           }
-          const parsed = resolvePiModelSlug(modelSelection.model, discoveredModels);
-          if (parsed === null) {
-            return yield* protocolError(
-              `Pi model '${modelSelection.model}' must use provider/model format`,
+          const parsed =
+            matchedReported ?? resolvePiModelSlug(modelSelection.model, discoveredModels);
+          const isEndpointInstance = options.settings.endpointUrl.trim().length > 0;
+          const providerKnown =
+            parsed !== null &&
+            (!Array.isArray(discoveredModels) ||
+              discoveredModels.length === 0 ||
+              discoveredModels.some(
+                (entry) => recordString(entry, "provider") === parsed.provider,
+              ));
+          if (
+            isEndpointInstance &&
+            matchedReported === undefined &&
+            (parsed === null || !providerKnown)
+          ) {
+            const reportedEntries = Array.isArray(discoveredModels)
+              ? discoveredModels.flatMap((entry) => {
+                  const provider = recordString(entry, "provider")?.trim();
+                  const modelId = recordString(entry, "id")?.trim();
+                  return provider && modelId ? [{ provider, modelId }] : [];
+                })
+              : [];
+            const fallbackModel =
+              reportedEntries.find((entry) => entry.provider === PI_ENDPOINT_PROVIDER_ID) ??
+              reportedEntries[0] ??
+              baselineModel;
+            let resolvedSlug = modelSelection.model;
+            if (fallbackModel !== null && fallbackModel !== undefined) {
+              resolvedSlug = `${fallbackModel.provider}/${fallbackModel.modelId}`;
+              if (!(
+                appliedModel === null &&
+                baselineModel !== null &&
+                baselineModel.provider === fallbackModel.provider &&
+                baselineModel.modelId === fallbackModel.modelId
+              )) {
+                const selectedModel = yield* request(
+                  {
+                    type: "set_model",
+                    provider: fallbackModel.provider,
+                    modelId: fallbackModel.modelId,
+                  },
+                  PI_SESSION_TIMEOUT_MS,
+                );
+                appliedThinking = null;
+                contextWindow = rememberModelContextWindow(selectedModel);
+              }
+            }
+            appliedModel = modelSelection.model;
+            const updatedAt = yield* DateTime.now;
+            sessionEntity = { ...sessionEntity, model: resolvedSlug, updatedAt };
+            yield* emit({
+              type: "provider_session.updated",
+              driver: PI_PROVIDER,
+              providerSession: sessionEntity,
+            });
+          } else {
+            if (parsed === null) {
+              return yield* protocolError(
+                `Pi model '${modelSelection.model}' must use provider/model format`,
+              );
+            }
+            const selectedModel = yield* request(
+              { type: "set_model", provider: parsed.provider, modelId: parsed.modelId },
+              PI_SESSION_TIMEOUT_MS,
             );
+            // Pi resets thinking to the target model's configured default on set_model.
+            appliedThinking = null;
+            contextWindow = rememberModelContextWindow(selectedModel);
+            appliedModel = modelSelection.model;
+            const updatedAt = yield* DateTime.now;
+            sessionEntity = { ...sessionEntity, model: modelSelection.model, updatedAt };
+            yield* emit({
+              type: "provider_session.updated",
+              driver: PI_PROVIDER,
+              providerSession: sessionEntity,
+            });
           }
-          const selectedModel = yield* request(
-            { type: "set_model", provider: parsed.provider, modelId: parsed.modelId },
-            PI_SESSION_TIMEOUT_MS,
-          );
-          // Pi resets thinking to the target model's configured default on set_model.
-          appliedThinking = null;
-          contextWindow = rememberModelContextWindow(selectedModel);
-          appliedModel = modelSelection.model;
-          const updatedAt = yield* DateTime.now;
-          sessionEntity = { ...sessionEntity, model: modelSelection.model, updatedAt };
-          yield* emit({
-            type: "provider_session.updated",
-            driver: PI_PROVIDER,
-            providerSession: sessionEntity,
-          });
         }
         if (
           thinking !== undefined &&
@@ -5858,6 +5922,9 @@ export type PiAdapterDriverEnv =
 export const PiAdapterDriver: ProviderAdapterDriver<PiSettings, PiAdapterDriverEnv> = {
   create: Effect.fn("PiAdapterDriver.create")(
     function* (input: ProviderAdapterDriverCreateInput<PiSettings>) {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const existingHttpClient = yield* Effect.serviceOption(HttpClient.HttpClient);
       const hostEnvironment = yield* HostProcess.Environment;
       const hostHome = yield* HostProcess.HomeDirectory;
       const platform = yield* HostProcess.Platform;
@@ -5876,10 +5943,24 @@ export const PiAdapterDriver: ProviderAdapterDriver<PiSettings, PiAdapterDriverE
         environment: baseEnv,
         launchHome: piHome(baseEnv, hostHome, platform),
       });
+      const baseBeforeOpenSession = ensurePiEndpointModelsMaterialized({
+        config: settings,
+        agentDir: resolvedEnv.agentDir,
+        environment: resolvedEnv.env,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      const beforeOpenSession = Option.isSome(existingHttpClient)
+        ? baseBeforeOpenSession.pipe(
+            Effect.provideService(HttpClient.HttpClient, existingHttpClient.value),
+          )
+        : baseBeforeOpenSession.pipe(Effect.provide(FetchHttpClient.layer));
       return yield* makePiAdapter({
         instanceId: input.instanceId,
         settings,
         environment: resolvedEnv.env,
+        beforeOpenSession,
         continuationRequests,
       });
     },

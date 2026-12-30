@@ -326,19 +326,21 @@ function providerProgramFound(
       provider.status !== "disabled" &&
       isProviderAvailable(provider) &&
       !isProviderCheckPending(provider) &&
-      !hasOwnProgram(config?.settings.providerInstances[provider.instanceId]?.config),
+      !hasOwnProgram(config?.settings.providerInstances[provider.instanceId]?.config, driver),
   );
   if (checked.length === 0) return null;
   if (checked.some(({ installed }) => installed)) return "found";
-  return checked.some(({ setup }) => setup?.canInstall === true) ? "installable" : "missing";
+  return checked.some(({ setup }) => setup?.canInstall === true && setup.canAuthenticate === true)
+    ? "installable"
+    : "missing";
 }
 
-const hasOwnProgram = (config: unknown): boolean =>
-  typeof config === "object" &&
-  config !== null &&
-  "binaryPath" in config &&
-  typeof config.binaryPath === "string" &&
-  config.binaryPath.trim().length > 0;
+const hasOwnProgram = (config: unknown, driver?: ProviderDriverKind): boolean => {
+  if (typeof config !== "object" || config === null || !("binaryPath" in config)) return false;
+  if (typeof config.binaryPath !== "string") return false;
+  const trimmed = config.binaryPath.trim();
+  return driver === "pi" ? trimmed.length > 0 && trimmed !== "pi" : trimmed.length > 0;
+};
 
 /** An instance as it was sent, to tell later whether it arrived. */
 export interface SentProvider {
@@ -534,7 +536,7 @@ function missingProviderPrograms(
   if (
     draft.chatGptId !== undefined ||
     draft.driver === ACP_REGISTRY_DRIVER ||
-    hasOwnProgram(draft.config)
+    hasOwnProgram(draft.config, draft.driver)
   ) {
     return { missing: [], installable: false, unchecked: false };
   }
@@ -1119,7 +1121,12 @@ export function newProviderView(
     idProblem,
     problems,
     sent,
-    programNote: targets.fixed ? null : missingProviderProgramsNote(ready, draft),
+    programNote: targets.fixed
+      ? null
+      : missingProviderProgramsNote(
+          ready,
+          edited === null ? draft : { ...draft, config: configOf(edited) },
+        ),
     /** The environments that have it now. */
     added: environments.filter(({ environmentId }) => targets.reached.has(environmentId)),
   };

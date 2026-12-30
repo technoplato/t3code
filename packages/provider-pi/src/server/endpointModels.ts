@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts/settingsSecretValue";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -19,6 +20,7 @@ import type { PiSettings } from "../settings.ts";
 export const PI_ENDPOINT_PROVIDER_ID = "openai-compatible";
 export const T3_PI_ENDPOINT_API_KEY_ENV = "T3_PI_ENDPOINT_API_KEY";
 export const T3_PI_DEFAULT_LOCAL_API_KEY = "local";
+export const T3_PI_ENDPOINT_SIDECAR_FILENAME = ".t3-pi-endpoint.json";
 
 const DEFAULT_ENDPOINT_PROBE_TIMEOUT_MS = 2_800;
 const DEFAULT_CONTEXT_WINDOW = 128_000;
@@ -84,12 +86,21 @@ export type PiEndpointSyncResult =
       readonly warning: string;
     };
 
+const PiEndpointSidecar = Schema.Struct({
+  managedByT3: Schema.Literal(true),
+  configFingerprint: Schema.String,
+  touchedTopLevelCompaction: Schema.Boolean,
+  hadUserCompaction: Schema.optional(Schema.Boolean),
+});
+type PiEndpointSidecar = typeof PiEndpointSidecar.Type;
+
 const decodeJsonObject = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
+const decodePiEndpointSidecar = Schema.decodeUnknownOption(
+  Schema.fromJsonString(PiEndpointSidecar),
+);
 const encodeJsonObject = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
-
-let atomicWriteCounter = 0;
 
 function fnv1aHex(input: string): string {
   let hash = 0x811c9dc5;
@@ -217,6 +228,18 @@ export function normalizePiEndpointUrls(rawUrl: string): NormalizedPiEndpointUrl
     modelsUrl: `${baseV1Url}/models`,
     propsUrl: `${serverBaseUrl}/props`,
   };
+}
+
+export function computePiEndpointConfigFingerprint(config: PiSettings): string | null {
+  if (isSecretReference(config.apiKey)) return null;
+  const urls = normalizePiEndpointUrls(config.endpointUrl);
+  if (urls === null) return null;
+  const apiKey = settingsSecretLiteral(config.apiKey).trim();
+  const apiKeyMarker = apiKey.length > 0 ? `set:${fnv1aHex(apiKey)}` : "unset";
+  const endpointModel = config.endpointModel.trim();
+  const contextWindow = parsePositiveInteger(config.contextWindow) ?? "auto";
+  const maxOutputTokens = parsePositiveInteger(config.maxOutputTokens) ?? "auto";
+  return `${urls.baseV1Url}|${urls.propsUrl}|${apiKeyMarker}|${endpointModel}|${contextWindow}|${maxOutputTokens}`;
 }
 
 export function computePiCompactionSettings(
@@ -520,6 +543,16 @@ const readExistingJsonObject = Effect.fnUntraced(function* (filePath: string) {
   return { raw: contents, object: Option.getOrUndefined(decodeJsonObject(contents)) };
 });
 
+const readEndpointSidecar = Effect.fnUntraced(function* (agentDir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const raw = yield* fs
+    .readFileString(path.join(agentDir, T3_PI_ENDPOINT_SIDECAR_FILENAME))
+    .pipe(Effect.orElseSucceed(() => ""));
+  if (raw.trim().length === 0) return { raw, sidecar: undefined };
+  return { raw, sidecar: Option.getOrUndefined(decodePiEndpointSidecar(raw)) };
+});
+
 const writeJsonObjectAtomicIfChanged = Effect.fnUntraced(function* (
   directory: string,
   fileName: string,
@@ -528,18 +561,11 @@ const writeJsonObjectAtomicIfChanged = Effect.fnUntraced(function* (
 ) {
   const nextContent = `${yield* encodeJsonObject(nextObject)}\n`;
   if (previousRaw === nextContent) return;
-  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  yield* fs.makeDirectory(directory, { recursive: true });
-  const destination = path.join(directory, fileName);
-  const staging = path.join(
-    directory,
-    `.t3-tmp-${fileName}-${process.pid}-${(atomicWriteCounter += 1)}`,
-  );
-  yield* fs.writeFileString(staging, nextContent);
-  yield* fs
-    .rename(staging, destination)
-    .pipe(Effect.tapError(() => fs.remove(staging, { force: true }).pipe(Effect.ignore)));
+  yield* writeFileStringAtomically({
+    filePath: path.join(directory, fileName),
+    contents: nextContent,
+  });
 });
 
 function readCachedEndpointModels(
@@ -555,41 +581,95 @@ function readCachedEndpointModels(
 }
 
 const removeManagedEndpointFromAgentDir = Effect.fnUntraced(function* (agentDir: string) {
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const { sidecar } = yield* readEndpointSidecar(agentDir);
+  // Never touch user-owned ~/.pi/agent files unless T3 materialized an endpoint here.
+  if (sidecar?.managedByT3 !== true) return;
+
   const modelsPath = path.join(agentDir, "models.json");
   const existingModels = yield* readExistingJsonObject(modelsPath);
   const providers = recordObject(existingModels.object, "providers");
-  if (providers === undefined || !(PI_ENDPOINT_PROVIDER_ID in providers)) return;
-
-  const { [PI_ENDPOINT_PROVIDER_ID]: _removed, ...remainingProviders } = providers;
-  const nextModels = {
-    ...existingModels.object,
-    providers: remainingProviders,
-  };
-  yield* writeJsonObjectAtomicIfChanged(agentDir, "models.json", nextModels, existingModels.raw);
+  if (providers !== undefined && PI_ENDPOINT_PROVIDER_ID in providers) {
+    const { [PI_ENDPOINT_PROVIDER_ID]: _removed, ...remainingProviders } = providers;
+    yield* writeJsonObjectAtomicIfChanged(
+      agentDir,
+      "models.json",
+      {
+        ...existingModels.object,
+        providers: remainingProviders,
+      },
+      existingModels.raw,
+    );
+  }
 
   const settingsPath = path.join(agentDir, "settings.json");
   const existingSettings = yield* readExistingJsonObject(settingsPath);
-  if (
-    existingSettings.object !== undefined &&
-    existingSettings.object["defaultProvider"] === PI_ENDPOINT_PROVIDER_ID
-  ) {
-    const {
-      defaultProvider: _provider,
-      defaultModel: _model,
-      ...remainingSettings
-    } = existingSettings.object;
-    yield* writeJsonObjectAtomicIfChanged(
-      agentDir,
-      "settings.json",
-      remainingSettings,
-      existingSettings.raw,
-    );
+  if (existingSettings.object !== undefined) {
+    const nextSettings: Record<string, unknown> = { ...existingSettings.object };
+    let settingsChanged = false;
+    if (nextSettings["defaultProvider"] === PI_ENDPOINT_PROVIDER_ID) {
+      delete nextSettings["defaultProvider"];
+      delete nextSettings["defaultModel"];
+      settingsChanged = true;
+    }
+
+    const existingCompaction = recordObject(nextSettings, "compaction");
+    if (existingCompaction !== undefined) {
+      const nextCompaction: Record<string, unknown> = { ...existingCompaction };
+      const existingOverrides = recordObject(nextCompaction, "modelOverrides");
+      if (existingOverrides !== undefined) {
+        const retainedOverrides = Object.fromEntries(
+          Object.entries(existingOverrides).filter(
+            ([slug]) => !slug.startsWith(`${PI_ENDPOINT_PROVIDER_ID}/`),
+          ),
+        );
+        if (Object.keys(retainedOverrides).length !== Object.keys(existingOverrides).length) {
+          settingsChanged = true;
+          if (Object.keys(retainedOverrides).length > 0) {
+            nextCompaction["modelOverrides"] = retainedOverrides;
+          } else {
+            delete nextCompaction["modelOverrides"];
+          }
+        }
+      }
+      if (sidecar.touchedTopLevelCompaction) {
+        if ("reserveTokens" in nextCompaction) {
+          delete nextCompaction["reserveTokens"];
+          settingsChanged = true;
+        }
+        if ("keepRecentTokens" in nextCompaction) {
+          delete nextCompaction["keepRecentTokens"];
+          settingsChanged = true;
+        }
+      }
+      const remainingKeys = Object.keys(nextCompaction);
+      if (sidecar.hadUserCompaction === false && remainingKeys.every((key) => key === "enabled")) {
+        delete nextSettings["compaction"];
+        settingsChanged = true;
+      } else if (settingsChanged) {
+        nextSettings["compaction"] = nextCompaction;
+      }
+    }
+
+    if (settingsChanged) {
+      yield* writeJsonObjectAtomicIfChanged(
+        agentDir,
+        "settings.json",
+        nextSettings,
+        existingSettings.raw,
+      );
+    }
   }
+
+  yield* fs
+    .remove(path.join(agentDir, T3_PI_ENDPOINT_SIDECAR_FILENAME), { force: true })
+    .pipe(Effect.ignore);
 });
 
-const writeCompactionSettings = Effect.fnUntraced(function* (input: {
+const writeCompactionAndSidecar = Effect.fnUntraced(function* (input: {
   readonly agentDir: string;
+  readonly configFingerprint: string;
   readonly models: ReadonlyArray<{
     readonly id: string;
     readonly contextWindow: number;
@@ -598,45 +678,80 @@ const writeCompactionSettings = Effect.fnUntraced(function* (input: {
 }) {
   const path = yield* Path.Path;
   const primary = input.models[0];
-  if (primary === undefined) return computePiCompactionSettings(DEFAULT_CONTEXT_WINDOW, 16_384);
-  const primaryCompaction = computePiCompactionSettings(primary.contextWindow, primary.maxTokens);
-  const settingsPath = path.join(input.agentDir, "settings.json");
-  const existingSettings = yield* readExistingJsonObject(settingsPath);
-  const existingObj = existingSettings.object ?? {};
-  const existingCompaction = recordObject(existingObj, "compaction") ?? {};
-  const existingOverrides = recordObject(existingCompaction, "modelOverrides") ?? {};
-  const retainedOverrides = Object.fromEntries(
-    Object.entries(existingOverrides).filter(
-      ([slug]) => !slug.startsWith(`${PI_ENDPOINT_PROVIDER_ID}/`),
-    ),
-  );
-  const endpointOverrides = Object.fromEntries(
-    input.models.map((model) => [
-      `${PI_ENDPOINT_PROVIDER_ID}/${model.id}`,
-      computePiCompactionSettings(model.contextWindow, model.maxTokens),
-    ]),
+  const primaryCompaction =
+    primary === undefined
+      ? computePiCompactionSettings(DEFAULT_CONTEXT_WINDOW, 16_384)
+      : computePiCompactionSettings(primary.contextWindow, primary.maxTokens);
+
+  const [existingSettings, existingSidecarEntry] = yield* Effect.all(
+    [
+      readExistingJsonObject(path.join(input.agentDir, "settings.json")),
+      readEndpointSidecar(input.agentDir),
+    ],
+    { concurrency: 2 },
   );
 
-  const nextSettings = {
-    ...existingObj,
-    defaultProvider: PI_ENDPOINT_PROVIDER_ID,
-    defaultModel: primary.id,
-    compaction: {
-      ...existingCompaction,
-      enabled: true,
-      reserveTokens: primaryCompaction.reserveTokens,
-      keepRecentTokens: primaryCompaction.keepRecentTokens,
-      modelOverrides: {
-        ...retainedOverrides,
-        ...endpointOverrides,
+  const existingObj = existingSettings.object ?? {};
+  const existingCompaction = recordObject(existingObj, "compaction");
+  const hadUserCompaction =
+    existingSidecarEntry.sidecar?.hadUserCompaction ?? existingCompaction !== undefined;
+  const touchedTopLevelCompaction =
+    existingSidecarEntry.sidecar?.touchedTopLevelCompaction ??
+    (existingCompaction?.["reserveTokens"] === undefined &&
+      existingCompaction?.["keepRecentTokens"] === undefined);
+
+  if (primary !== undefined) {
+    const existingOverrides = recordObject(existingCompaction, "modelOverrides") ?? {};
+    const retainedOverrides = Object.fromEntries(
+      Object.entries(existingOverrides).filter(
+        ([slug]) => !slug.startsWith(`${PI_ENDPOINT_PROVIDER_ID}/`),
+      ),
+    );
+    const endpointOverrides = Object.fromEntries(
+      input.models.map((model) => [
+        `${PI_ENDPOINT_PROVIDER_ID}/${model.id}`,
+        computePiCompactionSettings(model.contextWindow, model.maxTokens),
+      ]),
+    );
+
+    const nextSettings = {
+      ...existingObj,
+      defaultProvider: PI_ENDPOINT_PROVIDER_ID,
+      defaultModel: primary.id,
+      compaction: {
+        ...existingCompaction,
+        enabled: recordBoolean(existingCompaction, "enabled") ?? true,
+        ...(touchedTopLevelCompaction
+          ? {
+              reserveTokens: primaryCompaction.reserveTokens,
+              keepRecentTokens: primaryCompaction.keepRecentTokens,
+            }
+          : {}),
+        modelOverrides: {
+          ...retainedOverrides,
+          ...endpointOverrides,
+        },
       },
-    },
+    };
+    yield* writeJsonObjectAtomicIfChanged(
+      input.agentDir,
+      "settings.json",
+      nextSettings,
+      existingSettings.raw,
+    );
+  }
+
+  const nextSidecar: PiEndpointSidecar = {
+    managedByT3: true,
+    configFingerprint: input.configFingerprint,
+    touchedTopLevelCompaction,
+    hadUserCompaction,
   };
   yield* writeJsonObjectAtomicIfChanged(
     input.agentDir,
-    "settings.json",
-    nextSettings,
-    existingSettings.raw,
+    T3_PI_ENDPOINT_SIDECAR_FILENAME,
+    nextSidecar,
+    existingSidecarEntry.raw,
   );
   return primaryCompaction;
 });
@@ -671,7 +786,8 @@ export const syncPiEndpointModels = Effect.fn("syncPiEndpointModels")(function* 
     }
 
     const urls = normalizePiEndpointUrls(rawEndpointUrl);
-    if (urls === null) {
+    const configFingerprint = computePiEndpointConfigFingerprint(input.config);
+    if (urls === null || configFingerprint === null) {
       return {
         status: "invalid",
         warning: "Pi Server URL is not a valid http:// or https:// address.",
@@ -690,15 +806,12 @@ export const syncPiEndpointModels = Effect.fn("syncPiEndpointModels")(function* 
       ),
     );
 
-    const path = yield* Path.Path;
-    const modelsPath = path.join(input.agentDir, "models.json");
-    const [existingModels, modelsFetch, propsFetch] = yield* Effect.all(
+    const [modelsFetch, propsFetch] = yield* Effect.all(
       [
-        readExistingJsonObject(modelsPath),
         fetchEndpointJson(urls.modelsUrl, apiKey, timeoutMs),
         fetchEndpointJson(urls.propsUrl, apiKey, timeoutMs),
       ],
-      { concurrency: 3 },
+      { concurrency: 2 },
     );
 
     if (modelsFetch.kind === "unauthorized" || propsFetch.kind === "unauthorized") {
@@ -718,8 +831,14 @@ export const syncPiEndpointModels = Effect.fn("syncPiEndpointModels")(function* 
     const props = propsFetch.kind === "ok" ? propsFetch.body : undefined;
     const discoveredList = modelsFetch.kind === "ok" ? parseOpenAiModelsList(modelsFetch.body) : [];
     const pinnedModelId = input.config.endpointModel.trim();
-    const cachedModels = readCachedEndpointModels(existingModels.object);
     const serverResponded = modelsFetch.kind === "ok" || props !== undefined;
+
+    // Re-read existing disk files AFTER the network probe completes so concurrent updates across
+    // the probe window are never clobbered.
+    const path = yield* Path.Path;
+    const modelsPath = path.join(input.agentDir, "models.json");
+    const initialExistingModels = yield* readExistingJsonObject(modelsPath);
+    const cachedModels = readCachedEndpointModels(initialExistingModels.object);
 
     let selectedRawModels: ReadonlyArray<{
       readonly id: string;
@@ -739,8 +858,6 @@ export const syncPiEndpointModels = Effect.fn("syncPiEndpointModels")(function* 
 
     if (selectedRawModels.length === 0) {
       if (cachedModels.length > 0) {
-        // Keep the cached model definitions intact when the server/tunnel is asleep, while keeping
-        // baseUrl, apiKey indirection, and any explicit context/output token overrides up to date.
         const explicitContext = parsePositiveInteger(input.config.contextWindow);
         const explicitMaxTokens = parsePositiveInteger(input.config.maxOutputTokens);
         const updatedCached = cachedModels.map((cached) => {
@@ -758,11 +875,11 @@ export const syncPiEndpointModels = Effect.fn("syncPiEndpointModels")(function* 
             maxTokens,
           };
         });
-        const existingProviders = recordObject(existingModels.object, "providers") ?? {};
+        const existingProviders = recordObject(initialExistingModels.object, "providers") ?? {};
         const existingProviderEntry =
           recordObject(existingProviders, PI_ENDPOINT_PROVIDER_ID) ?? {};
         const nextModelsJson = {
-          ...existingModels.object,
+          ...initialExistingModels.object,
           providers: {
             ...existingProviders,
             [PI_ENDPOINT_PROVIDER_ID]: {
@@ -778,10 +895,11 @@ export const syncPiEndpointModels = Effect.fn("syncPiEndpointModels")(function* 
           input.agentDir,
           "models.json",
           nextModelsJson,
-          existingModels.raw,
+          initialExistingModels.raw,
         );
-        yield* writeCompactionSettings({
+        yield* writeCompactionAndSidecar({
           agentDir: input.agentDir,
+          configFingerprint,
           models: updatedCached.flatMap((cached) => {
             const id = recordString(cached, "id")?.trim();
             return id
@@ -851,9 +969,12 @@ export const syncPiEndpointModels = Effect.fn("syncPiEndpointModels")(function* 
       }),
     );
 
-    const existingProviders = recordObject(existingModels.object, "providers") ?? {};
+    // Re-read models.json immediately before writing in case per-model router probes ran above.
+    const latestExistingModels =
+      perModelProps.size > 0 ? yield* readExistingJsonObject(modelsPath) : initialExistingModels;
+    const existingProviders = recordObject(latestExistingModels.object, "providers") ?? {};
     const nextModelsJson = {
-      ...existingModels.object,
+      ...latestExistingModels.object,
       providers: {
         ...existingProviders,
         [PI_ENDPOINT_PROVIDER_ID]: {
@@ -869,10 +990,11 @@ export const syncPiEndpointModels = Effect.fn("syncPiEndpointModels")(function* 
       input.agentDir,
       "models.json",
       nextModelsJson,
-      existingModels.raw,
+      latestExistingModels.raw,
     );
-    const compaction = yield* writeCompactionSettings({
+    const compaction = yield* writeCompactionAndSidecar({
       agentDir: input.agentDir,
+      configFingerprint,
       models: materializedModels,
     });
 
@@ -897,8 +1019,8 @@ export const syncPiEndpointModels = Effect.fn("syncPiEndpointModels")(function* 
 });
 
 /**
- * Ensures an endpoint instance has materialized `<agentDir>/models.json` at least once before
- * starting a session or text generation request if a live turn arrives ahead of the status check.
+ * Ensures an endpoint instance has materialized `<agentDir>/models.json` matching the current
+ * `PiSettings` fingerprint before starting a session or text generation request.
  */
 export const ensurePiEndpointModelsMaterialized = Effect.fn("ensurePiEndpointModelsMaterialized")(
   function* (input: {
@@ -906,10 +1028,28 @@ export const ensurePiEndpointModelsMaterialized = Effect.fn("ensurePiEndpointMod
     readonly agentDir: string;
     readonly environment?: NodeJS.ProcessEnv;
   }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path | HttpClient.HttpClient> {
-    if (input.config.endpointUrl.trim().length === 0) return;
-    const path = yield* Path.Path;
-    const existing = yield* readExistingJsonObject(path.join(input.agentDir, "models.json"));
-    if (readCachedEndpointModels(existing.object).length > 0) return;
+    if (input.config.endpointUrl.trim().length === 0) {
+      yield* removeManagedEndpointFromAgentDir(input.agentDir).pipe(Effect.ignore);
+      return;
+    }
+    const expectedFingerprint = computePiEndpointConfigFingerprint(input.config);
+    if (expectedFingerprint !== null) {
+      const path = yield* Path.Path;
+      const [sidecarEntry, existingModels] = yield* Effect.all(
+        [
+          readEndpointSidecar(input.agentDir),
+          readExistingJsonObject(path.join(input.agentDir, "models.json")),
+        ],
+        { concurrency: 2 },
+      );
+      if (
+        sidecarEntry.sidecar?.managedByT3 === true &&
+        sidecarEntry.sidecar.configFingerprint === expectedFingerprint &&
+        readCachedEndpointModels(existingModels.object).length > 0
+      ) {
+        return;
+      }
+    }
     yield* syncPiEndpointModels(input);
   },
 );

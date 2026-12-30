@@ -89,13 +89,25 @@ export const layer: Layer.Layer<
           const currentSession = currentSessions.find(isLiveProviderSession);
           const negotiatedCapabilities =
             currentSession?.capabilities ?? currentSessions[0]?.capabilities;
-          const currentProviderThread = projection.providerThreads.find(
+          const activeProviderThread = projection.providerThreads.find(
             (thread) =>
               thread.id === projection.thread.activeProviderThreadId &&
-              thread.providerInstanceId === current.instanceId &&
-              thread.nativeThreadRef !== null,
+              thread.providerInstanceId === current.instanceId,
           );
+          const currentProviderThread =
+            activeProviderThread?.nativeThreadRef !== null ? activeProviderThread : undefined;
+          const historicalDriver =
+            currentProviderThread?.nativeThreadRef?.driver ??
+            activeProviderThread?.driver ??
+            currentSession?.driver ??
+            currentSessions[0]?.driver ??
+            (Option.isSome(currentInstance) ? currentInstance.value.driver : undefined);
+          const driverChanged =
+            Option.isSome(targetInstance) &&
+            historicalDriver !== undefined &&
+            historicalDriver !== targetInstance.value.driver;
           const selectionTransition =
+            !driverChanged &&
             current.instanceId === targetModelSelection.instanceId &&
             !modelSelectionsEqual(current, targetModelSelection) &&
             Option.isSome(targetAdapter) &&
@@ -114,6 +126,17 @@ export const layer: Layer.Layer<
           // workspace of whichever thread opened it, not a move of this thread.
           const workspace =
             projection.thread.worktreePath ?? currentSession?.cwd ?? "<unresolved-workspace>";
+          const hasCurrentConversation = driverChanged
+            ? currentSession !== undefined || activeProviderThread !== undefined
+            : Option.isSome(currentInstance) &&
+              (currentSession !== undefined || currentProviderThread !== undefined);
+          const currentDriver =
+            historicalDriver ??
+            (Option.isSome(currentInstance) ? currentInstance.value.driver : undefined);
+          const currentContinuationKey =
+            !driverChanged && Option.isSome(currentInstance)
+              ? currentInstance.value.continuationKey
+              : `${currentDriver ?? "unknown"}:historical:${current.instanceId}`;
           const transition =
             Option.isNone(targetInstance) || Option.isNone(targetAdapter)
               ? ({
@@ -122,14 +145,13 @@ export const layer: Layer.Layer<
                 } as const)
               : decideProviderSessionTransition({
                   current:
-                    Option.isNone(currentInstance) ||
-                    (currentSession === undefined && currentProviderThread === undefined)
+                    !hasCurrentConversation || currentDriver === undefined
                       ? null
                       : {
-                          driver: currentInstance.value.driver,
+                          driver: currentDriver,
                           continuationIdentity: {
-                            driverKind: currentInstance.value.driver,
-                            continuationKey: currentInstance.value.continuationKey,
+                            driverKind: currentDriver,
+                            continuationKey: currentContinuationKey,
                           },
                           modelSelection: current,
                           runtimeMode: projection.thread.runtimeMode,
@@ -165,7 +187,12 @@ export const layer: Layer.Layer<
                 return session.id === currentSession?.id;
               }
               if (transition.type === "create_with_handoff") {
-                return session.providerInstanceId !== targetModelSelection.instanceId;
+                return (
+                  session.providerInstanceId !== targetModelSelection.instanceId ||
+                  (Option.isSome(targetInstance) &&
+                    session.driver !== undefined &&
+                    session.driver !== targetInstance.value.driver)
+                );
               }
               return false;
             })

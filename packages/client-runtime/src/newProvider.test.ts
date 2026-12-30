@@ -226,6 +226,47 @@ describe("new provider", () => {
     });
   });
 
+  it("ignores default pi binaryPath and omits sign-in install copy when canAuthenticate is false", () => {
+    const missingPi = {
+      instanceId: ProviderInstanceId.make("pi"),
+      driver: ProviderDriverKind.make("pi"),
+      enabled: true,
+      installed: false,
+      status: "error",
+      auth: { status: "unknown" },
+      setup: { canInstall: true, canAuthenticate: false },
+    } as unknown as ServerProvider;
+    const mac = {
+      ...environment("mac"),
+      providers: [missingPi],
+    };
+    const options = newProviderOptions([mac]);
+    const piChoice = [...options.featured, ...options.more].find((item) => item.key === "pi")!;
+    let form = chooseNewProvider(newProviderForm([mac]), piChoice, uuid);
+    const initialView = view(form, mac);
+    expect(
+      typeof initialView.programNote === "string"
+        ? initialView.programNote
+        : initialView.programNote === null
+          ? null
+          : mSource(initialView.programNote),
+    ).toBe("Pi isn't installed. You can add it now, and it works once it is.");
+
+    const { instance } = initialView.description!;
+    form = updateNewProviderText(form, instance, "config.binaryPath", "pi");
+    const defaultBinaryNote = view(form, mac).programNote;
+    expect(
+      typeof defaultBinaryNote === "string"
+        ? defaultBinaryNote
+        : defaultBinaryNote === null
+          ? null
+          : mSource(defaultBinaryNote),
+    ).toBe("Pi isn't installed. You can add it now, and it works once it is.");
+
+    form = updateNewProviderText(form, instance, "config.binaryPath", "/opt/custom/pi");
+    expect(view(form, mac).programNote).toBeNull();
+  });
+
   it("retries only what is missing with the same ID, and counts a write whose reply was lost", () => {
     const mac = environment("mac");
     const mini = environment("mini");

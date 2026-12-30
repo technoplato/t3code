@@ -51,6 +51,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import type { PiSettings } from "../settings.ts";
 import { turnItemOutputText } from "../../../client-runtime/src/work-log/itemDetail.ts";
 import { PI_PROVIDER } from "./adapter.ts";
 import {
@@ -169,6 +170,7 @@ interface OpenPiOptions {
   readonly fake?: FakePi;
   readonly forkFake?: FakePi;
   readonly spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
+  readonly settings?: Partial<PiSettings>;
   readonly model?: string;
   readonly modelSelection?: ModelSelection;
   readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
@@ -187,6 +189,7 @@ const openPiSession = Effect.fn("PiTest.openSession")(function* (options: OpenPi
   const adapter = yield* makeFakePiAdapter(fake, {
     ...(options.forkFake === undefined ? {} : { forkFake: options.forkFake }),
     ...(options.spawner === undefined ? {} : { spawner: options.spawner }),
+    ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(offers === undefined
       ? {}
       : { continuationRequests: { offer: (req) => Queue.offer(offers, req).pipe(Effect.asVoid) } }),
@@ -1103,6 +1106,56 @@ describe("PiAdapter", () => {
       assert.deepEqual(
         { provider: hubReq["provider"], modelId: hubReq["modelId"] },
         { provider: hub, modelId: "claude-haiku-4-5" },
+      );
+    }),
+  );
+
+  piTest(
+    "resolves unprefixed HuggingFace org/model IDs and falls back from stale foreign slugs on endpoint instances",
+    Effect.gen(function* () {
+      const nemoChonk = "OBLITERATUS/NemoChonk-Nano-95B-A7B-OBLITERATED";
+      const { fake, harness, thread } = yield* openPi({
+        settings: { endpointUrl: "http://127.0.0.1:18106" },
+        setup: (f) => {
+          f.queueModels([{ provider: "openai-compatible", id: nemoChonk }]);
+          f.queueModels([{ provider: "openai-compatible", id: nemoChonk }]);
+        },
+      });
+
+      const first = yield* thread.startTurn("Hello NemoChonk", {
+        modelSelection: sel(nemoChonk),
+      });
+      const nemoReq = yield* fake.takeRequest("set_model");
+      assert.deepEqual(
+        { provider: nemoReq["provider"], modelId: nemoReq["modelId"] },
+        { provider: "openai-compatible", modelId: nemoChonk },
+      );
+      yield* fake.takeRequest("prompt");
+      yield* fake.emitTurnEnd();
+      yield* first.awaitTerminal();
+
+      // A thread migrated in place from claudeAgent carries a stale foreign model slug.
+      fake.queueModels([{ provider: "openai-compatible", id: nemoChonk }]);
+      const afterFirst = afterEvents(harness);
+      const second = yield* thread.startTurn("After driver migration", {
+        modelSelection: sel("claude-sonnet-4-6"),
+      });
+      const fallbackReq = yield* fake.takeRequest("set_model");
+      assert.deepEqual(
+        { provider: fallbackReq["provider"], modelId: fallbackReq["modelId"] },
+        { provider: "openai-compatible", modelId: nemoChonk },
+      );
+      yield* fake.takeRequest("prompt");
+      yield* fake.emitTurnEnd();
+      yield* second.awaitTerminal();
+      const sessionUpdate = harness
+        .events()
+        .find((event) => afterFirst(event) && event.type === "provider_session.updated");
+      assert.equal(
+        sessionUpdate?.type === "provider_session.updated"
+          ? sessionUpdate.providerSession.model
+          : undefined,
+        `openai-compatible/${nemoChonk}`,
       );
     }),
   );

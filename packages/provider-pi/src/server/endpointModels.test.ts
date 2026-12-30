@@ -13,7 +13,9 @@ import {
   PI_ENDPOINT_PROVIDER_ID,
   T3_PI_DEFAULT_LOCAL_API_KEY,
   T3_PI_ENDPOINT_API_KEY_ENV,
+  T3_PI_ENDPOINT_SIDECAR_FILENAME,
   computePiCompactionSettings,
+  ensurePiEndpointModelsMaterialized,
   normalizePiEndpointUrls,
   resolvePiInstanceEnvironment,
   syncPiEndpointModels,
@@ -395,4 +397,209 @@ describe("syncPiEndpointModels", () => {
       keepRecentTokens: 1_800,
     });
   });
+
+  it.effect(
+    "leaves user-owned ~/.pi/agent openai-compatible config untouched when no T3 ownership sidecar exists",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const agentDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pi-user-owned-" });
+        const userModels = {
+          providers: {
+            [PI_ENDPOINT_PROVIDER_ID]: {
+              baseUrl: "http://127.0.0.1:11434/v1",
+              apiKey: "ollama",
+              api: "openai-completions",
+              models: [{ id: "qwen2.5-coder:32b" }],
+            },
+          },
+        };
+        const userSettings = {
+          defaultProvider: PI_ENDPOINT_PROVIDER_ID,
+          defaultModel: "qwen2.5-coder:32b",
+          compaction: {
+            enabled: true,
+            reserveTokens: 12_000,
+            modelOverrides: {
+              [`${PI_ENDPOINT_PROVIDER_ID}/qwen2.5-coder:32b`]: { reserveTokens: 12_000 },
+            },
+          },
+        };
+        yield* fs.writeFileString(
+          path.join(agentDir, "models.json"),
+          `${JSON.stringify(userModels, null, 2)}\n`,
+        );
+        yield* fs.writeFileString(
+          path.join(agentDir, "settings.json"),
+          `${JSON.stringify(userSettings, null, 2)}\n`,
+        );
+
+        const disabled = yield* syncPiEndpointModels({
+          config: decodePiSettings({ enabled: true, endpointUrl: "" }),
+          agentDir,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, unreachableHttpClient));
+        assert.equal(disabled.status, "none");
+
+        yield* ensurePiEndpointModelsMaterialized({
+          config: decodePiSettings({ enabled: true, endpointUrl: "" }),
+          agentDir,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, unreachableHttpClient));
+
+        assert.deepEqual(
+          JSON.parse(yield* fs.readFileString(path.join(agentDir, "models.json"))),
+          userModels,
+        );
+        assert.deepEqual(
+          JSON.parse(yield* fs.readFileString(path.join(agentDir, "settings.json"))),
+          userSettings,
+        );
+        assert.isFalse(yield* fs.exists(path.join(agentDir, T3_PI_ENDPOINT_SIDECAR_FILENAME)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "cleans models.json, settings.json compaction overrides, and sidecar independently when clearing a T3-managed endpointUrl",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const agentDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pi-cleanup-" });
+        yield* fs.writeFileString(
+          path.join(agentDir, "models.json"),
+          JSON.stringify({ providers: { custom: { baseUrl: "https://custom.invalid/v1" } } }),
+        );
+        yield* fs.writeFileString(
+          path.join(agentDir, "settings.json"),
+          JSON.stringify({
+            theme: "dark",
+            compaction: {
+              enabled: true,
+              modelOverrides: {
+                "anthropic/claude-sonnet-4-6": { reserveTokens: 32_000 },
+              },
+            },
+          }),
+        );
+
+        const client = makeJsonHttpClient({
+          "http://127.0.0.1:18106/v1/models": { body: NEMO_CHONK_MODELS_PAYLOAD },
+          "http://127.0.0.1:18106/props": { body: NEMO_CHONK_PROPS_PAYLOAD },
+        });
+        const synced = yield* syncPiEndpointModels({
+          config: decodePiSettings({
+            enabled: true,
+            endpointUrl: "http://127.0.0.1:18106",
+          }),
+          agentDir,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+        assert.equal(synced.status, "synced");
+        assert.isTrue(yield* fs.exists(path.join(agentDir, T3_PI_ENDPOINT_SIDECAR_FILENAME)));
+
+        // Simulate models.json already lacking "openai-compatible" before clearing endpointUrl.
+        yield* fs.writeFileString(
+          path.join(agentDir, "models.json"),
+          JSON.stringify({ providers: { custom: { baseUrl: "https://custom.invalid/v1" } } }),
+        );
+
+        yield* ensurePiEndpointModelsMaterialized({
+          config: decodePiSettings({ enabled: true, endpointUrl: "" }),
+          agentDir,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, unreachableHttpClient));
+
+        assert.isFalse(yield* fs.exists(path.join(agentDir, T3_PI_ENDPOINT_SIDECAR_FILENAME)));
+        assert.deepEqual(JSON.parse(yield* fs.readFileString(path.join(agentDir, "models.json"))), {
+          providers: { custom: { baseUrl: "https://custom.invalid/v1" } },
+        });
+        assert.deepEqual(
+          JSON.parse(yield* fs.readFileString(path.join(agentDir, "settings.json"))),
+          {
+            theme: "dark",
+            compaction: {
+              enabled: true,
+              modelOverrides: {
+                "anthropic/claude-sonnet-4-6": { reserveTokens: 32_000 },
+              },
+            },
+          },
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "re-syncs in ensurePiEndpointModelsMaterialized whenever endpointUrl, apiKey, endpointModel, contextWindow, or maxOutputTokens changes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const agentDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pi-fingerprint-" });
+        let modelHits = 0;
+        const client = HttpClient.make((request) => {
+          if (request.url.endsWith("/v1/models")) {
+            modelHits += 1;
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({
+                    data: [{ id: NEMO_CHONK_ID }, { id: "alt-model" }],
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              ),
+            );
+          }
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, new Response("Not found", { status: 404 })),
+          );
+        });
+
+        const runEnsure = (patch: Record<string, unknown>) =>
+          ensurePiEndpointModelsMaterialized({
+            config: decodePiSettings({
+              enabled: true,
+              endpointUrl: "http://127.0.0.1:18106",
+              ...patch,
+            }),
+            agentDir,
+          }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
+        yield* runEnsure({});
+        assert.equal(modelHits, 1);
+
+        // Identical config (including trailing /v1 normalization) fast-returns without probing.
+        yield* runEnsure({ endpointUrl: "http://127.0.0.1:18106/v1/" });
+        assert.equal(modelHits, 1);
+
+        // Each config dimension invalidates the fingerprint and triggers a fresh sync.
+        yield* runEnsure({ endpointUrl: "http://127.0.0.1:18107" });
+        assert.equal(modelHits, 2);
+
+        yield* runEnsure({ endpointUrl: "http://127.0.0.1:18107", apiKey: "sk-1" });
+        assert.equal(modelHits, 3);
+
+        yield* runEnsure({
+          endpointUrl: "http://127.0.0.1:18107",
+          apiKey: "sk-1",
+          endpointModel: "alt-model",
+        });
+        assert.equal(modelHits, 4);
+
+        yield* runEnsure({
+          endpointUrl: "http://127.0.0.1:18107",
+          apiKey: "sk-1",
+          endpointModel: "alt-model",
+          contextWindow: "65536",
+        });
+        assert.equal(modelHits, 5);
+
+        yield* runEnsure({
+          endpointUrl: "http://127.0.0.1:18107",
+          apiKey: "sk-1",
+          endpointModel: "alt-model",
+          contextWindow: "65536",
+          maxOutputTokens: "8192",
+        });
+        assert.equal(modelHits, 6);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

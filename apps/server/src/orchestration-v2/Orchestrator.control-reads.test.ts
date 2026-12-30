@@ -315,6 +315,233 @@ it.effect.each(
 );
 
 it.effect(
+  "mints a fresh pi providerThread with full_thread_summary handoff when an instance changes driver in place",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const colabId = ProviderInstanceId.make("colab");
+      const claudeDriver = ProviderDriverKind.make("claudeAgent");
+      const piDriver = ProviderDriverKind.make("pi");
+      const threadId = ThreadId.make("thread:colab-driver-change");
+      const claudeSessionId = ProviderSessionId.make("session:colab-claude");
+      const claudeProviderThreadId = ProviderThreadId.make("provider-thread:colab-claude");
+      const firstRunId = RunId.make("run:colab-claude-1");
+      const firstRootNodeId = NodeId.make("node:colab-claude-1");
+      const firstAttemptId = RunAttemptId.make("attempt:colab-claude-1");
+      const firstUserMessageId = MessageId.make("message:colab-claude-1:user");
+      const firstReplyMessageId = MessageId.make("message:colab-claude-1:reply");
+      const now = yield* DateTime.now;
+
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-colab-driver-change"),
+        threadId,
+        projectId: ProjectId.make("project:colab-driver-change"),
+        title: "Colab driver migration",
+        modelSelection: { instanceId: colabId, model: "claude-sonnet-4-6" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* projections.apply({
+        id: EventId.make("colab-driver-change:session"),
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: claudeSessionId,
+          driver: claudeDriver,
+          providerInstanceId: colabId,
+          status: "ready",
+          cwd: "/repo",
+          model: "claude-sonnet-4-6",
+          capabilities: CodexProviderCapabilities,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("colab-driver-change:provider-thread"),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: claudeProviderThreadId,
+          driver: claudeDriver,
+          providerInstanceId: colabId,
+          providerSessionId: claudeSessionId,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: {
+            driver: claudeDriver,
+            nativeId: "claude-native-session-1",
+            strength: "strong",
+          },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("colab-driver-change:active-thread"),
+        type: "thread.metadata-updated",
+        threadId,
+        providerInstanceId: colabId,
+        occurredAt: now,
+        payload: {
+          ...(yield* projections.getThreadProjection(threadId)).thread,
+          activeProviderThreadId: claudeProviderThreadId,
+          updatedAt: now,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("colab-driver-change:user-msg-1"),
+        type: "message.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: firstUserMessageId,
+          threadId,
+          runId: firstRunId,
+          nodeId: firstRootNodeId,
+          createdBy: "user",
+          creationSource: "web",
+          role: "user",
+          text: "First prompt under claudeAgent",
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("colab-driver-change:reply-msg-1"),
+        type: "message.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: firstReplyMessageId,
+          threadId,
+          runId: firstRunId,
+          nodeId: firstRootNodeId,
+          createdBy: "agent",
+          creationSource: "server",
+          role: "assistant",
+          text: "First reply from claudeAgent",
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("colab-driver-change:run-1"),
+        type: "run.created",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: firstRunId,
+          threadId,
+          ordinal: 1,
+          providerInstanceId: colabId,
+          modelSelection: { instanceId: colabId, model: "claude-sonnet-4-6" },
+          providerThreadId: claudeProviderThreadId,
+          userMessageId: firstUserMessageId,
+          rootNodeId: firstRootNodeId,
+          activeAttemptId: firstAttemptId,
+          status: "completed",
+          requestedAt: now,
+          startedAt: now,
+          completedAt: now,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+
+      const dispatchCommandId = CommandId.make("dispatch-after-colab-driver-change");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: dispatchCommandId,
+        threadId,
+        messageId: MessageId.make("message:colab-pi-2:user"),
+        text: "Continue directly on Pi",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const after = yield* projections.getThreadProjection(threadId);
+      const secondRun = after.runs.find((run) => run.ordinal === 2)!;
+      assert.isDefined(secondRun);
+      assert.notEqual(secondRun.providerThreadId, claudeProviderThreadId);
+      const piProviderThread = after.providerThreads.find(
+        (candidate) => candidate.id === secondRun.providerThreadId,
+      )!;
+      assert.isDefined(piProviderThread);
+      assert.equal(piProviderThread.driver, piDriver);
+      assert.equal(piProviderThread.providerInstanceId, colabId);
+      assert.isNull(piProviderThread.nativeThreadRef);
+      assert.isNotNull(secondRun.contextHandoffId);
+      const handoff = after.contextHandoffs.find((item) => item.id === secondRun.contextHandoffId)!;
+      assert.isDefined(handoff);
+      assert.equal(handoff.strategy, "full_thread_summary");
+      assert.deepEqual(handoff.fromProviderThreadIds, [claudeProviderThreadId]);
+      assert.equal(handoff.toProviderThreadId, piProviderThread.id);
+
+      assert.isNotNull(piProviderThread.providerSessionId);
+      assert.notEqual(piProviderThread.providerSessionId, claudeSessionId);
+      const scheduledEffects = yield* outbox.listByCommandId(dispatchCommandId);
+      assert.isTrue(
+        scheduledEffects.some(
+          (entry) =>
+            entry.request.type === "provider-session.detach" &&
+            entry.request.providerSessionId === claudeSessionId,
+        ),
+      );
+      assert.isTrue(
+        scheduledEffects.some(
+          (entry) =>
+            entry.request.type === "provider-turn.start" && entry.request.runId === secondRun.id,
+        ),
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerDatabase,
+          ProjectionStore.layer.pipe(
+            Layer.provide(NodeCrypto.layerDigest),
+            Layer.provide(layerDatabase),
+          ),
+          EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "colab-driver-change" },
+            ProviderAdapterRegistry.layerFromAdapters([
+              {
+                ...adapter,
+                instanceId: ProviderInstanceId.make("colab"),
+                driver: ProviderDriverKind.make("pi"),
+              },
+            ]),
+            { databaseLayer: layerDatabase, runEffectWorker: false },
+          ),
+        ),
+      ),
+    ),
+);
+
+it.effect(
   "records approval feedback and targets only its runtime request without dispatching a parent turn",
   () =>
     Effect.gen(function* () {

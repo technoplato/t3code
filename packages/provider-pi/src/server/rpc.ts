@@ -20,6 +20,7 @@ import {
 } from "@t3tools/shared/toolOutput";
 
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
+import { PI_ENDPOINT_PROVIDER_ID } from "./endpointModels.ts";
 
 const STALE_EXTENSION =
   "A Pi extension used an outdated session. Update or disable the extension and retry.";
@@ -74,12 +75,24 @@ export function findReportedPiModel(
   reportedModels: unknown,
 ): { provider: string; modelId: string } | undefined {
   if (!Array.isArray(reportedModels)) return undefined;
+  let endpointMatch: { provider: string; modelId: string } | undefined;
+  const bareMatches = new Map<string, { provider: string; modelId: string }>();
   for (const model of reportedModels) {
     const provider = piRecordString(model, "provider");
     const modelId = piRecordString(model, "id");
-    if (provider !== undefined && modelId !== undefined && `${provider}/${modelId}` === slug)
+    if (provider === undefined || modelId === undefined) continue;
+    if (`${provider}/${modelId}` === slug) {
       return { provider, modelId };
+    }
+    if (modelId === slug) {
+      if (provider === PI_ENDPOINT_PROVIDER_ID) {
+        endpointMatch ??= { provider, modelId };
+      }
+      bareMatches.set(`${provider}\0${modelId}`, { provider, modelId });
+    }
   }
+  if (endpointMatch !== undefined) return endpointMatch;
+  if (bareMatches.size === 1) return bareMatches.values().next().value;
   return undefined;
 }
 

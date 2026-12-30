@@ -15,7 +15,13 @@ import {
 import { parseGenericCliVersion } from "@t3tools/provider-core/server/snapshotProbe";
 import type { PiSettings } from "../settings.ts";
 
-import { makePiRpcConnection, piRecordField, piRecordString, resolvePiModelSlug } from "./rpc.ts";
+import {
+  findReportedPiModel,
+  makePiRpcConnection,
+  piRecordField,
+  piRecordString,
+  resolvePiModelSlug,
+} from "./rpc.ts";
 import { buildPiRpcLaunch, resolvePiLaunchArgs } from "./mcpInjection.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import { isPiThinkingLevel } from "./modelCapabilities.ts";
@@ -97,35 +103,50 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 
       if (modelSelection.model !== "default") {
-        // Reject unusable custom slugs; silently using Pi's default would misreport the requested model.
+        // Reject unusable custom slugs; silently using Pi's default would misreport the requested model,
+        // except when an endpoint-backed instance receives a stale foreign slug after a driver switch.
         const inventory = yield* connection
           .request({ type: "get_available_models" })
           .pipe(Effect.orElseSucceed(() => undefined));
-        const parsed = resolvePiModelSlug(modelSelection.model, piRecordField(inventory, "models"));
-        if (parsed === null) {
-          return yield* new TextGenerationError({
-            operation,
-            detail: `Pi model '${modelSelection.model}' must use provider/model format.`,
-          });
+        const reportedModels = piRecordField(inventory, "models");
+        const matchedReported = findReportedPiModel(modelSelection.model, reportedModels);
+        const parsed = matchedReported ?? resolvePiModelSlug(modelSelection.model, reportedModels);
+        const isEndpointInstance = piSettings.endpointUrl.trim().length > 0;
+        const providerKnown =
+          parsed !== null &&
+          (!Array.isArray(reportedModels) ||
+            reportedModels.length === 0 ||
+            reportedModels.some((entry) => piRecordString(entry, "provider") === parsed.provider));
+        if (!(
+          isEndpointInstance &&
+          matchedReported === undefined &&
+          (parsed === null || !providerKnown)
+        )) {
+          if (parsed === null) {
+            return yield* new TextGenerationError({
+              operation,
+              detail: `Pi model '${modelSelection.model}' must use provider/model format.`,
+            });
+          }
+          yield* connection
+            .request({ type: "set_model", provider: parsed.provider, modelId: parsed.modelId })
+            .pipe(
+              // Model discovery loads extensions that this background helper disables.
+              Effect.mapError((error) =>
+                error._tag === "PiRpcError" && error.operation === "set_model"
+                  ? new TextGenerationError({
+                      operation,
+                      detail:
+                        `Pi rejected model '${modelSelection.model}': ${error.detail ?? "unknown error"}. ` +
+                        "If the model comes from a Pi extension or package, text generation cannot use it " +
+                        "because it runs Pi with --no-extensions. Pick a built-in Pi model or one defined " +
+                        "in Pi's models.json.",
+                      cause: error,
+                    })
+                  : error,
+              ),
+            );
         }
-        yield* connection
-          .request({ type: "set_model", provider: parsed.provider, modelId: parsed.modelId })
-          .pipe(
-            // Model discovery loads extensions that this background helper disables.
-            Effect.mapError((error) =>
-              error._tag === "PiRpcError" && error.operation === "set_model"
-                ? new TextGenerationError({
-                    operation,
-                    detail:
-                      `Pi rejected model '${modelSelection.model}': ${error.detail ?? "unknown error"}. ` +
-                      "If the model comes from a Pi extension or package, text generation cannot use it " +
-                      "because it runs Pi with --no-extensions. Pick a built-in Pi model or one defined " +
-                      "in Pi's models.json.",
-                    cause: error,
-                  })
-                : error,
-            ),
-          );
       }
 
       if (thinking !== undefined && isPiThinkingLevel(thinking)) {
