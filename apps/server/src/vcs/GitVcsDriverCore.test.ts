@@ -7020,6 +7020,67 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           }),
         ),
     );
+
+    it.effect(
+      "falls through to readReviewDiffPreview when snapshot statusStamp exceeds 256 KiB or fails",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+            const cwd = yield* makeTmpDir();
+            yield* initRepoWithCommit(cwd);
+            yield* writeTextFile(cwd, "README.md", "updated\n");
+
+            let mode: "oversized" | "error" = "oversized";
+            const oversizedStatus = " M a.txt\0".repeat(35_000); // > 256 KiB
+            const spawner = ChildProcessSpawner.make((command) => {
+              if (ChildProcess.isStandardCommand(command)) {
+                const args = command.args.map(String);
+                if (args.includes("status") && args.includes("--porcelain=v1")) {
+                  if (mode === "oversized") {
+                    return Effect.succeed(makeSuccessfulHandle(oversizedStatus));
+                  }
+                  return Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "Unknown",
+                      module: "ChildProcess",
+                      method: "spawn",
+                      description: "transient status probe failure",
+                    }),
+                  );
+                }
+              }
+              return delegate.spawn(command);
+            });
+            const driver = yield* makeGitVcsDriverCore().pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            );
+
+            // >256 KiB statusStamp cleanly truncates & bypasses snapshot cache instead of failing.
+            const oversizedPreview = yield* driver.getReviewDiffPreview({
+              cwd,
+              sourceKind: "working-tree",
+              metadataOnly: true,
+            });
+            assert.deepStrictEqual(
+              oversizedPreview.sources[0]!.files?.map((file) => file.path),
+              ["README.md"],
+            );
+
+            // Transient GitCommandError in statusStamp also bypasses snapshot cache cleanly.
+            mode = "error";
+            const errorPreview = yield* driver.getReviewDiffPreview({
+              cwd,
+              sourceKind: "working-tree",
+              metadataOnly: true,
+            });
+            assert.deepStrictEqual(
+              errorPreview.sources[0]!.files?.map((file) => file.path),
+              ["README.md"],
+            );
+          }),
+        ),
+    );
   });
 
   describe("repository status", () => {

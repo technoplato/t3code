@@ -1115,7 +1115,7 @@ function CheckoutGitActionsControl({
     hasChangesTotals:
       statusChangesTotals !== null &&
       (statusChangesTotals.insertions > 0 || statusChangesTotals.deletions > 0),
-    hasStatusBreakdown: statusChangesTotals?.breakdown !== null,
+    hasStatusBreakdown: statusChangesTotals?.breakdown != null,
   });
   const changesPreview = useEnvironmentQuery(
     shouldLoadChangesPreview &&

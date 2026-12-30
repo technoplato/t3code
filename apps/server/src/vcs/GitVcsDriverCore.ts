@@ -179,6 +179,7 @@ const REVIEW_TRACKED_PREVIEW_CAPACITY = 16;
 const REVIEW_DIFF_PREVIEW_CACHE_CAPACITY = 32;
 const REVIEW_DIFF_PREVIEW_CACHE_TTL_MS = 5_000;
 const REVIEW_PREVIEW_CACHE_MAX_DIRTY_PATHS = 256;
+const REVIEW_PREVIEW_STAMP_TIMEOUT_MS = 5_000;
 const REVIEW_INDEX_COPY_CAPACITY = 8;
 // Linux statfs magic numbers for ext, XFS, Btrfs and tmpfs. The refresh guard needs
 // local ctime. FAT derives it from mtime and a network server can have a different clock.
@@ -10377,20 +10378,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       .pipe(Effect.orElseSucceed(() => false));
     if (hasSubmodules) return null;
 
-    const readExternalAttributesStamp = input.includeFileFingerprints
-      ? executeGit(
-          "GitVcsDriver.getReviewDiffPreview.attributesFile",
-          cwd,
-          ["config", "--get", "--path", "core.attributesFile"],
-          { allowNonZeroExit: true },
-        ).pipe(
-          Effect.flatMap((result) => {
-            const configured = result.exitCode === 0 ? trimAsciiWhitespace(result.stdout) : "";
-            return configured.length > 0 ? readOptionalFileStamp(configured) : Effect.succeed("-");
-          }),
-          Effect.orElseSucceed(() => "-"),
-        )
-      : Effect.succeed("-");
+    const readExternalAttributesStamp = executeGit(
+      "GitVcsDriver.getReviewDiffPreview.attributesFile",
+      cwd,
+      ["config", "--get", "--path", "core.attributesFile"],
+      { allowNonZeroExit: true },
+    ).pipe(
+      Effect.flatMap((result) => {
+        const configured = result.exitCode === 0 ? trimAsciiWhitespace(result.stdout) : "";
+        return configured.length > 0 ? readOptionalFileStamp(configured) : Effect.succeed("-");
+      }),
+      Effect.orElseSucceed(() => "-"),
+    );
 
     const [
       headResult,
@@ -10419,7 +10418,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             "--no-renames",
             input.trackedOnly ? "--untracked-files=no" : "--untracked-files=all",
           ],
-          { allowNonZeroExit: true, maxOutputBytes: 256 * 1024 },
+          {
+            allowNonZeroExit: true,
+            maxOutputBytes: 256 * 1024,
+            appendTruncationMarker: true,
+            stopAtOutputLimit: true,
+            timeoutMs: REVIEW_PREVIEW_STAMP_TIMEOUT_MS,
+          },
         ),
         readOptionalFileStamp(path.join(repository.gitDir, "index")),
         readOptionalFileStamp(path.join(repository.gitCommonDir, "config")),
@@ -10536,7 +10541,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         if (flight === undefined) {
           const started: ReviewDiffPreviewFlight = {
             deferred: Deferred.makeUnsafe<ReviewDiffPreviewOutcome, GitCommandError>(),
-            waiters: 0,
+            waiters: 1,
             fiber: undefined,
           };
           flight = started;
@@ -10550,7 +10555,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                     repository.currentBranch,
                     input.baseRef,
                   );
-            const snapshotKey = yield* readReviewPreviewSnapshotKey(input, repository, review);
+            const snapshotKey = yield* readReviewPreviewSnapshotKey(input, repository, review).pipe(
+              Effect.orElseSucceed(() => null),
+            );
             if (snapshotKey !== null) {
               const cached = reviewDiffPreviewCache.get(snapshotKey);
               if (cached !== undefined) {
@@ -10598,11 +10605,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               }),
             ),
             Effect.ignoreCause,
-            Effect.forkIn(serviceScope, { startImmediately: true, uninterruptible: false }),
+            Effect.forkIn(serviceScope, { startImmediately: false, uninterruptible: false }),
           );
+        } else {
+          flight.waiters += 1;
         }
         const joined = flight;
-        joined.waiters += 1;
         const outcome = yield* restore(Deferred.await(joined.deferred)).pipe(
           Effect.onInterrupt(() => {
             joined.waiters -= 1;
