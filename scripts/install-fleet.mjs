@@ -24,7 +24,12 @@ import {
   stampPlistBundleVersion,
 } from "./lib/fleet-config.mjs";
 import {
-  buildRemoteMacInstallAndRestartScript,
+  DEFAULT_DEPLOY_LOCK_MAX_AGE_MS,
+  deployMacAppToRemoteHost as streamMacAppToRemoteHost,
+  isDeviceLockActive,
+  withDeviceLock,
+} from "./lib/fleet-deploy.mjs";
+import {
   cleanupBundlePath,
   evaluateRestartNeed,
   isRunningInsideMacApp,
@@ -202,65 +207,6 @@ function appendJournal(journalPath, row) {
   } catch {
     // Non-fatal diagnostic log
   }
-}
-
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
-}
-
-function withDeviceLock(locksDir, deviceId, holder, fn) {
-  NodeFS.mkdirSync(locksDir, { recursive: true });
-  const lockPath = NodePath.join(locksDir, `${deviceId}.lock`);
-  const payload = JSON.stringify({
-    pid: process.pid,
-    holder,
-    acquiredAt: new Date().toISOString(),
-  });
-
-  const tryAcquire = () => {
-    const fd = NodeFS.openSync(lockPath, "wx");
-    try {
-      NodeFS.writeFileSync(fd, `${payload}\n`, "utf8");
-    } finally {
-      NodeFS.closeSync(fd);
-    }
-  };
-
-  try {
-    tryAcquire();
-  } catch (error) {
-    if (error?.code !== "EEXIST") throw error;
-    const existing = readJsonFile(lockPath, null);
-    if (existing?.pid && isPidAlive(existing.pid)) {
-      return { locked: false, holder: existing.holder ?? `pid ${existing.pid}` };
-    }
-    // Stale lock from a crashed process.
-    NodeFS.rmSync(lockPath, { force: true });
-    tryAcquire();
-  }
-
-  const release = () => {
-    NodeFS.rmSync(lockPath, { force: true });
-  };
-
-  return Promise.resolve()
-    .then(fn)
-    .then(
-      (value) => {
-        release();
-        return { locked: true, value };
-      },
-      (error) => {
-        release();
-        throw error;
-      },
-    );
 }
 
 function hasRunningDevicectlInstall(udid) {
@@ -623,73 +569,11 @@ function syncLocalAnalyticsConfigToRemoteMac({ host, paths }) {
   }
 }
 
-async function deployMacAppToRemoteHost({ host, sourceAppPath, productName, restart, paths }) {
-  const remoteScript = buildRemoteMacInstallAndRestartScript({
-    productName,
-    defaultHomeDirName: ".t3-custom",
-    restart,
+async function deployMacAppToRemoteHost(options) {
+  await streamMacAppToRemoteHost({
+    syncAnalytics: syncLocalAnalyticsConfigToRemoteMac,
+    ...options,
   });
-  const encodedScript = Buffer.from(remoteScript, "utf8").toString("base64");
-  const sshCommand = `SCRIPT="$(printf '%s' '${encodedScript}' | /usr/bin/base64 -D)" && /bin/sh -c "$SCRIPT"`;
-
-  console.log(`[fleet] Streaming signed ${productName}.app to ${host}...`);
-  await new Promise((resolve, reject) => {
-    const ditto = NodeChildProcess.spawn(
-      "ditto",
-      ["-c", "-k", "--keepParent", sourceAppPath, "-"],
-      { stdio: ["ignore", "pipe", "inherit"] },
-    );
-    const ssh = NodeChildProcess.spawn(
-      "ssh",
-      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, sshCommand],
-      { stdio: ["pipe", "inherit", "inherit"] },
-    );
-
-    let settled = false;
-    const fail = (error) => {
-      if (settled) return;
-      settled = true;
-      ditto.kill("SIGTERM");
-      ssh.kill("SIGTERM");
-      reject(error);
-    };
-
-    ditto.on("error", fail);
-    ssh.on("error", fail);
-    ssh.stdin.on("error", (error) => {
-      if (error?.code !== "EPIPE") fail(error);
-    });
-    ditto.stdout.pipe(ssh.stdin);
-
-    let dittoCode = null;
-    let sshCode = null;
-    const maybeFinish = () => {
-      if (settled || dittoCode === null || sshCode === null) return;
-      settled = true;
-      if (dittoCode !== 0) {
-        reject(new Error(`ditto failed (${dittoCode}) streaming to ${host}`));
-        return;
-      }
-      if (sshCode !== 0) {
-        reject(new Error(`Remote install on ${host} failed (${sshCode})`));
-        return;
-      }
-      resolve(undefined);
-    };
-
-    ditto.on("close", (code) => {
-      dittoCode = code ?? 1;
-      maybeFinish();
-    });
-    ssh.on("close", (code) => {
-      sshCode = code ?? 1;
-      maybeFinish();
-    });
-  });
-
-  if (paths) {
-    syncLocalAnalyticsConfigToRemoteMac({ host, paths });
-  }
 }
 
 async function installAppleAppOnDevice({ device, appPath, expectedBuildNumber }) {
@@ -1211,7 +1095,11 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
   const devices = swapM5 ? allDevices : allDevices.filter((d) => d.role !== "macos-local");
   // Never race with an active install-fleet deploy (whose Step 1 records M5 pending-swap early).
   const deployLock = readJsonFile(NodePath.join(paths.locksDir, "deploy.lock"), null);
-  if (deployLock?.pid && isPidAlive(deployLock.pid)) {
+  if (
+    isDeviceLockActive(deployLock, {
+      maxAgeMs: DEFAULT_DEPLOY_LOCK_MAX_AGE_MS,
+    }).active
+  ) {
     return;
   }
 
@@ -2068,7 +1956,21 @@ async function main() {
   await runDeployMode(allDevices, selectedDevices, paths, opts);
 }
 
-main().catch((error) => {
-  console.error(`[fleet] ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
-});
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return (
+      NodeFS.realpathSync(process.argv[1]) ===
+      NodeFS.realpathSync(NodeURL.fileURLToPath(import.meta.url))
+    );
+  } catch {
+    return import.meta.url === `file://${process.argv[1]}`;
+  }
+}
+
+if (isMainModule()) {
+  main().catch((error) => {
+    console.error(`[fleet] ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  });
+}
