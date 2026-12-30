@@ -685,6 +685,109 @@ describe("modelRouting", () => {
     expect(summaryAfter5hElapse.remainingPercentSum).toBe(111);
   });
 
+  it("serves from a login with a fraction of a percent left, after fuller logins and before a spent one (#4808)", () => {
+    const nowMs = Date.parse("2026-12-30T22:00:00.000Z");
+    const login = (
+      id: string,
+      session: readonly [usedPercent: number, resetsAt: string],
+      weekly: readonly [usedPercent: number, resetsAt: string],
+    ): ServerProvider => ({
+      ...makeProvider({
+        id,
+        driver: ANTIGRAVITY,
+        models: [{ slug: "gemini-4-neon", name: "Gemini Neon" }],
+        usageLimits: {
+          checkedAt: "2026-12-30T21:59:33.000Z",
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              label: "Session",
+              usedPercent: session[0],
+              resetsAt: session[1],
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: weekly[0],
+              resetsAt: weekly[1],
+            },
+          ],
+        },
+      }),
+    });
+    const ld = login(
+      "antigravity",
+      [100, "2026-12-30T22:54:27.000Z"],
+      [48.70033, "2027-01-06T12:54:27.000Z"],
+    );
+    const h22 = login(
+      "antigravity_2",
+      [1.15, "2026-12-31T02:29:30.000Z"],
+      [99.70931417999999, "2027-01-02T21:52:47.000Z"],
+    );
+    const sl = login(
+      "antigravity_sl",
+      [0, "2026-12-31T02:52:51.000Z"],
+      [99.86540550000001, "2026-12-31T17:38:22.000Z"],
+    );
+    const block = (id: string, until: string, recordedAt?: string) =>
+      [
+        cooldownLookupKey(ProviderInstanceId.make(id), "gemini-4-neon"),
+        {
+          untilMs: Date.parse(until),
+          reason: "usage_limit",
+          ...(recordedAt ? { recordedAtMs: Date.parse(recordedAt) } : {}),
+        },
+      ] as const satisfies readonly [string, RuntimeCooldown];
+    const ldBlock = block("antigravity", "2026-12-30T22:54:27.000Z");
+    const route = (
+      providers: ReadonlyArray<ServerProvider>,
+      cooldowns: ReadonlyArray<readonly [string, RuntimeCooldown]>,
+    ) =>
+      selectRoutedInstance({
+        model: "gemini-4-neon",
+        providers,
+        providerInstances: {},
+        routingSettings: DEFAULT_MODEL_ROUTING_SETTINGS,
+        nowMs,
+        cooldowns: new Map(cooldowns),
+        preferStickyInstanceId: ProviderInstanceId.make("antigravity"),
+      });
+
+    // The blocks of h22 and sl are older than a reading that shows quota left.
+    expect(
+      route(
+        [ld, h22, sl],
+        [
+          ldBlock,
+          block("antigravity_2", "2027-01-02T21:52:47.000Z"),
+          block("antigravity_sl", "2026-12-31T17:38:22.000Z"),
+        ],
+      ),
+    ).toMatchObject({ instanceId: "antigravity_sl", reason: "earliest_reset" });
+
+    const fuller = login(
+      "antigravity_z",
+      [10, "2026-12-31T02:00:00.000Z"],
+      [40, "2027-01-06T00:00:00.000Z"],
+    );
+    expect(route([ld, h22, sl, fuller], [ldBlock])?.instanceId).toBe("antigravity_z");
+
+    // Refused after the last reading, all three are blocked: wait on the one that is back first.
+    const refusedAt = "2026-12-30T21:59:50.000Z";
+    expect(
+      route(
+        [h22, sl, ld],
+        [
+          block("antigravity_2", "2027-01-02T21:52:47.000Z", refusedAt),
+          block("antigravity_sl", "2026-12-31T17:38:22.000Z", refusedAt),
+        ],
+      ),
+    ).toMatchObject({ instanceId: "antigravity", reason: "fallback" });
+  });
+
   it("caps session refill by structural familyId weekly remaining quota and scopes short 5h cooldowns to session without clobbering weekly headers", () => {
     const nowMs = Date.parse("2026-12-29T17:26:00.000Z");
     const models = [{ slug: "gemini-4-neon", name: "Gemini 4 Neon" }];

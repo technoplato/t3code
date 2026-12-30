@@ -6,7 +6,11 @@ import type {
   ServerProviderUsageWindow,
 } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { antigravityWindowLimitsModel, normalizeUsageWindowAt } from "@t3tools/shared/usageLimits";
+import {
+  antigravityWindowLimitsModel,
+  normalizeUsageWindowAt,
+  wholePercentLeft,
+} from "@t3tools/shared/usageLimits";
 
 export type { ProviderQuota, ProviderQuotaLine } from "@t3tools/contracts/providerUsageLimits";
 
@@ -205,7 +209,7 @@ function tightestLine(windows: NonEmpty<ProviderQuotaWindow>, now: number): Mete
       normalized.resetsAt === undefined && read.resetsAt !== null
         ? { ...read, usedFraction: 0, resetsAt: null }
         : read;
-    return { window, remainingPercent: Math.round(100 - window.usedFraction * 100) };
+    return { window, remainingPercent: wholePercentLeft(100 - window.usedFraction * 100) };
   });
   const stale = (window: ProviderQuotaWindow) =>
     now - Date.parse(window.measuredAt) > QUOTA_STALE_AFTER_MS;

@@ -219,8 +219,11 @@ describe("quotaLineFor", () => {
     expect(
       line([usageWindow("five_hour", 100, 2 * HOUR), usageWindow("seven_day", 100, 72 * HOUR)]),
     ).toMatchObject({ _tag: "Exhausted", window: { id: "seven_day", resetsAt: iso(72 * HOUR) } });
-    // A reading that rounds to nothing left is as good as spent.
-    expect(line([usageWindow("seven_day", 99.6, 72 * HOUR)])._tag).toBe("Exhausted");
+    // Providers still serve the last fraction of a percent (#4808).
+    expect(line([usageWindow("seven_day", 99.6, 72 * HOUR)])).toMatchObject({
+      _tag: "Remaining",
+      remainingPercent: 1,
+    });
   });
 
   it("keeps a spent Fable week to Fable, with the rest of the plan open", () => {

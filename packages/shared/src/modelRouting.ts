@@ -22,6 +22,7 @@ import {
   normalizeUsageWindowAt,
   remainingPercent,
   resolveAntigravityModelQuotaFamily,
+  wholePercentLeft,
 } from "./usageLimits.ts";
 
 export interface KnownModelFamily {
@@ -517,6 +518,8 @@ export interface RoutingQuotaReading {
   /** Soonest upcoming reset (preferring weekly allotment reset, else session/other reset). */
   readonly allotmentResetAtMs: number | null;
   readonly weeklyResetAtMs: number | null;
+  /** When an exhausted login serves the model again: the last of its spent windows to reset. */
+  readonly availableAtMs: number | null;
 }
 
 function hasReadableUsageLimits(
@@ -689,6 +692,7 @@ export function evaluateRoutingQuota(
         remainingPercent: 0,
         allotmentResetAtMs: activeCooldown.untilMs,
         weeklyResetAtMs: null,
+        availableAtMs: activeCooldown.untilMs,
       };
     }
     return {
@@ -696,6 +700,7 @@ export function evaluateRoutingQuota(
       remainingPercent: null,
       allotmentResetAtMs: null,
       weeklyResetAtMs: null,
+      availableAtMs: null,
     };
   }
   const limits = provider.usageLimits;
@@ -722,6 +727,7 @@ export function evaluateRoutingQuota(
         remainingPercent: 0,
         allotmentResetAtMs: activeCooldown.untilMs,
         weeklyResetAtMs: null,
+        availableAtMs: activeCooldown.untilMs,
       };
     }
     return {
@@ -729,6 +735,7 @@ export function evaluateRoutingQuota(
       remainingPercent: null,
       allotmentResetAtMs: null,
       weeklyResetAtMs: null,
+      availableAtMs: null,
     };
   }
 
@@ -736,10 +743,14 @@ export function evaluateRoutingQuota(
   let minRemaining = cooldownBlocked ? 0 : Number.POSITIVE_INFINITY;
   let soonestWeeklyResetMs: number | null = null;
   let soonestAnyResetMs: number | null = cooldownBlocked ? activeCooldown.untilMs : null;
+  let availableAtMs: number | null = cooldownBlocked ? activeCooldown.untilMs : null;
 
   for (const entry of activeWindows) {
     if (entry.remainingPercent <= 0) {
       exhausted = true;
+      if (entry.futureResetMs !== null) {
+        availableAtMs = Math.max(availableAtMs ?? 0, entry.futureResetMs);
+      }
     }
     if (entry.remainingPercent < minRemaining) {
       minRemaining = entry.remainingPercent;
@@ -762,10 +773,13 @@ export function evaluateRoutingQuota(
     remainingPercent: Number.isFinite(minRemaining) ? minRemaining : null,
     allotmentResetAtMs: soonestWeeklyResetMs ?? soonestAnyResetMs,
     weeklyResetAtMs: soonestWeeklyResetMs,
+    availableAtMs,
   };
 }
 
 export interface PooledModelQuotaSummary {
+  /** The window `remainingPercentSum` sums, such as the weekly pool of a group header. */
+  readonly windowKind: ServerProviderUsageWindow["kind"] | null;
   /** Summed remaining % across reporting subscription accounts on the single-account scale (e.g. 95, 187, 51, 270). */
   readonly remainingPercentSum: number | null;
   readonly capacityPercent: number | null;
@@ -973,6 +987,7 @@ export function summarizePooledQuotaForModel(input: {
 
   if (byWindowKey.size === 0) {
     return {
+      windowKind: null,
       remainingPercentSum: null,
       capacityPercent: null,
       nextResetAtMs: null,
@@ -982,7 +997,7 @@ export function summarizePooledQuotaForModel(input: {
   }
 
   const summaries = [...byWindowKey.values()].map((members) => {
-    const remainingSum = Math.round(
+    const remainingSum = wholePercentLeft(
       members.reduce((sum, member) => sum + member.remainingPercent, 0),
     );
     const capacityPercent = members.length * 100;
@@ -1014,6 +1029,7 @@ export function summarizePooledQuotaForModel(input: {
   });
   const tightest = candidates[0]!;
   return {
+    windowKind: tightest.kind,
     remainingPercentSum: tightest.remainingPercentSum,
     capacityPercent: tightest.capacityPercent,
     nextResetAtMs: tightest.nextResetAtMs,
@@ -1298,18 +1314,31 @@ export interface RoutedInstanceChoice {
   readonly candidates: ReadonlyArray<RankedRoutingCandidate>;
 }
 
-const QUOTA_STATUS_RANK: Record<RoutingQuotaReading["status"], number> = {
-  remaining: 0,
-  unknown: 1,
-  exhausted: 2,
-};
+/** A login this low may refuse its next turn, so it serves only when no fuller login can. */
+const NEARLY_SPENT_PERCENT = 1;
+
+function quotaRank(quota: RoutingQuotaReading): number {
+  switch (quota.status) {
+    case "remaining":
+      return (quota.remainingPercent ?? 100) <= NEARLY_SPENT_PERCENT ? 2 : 0;
+    case "unknown":
+      return 1;
+    case "exhausted":
+      return 3;
+  }
+}
+
+/** When a blocked login can serve again; a login with no known reset sorts last. */
+const blockedUntilMs = (candidate: RankedRoutingCandidate): number =>
+  Math.max(candidate.quota.availableAtMs ?? 0, candidate.cooldown?.untilMs ?? 0) ||
+  Number.POSITIVE_INFINITY;
 
 function compareSubscriptionCandidates(
   left: RankedRoutingCandidate,
   right: RankedRoutingCandidate,
   strategy: ModelRoutingSettings["strategy"],
 ): number {
-  const rankDiff = QUOTA_STATUS_RANK[left.quota.status] - QUOTA_STATUS_RANK[right.quota.status];
+  const rankDiff = quotaRank(left.quota) - quotaRank(right.quota);
   if (rankDiff !== 0) return rankDiff;
 
   if (strategy === "most_remaining") {
@@ -1405,6 +1434,7 @@ export function selectRoutedInstance(input: {
             remainingPercent: null,
             allotmentResetAtMs: null,
             weeklyResetAtMs: null,
+            availableAtMs: null,
           }
         : evaluateRoutingQuota(provider, model.slug, input.nowMs);
     matching.push({ provider, model, tier, quota, cooldown });
@@ -1422,15 +1452,33 @@ export function selectRoutedInstance(input: {
     (candidate) => candidate.tier === "credits" && candidate.quota.status === "exhausted",
   );
   const subscriptionLanes = ready
-    .filter((candidate) => candidate.tier === "subscription")
+    .filter(
+      (candidate) => candidate.tier === "subscription" && candidate.quota.status !== "exhausted",
+    )
     .sort((left, right) =>
       compareSubscriptionCandidates(left, right, input.routingSettings.strategy),
     );
-  const coolingDown = matching
-    .filter((candidate) => candidate.cooldown !== null)
+  const blockedSubscriptions = matching
+    .filter(
+      (candidate) =>
+        candidate.tier === "subscription" &&
+        (candidate.cooldown !== null || candidate.quota.status === "exhausted"),
+    )
+    .sort((left, right) => {
+      const [leftUntil, rightUntil] = [blockedUntilMs(left), blockedUntilMs(right)];
+      return leftUntil === rightUntil ? 0 : leftUntil - rightUntil;
+    });
+  const coolingCreditLanes = matching
+    .filter((candidate) => candidate.tier === "credits" && candidate.cooldown !== null)
     .sort((left, right) => (left.cooldown?.untilMs ?? 0) - (right.cooldown?.untilMs ?? 0));
 
-  const ranked = [...creditLanes, ...subscriptionLanes, ...coolingDown, ...exhaustedCreditLanes];
+  const ranked = [
+    ...creditLanes,
+    ...subscriptionLanes,
+    ...blockedSubscriptions,
+    ...coolingCreditLanes,
+    ...exhaustedCreditLanes,
+  ];
 
   // Preserve ongoing thread continuity when the thread's current instance still has usable quota.
   if (input.preferStickyInstanceId) {
@@ -1464,9 +1512,7 @@ export function selectRoutedInstance(input: {
     };
   }
 
-  const usableSubscription = subscriptionLanes.find(
-    (candidate) => candidate.quota.status !== "exhausted",
-  );
+  const usableSubscription = subscriptionLanes[0];
   if (usableSubscription) {
     return {
       instanceId: usableSubscription.provider.instanceId,

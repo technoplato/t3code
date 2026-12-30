@@ -979,7 +979,10 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
         compensatedSum(members.map((m) => clampedMemberUsed(m) * scaleOf(m)).sort((a, b) => a - b)),
       ),
     );
-    const usedPercent = Math.round(rawUsed);
+    const usedPercent = Math.min(
+      Math.round(rawUsed),
+      capacityPercent - Math.min(1, wholePercentLeft(capacityPercent - rawUsed)),
+    );
     const remainingPercent = Math.max(0, capacityPercent - usedPercent);
     // Judge pace only for windows with reset clocks; others add spend without elapsed time.
     const timed = members.flatMap((m) => {
@@ -1126,9 +1129,17 @@ export function normalizeUsageWindowAt<
   return window;
 }
 
+/**
+ * Whole percent left, where 0 means spent. Routing skips a login at 0, and providers still serve
+ * the last fraction of a percent, so any real remainder reads as at least 1. Below 0.01 is float noise.
+ */
+export function wholePercentLeft(left: number): number {
+  return left < 0.01 ? 0 : Math.max(1, Math.round(left));
+}
+
 export function remainingPercent(window: ServerProviderUsageWindow, now?: number): number {
   const effective = now === undefined ? window : normalizeUsageWindowAt(window, now);
-  return Math.round(100 - Math.max(0, Math.min(100, effective.usedPercent)));
+  return wholePercentLeft(100 - Math.max(0, Math.min(100, effective.usedPercent)));
 }
 
 export function usageLimitDisplayPercent(
