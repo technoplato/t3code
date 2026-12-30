@@ -1729,6 +1729,84 @@ it.effect(
     }),
 );
 
+it.effect(
+  "respects includeFileFingerprints: false for summary diffPreview reads and uses 30s staleTimeMs",
+  () =>
+    Effect.gen(function* () {
+      let now = 0;
+      using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const requests: Array<ReviewDiffPreviewInput> = [];
+      const rpcSession = {
+        client: {
+          [WS_METHODS.reviewGetDiffPreview]: (input: ReviewDiffPreviewInput) =>
+            Effect.sync(() => {
+              requests.push(input);
+              return {
+                cwd: input.cwd,
+                generatedAt: DateTime.makeUnsafe(requests.length),
+                sources: [
+                  {
+                    id: "branch-range",
+                    kind: "branch-range" as const,
+                    title: "Changes",
+                    baseRef: "origin/main",
+                    headRef: "feature",
+                    diff: "",
+                    diffHash: "h1",
+                    truncated: false,
+                    patchesDeferred: true,
+                    files: [],
+                  },
+                ],
+              };
+            }),
+        },
+      } as unknown as RpcSession.RpcSession;
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession });
+      const review = createReviewEnvironmentAtoms(harness.runtime);
+      const atom = review.diffPreview({
+        environmentId: QUERY_ENVIRONMENT.environmentId,
+        input: {
+          cwd: "/project-summary",
+          sourceKind: "branch-range",
+          metadataOnly: true,
+          includeFileFingerprints: false,
+        },
+      });
+      const registry = AtomRegistry.make({
+        scheduleTask: (task) => {
+          queueMicrotask(task);
+          return () => {};
+        },
+      });
+      const flushMicrotasks = Effect.promise(() => Promise.resolve().then(() => Promise.resolve()));
+      const unmount1 = registry.mount(atom);
+      yield* readEnvironmentQuery(registry, atom);
+      unmount1();
+      yield* flushMicrotasks;
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.includeFileFingerprints).toBe(false);
+
+      // Remounting after 10s stays within the 30s stale window and does not refetch.
+      now = 10_000;
+      const unmount2 = registry.mount(atom);
+      yield* flushMicrotasks;
+      yield* readEnvironmentQuery(registry, atom);
+      unmount2();
+      yield* flushMicrotasks;
+      expect(requests).toHaveLength(1);
+
+      // Remounting after 31s exceeds the 30s stale window and refetches.
+      now = 31_000;
+      const unmount3 = registry.mount(atom);
+      yield* flushMicrotasks;
+      yield* readEnvironmentQuery(registry, atom);
+      unmount3();
+      yield* flushMicrotasks;
+      expect(requests).toHaveLength(2);
+    }),
+);
+
 describe("preview event subscriptions", () => {
   it.effect("delivers every open and close when RPC events arrive in batches", () =>
     Effect.gen(function* () {

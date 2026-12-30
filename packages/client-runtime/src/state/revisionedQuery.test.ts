@@ -206,3 +206,76 @@ it("restarts an overtaken read once, then lets it end and reads once more", asyn
   expect(live.reads).toHaveLength(3);
   release();
 });
+
+it("coalesceInFlight lets an in-flight read finish without interrupting it and runs at most one trailing read", async () => {
+  const reads: Array<Deferred.Deferred<string>> = [];
+  let interrupted = 0;
+  const query = Atom.make(
+    Effect.suspend(() => {
+      const read = Deferred.makeUnsafe<string>();
+      reads.push(read);
+      return Deferred.await(read).pipe(
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            interrupted += 1;
+          }),
+        ),
+      );
+    }),
+  ).pipe(Atom.keepAlive);
+  const registry = AtomRegistry.make({
+    scheduleTask: (task) => {
+      queueMicrotask(task);
+      return () => {};
+    },
+  });
+  let release = () => {};
+  const change = async (atom: Atom.Atom<unknown>) => {
+    const next = registry.mount(atom);
+    release();
+    release = next;
+    await Promise.resolve();
+  };
+  const end = async (readIndex: number) => {
+    const settled = Promise.withResolvers<void>();
+    const stop = registry.subscribe(query, (result) => {
+      if (!result.waiting) settled.resolve();
+    });
+    Deferred.doneUnsafe(reads[readIndex]!, Effect.succeed("done"));
+    await settled.promise;
+    await Promise.resolve();
+    stop();
+  };
+
+  await change(revisionedQuery(query, "mutation-1", { coalesceInFlight: true }));
+  expect(reads).toHaveLength(1);
+
+  // Rapid workspace mutations while read #0 is still in flight must NOT interrupt or restart it.
+  await change(revisionedQuery(query, "mutation-2", { coalesceInFlight: true }));
+  await change(revisionedQuery(query, "mutation-3", { coalesceInFlight: true }));
+  await change(
+    revisionedQuery(query, "mutation-4", {
+      detail: workingTreeStatusRevision(status(3))!,
+      coalesceInFlight: true,
+    }),
+  );
+  expect(reads).toHaveLength(1);
+  expect(interrupted).toBe(0);
+
+  // Once read #0 finishes, exactly one trailing read runs.
+  await end(0);
+  expect(reads).toHaveLength(2);
+  expect(interrupted).toBe(0);
+
+  // Another tick during read #1 also coalesces without interrupting read #1.
+  await change(revisionedQuery(query, "mutation-5", { coalesceInFlight: true }));
+  expect(reads).toHaveLength(2);
+  expect(interrupted).toBe(0);
+
+  await end(1);
+  expect(reads).toHaveLength(3);
+  await end(2);
+  expect(reads).toHaveLength(3);
+  expect(interrupted).toBe(0);
+  release();
+});

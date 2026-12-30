@@ -662,7 +662,10 @@ export default function DiffPanel({
             input: branchDiffPreviewInput,
           }),
           canRefreshGitDiff ? workspaceMutationId : undefined,
-          statusRevision === undefined ? {} : { detail: statusRevision },
+          {
+            ...(statusRevision === undefined ? {} : { detail: statusRevision }),
+            coalesceInFlight: true,
+          },
         )
       : null;
   const branchDiffPreview = useEnvironmentQuery(branchDiffPreviewAtom, messages);

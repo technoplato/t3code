@@ -281,7 +281,7 @@ export function createReviewEnvironmentAtoms<R, E>(
   const diffPreview = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:review:diff-preview",
     tag: WS_METHODS.reviewGetDiffPreview,
-    staleTimeMs: 5_000,
+    staleTimeMs: 30_000,
     refreshTrigger: ({ environmentId, input }) =>
       input.commitSha === undefined
         ? projectFileWriteRevision(environmentId, input.cwd)
@@ -291,8 +291,12 @@ export function createReviewEnvironmentAtoms<R, E>(
       emit: (value: ReviewDiffPreviewResult) => Effect.Effect<void>,
       previous: Option.Option<ReviewDiffPreviewResult>,
     ) {
+      // Only attach fingerprints when callers need patch cache matching (not badge/summary reads
+      // that explicitly opt out with `includeFileFingerprints: false`).
       const requestInput =
-        input.file === undefined ? { ...input, includeFileFingerprints: true } : input;
+        input.file === undefined && input.includeFileFingerprints === undefined
+          ? { ...input, includeFileFingerprints: true }
+          : input;
       const hasCompletePreview = Option.exists(previous, (preview) => !preview.incomplete);
       if (
         !hasCompletePreview &&

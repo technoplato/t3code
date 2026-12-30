@@ -214,13 +214,14 @@ it.effect("keeps interactive Git slots available during background work and revi
     assert.deepStrictEqual(yield* Queue.takeN(starts, 2), ["background", "background"]);
 
     const previews = yield* Effect.forEach(
-      Array.from({ length: 10 }),
-      () =>
+      Array.from({ length: 10 }, (_, index) => index),
+      (index) =>
         driver.getReviewDiffPreview({
           cwd: process.cwd(),
           sourceKind: "working-tree",
           trackedOnly: true,
           metadataOnly: true,
+          file: { path: `file-${index}.txt`, previousPath: null, sourceKind: "working-tree" },
         }),
       { concurrency: "unbounded" },
     ).pipe(Effect.forkChild);
@@ -6687,6 +6688,337 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           );
         }
       }),
+    );
+
+    it.effect(
+      "falls back to tracked upstream when automatic default branch is >1,000 commits stale while preserving normal feature branches and explicit/configured bases",
+      () =>
+        Effect.gen(function* () {
+          const remote = yield* makeTmpDir();
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          yield* git(remote, ["init", "--bare", "-b", initialBranch]);
+          yield* git(cwd, ["remote", "add", "origin", remote]);
+          yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+          yield* git(cwd, ["remote", "set-head", "origin", initialBranch]);
+
+          // (a) Normal feature branch (<= 1,000 commits ahead of origin/<default>) keeps origin/<default>.
+          yield* git(cwd, ["checkout", "-b", "feature/normal"]);
+          yield* writeTextFile(cwd, "feature.txt", "normal feature\n");
+          yield* git(cwd, ["add", "feature.txt"]);
+          yield* git(cwd, ["commit", "-m", "feature commit"]);
+          yield* git(cwd, ["push", "-u", "origin", "feature/normal"]);
+
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const normalPreview = yield* driver.getReviewDiffPreview({
+            cwd,
+            sourceKind: "branch-range",
+            metadataOnly: true,
+          });
+          assert.strictEqual(normalPreview.sources[0]!.baseRef, `origin/${initialBranch}`);
+
+          // (c) Stale fork default branch (> 1,000 commits behind custom) falls back to origin/custom.
+          yield* git(cwd, ["checkout", initialBranch]);
+          yield* git(cwd, ["checkout", "-b", "custom"]);
+          // Build 1,002 real commits via fast-import in milliseconds.
+          const headCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
+          const streamLines: Array<string> = [];
+          for (let i = 1; i <= 1_002; i += 1) {
+            streamLines.push(
+              "commit refs/heads/custom",
+              `mark :${i}`,
+              `committer Test <test@example.com> ${1_700_000_000 + i} +0000`,
+              "data 6",
+              `c${String(i).padStart(4, "0")}\n`,
+              i === 1 ? `from ${headCommit}` : `from :${i - 1}`,
+            );
+          }
+          const fastImport = yield* Effect.tryPromise({
+            try: () =>
+              new Promise<number>((resolve, reject) => {
+                const proc = NodeChildProcess.spawn("git", ["fast-import", "--quiet"], {
+                  cwd,
+                  stdio: ["pipe", "ignore", "pipe"],
+                });
+                proc.on("error", reject);
+                proc.on("close", (code) => resolve(code ?? 1));
+                proc.stdin.end(`${streamLines.join("\n")}\n`);
+              }),
+            catch: (cause) =>
+              new GitCommandError({
+                operation: "test.fastImport",
+                command: "git fast-import",
+                cwd,
+                detail: "git fast-import failed",
+                cause,
+              }),
+          });
+          assert.strictEqual(fastImport, 0);
+          yield* git(cwd, ["reset", "--hard", "refs/heads/custom"]);
+          yield* git(cwd, ["push", "-u", "origin", "custom"]);
+          yield* writeTextFile(cwd, "custom-local.txt", "ahead of origin/custom\n");
+          yield* git(cwd, ["add", "custom-local.txt"]);
+          yield* git(cwd, ["commit", "-m", "local custom change"]);
+
+          const staleFallback = yield* driver.getReviewDiffPreview({
+            cwd,
+            sourceKind: "branch-range",
+            metadataOnly: true,
+          });
+          assert.strictEqual(staleFallback.sources[0]!.baseRef, "origin/custom");
+          assert.deepStrictEqual(
+            staleFallback.sources[0]!.files?.map((file) => file.path),
+            ["custom-local.txt"],
+          );
+
+          // Without a tracked upstream, a >1,000-commit stale default branch falls back to HEAD.
+          yield* git(cwd, ["branch", "--unset-upstream"]);
+          const noUpstreamFallback = yield* driver.getReviewDiffPreview({
+            cwd,
+            sourceKind: "branch-range",
+            metadataOnly: true,
+          });
+          assert.isNull(noUpstreamFallback.sources[0]!.baseRef);
+          assert.strictEqual(noUpstreamFallback.sources[0]!.mergeBase, "HEAD");
+
+          // (b) Explicit baseRef and configured t3-merge-base-ref still override the safeguard.
+          const explicitPreview = yield* driver.getReviewDiffPreview({
+            cwd,
+            baseRef: `origin/${initialBranch}`,
+            sourceKind: "branch-range",
+            metadataOnly: true,
+          });
+          assert.strictEqual(explicitPreview.sources[0]!.baseRef, `origin/${initialBranch}`);
+
+          yield* git(cwd, [
+            "config",
+            "branch.custom.t3-merge-base-ref",
+            `refs/remotes/origin/${initialBranch}`,
+          ]);
+          const configuredPreview = yield* driver.getReviewDiffPreview({
+            cwd,
+            sourceKind: "branch-range",
+            metadataOnly: true,
+          });
+          assert.strictEqual(configuredPreview.sources[0]!.baseRef, `origin/${initialBranch}`);
+        }),
+    );
+
+    it.effect(
+      "bounds rename detection with diff.renameLimit=250 in review diffs and branch totals",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+            const spawnedArgs: Array<ReadonlyArray<string>> = [];
+            const spawner = ChildProcessSpawner.make((command) => {
+              if (ChildProcess.isStandardCommand(command))
+                spawnedArgs.push(command.args.map(String));
+              return delegate.spawn(command);
+            });
+            const driver = yield* makeGitVcsDriverCore().pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            );
+            const cwd = yield* makeTmpDir();
+            yield* initRepoWithCommit(cwd);
+            yield* git(cwd, ["checkout", "-b", "feature/rename-limit"]);
+            yield* writeTextFile(cwd, "README.md", "updated\n");
+            yield* git(cwd, ["add", "README.md"]);
+            yield* git(cwd, ["commit", "-m", "update"]);
+            spawnedArgs.length = 0;
+
+            yield* driver.getReviewDiffPreview({
+              cwd,
+              sourceKind: "branch-range",
+              metadataOnly: true,
+            });
+            const reviewDiffCalls = spawnedArgs.filter((args) => args.includes("--find-renames"));
+            assert.isAbove(reviewDiffCalls.length, 0);
+            for (const args of reviewDiffCalls) {
+              assert.include(args, "diff.renameLimit=250");
+            }
+
+            spawnedArgs.length = 0;
+            yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+            const diffIndexCalls = spawnedArgs.filter(
+              (args) => args.includes("diff-index") && args.includes("-M"),
+            );
+            assert.isAbove(diffIndexCalls.length, 0);
+            for (const args of diffIndexCalls) {
+              assert.include(args, "diff.renameLimit=250");
+            }
+          }),
+        ),
+    );
+
+    it.effect(
+      "skips attachFileFingerprints when diff exceeds 2,000 files even when includeFileFingerprints is true",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+            const cwd = yield* makeTmpDir();
+            yield* initRepoWithCommit(cwd);
+            let checkAttrCalls = 0;
+            const syntheticFiles = 2_001;
+            const fakeOid = "1".repeat(40);
+            const rawLines: Array<string> = [];
+            const numstatLines: Array<string> = [];
+            for (let i = 0; i < syntheticFiles; i += 1) {
+              const name = `file-${i}.txt`;
+              rawLines.push(`:000000 100644 ${"0".repeat(40)} ${fakeOid} A\0${name}\0`);
+              numstatLines.push(`1\t0\t${name}\0`);
+            }
+            const syntheticOutput = rawLines.join("") + numstatLines.join("");
+            const spawner = ChildProcessSpawner.make((command) => {
+              if (ChildProcess.isStandardCommand(command)) {
+                const args = command.args.map(String);
+                if (args.includes("check-attr")) checkAttrCalls += 1;
+                if (args.includes("--raw") && args.includes("--numstat")) {
+                  return Effect.succeed(makeSuccessfulHandle(syntheticOutput));
+                }
+              }
+              return delegate.spawn(command);
+            });
+            const driver = yield* makeGitVcsDriverCore().pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            );
+
+            const preview = yield* driver.getReviewDiffPreview({
+              cwd,
+              sourceKind: "working-tree",
+              metadataOnly: true,
+              includeFileFingerprints: true,
+            });
+            assert.strictEqual(preview.sources[0]!.files?.length, syntheticFiles);
+            assert.strictEqual(checkAttrCalls, 0);
+            assert.isTrue(
+              preview.sources[0]!.files!.every((file) => file.fingerprint === undefined),
+            );
+          }),
+        ),
+    );
+
+    it.effect(
+      "coalesces concurrent getReviewDiffPreview calls, caches snapshots briefly, and computes trackedOnly TTL from completion time",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+            const cwd = yield* makeTmpDir();
+            yield* initRepoWithCommit(cwd);
+            yield* writeTextFile(cwd, "README.md", "modified\n");
+
+            const diffStarted = yield* Deferred.make<void>();
+            const releaseDiff = yield* Deferred.make<void>();
+            let diffStatCount = 0;
+            let blockNextDiff = true;
+            const spawner = ChildProcessSpawner.make((command) => {
+              if (ChildProcess.isStandardCommand(command)) {
+                const args = command.args.map(String);
+                if (args.includes("--raw") && args.includes("--numstat")) {
+                  diffStatCount += 1;
+                  if (blockNextDiff) {
+                    blockNextDiff = false;
+                    return Effect.gen(function* () {
+                      yield* Deferred.succeed(diffStarted, undefined);
+                      yield* Deferred.await(releaseDiff);
+                      return yield* delegate.spawn(command);
+                    });
+                  }
+                }
+              }
+              return delegate.spawn(command);
+            });
+            const driver = yield* makeGitVcsDriverCore().pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            );
+
+            // Two concurrent trackedOnly calls share one git diff and each receives a usable completionToken.
+            const firstFiber = yield* driver
+              .getReviewDiffPreview({
+                cwd,
+                sourceKind: "working-tree",
+                metadataOnly: true,
+                trackedOnly: true,
+              })
+              .pipe(Effect.forkChild);
+            yield* Deferred.await(diffStarted);
+            const secondFiber = yield* driver
+              .getReviewDiffPreview({
+                cwd,
+                sourceKind: "working-tree",
+                metadataOnly: true,
+                trackedOnly: true,
+              })
+              .pipe(Effect.forkChild);
+
+            // Advance TestClock by 25s while the slow diff is running, then release it.
+            yield* TestClock.adjust("25 seconds");
+            yield* Deferred.succeed(releaseDiff, undefined);
+            const [first, second] = yield* Effect.all([
+              Fiber.join(firstFiber),
+              Fiber.join(secondFiber),
+            ]);
+            assert.strictEqual(diffStatCount, 1);
+            assert.isDefined(first.completionToken);
+            assert.isDefined(second.completionToken);
+            assert.notStrictEqual(first.completionToken, second.completionToken);
+
+            // A sequential call within the 5s snapshot cache TTL reuses the cached snapshot.
+            const cached = yield* driver.getReviewDiffPreview({
+              cwd,
+              sourceKind: "working-tree",
+              metadataOnly: true,
+              trackedOnly: true,
+            });
+            assert.strictEqual(diffStatCount, 1);
+            assert.isDefined(cached.completionToken);
+
+            // Advance 15s (40s from start, 15s from completion): completionToken is still valid (<30s TTL)!
+            yield* TestClock.adjust("15 seconds");
+            const completion1 = yield* driver.getReviewDiffPreview({
+              cwd,
+              sourceKind: "working-tree",
+              metadataOnly: true,
+              completionToken: first.completionToken!,
+              completionDelta: true,
+            });
+            assert.strictEqual(completion1.completionMode, "unchanged");
+            assert.strictEqual(diffStatCount, 1);
+
+            // Second caller's token also works cleanly!
+            const completion2 = yield* driver.getReviewDiffPreview({
+              cwd,
+              sourceKind: "working-tree",
+              metadataOnly: true,
+              completionToken: second.completionToken!,
+              completionDelta: true,
+            });
+            assert.strictEqual(completion2.completionMode, "unchanged");
+            assert.strictEqual(diffStatCount, 1);
+
+            // Snapshot cache expired after 15s (>5s TTL), so a new read runs fresh.
+            yield* driver.getReviewDiffPreview({
+              cwd,
+              sourceKind: "working-tree",
+              metadataOnly: true,
+              trackedOnly: true,
+            });
+            assert.strictEqual(diffStatCount, 2);
+
+            // Editing a file immediately invalidates the snapshot cache even within TTL.
+            yield* writeTextFile(cwd, "README.md", "edited again\n");
+            const afterEdit = yield* driver.getReviewDiffPreview({
+              cwd,
+              sourceKind: "working-tree",
+              metadataOnly: true,
+              trackedOnly: true,
+            });
+            assert.strictEqual(diffStatCount, 3);
+            assert.strictEqual(afterEdit.sources[0]!.files?.[0]?.path, "README.md");
+          }),
+        ),
     );
   });
 

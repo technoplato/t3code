@@ -47,6 +47,7 @@ import type {
   ReviewDiffFileContentsInput,
   ReviewDiffFileInput,
   ReviewDiffPreviewInput,
+  ReviewDiffPreviewResult,
   ReviewDiffFileStat,
   ReviewDiffPreviewSource,
 } from "@t3tools/contracts/review";
@@ -175,11 +176,21 @@ const REVIEW_METADATA_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 // Temporary-index git add scales poorly (50k files took ~30 s); report incomplete totals above this cap.
 const REVIEW_UNTRACKED_MAX_FILES = 5_000;
 const REVIEW_TRACKED_PREVIEW_CAPACITY = 16;
+const REVIEW_DIFF_PREVIEW_CACHE_CAPACITY = 32;
+const REVIEW_DIFF_PREVIEW_CACHE_TTL_MS = 5_000;
+const REVIEW_PREVIEW_CACHE_MAX_DIRTY_PATHS = 256;
 const REVIEW_INDEX_COPY_CAPACITY = 8;
 // Linux statfs magic numbers for ext, XFS, Btrfs and tmpfs. The refresh guard needs
 // local ctime. FAT derives it from mtime and a network server can have a different clock.
 const REVIEW_LOCAL_FILESYSTEMS = new Set([0xef53, 0x58465342, 0x9123683e, 0x01021994]);
 const REVIEW_TRACKED_PREVIEW_TTL_MS = 30_000;
+// Bound automatic default-branch comparison: a branch >1,000 commits ahead of an unconfigured
+// default branch (e.g. a stale fork origin/main) falls back to its own tracked upstream or HEAD.
+const REVIEW_STALE_BASE_MAX_COMMITS = 1_000;
+// Bound rename detection so pathological diffs cannot trigger O(N^2) stalls.
+const REVIEW_DIFF_RENAME_LIMIT = 250;
+// Skip per-file fingerprinting above this file count to avoid multi-second attribute/hash spikes.
+const REVIEW_FINGERPRINT_MAX_FILES = 2_000;
 // git diff reads every untracked byte (~5 ms/MB), so larger untracked input stays out of the review index.
 const REVIEW_UNTRACKED_MAX_BYTES = 256 * 1024 * 1024;
 // The listing walks the whole untracked tree before the cap applies, so a folder whose listing
@@ -207,6 +218,8 @@ const REVIEW_DIFF_ARGS = [
   ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
   "-c",
   "diff.suppressBlankEmpty=false",
+  "-c",
+  `diff.renameLimit=${REVIEW_DIFF_RENAME_LIMIT}`,
   "diff",
   "--find-renames",
   "--no-color",
@@ -3476,7 +3489,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const currentBranch = needsCurrentBranch
       ? yield* readLiveCurrentBranch("GitVcsDriver.review.currentBranch", cwd, repository)
       : null;
-    return { worktreeRoot: repository.worktreeRoot, currentBranch };
+    return {
+      worktreeRoot: repository.worktreeRoot,
+      gitDir: repository.gitDir,
+      gitCommonDir: repository.gitCommonDir,
+      currentBranch,
+    };
   });
 
   const defaultBranchCache = yield* Cache.makeWith(
@@ -4203,7 +4221,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cwd: string,
     refName: string,
     options?: { readonly allowRemoteOfCurrent?: boolean },
-    trace?: { dependsOnRemoteOfCurrent: boolean; degraded: boolean },
+    trace?: { dependsOnRemoteOfCurrent: boolean; degraded: boolean; configured?: boolean },
   ) {
     const configuredBaseRef = yield* readConfigValue(cwd, `branch.${refName}.t3-merge-base-ref`);
     if (
@@ -4212,6 +4230,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     ) {
       const base = yield* resolveComparisonBaseRef(cwd, configuredBaseRef);
       if (base !== null) {
+        if (trace) trace.configured = true;
         const shortRef = configuredBaseRef.replace(/^refs\/remotes\//, "");
         return {
           ...base,
@@ -4228,13 +4247,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       !configuredBaseBranch.startsWith("refs/") &&
       (yield* branchExists(cwd, configuredBaseBranch))
     ) {
+      if (trace) trace.configured = true;
       const comparisonRef = `refs/heads/${configuredBaseBranch}`;
       return { baseRef: comparisonRef, comparisonRef };
     }
-    if (configuredBase !== null) return configuredBase;
+    if (configuredBase !== null) {
+      if (trace) trace.configured = true;
+      return configuredBase;
+    }
     if (configuredBaseBranch.length > 0 && configuredBaseBranch !== refName) {
       const trackedBase = yield* resolveTrackedRemoteBaseRef(cwd, configuredBaseBranch);
-      if (trackedBase !== null) return trackedBase;
+      if (trackedBase !== null) {
+        if (trace) trace.configured = true;
+        return trackedBase;
+      }
     }
 
     const primaryRemoteName = yield* findPrimaryRemoteName(cwd).pipe(
@@ -4244,14 +4270,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }),
     );
     const candidates = [
-      Effect.succeed(configuredBaseBranch),
-      primaryRemoteName === null
-        ? Effect.succeed(null)
-        : resolveDefaultBranchName(cwd, primaryRemoteName),
-      ...DEFAULT_BASE_BRANCH_CANDIDATES.map(Effect.succeed),
+      { read: Effect.succeed(configuredBaseBranch), fromConfig: configuredBaseBranch.length > 0 },
+      {
+        read:
+          primaryRemoteName === null
+            ? Effect.succeed(null)
+            : resolveDefaultBranchName(cwd, primaryRemoteName),
+        fromConfig: false,
+      },
+      ...DEFAULT_BASE_BRANCH_CANDIDATES.map((candidate) => ({
+        read: Effect.succeed(candidate),
+        fromConfig: false,
+      })),
     ];
 
-    for (const readCandidate of candidates) {
+    for (const { read: readCandidate, fromConfig } of candidates) {
       const candidate = yield* readCandidate;
       if (!candidate) {
         continue;
@@ -4272,7 +4305,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         if (trace) trace.dependsOnRemoteOfCurrent = true;
         if (options?.allowRemoteOfCurrent) {
           const trackedRemoteBase = yield* resolveTrackedRemoteBaseRef(cwd, refName);
-          if (trackedRemoteBase !== null) return trackedRemoteBase;
+          if (trackedRemoteBase !== null) {
+            if (trace && fromConfig) trace.configured = true;
+            return trackedRemoteBase;
+          }
           if (trace) trace.dependsOnRemoteOfCurrent = false;
           if (
             primaryRemoteName &&
@@ -4282,7 +4318,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               refName: normalizedCandidate,
             }))
           ) {
-            if (trace) trace.dependsOnRemoteOfCurrent = true;
+            if (trace) {
+              trace.dependsOnRemoteOfCurrent = true;
+              if (fromConfig) trace.configured = true;
+            }
             return {
               baseRef: `${primaryRemoteName}/${normalizedCandidate}`,
               comparisonRef: `refs/remotes/${primaryRemoteName}/${normalizedCandidate}`,
@@ -4300,6 +4339,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           refName: normalizedCandidate,
         }))
       ) {
+        if (trace && fromConfig) trace.configured = true;
         return {
           baseRef: `${primaryRemoteName}/${normalizedCandidate}`,
           comparisonRef: `refs/remotes/${primaryRemoteName}/${normalizedCandidate}`,
@@ -4307,6 +4347,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
 
       if (yield* branchExists(cwd, normalizedCandidate)) {
+        if (trace && fromConfig) trace.configured = true;
         return {
           baseRef: normalizedCandidate,
           comparisonRef: `refs/heads/${normalizedCandidate}`,
@@ -4429,7 +4470,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const baseBranchCache = yield* Cache.makeWith(
     Effect.fnUntraced(function* (key: BaseBranchCacheKey) {
       const inputsStamp = yield* readCurrentBaseBranchInputsStamp(key.cwd);
-      const trace = { dependsOnRemoteOfCurrent: false, degraded: false };
+      const trace = { dependsOnRemoteOfCurrent: false, degraded: false, configured: false };
       const base = yield* findBaseBranchForNoUpstream(
         key.cwd,
         key.refName,
@@ -4446,7 +4487,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }),
     },
   );
-  const resolveBaseBranchForNoUpstream = Effect.fn("resolveBaseBranchForNoUpstream.cached")(
+  const resolveBaseBranchForNoUpstreamEntry = Effect.fn("resolveBaseBranchForNoUpstream.cached")(
     function* (
       cwd: string,
       refName: string,
@@ -4459,7 +4500,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       if (Option.isSome(cached)) {
         const inputsStamp = yield* readCurrentBaseBranchInputsStamp(cwd);
         if (inputsStamp !== null && inputsStamp === cached.value.inputsStamp) {
-          return cached.value.base;
+          return cached.value;
         }
         yield* Cache.invalidate(baseBranchCache, cacheKey);
       }
@@ -4474,9 +4515,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           entry,
         );
       }
-      return entry.base;
+      return entry;
     },
   );
+  const resolveBaseBranchForNoUpstream = (
+    cwd: string,
+    refName: string,
+    options?: { readonly allowRemoteOfCurrent?: boolean },
+  ) =>
+    resolveBaseBranchForNoUpstreamEntry(cwd, refName, options).pipe(
+      Effect.map((entry) => entry.base),
+    );
 
   const computeAheadCountAgainstBase = Effect.fn("computeAheadCountAgainstBase")(function* (
     cwd: string,
@@ -5532,7 +5581,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       executeGitWithStableDiagnostics(
         "GitVcsDriver.statusDetails.numstat",
         cwd,
-        [...statusConfig, ...pollStatConfig, "diff-index", "-M", "--numstat", "-z", ref, "--"],
+        [
+          ...statusConfig,
+          ...pollStatConfig,
+          "-c",
+          `diff.renameLimit=${REVIEW_DIFF_RENAME_LIMIT}`,
+          "diff-index",
+          "-M",
+          "--numstat",
+          "-z",
+          ref,
+          "--",
+        ],
         {
           allowNonZeroExit: true,
           maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
@@ -8224,21 +8284,57 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     branch: string | null,
     explicitBaseRef?: string,
   ) {
-    const base =
-      explicitBaseRef !== undefined
-        ? ((yield* resolveComparisonBaseRef(cwd, explicitBaseRef)) ?? {
-            baseRef: explicitBaseRef,
-            comparisonRef:
-              !explicitBaseRef.startsWith("refs/") && (yield* branchExists(cwd, explicitBaseRef))
-                ? `refs/heads/${explicitBaseRef}`
-                : explicitBaseRef,
-          })
-        : branch
-          ? yield* resolveBaseBranchForNoUpstream(cwd, branch, {
-              allowRemoteOfCurrent: true,
-            }).pipe(Effect.orElseSucceed(() => null))
-          : null;
+    let base: { readonly baseRef: string; readonly comparisonRef: string } | null;
+    let isConfiguredBase = explicitBaseRef !== undefined;
+    if (explicitBaseRef !== undefined) {
+      base = (yield* resolveComparisonBaseRef(cwd, explicitBaseRef)) ?? {
+        baseRef: explicitBaseRef,
+        comparisonRef:
+          !explicitBaseRef.startsWith("refs/") && (yield* branchExists(cwd, explicitBaseRef))
+            ? `refs/heads/${explicitBaseRef}`
+            : explicitBaseRef,
+      };
+    } else if (branch) {
+      const entry = yield* resolveBaseBranchForNoUpstreamEntry(cwd, branch, {
+        allowRemoteOfCurrent: true,
+      }).pipe(Effect.orElseSucceed(() => null));
+      base = entry?.base ?? null;
+      isConfiguredBase = entry?.configured === true;
+    } else {
+      base = null;
+    }
     if (base === null) return { baseRef: null, mergeBase: "HEAD" };
+
+    // Guard automatic default-branch selection against stale fork default refs (e.g. an unupdated
+    // origin/main >1,000 commits behind a long-lived trunk like custom): keep real feature
+    // branches (<=1,000 commits) and explicit/configured bases untouched.
+    if (explicitBaseRef === undefined && branch !== null && !isConfiguredBase) {
+      const trackedUpstream = yield* resolveTrackedRemoteBaseRef(cwd, branch);
+      if (trackedUpstream?.comparisonRef !== base.comparisonRef) {
+        const countResult = yield* executeGit(
+          "GitVcsDriver.resolveReviewMergeBase.staleCheck",
+          cwd,
+          [
+            "rev-list",
+            "--count",
+            `--max-count=${REVIEW_STALE_BASE_MAX_COMMITS + 1}`,
+            "--end-of-options",
+            `${base.comparisonRef}..HEAD`,
+          ],
+          { allowNonZeroExit: true },
+        );
+        if (countResult.exitCode === 0) {
+          const commitsAhead = Number.parseInt(countResult.stdout.trim(), 10);
+          if (Number.isFinite(commitsAhead) && commitsAhead > REVIEW_STALE_BASE_MAX_COMMITS) {
+            if (trackedUpstream === null) {
+              return { baseRef: null, mergeBase: "HEAD" };
+            }
+            base = trackedUpstream;
+          }
+        }
+      }
+    }
+
     const { baseRef, comparisonRef } = base;
     const args = ["merge-base", "--end-of-options", comparisonRef, "HEAD"];
     const result = yield* executeGit("GitVcsDriver.resolveReviewMergeBase", cwd, args, {
@@ -8388,7 +8484,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "GitVcsDriver.readBranchChangeTotals",
         cwd,
         // Plumbing: porcelain diff refreshes and rewrites the real index, taking index.lock.
-        [...gitConfigArgs, ...pollStatConfig, "diff-index", "-M", "--numstat", "-z", ref, "--"],
+        [
+          ...gitConfigArgs,
+          ...pollStatConfig,
+          "-c",
+          `diff.renameLimit=${REVIEW_DIFF_RENAME_LIMIT}`,
+          "diff-index",
+          "-M",
+          "--numstat",
+          "-z",
+          ref,
+          "--",
+        ],
         {
           allowNonZeroExit: true,
           maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
@@ -8589,19 +8696,61 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     readonly stdoutTruncated: boolean;
     readonly files: ReadonlyArray<ReviewDiffFileStat>;
   };
+  type ReviewRepositoryInfo = {
+    readonly worktreeRoot: string;
+    readonly gitDir: string | null;
+    readonly gitCommonDir: string | null;
+    readonly currentBranch: string | null;
+  };
+  type ReviewTrackedPreviewData = {
+    readonly key: string;
+    readonly repository: ReviewRepositoryInfo;
+    readonly review: { readonly baseRef: string | null; readonly mergeBase: string | null };
+    readonly dirty: ReviewTrackedDiff;
+    readonly base: ReviewTrackedDiff;
+  };
   // A trackedOnly read, kept by its completionToken so the complete read that follows it adds
   // only the untracked files. Taken once, so a later complete read always reads fresh.
   const trackedReviewPreviews = new Map<
     string,
+    ReviewTrackedPreviewData & { readonly expiresAt: number }
+  >();
+  const storeTrackedReviewPreview = Effect.fnUntraced(function* (data: ReviewTrackedPreviewData) {
+    const completionToken = yield* random.uuidV4();
+    trackedReviewPreviews.set(completionToken, {
+      ...data,
+      expiresAt: (yield* Clock.currentTimeMillis) + REVIEW_TRACKED_PREVIEW_TTL_MS,
+    });
+    if (trackedReviewPreviews.size > REVIEW_TRACKED_PREVIEW_CAPACITY) {
+      const oldestKey = trackedReviewPreviews.keys().next().value;
+      if (oldestKey !== undefined) trackedReviewPreviews.delete(oldestKey);
+    }
+    return completionToken;
+  });
+  type ReviewDiffPreviewOutcome = {
+    readonly result: ReviewDiffPreviewResult;
+    readonly trackedData?: ReviewTrackedPreviewData;
+    readonly fromCache: boolean;
+  };
+  const reviewDiffPreviewCache = new Map<
+    string,
     {
-      readonly key: string;
       readonly expiresAt: number;
-      readonly repository: { readonly worktreeRoot: string; readonly currentBranch: string | null };
-      readonly review: { readonly baseRef: string | null; readonly mergeBase: string | null };
-      readonly dirty: ReviewTrackedDiff;
-      readonly base: ReviewTrackedDiff;
+      readonly outcome: ReviewDiffPreviewOutcome;
     }
   >();
+  type ReviewDiffPreviewFlight = {
+    readonly deferred: Deferred.Deferred<ReviewDiffPreviewOutcome, GitCommandError>;
+    waiters: number;
+    fiber: Fiber.Fiber<void, never> | undefined;
+  };
+  const reviewDiffPreviewInFlight = new Map<string, ReviewDiffPreviewFlight>();
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      reviewDiffPreviewInFlight.clear();
+      reviewDiffPreviewCache.clear();
+    }),
+  );
   const trackedReviewPreviewKey = (input: ReviewDiffPreviewInput) =>
     JSON.stringify([
       input.cwd,
@@ -8670,6 +8819,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     input: ReviewDiffPreviewInput,
     group: ReadonlyArray<ReviewDiffFileInput> = input.file ? [input.file] : [],
     untracked?: ReadonlyArray<string>,
+    resolvedContext?: {
+      readonly repository: ReviewRepositoryInfo;
+      readonly review?: { readonly baseRef: string | null; readonly mergeBase: string | null };
+      readonly onTrackedData?: (data: ReviewTrackedPreviewData) => void;
+    },
   ) {
     const pathArgs = reviewPathspecs(group);
     const patchLimit = input.file
@@ -8699,6 +8853,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const tracked = reusesTracked ? yield* takeTrackedReviewPreview(input) : undefined;
     const repository =
       tracked?.repository ??
+      resolvedContext?.repository ??
       (yield* resolveReviewRepository(input.cwd, needsCurrentBranch).pipe(
         Effect.catchTags({
           GitCommandError: (error) =>
@@ -9185,7 +9340,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         },
       ) {
         // File reads attach the same fingerprint so clients can match a patch to its preview.
-        if (!input.includeFileFingerprints) return parsed.files;
+        if (!input.includeFileFingerprints || parsed.files.length > REVIEW_FINGERPRINT_MAX_FILES) {
+          return parsed.files;
+        }
         const withFingerprint = (
           file: ReviewDiffFileStat,
           fingerprint: string,
@@ -9773,11 +9930,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       [
         tracked !== undefined
           ? Effect.succeed(tracked.review)
-          : sourceKind === "working-tree"
-            ? Effect.succeed({ baseRef: input.baseRef ?? null, mergeBase: null })
-            : previewMergeBase !== undefined
-              ? Effect.succeed({ baseRef: input.baseRef ?? null, mergeBase: previewMergeBase })
-              : resolveReviewMergeBase(cwd, repository.currentBranch, input.baseRef),
+          : resolvedContext?.review !== undefined
+            ? Effect.succeed(resolvedContext.review)
+            : sourceKind === "working-tree"
+              ? Effect.succeed({ baseRef: input.baseRef ?? null, mergeBase: null })
+              : previewMergeBase !== undefined
+                ? Effect.succeed({ baseRef: input.baseRef ?? null, mergeBase: previewMergeBase })
+                : resolveReviewMergeBase(cwd, repository.currentBranch, input.baseRef),
         readReviewSubmoduleConfigArgs(cwd),
       ],
       { concurrency: 2 },
@@ -9958,22 +10117,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         completionMode: "unchanged" as const,
       };
     }
-    let completionToken: string | undefined;
-    if (input.trackedOnly && reusesTracked && dirtyTrackedResult.files && baseResult.files) {
-      completionToken = yield* random.uuidV4();
-      trackedReviewPreviews.set(completionToken, {
-        key: trackedReviewPreviewKey(input),
-        expiresAt: (yield* Clock.currentTimeMillis) + REVIEW_TRACKED_PREVIEW_TTL_MS,
-        repository,
-        review,
-        dirty: { ...dirtyTrackedResult, files: dirtyTrackedResult.files },
-        base: { ...baseResult, files: baseResult.files },
-      });
-      if (trackedReviewPreviews.size > REVIEW_TRACKED_PREVIEW_CAPACITY) {
-        const oldestKey = trackedReviewPreviews.keys().next().value;
-        if (oldestKey !== undefined) trackedReviewPreviews.delete(oldestKey);
-      }
-    }
     const dirtyFiles = dirtyTrackedResult.files;
     const baseFiles = baseResult.files;
     const dirtyDiff = dirtyTrackedResult.stdout;
@@ -10057,6 +10200,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           completionMode: "append-files" as const,
         };
       }
+    }
+
+    // Store trackedOnly completion token after hashing completes so TTL runs from completion time.
+    let completionToken: string | undefined;
+    if (input.trackedOnly && reusesTracked && dirtyFiles && baseFiles) {
+      const trackedData: ReviewTrackedPreviewData = {
+        key: trackedReviewPreviewKey(input),
+        repository,
+        review,
+        dirty: { ...dirtyTrackedResult, files: dirtyFiles },
+        base: { ...baseResult, files: baseFiles },
+      };
+      resolvedContext?.onTrackedData?.(trackedData);
+      completionToken = yield* storeTrackedReviewPreview(trackedData);
     }
 
     return {
@@ -10152,13 +10309,313 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
+  const readOptionalFileStamp = (filePath: string) =>
+    Effect.tryPromise({
+      try: async () => (await indexFileStamp(filePath)).key,
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => "-"));
+
+  const reviewPreviewOptionsKey = (input: ReviewDiffPreviewInput) =>
+    [
+      input.baseRef ?? "",
+      input.sourceKind ?? "",
+      input.ignoreWhitespace === true ? "1" : "0",
+      input.metadataOnly === true ? "1" : "0",
+      input.includeFileFingerprints === true ? "1" : "0",
+      input.trackedOnly === true ? "1" : "0",
+    ].join("\0");
+
+  const reviewPreviewFlightKey = (
+    repository: ReviewRepositoryInfo,
+    input: ReviewDiffPreviewInput,
+  ) =>
+    [
+      normalizeRepositoryPathsCacheKey(repository.worktreeRoot),
+      repository.currentBranch ?? "",
+      reviewPreviewOptionsKey(input),
+    ].join("\0");
+
+  const reviewPreviewSnapshotCacheKey = (parts: {
+    readonly cwd: string;
+    readonly currentBranch: string | null;
+    readonly baseRef: string | null;
+    readonly mergeBase: string | null;
+    readonly headSha: string;
+    readonly indexStamp: string;
+    readonly configStamp: string;
+    readonly worktreeConfigStamp: string;
+    readonly infoAttrsStamp: string;
+    readonly externalAttrsStamp: string;
+    readonly pathStamps: ReadonlyArray<string>;
+    readonly input: ReviewDiffPreviewInput;
+  }) =>
+    [
+      normalizeRepositoryPathsCacheKey(parts.cwd),
+      parts.currentBranch ?? "",
+      parts.baseRef ?? "",
+      parts.mergeBase ?? "",
+      parts.headSha,
+      parts.indexStamp,
+      parts.configStamp,
+      parts.worktreeConfigStamp,
+      parts.infoAttrsStamp,
+      parts.externalAttrsStamp,
+      String(parts.pathStamps.length),
+      ...parts.pathStamps,
+      reviewPreviewOptionsKey(parts.input),
+    ].join("\0");
+
+  const readReviewPreviewSnapshotKey = Effect.fn("readReviewPreviewSnapshotKey")(function* (
+    input: ReviewDiffPreviewInput,
+    repository: ReviewRepositoryInfo,
+    review: { readonly baseRef: string | null; readonly mergeBase: string | null },
+  ) {
+    const cwd = repository.worktreeRoot;
+    if (repository.gitDir === null || repository.gitCommonDir === null) return null;
+    const hasSubmodules = yield* fileSystem
+      .exists(path.join(cwd, ".gitmodules"))
+      .pipe(Effect.orElseSucceed(() => false));
+    if (hasSubmodules) return null;
+
+    const readExternalAttributesStamp = input.includeFileFingerprints
+      ? executeGit(
+          "GitVcsDriver.getReviewDiffPreview.attributesFile",
+          cwd,
+          ["config", "--get", "--path", "core.attributesFile"],
+          { allowNonZeroExit: true },
+        ).pipe(
+          Effect.flatMap((result) => {
+            const configured = result.exitCode === 0 ? trimAsciiWhitespace(result.stdout) : "";
+            return configured.length > 0 ? readOptionalFileStamp(configured) : Effect.succeed("-");
+          }),
+          Effect.orElseSucceed(() => "-"),
+        )
+      : Effect.succeed("-");
+
+    const [
+      headResult,
+      statusResult,
+      indexStamp,
+      configStamp,
+      worktreeConfigStamp,
+      infoAttrsStamp,
+      externalAttrsStamp,
+    ] = yield* Effect.all(
+      [
+        executeGit(
+          "GitVcsDriver.getReviewDiffPreview.head",
+          cwd,
+          ["rev-parse", "--verify", "--quiet", "HEAD"],
+          { allowNonZeroExit: true },
+        ),
+        executeGit(
+          "GitVcsDriver.getReviewDiffPreview.statusStamp",
+          cwd,
+          [
+            ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            input.trackedOnly ? "--untracked-files=no" : "--untracked-files=all",
+          ],
+          { allowNonZeroExit: true, maxOutputBytes: 256 * 1024 },
+        ),
+        readOptionalFileStamp(path.join(repository.gitDir, "index")),
+        readOptionalFileStamp(path.join(repository.gitCommonDir, "config")),
+        readOptionalFileStamp(path.join(repository.gitDir, "config.worktree")),
+        readOptionalFileStamp(path.join(repository.gitCommonDir, "info", "attributes")),
+        readExternalAttributesStamp,
+      ],
+      { concurrency: "unbounded" },
+    );
+    if (statusResult.exitCode !== 0 || statusResult.stdoutTruncated) return null;
+
+    const headSha = headResult.exitCode === 0 ? trimAsciiWhitespace(headResult.stdout) : "unborn";
+    const entries =
+      statusResult.stdout.length === 0 ? [] : statusResult.stdout.split("\0").filter(Boolean);
+    if (entries.length > REVIEW_PREVIEW_CACHE_MAX_DIRTY_PATHS) return null;
+
+    const pathStamps: Array<string> = [];
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index]!;
+      if (entry.length < 4) return null;
+      const code = entry.slice(0, 2);
+      const relPath = entry.slice(3);
+      if (code[0] === "R" || code[0] === "C") {
+        index += 1;
+      }
+      const statKey = yield* Effect.tryPromise({
+        try: async () => {
+          const st = await NodeFS.promises.lstat(path.resolve(cwd, relPath), { bigint: true });
+          return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+        },
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => "missing"));
+      pathStamps.push(`${code}:${relPath}:${statKey}`);
+    }
+
+    return reviewPreviewSnapshotCacheKey({
+      cwd,
+      currentBranch: repository.currentBranch,
+      baseRef: review.baseRef,
+      mergeBase: review.mergeBase,
+      headSha,
+      indexStamp,
+      configStamp,
+      worktreeConfigStamp,
+      infoAttrsStamp,
+      externalAttrsStamp,
+      pathStamps,
+      input,
+    });
+  });
+
+  const materializeCachedPreview = Effect.fnUntraced(function* (
+    input: ReviewDiffPreviewInput,
+    outcome: ReviewDiffPreviewOutcome,
+    reuseOriginalToken: boolean,
+  ) {
+    if (reuseOriginalToken && outcome.result.cwd === input.cwd) {
+      return outcome.result;
+    }
+    if (input.trackedOnly && outcome.trackedData !== undefined) {
+      const completionToken = yield* storeTrackedReviewPreview({
+        ...outcome.trackedData,
+        key: trackedReviewPreviewKey(input),
+      });
+      return {
+        ...outcome.result,
+        cwd: input.cwd,
+        completionToken,
+      };
+    }
+    return outcome.result.cwd === input.cwd
+      ? outcome.result
+      : { ...outcome.result, cwd: input.cwd };
+  });
+
   const getReviewDiffPreview = Effect.fn("getReviewDiffPreview")(function* ({
     files,
     ...input
   }: ReviewDiffPreviewInput) {
-    return files === undefined
-      ? yield* readReviewDiffPreview(input)
-      : yield* readReviewFileGroup(input, files);
+    if (files !== undefined) {
+      return yield* readReviewFileGroup(input, files);
+    }
+    if (
+      input.file !== undefined ||
+      input.completionToken !== undefined ||
+      input.commitSha !== undefined
+    ) {
+      return yield* readReviewDiffPreview(input);
+    }
+
+    const sourceKind = input.sourceKind;
+    const needsCurrentBranch = sourceKind !== "working-tree";
+    const repository = yield* resolveReviewRepository(input.cwd, needsCurrentBranch).pipe(
+      Effect.catchTags({
+        GitCommandError: (error) =>
+          isMissingGitCwdError(error) ? Effect.succeed(null) : Effect.fail(error),
+      }),
+    );
+    if (!repository?.worktreeRoot) {
+      return {
+        cwd: input.cwd,
+        generatedAt: yield* DateTime.now,
+        sources: [],
+      };
+    }
+
+    // Coalesce concurrent identical preview requests before merge-base, status stamping, or diffing.
+    const flightKey = reviewPreviewFlightKey(repository, input);
+
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        let flight = reviewDiffPreviewInFlight.get(flightKey);
+        const isLeader = flight === undefined;
+        if (flight === undefined) {
+          const started: ReviewDiffPreviewFlight = {
+            deferred: Deferred.makeUnsafe<ReviewDiffPreviewOutcome, GitCommandError>(),
+            waiters: 0,
+            fiber: undefined,
+          };
+          flight = started;
+          reviewDiffPreviewInFlight.set(flightKey, started);
+          const compute = Effect.gen(function* () {
+            const review =
+              sourceKind === "working-tree"
+                ? { baseRef: input.baseRef ?? null, mergeBase: null }
+                : yield* resolveReviewMergeBase(
+                    repository.worktreeRoot,
+                    repository.currentBranch,
+                    input.baseRef,
+                  );
+            const snapshotKey = yield* readReviewPreviewSnapshotKey(input, repository, review);
+            if (snapshotKey !== null) {
+              const cached = reviewDiffPreviewCache.get(snapshotKey);
+              if (cached !== undefined) {
+                const now = yield* Clock.currentTimeMillis;
+                if (now <= cached.expiresAt) {
+                  // Touch LRU order.
+                  reviewDiffPreviewCache.delete(snapshotKey);
+                  reviewDiffPreviewCache.set(snapshotKey, cached);
+                  return { ...cached.outcome, fromCache: true };
+                }
+                reviewDiffPreviewCache.delete(snapshotKey);
+              }
+            }
+            let trackedData: ReviewTrackedPreviewData | undefined;
+            const result = yield* readReviewDiffPreview(input, [], undefined, {
+              repository,
+              review,
+              onTrackedData: (data) => {
+                trackedData = data;
+              },
+            });
+            const outcome: ReviewDiffPreviewOutcome =
+              trackedData === undefined
+                ? { result, fromCache: false }
+                : { result, trackedData, fromCache: false };
+            if (snapshotKey !== null) {
+              const expiresAt = (yield* Clock.currentTimeMillis) + REVIEW_DIFF_PREVIEW_CACHE_TTL_MS;
+              reviewDiffPreviewCache.delete(snapshotKey);
+              reviewDiffPreviewCache.set(snapshotKey, { expiresAt, outcome });
+              if (reviewDiffPreviewCache.size > REVIEW_DIFF_PREVIEW_CACHE_CAPACITY) {
+                const oldestKey = reviewDiffPreviewCache.keys().next().value;
+                if (oldestKey !== undefined) reviewDiffPreviewCache.delete(oldestKey);
+              }
+            }
+            return outcome;
+          });
+          started.fiber = yield* compute.pipe(
+            Effect.interruptible,
+            Effect.onExit((exit) => Deferred.done(started.deferred, exit)),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (reviewDiffPreviewInFlight.get(flightKey) === started) {
+                  reviewDiffPreviewInFlight.delete(flightKey);
+                }
+              }),
+            ),
+            Effect.ignoreCause,
+            Effect.forkIn(serviceScope, { startImmediately: true, uninterruptible: false }),
+          );
+        }
+        const joined = flight;
+        joined.waiters += 1;
+        const outcome = yield* restore(Deferred.await(joined.deferred)).pipe(
+          Effect.onInterrupt(() => {
+            joined.waiters -= 1;
+            if (joined.waiters !== 0) return Effect.void;
+            if (reviewDiffPreviewInFlight.get(flightKey) === joined) {
+              reviewDiffPreviewInFlight.delete(flightKey);
+            }
+            return joined.fiber === undefined ? Effect.void : Fiber.interrupt(joined.fiber);
+          }),
+        );
+        return yield* materializeCachedPreview(input, outcome, isLeader && !outcome.fromCache);
+      }),
+    );
   });
 
   const reviewDiffFileError = (

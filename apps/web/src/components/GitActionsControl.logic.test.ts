@@ -8,6 +8,7 @@ import {
   resolveLiveThreadBranchUpdate,
   resolveQuickAction,
   getMenuActionDisabledReason,
+  shouldQueryChangesDiffPreview,
 } from "./GitActionsControl.logic";
 
 function status(overrides: Partial<VcsStatusResult> = {}): VcsStatusResult {
@@ -245,6 +246,49 @@ describe("resolveChangesTotals", () => {
         }),
       ),
       { insertions: 7, deletions: 2, baseRef: null, breakdown: null },
+    );
+  });
+});
+
+describe("shouldQueryChangesDiffPreview", () => {
+  const baseInput = {
+    showChanges: true,
+    isRepo: true,
+    canReadFiles: true,
+    hasStatus: true,
+    statusBaseRef: "origin/main",
+    changesBaseRef: null,
+    ignoreWhitespace: false,
+    isTooltipOpen: false,
+    hasChangesTotals: true,
+    hasStatusBreakdown: false,
+  };
+
+  it("skips diffPreview for the default badge when status already matches baseRef and whitespace", () => {
+    assert.isFalse(shouldQueryChangesDiffPreview(baseInput));
+    assert.isFalse(shouldQueryChangesDiffPreview({ ...baseInput, changesBaseRef: "origin/main" }));
+  });
+
+  it("queries diffPreview when baseRef or ignoreWhitespace differs from status.branchChanges", () => {
+    assert.isTrue(shouldQueryChangesDiffPreview({ ...baseInput, changesBaseRef: "develop" }));
+    assert.isTrue(shouldQueryChangesDiffPreview({ ...baseInput, ignoreWhitespace: true }));
+  });
+
+  it("queries diffPreview lazily when the changes tooltip opens and breakdown is missing", () => {
+    assert.isTrue(shouldQueryChangesDiffPreview({ ...baseInput, isTooltipOpen: true }));
+    assert.isFalse(
+      shouldQueryChangesDiffPreview({
+        ...baseInput,
+        isTooltipOpen: true,
+        hasChangesTotals: false,
+      }),
+    );
+    assert.isFalse(
+      shouldQueryChangesDiffPreview({
+        ...baseInput,
+        isTooltipOpen: true,
+        hasStatusBreakdown: true,
+      }),
     );
   });
 });

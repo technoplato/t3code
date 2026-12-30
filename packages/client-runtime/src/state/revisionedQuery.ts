@@ -47,11 +47,12 @@ const readAgainOnceEnded = (registry: AtomRegistry.AtomRegistry, query: Atom.Ato
 
 const makeRevisionedFamily = (query: Atom.Atom<unknown>) =>
   Atom.family((key: string) => {
-    const { revision, startedUnder, detail, subscription } = JSON.parse(key) as {
+    const { revision, startedUnder, detail, subscription, coalesceInFlight } = JSON.parse(key) as {
       readonly revision?: string | null;
       readonly startedUnder?: string;
       readonly detail?: string;
       readonly subscription?: boolean;
+      readonly coalesceInFlight?: boolean;
     };
     return Atom.readable(
       (get) => {
@@ -84,8 +85,9 @@ const makeRevisionedFamily = (query: Atom.Atom<unknown>) =>
           if (stale && cached) {
             const wasWaiting = isWaiting(value);
             // An agent can change the workspace faster than a read ends, and a restart for each
-            // change would never let one end. So only the first restarts: the read after it ends.
-            if (wasWaiting && !subscription && overtaken.has(query)) {
+            // change would never let one end. Slow queries (`coalesceInFlight`) never interrupt an
+            // in-flight read and coalesce all updates behind completion; others restart once.
+            if (wasWaiting && !subscription && (coalesceInFlight || overtaken.has(query))) {
               readAgainOnceEnded(registry, query);
               return value;
             }
@@ -141,6 +143,8 @@ export function revisionedQuery<A>(
     readonly detail?: string;
     /** Never ends, so every change restarts it. */
     readonly subscription?: boolean;
+    /** Wait for an in-flight read to finish instead of interrupting and restarting it. */
+    readonly coalesceInFlight?: boolean;
   } = {},
 ): Atom.Atom<A> {
   if (revision === undefined && options.startedUnder === undefined) return query;

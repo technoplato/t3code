@@ -684,6 +684,29 @@ export type ChangesLineTotals = {
   readonly breakdown: PullRequestChangeBreakdown;
 };
 
+export function shouldQueryChangesDiffPreview(input: {
+  readonly showChanges: boolean;
+  readonly isRepo: boolean;
+  readonly canReadFiles: boolean;
+  readonly hasStatus: boolean;
+  readonly statusBaseRef: string | null | undefined;
+  readonly changesBaseRef: string | null;
+  readonly ignoreWhitespace: boolean;
+  readonly isTooltipOpen: boolean;
+  readonly hasChangesTotals: boolean;
+  readonly hasStatusBreakdown: boolean;
+}): boolean {
+  if (!input.showChanges || !input.isRepo || !input.canReadFiles || !input.hasStatus) {
+    return false;
+  }
+  const hasCustomBaseRef =
+    input.changesBaseRef !== null && input.changesBaseRef !== (input.statusBaseRef ?? null);
+  if (hasCustomBaseRef || input.ignoreWhitespace) {
+    return true;
+  }
+  return input.isTooltipOpen && input.hasChangesTotals && !input.hasStatusBreakdown;
+}
+
 // `branchChanges ?? workingTree` treats `{0,0}` as present, so a zero branch total hid a dirty
 // working tree and the Changes row read +0 while Diff still showed the work.
 // The Diff panel's branch comparison wins when it has file stats, so a remembered base or

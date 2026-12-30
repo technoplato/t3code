@@ -69,6 +69,7 @@ import {
   resolveThreadBranchMetadataPatch,
   resolveQuickAction,
   resolveThreadBranchUpdate,
+  shouldQueryChangesDiffPreview,
 } from "./GitActionsControl.logic";
 import { toBranchActionErrorMessage } from "./BranchToolbar.logic";
 import { WizardPopup, WizardHeader, WizardSteps, WizardPanel, WizardFooter } from "./ui/wizard";
@@ -1067,6 +1068,7 @@ function CheckoutGitActionsControl({
   } | null>(null);
   const [isEditingFiles, setIsEditingFiles] = useState(false);
   const [isPublishDialogOpen, setIsPublishDialogOpen] = useState(false);
+  const [isChangesTooltipOpen, setIsChangesTooltipOpen] = useState(false);
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
     useState<PendingDefaultBranchAction | null>(null);
@@ -1097,13 +1099,26 @@ function CheckoutGitActionsControl({
   const ignoreWhitespace =
     useDiffPanelSessionStore((state) => state.ignoreWhitespace) ?? ignoreWhitespaceSetting;
   const { canReadFiles } = useFilesystemReadAccess(activeEnvironmentId, messages);
-  // Same input and workspace revision as the Diff panel's branch query, so both read one
-  // cached result, under the same status detail.
+  // Use vcs.status.branchChanges for the default +ins/-del badge; only query diffPreview when
+  // an explicit baseRef or ignoreWhitespace differs from status, or lazily on tooltip open.
+  const statusChangesTotals = resolveChangesTotals(gitStatusForActions);
   const changesStatusRevision = branchChangesStatusRevision(gitStatusForActions) ?? null;
+  const shouldLoadChangesPreview = shouldQueryChangesDiffPreview({
+    showChanges,
+    isRepo,
+    canReadFiles,
+    hasStatus: changesStatusRevision !== null,
+    statusBaseRef: gitStatusForActions?.branchChanges?.baseRef,
+    changesBaseRef,
+    ignoreWhitespace,
+    isTooltipOpen: isChangesTooltipOpen,
+    hasChangesTotals:
+      statusChangesTotals !== null &&
+      (statusChangesTotals.insertions > 0 || statusChangesTotals.deletions > 0),
+    hasStatusBreakdown: statusChangesTotals?.breakdown !== null,
+  });
   const changesPreview = useEnvironmentQuery(
-    showChanges &&
-      isRepo &&
-      canReadFiles &&
+    shouldLoadChangesPreview &&
       changesStatusRevision !== null &&
       activeEnvironmentId !== null &&
       gitCwd !== null
@@ -1116,10 +1131,11 @@ function CheckoutGitActionsControl({
               ignoreWhitespace,
               metadataOnly: true,
               sourceKind: "branch-range",
+              includeFileFingerprints: false,
             },
           }),
           workspaceMutationId,
-          { detail: changesStatusRevision },
+          { detail: changesStatusRevision, coalesceInFlight: true },
         )
       : null,
   );
@@ -1853,7 +1869,7 @@ function CheckoutGitActionsControl({
       )}
 
       {showChanges && isRepo && !quietEmptyDraft ? (
-        <Tooltip>
+        <Tooltip onOpenChange={setIsChangesTooltipOpen}>
           <TooltipTrigger
             render={
               <ThreadDetailsControl

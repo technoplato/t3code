@@ -106,7 +106,13 @@ export function useReviewSections(input: {
       kind === "working-tree"
         ? workingTreeStatusRevision(gitStatus.data)
         : branchChangesStatusRevision(gitStatus.data);
-    return query && revisionedQuery(query, null, detail === undefined ? {} : { detail });
+    return (
+      query &&
+      revisionedQuery(query, null, {
+        ...(detail === undefined ? {} : { detail }),
+        coalesceInFlight: true,
+      })
+    );
   };
   const workingTreePreview = useEnvironmentQuery(statusRevisionedPreview("working-tree"));
   const branchPreview = useEnvironmentQuery(statusRevisionedPreview("branch-range"));

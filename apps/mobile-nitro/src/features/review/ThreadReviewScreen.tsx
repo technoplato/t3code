@@ -91,9 +91,15 @@ function useGitPreview(
     cwd === null
       ? null
       : revisionedQuery(
-          reviewEnvironment.diffPreview({ environmentId, input: { cwd, sourceKind } }),
+          reviewEnvironment.diffPreview({
+            environmentId,
+            input: { cwd, sourceKind, includeFileFingerprints: false },
+          }),
           null,
-          detail === undefined ? {} : { detail },
+          {
+            ...(detail === undefined ? {} : { detail }),
+            coalesceInFlight: true,
+          },
         );
   return { atom, result: useOptionalAtomValue(atom) };
 }
