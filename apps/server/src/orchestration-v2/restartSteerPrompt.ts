@@ -51,7 +51,14 @@ export const resolveMessageSenderAttribution = Effect.fnUntraced(function* (
   return {
     ...(senderThread.title.trim().length > 0 ? { title: senderThread.title } : {}),
     ...(projectTitle !== undefined && projectTitle.trim().length > 0 ? { projectTitle } : {}),
-    ...(senderThread.captain != null ? { captain: true } : {}),
+    ...(senderThread.captain != null
+      ? {
+          captain: true,
+          ...(senderThread.captain.kind === undefined
+            ? {}
+            : { captainKind: senderThread.captain.kind }),
+        }
+      : {}),
   };
 });
 

@@ -30,6 +30,7 @@ import {
   type OrchestrationV2SearchThreadInput,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ThreadHistoryPage,
+  type CaptainKind,
   type ThreadGroup,
   type OrchestrationV2InternalCommand,
   type OrchestrationV2LimitRecoveryUpdate,
@@ -2250,6 +2251,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   >();
   const messageIntake = yield* KeyedLock.make<ThreadId>();
   const nativeImportLocks = yield* KeyedLock.make<ProviderThreadId>();
+  const chiefCaptainLock = yield* KeyedLock.make<"chief">();
   // Read once: the policy is fixed for the server's life, and dispatch takes it as an input.
   const { managedPolicy } = serverSettings;
   const runtimeModeCeiling: RuntimeModeCeiling | undefined =
@@ -5461,6 +5463,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  const ensureNoOtherActiveChief = Effect.fn("orchestrationV2.ensureNoOtherActiveChief")(function* (
+    command: Pick<OrchestrationV2Command, "commandId" | "type">,
+    excludeThreadId: ThreadId,
+  ) {
+    const active = yield* projectionStore
+      .listActiveThreads(undefined, undefined, undefined, false)
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestratorProjectionError({
+              threadId: excludeThreadId,
+              cause,
+            }),
+        ),
+      );
+    const existingChief = active.find(
+      (entry) => entry.isCaptain && entry.captainKind === "chief" && entry.id !== excludeThreadId,
+    );
+    if (existingChief !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Environment already has an active chief of captains: "${existingChief.title}" (threadId: ${existingChief.id}). Demote or archive that thread first.`,
+      });
+    }
+  });
+
   const dispatchThreadCreate = Effect.fn("orchestrationV2.dispatch.threadCreate")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.create" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -5481,7 +5510,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
-    if (command.captain === true) yield* ensureCaptainModeOn(command);
+    if (command.captain === false && command.captainKind !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Cannot set captainKind when captain is false.",
+      });
+    }
+    const createAsCaptain =
+      command.captain === true || (command.captain !== false && command.captainKind !== undefined);
+    if (createAsCaptain) {
+      yield* ensureCaptainModeOn(command);
+      if (
+        command.workflowRun !== undefined ||
+        (command.linkOrigin !== undefined && command.delegatedFrom !== undefined)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "A subagent, side chat or workflow step cannot be a captain.",
+        });
+      }
+      if (command.captainKind === "chief") {
+        yield* ensureNoOtherActiveChief(command, command.threadId);
+      }
+    }
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
@@ -5508,7 +5561,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
       ...(group === undefined ? {} : { group }),
-      ...(command.captain === true ? { captain: { promotedAt: DateTime.formatIso(now) } } : {}),
+      ...(createAsCaptain
+        ? {
+            captain: {
+              promotedAt: DateTime.formatIso(now),
+              ...(command.captainKind === "chief" ? { kind: "chief" as const } : {}),
+            },
+          }
+        : {}),
       activeProviderThreadId: null,
       pullRequests:
         command.reviewPullRequest === undefined
@@ -6042,6 +6102,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
+    if (command.type === "thread.unarchive" && thread.captain?.kind === "chief") {
+      yield* ensureNoOtherActiveChief(command, thread.id);
+    }
     if (command.type === "thread.captain.set") {
       const refuse = (cause: string) =>
         new OrchestratorDispatchError({
@@ -6049,9 +6112,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause,
         });
-      if (command.captain === (thread.captain != null)) {
+      if (!command.captain && command.captainKind !== undefined) {
+        return yield* refuse("Cannot set captainKind when captain is false.");
+      }
+      const currentKind: CaptainKind | null =
+        thread.captain == null ? null : (thread.captain.kind ?? "project");
+      const targetKind: CaptainKind | null = command.captain
+        ? (command.captainKind ?? "project")
+        : null;
+      if (currentKind === targetKind) {
         return yield* refuse(
-          command.captain ? "This thread is already a captain." : "This thread is not a captain.",
+          targetKind === null
+            ? "This thread is not a captain."
+            : targetKind === "chief"
+              ? "This thread is already a captain (chief)."
+              : "This thread is already a captain.",
         );
       }
       // Turning the setting off never strands a captain: it can still go back to a normal thread.
@@ -6061,6 +6136,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (thread.archivedAt !== null) {
         return yield* refuse("Unarchive the thread first.");
+      }
+      if (targetKind === "chief") {
+        yield* ensureNoOtherActiveChief(command, thread.id);
       }
     }
     if (command.type === "thread.group.set") {
@@ -6876,13 +6954,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
-        case "thread.captain.set":
+        case "thread.captain.set": {
+          const nowIso = DateTime.formatIso(now);
+          if (!command.captain) {
+            return {
+              ...thread,
+              captain: null,
+              captainEndedAt: nowIso,
+              updatedAt: now,
+            };
+          }
+          const targetKind: CaptainKind = command.captainKind ?? "project";
+          if (thread.captain == null) {
+            return {
+              ...thread,
+              captain: {
+                promotedAt: nowIso,
+                ...(targetKind === "chief" ? { kind: "chief" as const } : {}),
+              },
+              captainEndedAt: null,
+              updatedAt: now,
+            };
+          }
+          const { kind: _kind, ...existingCaptain } = thread.captain;
           return {
             ...thread,
-            captain: command.captain ? { promotedAt: DateTime.formatIso(now) } : null,
-            captainEndedAt: command.captain ? null : DateTime.formatIso(now),
+            captain: {
+              ...existingCaptain,
+              promotedAt: thread.captain.promotedAt,
+              ...(targetKind === "chief" ? { kind: "chief" as const } : {}),
+              kindChangedAt: nowIso,
+            },
+            captainEndedAt: null,
             updatedAt: now,
           };
+        }
         case "thread.group.set":
           return groupSnoozedUntil === null
             ? { ...thread, group: command.group }
@@ -17776,7 +17882,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let { thread } = input.projection;
     // A stopped captain works on nothing, and it cannot say so itself.
     if (thread.captain?.status !== undefined) {
-      thread = { ...thread, captain: { promotedAt: thread.captain.promotedAt } };
+      const { status: _status, ...rest } = thread.captain;
+      thread = { ...thread, captain: rest };
       yield* emitEvent({
         type: "thread.tags-updated",
         threadId: thread.id,
@@ -22345,19 +22452,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* ensureLaunchWorktree(command);
     }
+    const claimsChiefSlot =
+      (command.type === "thread.create" && command.captainKind === "chief") ||
+      (command.type === "thread.captain.set" &&
+        command.captain &&
+        command.captainKind === "chief") ||
+      command.type === "thread.unarchive";
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
     );
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.
-      return yield* nativeImportLocks.withLock(
+      const lockedImport = nativeImportLocks.withLock(
         nativeImportProviderThreadId(
           command.modelSelection.instanceId,
           command.importedNativeThread.ref,
         ),
         dispatch,
       );
+      return yield* claimsChiefSlot
+        ? chiefCaptainLock.withLock("chief", lockedImport)
+        : lockedImport;
     }
     // A fork holds its source's lock, so a source deletion and its fork never interleave. A
     // parent's lock comes before its side chats' locks. A side chat fork from a side chat or a
@@ -22380,7 +22496,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.type === "thread.archive" || command.type === "thread.unarchive") &&
       !isCaptainArchive
     ) {
-      return yield* threadDispatch.withLock(command.threadId, dispatchCascade(command));
+      const cascade = threadDispatch.withLock(command.threadId, dispatchCascade(command));
+      return yield* claimsChiefSlot ? chiefCaptainLock.withLock("chief", cascade) : cascade;
     }
     const dispatchWithFamily = withFamilyLocks(commandThreadId(command), (familyIds) =>
       dispatchWithReceiptEffect(command, familyIds),
@@ -22433,7 +22550,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Answering a message-mode question can also start a follow-up.
     return yield* command.type === "runtime-request.respond"
       ? messageIntake.withLock(command.threadId, withSubagentParentLock(command.threadId, dispatch))
-      : dispatch;
+      : claimsChiefSlot
+        ? chiefCaptainLock.withLock("chief", dispatch)
+        : dispatch;
   });
 
   const interruptRunFollowingRestart: OrchestratorV2Shape["interruptRunFollowingRestart"] =

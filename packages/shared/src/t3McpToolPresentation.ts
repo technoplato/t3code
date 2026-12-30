@@ -423,6 +423,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_search: tool(["Search", "Searching", "Searched", "thread content"], "thread-search"),
   t3_thread_transfers: tool(["Read", "Reading", "Read", "thread transfers"], "thread-transfers"),
   t3_thread_organize: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
+  t3_thread_captain_set: tool(["Set", "Setting", "Set", "captain role"], "thread-organize"),
   t3_captain_thread: tool(["Take over", "Taking over", "Took over", "a thread"], "thread-organize"),
   t3_captain_thread_give_back: tool(
     ["Give back", "Giving back", "Gave back", "a thread"],
@@ -497,6 +498,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   user_status_update: tool(["Update", "Updating", "Updated", "its status"], "status-update"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   t3_gold_standard: tool(["Verify", "Verifying", "Verified", "Gold Standard"], "status-update"),
+  t3_scribe_tail: tool(["Tail", "Tailing", "Tailed", "Scribe recording"], "background-wait"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;
 

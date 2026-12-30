@@ -1222,6 +1222,18 @@ const threadStartCommand = Command.make("start", {
     Flag.withDescription("Run in the project folder, even when new threads default to a worktree."),
     Flag.withDefault(false),
   ),
+  captain: Flag.Boolean("captain").pipe(
+    Flag.withDescription("Start the thread as a project captain."),
+    Flag.withDefault(false),
+  ),
+  chief: Flag.Boolean("chief").pipe(
+    Flag.withDescription("Start the thread as the chief of captains (implies --captain)."),
+    Flag.withDefault(false),
+  ),
+  pin: Flag.Boolean("pin").pipe(
+    Flag.withDescription("Pin the thread to the top of the sidebar."),
+    Flag.withDefault(false),
+  ),
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
@@ -1241,12 +1253,15 @@ const threadStartCommand = Command.make("start", {
         flags,
         Effect.fn("cli.thread.start")(function* (tools) {
           const project = yield* resolveProject(tools, flags.project);
+          const isCaptain = flags.captain || flags.chief;
           const launched = yield* tools.call(
             "t3_thread_launch",
             {
               projectId: project.id,
               title,
               ...(flags.generateTitle || launch.generateTitle ? { generateTitle: true } : {}),
+              ...(isCaptain ? { captain: true } : {}),
+              ...(flags.chief ? { captainKind: "chief" } : {}),
               message,
               ...output,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
@@ -1254,6 +1269,13 @@ const threadStartCommand = Command.make("start", {
             },
             ThreadLaunchResult,
           );
+          if (flags.pin) {
+            yield* tools.call(
+              "t3_thread_organize",
+              { threadId: launched.threadId, action: "pin" },
+              ThreadOrganized,
+            );
+          }
           if (flags.wait && launched.runId !== null) {
             if (!flags.json) yield* Console.error(`Thread ${launched.threadId}`);
             return yield* finishRun(tools, {
@@ -1494,6 +1516,16 @@ const threadShowCommand = Command.make("show", {
               "  ",
             ),
           );
+          const roleBadges = [
+            ...(thread.captain === true
+              ? [thread.captainKind === "chief" ? "chief of captains" : "captain"]
+              : []),
+            ...(thread.pinned === true ? ["pinned"] : []),
+            ...(thread.captainStatus === undefined ? [] : [`status: ${thread.captainStatus}`]),
+          ];
+          if (roleBadges.length > 0) {
+            yield* Console.log(roleBadges.join("  "));
+          }
           if (thread.worktreePath !== null) {
             yield* Console.log(`${thread.branch ?? "(no branch)"}  ${thread.worktreePath}`);
           }
@@ -1569,6 +1601,75 @@ const ThreadOrganized = Schema.Union([
   Schema.Struct({ settlesWhenTurnEnds: Schema.Literal(true) }),
 ]);
 
+const threadCaptainCommand = Command.make("captain", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  chief: Flag.Boolean("chief").pipe(
+    Flag.withDescription("Promote to the environment's single chief of captains."),
+    Flag.withDefault(false),
+  ),
+  pin: Flag.Boolean("pin").pipe(
+    Flag.withDescription("Pin the thread to the top of the sidebar."),
+    Flag.withDefault(false),
+  ),
+  off: Flag.Boolean("off").pipe(
+    Flag.withDescription("Turn captain mode off for this thread."),
+    Flag.withDefault(false),
+  ),
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("Promote a thread to captain or chief of captains, or turn captain off."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      if (flags.off && flags.chief) {
+        return yield* new ThreadUsageError({
+          detail: "--off can't be combined with --chief.",
+        });
+      }
+      const threadId = yield* decodeThreadId(flags.thread);
+      const captain = !flags.off;
+      const kind = captain ? (flags.chief ? ("chief" as const) : ("project" as const)) : undefined;
+      yield* withThreadTools(
+        flags,
+        Effect.fn("cli.thread.captain")(function* (tools) {
+          yield* tools.call(
+            "t3_thread_captain_set",
+            {
+              threadId,
+              captain,
+              ...(kind === undefined ? {} : { kind }),
+            },
+            ThreadConfigured,
+          );
+          if (flags.pin) {
+            yield* tools.call("t3_thread_organize", { threadId, action: "pin" }, ThreadOrganized);
+          }
+          if (flags.json) {
+            return yield* printJson({
+              threadId,
+              captain,
+              ...(kind === undefined ? {} : { captainKind: kind }),
+              ...(flags.pin ? { pinned: true } : {}),
+            });
+          }
+          const message = !captain
+            ? flags.pin
+              ? "Stopped being a captain and pinned."
+              : "Stopped being a captain."
+            : flags.chief
+              ? flags.pin
+                ? "Promoted to chief of captains and pinned."
+                : "Promoted to chief of captains."
+              : flags.pin
+                ? "Promoted to captain and pinned."
+                : "Promoted to captain.";
+          yield* Console.log(message);
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
 const makeSettlementCommand = (action: "settle" | "unsettle") =>
   Command.make(action, {
     ...projectLocationFlags,
@@ -1604,6 +1705,7 @@ export const threadCommand = Command.make("thread").pipe(
     threadSendCommand,
     threadShowCommand,
     threadConfigureCommand,
+    threadCaptainCommand,
     makeSettlementCommand("settle"),
     makeSettlementCommand("unsettle"),
   ]),

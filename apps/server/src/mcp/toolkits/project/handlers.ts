@@ -20,7 +20,10 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorDispatchError,
+  OrchestratorRuntimeModeAboveCeilingError,
+} from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -70,6 +73,7 @@ import { ThreadToolkit } from "../thread/tools.ts";
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isDispatchError = Schema.is(OrchestratorDispatchError);
 const isMissingFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
 const isNotFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotDirectoryError);
 
@@ -263,6 +267,24 @@ const launchesThread = McpToolAccess.startsThreads(
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const context = yield* readCaller();
       const { caller } = context;
+      if (input.captain === false && input.captainKind !== undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Cannot set captainKind when captain is false.",
+        });
+      }
+      const launchAsCaptain =
+        input.captain === true || (input.captain !== false && input.captainKind !== undefined);
+      if (
+        launchAsCaptain &&
+        (scope.thread !== undefined || scope.client?.senderThread !== undefined)
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "In-thread agents cannot launch captain threads; promote or launch captains from T3 Code or `t3 thread`.",
+        });
+      }
       if (input.reviewPullRequest !== undefined && !scope.capabilities.has("pull-requests")) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
@@ -596,6 +618,8 @@ const launchesThread = McpToolAccess.startsThreads(
         title: firstLineTitle(input.title) ?? input.title,
         ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
         ...(input.generateTitle === true ? {} : { titleRenamed: true }),
+        ...(launchAsCaptain ? { captain: true } : {}),
+        ...(input.captainKind === undefined ? {} : { captainKind: input.captainKind }),
         modelSelection,
         runtimeMode: startedRuntimeMode,
         interactionMode,
@@ -647,6 +671,13 @@ const launchesThread = McpToolAccess.startsThreads(
             return new OrchestratorMcpFailure({
               code: "invalid_request",
               message: error.cause.message,
+            });
+          }
+          if (error._tag === "ThreadLaunchError" && isDispatchError(error.cause)) {
+            return new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                typeof error.cause.cause === "string" ? error.cause.cause : error.cause.message,
             });
           }
           return unavailable();

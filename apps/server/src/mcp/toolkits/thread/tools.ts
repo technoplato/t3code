@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  CaptainKind,
   OrchestrationV2ThreadForkSourcePoint,
   OrchestrationV2ContextTransfer,
   OrchestrationV2DispatchCommandResult,
@@ -120,6 +121,22 @@ const CaptainThreadTool = Tool.make("t3_captain_thread", {
   .annotate(Tool.Strict, true)
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.captainsOnly);
+
+const ThreadCaptainSetTool = Tool.make("t3_thread_captain_set", {
+  ...commandTool,
+  description:
+    'Promote or demote a thread\'s captain role (`captain: true` or `false`), optionally setting `kind` (`"project"` or `"chief"`). Outside clients / CLI only.',
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: ThreadId,
+    captain: Schema.Boolean,
+    kind: Schema.optional(CaptainKind),
+  }),
+})
+  .annotate(Tool.Title, "Set a thread's captain role")
+  .annotate(Tool.Strict, true)
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
 
 const queueEntry = Schema.Struct({
   queuedRunId: RunId,
@@ -310,6 +327,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadConfigureTool,
   ThreadTransferTool,
   ThreadOrganizeTool,
+  ThreadCaptainSetTool,
   CaptainThreadTool,
   ThreadGroupTool,
   PendingRequestTool,

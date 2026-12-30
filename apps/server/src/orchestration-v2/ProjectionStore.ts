@@ -51,6 +51,7 @@ import {
   type OrchestrationV2SearchThreadInput,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ThreadHistoryPage,
+  type CaptainKind,
   type OrchestrationV2AppThread,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2CheckpointScope,
@@ -897,6 +898,7 @@ export type ActiveThreadListEntry = Pick<
   | "updatedAt"
 > & {
   readonly isCaptain: boolean;
+  readonly captainKind?: CaptainKind;
   /** The shell's status when no live work can change it. Absent when only the shell can tell. */
   readonly knownStatus?: OrchestrationV2ShellThreadStatus;
 };
@@ -15297,6 +15299,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly settled_at: string | null;
         readonly snoozed_until: string | null;
         readonly is_captain: number | null;
+        readonly captain_kind: string | null;
         readonly may_be_live?: number;
         readonly presented_status?: string | null;
         readonly last_executed_status?: string | null;
@@ -15317,7 +15320,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${indexedField("$.settledOverride")} AS settled_override,
           ${indexedField("$.settledAt")} AS settled_at,
           ${indexedField("$.snoozedUntil")} AS snoozed_until,
-          json_type(t.payload_json, '$.captain') = 'object' AS is_captain
+          json_type(t.payload_json, '$.captain') = 'object' AS is_captain,
+          json_extract(t.payload_json, '$.captain.kind') AS captain_kind
           ${statuses === undefined ? sql`` : knownStatusColumns(archived === true)}
         FROM orchestration_v2_projection_threads t ${index}
         WHERE t.deleted_at IS NULL
@@ -15357,6 +15361,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
         updatedAt: DateTime.makeUnsafe(row.updated_at),
         isCaptain: row.is_captain === 1,
+        ...(row.is_captain === 1
+          ? {
+              captainKind: row.captain_kind === "chief" ? ("chief" as const) : ("project" as const),
+            }
+          : {}),
         // A usage-limited run can present as failed over a newer one, which only the shell decides.
         ...(row.may_be_live !== 0 ||
         (row.last_executed_status === "failed" && row.presented_status !== "failed")

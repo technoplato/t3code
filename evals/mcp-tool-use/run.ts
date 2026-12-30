@@ -18,6 +18,7 @@ import * as SecretRequest from "@t3tools/contracts/secretRequest";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
 import { DeviceOperationError, DeviceSummary } from "@t3tools/contracts/device";
 import {
+  CaptainKind,
   OrchestrationV2AppThreadLineage,
   OrchestrationV2CreationSource,
   OrchestrationV2LinkedSender,
@@ -64,6 +65,7 @@ import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
 import {
+  CHIEF_PROMOTED_PROMPT,
   PROMOTED_PROMPT,
   withCaptainNote,
 } from "../../apps/server/src/orchestration-v2/captain.ts";
@@ -110,6 +112,7 @@ import {
 } from "../../apps/server/src/mcp/toolkits/pullRequests/tools.ts";
 import { ThemeToolkit } from "../../apps/server/src/mcp/toolkits/theme/tools.ts";
 import { HomeWidgetToolkit } from "../../apps/server/src/mcp/toolkits/homeWidgets/tools.ts";
+import { ScribeTailToolkit } from "../../apps/server/src/mcp/toolkits/scribeTail/tools.ts";
 import { ThreadToolkit } from "../../apps/server/src/mcp/toolkits/thread/tools.ts";
 import { WorktreeToolkit } from "../../apps/server/src/mcp/toolkits/worktree/tools.ts";
 import {
@@ -430,6 +433,8 @@ export const McpToolUseCase = Schema.Struct({
   privacy: Schema.optional(Schema.Literals(["commit-safe", "private"])),
   setup: Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent", "captain"]),
+    /** Captain rank when `role === "captain"` (`"project"` default, or `"chief"`). */
+    captainKind: Schema.optional(CaptainKind),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
@@ -438,12 +443,14 @@ export const McpToolUseCase = Schema.Struct({
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     /** Local peer thread that sent the prompt via `t3_thread_send`, for T3's sender note. */
     senderThreadId: Schema.optional(Schema.String),
-    /** Resolved local sender attribution (title, projectTitle, captain) for `withMessageSenderNote`. */
+    /** Resolved local sender attribution (title, projectTitle, captain, captainKind, ownSubagent) for `withMessageSenderNote` & `withCaptainNote`. */
     sender: Schema.optional(
       Schema.Struct({
         title: Schema.optional(Schema.String),
         projectTitle: Schema.optional(Schema.String),
         captain: Schema.optional(Schema.Boolean),
+        captainKind: Schema.optional(CaptainKind),
+        ownSubagent: Schema.optional(Schema.Boolean),
       }),
     ),
     /** The linked thread that delegated here, and this environment's name, for T3's sender note. */
@@ -616,6 +623,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   DeviceToolkit,
   HtmlToolkit,
   MessageToolkit,
+  ScribeTailToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
@@ -670,6 +678,7 @@ const pastedSecret = (name: string, input: Readonly<Record<string, unknown>>) =>
   savesPastedSecrets && name === "request_secret" && typeof input.value === "string";
 // T3 does not offer these to a delegated child, so its harness never lists them.
 const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents);
+const hiddenFromThreads = enabledWhen(McpInvocationContext.hiddenFromThreads);
 const defaultAgentFeedback = DEFAULT_SERVER_SETTINGS.agentFeedback.mode;
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
@@ -697,6 +706,7 @@ const visibleT3Tools = (options: {
 }) =>
   t3Tools.filter(
     (tool) =>
+      !hiddenFromThreads.has(tool.name) &&
       (options.captain !== true || CAPTAIN_TOOLS.has(tool.name.slice(T3_PREFIX.length))) &&
       !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
       ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
@@ -1508,17 +1518,21 @@ export const buildMessages = (sample: Sample) => {
     }
     if (turn.text) {
       if (role === "captain" && turn.role === "user") {
-        const noted = withCaptainNote(turn.text, {
-          role: "user",
-          text: turn.text,
-          createdBy: "user",
-          scheduledTaskId: undefined,
-          senderThreadId: undefined,
-          linkedSender: undefined,
-        });
-        const turnText = captainBriefDelivered
-          ? noted
-          : `${noted}\n\n[T3 Code: ${PROMOTED_PROMPT}]`;
+        const captainKind = testCase.setup.captainKind;
+        const promotedPrompt = captainKind === "chief" ? CHIEF_PROMOTED_PROMPT : PROMOTED_PROMPT;
+        const noted = withCaptainNote(
+          turn.text,
+          {
+            role: "user",
+            text: turn.text,
+            createdBy: "user",
+            scheduledTaskId: undefined,
+            senderThreadId: undefined,
+            linkedSender: undefined,
+          },
+          { captainKind },
+        );
+        const turnText = captainBriefDelivered ? noted : `${noted}\n\n[T3 Code: ${promotedPrompt}]`;
         captainBriefDelivered = true;
         push(turn.role, text(turnText));
       } else {
@@ -1543,7 +1557,8 @@ export const buildMessages = (sample: Sample) => {
       : withMessageSenderNote({ createdBy: "agent", creationSource: "mcp", linkedSender }, task);
   };
   const captainPrompt = () => {
-    const { senderThreadId, linkedSender, sender } = testCase.setup;
+    const { senderThreadId, linkedSender, sender, captainKind } = testCase.setup;
+    const promotedPrompt = captainKind === "chief" ? CHIEF_PROMOTED_PROMPT : PROMOTED_PROMPT;
     const isPeer = senderThreadId !== undefined || linkedSender !== undefined;
     const msg = {
       role: "user" as const,
@@ -1553,8 +1568,14 @@ export const buildMessages = (sample: Sample) => {
       ...(senderThreadId === undefined ? {} : { senderThreadId: ThreadId.make(senderThreadId) }),
       ...(linkedSender === undefined ? {} : { linkedSender }),
     };
-    const noted = withCaptainNote(withMessageSenderNote(msg, prompt, sender), msg);
-    return captainBriefDelivered ? noted : `${noted}\n\n[T3 Code: ${PROMOTED_PROMPT}]`;
+    const senderCaptainKind =
+      sender?.captainKind ?? (sender?.captain === true ? ("project" as const) : undefined);
+    const noted = withCaptainNote(withMessageSenderNote(msg, prompt, sender), msg, {
+      captainKind,
+      senderCaptainKind,
+      isOwnSubagentSender: sender?.ownSubagent === true,
+    });
+    return captainBriefDelivered ? noted : `${noted}\n\n[T3 Code: ${promotedPrompt}]`;
   };
   if (testCase.prompt !== "")
     push(
@@ -2179,6 +2200,34 @@ export const t3Default = (
       return { status: valueText(input.status) };
     case "t3_captain_thread":
       return { ok: true };
+    case "t3_scribe_tail":
+      if (input.action === "stop") {
+        return {
+          stopped: true,
+          threadId: valueText(input.threadId) || "00000000-0000-4000-8000-000000000001",
+          childThreadId: "99999999-9999-4999-8999-999999999999",
+        };
+      }
+      if (input.action === "help") {
+        return { guide: "t3_scribe_tail guide" };
+      }
+      return {
+        active: true,
+        threadId: valueText(input.threadId) || "00000000-0000-4000-8000-000000000001",
+        childThreadId: "99999999-9999-4999-8999-999999999999",
+        childThreadLink: "t3-thread://v2/env-acme/99999999-9999-4999-8999-999999999999",
+        taskId: "task-scribe-tail",
+        recording: valueText(input.recording) || "current",
+        model: valueText(input.model) || "gemini-4-hydrogen",
+        providerInstanceId: "antigravity",
+        context: input.context ?? null,
+        flags: Array.isArray(input.flags) ? input.flags : [],
+        logTo: Array.isArray(input.logTo) ? input.logTo : [],
+        heartbeatSeconds: typeof input.heartbeatSeconds === "number" ? input.heartbeatSeconds : 0,
+        batchesDelivered: 0,
+        lastSpeechAt: null,
+        watcherPid: 42424,
+      };
     case "preview_status":
       return {
         available: false,

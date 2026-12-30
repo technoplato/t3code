@@ -16,6 +16,7 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { GitCommandError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
+  CaptainKind,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
@@ -137,6 +138,8 @@ export interface ThreadLaunchInput {
   readonly group?: ThreadGroup;
   /** Starts a new thread as a captain. */
   readonly captain?: boolean;
+  /** Captain rank when starting as a captain (`"chief"` implies `captain: true`). */
+  readonly captainKind?: CaptainKind;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
@@ -1783,7 +1786,8 @@ const make = Effect.gen(function* () {
                 : { reviewPullRequest: input.reviewPullRequest }),
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
               ...(input.group === undefined ? {} : { group: input.group }),
-              ...(input.captain === true ? { captain: true } : {}),
+              ...(input.captain === true || input.captainKind === "chief" ? { captain: true } : {}),
+              ...(input.captainKind === undefined ? {} : { captainKind: input.captainKind }),
               ...(input.importedNativeThread === undefined
                 ? {}
                 : { importedNativeThread: input.importedNativeThread }),

@@ -348,7 +348,7 @@ const codexAdditionalContext = () =>
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
   it.effect(
-    "registers t3_gold_standard gated to goldStandardThreadsOnly so ordinary threads pay zero context (#4313)",
+    "registers t3_gold_standard gated to goldStandardThreadsOnly and t3_thread_captain_set gated to hiddenFromThreads so ordinary threads pay zero context (#4313, #4552)",
     () =>
       Effect.gen(function* () {
         const mcp = yield* McpServer.McpServer;
@@ -359,6 +359,18 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
             ({ annotations }) =>
               Context.getOrUndefined(annotations, McpSchema.EnabledWhen) ===
               McpInvocationContext.goldStandardThreadsOnly,
+          ),
+        ).toBe(true);
+
+        const captainSetTools = mcp.tools.filter(
+          ({ tool }) => tool.name === "t3_thread_captain_set",
+        );
+        expect(captainSetTools.map(({ tool }) => tool.name)).toEqual(["t3_thread_captain_set"]);
+        expect(
+          captainSetTools.every(
+            ({ annotations }) =>
+              Context.getOrUndefined(annotations, McpSchema.EnabledWhen) ===
+              McpInvocationContext.hiddenFromThreads,
           ),
         ).toBe(true);
       }),

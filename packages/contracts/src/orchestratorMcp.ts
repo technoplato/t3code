@@ -40,6 +40,7 @@ import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
+  CaptainKind,
   ThreadGroup,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
@@ -480,6 +481,7 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   settled: Schema.optional(Schema.Boolean),
   snoozed: Schema.optional(Schema.Boolean),
   captain: Schema.optional(Schema.Boolean),
+  captainKind: Schema.optional(CaptainKind),
   includeSubagents: Schema.optional(Schema.Boolean),
   excludeLocalSubagents: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -543,6 +545,8 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   pinned: Schema.optional(Schema.Boolean),
   /** True when the thread is a captain; absent otherwise. */
   captain: Schema.optional(Schema.Boolean),
+  /** Captain rank (`"project"` or `"chief"`); present when `captain` is true. */
+  captainKind: Schema.optional(CaptainKind),
   /** Current status line reported by a captain; absent when unset or not a captain. */
   captainStatus: Schema.optional(TrimmedNonEmptyString),
   group: Schema.optional(ThreadGroup),
@@ -665,6 +669,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   pinned: Schema.optional(Schema.Boolean),
   /** True when the thread is a captain; absent otherwise. */
   captain: Schema.optional(Schema.Boolean),
+  /** Captain rank (`"project"` or `"chief"`); present when `captain` is true. */
+  captainKind: Schema.optional(CaptainKind),
   /** Current status line reported by a captain; absent when unset or not a captain. */
   captainStatus: Schema.optional(TrimmedNonEmptyString),
   group: Schema.optional(ThreadGroup),

@@ -2121,6 +2121,19 @@ export const layer: Layer.Layer<
         projection.thread.captain == null || plainText
           ? []
           : yield* readUntoldMoves(projectionStore, threadId);
+      const captainSenderThread =
+        projection.thread.captain == null ||
+        plainText ||
+        providerMessage.createdBy !== "agent" ||
+        providerMessage.senderThreadId === undefined
+          ? null
+          : yield* projectionStore
+              .findThread(providerMessage.senderThreadId)
+              .pipe(Effect.orElseSucceed(() => null));
+      const liveCaptainSender =
+        captainSenderThread !== null && captainSenderThread.deletedAt === null
+          ? captainSenderThread
+          : null;
       const notedText =
         projection.thread.captain == null || plainText
           ? askedText
@@ -2128,6 +2141,14 @@ export const layer: Layer.Layer<
               withCaptainNote(
                 manualResume && askedText === "" ? RESUME_PROMPT : askedText,
                 providerMessage,
+                {
+                  captainKind: projection.thread.captain.kind,
+                  senderCaptainKind:
+                    liveCaptainSender?.captain == null
+                      ? undefined
+                      : (liveCaptainSender.captain.kind ?? "project"),
+                  isOwnSubagentSender: liveCaptainSender?.lineage.parentThreadId === threadId,
+                },
               ),
               untoldMoves,
             );

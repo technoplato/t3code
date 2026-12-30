@@ -178,3 +178,139 @@ it.effect("t3_queue edit keeps the context a person attached to the waiting mess
     ),
   );
 });
+
+it.effect(
+  "t3_thread_captain_set promotes/demotes for outside clients and rejects in-thread callers (#4552)",
+  () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const model = "gpt-5";
+    const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      model,
+      cwd: process.cwd(),
+      capabilities: CodexProviderCapabilities,
+      turns: [],
+    });
+    const makeLayer = (scope: McpInvocationContext.McpInvocationScope) => {
+      const deps = Layer.mergeAll(
+        McpToolkitSupport.makeMcpTestBaseLayer({
+          name: "mcp-captain-set",
+          settings: { captainModeEnabled: true },
+          adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
+        }),
+        ProviderRegistryMock.layer([]),
+        Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
+      );
+      return McpToolAccess.HandlersLayer.layer(layerHandlers).pipe(Layer.provideMerge(deps));
+    };
+
+    return Effect.gen(function* () {
+      const targetId = ThreadId.make("thread:captain-target");
+      const callerId = ThreadId.make("thread:agent-caller");
+      const outsideScope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-local"),
+        requestNamespace: "client:captain-set",
+        thread: undefined,
+        client: { sessionId: "captain-set", label: "CLI", access: "full-access" },
+        issuedAt: 0,
+        capabilities: new Set(["orchestration"]),
+      };
+
+      // Outside client promotes to chief, downgrades to project, then demotes.
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const toolkit = yield* ThreadToolkit;
+        for (const id of [targetId, callerId]) {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${id}`),
+            threadId: id,
+            projectId: ProjectId.make("project:general"),
+            title: id === targetId ? "captain of captains" : "Worker",
+            modelSelection: { instanceId, model },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        const promoted = yield* toolkit
+          .handle("t3_thread_captain_set", {
+            threadId: targetId,
+            captain: true,
+            kind: "chief",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(promoted.at(-1)?.isFailure).toBe(false);
+        const chiefThread = (yield* orchestrator.getThreadProjection(targetId)).thread;
+        expect(chiefThread.captain?.kind).toBe("chief");
+
+        const demoted = yield* toolkit
+          .handle("t3_thread_captain_set", {
+            threadId: targetId,
+            captain: false,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(demoted.at(-1)?.isFailure).toBe(false);
+        expect((yield* orchestrator.getThreadProjection(targetId)).thread.captain).toBeNull();
+      }).pipe(Effect.provide(makeLayer(outsideScope)));
+
+      // In-thread caller is rejected with capability_denied.
+      const inThreadScope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-local"),
+        requestNamespace: "thread:caller",
+        thread: {
+          threadId: callerId,
+          providerSessionId: "sess-caller",
+          providerInstanceId: instanceId,
+        },
+        client: undefined,
+        issuedAt: 0,
+        capabilities: new Set(["orchestration"]),
+      };
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const toolkit = yield* ThreadToolkit;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-in-thread"),
+          threadId: callerId,
+          projectId: ProjectId.make("project:general"),
+          title: "Caller",
+          modelSelection: { instanceId, model },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("run-in-thread"),
+          threadId: callerId,
+          messageId: MessageId.make("msg-in-thread"),
+          text: "Try self-promote",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const denied = yield* toolkit
+          .handle("t3_thread_captain_set", {
+            threadId: callerId,
+            captain: true,
+            kind: "chief",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(denied.at(-1)).toMatchObject({
+          isFailure: true,
+          result: { code: "capability_denied" },
+        });
+      }).pipe(Effect.provide(makeLayer(inThreadScope)));
+    });
+  },
+);

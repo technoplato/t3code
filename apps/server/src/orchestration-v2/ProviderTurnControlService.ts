@@ -459,10 +459,30 @@ export const layer: Layer.Layer<
           const { captain } = yield* projections.getThread(input.threadId);
           const untoldMoves =
             captain == null ? [] : yield* readUntoldMoves(projections, input.threadId);
+          const senderThread =
+            captain == null ||
+            storedMessage.createdBy !== "agent" ||
+            storedMessage.senderThreadId === undefined
+              ? null
+              : yield* projections
+                  .findThread(storedMessage.senderThreadId)
+                  .pipe(Effect.orElseSucceed(() => null));
+          const liveSender =
+            senderThread !== null && senderThread.deletedAt === null ? senderThread : null;
           const captainText =
             captain == null
               ? steerText
-              : withUntoldMoves(withCaptainNote(steerText, storedMessage), untoldMoves);
+              : withUntoldMoves(
+                  withCaptainNote(steerText, storedMessage, {
+                    captainKind: captain.kind,
+                    senderCaptainKind:
+                      liveSender?.captain == null
+                        ? undefined
+                        : (liveSender.captain.kind ?? "project"),
+                    isOwnSubagentSender: liveSender?.lineage.parentThreadId === input.threadId,
+                  }),
+                  untoldMoves,
+                );
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,

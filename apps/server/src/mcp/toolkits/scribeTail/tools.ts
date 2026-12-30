@@ -26,6 +26,7 @@ const ScribeTailStatusSchema = Schema.Struct({
   batchesDelivered: Schema.Number,
   lastSpeechAt: Schema.NullOr(Schema.String),
   watcherPid: Schema.NullOr(Schema.Number),
+  lastError: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 const ScribeTailStopSchema = Schema.Struct({
@@ -40,7 +41,7 @@ const ScribeTailHelpSchema = Schema.Struct({
 
 const ScribeTailTool = Tool.make("t3_scribe_tail", {
   description:
-    "Live-tail a Scribe recording via a 0-token local watcher and dedicated Gemini 4 Hydrogen child subagent (zero Thread A spam). Actions: start, update, status, stop, help.",
+    'Live-tail Scribe speech (`recording`: `"current"`, `"all"`, or id) via a 0-token watcher + silent Gemini 4 Hydrogen subagent. Actions: start, update, status, stop, help.',
   parameters: Schema.Struct({
     action: Schema.Literals(["start", "update", "status", "stop", "help"]),
     threadId: Schema.optional(ThreadId),

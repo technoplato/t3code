@@ -2,6 +2,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   awaitsCaptainReply,
+  type CaptainKind,
   isListedThreadLineage,
   isProviderNativeSubagentThread,
   type OrchestrationV2ProjectedTurnItem,
@@ -49,7 +50,9 @@ export const captainMenuState = (
       ? false
       : undefined;
 
-export type ListedCaptain = Pick<EnvironmentThreadShell, "environmentId" | "id" | "title">;
+export type ListedCaptain = Pick<EnvironmentThreadShell, "environmentId" | "id" | "title"> & {
+  readonly captainKind?: CaptainKind | undefined;
+};
 
 type MovableThread = Pick<
   EnvironmentThreadShell,
@@ -83,7 +86,10 @@ export function captainsFor(
       thread.archivedAt === null,
   );
   return first !== undefined && movable
-    ? captains.filter((captain) => captain.environmentId === first.environmentId)
+    ? captains.filter(
+        (captain) =>
+          captain.environmentId === first.environmentId && captain.captainKind !== "chief",
+      )
     : [];
 }
 

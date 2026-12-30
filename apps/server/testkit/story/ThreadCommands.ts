@@ -175,6 +175,7 @@ export const Thread = {
       readonly branch?: string;
       readonly worktreePath?: string;
       readonly captain?: boolean;
+      readonly captainKind?: import("@t3tools/contracts/orchestrationV2").CaptainKind;
       readonly importedNativeThread?: Extract<
         OrchestrationV2Command,
         { type: "thread.create" }
@@ -197,6 +198,7 @@ export const Thread = {
         branch: options.branch ?? null,
         worktreePath: options.worktreePath ?? null,
         ...(options.captain === undefined ? {} : { captain: options.captain }),
+        ...(options.captainKind === undefined ? {} : { captainKind: options.captainKind }),
         ...(options.importedNativeThread === undefined
           ? {}
           : { importedNativeThread: options.importedNativeThread }),
@@ -205,15 +207,34 @@ export const Thread = {
       }),
   }),
 
-  send: (threadId: ThreadId, text: string, options: SendOptions = {}): CommandBuilder => ({
-    _tag: "CommandBuilder",
-    label: `send ${quote(text)}`,
-    threadId,
-    build: (ctx, tid) =>
-      Effect.succeed(
-        dispatchMessage(ctx, tid, "send", text, { type: "start_immediately" }, options),
-      ),
-  }),
+  send: (threadId: ThreadId, text: string, options: SendOptions = {}): CommandBuilder =>
+    options.senderThreadId === undefined
+      ? {
+          _tag: "CommandBuilder",
+          label: `send ${quote(text)}`,
+          threadId,
+          build: (ctx, tid) =>
+            Effect.succeed(
+              dispatchMessage(ctx, tid, "send", text, { type: "start_immediately" }, options),
+            ),
+        }
+      : {
+          _tag: "CommandBuilder",
+          label: `send ${quote(text)}`,
+          threadId,
+          peerId: options.senderThreadId,
+          build: (ctx, tid, senderThreadId) =>
+            Effect.succeed(
+              dispatchMessage(
+                ctx,
+                tid,
+                "send",
+                text,
+                { type: "start_immediately" },
+                { ...options, senderThreadId },
+              ),
+            ),
+        },
 
   continue: (threadId: ThreadId): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -232,35 +253,76 @@ export const Thread = {
     }),
   }),
 
-  queue: (threadId: ThreadId, text: string, options: SendOptions = {}): CommandBuilder => ({
-    _tag: "CommandBuilder",
-    label: `queue ${quote(text)}`,
-    threadId,
-    build: (ctx, tid) =>
-      Effect.succeed(
-        dispatchMessage(ctx, tid, "queue", text, { type: "queue_after_active" }, options),
-      ),
-  }),
+  queue: (threadId: ThreadId, text: string, options: SendOptions = {}): CommandBuilder =>
+    options.senderThreadId === undefined
+      ? {
+          _tag: "CommandBuilder",
+          label: `queue ${quote(text)}`,
+          threadId,
+          build: (ctx, tid) =>
+            Effect.succeed(
+              dispatchMessage(ctx, tid, "queue", text, { type: "queue_after_active" }, options),
+            ),
+        }
+      : {
+          _tag: "CommandBuilder",
+          label: `queue ${quote(text)}`,
+          threadId,
+          peerId: options.senderThreadId,
+          build: (ctx, tid, senderThreadId) =>
+            Effect.succeed(
+              dispatchMessage(
+                ctx,
+                tid,
+                "queue",
+                text,
+                { type: "queue_after_active" },
+                { ...options, senderThreadId },
+              ),
+            ),
+        },
 
-  steer: (threadId: ThreadId, text: string, options: SendOptions = {}): CommandBuilder => ({
-    _tag: "CommandBuilder",
-    label: `steer ${quote(text)}`,
-    threadId,
-    build: Effect.fn("Story.Thread.steer")(function* (ctx, tid) {
-      const runId = yield* orFail(
-        activeRunId(yield* projectionOf(ctx.orchestrator, tid)),
-        `Thread.steer: ${tid} has no run to steer`,
-      );
-      return dispatchMessage(
-        ctx,
-        tid,
-        "steer",
-        text,
-        { type: "steer_active", targetRunId: runId },
-        options,
-      );
-    }),
-  }),
+  steer: (threadId: ThreadId, text: string, options: SendOptions = {}): CommandBuilder =>
+    options.senderThreadId === undefined
+      ? {
+          _tag: "CommandBuilder",
+          label: `steer ${quote(text)}`,
+          threadId,
+          build: Effect.fn("Story.Thread.steer")(function* (ctx, tid) {
+            const runId = yield* orFail(
+              activeRunId(yield* projectionOf(ctx.orchestrator, tid)),
+              `Thread.steer: ${tid} has no run to steer`,
+            );
+            return dispatchMessage(
+              ctx,
+              tid,
+              "steer",
+              text,
+              { type: "steer_active", targetRunId: runId },
+              options,
+            );
+          }),
+        }
+      : {
+          _tag: "CommandBuilder",
+          label: `steer ${quote(text)}`,
+          threadId,
+          peerId: options.senderThreadId,
+          build: Effect.fn("Story.Thread.steer")(function* (ctx, tid, senderThreadId) {
+            const runId = yield* orFail(
+              activeRunId(yield* projectionOf(ctx.orchestrator, tid)),
+              `Thread.steer: ${tid} has no run to steer`,
+            );
+            return dispatchMessage(
+              ctx,
+              tid,
+              "steer",
+              text,
+              { type: "steer_active", targetRunId: runId },
+              { ...options, senderThreadId },
+            );
+          }),
+        },
 
   restart: (threadId: ThreadId, text: string, options: SendOptions = {}): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -905,9 +967,13 @@ export const Thread = {
     }),
   }),
 
-  captain: (threadId: ThreadId, captain: boolean): CommandBuilder => ({
+  captain: (
+    threadId: ThreadId,
+    captain: boolean,
+    captainKind?: import("@t3tools/contracts/orchestrationV2").CaptainKind,
+  ): CommandBuilder => ({
     _tag: "CommandBuilder",
-    label: `thread.captain.set (${String(captain)})`,
+    label: `thread.captain.set (${String(captain)}${captainKind === undefined ? "" : `:${captainKind}`})`,
     threadId,
     build: (ctx, tid) =>
       Effect.succeed({
@@ -915,6 +981,7 @@ export const Thread = {
         commandId: ctx.nextCommandId("captain"),
         threadId: tid,
         captain,
+        ...(captainKind === undefined ? {} : { captainKind }),
       }),
   }),
 

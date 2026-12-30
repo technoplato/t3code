@@ -20,6 +20,7 @@ import type { ChatAttachment, UploadChatAttachment } from "@t3tools/contracts/ch
 import type { ThreadEnvMode } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  type CaptainKind,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CheckpointUnavailableError,
   type OrchestrationV2Command,
@@ -188,6 +189,7 @@ export interface SetThreadGroupInput extends ThreadCommandInput {
 
 export interface SetThreadCaptainInput extends ThreadCommandInput {
   readonly captain: boolean;
+  readonly captainKind?: CaptainKind;
 }
 
 export interface AssignThreadCaptainInput extends ThreadCommandInput {
@@ -209,6 +211,8 @@ interface StartThreadBootstrap {
     readonly group?: ThreadGroup;
     /** Starts the new thread as a captain. */
     readonly captain?: boolean;
+    /** Captain rank when starting as a captain. */
+    readonly captainKind?: CaptainKind;
   };
   /**
    * Avoids a round trip to fetch thread metadata when preparing a worktree for a loaded thread.
@@ -955,6 +959,7 @@ export const setThreadCaptain = Effect.fn("EnvironmentCommands.setThreadCaptain"
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     captain: input.captain,
+    ...(input.captainKind === undefined ? {} : { captainKind: input.captainKind }),
   });
 });
 
@@ -1044,7 +1049,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       interactionMode: input.interactionMode,
       workspaceStrategy,
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
-      ...(bootstrap?.captain === true ? { captain: true } : {}),
+      ...(bootstrap?.captain === true || bootstrap?.captainKind === "chief"
+        ? { captain: true }
+        : {}),
+      ...(bootstrap?.captainKind === undefined ? {} : { captainKind: bootstrap.captainKind }),
       initialMessage: {
         messageId: input.message.messageId,
         text: input.message.text,

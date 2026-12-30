@@ -27,7 +27,7 @@ import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
 import { resolveThreadListRowStatus, resolveThreadListStatus } from "./threadStatus.ts";
-import { createCaptainRequestAtoms, pickCaptainRequest } from "./captain.ts";
+import { captainsFor, createCaptainRequestAtoms, pickCaptainRequest } from "./captain.ts";
 import { threadKey } from "./entities.ts";
 import type { PendingThreadRequests } from "./threadRequests.ts";
 import {
@@ -1572,6 +1572,40 @@ describe("runningSubagentCount", () => {
 
     disposeQuiet();
     disposeLive();
+    registry.dispose();
+  });
+
+  it("excludes chief captains from captainsFor project-thread move targets while keeping project captains (#4552)", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const chiefShell: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: ThreadId.make("thread-chief"),
+      title: "captain of captains",
+      captain: { promotedAt: DateTime.formatIso(v2Now), kind: "chief" },
+    };
+    const projectCaptainShell: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: ThreadId.make("thread-project-captain"),
+      title: "captain scribe",
+      captain: { promotedAt: DateTime.formatIso(v2Now) },
+    };
+    const movableWorker: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: ThreadId.make("thread-user-work"),
+      title: "fix karaoke",
+      captain: null,
+    };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [chiefShell, projectCaptainShell, movableWorker],
+    });
+    const listed = registry.get(threads.listedCaptainsAtom);
+    expect(listed.map((c) => [c.id, c.captainKind])).toEqual([
+      ["thread-chief", "chief"],
+      ["thread-project-captain", undefined],
+    ]);
+    const targets = captainsFor([presentThreadShell(environmentId, movableWorker)], listed);
+    expect(targets.map((c) => c.id)).toEqual(["thread-project-captain"]);
     registry.dispose();
   });
 });

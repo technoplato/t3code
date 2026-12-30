@@ -1282,6 +1282,7 @@ function listItemFromShell(
       ? {}
       : {
           captain: true,
+          captainKind: shell.captain.kind ?? "project",
           ...(shell.captain.status === undefined ? {} : { captainStatus: shell.captain.status }),
         }),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
@@ -1329,6 +1330,7 @@ export function threadListRowFor(
     snoozed: _snoozed,
     pinned,
     captain,
+    captainKind,
     captainStatus,
     blockedOnThreadWait,
     pendingBackgroundTasks,
@@ -1348,6 +1350,7 @@ export function threadListRowFor(
       openPullRequestCount,
       pinned,
       captain,
+      captainKind,
       captainStatus,
       blockedOnThreadWait,
       pendingBackgroundTasks,
@@ -1506,6 +1509,7 @@ function threadDetail(
       ? {}
       : {
           captain: true,
+          captainKind: shell.captain.kind ?? "project",
           ...(shell.captain.status === undefined ? {} : { captainStatus: shell.captain.status }),
         }),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
@@ -3930,6 +3934,7 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(threadManagementFailure))).filter(
             (entry) =>
               entry.isCaptain &&
+              entry.captainKind !== "chief" &&
               entry.id !== parent.thread.id &&
               threadSettlement(entry).settled === false,
           );
@@ -4815,6 +4820,7 @@ const make = Effect.gen(function* () {
         input.titleContains === undefined &&
         input.settled === undefined &&
         input.captain === undefined &&
+        input.captainKind === undefined &&
         statuses === null &&
         input.snoozed === undefined;
       const nowMs = yield* Clock.currentTimeMillis;
@@ -4871,6 +4877,9 @@ const make = Effect.gen(function* () {
               input.settled === undefined || threadSettlement(thread).settled === input.settled,
           )
           .filter((thread) => input.captain === undefined || thread.isCaptain === input.captain)
+          .filter(
+            (thread) => input.captainKind === undefined || thread.captainKind === input.captainKind,
+          )
           .filter(
             (thread) =>
               titleContains === undefined || foldSearchText(thread.title).includes(titleContains),

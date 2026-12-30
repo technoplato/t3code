@@ -175,13 +175,20 @@ function makeScriptedHarness(options: {
       readonly threadId: ThreadId;
       readonly title: string;
     };
-    readonly captain?: { readonly promotedAt: IsoDateTime; readonly status?: string } | null;
+    readonly captain?: {
+      readonly promotedAt: IsoDateTime;
+      readonly kind?: "project" | "chief";
+      readonly status?: string;
+    } | null;
   };
   readonly shellsByThreadId?: ReadonlyMap<
     ThreadId,
     {
       readonly deletedAt: DateTime.Utc | null;
-      readonly captain?: { readonly promotedAt: IsoDateTime } | null;
+      readonly captain?: {
+        readonly promotedAt: IsoDateTime;
+        readonly kind?: "project" | "chief";
+      } | null;
     }
   >;
   readonly onDelegate: (
@@ -1543,7 +1550,16 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
         );
 
         // 3. Captain thread WITH human messages rejects peer-captain override.
-        const shellsByThreadId = new Map([
+        const shellsByThreadId = new Map<
+          ThreadId,
+          {
+            readonly deletedAt: typeof t0 | null;
+            readonly captain: {
+              readonly promotedAt: typeof NOW;
+              readonly kind?: "project" | "chief";
+            } | null;
+          }
+        >([
           [siblingCaptain, { deletedAt: null, captain: { promotedAt: NOW } }],
           [deletedCaptain, { deletedAt: t0, captain: { promotedAt: NOW } }],
           [nonCaptain, { deletedAt: null, captain: null }],
@@ -1638,6 +1654,57 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
           capZeroSource.messages.map((m) => [m.messageId, m.sourceKind]),
           [["m:verified-cap", "peer_captain"]],
         );
+
+        // 5. Project captain WITH older direct human messages pins verified Chief dispatches while still rejecting ordinary peer captains.
+        const chiefCaptain = ThreadId.make("thread:chief-of-chiefs");
+        const chiefShells = new Map([
+          ...shellsByThreadId,
+          [chiefCaptain, { deletedAt: null, captain: { promotedAt: NOW, kind: "chief" as const } }],
+        ]);
+        const captainWithChiefHarness = makeScriptedHarness({
+          parentThreadOverrides: { captain: { promotedAt: NOW } },
+          shellsByThreadId: chiefShells,
+          parentMessages: [
+            {
+              id: MessageId.make("m:older-human"),
+              role: "user",
+              createdBy: "user",
+              text: "Earlier direct human task.",
+              createdAt: t0,
+            },
+            {
+              id: MessageId.make("m:unverified-peer"),
+              role: "user",
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: siblingCaptain,
+              text: "Sibling peer chatter ignored when human messages exist.",
+              createdAt: t0,
+            },
+            {
+              id: MessageId.make("m:chief-dispatch"),
+              role: "user",
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: chiefCaptain,
+              text: 'Michael said verbatim: "ship chief of chiefs"',
+              createdAt: t0,
+            },
+          ],
+          onDelegate: () => ({ output: { understood: "ok", questions: [] } }),
+        });
+        const capChiefRunner = yield* GoldStandardRunner.make().pipe(
+          Effect.provide(Layer.mergeAll(captainWithChiefHarness.layer, NodeServices.layer)),
+        );
+        const capChiefSource = yield* capChiefRunner.captureSource(PARENT_THREAD_ID);
+        assert.deepStrictEqual(
+          capChiefSource.messages.map((m) => [m.messageId, m.sourceKind]),
+          [
+            ["m:older-human", undefined],
+            ["m:chief-dispatch", "peer_captain"],
+          ],
+        );
+        assert.isFalse("sourceKind" in capChiefSource.messages[0]!);
       }),
   );
 

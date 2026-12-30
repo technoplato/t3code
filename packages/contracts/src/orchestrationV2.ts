@@ -620,12 +620,19 @@ export const sameThreadGroup = (
   b: ThreadGroup | null | undefined,
 ) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
 
+export const CaptainKind = Schema.Literals(["project", "chief"]);
+export type CaptainKind = typeof CaptainKind.Type;
+
 /**
  * Labs "Captain mode": this thread delegates its work and speaks to the user only through
  * `message_user`. Clients hide what it writes and does from `promotedAt` on.
  */
 export const ThreadCaptain = Schema.Struct({
   promotedAt: IsoDateTime,
+  /** Rank within Captain mode; absent on disk means `"project"`. */
+  kind: Schema.optional(CaptainKind),
+  /** When `kind` changed after promotion, so the agent hears its new role brief without resetting `promotedAt`. */
+  kindChangedAt: Schema.optional(IsoDateTime),
   /** Where its work stands, in its own words, for its card in the thread lists. */
   status: Schema.optional(TrimmedNonEmptyString),
 });
@@ -841,6 +848,7 @@ export interface MessageSenderAttribution {
   readonly title?: string | undefined;
   readonly projectTitle?: string | undefined;
   readonly captain?: boolean | undefined;
+  readonly captainKind?: CaptainKind | undefined;
 }
 
 function localSenderNote(threadId: ThreadId, sender?: MessageSenderAttribution): string {
@@ -848,13 +856,14 @@ function localSenderNote(threadId: ThreadId, sender?: MessageSenderAttribution):
   const projectTitle = sender?.projectTitle?.trim();
   const hasTitle = title !== undefined && title.length > 0;
   const hasProject = projectTitle !== undefined && projectTitle.length > 0;
-  if (sender?.captain === true) {
+  if (sender?.captain === true || sender?.captainKind !== undefined) {
+    const roleLabel = sender?.captainKind === "chief" ? "chief of captains" : "captain";
     const detail = hasProject
       ? `(project ${JSON.stringify(projectTitle)}, thread ${JSON.stringify(threadId)})`
       : `(thread ${JSON.stringify(threadId)})`;
     return hasTitle
-      ? `[T3 Code: captain ${JSON.stringify(title)} ${detail} sent this message, not the user.]`
-      : `[T3 Code: captain ${detail} sent this message, not the user.]`;
+      ? `[T3 Code: ${roleLabel} ${JSON.stringify(title)} ${detail} sent this message, not the user.]`
+      : `[T3 Code: ${roleLabel} ${detail} sent this message, not the user.]`;
   }
   if (hasTitle) {
     const detail = hasProject
@@ -3888,6 +3897,8 @@ export const OrchestrationV2Command = Schema.Union([
     group: Schema.optional(ThreadGroup),
     /** Starts the thread as a captain. Refused while Captain mode is off. */
     captain: Schema.optional(Schema.Boolean),
+    /** Captain rank when starting as a captain (`"chief"` implies `captain: true`). */
+    captainKind: Schema.optional(CaptainKind),
     /** Only the server sets this; a client's thread.create never carries one. */
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
@@ -4024,13 +4035,15 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     /**
-     * Makes the thread a captain or an ordinary thread again. Starts no turn: the next message
-     * opens a session for the role and tells the agent about it.
+     * Makes the thread a captain (or switches between `"project"` and `"chief"`), or an ordinary
+     * thread again. Starts no turn: the next message opens a session for the role and tells the
+     * agent about it.
      */
     type: Schema.Literal("thread.captain.set"),
     commandId: CommandId,
     threadId: ThreadId,
     captain: Schema.Boolean,
+    captainKind: Schema.optional(CaptainKind),
   }),
   Schema.Struct({
     /**
@@ -4936,6 +4949,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
   /** Starts a new thread as a captain. Refused while Captain mode is off. */
   captain: Schema.optional(Schema.Boolean),
+  /** Captain rank when starting as a captain (`"chief"` implies `captain: true`). */
+  captainKind: Schema.optional(CaptainKind),
   initialMessage: Schema.optional(
     Schema.Struct({
       messageId: Schema.optional(MessageId),

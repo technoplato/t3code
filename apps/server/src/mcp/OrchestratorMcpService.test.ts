@@ -5838,10 +5838,61 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
 
         const capRead = yield* mcp.readThread(client, { threadId: capAlpha });
         assert.equal(capRead.thread.captain, true);
+        assert.equal(capRead.thread.captainKind, "project");
         assert.equal(capRead.thread.captainStatus, "Reviewing PRs");
         const normalRead = yield* mcp.readThread(client, { threadId: normalAlpha });
         assert.isUndefined(normalRead.thread.captain);
+        assert.isUndefined(normalRead.thread.captainKind);
         assert.isUndefined(normalRead.thread.captainStatus);
+
+        // Promote a Chief of Captains in a `general` project and filter by captainKind.
+        const pGeneral = ProjectId.make("project:cap-general");
+        yield* projects.create({
+          commandId: CommandId.make("create:project:cap-general"),
+          projectId: pGeneral,
+          title: "general",
+          workspaceRoot: "/tmp/cap-general",
+          createWorkspaceRootIfMissing: true,
+        });
+        const chiefId = ThreadId.make("thread:chief-of-chiefs");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:${chiefId}`),
+          threadId: chiefId,
+          projectId: pGeneral,
+          title: "captain of captains",
+          modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+          captain: true,
+          captainKind: "chief",
+        });
+
+        const chiefOnly = yield* mcp.listThreads(client, {
+          allProjects: true,
+          captainKind: "chief",
+        });
+        assert.deepStrictEqual(
+          chiefOnly.threads.map((row) => [row.threadId, row.captain, row.captainKind]),
+          [[chiefId, true, "chief"]],
+        );
+
+        const projectCaptainsOnly = yield* mcp.listThreads(client, {
+          allProjects: true,
+          captainKind: "project",
+        });
+        assert.deepStrictEqual(projectCaptainsOnly.threads.map((row) => row.threadId).toSorted(), [
+          capAlpha,
+          capBeta,
+        ]);
+
+        const chiefRead = yield* mcp.readThread(client, { threadId: chiefId });
+        assert.equal(chiefRead.thread.captain, true);
+        assert.equal(chiefRead.thread.captainKind, "chief");
       }).pipe(Effect.provide(layer));
     },
   );
@@ -6187,6 +6238,36 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
         assert.equal(freeChild.thread.projectId, pFree);
         assert.isNull(freeChild.thread.branch);
         assert.isNull(freeChild.thread.worktreePath);
+
+        // 6. Chief of Captains in `general` is NOT mistaken for `general`'s repo-owning project captain.
+        const pGeneral = ProjectId.make("project:general-chief");
+        projectMap.set(
+          pGeneral,
+          makeProject({ id: pGeneral, title: "general", workspaceRoot: "/repos/general" }),
+        );
+        const chiefId = ThreadId.make("thread:chief-in-general");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:${chiefId}`),
+          threadId: chiefId,
+          projectId: pGeneral,
+          title: "captain of captains",
+          modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+          captain: true,
+          captainKind: "chief",
+        });
+        const delegatedIntoGeneral = yield* mcp.delegateTask(parentScope, {
+          task: "Run general scratch utility",
+          target: { projectId: pGeneral },
+          clientRequestId: "xp-general-with-chief",
+        });
+        assert.isNotNull(delegatedIntoGeneral.childThreadId);
       }).pipe(Effect.provide(layer));
     },
   );

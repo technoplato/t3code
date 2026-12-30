@@ -1,9 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import { NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
@@ -16,6 +19,7 @@ import {
   formatSpeechBatchMessage,
   isModelAtOrAboveHydrogen,
   make,
+  parseTailStreamLine,
   selectHydrogenProvider,
   type ScribeTailProcessHandle,
 } from "./ScribeTailService.ts";
@@ -113,6 +117,52 @@ describe("ScribeTailService", () => {
     expect(prompt).toContain("standing rule, behavioral transform");
     expect(prompt).toContain('threadId: "thread-a"');
     expect(prompt).toContain("Active-speech heartbeat: disabled");
+
+    const allPrompt = buildScribeTailSubagentPrompt({
+      parentThreadId: ThreadId.make("thread-chief"),
+      recording: "all",
+      state: { context: null, flags: [], logTo: [], heartbeatSeconds: 0 },
+    });
+    expect(allPrompt).toContain("scribe tail --recording all");
+    expect(allPrompt).toContain("Cross-mic & dictation deduplication");
+    expect(allPrompt).toContain("[rec:<id>] #A–#B");
+
+    const parsedTop = parseTailStreamLine(
+      JSON.stringify({
+        type: "record",
+        recording: 638,
+        folder: "2026-12-29_638",
+        record: { kind: "segment.final", index: 210, speaker: "🎩", text: "Quest request" },
+      }),
+    );
+    expect(parsedTop).toMatchObject({
+      kind: "segment.final",
+      recording: "638",
+      folder: "2026-12-29_638",
+      index: 210,
+    });
+    const parsedNested = parseTailStreamLine(
+      JSON.stringify({
+        type: "record",
+        record: {
+          kind: "segment.final",
+          recording: "R631",
+          index: 12,
+          speaker: "🎩",
+          text: "Room mic",
+        },
+      }),
+    );
+    expect(parsedNested?.recording).toBe("R631");
+
+    const multiBatch = formatSpeechBatchMessage(
+      [parsedTop!, parsedNested!],
+      { context: null, flags: [], logTo: [], heartbeatSeconds: 0 },
+      { recording: "all" },
+    );
+    expect(multiBatch).toContain("recording:all");
+    expect(multiBatch).toContain("[rec:638] #210");
+    expect(multiBatch).toContain("[rec:R631] #12");
   });
 
   it.effect(
@@ -341,6 +391,151 @@ describe("ScribeTailService", () => {
 
           const afterStop = yield* svc.status(scope);
           expect(afterStop.active).toBe(false);
+        }).pipe(Effect.provide(testLayer));
+      }),
+  );
+
+  it.effect(
+    "guards duplicate recording: all watchers, surfaces early stderr exit, and tears down on thread archive/delete (#4552)",
+    () =>
+      Effect.gen(function* () {
+        const threadA = ThreadId.make("thread-chief-a");
+        const threadB = ThreadId.make("thread-captain-b");
+        const scopeA = { thread: { threadId: threadA } } as unknown as McpInvocationScope;
+        const scopeB = { thread: { threadId: threadB } } as unknown as McpInvocationScope;
+
+        const lifecycleQueue =
+          yield* Queue.unbounded<Pick<OrchestrationV2DomainEvent, "type" | "threadId">>();
+        const cancelledSignal = yield* Queue.unbounded<string>();
+        const cancelledTasks: Array<{
+          readonly taskId: NodeId;
+          readonly reason?: string | undefined;
+        }> = [];
+        const spawnedArgs: Array<ReadonlyArray<string>> = [];
+        let killedCount = 0;
+        let failNextSpawnWithStderr: string | null = null;
+        let taskSeq = 0;
+
+        const orchestratorStub: Pick<
+          OrchestratorMcpService.OrchestratorMcpServiceShape,
+          "capabilities" | "delegateTask" | "sendToThread" | "waitForThread" | "cancelTask"
+        > = {
+          capabilities: () =>
+            Effect.succeed({
+              providers: [
+                {
+                  providerInstanceId: ProviderInstanceId.make("antigravity_1"),
+                  driverKind: "antigravity",
+                  displayName: "Antigravity",
+                  canRunChildTask: true,
+                  canRunCrossProviderChildTask: true,
+                  models: [{ id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" }],
+                  constraints: [],
+                  quota: { windows: [{ remainingPercent: 90 }] },
+                },
+              ],
+            } as never),
+          delegateTask: () => {
+            taskSeq += 1;
+            const childId = ThreadId.make(`thread-child-${taskSeq}`);
+            return Effect.succeed({
+              taskId: NodeId.make(`task-${taskSeq}`),
+              childThreadId: childId,
+              link: `t3-thread://v2/env/${childId}`,
+              status: "running",
+            } as never);
+          },
+          sendToThread: () =>
+            Effect.succeed({ delivery: "started", runId: RunId.make("run-1") } as never),
+          waitForThread: () => Effect.succeed({ timedOut: false, status: "completed" } as never),
+          cancelTask: (_scope, input) => {
+            cancelledTasks.push({ taskId: input.taskId, reason: input.reason });
+            Queue.offerUnsafe(cancelledSignal, input.reason ?? "");
+            return Effect.succeed({ cancelled: true } as never);
+          },
+        };
+
+        const testLayer = Layer.effect(
+          ScribeTailService,
+          make({
+            scribeBin: "/fake/scribe",
+            spawnTail: (_bin, args) => {
+              spawnedArgs.push(args);
+              const stderrToFail = failNextSpawnWithStderr;
+              failNextSpawnWithStderr = null;
+              return {
+                pid: 51515,
+                onLine: () => {},
+                onStderr: (cb) => {
+                  if (stderrToFail !== null) cb(stderrToFail);
+                },
+                onExit: (cb) => {
+                  if (stderrToFail !== null) cb(2, stderrToFail);
+                },
+                kill: () => {
+                  killedCount += 1;
+                },
+              };
+            },
+            syncCliContext: () => {},
+            lifecycleEvents: Stream.fromQueue(lifecycleQueue),
+            batchQuietMs: 5,
+            batchMaxWaitMs: 100,
+          }),
+        ).pipe(
+          Layer.provide(
+            Layer.succeed(
+              OrchestratorMcpService.OrchestratorMcpService,
+              OrchestratorMcpService.OrchestratorMcpService.of(
+                orchestratorStub as unknown as OrchestratorMcpService.OrchestratorMcpServiceShape,
+              ),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const svc = yield* ScribeTailService;
+
+          // 1. Early tail process exit surfaces captured stderr and leaves no active watcher or leaked child task.
+          failNextSpawnWithStderr = "fatal: unknown recording id 'bogus-999'";
+          const earlyFail = yield* Effect.flip(svc.start(scopeA, { recording: "bogus-999" }));
+          expect(earlyFail.code).toBe("orchestration_error");
+          expect(earlyFail.message).toContain("fatal: unknown recording id 'bogus-999'");
+          expect((yield* svc.status(scopeA)).active).toBe(false);
+
+          // 2. Start recording: "all" on threadA, then verify threadB is blocked from spawning a duplicate "all" watcher.
+          const startedAll = yield* svc.start(scopeA, { recording: "all" });
+          expect(startedAll.active).toBe(true);
+          expect(startedAll.recording).toBe("all");
+          expect(spawnedArgs.at(-1)).toEqual([
+            "tail",
+            "--recording",
+            "all",
+            "--lines",
+            "0",
+            "--json",
+          ]);
+
+          const duplicateAll = yield* Effect.flip(svc.start(scopeB, { recording: "all" }));
+          expect(duplicateAll.code).toBe("invalid_request");
+          expect(duplicateAll.message).toContain(threadA);
+
+          // 3. Archiving threadA automatically stops its watcher, cancels its child task, and frees recording: "all".
+          yield* Queue.offer(lifecycleQueue, { type: "thread.archived", threadId: threadA });
+          const archivedReason = yield* Queue.take(cancelledSignal);
+          expect(archivedReason).toBe("Thread archived");
+          expect((yield* svc.status(scopeA)).active).toBe(false);
+          expect(killedCount).toBeGreaterThanOrEqual(2);
+          expect(cancelledTasks.some((entry) => entry.reason === "Thread archived")).toBe(true);
+
+          // Now threadB can claim recording: "all", and thread.deleted cleans it up too.
+          const bStarted = yield* svc.start(scopeB, { recording: "all" });
+          expect(bStarted.active).toBe(true);
+          yield* Queue.offer(lifecycleQueue, { type: "thread.deleted", threadId: threadB });
+          const deletedReason = yield* Queue.take(cancelledSignal);
+          expect(deletedReason).toBe("Thread deleted");
+          expect((yield* svc.status(scopeB)).active).toBe(false);
+          expect(cancelledTasks.some((entry) => entry.reason === "Thread deleted")).toBe(true);
         }).pipe(Effect.provide(testLayer));
       }),
   );

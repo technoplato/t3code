@@ -1454,36 +1454,43 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
         }
       }
     } else {
-      const directHumanMessages = allMessages.filter(isDirectHumanMessage);
-      if (directHumanMessages.length > 0) {
-        for (const msg of directHumanMessages) {
+      const hasDirectHumanMessages = allMessages.some(isDirectHumanMessage);
+      const canVerifySenders = isCaptainThread && typeof threads.getThreadShell === "function";
+      const verifiedCaptainKinds = new Map<ThreadId, "chief" | "project" | null>();
+      for (const msg of allMessages) {
+        if (isDirectHumanMessage(msg)) {
           selectedMessages.push({ msg, sourceKind: "human" });
+          continue;
         }
-      } else if (isCaptainThread && typeof threads.getThreadShell === "function") {
-        const verifiedCaptainSenders = new Map<ThreadId, boolean>();
-        for (const msg of allMessages) {
-          if (
-            !passesUniversalExclusions(msg) ||
-            msg.createdBy !== "agent" ||
-            msg.creationSource !== "mcp" ||
-            msg.senderThreadId === undefined ||
-            msg.senderThreadId === threadId ||
-            msg.linkedSender !== undefined
-          ) {
-            continue;
-          }
-          let isVerifiedCaptain = verifiedCaptainSenders.get(msg.senderThreadId);
-          if (isVerifiedCaptain === undefined) {
-            const senderShell = yield* threads
-              .getThreadShell(msg.senderThreadId)
-              .pipe(Effect.orElseSucceed(() => null));
-            isVerifiedCaptain =
-              senderShell !== null && senderShell.deletedAt === null && senderShell.captain != null;
-            verifiedCaptainSenders.set(msg.senderThreadId, isVerifiedCaptain);
-          }
-          if (isVerifiedCaptain) {
-            selectedMessages.push({ msg, sourceKind: "peer_captain" });
-          }
+        if (
+          !canVerifySenders ||
+          !passesUniversalExclusions(msg) ||
+          msg.createdBy !== "agent" ||
+          msg.creationSource !== "mcp" ||
+          msg.senderThreadId === undefined ||
+          msg.senderThreadId === threadId ||
+          msg.linkedSender !== undefined
+        ) {
+          continue;
+        }
+        let senderCaptainKind = verifiedCaptainKinds.get(msg.senderThreadId);
+        if (senderCaptainKind === undefined) {
+          const senderShell = yield* threads
+            .getThreadShell(msg.senderThreadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          senderCaptainKind =
+            senderShell !== null && senderShell.deletedAt === null && senderShell.captain != null
+              ? senderShell.captain.kind === "chief"
+                ? "chief"
+                : "project"
+              : null;
+          verifiedCaptainKinds.set(msg.senderThreadId, senderCaptainKind);
+        }
+        if (
+          senderCaptainKind === "chief" ||
+          (!hasDirectHumanMessages && senderCaptainKind === "project")
+        ) {
+          selectedMessages.push({ msg, sourceKind: "peer_captain" });
         }
       }
     }

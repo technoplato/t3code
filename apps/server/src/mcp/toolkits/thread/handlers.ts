@@ -589,6 +589,35 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
+  t3_thread_captain_set: writesThread((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (scope.thread !== undefined || scope.client?.senderThread !== undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "In-thread agents cannot change captain roles; promote or demote captains from T3 Code or `t3 thread captain`.",
+        });
+      }
+      if (!input.captain && input.kind !== undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Omit `kind` when `captain` is false.",
+        });
+      }
+      const { threads, projection } = yield* readThread(input.threadId);
+      const result = yield* threads
+        .dispatch({
+          type: "thread.captain.set",
+          commandId: yield* newCommandId(),
+          threadId: projection.thread.id,
+          captain: input.captain,
+          ...(input.kind === undefined ? {} : { captainKind: input.kind }),
+        })
+        .pipe(Effect.mapError(dispatchFailure));
+      return { sequence: result.sequence };
+    }),
+  ),
   t3_captain_thread: writesThread((input) =>
     Effect.gen(function* () {
       const { threads, projection, caller } = yield* readThread(input.threadId);

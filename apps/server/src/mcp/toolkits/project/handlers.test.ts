@@ -1355,3 +1355,57 @@ it.live("notifyOnCompletion wakes the caller after a restart resumes the launche
     }).pipe(Effect.provide(makeServer(true)));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "allows outside clients to launch captain/chief threads and denies in-thread callers (#4552)",
+  () =>
+    Effect.gen(function* () {
+      const outsideLaunched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { projectId, call } = yield* clientLaunchHarness({
+            runtimeModeCeiling: "full-access",
+            launched: outsideLaunched,
+          });
+          const res = yield* call("t3_thread_launch", {
+            projectId,
+            title: "captain of captains",
+            captainKind: "chief",
+            message: "Route voice asks",
+          });
+          expect(res.at(-1)?.isFailure).toBe(false);
+        }),
+      );
+      expect(outsideLaunched).toHaveLength(1);
+      expect(outsideLaunched[0]).toMatchObject({
+        captain: true,
+        captainKind: "chief",
+      });
+
+      const inThreadLaunched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const caller = liveThreadShell(ThreadId.make("thread:agent-launcher"), {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          });
+          const { projectId, call } = yield* clientLaunchHarness({
+            runtimeModeCeiling: "full-access",
+            callerThread: caller,
+            launched: inThreadLaunched,
+          });
+          const denied = yield* call("t3_thread_launch", {
+            projectId,
+            title: "unauthorized captain",
+            captain: true,
+            message: "Try launching a captain from inside a thread",
+          });
+          expect(denied.at(-1)).toMatchObject({
+            isFailure: true,
+            result: { code: "capability_denied" },
+          });
+        }),
+      );
+      expect(inThreadLaunched).toHaveLength(0);
+    }),
+);

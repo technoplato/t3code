@@ -1453,7 +1453,12 @@ export function createEnvironmentThreadShellAtoms(input: {
     );
     return captains
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
-      .map(({ environmentId, id, title }) => ({ environmentId, id, title }));
+      .map(({ captain, environmentId, id, title }) => ({
+        environmentId,
+        id,
+        title,
+        ...(captain?.kind === undefined ? {} : { captainKind: captain.kind }),
+      }));
   }).pipe(
     Atom.withEquality(
       (left: ReadonlyArray<ListedCaptain>, right: ReadonlyArray<ListedCaptain>) =>
@@ -1463,7 +1468,8 @@ export function createEnvironmentThreadShellAtoms(input: {
           return (
             captain.id === other.id &&
             captain.environmentId === other.environmentId &&
-            captain.title === other.title
+            captain.title === other.title &&
+            captain.captainKind === other.captainKind
           );
         }),
     ),

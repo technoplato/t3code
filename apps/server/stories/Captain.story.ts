@@ -651,4 +651,162 @@ describe("Spec: Captains", () => {
       },
     );
   });
+
+  describe("chief of captains (#4552)", () => {
+    it.effect(
+      "enforces single-chief guard, preserves promotedAt across project <-> chief changes, and preserves kind: chief on stop",
+      () => {
+        const chief = Thread.ref("chief-of-chiefs");
+        const secondChief = Thread.ref("rival-chief");
+        let initialPromotedAt = "";
+        return story(
+          // Start as project captain at t0, then upgrade to chief at t0 + 1m.
+          Story.when(Thread.create(chief, { title: "captain of captains", captain: true })),
+          Story.shell(chief, (shell) => {
+            initialPromotedAt = shell?.captain?.promotedAt ?? "";
+            assert.isNotEmpty(initialPromotedAt);
+            assert.isUndefined(shell?.captain?.kind);
+          }),
+          Story.when(Thread.send(chief, "hello project captain")),
+          Story.turnStarts(chief, /You are this thread's captain/),
+          Story.emit(
+            Provider.turnItem(chief, {
+              type: "dynamic_tool",
+              id: "chief-ack-1",
+              status: "completed",
+              toolName: "mcp__t3-code__message_user",
+              input: { message: "Ready." },
+              output: { sentMessage: "Ready." },
+            }),
+          ),
+          Story.emit(Provider.turnCompleted(chief)),
+
+          // Landmine 1: upgrading project -> chief preserves promotedAt and stamps kindChangedAt so CHIEF_PROMOTED_PROMPT delivers.
+          Story.advance("1 minute"),
+          Story.when(Thread.captain(chief, true, "chief")),
+          Story.call(Provider.unloadThread, { threadId: chief }),
+          Story.succeed(Provider.unloadThread),
+          Story.shell(chief, (shell) => {
+            assert.strictEqual(shell?.captain?.promotedAt, initialPromotedAt);
+            assert.strictEqual(shell?.captain?.kind, "chief");
+            assert.isDefined(shell?.captain?.kindChangedAt);
+          }),
+
+          // Landmine 3: creating or promoting a second active Chief is rejected naming existing Chief's title and threadId.
+          Story.when(
+            Thread.create(secondChief, {
+              title: "second chief",
+              captain: true,
+              captainKind: "chief",
+            }),
+          ),
+          Story.rejected(
+            "OrchestratorDispatchError",
+            /already has an active chief of captains: "captain of captains" \(threadId: thread:chief-of-chiefs\)/,
+          ),
+          Story.when(Thread.create(secondChief, { title: "second chief", captain: true })),
+          Story.when(Thread.captain(secondChief, true, "chief")),
+          Story.rejected(
+            "OrchestratorDispatchError",
+            /already has an active chief of captains: "captain of captains" \(threadId: thread:chief-of-chiefs\)/,
+          ),
+
+          // Next turn on chief delivers CHIEF_PROMOTED_PROMPT; Landmine 2: stopping turn clears status WITHOUT wiping kind: "chief"!
+          Story.when(Thread.send(chief, "route my voice tasks")),
+          Story.turnStarts(chief, /You are the chief of captains \(Captain of Captains\)/),
+          Story.when(Thread.setStatus(chief, "Routing tasks")),
+          Story.shell(chief, (shell) => {
+            assert.strictEqual(shell?.captain?.status, "Routing tasks");
+            assert.strictEqual(shell?.captain?.kind, "chief");
+          }),
+          Story.when(Thread.stop(chief)),
+          Story.call(Provider.interruptTurn, { threadId: chief }),
+          Story.succeed(Provider.interruptTurn),
+          Story.emit(Provider.turnCompleted(chief)),
+          Story.shell(chief, (shell) => {
+            assert.isUndefined(shell?.captain?.status);
+            assert.strictEqual(shell?.captain?.kind, "chief");
+            assert.strictEqual(shell?.captain?.promotedAt, initialPromotedAt);
+            assert.isDefined(shell?.captain?.kindChangedAt);
+          }),
+
+          // Downgrading chief -> project frees the single-chief slot while preserving promotedAt.
+          Story.advance("1 minute"),
+          Story.when(Thread.captain(chief, true, "project")),
+          Story.call(Provider.unloadThread, { threadId: chief }),
+          Story.succeed(Provider.unloadThread),
+          Story.shell(chief, (shell) => {
+            assert.strictEqual(shell?.captain?.promotedAt, initialPromotedAt);
+            assert.isUndefined(shell?.captain?.kind);
+          }),
+          Story.when(Thread.captain(secondChief, true, "chief")),
+          Story.shell(secondChief, (shell) => {
+            assert.strictEqual(shell?.captain?.kind, "chief");
+          }),
+        );
+      },
+    );
+
+    it.effect(
+      "distinguishes own Scribe Tail subagent wakes from Chief dispatches on turn start and steer (Landmine 5)",
+      () => {
+        const chief = Thread.ref("chief-router");
+        const tailChild = Thread.ref("scribe-tail-child");
+        const projectCap = Thread.ref("captain-scribe");
+        return story(
+          Story.when(
+            Thread.create(chief, {
+              title: "captain of captains",
+              captain: true,
+              captainKind: "chief",
+            }),
+          ),
+          Story.when(Thread.create(projectCap, { title: "captain scribe", captain: true })),
+          Story.when(Thread.send(chief, "start listening")),
+          Story.turnStarts(chief, /You are the chief of captains/),
+          Story.when(Thread.delegate(chief, "Scribe Live Tail filter", { as: tailChild })),
+          Story.turnStarts(tailChild),
+          Story.emit(
+            Provider.turnItem(chief, {
+              type: "dynamic_tool",
+              id: "chief-listen-ack",
+              status: "completed",
+              toolName: "mcp__t3-code__message_user",
+              input: { message: "Listening across recordings." },
+              output: { sentMessage: "Listening across recordings." },
+            }),
+          ),
+          Story.emit(Provider.turnCompleted(chief)),
+
+          // Own Scribe Tail child wakes Chief via t3_thread_send: classified as own subagent, NOT peer captain!
+          Story.when(
+            Thread.send(chief, '[rec:638] #210-229 🎩: "make karaoke mode draggable"', {
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: tailChild,
+            }),
+          ),
+          Story.turnStarts(
+            chief,
+            /came from your own subagent[\s\S]*do NOT reply back to this subagent via `t3_thread_send`/,
+          ),
+          Story.emit(Provider.turnCompleted(chief)),
+
+          // Chief dispatches verbatim to project captain: attributed as chief of captains + single-voice quiet note!
+          Story.when(
+            Thread.send(projectCap, 'Verbatim ask: "make karaoke mode draggable"', {
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: chief,
+            }),
+          ),
+          Story.turnStarts(
+            projectCap,
+            /^\[T3 Code: chief of captains "captain of captains" \(.*thread "thread:chief-router"\) sent this message, not the user\.\]\n\nVerbatim ask: "make karaoke mode draggable"\n\n\[T3 Code: you are the captain; never do work yourself\. This dispatch came from the chief of captains, who speaks to the user for this request\.[\s\S]*keep `message_user` quiet \(the chief speaks to the user\)/,
+          ),
+          Story.emit(Provider.turnCompleted(projectCap)),
+        );
+      },
+    );
+  });
 });

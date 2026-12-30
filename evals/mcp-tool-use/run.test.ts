@@ -942,7 +942,7 @@ it("decodes captain cases and builds captain prompts with source PROMOTED_PROMPT
     .trim()
     .split("\n")
     .map((line) => decodeEvalCase(JSON.parse(line)));
-  assert.equal(captainCases.length, 5);
+  assert.equal(captainCases.length, 9);
   const captainBase = buildBase(template, {
     model: "claude-sonnet-5-5",
     keepUserInstructions: false,
@@ -952,7 +952,9 @@ it("decodes captain cases and builds captain prompts with source PROMOTED_PROMPT
   assert.include(toolNames, "message_user");
   assert.include(toolNames, "t3_thread_list");
   assert.include(toolNames, "t3_thread_send");
+  assert.include(toolNames, "t3_scribe_tail");
   assert.include(toolNames, "delegate_task");
+  assert.notInclude(toolNames, "t3_thread_captain_set");
   assert.notInclude(toolNames, "Bash");
   assert.notInclude(toolNames, "Read");
 
@@ -963,6 +965,33 @@ it("decodes captain cases and builds captain prompts with source PROMOTED_PROMPT
   assert.include(lastText, 'captain "captain app" (project "acme/app"');
   assert.include(lastText, "peer agent or captain, not the user");
   assert.include(lastText, "You are this thread's captain.");
+
+  const chiefVerbatimCase = captainCases.find(
+    (c) => c.id === "chief-dispatches-verbatim-with-attachments",
+  )!;
+  const chiefVerbatimText = String(
+    buildMessages(makeSample(chiefVerbatimCase, captainBase)).at(-1)!.content.at(-1)?.text ?? "",
+  );
+  assert.include(chiefVerbatimText, "You are the chief of captains (Captain of Captains)");
+  assert.include(chiefVerbatimText, "exact verbatim words");
+
+  const chiefTailWakeCase = captainCases.find(
+    (c) => c.id === "chief-scribe-tail-wake-no-subagent-reply",
+  )!;
+  const chiefTailWakeText = String(
+    buildMessages(makeSample(chiefTailWakeCase, captainBase)).at(-1)!.content.at(-1)?.text ?? "",
+  );
+  assert.include(chiefTailWakeText, "came from your own subagent");
+  assert.include(chiefTailWakeText, "do NOT reply back to this subagent via `t3_thread_send`");
+
+  const chiefSenderCase = captainCases.find(
+    (c) => c.id === "project-captain-handles-chief-dispatch-single-voice",
+  )!;
+  const chiefSenderText = String(
+    buildMessages(makeSample(chiefSenderCase, captainBase)).at(-1)!.content.at(-1)?.text ?? "",
+  );
+  assert.include(chiefSenderText, 'chief of captains "captain of captains" (project "general"');
+  assert.include(chiefSenderText, "keep `message_user` quiet (the chief speaks to the user)");
 
   const codexCaptainBase = buildCodexBase(
     {

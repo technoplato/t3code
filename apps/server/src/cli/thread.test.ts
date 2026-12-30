@@ -1147,6 +1147,167 @@ it.effect("settle and unsettle organize the named thread and report its new stat
   ),
 );
 
+it.effect(
+  "captain promotes/demotes/pins via t3_thread_captain_set, start supports --chief --pin, and show prints chief/pinned metadata (#4552)",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-captain-" });
+      yield* persistServerRuntimeState({
+        path: path.join(baseDir, "userdata", "server-runtime.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+      const projectId = ProjectId.make("project-general");
+      const calls: Array<{ readonly tool: string; readonly args: unknown }> = [];
+      const run = Command.runWith(threadCommand, { version: "0.0.0" });
+      const toolSession = provideToolSession((tool, args) => {
+        calls.push({ tool, args });
+        if (tool === "t3_project_list") {
+          return Effect.succeed({
+            structuredContent: {
+              projects: [{ id: projectId, title: "general", workspaceRoot: baseDir }],
+              nextCursor: null,
+            },
+          });
+        }
+        if (tool === "t3_thread_launch") {
+          return Effect.succeed({ structuredContent: { threadId, projectId, runId } });
+        }
+        if (tool === "t3_thread_captain_set" || tool === "t3_thread_organize") {
+          return Effect.succeed({ structuredContent: { sequence: calls.length } });
+        }
+        if (tool === "t3_thread_read") {
+          const now = "2026-12-29T12:00:00.000Z";
+          return Effect.succeed({
+            structuredContent: {
+              thread: {
+                threadId,
+                projectId,
+                title: "captain of captains",
+                createdBy: "user",
+                creationSource: "web",
+                status: "idle",
+                latestRunId: null,
+                activeRunId: null,
+                providerInstanceId: "antigravity",
+                model: "gemini-4-carbon",
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                linkedPullRequest: null,
+                titleRegeneration: null,
+                branch: null,
+                worktreePath: null,
+                parentThreadId: null,
+                relationshipToParent: null,
+                runCount: 0,
+                itemCount: 0,
+                pendingRequestCount: 0,
+                archived: false,
+                settled: false,
+                settledAt: null,
+                snoozed: false,
+                snoozedUntil: null,
+                pinned: true,
+                captain: true,
+                captainKind: "chief",
+                captainStatus: "Listening",
+                createdAt: now,
+                updatedAt: now,
+              },
+              recentRuns: [],
+              items: [],
+              nextPosition: null,
+              hasMore: false,
+            },
+          });
+        }
+        return Effect.die(`unexpected ${tool} call`);
+      });
+
+      // 1. t3 thread captain <id> --chief --pin
+      yield* run(["captain", threadId, "--chief", "--pin", "--base-dir", baseDir]).pipe(
+        toolSession,
+      );
+      // 2. t3 thread captain <id> --off --json
+      yield* run(["captain", threadId, "--off", "--json", "--base-dir", baseDir]).pipe(toolSession);
+      // 3. Reject --off --chief
+      const invalidCombo = yield* Effect.flip(
+        run(["captain", threadId, "--off", "--chief", "--base-dir", baseDir]).pipe(toolSession),
+      );
+      assert.strictEqual(invalidCombo.message, "--off can't be combined with --chief.");
+
+      // 4. t3 thread start <project> <msg> --chief --pin
+      yield* run([
+        "start",
+        projectId,
+        "Dispatch asks",
+        "--chief",
+        "--pin",
+        "--base-dir",
+        baseDir,
+      ]).pipe(toolSession);
+
+      // 5. t3 thread show <id> --messages 0
+      yield* run(["show", threadId, "--messages", "0", "--base-dir", baseDir]).pipe(toolSession);
+
+      assert.deepStrictEqual(calls, [
+        {
+          tool: "t3_thread_captain_set",
+          args: { threadId, captain: true, kind: "chief" },
+        },
+        {
+          tool: "t3_thread_organize",
+          args: { threadId, action: "pin" },
+        },
+        {
+          tool: "t3_thread_captain_set",
+          args: { threadId, captain: false },
+        },
+        {
+          tool: "t3_project_list",
+          args: { cursor: 0, limit: 100 },
+        },
+        {
+          tool: "t3_thread_launch",
+          args: {
+            projectId,
+            title: "Dispatch asks",
+            captain: true,
+            captainKind: "chief",
+            message: "Dispatch asks",
+          },
+        },
+        {
+          tool: "t3_thread_organize",
+          args: { threadId, action: "pin" },
+        },
+        {
+          tool: "t3_thread_read",
+          args: { threadId, limit: 1, runLimit: 1 },
+        },
+      ]);
+
+      const logs = yield* TestConsole.logLines;
+      assert.include(logs, "Promoted to chief of captains and pinned.");
+      assert.include(logs, JSON.stringify({ threadId, captain: false }));
+      assert.include(logs, "chief of captains  pinned  status: Listening");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          NetService.layer,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        ),
+      ),
+    ),
+);
+
 it.effect("show counts the replacement reply even when a withdrawn draft sorts last", () =>
   Effect.gen(function* () {
     const message = { type: "assistant_message", status: "completed", text: "" };

@@ -29,6 +29,8 @@ export const CAPTAIN_TOOLS: ReadonlySet<string> = new Set<T3McpToolId>([
   "delete_scheduled_task",
   // Answers a request for structured output, which only the thread that got it can.
   "t3_submit_output",
+  // Live-tails Scribe speech via a 0-token watcher + silent Gemini 4 Hydrogen filter child.
+  "t3_scribe_tail",
   // Gated per-request by goldStandardThreadsOnly so default captains never see or call it.
   "t3_gold_standard",
 ]);
