@@ -1,4 +1,4 @@
-// User-wide ~/.pi/agent state makes continuation identity use default instance grouping.
+// Default instances share ~/.pi/agent; isolated homePath/endpoint instances get distinct keys.
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { PiSettings } from "../settings.ts";
@@ -16,7 +16,12 @@ import {
   makeLazyProviderTextGeneration,
 } from "@t3tools/provider-core/server/lazyAdapter";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
-import { piUsageReader, type PiUsageReaderEnv } from "./usage.ts";
+import { piHome, piUsageReader, type PiUsageReaderEnv } from "./usage.ts";
+import {
+  ensurePiEndpointModelsMaterialized,
+  resolvePiInstanceEnvironment,
+  syncPiEndpointModels,
+} from "./endpointModels.ts";
 import { PiMaintenanceResolver } from "./maintenance.ts";
 import type { PiAdapterDriverEnv } from "./adapter.ts";
 import { PiProviderCapabilities } from "./capabilities.ts";
@@ -34,7 +39,11 @@ import {
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
 import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
@@ -66,6 +75,7 @@ const withInstanceIdentity =
     readonly displayName: string | undefined;
     readonly accentColor: string | undefined;
     readonly continuationGroupKey: string;
+    readonly canInstall: boolean;
   }) =>
   (snapshot: ServerProviderDraft): ServerProvider => ({
     ...snapshot,
@@ -73,6 +83,10 @@ const withInstanceIdentity =
     driver: DRIVER_KIND,
     ...(input.displayName ? { displayName: input.displayName } : {}),
     ...(input.accentColor ? { accentColor: input.accentColor } : {}),
+    setup: {
+      canAuthenticate: false,
+      canInstall: input.canInstall,
+    },
     continuation: { groupKey: input.continuationGroupKey },
   });
 
@@ -99,24 +113,57 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
     const httpClient = yield* HttpClient.HttpClient;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const host = yield* ProviderHost.ProviderHost;
+    const hostHome = yield* HostProcess.HomeDirectory;
+    const platform = yield* HostProcess.Platform;
     // Pi runs extensions' session_start in its cwd; the server's cwd is $HOME on packaged desktop.
     const probeCwd = pathService.join(host.paths.providerStatusCacheDir, "pi-status-probe");
-    const processEnv = yield* mergeProviderInstanceEnvironment(environment);
-    const continuationIdentity = defaultProviderContinuationIdentity({
-      driverKind: DRIVER_KIND,
+    const baseProcessEnv = yield* withVendorCliInstallPath(
+      yield* mergeProviderInstanceEnvironment(environment),
+    );
+    const rawBinaryPath = config.binaryPath.trim();
+    const canInstall = rawBinaryPath === "" || rawBinaryPath === "pi";
+    const effectiveConfig = {
+      ...config,
+      enabled,
+      binaryPath: expandHomePath(config.binaryPath, hostHome),
+    } satisfies PiSettings;
+    const resolvedPiEnv = yield* resolvePiInstanceEnvironment({
       instanceId,
+      config: effectiveConfig,
+      environment: baseProcessEnv,
+      launchHome: piHome(baseProcessEnv, hostHome, platform),
     });
+    const processEnv = resolvedPiEnv.env;
+    const canonicalAgentDir = resolvedPiEnv.isolated
+      ? yield* fileSystem
+          .realPath(resolvedPiEnv.agentDir)
+          .pipe(Effect.orElseSucceed(() => resolvedPiEnv.agentDir))
+      : undefined;
+    const continuationIdentity = resolvedPiEnv.isolated
+      ? {
+          driverKind: DRIVER_KIND,
+          continuationKey: `pi:agentDir:${canonicalAgentDir ?? resolvedPiEnv.agentDir}`,
+        }
+      : defaultProviderContinuationIdentity({
+          driverKind: DRIVER_KIND,
+          instanceId,
+        });
     const stampIdentity = withInstanceIdentity({
       instanceId,
       displayName,
       accentColor,
       continuationGroupKey: continuationIdentity.continuationKey,
+      canInstall,
     });
-    const effectiveConfig = {
-      ...config,
-      enabled,
-      binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
-    } satisfies PiSettings;
+    const ensureEndpointReady = ensurePiEndpointModelsMaterialized({
+      config: effectiveConfig,
+      agentDir: resolvedPiEnv.agentDir,
+      environment: processEnv,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, pathService),
+      Effect.provideService(HttpClient.HttpClient, httpClient),
+    );
     const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
       resolveProviderMaintenanceCapabilitiesEffect(PiMaintenanceResolver, {
         binaryPath: effectiveConfig.binaryPath,
@@ -135,35 +182,58 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
       getCapabilities: () => Effect.succeed(PiProviderCapabilities),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       loadModule: () => import("./adapter.ts"),
-      create: ({ PiAdapterDriver }) =>
-        PiAdapterDriver.create({
+      create: Effect.fn("PiDriver.createAdapter")(function* ({ makePiAdapter }) {
+        const continuationRequests =
+          yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        return yield* makePiAdapter({
           instanceId,
-          displayName,
-          accentColor,
-          environment,
-          enabled,
-          config: effectiveConfig,
-        }),
+          settings: effectiveConfig,
+          environment: processEnv,
+          beforeOpenSession: ensureEndpointReady,
+          continuationRequests,
+        });
+      }),
     });
     const textGeneration = yield* makeLazyProviderTextGeneration({
       driver: DRIVER_KIND,
       load: Effect.promise(() => import("./textGeneration.ts")).pipe(
         Effect.flatMap(({ makePiTextGeneration }) =>
-          makePiTextGeneration(effectiveConfig, processEnv, host.compatibility),
+          makePiTextGeneration(
+            effectiveConfig,
+            processEnv,
+            host.compatibility,
+            ensureEndpointReady,
+          ),
         ),
       ),
     });
 
-    const checkProvider = fileSystem
-      .makeDirectory(probeCwd, { recursive: true })
-      .pipe(
-        Effect.ignore,
-        Effect.andThen(
-          checkPiProviderStatus(effectiveConfig, processEnv, probeCwd, host.compatibility),
+    const checkProvider = fileSystem.makeDirectory(probeCwd, { recursive: true }).pipe(
+      Effect.ignore,
+      Effect.andThen(
+        effectiveConfig.enabled
+          ? syncPiEndpointModels({
+              config: effectiveConfig,
+              agentDir: resolvedPiEnv.agentDir,
+              environment: processEnv,
+            })
+          : Effect.succeed({ status: "none" as const }),
+      ),
+      Effect.flatMap((endpointSync) =>
+        checkPiProviderStatus(
+          effectiveConfig,
+          processEnv,
+          probeCwd,
+          host.compatibility,
+          endpointSync,
         ),
-        Effect.map(stampIdentity),
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      );
+      ),
+      Effect.map(stampIdentity),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, pathService),
+      Effect.provideService(HttpClient.HttpClient, httpClient),
+    );
 
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<PiSettings>>({

@@ -6,6 +6,7 @@ import {
   ProviderSetupError,
 } from "@t3tools/contracts/providerSetup";
 import { AntigravitySettings, ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
+import { PiSettings } from "@t3tools/provider-pi/settings";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import type { VendorCliInstallDriver } from "@t3tools/shared/vendorCliInstall";
 import * as Context from "effect/Context";
@@ -32,10 +33,12 @@ import {
 const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
 const CODEX = ProviderDriverKind.make("codex");
 const CLAUDE = ProviderDriverKind.make("claudeAgent");
+const PI = ProviderDriverKind.make("pi");
 const hasBinaryPath = Schema.is(Schema.Struct({ binaryPath: Schema.String }));
 const decodeCodexSettings = Schema.decodeUnknownEffect(CodexSettings);
 const decodeAntigravitySettings = Schema.decodeUnknownEffect(AntigravitySettings);
 const decodeClaudeSettings = Schema.decodeUnknownEffect(ClaudeSettings);
+const decodePiSettings = Schema.decodeUnknownEffect(PiSettings);
 const isTerminal = (state: ProviderInstallState) =>
   state.phase === "succeeded" || state.phase === "failed" || state.phase === "cancelled";
 
@@ -198,7 +201,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   ) {
     const instance = yield* instances.getInstance(instanceId);
     const driver = instance?.driverKind;
-    if (driver !== ANTIGRAVITY && driver !== CODEX && driver !== CLAUDE) {
+    if (driver !== ANTIGRAVITY && driver !== CODEX && driver !== CLAUDE && driver !== PI) {
       return yield* new ProviderSetupError({
         instanceId,
         operation,
@@ -246,6 +249,19 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
         return yield* customExecutable();
       }
       return { driver, route: vendorRoute("claudeAgent", env) };
+    }
+    if (driver === PI) {
+      const config = yield* decodePiSettings(entry?.config ?? {}).pipe(
+        Effect.mapError(invalidConfig),
+      );
+      const binaryPath = config.binaryPath.trim();
+      if (refuseCustomExecutable && binaryPath && binaryPath !== "pi") {
+        return yield* customExecutable();
+      }
+      // Pi's installer writes its shared release under PI_CODING_AGENT_DIR when set; strip any
+      // instance override so one installation serves every Pi instance from ~/.pi/agent.
+      const { PI_CODING_AGENT_DIR: _isolatedAgentDir, ...installEnv } = env;
+      return { driver, route: vendorRoute("pi", installEnv) };
     }
     const config = yield* decodeAntigravitySettings(entry?.config ?? {}).pipe(
       Effect.mapError(invalidConfig),
@@ -311,6 +327,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   for (const [vendorDriver, driver] of [
     ["claudeAgent", CLAUDE],
     ["codex", CODEX],
+    ["pi", PI],
   ] as const) {
     yield* vendorInstallation.changes(vendorDriver).pipe(
       succeededOnce,

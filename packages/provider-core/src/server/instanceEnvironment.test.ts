@@ -32,12 +32,14 @@ describe("mergeProviderInstanceEnvironment", () => {
           CODEX_HOME: "~/.inherited-codex",
           CLAUDE_CONFIG_DIR: "~/.inherited-claude",
           GROK_HOME: "~/.inherited-grok",
+          PI_CODING_AGENT_DIR: "~/.inherited-pi",
         };
         const environment = yield* mergeProviderInstanceEnvironment(
           [
             { name: "CODEX_HOME", value, sensitive: false },
             { name: "CLAUDE_CONFIG_DIR", value, sensitive: false },
             { name: "GROK_HOME", value, sensitive: false },
+            { name: "PI_CODING_AGENT_DIR", value, sensitive: false },
             { name: "CUSTOM_VALUE", value, sensitive: false },
           ],
           baseEnv,
@@ -47,12 +49,14 @@ describe("mergeProviderInstanceEnvironment", () => {
           CODEX_HOME: path.join("/home/ada", tail),
           CLAUDE_CONFIG_DIR: path.join("/home/ada", tail),
           GROK_HOME: path.join("/home/ada", tail),
+          PI_CODING_AGENT_DIR: path.join("/home/ada", tail),
           CUSTOM_VALUE: value,
         });
         expect(baseEnv).toEqual({
           CODEX_HOME: "~/.inherited-codex",
           CLAUDE_CONFIG_DIR: "~/.inherited-claude",
           GROK_HOME: "~/.inherited-grok",
+          PI_CODING_AGENT_DIR: "~/.inherited-pi",
         });
       }).pipe(
         Effect.provideService(HostProcess.HomeDirectory, "/home/ada"),
@@ -190,20 +194,24 @@ describe("withVendorCliInstallPath", () => {
     {
       label: "appends them after the user's entries",
       path: "/usr/bin",
-      expected: "/usr/bin:/home/ada/.local/bin",
+      expected: "/usr/bin:/home/ada/.local/bin:/home/ada/.pi/agent/bin",
     },
     {
       label: "keeps an entry the user already has",
       path: "/home/ada/.local/bin/:/usr/bin",
-      expected: "/home/ada/.local/bin/:/usr/bin",
+      expected: "/home/ada/.local/bin/:/usr/bin:/home/ada/.pi/agent/bin",
     },
     // An empty POSIX PATH entry means the working directory, so it stays.
-    { label: "keeps an empty PATH entry", path: "", expected: ":/home/ada/.local/bin" },
+    {
+      label: "keeps an empty PATH entry",
+      path: "",
+      expected: ":/home/ada/.local/bin:/home/ada/.pi/agent/bin",
+    },
     {
       label: "follows the instance's HOME, where its installer writes",
       path: "/usr/bin",
       home: "/srv/work",
-      expected: "/usr/bin:/srv/work/.local/bin",
+      expected: "/usr/bin:/srv/work/.local/bin:/srv/work/.pi/agent/bin",
     },
   ])("puts vendor CLI install folders on PATH: $label", ({ path, home, expected }) =>
     Effect.gen(function* () {
@@ -226,7 +234,7 @@ describe("withVendorCliInstallPath", () => {
           LOCALAPPDATA: "D:\\Local",
         }),
       ).toEqual({
-        Path: "C:\\Windows;c:\\users\\ada\\.local\\bin;D:\\Local\\Programs\\OpenAI\\Codex\\bin;D:\\Local\\agy\\bin",
+        Path: "C:\\Windows;c:\\users\\ada\\.local\\bin;D:\\Local\\Programs\\OpenAI\\Codex\\bin;D:\\Local\\agy\\bin;C:\\Users\\ada\\.pi\\agent\\bin",
         USERPROFILE: "C:\\Users\\ada",
         LOCALAPPDATA: "D:\\Local",
       });

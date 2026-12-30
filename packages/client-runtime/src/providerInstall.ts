@@ -55,6 +55,7 @@ const VENDORS: Readonly<Record<string, string>> = {
   antigravity: "Google",
   claudeAgent: "Anthropic",
   codex: "OpenAI",
+  pi: "Pi",
 };
 
 /**
@@ -197,12 +198,13 @@ export function providerRuntimeState(
             : installation.totalBytes
               ? msg`${{ size: Math.ceil(installation.totalBytes / 1_000_000) }} MB download.`
               : msg("Not installed.");
-  // The vendor scripts (Claude Code, and Codex outside ChatGPT account mode) stop at an installed
-  // CLI, so they cannot reinstall it.
+  // The vendor scripts (Claude Code, Pi, and Codex outside ChatGPT account mode) stop at an
+  // installed CLI, so they cannot reinstall it.
   const canReplace =
     installation?.installedVersion != null &&
     provider.driver !== "claudeAgent" &&
-    provider.driver !== "codex";
+    provider.driver !== "codex" &&
+    provider.driver !== "pi";
   const offered =
     !active &&
     !checking &&
@@ -283,7 +285,8 @@ export const hasManagedProgram = (
 ): boolean =>
   provider?.setup !== undefined &&
   (provider.driver === "antigravity" ||
-    (provider.driver === "codex" && readCodexSetupMode(config) === "managed"));
+    (provider.driver === "codex" && readCodexSetupMode(config) === "managed") ||
+    (provider.driver === "pi" && provider.setup.canInstall === true));
 
 export interface ProviderProgram {
   readonly name: string;
@@ -311,7 +314,7 @@ export function providerProgram(
 ): ProviderProgram | null {
   if (!hasManagedProgram(provider, config)) return null;
   const name = providerClients.get(provider.driver)?.label ?? String(provider.driver);
-  const signInInstalls = providerNeedsInstall(provider);
+  const signInInstalls = provider.setup?.canAuthenticate === true && providerNeedsInstall(provider);
   if (provider.driver === "codex") {
     if (!provider.installed) return null;
     const active = installation !== null && isProviderInstallActive(installation);
@@ -341,11 +344,13 @@ export function providerProgram(
       canRemove: false,
     };
   }
-  const customBinary = readProviderConfigString(config, "binaryPath").trim() !== "";
+  const binaryPath = readProviderConfigString(config, "binaryPath").trim();
+  const customBinary =
+    provider.driver === "pi" ? binaryPath !== "" && binaryPath !== "pi" : binaryPath !== "";
   const runtime = providerRuntimeState(
     provider,
     installation,
-    { name, enabled, customBinary, managedRuntime: true },
+    { name, enabled, customBinary, managedRuntime: provider.driver === "antigravity" },
     format,
     resolve,
   );

@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import type { PiSettings } from "../settings.ts";
 import { makePiAdapter, PI_PROVIDER, PiAdapterDriver, type PiAdapterOptions } from "./adapter.ts";
 import {
   PI_T3_COMPACTION_POINT_COMMAND,
@@ -643,7 +644,18 @@ export const makeFakePiAdapter = Effect.fn("FakePi.makeAdapter")(function* (
   } = {},
 ) {
   const instanceId = options.instanceId ?? PI_INSTANCE_ID;
-  const config = { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] };
+  const config: PiSettings = {
+    enabled: true,
+    endpointUrl: "",
+    apiKey: "",
+    endpointModel: "",
+    contextWindow: "",
+    maxOutputTokens: "",
+    binaryPath: "pi",
+    homePath: "",
+    launchArgs: "",
+    customModels: [],
+  };
   const spawner =
     options.spawner ??
     (options.forkFake === undefined

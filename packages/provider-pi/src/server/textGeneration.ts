@@ -38,11 +38,15 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
   piSettings: PiSettings,
   environment: NodeJS.ProcessEnv = process.env,
   compatibility: ProviderCompatibilityLookup = noCompatibilityPolicy,
+  beforeGenerate?: Effect.Effect<void>,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
   const runPiJson: TextGenerationOperations.Runner = Effect.fn("PiTextGeneration.runPiJson")(
     function* (request) {
+      if (beforeGenerate !== undefined) {
+        yield* beforeGenerate;
+      }
       const { operation, cwd, prompt, modelSelection } = request;
       const thinking = getModelSelectionStringOptionValue(modelSelection, "thinking");
       if (thinking !== undefined && isPiThinkingLevel(thinking)) {

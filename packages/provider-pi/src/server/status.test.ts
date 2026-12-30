@@ -173,7 +173,13 @@ const piDiscoverySpawner = (
 
 const settings = {
   enabled: true,
+  endpointUrl: "",
+  apiKey: "",
+  endpointModel: "",
+  contextWindow: "",
+  maxOutputTokens: "",
   binaryPath: "pi",
+  homePath: "",
   launchArgs: "",
   customModels: [],
 } as const;

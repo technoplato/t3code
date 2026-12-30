@@ -70,7 +70,11 @@ import {
   parsePiDiscoveredCommands,
   type PiCompactCommand,
 } from "./commands.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -114,6 +118,8 @@ import {
   T3_PI_INTERACTION_MODE_ENV,
 } from "./mcpExtensionSource.ts";
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
+import { resolvePiInstanceEnvironment } from "./endpointModels.ts";
+import { piHome } from "./usage.ts";
 
 export const PI_PROVIDER = ProviderDriverKind.make("pi");
 const PI_DRIVER_KIND = PI_PROVIDER;
@@ -149,6 +155,7 @@ export interface PiAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly settings: PiSettings;
   readonly environment: NodeJS.ProcessEnv;
+  readonly beforeOpenSession?: Effect.Effect<void>;
   readonly continuationRequests?: {
     readonly offer: (
       request: ProviderContinuationRequests.ProviderContinuationRequest,
@@ -469,6 +476,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
     ) {
       if (input.runtimePolicy.interactionMode === "plan")
         return yield* protocolError("Pi does not support dedicated Plan mode");
+      if (options.beforeOpenSession !== undefined) {
+        yield* options.beforeOpenSession;
+      }
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
@@ -5849,11 +5859,27 @@ export const PiAdapterDriver: ProviderAdapterDriver<PiSettings, PiAdapterDriverE
   create: Effect.fn("PiAdapterDriver.create")(
     function* (input: ProviderAdapterDriverCreateInput<PiSettings>) {
       const hostEnvironment = yield* HostProcess.Environment;
+      const hostHome = yield* HostProcess.HomeDirectory;
+      const platform = yield* HostProcess.Platform;
       const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+      const baseEnv = yield* withVendorCliInstallPath(
+        yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+      );
+      const settings: PiSettings = {
+        ...input.config,
+        enabled: input.enabled,
+        binaryPath: expandHomePath(input.config.binaryPath, hostHome),
+      };
+      const resolvedEnv = yield* resolvePiInstanceEnvironment({
+        instanceId: input.instanceId,
+        config: settings,
+        environment: baseEnv,
+        launchHome: piHome(baseEnv, hostHome, platform),
+      });
       return yield* makePiAdapter({
         instanceId: input.instanceId,
-        settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+        settings,
+        environment: resolvedEnv.env,
         continuationRequests,
       });
     },

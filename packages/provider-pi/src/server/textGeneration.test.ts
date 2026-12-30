@@ -83,6 +83,19 @@ const makeFakePi = (
     return { spawner, received };
   });
 
+const testPiSettings = {
+  enabled: true,
+  endpointUrl: "",
+  apiKey: "",
+  endpointModel: "",
+  contextWindow: "",
+  maxOutputTokens: "",
+  binaryPath: "pi",
+  homePath: "",
+  launchArgs: "",
+  customModels: [],
+} as const;
+
 it.effect("runs Pi offline, since the process is stopped as soon as it answers", () =>
   Effect.gen(function* () {
     const pi = yield* makeFakePi(JSON.stringify({ subject: "Update README", body: "" }));
@@ -91,10 +104,9 @@ it.effect("runs Pi offline, since the process is stopped as soon as it answers",
       if (ChildProcess.isStandardCommand(command)) launches.push(command.args.map(String));
       return pi.spawner.spawn(command);
     });
-    const textGeneration = yield* makePiTextGeneration(
-      { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] },
-      {},
-    ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+    const textGeneration = yield* makePiTextGeneration(testPiSettings, {}).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
 
     const result = yield* textGeneration.generateCommitMessage({
       cwd: process.cwd(),
@@ -124,10 +136,9 @@ const failedTurn = failedTurnWith(
 const generateCommitMessage = (turnEvents: ReadonlyArray<Record<string, unknown>>, reply = "") =>
   Effect.gen(function* () {
     const pi = yield* makeFakePi(reply, undefined, turnEvents);
-    const textGeneration = yield* makePiTextGeneration(
-      { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] },
-      {},
-    ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, pi.spawner));
+    const textGeneration = yield* makePiTextGeneration(testPiSettings, {}).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, pi.spawner),
+    );
     return yield* textGeneration.generateCommitMessage({
       cwd: process.cwd(),
       branch: "main",
@@ -173,20 +184,17 @@ it.effect.each([
         undefined,
         version,
       );
-      const textGeneration = yield* makePiTextGeneration(
-        { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] },
-        {},
-        (_driver, detected) =>
-          Effect.succeed(
-            detected === "0.84.2"
-              ? {
-                  status: "broken" as const,
-                  message: null,
-                  recommendedVersion: null,
-                  recommendedRange: ">=1.0.0",
-                }
-              : undefined,
-          ),
+      const textGeneration = yield* makePiTextGeneration(testPiSettings, {}, (_driver, detected) =>
+        Effect.succeed(
+          detected === "0.84.2"
+            ? {
+                status: "broken" as const,
+                message: null,
+                recommendedVersion: null,
+                recommendedRange: ">=1.0.0",
+              }
+            : undefined,
+        ),
       ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, pi.spawner));
 
       const generation = textGeneration.generateCommitMessage({

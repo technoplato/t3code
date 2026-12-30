@@ -1,5 +1,6 @@
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { defineProviderClient } from "@t3tools/provider-core/client";
+import { vendorCliInstallCommand } from "@t3tools/shared/vendorCliInstall";
 
 import { PiSettings } from "./settings.ts";
 
@@ -8,7 +9,7 @@ export const piClient = defineProviderClient({
   label: "Pi",
   acpRegistryAgentIds: ["pi-acp"],
   settingsSchema: PiSettings,
-  installCommand: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+  installCommand: vendorCliInstallCommand("pi", "darwin"),
   icon: {
     viewBox: "165.29 165.29 469.43 469.43",
     fill: { light: "#0F0F0F", dark: "#F5F5F5" },

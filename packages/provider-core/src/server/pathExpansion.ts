@@ -16,6 +16,8 @@ const HOME_PATH_VARIABLES = new Set([
   "CLAUDE_CONFIG_DIR",
   "COPILOT_HOME",
   "GROK_HOME",
+  "PI_CODING_AGENT_DIR",
+  "PI_CODING_AGENT_SESSION_DIR",
 ]);
 
 export function expandHomeVariable(name: string, value: string, home: string): string {

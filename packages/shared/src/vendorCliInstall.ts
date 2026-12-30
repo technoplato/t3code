@@ -19,6 +19,11 @@ const VENDOR_CLI_INSTALL_COMMANDS = {
     posix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
     windows: "irm https://antigravity.google/cli/install.ps1 | iex",
   },
+  pi: {
+    binary: "pi",
+    posix: "curl -fsSL https://pi.dev/install.sh | sh",
+    windows: "irm https://pi.dev/install.ps1 | iex",
+  },
 } as const;
 
 export type VendorCliInstallDriver = keyof typeof VENDOR_CLI_INSTALL_COMMANDS;
@@ -51,23 +56,30 @@ function vendorCliInstallDirectory(
     readonly home: string;
     readonly env: NodeJS.ProcessEnv;
   },
-): string {
+): ReadonlyArray<string> {
   const windows = input.platform === "win32";
   const read = (name: string) =>
     (windows
       ? Object.entries(input.env).findLast(([key]) => key.toUpperCase() === name)?.[1]
       : input.env[name]
     )?.trim() || undefined;
-  if (!windows) return `${read("HOME") ?? input.home}/.local/bin`;
+  if (!windows) {
+    const posixHome = read("HOME") ?? input.home;
+    return driver === "pi"
+      ? [`${posixHome}/.local/bin`, `${posixHome}/.pi/agent/bin`]
+      : [`${posixHome}/.local/bin`];
+  }
   const profile = read("USERPROFILE") ?? input.home;
   const localAppData = read("LOCALAPPDATA") ?? `${profile}\\AppData\\Local`;
   switch (driver) {
     case "claudeAgent":
-      return `${profile}\\.local\\bin`;
+      return [`${profile}\\.local\\bin`];
     case "codex":
-      return `${localAppData}\\Programs\\OpenAI\\Codex\\bin`;
+      return [`${localAppData}\\Programs\\OpenAI\\Codex\\bin`];
     case "antigravity":
-      return `${localAppData}\\agy\\bin`;
+      return [`${localAppData}\\agy\\bin`];
+    case "pi":
+      return [`${profile}\\.pi\\agent\\bin`];
   }
 }
 
@@ -77,5 +89,5 @@ export function vendorCliInstallDirectories(input: {
   readonly env: NodeJS.ProcessEnv;
 }): ReadonlyArray<string> {
   const drivers = Object.keys(VENDOR_CLI_INSTALL_COMMANDS).filter(isVendorCliInstallDriver);
-  return [...new Set(drivers.map((driver) => vendorCliInstallDirectory(driver, input)))];
+  return [...new Set(drivers.flatMap((driver) => vendorCliInstallDirectory(driver, input)))];
 }

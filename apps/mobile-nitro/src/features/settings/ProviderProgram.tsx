@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { hasManagedProgram, providerProgram } from "@t3tools/client-runtime/provider-install";
+import { canManageProviderAccount } from "@t3tools/client-runtime/provider-instance-settings";
 import { providerVersionRow } from "@t3tools/client-runtime/provider-page-text";
 import { providerVersionState } from "@t3tools/client-runtime/provider-update";
 import {
@@ -157,7 +158,9 @@ export function ProviderProgramSection({
       ? { environmentId, input: { instanceId: provider.instanceId } }
       : null;
   const authResult = useAtomValue(
-    target === null ? NO_AUTH_ATOM : serverEnvironment.providerAuthState(target),
+    target === null || !provider || !canManageProviderAccount(provider)
+      ? NO_AUTH_ATOM
+      : serverEnvironment.providerAuthState(target),
   );
   const installResult = useAtomValue(
     target === null ? NO_INSTALLATION_ATOM : serverEnvironment.providerInstallState(target),

@@ -106,6 +106,92 @@ describe("ProviderSettingsForm helpers", () => {
       nextProviderConfigWithFieldValue({ launchArgs: "--x" }, autoCompactWindow!, "300000"),
     ).toEqual({ launchArgs: "--x", autoCompactWindow: "300000" });
   });
+
+  it("derives Pi custom server and compaction settings in order with secret reference support", () => {
+    const pi = providerClients.get(ProviderDriverKind.make("pi"));
+    expect(pi).toBeDefined();
+    const fields = deriveProviderSettingsFields(pi!);
+    expect(
+      fields.map((field) => ({
+        key: field.key,
+        label: field.label,
+        control: field.control,
+        short: field.short ?? false,
+        secret: field.secret ?? false,
+        acceptsSecretReference: field.acceptsSecretReference ?? false,
+      })),
+    ).toEqual([
+      {
+        key: "endpointUrl",
+        label: "Server URL",
+        control: "text",
+        short: false,
+        secret: false,
+        acceptsSecretReference: false,
+      },
+      {
+        key: "apiKey",
+        label: "API key",
+        control: "password",
+        short: false,
+        secret: true,
+        acceptsSecretReference: true,
+      },
+      {
+        key: "endpointModel",
+        label: "Model ID",
+        control: "text",
+        short: false,
+        secret: false,
+        acceptsSecretReference: false,
+      },
+      {
+        key: "contextWindow",
+        label: "Context window",
+        control: "text",
+        short: true,
+        secret: false,
+        acceptsSecretReference: false,
+      },
+      {
+        key: "maxOutputTokens",
+        label: "Max output tokens",
+        control: "text",
+        short: true,
+        secret: false,
+        acceptsSecretReference: false,
+      },
+      {
+        key: "binaryPath",
+        label: "Command",
+        control: "text",
+        short: false,
+        secret: false,
+        acceptsSecretReference: false,
+      },
+      {
+        key: "homePath",
+        label: "Config folder",
+        control: "text",
+        short: false,
+        secret: false,
+        acceptsSecretReference: false,
+      },
+      {
+        key: "launchArgs",
+        label: "Launch arguments",
+        control: "text",
+        short: false,
+        secret: false,
+        acceptsSecretReference: false,
+      },
+    ]);
+
+    const endpointUrl = fields.find((field) => field.key === "endpointUrl")!;
+    expect(endpointUrl.accepts?.("http://127.0.0.1:18106")).toBe(true);
+    expect(endpointUrl.accepts?.("http://127.0.0.1:18106/v1")).toBe(true);
+    expect(endpointUrl.accepts?.("not-a-url")).toBe(false);
+  });
 });
 
 describe("reconcileRowsDraft", () => {

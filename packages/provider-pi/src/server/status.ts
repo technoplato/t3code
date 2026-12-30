@@ -52,6 +52,7 @@ import {
   withPiBuiltinSlashCommands,
   type PiDiscoveredCommands,
 } from "./commands.ts";
+import type { PiEndpointSyncResult } from "./endpointModels.ts";
 
 const PI_PRESENTATION = {
   displayName: "Pi",
@@ -440,6 +441,7 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
   environment: NodeJS.ProcessEnv = process.env,
   cwd?: string,
   compatibility: ProviderCompatibilityLookup = noCompatibilityPolicy,
+  endpointSync?: PiEndpointSyncResult,
 ): Effect.fn.Return<ServerProviderDraft, never, ChildProcessSpawner.ChildProcessSpawner> {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const fallbackModels = piModelsFromSettings(piSettings.customModels);
@@ -482,7 +484,7 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
         status: "error",
         auth: { status: "unknown" },
         message: isCommandMissingCause(error)
-          ? "Pi CLI (`pi`) is not installed or not on PATH. Install with `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`."
+          ? "Pi CLI (`pi`) is not installed or not on PATH. Install it in Settings or run `curl -fsSL https://pi.dev/install.sh | sh`."
           : "Failed to execute Pi CLI health check.",
       },
     });
@@ -561,6 +563,22 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
     });
   }
 
+  if (endpointSync?.status === "invalid" || endpointSync?.status === "unauthorized") {
+    return buildServerProvider({
+      presentation: PI_PRESENTATION,
+      enabled: piSettings.enabled,
+      checkedAt,
+      models: fallbackModels,
+      probe: {
+        installed: true,
+        version,
+        status: endpointSync.status === "invalid" ? "error" : "warning",
+        auth: { status: "unauthenticated", type: "pi" },
+        message: endpointSync.warning,
+      },
+    });
+  }
+
   const resolvedLaunchArgs = resolvePiLaunchArgs(piSettings.launchArgs);
   if (!resolvedLaunchArgs.ok) {
     return buildServerProvider({
@@ -635,16 +653,24 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
     discovery.models,
     discovery.defaultModelCapabilities,
   );
+  const endpointWarning =
+    endpointSync?.status === "cached" || endpointSync?.status === "unreachable"
+      ? endpointSync.warning
+      : undefined;
   const message = !discovery.authenticated
-    ? "Pi has no usable models. Run `pi` in a terminal and use /login, or configure an API key in ~/.pi/agent."
-    : discovery.unavailableActiveModel === undefined
-      ? undefined
-      : yield* describeUnavailablePiModel(
-          piSettings,
-          probeEnvironment,
-          resolvedLaunchArgs.args,
-          discovery.unavailableActiveModel,
-        );
+    ? (endpointWarning ??
+      "Pi has no usable models. Run `pi` in a terminal and use /login, or configure an API key in ~/.pi/agent.")
+    : endpointWarning !== undefined
+      ? endpointWarning
+      : discovery.unavailableActiveModel === undefined
+        ? undefined
+        : yield* describeUnavailablePiModel(
+            piSettings,
+            probeEnvironment,
+            resolvedLaunchArgs.args,
+            discovery.unavailableActiveModel,
+          );
+  const cachedEndpoint = discovery.authenticated && endpointSync?.status === "cached";
   return {
     ...buildServerProvider({
       presentation: PI_PRESENTATION,
@@ -657,11 +683,12 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
         installed: true,
         version,
         // Other Pi models still work when only the default is unavailable, so keep the picker usable.
-        status: discovery.authenticated ? "ready" : "warning",
+        status: !discovery.authenticated || cachedEndpoint ? "warning" : "ready",
         auth: { status: discovery.authenticated ? "authenticated" : "unauthenticated", type: "pi" },
         ...(message === undefined ? {} : { message }),
       },
     }),
+    ...(cachedEndpoint ? { modelsRetained: true } : {}),
     ...(discovery.textGenerationUnavailable ? { supportsTextGeneration: false } : {}),
   };
 });

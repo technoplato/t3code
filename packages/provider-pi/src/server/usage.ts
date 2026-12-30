@@ -15,6 +15,7 @@ import {
 } from "@t3tools/provider-core/server/usage";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { PiSettings } from "../settings.ts";
+import { resolvePiInstanceAgentDir } from "./endpointModels.ts";
 import { PI_ARGUMENTS_WITH_VALUES, resolvePiLaunchArgs } from "./mcpInjection.ts";
 
 /** pi-ai's scripted provider for tests and demos: its usage is made up and never billed. */
@@ -148,7 +149,11 @@ export const piUsageReader: ProviderUsageReader<PiSettings, PiUsageReaderEnv> = 
   sessionIdOf: (file) => /(?:^|[\\/])[^\\/_]*_([^\\/]+)\.jsonl$/u.exec(file)?.[1],
   // Pi model IDs are `<provider>/<rate model>`.
   rateModel: (model) => model.slice(model.indexOf("/") + 1),
-  directories: Effect.fn("piUsageReader.directories")(function* ({ config, environment }) {
+  directories: Effect.fn("piUsageReader.directories")(function* ({
+    instanceId,
+    config,
+    environment,
+  }) {
     const path = yield* Path.Path;
     const home = yield* HostProcess.HomeDirectory;
     const platform = yield* HostProcess.Platform;
@@ -161,7 +166,14 @@ export const piUsageReader: ProviderUsageReader<PiSettings, PiUsageReaderEnv> = 
       ...(launchDir !== undefined && path.isAbsolute(launchDir)
         ? [{ dir: path.resolve(launchDir) }]
         : []),
-      { dir: yield* resolvePiSessionsDir(environment, launchHome) },
+      {
+        dir: yield* resolvePiSessionsDirForInstance({
+          instanceId,
+          config,
+          environment,
+          home: launchHome,
+        }),
+      },
     ];
   }),
 };
@@ -213,3 +225,25 @@ export const resolvePiSessionsDir = Effect.fn("resolvePiSessionsDir")(function* 
   if (settingsDir !== undefined && path.isAbsolute(settingsDir)) return path.resolve(settingsDir);
   return path.join(agentDir, "sessions");
 });
+
+/** Resolves a Pi provider instance's sessions folder, honoring `homePath` and per-instance isolation. */
+export const resolvePiSessionsDirForInstance = Effect.fn("resolvePiSessionsDirForInstance")(
+  function* (input: {
+    readonly instanceId: string;
+    readonly config: Pick<PiSettings, "homePath" | "endpointUrl"> | undefined;
+    readonly environment: NodeJS.ProcessEnv;
+    readonly home: string;
+  }) {
+    const resolved = yield* resolvePiInstanceAgentDir({
+      instanceId: input.instanceId,
+      config: input.config,
+      environment: input.environment,
+      launchHome: input.home,
+    });
+    const env =
+      resolved.isolated || resolved.explicit
+        ? { ...input.environment, PI_CODING_AGENT_DIR: resolved.agentDir }
+        : input.environment;
+    return yield* resolvePiSessionsDir(env, input.home);
+  },
+);

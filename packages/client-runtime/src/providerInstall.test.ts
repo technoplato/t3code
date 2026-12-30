@@ -95,4 +95,32 @@ it("offers each action for a downloaded program in one place on the provider's p
   const broken = { ...behind, phase: "failed", installedVersion: null } as ProviderInstallState;
   expect(program(missing, broken)).toMatchObject({ action: null, canRemove: true, problem: null });
   expect(program(missing, { ...broken, canRemove: false })).toBeNull();
+
+  // Pi has no OAuth sign-in flow, so its Runtime section offers the one-click vendor installer.
+  const piMissing = {
+    driver: "pi",
+    enabled: true,
+    installed: false,
+    checkedAt: "now",
+    status: "error",
+    auth: { status: "unknown" },
+    setup: { canAuthenticate: false, canInstall: true },
+  } as ServerProvider;
+  const piIdle = {
+    phase: "idle",
+    totalBytes: null,
+    installedVersion: null,
+    version: null,
+    canRemove: false,
+    message: null,
+  } as ProviderInstallState;
+  expect(program(piMissing, piIdle)).toMatchObject({
+    status: "Not installed.",
+    action: "Install Pi",
+    notes: ["Runs Pi's installer, which may also change your shell profile."],
+  });
+  expect(program({ ...piMissing, installed: true }, piIdle)).toMatchObject({
+    status: null,
+    action: null,
+  });
 });

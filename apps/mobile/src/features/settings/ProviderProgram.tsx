@@ -1,5 +1,6 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { hasManagedProgram, providerProgram } from "@t3tools/client-runtime/provider-install";
+import { canManageProviderAccount } from "@t3tools/client-runtime/provider-instance-settings";
 import { providerVersionRow } from "@t3tools/client-runtime/provider-page-text";
 import { providerVersionState } from "@t3tools/client-runtime/provider-update";
 import {
@@ -151,7 +152,11 @@ export function ProviderProgramSection({
     provider !== undefined && !locked && hasManagedProgram(provider, config)
       ? { environmentId, input: { instanceId: provider.instanceId } }
       : null;
-  const auth = useEnvironmentQuery(target && serverEnvironment.providerAuthState(target));
+  const auth = useEnvironmentQuery(
+    target && provider && canManageProviderAccount(provider)
+      ? serverEnvironment.providerAuthState(target)
+      : null,
+  );
   const installation = useEnvironmentQuery(
     target && serverEnvironment.providerInstallState(target),
   );
