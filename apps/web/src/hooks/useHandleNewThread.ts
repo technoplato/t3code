@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { T3ProjectFile } from "@t3tools/contracts/t3ProjectFile";
@@ -59,6 +60,7 @@ import { defaultProjectFallbackReadyAtom } from "../state/projects";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
+import { isInstanceAllowedForProjectCarry } from "@t3tools/shared/modelRouting";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 
 export const LAST_USED_PROJECT_STORAGE_KEY = "t3code:last-used-project:v1";
@@ -177,7 +179,23 @@ export function createNewThreadHandler(router: AnyRouter) {
     const composerModelSelection = composerActiveProvider
       ? (carrySourceComposer?.modelSelectionByProvider[composerActiveProvider] ?? null)
       : null;
-    const carryModelSelection = composerModelSelection ?? carrySourceShell?.modelSelection ?? null;
+    const targetProviders = environmentServerConfigs.get(projectRef.environmentId)?.providers ?? [];
+    const isInstanceAllowedInTargetProject = (instanceId: ModelSelection["instanceId"]) =>
+      isInstanceAllowedForProjectCarry({
+        instanceId,
+        provider: targetProviders.find((candidate) => candidate.instanceId === instanceId),
+        settings: targetServerSettings,
+        projectId: projectRef.projectId,
+      });
+    const rawCarryModelSelection =
+      composerModelSelection ?? carrySourceShell?.modelSelection ?? null;
+    const carryModelSelection =
+      rawCarryModelSelection && isInstanceAllowedInTargetProject(rawCarryModelSelection.instanceId)
+        ? rawCarryModelSelection
+        : null;
+    const rawStickyActiveProvider = useComposerDraftStore.getState().stickyActiveProvider ?? null;
+    const hasAllowedStickyProvider =
+      rawStickyActiveProvider !== null && isInstanceAllowedInTargetProject(rawStickyActiveProvider);
     const carryInteractionMode =
       carrySourceComposer?.interactionMode ??
       carrySourceShell?.interactionMode ??
@@ -194,18 +212,17 @@ export function createNewThreadHandler(router: AnyRouter) {
       project,
     );
     const configuredDefaultModelSelection = projectSettings.settings.defaultModelSelection ?? null;
+    const fallbackProjectDefaultSelection = resolveProjectDefaultProviderModelSelection(
+      targetProviders,
+      targetServerSettings,
+      projectRef.projectId,
+    );
     const fallbackResolution = resolveNewThreadModelSelection({
       defaultSelection:
         configuredDefaultModelSelection ??
-        (carryModelSelection || useComposerDraftStore.getState().stickyActiveProvider !== null
-          ? null
-          : resolveProjectDefaultProviderModelSelection(
-              environmentServerConfigs.get(projectRef.environmentId)?.providers ?? [],
-              targetServerSettings,
-              projectRef.projectId,
-            )),
+        (carryModelSelection || hasAllowedStickyProvider ? null : fallbackProjectDefaultSelection),
       fallbackSelection: targetServerSettings.fallbackModelSelection ?? null,
-      providers: environmentServerConfigs.get(projectRef.environmentId)?.providers ?? [],
+      providers: targetProviders,
       settings: targetServerSettings,
       projectId: projectRef.projectId,
       now: Date.now(),
@@ -222,6 +239,19 @@ export function createNewThreadHandler(router: AnyRouter) {
           currentRouteTarget?.kind === "draft" ? currentRouteTarget.draftId : null,
         destinationDraftId,
       });
+    const seedDraftStickyAndDefaultModel = (destinationDraftId: DraftId) => {
+      applyStickyState(destinationDraftId);
+      const modelSelectionOverride =
+        resolveModelSelectionOverride(destinationDraftId) ??
+        (!hasAllowedStickyProvider && rawStickyActiveProvider !== null
+          ? fallbackProjectDefaultSelection
+          : null);
+      if (modelSelectionOverride) {
+        setModelSelection(destinationDraftId, modelSelectionOverride, { replaceOptions: true });
+      } else if (!hasAllowedStickyProvider && rawStickyActiveProvider !== null) {
+        setModelSelection(destinationDraftId, null);
+      }
+    };
     const envModeFor = (projectFile: T3ProjectFile | null): DraftThreadEnvMode =>
       resolveNewThreadEnvMode({
         projectSettings: resolveProjectSettings(
@@ -345,15 +375,7 @@ export function createNewThreadHandler(router: AnyRouter) {
           !isDraftAlreadyOpen ||
           !hasExplicitComposerModelSelection(getComposerDraft(emptyStoredDraftThread.draftId))
         ) {
-          applyStickyState(emptyStoredDraftThread.draftId);
-          const modelSelectionOverride = resolveModelSelectionOverride(
-            emptyStoredDraftThread.draftId,
-          );
-          if (modelSelectionOverride) {
-            setModelSelection(emptyStoredDraftThread.draftId, modelSelectionOverride, {
-              replaceOptions: true,
-            });
-          }
+          seedDraftStickyAndDefaultModel(emptyStoredDraftThread.draftId);
         }
         // Remapping physical projects clears workspace context; preserve the branch and worktree.
         setLogicalProjectDraftThreadId(
@@ -447,11 +469,7 @@ export function createNewThreadHandler(router: AnyRouter) {
         ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
         ...(group ? { group } : {}),
       });
-      applyStickyState(draftId);
-      const modelSelectionOverride = resolveModelSelectionOverride(draftId);
-      if (modelSelectionOverride) {
-        setModelSelection(draftId, modelSelectionOverride, { replaceOptions: true });
-      }
+      seedDraftStickyAndDefaultModel(draftId);
       seedPrompt(draftId);
       seedCaptain(draftId, false);
       defaultEnvMode?.applyProjectFile(draftId);

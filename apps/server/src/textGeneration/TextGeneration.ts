@@ -10,6 +10,11 @@ import { isProviderAvailable, isProviderTextGenerationCapable } from "@t3tools/c
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
+import {
+  isInstanceExcludedFromRouting,
+  isProjectOptedIntoProviderInstance,
+} from "@t3tools/shared/modelRouting";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
@@ -98,8 +103,38 @@ export const make = Effect.gen(function* () {
         (instance) => instance.instanceId === instanceId && instance.investigatesCheckout === true,
       );
     const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const currentSettings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
     const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
-    const selectedDisabled = selected?.enabled === false;
+    const selectedDisabledByProject =
+      currentSettings !== undefined &&
+      Object.hasOwn(currentSettings.providerInstances, selection.instanceId) &&
+      !resolveProjectProviderInstanceEnabled(
+        currentSettings,
+        projectId ?? null,
+        selection.instanceId,
+      );
+    const selectedExcludedWithoutProjectOptIn =
+      currentSettings !== undefined &&
+      isInstanceExcludedFromRouting(
+        selection.instanceId,
+        currentSettings.providerInstances[selection.instanceId],
+        selected,
+        currentSettings.modelRouting,
+      ) &&
+      currentSettings.textGenerationModelSelection.instanceId !== selection.instanceId &&
+      currentSettings.speechPostProcessingModelSelection?.instanceId !== selection.instanceId &&
+      !isProjectOptedIntoProviderInstance({
+        settings: currentSettings,
+        projectId: projectId ?? null,
+        instanceId: selection.instanceId,
+        includeTextGenerationSelections: true,
+      });
+    const selectedDisabled =
+      selected?.enabled === false ||
+      selectedDisabledByProject ||
+      selectedExcludedWithoutProjectOptIn;
     // A review guide reaches a text generator or non-investigating agent only through a fallback.
     const cannotInvestigate =
       operation === "generateReviewGuide" &&
@@ -116,17 +151,23 @@ export const make = Effect.gen(function* () {
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
     if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
-      const settings = yield* serverSettings.getSettings.pipe(
-        Effect.mapError(
-          (cause) =>
-            new TextGenerationError({
-              operation,
-              detail: "Could not read fallback model settings.",
-              cause,
-            }),
-        ),
-      );
+      const settings =
+        currentSettings ??
+        (yield* serverSettings.getSettings.pipe(
+          Effect.mapError(
+            (cause) =>
+              new TextGenerationError({
+                operation,
+                detail: "Could not read fallback model settings.",
+                cause,
+              }),
+          ),
+        ));
       const rejected = selection;
+      const effectiveDefaultSelection =
+        projectId != null
+          ? resolveProjectSettings(settings, projectId).settings.defaultModelSelection
+          : settings.defaultModelSelection;
       const fallbackWhere = (sameInstance: boolean) =>
         fallbackTextGenerationModelSelection(
           settings.providerInstances,
@@ -147,7 +188,18 @@ export const make = Effect.gen(function* () {
               !exhaustedUsageWindow(provider, now, model)
             );
           },
-          { defaultModelSelection: settings.defaultModelSelection },
+          {
+            defaultModelSelection: effectiveDefaultSelection,
+            modelRouting: settings.modelRouting,
+            providers: snapshots,
+            allowExcludedInstance: (instanceId) =>
+              isProjectOptedIntoProviderInstance({
+                settings,
+                projectId: projectId ?? null,
+                instanceId,
+                includeTextGenerationSelections: true,
+              }),
+          },
         );
       // Another instance first; the rejected instance's other models only when none qualifies.
       selection = fallbackWhere(false) ?? fallbackWhere(true) ?? selection;
@@ -159,7 +211,7 @@ export const make = Effect.gen(function* () {
           "Review guides need a coding agent that can read the checkout. None is ready. Pick Codex or Claude as the review guide model in Settings → Source control & issues.",
       });
     }
-    if (selectedDisabled && selection.instanceId === selected.instanceId) {
+    if (selectedDisabled && selection.instanceId === rejectedId) {
       return yield* new TextGenerationError({
         operation,
         detail:

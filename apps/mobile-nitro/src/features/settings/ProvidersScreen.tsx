@@ -36,6 +36,7 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { AcpRegistryUrlAuthAction } from "@t3tools/contracts/acpRegistry";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -60,7 +61,7 @@ import { openUrl, t3Platform } from "../../platform/native.ts";
 
 import type { SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
@@ -74,6 +75,7 @@ import { ActionRow, FieldRow, Note, SettingsPage, TextBlock } from "./controls.t
 import { EllipsisMenu, type EllipsisMenuItem } from "./EllipsisMenu.tsx";
 import { EnvironmentMatrix, MatrixListRow } from "./EnvironmentMatrix.tsx";
 import { SettingsFilterBar, useSettingsScopeFilter } from "./EnvironmentPicker.tsx";
+import { ModelRoutingNitroSection } from "./ModelRoutingNitroSection.tsx";
 import { ProblemRow } from "./ProblemRow.tsx";
 import type { ProviderSignInKeyRow } from "./ProviderFields.tsx";
 import { ProvidersAdvancedSection } from "./ProvidersAdvancedSection.tsx";
@@ -86,7 +88,7 @@ import { UsageSourcesSection } from "./UsageSourceScreens.tsx";
 export function ProvidersScreen() {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
-  const { scopeConfigPending } = useSettingsScopeFilter();
+  const { selectedTargets, scopeConfigPending } = useSettingsScopeFilter();
   const { environments, online, rows, projectSelected } = useProviderAccounts();
   const { featured, more, agents } = newProviderOptions(
     newProviderEnvironments(online, projectSelected),
@@ -118,6 +120,18 @@ export function ProvidersScreen() {
     <>
       <SettingsFilterBar title={m(msg("Providers"))} />
       <SettingsPage lazy>
+        {online.length === 0 || projectSelected
+          ? null
+          : selectedTargets.map((environment) => (
+              <ModelRoutingNitroSection
+                key={`routing:${environment.environmentId}`}
+                environment={environment}
+                canWriteSettings={readEnvironmentScope(
+                  environment.environmentId,
+                  AuthSettingsWriteScope,
+                )}
+              />
+            ))}
         {online.length === 0 || projectSelected ? null : (
           <UpdateAllProviders
             // A failure belongs to the environments it ran on.

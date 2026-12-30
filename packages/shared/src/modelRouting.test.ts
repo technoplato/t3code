@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_MODEL_ROUTING_SETTINGS } from "@t3tools/contracts/modelRouting";
 import {
   ProviderDriverKind,
@@ -7,9 +8,11 @@ import {
 } from "@t3tools/contracts/providerInstance";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
   cooldownLookupKey,
   evaluateRoutingQuota,
+  isInstanceAllowedForProjectCarry,
   isInstanceExcludedFromRouting,
   isUsageLimitCooldownSuperseded,
   parseModelFamily,
@@ -346,6 +349,91 @@ describe("modelRouting", () => {
       model: "claude-fable-5-3",
       options: [{ id: "effort", value: "high" }],
     });
+
+    // Excluded company accounts (e.g. antigravity_ie on Silvia) must NEVER have their instanceId
+    // rewritten onto personal antigravity_2/antigravity_sl during SOTA boot upgrades.
+    const workInstanceId = ProviderInstanceId.make("antigravity_ie");
+    const instancesWithWork: Record<string, ProviderInstanceConfig> = {
+      ...providerInstances,
+      [workInstanceId]: { driver: ANTIGRAVITY, routingTier: "excluded", enabled: false },
+    };
+    expect(
+      upgradeModelSelectionToSota({
+        selection: {
+          instanceId: workInstanceId,
+          model: "gemini-4-neon",
+          options: [{ id: "thought_level", value: "high" }],
+        },
+        providers,
+        providerInstances: instancesWithWork,
+        routingSettings: DEFAULT_MODEL_ROUTING_SETTINGS,
+      }),
+    ).toBeNull();
+
+    // When the excluded company account itself advertises a newer release in that family,
+    // upgradeModelSelectionToSota advances only the model slug while preserving workInstanceId.
+    const workProvider = makeProvider({
+      id: "antigravity_ie",
+      driver: ANTIGRAVITY,
+      models: [{ slug: "gemini-4.5-neon", name: "Gemini 4.5 Neon" }],
+    });
+    expect(
+      upgradeModelSelectionToSota({
+        selection: {
+          instanceId: workInstanceId,
+          model: "gemini-4-neon",
+          options: [{ id: "thought_level", value: "high" }],
+        },
+        providers: [...providers, workProvider],
+        providerInstances: instancesWithWork,
+        routingSettings: DEFAULT_MODEL_ROUTING_SETTINGS,
+      }),
+    ).toEqual({
+      instanceId: workInstanceId,
+      model: "gemini-4.5-neon",
+      options: [{ id: "thought_level", value: "high" }],
+    });
+
+    const silviaId = ProjectId.make("silvia");
+    const scribeId = ProjectId.make("scribe");
+    const carrySettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        ...instancesWithWork,
+        [ProviderInstanceId.make("claude_ie")]: {
+          driver: CLAUDE,
+          routingTier: "excluded" as const,
+          enabled: true,
+        },
+      },
+      projectSettingsOverrides: {
+        [silviaId]: {
+          providerInstances: { [workInstanceId]: { enabled: true } },
+          defaultModelSelection: { instanceId: workInstanceId, model: "gemini-4-neon" },
+        },
+      },
+    };
+    expect(
+      isInstanceAllowedForProjectCarry({
+        instanceId: workInstanceId,
+        settings: carrySettings,
+        projectId: silviaId,
+      }),
+    ).toBe(true);
+    expect(
+      isInstanceAllowedForProjectCarry({
+        instanceId: workInstanceId,
+        settings: carrySettings,
+        projectId: scribeId,
+      }),
+    ).toBe(false);
+    expect(
+      isInstanceAllowedForProjectCarry({
+        instanceId: ProviderInstanceId.make("claude_ie"),
+        settings: carrySettings,
+        projectId: scribeId,
+      }),
+    ).toBe(false);
   });
 
   it("evaluates Antigravity weekly exhaustion cleanly", () => {

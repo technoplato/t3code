@@ -1,6 +1,6 @@
 import { T, useGT, useLocale, useMessages, plural, part } from "gt-react";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   type ResolvedKeybindingsConfig,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
@@ -383,6 +383,7 @@ function WindowKeyDownListener({ onKeyDown }: { onKeyDown: (event: KeyboardEvent
 
 export const ModelPickerContent = memo(function ModelPickerContent(props: {
   environmentId: EnvironmentId | null;
+  projectId?: ProjectId | null;
   /** Keeps the open provider tab's catalog fresh for this directory. */
   workspaceCwd?: string | null;
   activeInstanceId: ProviderInstanceId;
@@ -727,7 +728,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           .filter((entry) => matchesLockedProvider(entry))
           .map((entry) => entry.snapshot),
         settings: effectiveServerSettings,
-        projectId: null,
+        projectId: props.projectId ?? null,
         nowMs: quotaNow,
         includeAllModels: isSearching,
         lockedProvider,
@@ -779,11 +780,22 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   };
   const unifiedMatchedActiveKey = isUnifiedRoutingActive
     ? (() => {
-        const matched = unifiedCatalog.models.find((entry) =>
-          entry.pooled
-            ? entry.driverKind === activeEntry?.driverKind && entry.slug === activeModelSlug
-            : entry.instanceId === props.activeInstanceId && entry.slug === activeModelSlug,
-        );
+        const isActivePooled = unifiedCatalog.pooledInstanceIds.has(props.activeInstanceId);
+        const matched =
+          unifiedCatalog.models.find(
+            (entry) =>
+              !entry.pooled &&
+              entry.instanceId === props.activeInstanceId &&
+              entry.slug === activeModelSlug,
+          ) ??
+          (isActivePooled
+            ? unifiedCatalog.models.find(
+                (entry) =>
+                  entry.pooled &&
+                  entry.driverKind === activeEntry?.driverKind &&
+                  entry.slug === activeModelSlug,
+              )
+            : undefined);
         return matched ? modelPickerModelKey(matched.instanceId, matched.slug) : activeModelKey;
       })()
     : activeModelKey;

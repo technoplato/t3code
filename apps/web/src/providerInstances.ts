@@ -21,6 +21,7 @@ import {
   resolveProviderInstanceInitials,
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
+import { isInstanceAllowedForProjectCarry } from "@t3tools/shared/modelRouting";
 
 export { normalizeProviderAccentColor, resolveProviderInstanceInitials, shouldShowInstanceBadge };
 
@@ -273,7 +274,14 @@ export function resolveProjectDefaultProviderModelSelection(
   settings: ServerSettings,
   projectId: ProjectId | null,
 ): ModelSelection | null {
-  const entries = providerInstanceEntriesFor(providers, settings, projectId);
+  const entries = providerInstanceEntriesFor(providers, settings, projectId).filter((candidate) =>
+    isInstanceAllowedForProjectCarry({
+      instanceId: candidate.instanceId,
+      provider: candidate.snapshot,
+      settings,
+      projectId,
+    }),
+  );
   // Matches resolveComposerProviderSelection: the first driver group wins before any other.
   const entry =
     resolveSelectableProviderInstanceEntry(

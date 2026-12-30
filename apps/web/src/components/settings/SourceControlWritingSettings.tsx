@@ -367,6 +367,7 @@ export function SourceControlWritingSettingsSection() {
                   {(usesReviewGuideModel || mixedReviewGuideModel) && canEnableReviewGuideModel ? (
                     <ProviderModelPicker
                       environmentId={environmentId}
+                      projectId={target?.projectId ?? null}
                       activeInstanceId={reviewGuideSelection.instanceId}
                       model={reviewGuideSelection.model}
                       lockedProvider={null}
@@ -568,6 +569,7 @@ export function SourceControlWritingSettingsSection() {
                 {(usesDedicatedModel || mixedWriterModel) && canEnableDedicatedModel ? (
                   <ProviderModelPicker
                     environmentId={environmentId}
+                    projectId={target?.projectId ?? null}
                     activeInstanceId={activeSelection.instanceId}
                     model={activeSelection.model}
                     lockedProvider={null}

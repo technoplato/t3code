@@ -11,9 +11,16 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig } from "@t3tools/contracts/server";
-import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
-import { buildUnifiedModelCatalog } from "@t3tools/client-runtime/unified-model-catalog";
+import {
+  resolveProjectProviderInstanceEnabled,
+  resolveReportedProviderEnabled,
+} from "@t3tools/contracts/settings";
+import {
+  buildUnifiedModelCatalog,
+  isPooledRoutingInstance,
+} from "@t3tools/client-runtime/unified-model-catalog";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
+import { isInstanceAllowedForProjectCarry } from "@t3tools/shared/modelRouting";
 
 export type ModelOption = {
   readonly key: string;
@@ -73,9 +80,19 @@ export function findModelOption(
       (option) =>
         option.selection.instanceId === selection.instanceId && option.selection.model === slug,
     ) ??
-    (config?.settings?.modelRouting?.enabled && driver
-      ? (options.find((option) => option.driver === driver && option.selection.model === slug) ??
-        null)
+    (config?.settings?.modelRouting?.enabled &&
+    driver &&
+    isPooledRoutingInstance({
+      instanceId: selection.instanceId,
+      provider,
+      settings: config.settings,
+    })
+      ? (options.find(
+          (option) =>
+            option.providerKey.startsWith("unified:") &&
+            option.driver === driver &&
+            option.selection.model === slug,
+        ) ?? null)
       : null)
   );
 }
@@ -96,7 +113,11 @@ export function buildModelOptions(
     byArguments = new Map();
     modelOptionsCache.set(config, byArguments);
   }
-  const key = JSON.stringify([hiddenSelection(config, current), projectId]);
+  const key = JSON.stringify([
+    hiddenSelection(config, current),
+    current?.instanceId ?? null,
+    projectId,
+  ]);
   let options = byArguments.get(key);
   if (!options) {
     options = computeModelOptions(config, current, projectId);
@@ -202,6 +223,17 @@ function computeModelOptions(
 
   for (const provider of config?.providers ?? []) {
     if (!usable(provider)) continue;
+    if (
+      config?.settings?.modelRouting?.enabled &&
+      !isInstanceAllowedForProjectCarry({
+        instanceId: provider.instanceId,
+        provider,
+        settings: config.settings,
+        projectId,
+      })
+    ) {
+      continue;
+    }
     const providerLabel = resolveProviderInstanceDisplayName({
       instanceId: provider.instanceId,
       driver: provider.driver,
@@ -311,6 +343,25 @@ export function isModelSelectionUnavailable(
     !(config.settings
       ? resolveReportedProviderEnabled(config.settings, projectId, provider)
       : provider.enabled)
+  ) {
+    return true;
+  }
+  if (
+    config.settings &&
+    !isInstanceAllowedForProjectCarry({
+      instanceId: selection.instanceId,
+      provider,
+      settings: config.settings,
+      projectId,
+    })
+  ) {
+    return true;
+  }
+  if (
+    provider === undefined &&
+    config.settings &&
+    Object.hasOwn(config.settings.providerInstances, selection.instanceId) &&
+    !resolveProjectProviderInstanceEnabled(config.settings, projectId, selection.instanceId)
   ) {
     return true;
   }

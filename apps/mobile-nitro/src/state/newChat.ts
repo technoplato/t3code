@@ -28,6 +28,7 @@ import {
   normalizeSelectionOptions,
   trimMessageText,
 } from "@t3tools/shared/model";
+import { isInstanceAllowedForProjectCarry } from "@t3tools/shared/modelRouting";
 import { resolveNewThreadEnvMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as Atom from "effect/reactivity/Atom";
@@ -387,33 +388,75 @@ export function defaultNewThreadModel(
   project: EnvironmentProject | null,
   lastUsed: ModelSelection | null,
 ): ModelSelection | null {
-  const settings = projectSettingsOf(config, project);
-  const options = buildModelOptions(config, null, project?.id ?? null);
+  const projectId = project?.id ?? null;
+  const resolvedProject = resolveProjectSettings(
+    config?.settings ?? DEFAULT_SERVER_SETTINGS,
+    projectId,
+    project,
+  );
+  const settings = resolvedProject.settings;
+  const options = buildModelOptions(config, null, projectId);
   const projectDefault = settings.defaultModelSelection ?? null;
   const usableDefault =
     projectDefault !== null && findModelOption(config, options, projectDefault) !== null
       ? projectDefault
       : null;
-  const lastOption = findModelOption(config, options, lastUsed);
-  const usableLast =
+  const allowedLastUsed =
     lastUsed !== null &&
+    (config?.settings === undefined ||
+      isInstanceAllowedForProjectCarry({
+        instanceId: lastUsed.instanceId,
+        provider: config.providers.find(
+          (candidate) => candidate.instanceId === lastUsed.instanceId,
+        ),
+        settings: config.settings,
+        projectId,
+      }))
+      ? lastUsed
+      : null;
+  const lastOption = findModelOption(config, options, allowedLastUsed);
+  const usableLast =
+    allowedLastUsed !== null &&
     lastOption !== null &&
     (!lastOption.isLegacy || lastOption.driver === "antigravity")
-      ? normalizeSelectionOptions(lastUsed, lastOption.driver, lastOption.capabilities)
+      ? normalizeSelectionOptions(
+          {
+            ...lastOption.selection,
+            ...(allowedLastUsed.options ? { options: allowedLastUsed.options } : {}),
+          },
+          lastOption.driver,
+          lastOption.capabilities,
+        )
       : null;
+  const unauthenticatedPinnedDefault =
+    usableDefault === null &&
+    projectDefault !== null &&
+    (resolvedProject.sources.defaultModelSelection === "project" || options.length === 0) &&
+    (config?.settings === undefined ||
+      isInstanceAllowedForProjectCarry({
+        instanceId: projectDefault.instanceId,
+        provider: config.providers.find(
+          (candidate) => candidate.instanceId === projectDefault.instanceId,
+        ),
+        settings: config.settings,
+        projectId,
+      }))
+      ? projectDefault
+      : null;
+  const effectiveProjectDefault = usableDefault ?? unauthenticatedPinnedDefault;
   const defaultSelection =
-    usableDefault ??
+    effectiveProjectDefault ??
     options.find((option) => option.isDefault)?.selection ??
     options[0]?.selection ??
     null;
   return resolveNewThreadModelSelection({
     defaultSelection,
-    explicitSelection: usableDefault === null ? usableLast : null,
+    explicitSelection: effectiveProjectDefault === null ? usableLast : null,
     fallbackSelection: config?.settings.fallbackModelSelection ?? null,
     providers: config?.providers ?? [],
     now: Date.now(),
     ...(config ? { settings: config.settings } : {}),
-    projectId: project?.id ?? null,
+    projectId,
   }).selection;
 }
 

@@ -74,6 +74,7 @@ import {
   withStoredThreadModelOptions,
 } from "../../lib/modelOptions";
 import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
+import { isPooledRoutingInstance } from "@t3tools/client-runtime/unified-model-catalog";
 import {
   modelQuotaLine,
   quotaLineFor,
@@ -448,7 +449,15 @@ function ThreadSettingsSessionProvider(
   const isApplied = (option: ModelOption) => {
     if (!props.selectedModel) return false;
     if (option.pooled === true) {
-      return option.providerDriver === selectedModelDriver && option.slug === selectedModelSlug;
+      return (
+        isPooledRoutingInstance({
+          instanceId: props.selectedModel.instanceId,
+          provider: selectedProviderSnapshot,
+          settings,
+        }) &&
+        option.providerDriver === selectedModelDriver &&
+        option.slug === selectedModelSlug
+      );
     }
     return (
       option.selection.instanceId === props.selectedModel.instanceId &&

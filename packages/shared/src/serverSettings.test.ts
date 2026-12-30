@@ -89,6 +89,38 @@ describe("fallbackTextGenerationModelSelection", () => {
       fallbackTextGenerationModelSelection({}, (instanceId) => instanceId === "cursor"),
     ).toEqual({ instanceId: "cursor", model: "composer-2.5" });
   });
+
+  it("excludes company/excluded instances from text generation fallback unless the project explicitly opts in", () => {
+    const workAgy = ProviderInstanceId.make("antigravity_ie");
+    const workClaude = ProviderInstanceId.make("claude_ie");
+    const providerInstances: ServerSettings["providerInstances"] = {
+      [workAgy]: {
+        driver: ProviderDriverKind.make("antigravity"),
+        routingTier: "excluded",
+        enabled: true,
+      },
+      [workClaude]: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        routingTier: "excluded",
+        enabled: true,
+      },
+    };
+
+    expect(
+      fallbackTextGenerationModelSelection(
+        providerInstances,
+        (instanceId) => instanceId === workAgy || instanceId === workClaude,
+      ),
+    ).toBeNull();
+
+    expect(
+      fallbackTextGenerationModelSelection(
+        providerInstances,
+        (instanceId) => instanceId === workAgy || instanceId === workClaude,
+        { allowExcludedInstance: (instanceId) => instanceId === workAgy },
+      ),
+    ).toEqual({ instanceId: workAgy, model: "antigravity-default" });
+  });
 });
 
 describe("serverSettings helpers", () => {

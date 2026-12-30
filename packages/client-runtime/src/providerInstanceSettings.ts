@@ -16,6 +16,7 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
   type ProviderInstanceMutation,
+  type ProviderRoutingTier,
 } from "@t3tools/contracts/providerInstance";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
@@ -418,6 +419,18 @@ export function withProviderEnabled(
     enabled,
     ...(enabled && configOff ? { config: { ...config, enabled: true } } : {}),
   };
+}
+
+export function supportsProviderRoutingTier(driver: ProviderDriverKind | string): boolean {
+  return driver === "claudeAgent" || driver === "antigravity";
+}
+
+export function withProviderRoutingTier(
+  instance: ProviderInstanceConfig,
+  nextTier: ProviderRoutingTier,
+): ProviderInstanceConfig {
+  const { routingTier: _existing, ...rest } = instance;
+  return nextTier === "subscription" ? rest : { ...rest, routingTier: nextTier };
 }
 
 /** A leftover `grok` instance always resolves as off, so its switch cannot turn it on. */

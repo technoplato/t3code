@@ -10,9 +10,11 @@ import {
   readCodexSetupMode,
   resolveRemoteOperateAccess,
   selectedProjectIds,
+  supportsProviderRoutingTier,
   withCodexSetupMode,
   withProviderAccentColor,
   withProviderEnabled,
+  withProviderRoutingTier,
 } from "@t3tools/client-runtime/provider-instance-settings";
 import {
   applyProviderDraft,
@@ -33,7 +35,7 @@ import {
 import { providerPageStatus } from "@t3tools/client-runtime/provider-page-text";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInstanceId, ProviderRoutingTier } from "@t3tools/contracts/providerInstance";
 import { providerSecretSettings } from "@t3tools/client-runtime/provider-secret-forms";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT, useMessages } from "gt-react-native";
@@ -46,6 +48,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import type { AppBarConfirm } from "../../components/ui/AppBar.types";
 import { ColorRow } from "../../components/ui/ColorRow";
 import { ListActionRow } from "../../components/ui/ListActionRow";
+import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { ListInputRow } from "../../components/ui/ListInputRow";
 import { ListRow } from "../../components/ui/ListRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
@@ -430,6 +433,31 @@ function ProviderDetail(props: {
           disabled={disabled}
           onApply={(next) => void saveNow(next)}
         />
+        {supportsProviderRoutingTier(instance.driver) ? (
+          <SettingsSection
+            title={gt`Routing pool role`}
+            footer={gt`Controls whether unified routing treats this login as priority API credits, a subscription pool account, or excluded.`}
+          >
+            {(["subscription", "credits", "excluded"] as const).map(
+              (tier: ProviderRoutingTier, index) => (
+                <ListChoiceRow
+                  key={tier}
+                  separated={index > 0}
+                  label={
+                    tier === "credits"
+                      ? gt`API credits (priority)`
+                      : tier === "excluded"
+                        ? gt`Excluded from routing pool`
+                        : gt`Subscription pool`
+                  }
+                  selected={(instance.routingTier ?? "subscription") === tier}
+                  disabled={disabled}
+                  onPress={() => void saveNow(withProviderRoutingTier(instance, tier))}
+                />
+              ),
+            )}
+          </SettingsSection>
+        ) : null}
         {provider?.nativeSessions?.canList === true ? (
           <SettingsSection>
             <SettingsRow

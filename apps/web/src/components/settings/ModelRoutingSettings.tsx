@@ -9,7 +9,10 @@ import {
   type ModelRoutingStrategy,
 } from "@t3tools/contracts/modelRouting";
 import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
-import { KNOWN_MODEL_FAMILIES } from "@t3tools/shared/modelRouting";
+import {
+  KNOWN_MODEL_FAMILIES,
+  parseExcludedRoutingPatternsInput,
+} from "@t3tools/shared/modelRouting";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, Var } from "gt-react";
 import { ArrowUpCircleIcon, RefreshCwIcon, RotateCcwIcon } from "lucide-react";
@@ -38,20 +41,6 @@ function formatResetCountdown(iso: string | null): string | null {
   const totalHours = Math.round(totalMinutes / 60);
   if (totalHours < 48) return `${totalHours}h`;
   return `${Math.round(totalHours / 24)}d`;
-}
-
-function parsePatternsInput(raw: string): ReadonlyArray<string> {
-  const seen = new Set<string>();
-  const out: Array<string> = [];
-  for (const part of raw.split(/[\n,]+/)) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const key = trimmed.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(trimmed);
-  }
-  return out;
 }
 
 export function ModelRoutingSettings(props: {
@@ -99,43 +88,40 @@ export function ModelRoutingSettings(props: {
   const triggerAction = async (input: ModelRoutingActionInput) => {
     if (disabled || busyAction !== null) return;
     setBusyAction(input.action);
-    try {
-      const result = await runRoutingAction({
-        environmentId: props.environmentId,
-        input,
+    const result = await runRoutingAction({
+      environmentId: props.environmentId,
+      input,
+    });
+    setBusyAction(null);
+    if (result._tag !== "Success") {
+      toastManager.add({
+        type: "error",
+        title: gt`Model routing action failed`,
       });
-      if (result._tag !== "Success") {
-        toastManager.add({
-          type: "error",
-          title: gt`Model routing action failed`,
-        });
-        return;
-      }
-      setLatestActionStatus(result.value.status);
-      if (input.action === "scanLocalCreditLanes") {
-        toastManager.add({
-          type: "success",
-          title:
-            result.value.addedCreditLaneIds.length > 0
-              ? gt`Added ${{ count: result.value.addedCreditLaneIds.length }} API credit lane(s)`
-              : gt`API credit lanes are up to date`,
-        });
-      } else if (input.action === "reconcileSota") {
-        toastManager.add({
-          type: "success",
-          title:
-            result.value.upgradedSelections > 0
-              ? gt`Updated ${{ count: result.value.upgradedSelections }} default model selection(s) to latest SOTA`
-              : gt`All curated model families are already on the latest SOTA`,
-        });
-      } else {
-        toastManager.add({
-          type: "success",
-          title: gt`Cleared routing cooldowns`,
-        });
-      }
-    } finally {
-      setBusyAction(null);
+      return;
+    }
+    setLatestActionStatus(result.value.status);
+    if (input.action === "scanLocalCreditLanes") {
+      toastManager.add({
+        type: "success",
+        title:
+          result.value.addedCreditLaneIds.length > 0
+            ? gt`Added ${{ count: result.value.addedCreditLaneIds.length }} API credit lane(s)`
+            : gt`API credit lanes are up to date`,
+      });
+    } else if (input.action === "reconcileSota") {
+      toastManager.add({
+        type: "success",
+        title:
+          result.value.upgradedSelections > 0
+            ? gt`Updated ${{ count: result.value.upgradedSelections }} default model selection(s) to latest SOTA`
+            : gt`All curated model families are already on the latest SOTA`,
+      });
+    } else {
+      toastManager.add({
+        type: "success",
+        title: gt`Cleared routing cooldowns`,
+      });
     }
   };
 
@@ -307,7 +293,7 @@ export function ModelRoutingSettings(props: {
                 placeholder={DEFAULT_EXCLUDED_ROUTING_PATTERNS.join(", ")}
                 aria-label={gt`Excluded accounts and credentials`}
                 onCommit={(value) => {
-                  const next = parsePatternsInput(value);
+                  const next = parseExcludedRoutingPatternsInput(value);
                   updateRouting({ excludedInstancePatterns: next });
                 }}
               />

@@ -1,5 +1,6 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import { DEFAULT_MODEL_ROUTING_SETTINGS } from "@t3tools/contracts/modelRouting";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
@@ -24,6 +25,10 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import { isMachineLocalUrlHost } from "./hostClassification.ts";
+import {
+  isInstanceExcludedFromRouting,
+  isProjectOptedIntoProviderInstance,
+} from "./modelRouting.ts";
 
 const MINUTE = 60_000;
 
@@ -167,6 +172,29 @@ export function resolveNewThreadModelSelection(input: {
   const fallback = input.providers.find(
     (entry) => entry.instanceId === input.fallbackSelection?.instanceId,
   );
+  const routingSettings = input.settings?.modelRouting ?? DEFAULT_MODEL_ROUTING_SETTINGS;
+  const selectedExcluded = input.settings
+    ? isInstanceExcludedFromRouting(
+        selection.instanceId,
+        input.settings.providerInstances[selection.instanceId],
+        provider,
+        routingSettings,
+      )
+    : false;
+  const fallbackExcludedWithoutProjectOptIn =
+    input.settings && fallback
+      ? isInstanceExcludedFromRouting(
+          fallback.instanceId,
+          input.settings.providerInstances[fallback.instanceId],
+          fallback,
+          routingSettings,
+        ) &&
+        !isProjectOptedIntoProviderInstance({
+          settings: input.settings,
+          projectId: input.projectId ?? null,
+          instanceId: fallback.instanceId,
+        })
+      : false;
   if (
     !provider ||
     !window ||
@@ -175,6 +203,8 @@ export function resolveNewThreadModelSelection(input: {
     fallback.auth.status === "unauthenticated" ||
     !isProviderAvailable(fallback) ||
     exhaustedUsageWindow(fallback, input.now, input.fallbackSelection.model) ||
+    (selectedExcluded && fallback.instanceId !== selection.instanceId) ||
+    fallbackExcludedWithoutProjectOptIn ||
     (input.settings &&
       !resolveProjectProviderInstanceEnabled(
         input.settings,

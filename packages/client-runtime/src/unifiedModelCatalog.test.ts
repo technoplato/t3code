@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
@@ -776,5 +778,102 @@ describe("buildUnifiedModelCatalog", () => {
     expect(
       anthropic.models.find((model) => model.slug === "claude-fable-5-2")?.remainingPercentSum,
     ).toBe(10);
+  });
+
+  it("shows excluded work accounts as standalone groups inside opted-in projects while hiding them in Scribe and global views", () => {
+    const nowMs = Date.parse("2026-12-30T12:00:00.000Z");
+    const silviaId = ProjectId.make("abac9e2f-0daf-40c6-ab2b-0a629efac470");
+    const scribeId = ProjectId.make("a9e4873b-499f-4638-92e9-a879035e7972");
+    const personalAgy = provider({
+      id: "antigravity_2",
+      driver: ANTIGRAVITY,
+      models: [{ slug: "gemini-4-neon", name: "Gemini 4 Neon" }],
+    });
+    const workAgy: ServerProvider = {
+      ...provider({
+        id: "antigravity_ie",
+        driver: ANTIGRAVITY,
+        models: [
+          { slug: ANTIGRAVITY_DEFAULT_MODEL, name: "Default" },
+          { slug: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { slug: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+        ],
+      }),
+      displayName: "antigravity-ie",
+    };
+    const workClaude: ServerProvider = {
+      ...provider({
+        id: "claude_ie",
+        driver: CLAUDE,
+        models: [{ slug: "claude-opus-5-6", name: "Claude Opus 5.6" }],
+      }),
+      displayName: "claude-ie",
+    };
+
+    const settings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [personalAgy.instanceId]: { driver: ANTIGRAVITY, enabled: true },
+        [workAgy.instanceId]: {
+          driver: ANTIGRAVITY,
+          displayName: "antigravity-ie",
+          routingTier: "excluded",
+          enabled: false,
+        },
+        [workClaude.instanceId]: {
+          driver: CLAUDE,
+          displayName: "claude-ie",
+          routingTier: "excluded",
+          enabled: true,
+        },
+      },
+      projectSettingsOverrides: {
+        [silviaId]: {
+          providerInstances: {
+            [workAgy.instanceId]: { enabled: true },
+          },
+          defaultModelSelection: {
+            instanceId: workAgy.instanceId,
+            model: "gemini-4-neon",
+          },
+        },
+      },
+    };
+
+    const providers = [personalAgy, workAgy, workClaude];
+
+    for (const nonWorkProjectId of [null, scribeId] as const) {
+      const catalog = buildUnifiedModelCatalog({
+        providers,
+        settings,
+        projectId: nonWorkProjectId,
+        nowMs,
+      });
+      expect(catalog.pooledInstanceIds.has(workAgy.instanceId)).toBe(false);
+      expect(catalog.pooledInstanceIds.has(workClaude.instanceId)).toBe(false);
+      expect(catalog.groups.map((group) => group.groupKey)).toEqual(["unified:antigravity"]);
+    }
+
+    const silviaCatalog = buildUnifiedModelCatalog({
+      providers,
+      settings,
+      projectId: silviaId,
+      nowMs,
+    });
+    expect(silviaCatalog.pooledInstanceIds.has(workAgy.instanceId)).toBe(false);
+    expect(silviaCatalog.pooledInstanceIds.has(workClaude.instanceId)).toBe(false);
+    expect(silviaCatalog.groups.map((group) => group.groupKey)).toEqual([
+      "unified:antigravity",
+      "standalone:antigravity_ie",
+    ]);
+    const workGroup = silviaCatalog.groups.find(
+      (group) => group.groupKey === "standalone:antigravity_ie",
+    )!;
+    expect(workGroup.pooled).toBe(false);
+    expect(workGroup.groupLabel).toBe("antigravity-ie");
+    expect(workGroup.models.map((model) => model.slug)).toEqual([
+      "gemini-4-neon",
+      "gemini-4-carbon",
+    ]);
   });
 });

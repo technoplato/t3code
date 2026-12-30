@@ -1,4 +1,6 @@
+import { formatConfiguredModelSummary } from "@t3tools/client-runtime/unified-model-catalog";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../components/EnvironmentMachineSymbol";
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
@@ -16,6 +18,7 @@ import {
   type ServerSettingsPatch,
   type ProjectScopedServerSettingKey,
 } from "@t3tools/contracts/settings";
+import { useEnvironmentServerConfig } from "../../state/entities";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -71,6 +74,7 @@ const PAGE_TITLES: Record<SettingsPage, string | Msg> = {
 
 const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
   threads: [
+    "defaultModelSelection",
     "defaultThreadEnvMode",
     "defaultRuntimeMode",
     "responseStreamingMode",
@@ -228,6 +232,9 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const displayTargets = pendingWrites > 0 && pendingTargets !== null ? pendingTargets : targets;
   const hasConnectedSelection = targets.length > 0;
   const reference = displayTargets[0] ?? null;
+  const referenceServerConfig = useEnvironmentServerConfig(
+    reference?.environment.environmentId ?? null,
+  );
   const uniform = <K extends keyof ServerSettings>(key: K) =>
     uniformMobileSetting(displayTargets, key);
   // `uniform` folds a real null into "mixed"; nullable keys need the distinction.
@@ -270,7 +277,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       if (queued?.key === targetsKey) write({ ...patch, ...queued.patch });
     });
   };
-  const clearProjectOverrides = () => {
+  const clearProjectSettingKeys = (keys: readonly ProjectScopedServerSettingKey[]) => {
     if (
       writeInFlight.current ||
       !targets.every((target) =>
@@ -278,7 +285,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       )
     )
       return;
-    const writes = planMobileScopedSettingsClear(targets, PAGE_PROJECT_KEYS[props.page]);
+    const writes = planMobileScopedSettingsClear(targets, keys);
     if (writes.length === 0) return;
     writeInFlight.current = true;
     setPendingTargets(targets);
@@ -291,6 +298,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       setPendingWrites((count) => count - 1);
     });
   };
+  const clearProjectOverrides = () => clearProjectSettingKeys(PAGE_PROJECT_KEYS[props.page]);
   const disabled = !canWriteSettings || pendingWrites > 0 || !hasConnectedSelection;
   const managed = (...keys: string[]) => managedSettingReason(targets, keys, m);
   // A locked row keeps its explanation and says who manages it.
@@ -344,6 +352,86 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
             ) : null}
             {props.page === "threads" ? (
               <>
+                {(() => {
+                  const defaultModelMixed =
+                    reference === null ||
+                    displayTargets.some((entry) => {
+                      const left = entry.settings.defaultModelSelection;
+                      const right = reference.settings.defaultModelSelection;
+                      return !(
+                        left === right ||
+                        (left !== null && right !== null && modelSelectionsEqual(left, right))
+                      );
+                    });
+                  const currentModelSelection = defaultModelMixed
+                    ? null
+                    : reference.settings.defaultModelSelection;
+                  const hasProjectModelOverride =
+                    projectSelected &&
+                    displayTargets.some(
+                      (entry) => entry.sources.defaultModelSelection === "project",
+                    );
+                  const canResetDefaultModel = projectSelected
+                    ? hasProjectModelOverride
+                    : defaultModelMixed || reference.settings.defaultModelSelection !== null;
+                  const modelSummary = defaultModelMixed
+                    ? gt({ context: "values differ across targets" })`Mixed`
+                    : currentModelSelection
+                      ? formatConfiguredModelSummary(
+                          referenceServerConfig ?? {
+                            providers: [],
+                            settings: reference.environment.serverConfig.settings,
+                          },
+                          currentModelSelection,
+                        )
+                      : gt`Automatic`;
+                  return (
+                    <SettingsSection
+                      title={gt`Default model`}
+                      footer={
+                        managed("defaultModelSelection") ??
+                        (projectSelected
+                          ? gt`Model for new threads in this project.`
+                          : gt`Default model for new threads. Projects can override it.`)
+                      }
+                      trailing={
+                        pendingWrites === 0 && defaultModelMixed ? (
+                          <MixedValuesLabel projectSelected={projectSelected} />
+                        ) : null
+                      }
+                    >
+                      <SettingsRow
+                        icon="brain"
+                        label={gt`Model`}
+                        value={modelSummary}
+                        disabled={disabledFor("defaultModelSelection")}
+                        onPress={() =>
+                          (
+                            navigation as unknown as {
+                              navigate: (name: "SettingsDefaultModel") => void;
+                            }
+                          ).navigate("SettingsDefaultModel")
+                        }
+                      />
+                      {canResetDefaultModel ? (
+                        <View className="border-t border-border-subtle">
+                          <SettingsRow
+                            icon="arrow.uturn.backward"
+                            label={
+                              projectSelected ? gt`Use environment default` : gt`Reset to automatic`
+                            }
+                            disabled={disabledFor("defaultModelSelection")}
+                            onPress={() =>
+                              projectSelected
+                                ? clearProjectSettingKeys(["defaultModelSelection"])
+                                : write({ defaultModelSelection: null })
+                            }
+                          />
+                        </View>
+                      ) : null}
+                    </SettingsSection>
+                  );
+                })()}
                 <SettingsSection
                   title={gt`Default workspace`}
                   footer={managed("defaultThreadEnvMode")}

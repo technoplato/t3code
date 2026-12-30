@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { formatConfiguredModelSummary } from "@t3tools/client-runtime/unified-model-catalog";
 import { useEnvironmentSymbol } from "../../state/environmentSymbol.ts";
 import {
   T3_TOOLS_TITLE,
@@ -12,6 +14,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadEnvMode, WorktreeSubmodules } from "@t3tools/contracts/environment";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import {
   type AgentFeedbackMode,
   type ProjectScopedServerSettingKey,
@@ -62,6 +65,7 @@ import {
   uniformMobileSetting,
 } from "./scopedServerSettings.ts";
 import { DatabaseStorageNotice } from "./DatabaseStorageNotice.tsx";
+import { openModelPickerForDraft } from "../modelPicker/ModelPicker.tsx";
 import { SourceControlSections } from "./SourceControlScreens.tsx";
 
 export const SERVER_SETTINGS_TITLES: Record<ServerSettingsPage, string | Msg> = {
@@ -73,6 +77,7 @@ export const SERVER_SETTINGS_TITLES: Record<ServerSettingsPage, string | Msg> = 
 
 const PAGE_PROJECT_KEYS: Record<ServerSettingsPage, readonly ProjectScopedServerSettingKey[]> = {
   threads: [
+    "defaultModelSelection",
     "defaultThreadEnvMode",
     "defaultRuntimeMode",
     "responseStreamingMode",
@@ -539,13 +544,18 @@ export function ServerSettingsScreen() {
     });
   };
 
-  const clearProjectOverrides = () => {
+  const clearProjectSettingKeys = (keys: readonly ProjectScopedServerSettingKey[]) => {
     if (writeInFlight.current || !canWrite) return;
-    const writes = planMobileScopedSettingsClear(targets, PAGE_PROJECT_KEYS[page]);
+    const writes = planMobileScopedSettingsClear(targets, keys);
     executeWrites(writes, () => {
       queuedPatch.current = null;
     });
   };
+
+  const clearProjectOverrides = () => clearProjectSettingKeys(PAGE_PROJECT_KEYS[page]);
+  const referenceServerConfig = useAtomValue(
+    serverEnvironment.configValueAtom(reference?.environment.environmentId ?? null),
+  );
 
   const navBar = <SettingsFilterBar title={m(SERVER_SETTINGS_TITLES[page])} />;
 
@@ -716,6 +726,88 @@ export function ServerSettingsScreen() {
 
         {page === "threads" ? (
           <>
+            {(() => {
+              const defaultModelMixed =
+                !pending &&
+                displayTargets.some((entry) => {
+                  const left = entry.settings.defaultModelSelection;
+                  const right = reference.settings.defaultModelSelection;
+                  return !(
+                    left === right ||
+                    (left !== null && right !== null && modelSelectionsEqual(left, right))
+                  );
+                });
+              const currentModelSelection = defaultModelMixed
+                ? null
+                : reference.settings.defaultModelSelection;
+              const hasProjectModelOverride =
+                projectSelected &&
+                displayTargets.some((entry) => entry.sources.defaultModelSelection === "project");
+              const canResetDefaultModel = projectSelected
+                ? hasProjectModelOverride
+                : defaultModelMixed || reference.settings.defaultModelSelection !== null;
+              const modelSummary = defaultModelMixed
+                ? m(msg("Mixed"))
+                : currentModelSelection
+                  ? formatConfiguredModelSummary(
+                      referenceServerConfig ?? {
+                        providers: [],
+                        settings: reference.environment.serverConfig.settings,
+                      },
+                      currentModelSelection,
+                    )
+                  : m(msg("Automatic"));
+              const defaultModelTitle = m(msg("Default model"));
+              return (
+                <GroupedSection
+                  title={
+                    defaultModelMixed
+                      ? `${defaultModelTitle} · ${m(msg("Mixed"))}`
+                      : defaultModelTitle
+                  }
+                  footer={
+                    managed("defaultModelSelection") ??
+                    (projectSelected
+                      ? m(msg("Model for new threads in this project."))
+                      : m(msg("Default model for new threads. Projects can override it.")))
+                  }
+                >
+                  <GroupedRow
+                    icon="cpu"
+                    title={m(msg("Model"))}
+                    detail={modelSummary}
+                    chevron
+                    disabled={disabledFor("defaultModelSelection")}
+                    onPress={() =>
+                      openModelPickerForDraft({
+                        environmentId: reference.environment.environmentId,
+                        projectId: projectSelected ? reference.projectId : null,
+                        selection: currentModelSelection,
+                        runtimeMode: reference.settings.defaultRuntimeMode,
+                        onSelectModel: (selection) => write({ defaultModelSelection: selection }),
+                        onUpdateRuntimeMode: (mode) => write({ defaultRuntimeMode: mode }),
+                      })
+                    }
+                  />
+                  {canResetDefaultModel ? (
+                    <GroupedRow
+                      icon="arrow.uturn.backward"
+                      title={
+                        projectSelected
+                          ? m(msg("Use environment default"))
+                          : m(msg("Reset to automatic"))
+                      }
+                      disabled={disabledFor("defaultModelSelection")}
+                      onPress={() =>
+                        projectSelected
+                          ? clearProjectSettingKeys(["defaultModelSelection"])
+                          : write({ defaultModelSelection: null })
+                      }
+                    />
+                  ) : null}
+                </GroupedSection>
+              );
+            })()}
             {choices("defaultThreadEnvMode", m(msg("Default workspace")), WORKSPACE_CHOICES, true)}
             {choices("defaultRuntimeMode", m(msg("Default permissions")), RUNTIME_MODE_CHOICES)}
             {choices("responseStreamingMode", m(msg("Response streaming")), STREAMING_CHOICES)}

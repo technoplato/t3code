@@ -427,3 +427,143 @@ it.effect("a provider update does not hold a branch name past its timeout", () =
     expect((yield* generate).branch).toContain("named");
   }),
 );
+
+it.effect(
+  "runtime text generation fallback skips routing-excluded work accounts unless the target project explicitly opted in",
+  () =>
+    Effect.gen(function* () {
+      const unavailablePrimary = ProviderInstanceId.make("codex");
+      const excludedWork = ProviderInstanceId.make("claude_ie");
+      const personalPool = ProviderInstanceId.make("claude_h22");
+      const codexDriver = ProviderDriverKind.make("codex");
+      const claudeDriver = ProviderDriverKind.make("claudeAgent");
+      const silviaId = ProjectId.make("silvia");
+      const scribeId = ProjectId.make("scribe");
+      const calls: ModelSelection[] = [];
+
+      const makeClaudeInstance = (id: ProviderInstanceId): ProviderInstance => ({
+        instanceId: id,
+        driverKind: claudeDriver,
+        continuationIdentity: { driverKind: claudeDriver, continuationKey: id },
+        displayName: id,
+        enabled: true,
+        snapshot: makeStaticSnapshot({
+          instanceId: id,
+          driver: claudeDriver,
+          displayName: id,
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          version: null,
+          checkedAt: "1970-01-01T00:00:00Z",
+          models: [
+            {
+              slug: DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER[claudeDriver] ?? "claude-haiku-4-5",
+              name: "Claude Haiku",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+        }),
+        orchestrationAdapter: makeTestOrchestrationAdapter(id, claudeDriver),
+        textGeneration: makeRecordingTextGeneration(calls, JSON.stringify({ title: "Done" })),
+      });
+
+      const primaryInstance: ProviderInstance = {
+        instanceId: unavailablePrimary,
+        driverKind: codexDriver,
+        continuationIdentity: { driverKind: codexDriver, continuationKey: unavailablePrimary },
+        displayName: "Codex",
+        enabled: true,
+        snapshot: makeStaticSnapshot({
+          instanceId: unavailablePrimary,
+          driver: codexDriver,
+          enabled: true,
+          installed: false,
+          status: "error",
+          auth: { status: "unauthenticated" },
+          version: null,
+          checkedAt: "1970-01-01T00:00:00Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        }),
+        orchestrationAdapter: makeTestOrchestrationAdapter(unavailablePrimary, codexDriver),
+        textGeneration: makeRecordingTextGeneration(calls, JSON.stringify({ title: "Primary" })),
+      };
+
+      const gate = ProviderInstallationGate.make({
+        isInstalling: () => Effect.succeed(false),
+        hold: () => Effect.void,
+      });
+
+      // Listed before personalPool so an unguarded fallback scan would hit excludedWork first.
+      const service = yield* TextGeneration.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerProviderInstanceRegistry([
+              primaryInstance,
+              makeClaudeInstance(excludedWork),
+              makeClaudeInstance(personalPool),
+            ]),
+            TextGenerators.layer.pipe(
+              Layer.provide(
+                Layer.succeed(
+                  HttpClient.HttpClient,
+                  HttpClient.make(() => Effect.die("unexpected http request")),
+                ),
+              ),
+              Layer.provide(NodeServices.layer),
+              Layer.provide(NodeCrypto.layer),
+            ),
+            layerEmptySourceControlRegistry,
+            Layer.succeed(ProviderInstallationGate.ProviderInstallationGate, gate),
+          ).pipe(
+            Layer.provideMerge(
+              ServerSettings.layerTest({
+                providerInstances: {
+                  [unavailablePrimary]: { driver: codexDriver, enabled: true },
+                  [excludedWork]: { driver: claudeDriver, enabled: true, routingTier: "excluded" },
+                  [personalPool]: { driver: claudeDriver, enabled: true },
+                },
+                projectSettingsOverrides: {
+                  [silviaId]: {
+                    providerInstances: {
+                      [excludedWork]: { enabled: true },
+                      [personalPool]: { enabled: false },
+                    },
+                  },
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+
+      yield* service.generateThreadTitle({
+        cwd: "/tmp",
+        projectId: scribeId,
+        message: "Summarize Scribe recording",
+        modelSelection: { instanceId: unavailablePrimary, model: "gpt-5" },
+      });
+      expect(calls.at(-1)?.instanceId).toBe(personalPool);
+
+      yield* service.generateThreadTitle({
+        cwd: "/tmp",
+        message: "Global voice dictation post-processing",
+        modelSelection: { instanceId: unavailablePrimary, model: "gpt-5" },
+      });
+      expect(calls.at(-1)?.instanceId).toBe(personalPool);
+
+      yield* service.generateThreadTitle({
+        cwd: "/tmp",
+        projectId: silviaId,
+        message: "Summarize Silvia feature",
+        modelSelection: { instanceId: unavailablePrimary, model: "gpt-5" },
+      });
+      expect(calls.at(-1)?.instanceId).toBe(excludedWork);
+    }),
+);

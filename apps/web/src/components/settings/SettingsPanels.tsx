@@ -2793,6 +2793,7 @@ export function ThreadsSettingsPanel() {
               <div className="flex flex-wrap items-center justify-end gap-1.5">
                 <ProviderModelPicker
                   environmentId={environmentId}
+                  projectId={target?.projectId ?? null}
                   activeInstanceId={textGenInstanceId}
                   model={textGenModel}
                   lockedProvider={null}

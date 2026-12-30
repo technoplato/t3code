@@ -1,3 +1,4 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ModelCapabilities } from "@t3tools/contracts/model";
 import {
   DEFAULT_MODEL_ROUTING_SETTINGS,
@@ -12,6 +13,10 @@ import {
 } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
+import {
+  resolveProjectProviderInstanceEnabled,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
 import {
   antigravityWindowLimitsModel,
   normalizeUsageWindowAt,
@@ -340,6 +345,100 @@ export function isInstanceExcludedFromRouting(
   if (instanceConfig?.routingTier === "excluded") return true;
   if (isCustomHostedProviderInstance(instanceConfig, provider)) return true;
   return matchesExcludedInstancePatterns(instanceId, instanceConfig, provider, routingSettings);
+}
+
+/**
+ * Parses a comma- or newline-separated `excludedInstancePatterns` input into unique trimmed tokens.
+ */
+export function parseExcludedRoutingPatternsInput(raw: string): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const out: Array<string> = [];
+  for (const part of raw.split(/[\n,]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+/**
+ * Returns true when `projectId` explicitly opts into `instanceId` via per-project provider
+ * enablement (`providerInstances[instanceId].enabled === true`) or an explicit per-project
+ * model override (`defaultModelSelection` or optional text-generation overrides).
+ */
+export function isProjectOptedIntoProviderInstance(input: {
+  readonly settings: Pick<ServerSettings, "projectSettingsOverrides">;
+  readonly projectId: ProjectId | null | undefined;
+  readonly instanceId: ProviderInstanceId;
+  readonly includeTextGenerationSelections?: boolean;
+}): boolean {
+  if (!input.projectId) return false;
+  const overrides = input.settings.projectSettingsOverrides?.[input.projectId];
+  if (!overrides) return false;
+  if (overrides.providerInstances?.[input.instanceId]?.enabled === true) {
+    return true;
+  }
+  if (overrides.defaultModelSelection?.instanceId === input.instanceId) {
+    return true;
+  }
+  if (input.includeTextGenerationSelections === true) {
+    if (
+      overrides.textGenerationModelSelection?.instanceId === input.instanceId ||
+      overrides.sourceControlWriterModelSelection?.instanceId === input.instanceId ||
+      overrides.reviewGuideModelSelection?.instanceId === input.instanceId
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when a sticky, carried, or inherited model selection on `instanceId` may carry
+ * into `projectId`: the instance must be enabled on `projectId`, and any routing-excluded
+ * non-custom-hosted account (such as a work login) requires an explicit opt-in on `projectId`.
+ */
+export function isInstanceAllowedForProjectCarry(input: {
+  readonly instanceId: ProviderInstanceId;
+  readonly provider?: Pick<ServerProvider, "driver" | "displayName" | "auth"> | undefined;
+  readonly settings: Pick<
+    ServerSettings,
+    "providerInstances" | "projectSettingsOverrides" | "modelRouting"
+  >;
+  readonly projectId: ProjectId | null;
+}): boolean {
+  const normalizedSettings =
+    input.settings.providerInstances && input.settings.projectSettingsOverrides
+      ? input.settings
+      : {
+          ...input.settings,
+          providerInstances: input.settings.providerInstances ?? {},
+          projectSettingsOverrides: input.settings.projectSettingsOverrides ?? {},
+        };
+  if (
+    !resolveProjectProviderInstanceEnabled(normalizedSettings, input.projectId, input.instanceId)
+  ) {
+    return false;
+  }
+  const instanceConfig = normalizedSettings.providerInstances[input.instanceId];
+  const routing = normalizedSettings.modelRouting ?? DEFAULT_MODEL_ROUTING_SETTINGS;
+  const isAllowedCustomHosted =
+    isCustomHostedProviderInstance(instanceConfig, input.provider) &&
+    !matchesExcludedInstancePatterns(input.instanceId, instanceConfig, input.provider, routing);
+  if (isAllowedCustomHosted) {
+    return true;
+  }
+  if (isInstanceExcludedFromRouting(input.instanceId, instanceConfig, input.provider, routing)) {
+    return isProjectOptedIntoProviderInstance({
+      settings: normalizedSettings,
+      projectId: input.projectId,
+      instanceId: input.instanceId,
+    });
+  }
+  return true;
 }
 
 /**
@@ -1405,12 +1504,44 @@ export function upgradeModelSelectionToSota(input: {
   const provider = input.providers.find(
     (candidate) => candidate.instanceId === input.selection.instanceId,
   );
-  const driver =
-    provider?.driver ?? input.providerInstances[input.selection.instanceId]?.driver ?? null;
+  const instanceConfig = input.providerInstances[input.selection.instanceId];
+  const driver = provider?.driver ?? instanceConfig?.driver ?? null;
   if (!driver || !POOLED_ROUTING_DRIVERS.has(driver)) return null;
 
   const parsedCurrent = parseModelFamily(driver, input.selection.model);
   if (!parsedCurrent) return null;
+
+  // Never rewrite an excluded instance onto a personal pooled login; only upgrade within
+  // that exact excluded instance if its own snapshot advertises a newer model in the family.
+  if (
+    isInstanceExcludedFromRouting(
+      input.selection.instanceId,
+      instanceConfig,
+      provider,
+      input.routingSettings,
+    )
+  ) {
+    if (!input.routingSettings.enabledModelFamilies.includes(parsedCurrent.familyId)) {
+      return null;
+    }
+    if (!provider) return null;
+    let bestSlug: string | null = null;
+    let bestVersion = parsedCurrent.version;
+    for (const candidateModel of provider.models) {
+      const parsedCandidate = parseModelFamily(driver, candidateModel.slug);
+      if (!parsedCandidate || parsedCandidate.familyId !== parsedCurrent.familyId) continue;
+      if (compareVersionTuples(parsedCandidate.version, bestVersion) > 0) {
+        bestVersion = parsedCandidate.version;
+        bestSlug = candidateModel.slug;
+      }
+    }
+    if (!bestSlug) return null;
+    return {
+      ...input.selection,
+      instanceId: input.selection.instanceId,
+      model: bestSlug,
+    };
+  }
 
   const families = resolveSotaModelFamilies({
     providers: input.providers,

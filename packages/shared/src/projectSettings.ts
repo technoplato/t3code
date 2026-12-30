@@ -24,6 +24,7 @@ import {
   type T3ProjectFile,
 } from "@t3tools/contracts/t3ProjectFile";
 import { readCustomModelEntries } from "./model.ts";
+import { isProjectOptedIntoProviderInstance } from "./modelRouting.ts";
 import { isWindowsAbsolutePath, normalizeProjectPathForComparison } from "./path.ts";
 import { fallbackTextGenerationModelSelection } from "./serverSettings.ts";
 
@@ -200,7 +201,17 @@ function resolveProjectOverrides(
     const fallback = fallbackTextGenerationModelSelection(
       settings.providerInstances,
       (instanceId) => resolveProjectProviderInstanceEnabled(settings, projectId, instanceId),
-      { defaultModelSelection: effective.defaultModelSelection as ModelSelection | null },
+      {
+        defaultModelSelection: effective.defaultModelSelection as ModelSelection | null,
+        modelRouting: settings.modelRouting,
+        allowExcludedInstance: (instanceId) =>
+          isProjectOptedIntoProviderInstance({
+            settings,
+            projectId,
+            instanceId,
+            includeTextGenerationSelections: true,
+          }),
+      },
     );
     if (fallback !== null) effective.textGenerationModelSelection = fallback;
   }

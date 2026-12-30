@@ -9,9 +9,11 @@ import {
   readCodexSetupMode,
   resolveRemoteOperateAccess,
   selectedProjectIds,
+  supportsProviderRoutingTier,
   withCodexSetupMode,
   withProviderAccentColor,
   withProviderEnabled,
+  withProviderRoutingTier,
 } from "@t3tools/client-runtime/provider-instance-settings";
 import {
   applyProviderDraft,
@@ -32,7 +34,7 @@ import {
 import { providerPageStatus } from "@t3tools/client-runtime/provider-page-text";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import type { ProviderSecretSetting } from "@t3tools/client-runtime/provider-secret-forms";
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInstanceId, ProviderRoutingTier } from "@t3tools/contracts/providerInstance";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
@@ -56,6 +58,7 @@ import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { confirm, dismissKeyboard, showAlert } from "../../ui/uikit.ts";
 import {
   ActionRow,
+  ChoiceRow,
   FieldRow,
   Note,
   SettingsPage,
@@ -385,6 +388,33 @@ function ProviderDetail(props: {
       disabled={disabled}
       onApply={(next) => void saveNow(next)}
     />,
+    supportsProviderRoutingTier(instance.driver) ? (
+      <GroupedSection
+        key="routing-tier"
+        title={m(msg("Routing pool role"))}
+        footer={m(
+          msg(
+            "Controls whether unified routing treats this login as priority API credits, a subscription pool account, or excluded.",
+          ),
+        )}
+      >
+        {(["subscription", "credits", "excluded"] as const).map((tier: ProviderRoutingTier) => (
+          <ChoiceRow
+            key={tier}
+            title={
+              tier === "credits"
+                ? m(msg("API credits (priority)"))
+                : tier === "excluded"
+                  ? m(msg("Excluded from routing pool"))
+                  : m(msg("Subscription pool"))
+            }
+            selected={(instance.routingTier ?? "subscription") === tier}
+            disabled={disabled}
+            onPress={() => void saveNow(withProviderRoutingTier(instance, tier))}
+          />
+        ))}
+      </GroupedSection>
+    ) : null,
     provider?.nativeSessions?.canList === true ? (
       <GroupedSection key="sessions">
         <GroupedRow

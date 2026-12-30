@@ -185,6 +185,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
             <ProviderModelPicker
               environmentId={representative?.environmentId ?? null}
+              projectId={target?.projectId ?? null}
               activeInstanceId={selection.instanceId}
               model={selection.model}
               lockedProvider={null}
@@ -304,6 +305,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
             <ProviderModelPicker
               environmentId={representative?.environmentId ?? null}
+              projectId={target?.projectId ?? null}
               activeInstanceId={fallbackSelection.instanceId}
               model={fallbackSelection.model}
               lockedProvider={null}

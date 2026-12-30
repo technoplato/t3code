@@ -1,11 +1,15 @@
 import {
+  DEFAULT_EXCLUDED_ROUTING_PATTERNS,
   DEFAULT_MODEL_ROUTING_SETTINGS,
   type ModelRoutingActionInput,
   type ModelRoutingSettings,
   type ModelRoutingStatus,
   type ModelRoutingStrategy,
 } from "@t3tools/contracts/modelRouting";
-import { KNOWN_MODEL_FAMILIES } from "@t3tools/shared/modelRouting";
+import {
+  KNOWN_MODEL_FAMILIES,
+  parseExcludedRoutingPatternsInput,
+} from "@t3tools/shared/modelRouting";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
@@ -14,6 +18,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
+import { ListInputRow } from "../../components/ui/ListInputRow";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -52,6 +57,19 @@ export function ModelRoutingMobileSection(props: {
   });
   const [actionStatus, setActionStatus] = useState<ModelRoutingStatus | null>(null);
   const [busyAction, setBusyAction] = useState<ModelRoutingActionInput["action"] | null>(null);
+  const savedExcludedPatternsText = routing.excludedInstancePatterns.join(", ");
+  const [patternsDraft, setPatternsDraft] = useState<{
+    readonly over: string;
+    readonly text: string;
+  } | null>(null);
+  const excludedPatternsValue =
+    patternsDraft?.over === savedExcludedPatternsText
+      ? patternsDraft.text
+      : savedExcludedPatternsText;
+  const parsedDraftPatterns = parseExcludedRoutingPatternsInput(excludedPatternsValue);
+  const excludedPatternsDirty =
+    parsedDraftPatterns.length !== routing.excludedInstancePatterns.length ||
+    parsedDraftPatterns.some((entry, index) => entry !== routing.excludedInstancePatterns[index]);
 
   const status = actionStatus ?? statusQuery.data ?? null;
   const familyById = new Map(
@@ -78,6 +96,18 @@ export function ModelRoutingMobileSection(props: {
 
   const setStrategy = (strategy: ModelRoutingStrategy) => {
     patchRouting({ strategy });
+  };
+
+  const commitExcludedPatterns = (raw: string) => {
+    if (disabled) return;
+    const next = parseExcludedRoutingPatternsInput(raw);
+    setPatternsDraft(null);
+    const unchanged =
+      next.length === routing.excludedInstancePatterns.length &&
+      next.every((entry, index) => entry === routing.excludedInstancePatterns[index]);
+    if (!unchanged) {
+      patchRouting({ excludedInstancePatterns: [...next] });
+    }
   };
 
   const triggerAction = async (input: ModelRoutingActionInput) => {
@@ -207,6 +237,32 @@ export function ModelRoutingMobileSection(props: {
             })}
           </SettingsSection>
 
+          <SettingsSection
+            title={gt`Excluded accounts & credentials`}
+            footer={gt`Comma-separated account IDs or credential tokens never admitted into automatic routing pools (Claude IE stays excluded by default).`}
+          >
+            <ListInputRow
+              accessibilityLabel={gt`Excluded accounts and credentials`}
+              value={excludedPatternsValue}
+              placeholder={DEFAULT_EXCLUDED_ROUTING_PATTERNS.join(", ")}
+              keyboard="verbatim"
+              returnKeyType="done"
+              disabled={disabled}
+              onChangeText={(text) => setPatternsDraft({ over: savedExcludedPatternsText, text })}
+              onSubmit={commitExcludedPatterns}
+              onEndEditing={commitExcludedPatterns}
+            />
+            {excludedPatternsDirty ? (
+              <View className="border-t border-border-subtle">
+                <ListActionRow
+                  label={gt`Save excluded accounts`}
+                  disabled={disabled}
+                  onPress={() => commitExcludedPatterns(excludedPatternsValue)}
+                />
+              </View>
+            ) : null}
+          </SettingsSection>
+
           <SettingsSection title={gt`Routing pool actions`}>
             <ListActionRow
               label={gt`Scan local API credit lanes`}
@@ -239,20 +295,23 @@ export function ModelRoutingMobileSection(props: {
                 {status.members.map((member) => {
                   const resetIn = formatResetCountdown(member.weeklyResetsAt);
                   const cooldownIn = formatResetCountdown(member.cooldownUntil);
-                  const detail = cooldownIn
-                    ? gt`Cooldown ${{ time: cooldownIn }}`
-                    : member.tier === "credits"
-                      ? member.ready
-                        ? gt`API credits`
-                        : gt`Spent`
-                      : member.tier === "excluded"
-                        ? gt`Excluded`
-                        : [
-                            member.remainingPercent !== null ? `${member.remainingPercent}%` : null,
-                            resetIn ? gt`resets ${{ time: resetIn }}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ") || gt`Subscription`;
+                  let detail: string;
+                  if (cooldownIn) {
+                    detail = gt`Cooldown ${{ time: cooldownIn }}`;
+                  } else if (member.tier === "credits") {
+                    detail = member.ready ? gt`API credits` : gt`Spent`;
+                  } else if (member.tier === "excluded") {
+                    detail = gt`Excluded`;
+                  } else {
+                    const parts: string[] = [];
+                    if (member.remainingPercent !== null) {
+                      parts.push(`${member.remainingPercent}%`);
+                    }
+                    if (resetIn) {
+                      parts.push(gt`resets ${{ time: resetIn }}`);
+                    }
+                    detail = parts.length > 0 ? parts.join(" · ") : gt`Subscription`;
+                  }
                   return (
                     <View
                       key={member.instanceId}

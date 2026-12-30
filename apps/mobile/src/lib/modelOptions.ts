@@ -18,8 +18,18 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig as T3ServerConfig } from "@t3tools/contracts/server";
-import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
+import {
+  resolveProjectProviderInstanceEnabled,
+  resolveReportedProviderEnabled,
+} from "@t3tools/contracts/settings";
 import { normalizeSelectionOptions } from "@t3tools/shared/model";
+import {
+  isCustomHostedProviderInstance,
+  isInstanceAllowedForProjectCarry,
+  isInstanceExcludedFromRouting,
+  isProjectOptedIntoProviderInstance,
+  matchesExcludedInstancePatterns,
+} from "@t3tools/shared/modelRouting";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
@@ -137,7 +147,13 @@ function isDisabledForProject(
   if (isProjectDisabledOverride(config, instanceId, projectId)) {
     return true;
   }
-  return provider !== undefined && !isProviderEnabledForProject(config, provider, projectId);
+  if (provider !== undefined) {
+    return !isProviderEnabledForProject(config, provider, projectId);
+  }
+  if (config?.settings && Object.hasOwn(config.settings.providerInstances, instanceId)) {
+    return !resolveProjectProviderInstanceEnabled(config.settings, projectId, instanceId);
+  }
+  return false;
 }
 
 function selectionDriver(
@@ -290,8 +306,21 @@ export function resolveSelectableModelSelection(
   ) {
     return null;
   }
+  if (
+    config.settings &&
+    !isInstanceAllowedForProjectCarry({
+      instanceId: selection.instanceId,
+      provider,
+      settings: config.settings,
+      projectId,
+    })
+  ) {
+    return null;
+  }
   if (driver === "antigravity") {
-    return isProjectDisabledOverride(config, selection.instanceId, projectId) ? null : selection;
+    return isDisabledForProject(config, provider, selection.instanceId, projectId)
+      ? null
+      : selection;
   }
   return provider &&
     isProviderEnabledForProject(config, provider, projectId) &&
@@ -313,6 +342,37 @@ export function resolveDefaultableModelSelection(
   const provider = config.providers.find((candidate) => candidate.instanceId === usable.instanceId);
   const model = provider?.models.find((candidate) => candidate.slug === usable.model);
   return provider?.driver !== "antigravity" && model?.isLegacy === true ? null : usable;
+}
+
+/**
+ * Resolves a project's effective `defaultModelSelection`. When the project explicitly pins an
+ * allowed provider that is not yet signed in, keeps that pin instead of leaking another project's
+ * sticky personal selection.
+ */
+export function resolvePinnedProjectDefaultModelSelection(
+  config: T3ServerConfig | null | undefined,
+  selection: ModelSelection | null,
+  isProjectOverride: boolean,
+  projectId: ProjectId | null,
+): ModelSelection | null {
+  const usable = resolveDefaultableModelSelection(config, selection, projectId);
+  if (usable !== null || selection === null || !isProjectOverride) {
+    return usable;
+  }
+  if (!config?.settings) {
+    return selection;
+  }
+  const provider = config.providers.find(
+    (candidate) => candidate.instanceId === selection.instanceId,
+  );
+  return isInstanceAllowedForProjectCarry({
+    instanceId: selection.instanceId,
+    provider,
+    settings: config.settings,
+    projectId,
+  })
+    ? selection
+    : null;
 }
 
 export function resolveNewTaskModelSelection(input: {
@@ -450,6 +510,22 @@ function computeModelOptions(
       (provider.driver === "antigravity" && provider.availability === "unavailable")
     ) {
       continue;
+    }
+    if (config?.settings?.modelRouting?.enabled) {
+      const instanceConfig = config.settings.providerInstances[provider.instanceId];
+      const routing = config.settings.modelRouting;
+      const excludedAndUnopted =
+        isInstanceExcludedFromRouting(provider.instanceId, instanceConfig, provider, routing) &&
+        !(
+          isCustomHostedProviderInstance(instanceConfig, provider) &&
+          !matchesExcludedInstancePatterns(provider.instanceId, instanceConfig, provider, routing)
+        ) &&
+        !isProjectOptedIntoProviderInstance({
+          settings: config.settings,
+          projectId,
+          instanceId: provider.instanceId,
+        });
+      if (excludedAndUnopted) continue;
     }
 
     const providerLabel = resolveProviderInstanceDisplayName(provider);
@@ -660,7 +736,8 @@ export function buildUnifiedMobileProviderGroups(input: {
         input.fallbackModelSelection !== null &&
         input.fallbackModelSelection.model === entry.slug &&
         (entry.pooled
-          ? (config.providers.find(
+          ? catalog.pooledInstanceIds.has(input.fallbackModelSelection.instanceId) &&
+            (config.providers.find(
               (candidate) => candidate.instanceId === input.fallbackModelSelection!.instanceId,
             )?.driver ??
               config.settings.providerInstances[input.fallbackModelSelection.instanceId]

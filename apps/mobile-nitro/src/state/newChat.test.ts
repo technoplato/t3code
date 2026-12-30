@@ -108,6 +108,7 @@ vi.mock("./threads.ts", () => ({
 import * as drafts from "./composerDrafts.ts";
 import {
   beginNewChatFromPullRequest,
+  defaultNewThreadModel,
   moveUnsentNewChats,
   newChatDraftAtom,
   newChatSent,
@@ -325,4 +326,75 @@ it("starts a new chat on the model and options the last one was sent with", asyn
   await send({ threadId: "unpicked" });
   expect(enqueueNewChat.mock.calls[0]?.[0].modelSelection).toEqual(lastUsed);
   expect(enqueueNewChat.mock.calls[1]?.[0].modelSelection).toEqual(lastUsed);
+});
+
+it("pins Silvia new chats to its excluded work provider and never leaks work sticky models into Scribe", () => {
+  const silviaId = ProjectId.make("silvia");
+  const scribeId = ProjectId.make("scribe");
+  const personalId = "antigravity_sl";
+  const workId = "antigravity_ie";
+  const makeConfig = (workAuthStatus: "authenticated" | "unauthenticated") =>
+    ({
+      providers: [
+        {
+          instanceId: personalId,
+          driver: "antigravity",
+          displayName: "antigravity-sl",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [{ slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false }],
+        },
+        {
+          instanceId: workId,
+          driver: "antigravity",
+          displayName: "antigravity-ie",
+          enabled: true,
+          installed: true,
+          auth: { status: workAuthStatus },
+          models: [{ slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false }],
+        },
+      ],
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [personalId]: { driver: "antigravity", enabled: true },
+          [workId]: { driver: "antigravity", enabled: false, routingTier: "excluded" },
+        },
+        projectSettingsOverrides: {
+          [silviaId]: {
+            providerInstances: { [workId]: { enabled: true } },
+            defaultModelSelection: { instanceId: workId, model: "gemini-4-neon" },
+          },
+        },
+        providerModelPreferences: {},
+      },
+    }) as unknown as NonNullable<Parameters<typeof defaultNewThreadModel>[0]>;
+
+  const silviaProject = { id: silviaId } as Parameters<typeof defaultNewThreadModel>[1];
+  const scribeProject = { id: scribeId } as Parameters<typeof defaultNewThreadModel>[1];
+
+  // After chatting in Scribe (lastUsed = personalId), Silvia new chats select workId.
+  expect(
+    defaultNewThreadModel(makeConfig("authenticated"), silviaProject, {
+      instanceId: personalId,
+      model: "gemini-4-neon",
+    } as Parameters<typeof defaultNewThreadModel>[2]),
+  ).toEqual({ instanceId: workId, model: "gemini-4-neon" });
+
+  // After chatting in Silvia (lastUsed = workId), Scribe new chats never carry workId.
+  expect(
+    defaultNewThreadModel(makeConfig("authenticated"), scribeProject, {
+      instanceId: workId,
+      model: "gemini-4-neon",
+    } as Parameters<typeof defaultNewThreadModel>[2]),
+  ).toEqual({ instanceId: personalId, model: "gemini-4-neon" });
+
+  // Before one-time Google sign-in on workId, Silvia keeps its pinned workId instead of crashing or failing over onto personal accounts.
+  expect(
+    defaultNewThreadModel(makeConfig("unauthenticated"), silviaProject, {
+      instanceId: personalId,
+      model: "gemini-4-neon",
+    } as Parameters<typeof defaultNewThreadModel>[2]),
+  ).toEqual({ instanceId: workId, model: "gemini-4-neon" });
 });

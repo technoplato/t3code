@@ -346,6 +346,52 @@ describe("mobile model options", () => {
 
       expect(buildModelOptions(configWith(settings), null, undefined, projectId)).toEqual([]);
     });
+
+    it("isolates device-disabled or excluded work Antigravity logins to opted-in projects only", () => {
+      const silviaId = ProjectId.make("silvia");
+      const scribeId = ProjectId.make("scribe");
+      const workAgy = ProviderInstanceId.make("antigravity_ie");
+      const settings: ServerSettings = {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [workAgy]: {
+            driver: ProviderDriverKind.make("antigravity"),
+            routingTier: "excluded",
+            enabled: false,
+          },
+        },
+        projectSettingsOverrides: {
+          [silviaId]: {
+            providerInstances: { [workAgy]: { enabled: true } },
+            defaultModelSelection: { instanceId: workAgy, model: "gemini-4-neon" },
+          },
+        },
+      };
+      const config = {
+        providers: [
+          {
+            instanceId: workAgy,
+            driver: "antigravity",
+            displayName: "antigravity-ie",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            models: [
+              { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null },
+            ],
+          },
+        ],
+        settings,
+      } as unknown as ServerConfig;
+      const workSelection = { instanceId: workAgy, model: "gemini-4-neon" };
+
+      expect(resolveDefaultableModelSelection(config, workSelection, silviaId)).toEqual(
+        workSelection,
+      );
+      expect(resolveDefaultableModelSelection(config, workSelection, scribeId)).toBeNull();
+      expect(resolveDefaultableModelSelection(config, workSelection, null)).toBeNull();
+      expect(resolveSelectableModelSelection(config, workSelection, scribeId)).toBeNull();
+    });
   });
 });
 

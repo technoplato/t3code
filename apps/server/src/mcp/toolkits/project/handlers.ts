@@ -42,6 +42,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
 import { replaceHiddenModel } from "@t3tools/shared/listedModels";
+import { isInstanceAllowedForProjectCarry } from "@t3tools/shared/modelRouting";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
   resolveProjectFileBackedSetting,
@@ -443,16 +444,18 @@ const launchesThread = McpToolAccess.startsThreads(
       } else {
         workspaceStrategy = input.workspaceStrategy;
       }
-      const projectSettings =
+      const rawServerSettings =
         replaying || project === undefined
           ? undefined
           : yield* ServerSettings.ServerSettingsService.pipe(
               Effect.flatMap((settings) => settings.getSettings),
               Effect.mapError(unavailable),
-              Effect.map(
-                (settings) => resolveProjectSettings(settings, projectId, project).settings,
-              ),
             );
+      const resolvedProjectSettings =
+        rawServerSettings === undefined || project === undefined
+          ? undefined
+          : resolveProjectSettings(rawServerSettings, projectId, project);
+      const projectSettings = resolvedProjectSettings?.settings;
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
         const requestedSelection = input.modelSelection;
@@ -556,10 +559,26 @@ const launchesThread = McpToolAccess.startsThreads(
               }),
           ),
         );
-      // A caller outside a thread has nothing to inherit, so it starts with the
-      // project's effective defaults, as the composer does. Its mode stays
-      // within the ceiling it was approved with.
-      const projectDefaults = caller === undefined ? projectSettings : undefined;
+      // A caller outside a thread (or in a different project whose model may not cross into
+      // this project, or where this project pins its own default model) starts with the
+      // project's effective defaults, as the composer does.
+      const inheritedCallerModelSelection =
+        caller === undefined
+          ? undefined
+          : caller.projectId === projectId
+            ? caller.modelSelection
+            : resolvedProjectSettings?.sources.defaultModelSelection === "project"
+              ? undefined
+              : rawServerSettings !== undefined &&
+                  !isInstanceAllowedForProjectCarry({
+                    instanceId: caller.modelSelection.instanceId,
+                    settings: rawServerSettings,
+                    projectId,
+                  })
+                ? undefined
+                : caller.modelSelection;
+      const projectDefaults =
+        inheritedCallerModelSelection === undefined ? projectSettings : undefined;
       const models = projectDefaults && {
         settings: projectDefaults,
         providers: yield* ProviderRegistry.ProviderRegistry.pipe(
@@ -569,7 +588,7 @@ const launchesThread = McpToolAccess.startsThreads(
       const modelSelection =
         launchedModel ??
         validatedModelSelection ??
-        caller?.modelSelection ??
+        inheritedCallerModelSelection ??
         (models
           ? resolveNewThreadModelSelection({
               defaultSelection: replaceHiddenModel(

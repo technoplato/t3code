@@ -4,6 +4,7 @@ import {
   type ManagedPolicySummary,
 } from "@t3tools/contracts/managedPolicy";
 import { ANTIGRAVITY_DEFAULT_MODEL, type ModelCapabilities } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   DEFAULT_MODEL_ROUTING_SETTINGS,
   type ModelRoutingSettings,
@@ -14,7 +15,7 @@ import {
   type ProviderInstanceId,
 } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import {
   resolveProjectProviderInstanceEnabled,
   type ServerSettings,
@@ -24,6 +25,7 @@ import {
   isCreditLaneReady,
   isCustomHostedProviderInstance,
   isInstanceExcludedFromRouting,
+  isProjectOptedIntoProviderInstance,
   isProviderInstanceUsableForRouting,
   matchesExcludedInstancePatterns,
   mergePooledModelCapabilities,
@@ -252,6 +254,11 @@ export function buildUnifiedModelCatalog(input: {
       pooledProviders.push(provider);
       pooledInstanceIds.add(provider.instanceId);
     } else if (
+      isProjectOptedIntoProviderInstance({
+        settings: input.settings,
+        projectId: input.projectId,
+        instanceId: provider.instanceId,
+      }) ||
       (isCustomHostedProviderInstance(instanceConfig, provider) &&
         !matchesExcludedInstancePatterns(provider.instanceId, instanceConfig, provider, routing)) ||
       !isInstanceExcludedFromRouting(provider.instanceId, instanceConfig, provider, routing)
@@ -531,15 +538,21 @@ export function buildUnifiedModelCatalog(input: {
     }
   }
 
-  // Also show any other authenticated non-pooled providers (Codex, Cursor, custom endpoints, etc.).
+  // Also show any other authenticated non-pooled providers (Codex, Cursor, custom endpoints, or project-opted-in work accounts).
   for (const provider of standaloneProviders) {
     if (input.lockedProvider && input.lockedProvider !== provider.driver) continue;
+    const instanceConfig = input.settings.providerInstances[provider.instanceId];
     const preferences = input.settings.providerModelPreferences?.[provider.instanceId];
     const hidden = new Set(preferences?.hiddenModels ?? []);
-    const groupLabel = provider.displayName?.trim() || unifiedGroupLabelForDriver(provider.driver);
+    const groupLabel = resolveProviderInstanceDisplayName({
+      instanceId: provider.instanceId,
+      driver: provider.driver,
+      displayName: provider.displayName ?? instanceConfig?.displayName,
+    });
     const groupKey = `standalone:${provider.instanceId}`;
     const groupModels: Array<UnifiedModelEntry> = [];
     for (const model of provider.models) {
+      if (provider.driver === "antigravity" && model.slug === ANTIGRAVITY_DEFAULT_MODEL) continue;
       if (!model.isCustom && hidden.has(model.slug)) continue;
       const quota = evaluateRoutingQuota(provider, model.slug, input.nowMs);
       const shortName = resolveModelShortName(
@@ -582,7 +595,6 @@ export function buildUnifiedModelCatalog(input: {
       allModels.push(item);
     }
     if (groupModels.length > 0) {
-      const instanceConfig = input.settings.providerInstances[provider.instanceId];
       const isCustomHosted = isCustomHostedProviderInstance(instanceConfig, provider);
       const accentColor = normalizeProviderAccentColor(
         provider.accentColor ?? instanceConfig?.accentColor,
@@ -626,4 +638,38 @@ export function buildUnifiedModelCatalog(input: {
     models: allModels,
     pooledInstanceIds,
   };
+}
+
+/**
+ * Formats a configured model selection (`defaultModelSelection`, etc.) as `<Provider> · <Model>`,
+ * showing the unified pool group label for pooled instances and the individual instance display
+ * name for standalone or excluded accounts.
+ */
+export function formatConfiguredModelSummary(
+  config: Pick<ServerConfig, "providers" | "settings">,
+  selection: ModelSelection,
+): string {
+  const provider = config.providers.find((entry) => entry.instanceId === selection.instanceId);
+  const modelName =
+    provider?.models.find(
+      (entry) => entry.slug === selection.model || entry.aliases?.includes(selection.model),
+    )?.name ?? selection.model;
+  const instanceConfig = config.settings.providerInstances[selection.instanceId];
+  const driver = provider?.driver ?? instanceConfig?.driver;
+  const pooled = isPooledRoutingInstance({
+    instanceId: selection.instanceId,
+    provider,
+    settings: config.settings,
+  });
+  const providerLabel =
+    pooled && driver
+      ? unifiedGroupLabelForDriver(driver)
+      : provider
+        ? resolveProviderInstanceDisplayName({
+            instanceId: provider.instanceId,
+            driver: provider.driver,
+            displayName: provider.displayName ?? instanceConfig?.displayName,
+          })
+        : (instanceConfig?.displayName ?? selection.instanceId);
+  return `${providerLabel} · ${modelName}`;
 }

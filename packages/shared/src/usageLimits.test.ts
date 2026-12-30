@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -167,6 +167,75 @@ describe("new thread model fallback", () => {
         now,
       ),
     ).toEqual(exhausted);
+  });
+  it("never fails over between personal and excluded company logins across projects", () => {
+    const silviaId = ProjectId.make("silvia");
+    const scribeId = ProjectId.make("scribe");
+    const agyDriver = ProviderDriverKind.make("antigravity");
+    const workId = ProviderInstanceId.make("antigravity_ie");
+    const personalId = ProviderInstanceId.make("antigravity_sl");
+    const exhaustedWork = provider({
+      instanceId: workId,
+      driver: agyDriver,
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        windows: [{ ...window, id: "gemini-5h", usedPercent: 100 }],
+      },
+    });
+    const readyPersonal = provider({
+      instanceId: personalId,
+      driver: agyDriver,
+      usageLimits: { checkedAt: available.checkedAt, windows: [] },
+    });
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [workId]: { driver: agyDriver, enabled: true, routingTier: "excluded" as const },
+        [personalId]: { driver: agyDriver, enabled: true },
+      },
+      projectSettingsOverrides: {
+        [silviaId]: {
+          providerInstances: { [workId]: { enabled: true } },
+          defaultModelSelection: { instanceId: workId, model: "gemini-4-neon" },
+        },
+      },
+    };
+    // Exhausted Silvia company login must stay pinned rather than falling back to personal login.
+    expect(
+      resolveNewThreadModelSelection({
+        defaultSelection: { instanceId: workId, model: "gemini-4-neon" },
+        fallbackSelection: { instanceId: personalId, model: "gemini-4-neon" },
+        providers: [exhaustedWork, readyPersonal],
+        settings,
+        projectId: silviaId,
+        now,
+      }).selection,
+    ).toEqual({ instanceId: workId, model: "gemini-4-neon" });
+
+    // Exhausted personal login in Scribe must never fall back onto an excluded company login.
+    const exhaustedPersonal = provider({
+      instanceId: personalId,
+      driver: agyDriver,
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        windows: [{ ...window, id: "gemini-5h", usedPercent: 100 }],
+      },
+    });
+    const readyWork = provider({
+      instanceId: workId,
+      driver: agyDriver,
+      usageLimits: { checkedAt: available.checkedAt, windows: [] },
+    });
+    expect(
+      resolveNewThreadModelSelection({
+        defaultSelection: { instanceId: personalId, model: "gemini-4-neon" },
+        fallbackSelection: { instanceId: workId, model: "gemini-4-neon" },
+        providers: [exhaustedPersonal, readyWork],
+        settings,
+        projectId: scribeId,
+        now,
+      }).selection,
+    ).toEqual({ instanceId: personalId, model: "gemini-4-neon" });
   });
   it.each([
     ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false, undefined, undefined],

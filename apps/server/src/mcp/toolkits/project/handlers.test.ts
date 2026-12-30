@@ -19,6 +19,7 @@ import type {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -63,6 +64,8 @@ const clientLaunchHarness = (input: {
   readonly providers?: readonly ServerProvider[];
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
+  readonly providerInstances?: ServerSettings["providerInstances"];
+  readonly projectProviderInstances?: Record<string, { readonly enabled: boolean }>;
   /** The environment's default model, for a project without its own, turned off in the model list. */
   readonly hiddenEnvironmentModel?: ModelSelection;
   readonly defaultAutoPull?: boolean;
@@ -119,12 +122,22 @@ const clientLaunchHarness = (input: {
       ...(input.defaultThreadEnvMode === undefined
         ? {}
         : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
-      ...(input.overrideModel === undefined
+      ...(input.providerInstances === undefined
+        ? {}
+        : { providerInstances: input.providerInstances }),
+      ...(input.overrideModel === undefined && input.projectProviderInstances === undefined
         ? {}
         : {
             projectSettingsFolded: true,
             projectSettingsOverrides: {
-              [projectId]: { defaultModelSelection: input.overrideModel },
+              [projectId]: {
+                ...(input.overrideModel === undefined
+                  ? {}
+                  : { defaultModelSelection: input.overrideModel }),
+                ...(input.projectProviderInstances === undefined
+                  ? {}
+                  : { providerInstances: input.projectProviderInstances }),
+              },
             },
           }),
     },
@@ -1373,7 +1386,7 @@ it.effect(
             captainKind: "chief",
             message: "Route voice asks",
           });
-          expect(res.at(-1)?.isFailure).toBe(false);
+          expect(res.at(-1)).toMatchObject({ isFailure: false });
         }),
       );
       expect(outsideLaunched).toHaveLength(1);
@@ -1407,5 +1420,90 @@ it.effect(
         }),
       );
       expect(inThreadLaunched).toHaveLength(0);
+    }),
+);
+
+it.effect(
+  "cross-project t3_thread_launch uses the target project's explicit defaultModelSelection instead of carrying the caller thread's personal model",
+  () =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const personalId = ProviderInstanceId.make("antigravity_sl");
+      const workId = ProviderInstanceId.make("antigravity_ie");
+      const agyDriver = ProviderDriverKind.make("antigravity");
+      const caller = {
+        ...liveThreadShell(ThreadId.make("thread:scribe-captain"), {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        }),
+        projectId: ProjectId.make("project:scribe"),
+        providerInstanceId: personalId,
+        modelSelection: { instanceId: personalId, model: "gemini-4-neon" },
+      };
+      const providers: readonly ServerProvider[] = [
+        {
+          instanceId: personalId,
+          driver: agyDriver,
+          displayName: "antigravity-sl",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          version: "1.0.0",
+          checkedAt: "2026-01-01T00:00:00.000Z",
+          models: [
+            { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+        {
+          instanceId: workId,
+          driver: agyDriver,
+          displayName: "antigravity-ie",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          version: "1.0.0",
+          checkedAt: "2026-01-01T00:00:00.000Z",
+          models: [
+            { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+      ];
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { projectId, call } = yield* clientLaunchHarness({
+            runtimeModeCeiling: "full-access",
+            callerThread: caller,
+            providers,
+            providerInstances: {
+              [personalId]: { driver: agyDriver, enabled: true },
+              [workId]: { driver: agyDriver, enabled: false, routingTier: "excluded" },
+            },
+            projectProviderInstances: {
+              [workId]: { enabled: true },
+            },
+            overrideModel: { instanceId: workId, model: "gemini-4-neon" },
+            launched,
+          });
+          const res = yield* call("t3_thread_launch", {
+            projectId,
+            title: "Silvia task",
+            message: "Implement Silvia UI",
+          });
+          expect(res.at(-1)?.isFailure, JSON.stringify(res.at(-1)?.result)).toBe(false);
+        }),
+      );
+
+      expect(launched).toHaveLength(1);
+      expect(launched[0]?.modelSelection).toEqual({
+        instanceId: workId,
+        model: "gemini-4-neon",
+      });
     }),
 );

@@ -36,6 +36,7 @@ import {
   groupByProvider,
   resolveDefaultableModelSelection,
   resolveNewTaskModelSelection,
+  resolvePinnedProjectDefaultModelSelection,
   resolveSelectableModelSelection,
   serverConfigForCwd,
 } from "../../lib/modelOptions";
@@ -451,9 +452,10 @@ export function NewTaskFlowProvider(
     selectedProjectDraft.modelSelection ?? null,
     selectedProject?.id ?? null,
   );
-  const projectDefaultModelSelection = resolveDefaultableModelSelection(
+  const projectDefaultModelSelection = resolvePinnedProjectDefaultModelSelection(
     selectedEnvironmentServerConfig,
     projectSettings.settings.defaultModelSelection,
+    projectSettings.sources.defaultModelSelection === "project",
     selectedProject?.id ?? null,
   );
   const stickyModelSelection = resolveDefaultableModelSelection(

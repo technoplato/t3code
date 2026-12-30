@@ -1,8 +1,11 @@
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildModelOptions, groupByProvider } from "./modelOptions.ts";
+import { buildModelOptions, findModelOption, groupByProvider } from "./modelOptions.ts";
 
 const makeConfig = (hiddenModels: ReadonlyArray<string>) =>
   ({
@@ -90,5 +93,62 @@ describe("buildModelOptions", () => {
       ["acpRegistry_devin", iconUrl],
       ["codex", null],
     ]);
+  });
+
+  it("shows Silvia's excluded work provider as standalone inside Silvia and hides/blocks it in Scribe", () => {
+    const silviaId = ProjectId.make("silvia");
+    const scribeId = ProjectId.make("scribe");
+    const agyDriver = ProviderDriverKind.make("antigravity");
+    const personalId = ProviderInstanceId.make("antigravity_sl");
+    const workId = ProviderInstanceId.make("antigravity_ie");
+    const config = {
+      providers: [
+        {
+          instanceId: personalId,
+          driver: agyDriver,
+          displayName: "antigravity-sl",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [{ slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false }],
+        },
+        {
+          instanceId: workId,
+          driver: agyDriver,
+          displayName: "antigravity-ie",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [{ slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false }],
+        },
+      ],
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [personalId]: { driver: agyDriver, enabled: true },
+          [workId]: { driver: agyDriver, enabled: false, routingTier: "excluded" },
+        },
+        projectSettingsOverrides: {
+          [silviaId]: {
+            providerInstances: { [workId]: { enabled: true } },
+            defaultModelSelection: { instanceId: workId, model: "gemini-4-neon" },
+          },
+        },
+        providerModelPreferences: {},
+      },
+    } as unknown as ServerConfig;
+
+    const silviaOptions = buildModelOptions(config, null, silviaId);
+    expect(
+      findModelOption(config, silviaOptions, { instanceId: workId, model: "gemini-4-neon" })
+        ?.selection.instanceId,
+    ).toBe(workId);
+
+    // Chatting in Silvia (lastUsed = workId) then opening Scribe never matches personal Google.
+    const scribeOptions = buildModelOptions(config, null, scribeId);
+    expect(scribeOptions.some((o) => o.selection.instanceId === workId)).toBe(false);
+    expect(
+      findModelOption(config, scribeOptions, { instanceId: workId, model: "gemini-4-neon" }),
+    ).toBeNull();
   });
 });

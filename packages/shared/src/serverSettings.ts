@@ -5,6 +5,10 @@ import {
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
 } from "@t3tools/contracts/model";
+import {
+  DEFAULT_MODEL_ROUTING_SETTINGS,
+  type ModelRoutingSettings,
+} from "@t3tools/contracts/modelRouting";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   defaultInstanceIdForDriver,
@@ -41,6 +45,7 @@ import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
 import { fromLenientJson } from "./schemaJson.ts";
 import { createModelSelection, readCustomModelEntries } from "./model.ts";
+import { isInstanceExcludedFromRouting } from "./modelRouting.ts";
 import {
   getBackgroundActivityBaseProfile,
   normalizeBackgroundActivitySettings,
@@ -84,9 +89,17 @@ const TEXT_GENERATION_FALLBACK_DRIVERS = [
 export function fallbackTextGenerationModelSelection(
   providerInstances: ServerSettings["providerInstances"],
   isEnabled: (instanceId: ProviderInstanceId, driver: ProviderDriverKind, model: string) => boolean,
-  options?: { readonly defaultModelSelection?: ModelSelection | null },
+  options?: {
+    readonly defaultModelSelection?: ModelSelection | null;
+    readonly modelRouting?: Pick<ModelRoutingSettings, "excludedInstancePatterns">;
+    readonly providers?: ReadonlyArray<
+      Pick<ServerProvider, "instanceId" | "driver" | "displayName" | "auth">
+    >;
+    readonly allowExcludedInstance?: (instanceId: ProviderInstanceId) => boolean;
+  },
 ): ModelSelection | null {
   const threadDefault = options?.defaultModelSelection;
+  const routingSettings = options?.modelRouting ?? DEFAULT_MODEL_ROUTING_SETTINGS;
   // The thread default's custom model wins on its instance; the driver default still serves when that model is unusable.
   const selectionsFor = (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => {
     const instance = providerInstances[instanceId];
@@ -111,6 +124,16 @@ export function fallbackTextGenerationModelSelection(
     ),
   ];
   for (const [instanceId, driver] of candidates) {
+    const instance = providerInstances[instanceId];
+    const providerSnapshot = options?.providers?.find(
+      (candidate) => candidate.instanceId === instanceId,
+    );
+    if (
+      isInstanceExcludedFromRouting(instanceId, instance, providerSnapshot, routingSettings) &&
+      options?.allowExcludedInstance?.(instanceId) !== true
+    ) {
+      continue;
+    }
     for (const selection of selectionsFor(instanceId, driver)) {
       if (isEnabled(instanceId, driver, selection.model)) return selection;
     }
