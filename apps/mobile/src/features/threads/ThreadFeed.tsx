@@ -5332,6 +5332,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     onIsAtEndChange,
     emitTraversalMetrics,
   });
+  const reportingMetricsRef = useRef(false);
   const clearFollowStallTimer = () => {
     if (followStallTimer.current !== null) {
       clearTimeout(followStallTimer.current);
@@ -5339,8 +5340,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
   };
   const reportMetrics = (ready: boolean) => {
+    if (reportingMetricsRef.current) return;
     const state = listRef.current?.getState();
     if (!state) return;
+    reportingMetricsRef.current = true;
     // A feed opening at a linked message or remembered position stays hidden until that jump
     // lands, not at the end it starts from; the jump reveals it.
     if (
@@ -5361,30 +5364,29 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       clearFollowStallTimer();
       onIsAtEndChange?.(true);
       emitTraversalMetrics(true);
-      return;
-    }
-    if (endState === "away") {
+    } else if (endState === "away") {
       clearFollowStallTimer();
       onIsAtEndChange?.(false);
       emitTraversalMetrics(false);
-      return;
+    } else {
+      emitTraversalMetrics(true);
+      // Offset 0 before initial positioning and 1-frame streaming gaps catch up immediately;
+      // if end following stays stalled off the end (e.g. expanded thoughts or tool calls),
+      // reveal the jump-to-bottom and message-step buttons after the settle window.
+      if (followStallTimer.current === null) {
+        const scheduledThreadKey = feedThreadKey;
+        followStallTimer.current = setTimeout(() => {
+          followStallTimer.current = null;
+          const current = metricsStateRef.current;
+          if (current.feedThreadKey !== scheduledThreadKey || current.settling) return;
+          const latest = listRef.current?.getState();
+          if (!latest || latest.isAtEnd) return;
+          current.onIsAtEndChange?.(false);
+          current.emitTraversalMetrics(false);
+        }, THREAD_FEED_FOLLOW_STALL_DEBOUNCE_MS);
+      }
     }
-    emitTraversalMetrics(true);
-    // Offset 0 before initial positioning and 1-frame streaming gaps catch up immediately;
-    // if end following stays stalled off the end (e.g. expanded thoughts or tool calls),
-    // reveal the jump-to-bottom and message-step buttons after the settle window.
-    if (followStallTimer.current === null) {
-      const scheduledThreadKey = feedThreadKey;
-      followStallTimer.current = setTimeout(() => {
-        followStallTimer.current = null;
-        const current = metricsStateRef.current;
-        if (current.feedThreadKey !== scheduledThreadKey || current.settling) return;
-        const latest = listRef.current?.getState();
-        if (!latest || latest.isAtEnd) return;
-        current.onIsAtEndChange?.(false);
-        current.emitTraversalMetrics(false);
-      }, THREAD_FEED_FOLLOW_STALL_DEBOUNCE_MS);
-    }
+    reportingMetricsRef.current = false;
   };
   const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
   const historyAutoLoadRef = useRef<ThreadHistoryAutoLoadState>(
@@ -5396,45 +5398,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const keyboardDismissDragOriginRef = useRef<number | null>(null);
   const reflowScrollPendingRef = useRef(false);
   const reflowSettleFrameRef = useRef<number | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the list's end state to report it to the parent
-  useLayoutEffect(() => {
-    if (
-      metricsStateRef.current.feedThreadKey !== feedThreadKey &&
-      followStallTimer.current !== null
-    ) {
-      clearTimeout(followStallTimer.current);
-      followStallTimer.current = null;
-    }
-    metricsStateRef.current = {
-      settling,
-      feedThreadKey,
-      onIsAtEndChange,
-      emitTraversalMetrics,
-    };
-    if (showingUnavailablePlaceholder) return;
-    const state = listRef.current?.getState();
-    if (!state) return;
-    handleMetricsChange();
-    const stops = [
-      state.listen("isAtStart", handleMetricsChange),
-      state.listen("isAtEnd", handleMetricsChange),
-      state.listen("isFollowingEnd", handleMetricsChange),
-      state.listen("totalSize", handleMetricsChange),
-      state.listen("footerSize", handleMetricsChange),
-      state.listen("headerSize", handleMetricsChange),
-    ];
-    return () => {
-      for (const stop of stops) stop();
-    };
-  }, [
-    listRef,
-    handleMetricsChange,
-    emitTraversalMetrics,
-    settling,
-    feedThreadKey,
-    onIsAtEndChange,
-    showingUnavailablePlaceholder,
-  ]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending feed timers when the feed unmounts
   useEffect(
     () => () => {
@@ -5863,10 +5826,25 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the list's end state and size updates to report metrics and settle history auto-loads
   useLayoutEffect(() => {
+    if (
+      metricsStateRef.current.feedThreadKey !== feedThreadKey &&
+      followStallTimer.current !== null
+    ) {
+      clearTimeout(followStallTimer.current);
+      followStallTimer.current = null;
+    }
+    metricsStateRef.current = {
+      settling,
+      feedThreadKey,
+      onIsAtEndChange,
+      emitTraversalMetrics,
+    };
+    if (showingUnavailablePlaceholder) return;
     const state = listRef.current?.getState();
     if (!state) return;
     handleMetricsChange();
     const stops = [
+      state.listen("isAtStart", handleMetricsChange),
       state.listen("isAtEnd", handleMetricsChange),
       state.listen("isFollowingEnd", handleMetricsChange),
       state.listen("totalSize", handleTotalSizeChange),
@@ -5876,7 +5854,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     return () => {
       for (const stop of stops) stop();
     };
-  }, [listRef, handleHeaderSizeChange, handleMetricsChange, handleTotalSizeChange]);
+  }, [
+    listRef,
+    handleHeaderSizeChange,
+    handleMetricsChange,
+    handleTotalSizeChange,
+    emitTraversalMetrics,
+    settling,
+    feedThreadKey,
+    onIsAtEndChange,
+    showingUnavailablePlaceholder,
+  ]);
   const historyHasMore = props.historyControls?.hasMoreHistory ?? false;
   const historyError = props.historyControls?.error ?? null;
   const historyLeadingItemId = props.feed[0]?.id ?? null;

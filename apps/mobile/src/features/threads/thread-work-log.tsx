@@ -978,6 +978,7 @@ function ThreadWorkGroupList(props: {
       Math.max(0, contentHeight - height - scrollOffset.value) / WORK_GROUP_EDGE_FADE_HEIGHT,
     ),
   }));
+  const handlingMetricsRef = useRef(false);
   const rememberPosition = (scroll: number) => {
     if (!loadedRef.current) return;
     const position = listRef.current?.anchorVisibleContent({ hold: false });
@@ -989,14 +990,17 @@ function ThreadWorkGroupList(props: {
     });
   };
   const handleMetricsChange = () => {
+    if (handlingMetricsRef.current) return;
     const metrics = listRef.current?.getState();
     // Before its first layout the list reports no content; collapsing to that would move the feed.
     if (!metrics || metrics.contentLength <= 0) return;
+    handlingMetricsRef.current = true;
     const nextHeight = metrics.contentLength;
     const nextViewport = Math.min(nextHeight, props.maxHeight);
     if (nextViewport > height) props.onResize(nextViewport);
     setContentHeight(nextHeight);
     rememberPosition(metrics.scroll);
+    handlingMetricsRef.current = false;
   };
   const handleReady = () => {
     loadedRef.current = true;

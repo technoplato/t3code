@@ -1,3 +1,8 @@
+import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
+import * as NodeVM from "node:vm";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -5,6 +10,244 @@ import {
   threadFeedEntryMatchesJumpId,
   threadFeedViewItem,
 } from "./thread-feed-view";
+
+const require = NodeModule.createRequire(import.meta.url);
+
+interface PatchedLegendListHandle {
+  readonly anchorVisibleContent: (options?: {
+    readonly key?: string;
+    readonly hold?: boolean;
+  }) => { readonly key: string; readonly offset: number } | undefined;
+  readonly clearCaches: (options?: { readonly mode?: "sizes" | "full" }) => void;
+  readonly getState: () => {
+    readonly contentLength: number;
+    readonly data: ReadonlyArray<unknown>;
+    readonly end: number;
+    readonly indexByKey: (key: string) => number | undefined;
+    readonly listen: (signal: string, cb: (value: unknown) => void) => () => void;
+    readonly peekSizeAtIndex: (index: number) => number | undefined;
+    readonly positionAtIndex: (index: number) => number | undefined;
+    readonly scrollLength: number;
+    readonly sizeAtIndex: (index: number) => number | undefined;
+    readonly sizes: Map<string, number>;
+    readonly start: number;
+  };
+}
+
+interface PatchedLegendListInternals {
+  readonly createImperativeHandle: (ctx: PatchedListContext) => PatchedLegendListHandle;
+  readonly setSize: (
+    ctx: PatchedListContext,
+    itemKey: string,
+    size: number,
+    notifyTotalSize?: boolean,
+  ) => void;
+  readonly updateItemPositions: (ctx: PatchedListContext, dataChanged: boolean) => void;
+  readonly updateOneItemSize: (
+    ctx: PatchedListContext,
+    itemKey: string,
+    sizeObj: { readonly width: number; readonly height: number },
+  ) => number;
+}
+
+interface PatchedListContext {
+  readonly containerLayoutTriggers: Map<number, () => void>;
+  readonly listeners: Map<string, Set<(value: unknown) => void>>;
+  readonly positionListeners: Map<string, Set<(value: number) => void>>;
+  scrollAxisGap: number;
+  readonly state: {
+    averageSizes: Record<string, { avg: number; num: number }>;
+    columns: number[];
+    columnSpans: number[];
+    containerItemGenerations: Record<number, number>;
+    containerItemMetadata: Map<number, Record<string, unknown>>;
+    didContainersLayout: boolean;
+    didFinishInitialScroll: boolean;
+    endBuffered: number;
+    endNoBuffer: number;
+    fixedItemSizeKeys?: Set<string>;
+    freshDataTransitionEpoch: number;
+    handledFreshDataTransitionEpoch: number;
+    idCache: string[];
+    indexByKey: Map<string, number>;
+    lastScrollDelta: number;
+    positions: number[];
+    positionRecalculationStartIndex?: number;
+    positionsAreCurrent: boolean;
+    pendingTotalSize?: number;
+    props: {
+      alignItemsAtEndPaddingEnabled?: boolean;
+      alwaysRenderIndicesArr: number[];
+      data: ReadonlyArray<unknown>;
+      dataKey: string;
+      estimatedItemSize: number;
+      getFixedItemSize?: (item: unknown, index: number, itemType: string) => number | undefined;
+      getItemType?: (item: unknown, index: number) => string;
+      horizontal?: boolean;
+      keyExtractor: (item: { readonly id: string }) => string;
+    };
+    queuedInitialLayout: boolean;
+    refScroller: { readonly current: Record<string, never> };
+    scheduledWork: {
+      readonly cancel: () => void;
+      readonly frame: () => void;
+      readonly has: () => boolean;
+      readonly microtask: (fn: () => void) => void;
+      readonly timeout: () => void;
+    };
+    scroll: number;
+    scrollAdjustHandler: { readonly getAdjust: () => number };
+    scrollForNextCalculateItemsInView?: number;
+    scrollHistory: Array<{ readonly scroll: number; readonly time: number }>;
+    scrollingTo?: undefined;
+    scrollLength: number;
+    sizes: Map<string, number>;
+    sizesKnown: Map<string, number>;
+    startBuffered: number;
+    startNoBuffer: number;
+    totalSize: number;
+    triggerCalculateItemsInView?: () => void;
+    visibleContentAnchor?: {
+      readonly key: string;
+      readonly offset: number;
+      readonly sizeOnly?: boolean;
+    };
+  };
+  readonly values: Map<string, unknown>;
+  readonly viewRefs: Map<number, { readonly current: null }>;
+}
+
+function loadPatchedLegendList(): PatchedLegendListInternals {
+  const entryPath = require.resolve("@legendapp/list/react-native");
+  const bundlePath = NodePath.join(NodePath.dirname(entryPath), "react-native.js");
+  const source = `${NodeFS.readFileSync(bundlePath, "utf8")}\nmodule.exports.internals = { createImperativeHandle, setSize, updateItemPositions, updateOneItemSize };`;
+  const inert: object = new Proxy(function () {}, {
+    get: (_target, key) => (key === Symbol.toPrimitive ? () => "" : inert),
+    apply: () => inert,
+    construct: () => inert,
+  });
+  const withInertFallback = (target: object) =>
+    new Proxy(target, {
+      get: (object, key) => (key in object ? Reflect.get(object, key) : inert),
+    });
+  const reactNative = withInertFallback({ Platform: withInertFallback({ OS: "ios" }) });
+  const mod = { exports: {} as { internals?: PatchedLegendListInternals } };
+  NodeVM.compileFunction(source, ["exports", "require", "module"], { filename: bundlePath })(
+    mod.exports,
+    (id: string) => (id === "react-native" ? reactNative : inert),
+    mod,
+  );
+  if (!mod.exports.internals) {
+    throw new Error(`patched LegendList internals missing in ${bundlePath}`);
+  }
+  return mod.exports.internals;
+}
+
+const patchedLegendList = loadPatchedLegendList();
+
+function createPatchedListHarness<T extends { readonly id: string }>(input: {
+  readonly rows: ReadonlyArray<T>;
+  readonly estimatedItemSize: number;
+  readonly scrollLength: number;
+  readonly scrollAxisGap?: number;
+  readonly getFixedItemSize?: (item: T, index: number, itemType: string) => number | undefined;
+  readonly getItemType?: (item: T, index: number) => string;
+}) {
+  const ctx: PatchedListContext = {
+    containerLayoutTriggers: new Map(),
+    listeners: new Map(),
+    positionListeners: new Map(),
+    scrollAxisGap: input.scrollAxisGap ?? 0,
+    values: new Map<string, unknown>([
+      ["alignItemsAtEndPadding", 0],
+      ["footerSize", 0],
+      ["headerSize", 0],
+      ["isAtEnd", true],
+      ["isAtStart", false],
+      ["isFollowingEnd", true],
+      ["numColumns", 1],
+      ["numContainers", 0],
+      ["scrollAdjustPending", 0],
+      ["stylePaddingTop", 0],
+      ["totalSize", 0],
+    ]),
+    viewRefs: new Map(),
+    state: {
+      averageSizes: {},
+      columns: [],
+      columnSpans: [],
+      containerItemGenerations: {},
+      containerItemMetadata: new Map(),
+      didContainersLayout: true,
+      didFinishInitialScroll: true,
+      endBuffered: -1,
+      endNoBuffer: -1,
+      freshDataTransitionEpoch: 0,
+      handledFreshDataTransitionEpoch: 0,
+      idCache: [],
+      indexByKey: new Map(),
+      lastScrollDelta: 0,
+      positions: [],
+      positionsAreCurrent: false,
+      props: {
+        alwaysRenderIndicesArr: [],
+        data: input.rows,
+        dataKey: "test-thread",
+        estimatedItemSize: input.estimatedItemSize,
+        ...(input.getFixedItemSize
+          ? {
+              getFixedItemSize: (item, index, itemType) =>
+                input.getFixedItemSize!(item as T, index, itemType),
+            }
+          : {}),
+        ...(input.getItemType
+          ? { getItemType: (item, index) => input.getItemType!(item as T, index) }
+          : {}),
+        keyExtractor: (item) => item.id,
+      },
+      queuedInitialLayout: true,
+      refScroller: { current: {} },
+      scheduledWork: {
+        cancel: () => {},
+        frame: () => {},
+        has: () => false,
+        microtask: (fn) => fn(),
+        timeout: () => {},
+      },
+      scroll: 0,
+      scrollAdjustHandler: { getAdjust: () => 0 },
+      scrollHistory: [],
+      scrollLength: input.scrollLength,
+      sizes: new Map(),
+      sizesKnown: new Map(),
+      startBuffered: -1,
+      startNoBuffer: -1,
+      totalSize: 0,
+    },
+  };
+  patchedLegendList.updateItemPositions(ctx, true);
+  const list = patchedLegendList.createImperativeHandle(ctx);
+  const syncVisibleWindow = (scroll: number) => {
+    ctx.state.scroll = scroll;
+    let first = -1;
+    let last = -1;
+    for (let index = 0; index < input.rows.length; index += 1) {
+      const top = ctx.state.positions[index];
+      const size = list.getState().peekSizeAtIndex(index);
+      if (top === undefined || size === undefined) continue;
+      const bottom = top + size - ctx.scrollAxisGap;
+      if (bottom > scroll && top < scroll + input.scrollLength) {
+        if (first < 0) first = index;
+        last = index;
+      }
+    }
+    ctx.state.startNoBuffer = first;
+    ctx.state.endNoBuffer = last;
+    ctx.state.startBuffered = first;
+    ctx.state.endBuffered = last;
+  };
+  return { ctx, list, syncVisibleWindow };
+}
 
 type Row = Parameters<typeof threadFeedViewItem>[0];
 
@@ -149,5 +392,130 @@ describe("readThreadFeedView", () => {
         NO_INSETS,
       ).items,
     ).toEqual([]);
+  });
+
+  it("handles 368 unmeasured variable-height Captain rows inside a totalSize listener with zero recursion or totalSize inflation", () => {
+    const captainRows = Array.from({ length: 368 }, (_, index) =>
+      message(`captain-msg-${index}`, index % 2 === 0 ? "user" : "assistant"),
+    );
+    const { ctx, list, syncVisibleWindow } = createPatchedListHarness({
+      rows: captainRows,
+      estimatedItemSize: 240,
+      scrollLength: 874,
+      getFixedItemSize: () => undefined,
+      getItemType: (row) =>
+        `message:${(row as { readonly message: { readonly role: string } }).message.role}`,
+    });
+    const insets = { anchorTopInset: 116, bottomContentInset: 142 };
+    const initialTotalSize = 368 * 240;
+    expect(ctx.state.totalSize).toBe(initialTotalSize);
+
+    // Position the viewport at the end of the 368-row Captain conversation before any row has laid out.
+    syncVisibleWindow(initialTotalSize - 874);
+    expect(list.getState().sizeAtIndex(367)).toBeUndefined();
+
+    // Pure read before sizesKnown is populated returns the visible tail rows (including index 367)
+    // without mutating sizesKnown, sizes, or totalSize.
+    ctx.state.sizes.clear();
+    const initialView = readThreadFeedView(list, insets);
+    expect(ctx.state.sizes.size).toBe(0);
+    expect(ctx.state.sizesKnown.size).toBe(0);
+    expect(ctx.state.totalSize).toBe(initialTotalSize);
+    expect(initialView.items.map((item) => item.id)).toEqual([
+      "captain-msg-364",
+      "captain-msg-365",
+      "captain-msg-366",
+      "captain-msg-367",
+    ]);
+
+    // Restore initial placement estimates and subscribe a synchronous totalSize listener that calls
+    // readThreadFeedView -> anchorVisibleContent({ hold: false }), reproducing the exact crash path.
+    patchedLegendList.updateItemPositions(ctx, true);
+    let activeDepth = 0;
+    let maxDepth = 0;
+    let listenerRuns = 0;
+    let latestVisibleIds: string[] = [];
+    const stop = list.getState().listen("totalSize", () => {
+      activeDepth += 1;
+      maxDepth = Math.max(maxDepth, activeDepth);
+      listenerRuns += 1;
+      try {
+        latestVisibleIds = readThreadFeedView(list, insets).items.map((item) => item.id);
+      } finally {
+        activeDepth -= 1;
+      }
+    });
+
+    // Simulate unmeasured cache miss during setSize (the exact condition where setSize previously
+    // emitted totalSize before sizes.set and anchorVisibleContent re-entered setSize 4,957+ times).
+    ctx.state.sizes.delete("captain-msg-364");
+    ctx.state.sizes.delete("captain-msg-365");
+    ctx.state.sizes.delete("captain-msg-366");
+    ctx.state.sizes.delete("captain-msg-367");
+    ctx.state.totalSize -= 4 * 240;
+    ctx.values.set("totalSize", ctx.state.totalSize);
+    patchedLegendList.setSize(ctx, "captain-msg-365", 240, true);
+    expect(listenerRuns).toBe(1);
+    expect(maxDepth).toBe(1);
+    expect(ctx.state.sizes.has("captain-msg-364")).toBe(false);
+    expect(ctx.state.totalSize).toBe(initialTotalSize - 3 * 240);
+
+    // Restore remaining placement estimates, measure row 366 via updateOneItemSize (240 -> 184),
+    // and verify exact totalSize with zero phantom +240px inflation.
+    patchedLegendList.updateItemPositions(ctx, false);
+    patchedLegendList.updateOneItemSize(ctx, "captain-msg-366", { width: 390, height: 184 });
+    patchedLegendList.updateItemPositions(ctx, false);
+    stop();
+
+    expect(maxDepth).toBe(1);
+    expect(listenerRuns).toBeGreaterThanOrEqual(2);
+    expect(ctx.state.totalSize).toBe(367 * 240 + 184);
+    expect(latestVisibleIds).toContain("captain-msg-367");
+  });
+
+  it("handles ThreadWorkGroupList totalSize -> anchorVisibleContent on expanded variable-height work-log rows with zero recursion", () => {
+    const workRows = Array.from({ length: 24 }, (_, index) => ({
+      id: `work-row-${index}`,
+      expanded: index >= 18,
+    }));
+    const { ctx, list, syncVisibleWindow } = createPatchedListHarness({
+      rows: workRows,
+      estimatedItemSize: 36,
+      scrollLength: 220,
+      scrollAxisGap: 1,
+      getFixedItemSize: (row) => (row.expanded ? undefined : 28),
+    });
+    syncVisibleWindow(ctx.state.positions[18]!);
+
+    let activeDepth = 0;
+    let maxDepth = 0;
+    let listenerRuns = 0;
+    let rememberedAnchor: { readonly key: string; readonly offset: number } | undefined;
+    const stop = list.getState().listen("totalSize", () => {
+      activeDepth += 1;
+      maxDepth = Math.max(maxDepth, activeDepth);
+      listenerRuns += 1;
+      rememberedAnchor = list.anchorVisibleContent({ hold: false });
+      activeDepth -= 1;
+    });
+
+    // Clear caches on geometry change and grow an expanded tool row while unmeasured siblings sit in view.
+    list.clearCaches({ mode: "sizes" });
+    ctx.state.sizes.delete("work-row-18");
+    ctx.state.sizes.delete("work-row-19");
+    ctx.state.totalSize -= 2 * 37;
+    ctx.values.set("totalSize", ctx.state.totalSize);
+    patchedLegendList.setSize(ctx, "work-row-19", 164, true);
+    expect(listenerRuns).toBe(1);
+    expect(maxDepth).toBe(1);
+    expect(ctx.state.sizes.has("work-row-18")).toBe(false);
+    patchedLegendList.updateItemPositions(ctx, false);
+    stop();
+
+    expect(maxDepth).toBe(1);
+    expect(rememberedAnchor).toEqual({ key: "work-row-18", offset: 0 });
+    expect(ctx.state.sizesKnown.has("work-row-19")).toBe(false);
+    // 18 fixed rows * (28 + 1 gap) + 5 unmeasured expanded rows * (36 + 1 gap) + 1 grown row (164)
+    expect(ctx.state.totalSize).toBe(18 * 29 + 5 * 37 + 164);
   });
 });

@@ -16,6 +16,7 @@ interface FeedListState {
   readonly indexByKey: (key: string) => number | undefined;
   readonly positionAtIndex: (index: number) => number | undefined;
   readonly sizeAtIndex: (index: number) => number | undefined;
+  readonly peekSizeAtIndex?: ((index: number) => number | undefined) | undefined;
 }
 
 /** The part of the feed's list read here. */
@@ -84,8 +85,13 @@ export function readThreadFeedView(
   const rows: Array<MeasuredViewRow> = [];
   for (let index = state.start; index <= state.end; index += 1) {
     const top = state.positionAtIndex(index);
-    const size = state.sizeAtIndex(index);
-    if (top === undefined || size === undefined) continue;
+    if (top === undefined) continue;
+    const nextTop = index + 1 < state.data.length ? state.positionAtIndex(index + 1) : undefined;
+    const size =
+      state.sizeAtIndex(index) ??
+      state.peekSizeAtIndex?.(index) ??
+      (nextTop !== undefined && nextTop > top ? nextTop - top : undefined);
+    if (size === undefined || !(size > 0)) continue;
     const item = threadFeedViewItem(state.data[index] as ThreadFeedRow);
     if (item) rows.push({ ...item, top, bottom: top + size });
   }
