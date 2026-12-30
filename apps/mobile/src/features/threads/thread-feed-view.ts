@@ -91,7 +91,7 @@ export function readThreadFeedView(
       state.sizeAtIndex(index) ??
       state.peekSizeAtIndex?.(index) ??
       (nextTop !== undefined && nextTop > top ? nextTop - top : undefined);
-    if (size === undefined || !(size > 0)) continue;
+    if (size === undefined || !(size > 0) || !Number.isFinite(size)) continue;
     const item = threadFeedViewItem(state.data[index] as ThreadFeedRow);
     if (item) rows.push({ ...item, top, bottom: top + size });
   }
@@ -100,4 +100,59 @@ export function readThreadFeedView(
   const bottom =
     viewportStart + Math.max(insets.anchorTopInset, state.scrollLength - insets.bottomContentInset);
   return { items: visibleViewItems({ top, bottom }, rows) };
+}
+
+// `finally` lives in these module-level helpers: the React Compiler cannot compile a `try`
+// that has one, and ThreadFeed / ThreadWorkGroupList must stay compiled (reactCompilerCoverage.test.ts).
+const readPendingReady = (guard: {
+  active: boolean;
+  pendingReady: boolean | null;
+}): boolean | null => guard.pendingReady;
+
+export function runGuardedReadyPass(
+  guard: { active: boolean; pendingReady: boolean | null },
+  ready: boolean,
+  run: (effectiveReady: boolean) => void,
+): void {
+  if (guard.active) {
+    guard.pendingReady = (guard.pendingReady ?? false) || ready;
+    return;
+  }
+  guard.active = true;
+  guard.pendingReady = null;
+  try {
+    run(ready);
+    const trailing = readPendingReady(guard);
+    if (trailing !== null) {
+      guard.pendingReady = null;
+      run(trailing);
+    }
+  } finally {
+    guard.active = false;
+    guard.pendingReady = null;
+  }
+}
+
+const readDirty = (guard: { active: boolean; dirty: boolean }): boolean => guard.dirty;
+
+export function runGuardedMetricsPass(
+  guard: { active: boolean; dirty: boolean },
+  run: () => void,
+): void {
+  if (guard.active) {
+    guard.dirty = true;
+    return;
+  }
+  guard.active = true;
+  guard.dirty = false;
+  try {
+    run();
+    if (readDirty(guard)) {
+      guard.dirty = false;
+      run();
+    }
+  } finally {
+    guard.active = false;
+    guard.dirty = false;
+  }
 }

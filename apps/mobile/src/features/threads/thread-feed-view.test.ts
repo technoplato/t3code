@@ -7,6 +7,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   readThreadFeedView,
+  runGuardedMetricsPass,
+  runGuardedReadyPass,
   threadFeedEntryMatchesJumpId,
   threadFeedViewItem,
 } from "./thread-feed-view";
@@ -517,5 +519,92 @@ describe("readThreadFeedView", () => {
     expect(ctx.state.sizesKnown.has("work-row-19")).toBe(false);
     // 18 fixed rows * (28 + 1 gap) + 5 unmeasured expanded rows * (36 + 1 gap) + 1 grown row (164)
     expect(ctx.state.totalSize).toBe(18 * 29 + 5 * 37 + 164);
+  });
+
+  it("ignores non-finite row heights in readThreadFeedView", () => {
+    const base = feedList({ rows, viewportStart: 100, scrollLength: 600 });
+    expect(
+      readThreadFeedView(
+        {
+          ...base,
+          getState: () => ({
+            ...base.state,
+            sizeAtIndex: (index) =>
+              index === 1 ? Number.POSITIVE_INFINITY : base.state.sizeAtIndex(index),
+          }),
+        },
+        NO_INSETS,
+      ).items.map((item) => item.id),
+    ).toEqual(["message-1", "message-2"]);
+  });
+});
+
+describe("re-entrancy guards", () => {
+  it("runGuardedReadyPass releases the lock on throw and bounds synchronous re-entry to one coalesced trailing pass at depth 1", () => {
+    const guard: { active: boolean; pendingReady: boolean | null } = {
+      active: false,
+      pendingReady: null,
+    };
+    expect(() =>
+      runGuardedReadyPass(guard, false, () => {
+        runGuardedReadyPass(guard, true, () => {});
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+    expect(guard).toEqual({ active: false, pendingReady: null });
+
+    const seenReady: boolean[] = [];
+    let activeDepth = 0;
+    let maxDepth = 0;
+    const trigger = (ready: boolean) =>
+      runGuardedReadyPass(guard, ready, (effectiveReady) => {
+        activeDepth += 1;
+        maxDepth = Math.max(maxDepth, activeDepth);
+        seenReady.push(effectiveReady);
+        if (seenReady.length === 1) {
+          // Two nested synchronous signals: false then true coalesce to true.
+          trigger(false);
+          trigger(true);
+        } else {
+          // A nested signal inside the trailing pass itself must NOT cause a 3rd unbounded pass.
+          trigger(false);
+        }
+        activeDepth -= 1;
+      });
+
+    trigger(false);
+    expect(seenReady).toEqual([false, true]);
+    expect(maxDepth).toBe(1);
+    expect(guard).toEqual({ active: false, pendingReady: null });
+  });
+
+  it("runGuardedMetricsPass releases the lock on throw and bounds synchronous re-entry to one trailing pass at depth 1", () => {
+    const guard = { active: false, dirty: false };
+    expect(() =>
+      runGuardedMetricsPass(guard, () => {
+        runGuardedMetricsPass(guard, () => {});
+        throw new Error("metrics failure");
+      }),
+    ).toThrow("metrics failure");
+    expect(guard).toEqual({ active: false, dirty: false });
+
+    let runs = 0;
+    let activeDepth = 0;
+    let maxDepth = 0;
+    const trigger = () =>
+      runGuardedMetricsPass(guard, () => {
+        activeDepth += 1;
+        maxDepth = Math.max(maxDepth, activeDepth);
+        runs += 1;
+        // Re-trigger synchronously on every pass (including the trailing pass) to verify the 1-pass bound.
+        trigger();
+        trigger();
+        activeDepth -= 1;
+      });
+
+    trigger();
+    expect(runs).toBe(2);
+    expect(maxDepth).toBe(1);
+    expect(guard).toEqual({ active: false, dirty: false });
   });
 });

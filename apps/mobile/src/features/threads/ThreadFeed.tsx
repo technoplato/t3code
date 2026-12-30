@@ -391,6 +391,7 @@ import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
 import { landThreadFeedJump, type ThreadFeedJumpLanding } from "./thread-feed-jump";
 import {
   readThreadFeedView,
+  runGuardedReadyPass,
   threadFeedEntryMatchesJumpId,
   threadFeedViewportStart,
 } from "./thread-feed-view";
@@ -4082,7 +4083,10 @@ function feedContentEnd(state: ReturnType<LegendListRef["getState"]>): number | 
   const last = state.data.length - 1;
   if (last < 0) return undefined;
   const position = state.positionAtIndex(last);
-  return position === undefined ? undefined : position + state.sizeAtIndex(last);
+  if (position === undefined) return undefined;
+  const lastSize = state.sizeAtIndex(last) ?? state.peekSizeAtIndex?.(last);
+  if (lastSize === undefined || !Number.isFinite(lastSize)) return undefined;
+  return position + lastSize;
 }
 
 const SYNC_DIMMED_STYLE = { opacity: 0.76 } as const;
@@ -5332,7 +5336,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     onIsAtEndChange,
     emitTraversalMetrics,
   });
-  const reportingMetricsRef = useRef(false);
+  const reportingMetricsRef = useRef<{ active: boolean; pendingReady: boolean | null }>({
+    active: false,
+    pendingReady: null,
+  });
   const clearFollowStallTimer = () => {
     if (followStallTimer.current !== null) {
       clearTimeout(followStallTimer.current);
@@ -5340,35 +5347,37 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
   };
   const reportMetrics = (ready: boolean) => {
-    if (reportingMetricsRef.current) return;
-    const state = listRef.current?.getState();
-    if (!state) return;
-    reportingMetricsRef.current = true;
-    // A feed opening at a linked message or remembered position stays hidden until that jump
-    // lands, not at the end it starts from; the jump reveals it.
-    if (
-      settling &&
-      ready &&
-      !props.jump &&
-      !props.jumpPending &&
-      (state.distanceFromEnd <= 2 || !state.isFollowingEnd)
-    ) {
-      setLandedListKey(feedThreadKey);
-    }
-    const endState = classifyThreadFeedEndState({
-      settling,
-      isAtEnd: state.isAtEnd,
-      isFollowingEnd: state.isFollowingEnd,
-    });
-    if (endState === "at-end") {
-      clearFollowStallTimer();
-      onIsAtEndChange?.(true);
-      emitTraversalMetrics(true);
-    } else if (endState === "away") {
-      clearFollowStallTimer();
-      onIsAtEndChange?.(false);
-      emitTraversalMetrics(false);
-    } else {
+    runGuardedReadyPass(reportingMetricsRef.current, ready, (effectiveReady) => {
+      const state = listRef.current?.getState();
+      if (!state) return;
+      // A feed opening at a linked message or remembered position stays hidden until that jump
+      // lands, not at the end it starts from; the jump reveals it.
+      if (
+        settling &&
+        effectiveReady &&
+        !props.jump &&
+        !props.jumpPending &&
+        (state.distanceFromEnd <= 2 || !state.isFollowingEnd)
+      ) {
+        setLandedListKey(feedThreadKey);
+      }
+      const endState = classifyThreadFeedEndState({
+        settling,
+        isAtEnd: state.isAtEnd,
+        isFollowingEnd: state.isFollowingEnd,
+      });
+      if (endState === "at-end") {
+        clearFollowStallTimer();
+        onIsAtEndChange?.(true);
+        emitTraversalMetrics(true);
+        return;
+      }
+      if (endState === "away") {
+        clearFollowStallTimer();
+        onIsAtEndChange?.(false);
+        emitTraversalMetrics(false);
+        return;
+      }
       emitTraversalMetrics(true);
       // Offset 0 before initial positioning and 1-frame streaming gaps catch up immediately;
       // if end following stays stalled off the end (e.g. expanded thoughts or tool calls),
@@ -5385,8 +5394,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           current.emitTraversalMetrics(false);
         }, THREAD_FEED_FOLLOW_STALL_DEBOUNCE_MS);
       }
-    }
-    reportingMetricsRef.current = false;
+    });
   };
   const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
   const historyAutoLoadRef = useRef<ThreadHistoryAutoLoadState>(

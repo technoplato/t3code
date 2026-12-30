@@ -1,3 +1,51 @@
+diff --git a/animated.d.ts b/animated.d.ts
+index 30517af71de5820f99dff7fe9524bd8fe0df4aaa..f938c7c7e11b524608993e92eaa272286a041676 100644
+--- a/animated.d.ts
++++ b/animated.d.ts
+@@ -616,6 +616,7 @@ type LegendListState = {
+         <T extends LegendListListenerType>(listenerType: T, callback: (value: Pick<ListenerTypeValueMap, LegendListListenerType>[T]) => void): () => void;
+     };
+     listenToPosition: (key: string, callback: (value: number) => void) => () => void;
++    peekSizeAtIndex: (index: number) => number | undefined;
+     positionAtIndex: (index: number) => number;
+     positionByKey: (key: string) => number | undefined;
+     scroll: number;
+diff --git a/keyboard-legacy.d.ts b/keyboard-legacy.d.ts
+index d77f38dd19f1aece26ea1f021708a70d88f19deb..c40abe326be4056e0c56df2c7688a9df909ee4bf 100644
+--- a/keyboard-legacy.d.ts
++++ b/keyboard-legacy.d.ts
+@@ -114,6 +114,7 @@ type LegendListState = {
+         <T extends LegendListListenerType>(listenerType: T, callback: (value: Pick<ListenerTypeValueMap, LegendListListenerType>[T]) => void): () => void;
+     };
+     listenToPosition: (key: string, callback: (value: number) => void) => () => void;
++    peekSizeAtIndex: (index: number) => number | undefined;
+     positionAtIndex: (index: number) => number;
+     positionByKey: (key: string) => number | undefined;
+     scroll: number;
+diff --git a/keyboard.d.ts b/keyboard.d.ts
+index 4e5274352dd64d3683f7bd3ecce8b58679202c66..ad308d556452dce871eddfd5b8eb55ddf3488f78 100644
+--- a/keyboard.d.ts
++++ b/keyboard.d.ts
+@@ -132,6 +132,7 @@ type LegendListState = {
+         <T extends LegendListListenerType>(listenerType: T, callback: (value: Pick<ListenerTypeValueMap, LegendListListenerType>[T]) => void): () => void;
+     };
+     listenToPosition: (key: string, callback: (value: number) => void) => () => void;
++    peekSizeAtIndex: (index: number) => number | undefined;
+     positionAtIndex: (index: number) => number;
+     positionByKey: (key: string) => number | undefined;
+     scroll: number;
+diff --git a/react-native.d.ts b/react-native.d.ts
+index 4c3bc016daca018a1334bf42996254249bb66b15..ac6ad6f6fcc1204bb79686aacd797e431f0fb2d6 100644
+--- a/react-native.d.ts
++++ b/react-native.d.ts
+@@ -616,6 +616,7 @@ type LegendListState$1 = {
+         <T extends LegendListListenerType>(listenerType: T, callback: (value: Pick<ListenerTypeValueMap, LegendListListenerType>[T]) => void): () => void;
+     };
+     listenToPosition: (key: string, callback: (value: number) => void) => () => void;
++    peekSizeAtIndex: (index: number) => number | undefined;
+     positionAtIndex: (index: number) => number;
+     positionByKey: (key: string) => number | undefined;
+     scroll: number;
 diff --git a/react-native.js b/react-native.js
 index 785118ab1ac204e831ea6167331a6e8dbc34ed98..ce62511479dee06354030afd6658f8b7d292c3e8 100644
 --- a/react-native.js
@@ -368,6 +416,18 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..ca1c06e9e064aba29c5e2d66f0ecd1f2
        positionAtIndex: (index) => state.positions[index],
        positionByKey: (key) => {
          const index = state.indexByKey.get(key);
+diff --git a/react-native.web.d.ts b/react-native.web.d.ts
+index b639519650112548ee2f1e526d0b3f474ff49e84..d602cead5f260e00f899386d19f1a185c742c235 100644
+--- a/react-native.web.d.ts
++++ b/react-native.web.d.ts
+@@ -643,6 +643,7 @@ type LegendListState$1 = {
+         <T extends LegendListListenerType>(listenerType: T, callback: (value: Pick<ListenerTypeValueMap, LegendListListenerType>[T]) => void): () => void;
+     };
+     listenToPosition: (key: string, callback: (value: number) => void) => () => void;
++    peekSizeAtIndex: (index: number) => number | undefined;
+     positionAtIndex: (index: number) => number;
+     positionByKey: (key: string) => number | undefined;
+     scroll: number;
 diff --git a/react-native.web.js b/react-native.web.js
 index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..642d87b52f0c1dd4f67d68c9c0f011cf8d81ae7f 100644
 --- a/react-native.web.js
@@ -562,6 +622,18 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..0aeba731309173ee597530540f4e7ddd
        positionAtIndex: (index) => state.positions[index],
        positionByKey: (key) => {
          const index = state.indexByKey.get(key);
+diff --git a/react.d.ts b/react.d.ts
+index b639519650112548ee2f1e526d0b3f474ff49e84..d602cead5f260e00f899386d19f1a185c742c235 100644
+--- a/react.d.ts
++++ b/react.d.ts
+@@ -643,6 +643,7 @@ type LegendListState$1 = {
+         <T extends LegendListListenerType>(listenerType: T, callback: (value: Pick<ListenerTypeValueMap, LegendListListenerType>[T]) => void): () => void;
+     };
+     listenToPosition: (key: string, callback: (value: number) => void) => () => void;
++    peekSizeAtIndex: (index: number) => number | undefined;
+     positionAtIndex: (index: number) => number;
+     positionByKey: (key: string) => number | undefined;
+     scroll: number;
 diff --git a/react.js b/react.js
 index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..2f31332be69897e860c84e0608cbbe355745ab4b 100644
 --- a/react.js
@@ -1202,3 +1274,27 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..b66cf528ff9868d94b9b804fd6e608eb
        positionAtIndex: (index) => state.positions[index],
        positionByKey: (key) => {
          const index = state.indexByKey.get(key);
+diff --git a/reanimated.d.ts b/reanimated.d.ts
+index 2b2cde9993b19a0c2d407284274957d70f9f388c..5a2794d9fffa825cfffb67874085eddf563fbfac 100644
+--- a/reanimated.d.ts
++++ b/reanimated.d.ts
+@@ -617,6 +617,7 @@ type LegendListState = {
+         <T extends LegendListListenerType>(listenerType: T, callback: (value: Pick<ListenerTypeValueMap, LegendListListenerType>[T]) => void): () => void;
+     };
+     listenToPosition: (key: string, callback: (value: number) => void) => () => void;
++    peekSizeAtIndex: (index: number) => number | undefined;
+     positionAtIndex: (index: number) => number;
+     positionByKey: (key: string) => number | undefined;
+     scroll: number;
+diff --git a/section-list.d.ts b/section-list.d.ts
+index bf531286d4edd26e86fbae4a7939a1396dc5792a..736af149158a9fb41f19d1fb6c7683380d3a60ea 100644
+--- a/section-list.d.ts
++++ b/section-list.d.ts
+@@ -673,6 +673,7 @@ type LegendListState = {
+         <T extends LegendListListenerType>(listenerType: T, callback: (value: Pick<ListenerTypeValueMap, LegendListListenerType>[T]) => void): () => void;
+     };
+     listenToPosition: (key: string, callback: (value: number) => void) => () => void;
++    peekSizeAtIndex: (index: number) => number | undefined;
+     positionAtIndex: (index: number) => number;
+     positionByKey: (key: string) => number | undefined;
+     scroll: number;
