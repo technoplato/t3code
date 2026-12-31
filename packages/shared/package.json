@@ -229,6 +229,7 @@
     "./threadShareRedact": "./src/threadShareRedact.ts",
     "./customChangelog": "./src/customChangelog.ts",
     "./modelRouting": "./src/modelRouting.ts",
+    "./routingRefusal": "./src/routingRefusal.ts",
     "./antigravityEnv": {
       "types": "./src/antigravityEnv.d.mts",
       "import": "./src/antigravityEnv.mjs"

@@ -1089,6 +1089,13 @@ const make = Effect.gen(function* () {
       ) {
         return Effect.succeed(command);
       }
+      // The recovery sweep already chose the login, and counts its restarts per login.
+      if (
+        command.usageLimitContinuationOfRunId !== undefined &&
+        command.modelSelection !== undefined
+      ) {
+        return Effect.succeed(command);
+      }
       return orchestrator.getThreadRecords(command.threadId, ["runs"]).pipe(
         Effect.flatMap((projection) => {
           const requestedSelection = command.modelSelection ?? projection.thread.modelSelection;

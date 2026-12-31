@@ -554,14 +554,52 @@ export function antigravityCooldownMatchesModel(
   return leftFamily !== null && leftFamily === rightFamily;
 }
 
+/** The quota windows a refusal of `model` can come from; a null model means the whole login. */
+function refusingWindows(
+  provider: Pick<ServerProvider, "driver"> & {
+    readonly usageLimits: NonNullable<ServerProvider["usageLimits"]>;
+  },
+  model: string | null,
+): ReadonlyArray<ServerProviderUsageWindow> {
+  const { windows } = provider.usageLimits;
+  return windows.filter((window) => {
+    if (isOverageWindow(provider.driver, window.id)) return false;
+    if (model === null || model === "") {
+      return (
+        provider.driver !== "claudeAgent" || !window.id.startsWith(CLAUDE_SCOPED_WINDOW_PREFIX)
+      );
+    }
+    return windowMetersModel(provider.driver, window, model, windows);
+  });
+}
+
+/** The window of `model` with the least left, and when it resets. Null without a reading. */
+export function tightestQuotaWindow(
+  provider: Pick<ServerProvider, "driver" | "auth" | "usageLimits"> | undefined,
+  model: string | null,
+  nowMs: number,
+): { readonly remainingPercent: number; readonly resetsAtMs: number | null } | null {
+  if (!provider || !hasReadableUsageLimits(provider)) return null;
+  if (provider.usageLimits.unavailable !== undefined) return null;
+  let tightest: { remainingPercent: number; resetsAtMs: number | null } | null = null;
+  for (const rawWindow of refusingWindows(provider, model)) {
+    const window = normalizeUsageWindowAt(rawWindow, nowMs);
+    const remaining = remainingPercent(window, nowMs);
+    if (tightest === null || remaining < tightest.remainingPercent) {
+      tightest = { remainingPercent: remaining, resetsAtMs: parseResetMs(window.resetsAt) };
+    }
+  }
+  return tightest;
+}
+
 /** A login this low may refuse its next turn, so it serves only when no fuller login can. */
-const NEARLY_SPENT_PERCENT = 1;
+export const NEARLY_SPENT_PERCENT = 1;
 /** Google can refuse while its meter still shows a sliver, so a sliver lifts only an older refusal. */
 const NEARLY_SPENT_RETRY_MS = 60 * 60_000;
 
 /**
  * True when a `usageLimits` reading taken after a `usage_limit` refusal shows every window of the
- * model has quota left. An undated refusal accepts any reading.
+ * model has quota left. An undated refusal accepts any reading with more than a sliver.
  */
 export function isUsageLimitCooldownSuperseded(
   provider: Pick<ServerProvider, "driver" | "auth" | "usageLimits"> | undefined,
@@ -569,7 +607,7 @@ export function isUsageLimitCooldownSuperseded(
   cooldown: RuntimeCooldown,
   nowMs: number,
 ): boolean {
-  if (cooldown.reason !== "usage_limit") return false;
+  if (cooldown.reason !== "usage_limit" || cooldown.held) return false;
   if (!provider || !hasReadableUsageLimits(provider)) return false;
   const limits = provider.usageLimits;
   if (limits.unavailable !== undefined) return false;
@@ -580,18 +618,10 @@ export function isUsageLimitCooldownSuperseded(
   } else if (checkedAtMs > nowMs) {
     return false;
   }
-  const meteringWindows = limits.windows.filter((window) => {
-    if (isOverageWindow(provider.driver, window.id)) return false;
-    if (model === null || model === "") {
-      return (
-        provider.driver !== "claudeAgent" || !window.id.startsWith(CLAUDE_SCOPED_WINDOW_PREFIX)
-      );
-    }
-    return windowMetersModel(provider.driver, window, model, limits.windows);
-  });
+  const meteringWindows = refusingWindows(provider, model);
   if (meteringWindows.length === 0) return false;
   const sliverCounts =
-    cooldown.recordedAtMs === undefined ||
+    cooldown.recordedAtMs !== undefined &&
     checkedAtMs - cooldown.recordedAtMs >= NEARLY_SPENT_RETRY_MS;
   return meteringWindows.every(
     (window) => remainingPercent(window, nowMs) > (sliverCounts ? 0 : NEARLY_SPENT_PERCENT),
@@ -808,6 +838,19 @@ function windowAppliesToGroupHeader(
     return antigravityWindowLimitsModel(window, "gemini-4-neon", allWindows);
   }
   return true;
+}
+
+/** Whether the windows a group header sums also meter `model`, so the two can be compared. */
+export function groupHeaderMeasuresModel(
+  provider: Pick<ServerProvider, "driver" | "usageLimits">,
+  model: string,
+): boolean {
+  const windows = provider.usageLimits?.windows ?? [];
+  return windows.some(
+    (window) =>
+      windowAppliesToGroupHeader(provider.driver, window, windows) &&
+      windowMetersModel(provider.driver, window, model, windows),
+  );
 }
 
 /**
@@ -1064,6 +1107,8 @@ export interface RuntimeCooldown {
   readonly untilMs: number;
   readonly reason: "usage_limit" | "credit_exhausted" | "model_unsupported";
   readonly recordedAtMs?: number | undefined;
+  /** Keeps server restarts off the login after a refusal; no reading lifts it early. */
+  readonly held?: true | undefined;
 }
 
 export function cooldownLookupKey(instanceId: ProviderInstanceId, model?: string | null): string {
@@ -1501,21 +1546,35 @@ export function selectRoutedInstance(input: {
 
   // Preserve ongoing thread continuity when the thread's current instance still has usable quota.
   // One about to be refused lets go as soon as a login with real room can take over.
-  const fullerLoginReady = subscriptionLanes.some((candidate) => quotaRank(candidate.quota) === 0);
+  // It moves within the subscriptions: being nearly spent is no reason to start paying.
   if (input.preferStickyInstanceId) {
-    const sticky = ready.find(
+    const current = ready.find(
       (candidate) =>
         candidate.provider.instanceId === input.preferStickyInstanceId &&
         candidate.quota.status !== "exhausted" &&
-        !(fullerLoginReady && quotaRank(candidate.quota) === 2) &&
         (candidate.tier !== "credits" || input.routingSettings.preferApiCreditsFirst),
     );
-    if (sticky) {
+    const fuller =
+      current?.tier === "subscription" && quotaRank(current.quota) === 2
+        ? subscriptionLanes.find((candidate) => quotaRank(candidate.quota) === 0)
+        : undefined;
+    if (fuller) {
       return {
-        instanceId: sticky.provider.instanceId,
-        driver: sticky.provider.driver,
-        model: sticky.model.slug,
-        tier: sticky.tier,
+        instanceId: fuller.provider.instanceId,
+        driver: fuller.provider.driver,
+        model: fuller.model.slug,
+        tier: fuller.tier,
+        reason:
+          input.routingSettings.strategy === "most_remaining" ? "most_remaining" : "earliest_reset",
+        candidates: ranked,
+      };
+    }
+    if (current) {
+      return {
+        instanceId: current.provider.instanceId,
+        driver: current.provider.driver,
+        model: current.model.slug,
+        tier: current.tier,
         reason: "sticky",
         candidates: ranked,
       };
@@ -1564,7 +1623,40 @@ export interface PooledLoginAvailability {
   readonly ready: boolean;
   /** When it can: the time of the reading if it is ready, null when unknown. */
   readonly availableAtMs: number | null;
+  /** Until when the thread's own login takes no server restart, after refusing the model. */
+  readonly ownHeldUntilMs: number | null;
 }
+
+/** Cooldowns for work the server continues by itself, which a refusal also holds back. */
+export function cooldownsWithHolds(
+  cooldowns: ReadonlyMap<string, RuntimeCooldown> | undefined,
+  holds: ReadonlyMap<string, RuntimeCooldown>,
+): ReadonlyMap<string, RuntimeCooldown> {
+  const merged = new Map(cooldowns);
+  for (const [key, hold] of holds) {
+    if ((merged.get(key)?.untilMs ?? 0) < hold.untilMs) merged.set(key, hold);
+  }
+  return merged;
+}
+
+const heldLoginsFrom = (
+  providers: ReadonlyArray<ServerProvider>,
+): ReadonlyMap<string, RuntimeCooldown> =>
+  new Map(
+    providers.flatMap((provider) =>
+      (provider.routingState?.resumeHolds ?? []).flatMap((hold) => {
+        const untilMs = parseResetMs(hold.until);
+        return untilMs === null
+          ? []
+          : [
+              [
+                cooldownLookupKey(provider.instanceId, hold.model),
+                { untilMs, reason: "usage_limit" as const, held: true as const },
+              ] as const,
+            ];
+      }),
+    ),
+  );
 
 /**
  * When the pool of a limited thread can serve its model again, on any login. Null when the router
@@ -1578,10 +1670,12 @@ export function pooledLoginAvailability(input: {
     ServerSettings,
     "modelRouting" | "providerInstances" | "projectSettingsOverrides"
   >;
+  /** The server's own; clients leave both out and read them from the provider snapshots. */
   readonly cooldowns?: ReadonlyMap<string, RuntimeCooldown> | undefined;
+  readonly holds?: ReadonlyMap<string, RuntimeCooldown> | undefined;
   readonly nowMs: number;
 }): PooledLoginAvailability | null {
-  const { settings, modelSelection } = input;
+  const { settings, modelSelection, nowMs } = input;
   const { instanceId } = modelSelection;
   const pooled = arePooledRoutingInstances({
     leftInstanceId: instanceId,
@@ -1591,29 +1685,53 @@ export function pooledLoginAvailability(input: {
     routingSettings: settings.modelRouting,
   });
   if (!pooled || !settings.modelRouting.autoFailoverOnLimit) return null;
+  const own = input.providers.find((provider) => provider.instanceId === instanceId);
+  const holds = input.holds ?? heldLoginsFrom(input.providers);
   const choice = selectRoutedInstance({
     model: modelSelection.model,
-    driverKind:
-      input.providers.find((provider) => provider.instanceId === instanceId)?.driver ??
-      settings.providerInstances[instanceId]?.driver,
+    driverKind: own?.driver ?? settings.providerInstances[instanceId]?.driver,
     providers: input.providers.filter((provider) =>
       resolveProjectProviderInstanceEnabled(settings, input.projectId, provider.instanceId),
     ),
     providerInstances: settings.providerInstances,
     routingSettings: settings.modelRouting,
-    nowMs: input.nowMs,
-    cooldowns: input.cooldowns,
+    nowMs,
+    cooldowns: cooldownsWithHolds(input.cooldowns, holds),
+    preferStickyInstanceId: instanceId,
   });
   // API credits are a paid lane: a paused thread waits for a subscription.
-  const first = choice?.candidates.find((candidate) => candidate.tier === "subscription");
+  const subscriptions =
+    choice?.candidates.filter((candidate) => candidate.tier === "subscription") ?? [];
+  const first =
+    subscriptions.find((candidate) => candidate.provider.instanceId === choice?.instanceId) ??
+    subscriptions[0];
   if (first === undefined) return null;
   const ready = first.cooldown === null && first.quota.status !== "exhausted";
   const blockedUntil = blockedUntilMs(first);
+  const ownHold = activeCooldownFor(holds, instanceId, modelSelection.model, nowMs, own);
   return {
     instanceId: first.provider.instanceId,
     ready,
-    availableAtMs: ready ? input.nowMs : Number.isFinite(blockedUntil) ? blockedUntil : null,
+    availableAtMs: ready ? nowMs : Number.isFinite(blockedUntil) ? blockedUntil : null,
+    ownHeldUntilMs: ownHold?.untilMs ?? null,
   };
+}
+
+/**
+ * When the server continues a thread limited until `resetMs`: as soon as its pool can serve it.
+ * A `retry` of a refused continuation has its own delay, which a ready login does not shorten.
+ */
+export function limitedThreadResumeAtMs(
+  resetMs: number,
+  pool: PooledLoginAvailability | null,
+  retry: boolean,
+): number {
+  if (pool === null) return resetMs;
+  const resumeMs = Math.min(
+    pool.availableAtMs ?? Number.POSITIVE_INFINITY,
+    Math.max(resetMs, pool.ownHeldUntilMs ?? 0),
+  );
+  return retry ? Math.max(resetMs, resumeMs) : resumeMs;
 }
 
 /**

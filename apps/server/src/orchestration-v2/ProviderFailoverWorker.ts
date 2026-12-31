@@ -2,6 +2,7 @@ import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { resolveInstanceRoutingTier } from "@t3tools/shared/modelRouting";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -169,11 +170,13 @@ export const layer = Layer.effectDiscard(
 
       const triedInstances = new Set<ProviderInstanceId>([failedInstanceId]);
       let consecutiveFailures = 0;
+      let unattended = false;
       for (let index = sortedRuns.length - 1; index >= 0; index -= 1) {
         const candidate = sortedRuns[index]!;
         if (candidate.status !== "failed") break;
         consecutiveFailures += 1;
         triedInstances.add(candidate.providerInstanceId);
+        unattended ||= candidate.usageLimitContinuationOfRunId !== undefined;
       }
       if (consecutiveFailures > MAX_CONSECUTIVE_FAILOVERS) {
         return;
@@ -183,6 +186,7 @@ export const layer = Layer.effectDiscard(
         modelSelection: latestRun.modelSelection,
         projectId: thread.projectId,
         excludeInstanceIds: triedInstances,
+        unattended,
       });
       if (
         !resolved.choice ||
@@ -192,6 +196,12 @@ export const layer = Layer.effectDiscard(
         return;
       }
 
+      // Checking credit can take a while, and usage-limit recovery may have continued the run.
+      const current = yield* orchestrator
+        .getThreadRecords(threadId, ["runs"])
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (current === undefined || latestExecutedRun(current.runs)?.id !== latestRun.id) return;
+
       const identity = `${thread.id}:${latestRun.id}:${resolved.choice.instanceId}`;
       yield* threads
         .dispatch({
@@ -200,6 +210,7 @@ export const layer = Layer.effectDiscard(
           messageId: MessageId.make(`routing-failover:${identity}`),
           threadId: thread.id,
           modelSelection: resolved.modelSelection,
+          failoverOfRunId: latestRun.id,
           text: "Continue where you left off.",
           attachments: [],
           dispatchMode: { type: "start_immediately" },

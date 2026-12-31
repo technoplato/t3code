@@ -4258,6 +4258,8 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitContinuationOfRunId: Schema.optional(RunId),
     /** Another login of the pool can serve the limited run, so it continues before its reset. */
     usageLimitPoolReady: Schema.optional(Schema.Literal(true)),
+    /** The failed run a login failover continues; refused once anything else ran after it. */
+    failoverOfRunId: Schema.optional(RunId),
     manualContinuationOfRunId: Schema.optional(RunId),
     steerFollowUpOfRunId: Schema.optional(RunId),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),

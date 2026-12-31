@@ -759,6 +759,16 @@ describe("threadLimitResumeAt", () => {
   it.each([
     ["another login's earlier reset", back, recovery, null, otherReset],
     ["now while another login has quota", open, recovery, null, "2026-12-30T18:00:00.000Z"],
+    [
+      "when a login that refused is tried again",
+      {
+        ...open,
+        routingState: { resumeHolds: [{ model, until: "2026-12-30T20:00:00.000Z" }] },
+      } satisfies ServerProvider,
+      recovery,
+      null,
+      "2026-12-30T20:00:00.000Z",
+    ],
     ["a later snooze the user chose", back, recovery, userSnooze, userSnooze],
     [
       "the early time over its own snooze",

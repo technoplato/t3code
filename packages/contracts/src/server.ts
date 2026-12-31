@@ -316,6 +316,12 @@ export const ServerProviderRoutingState = Schema.Struct({
   modelCooldowns: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, ServerProviderRoutingModelCooldown),
   ),
+  /** After a refusal, until when the server restarts no paused work here; no model means all. */
+  resumeHolds: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ model: Schema.optionalKey(TrimmedNonEmptyString), until: IsoDateTime }),
+    ),
+  ),
 });
 export type ServerProviderRoutingState = typeof ServerProviderRoutingState.Type;
 

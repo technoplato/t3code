@@ -5,6 +5,7 @@ import {
   ProviderInstanceId,
   type ProviderInstanceConfig,
 } from "@t3tools/contracts/providerInstance";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -524,6 +525,71 @@ it.layer(NodeServices.layer)("ProviderRoutingService", (it) => {
         assert.strictEqual(clearedCredit?.routingState, undefined);
         assert.strictEqual(clearedSub?.routingState, undefined);
       }),
+  );
+
+  it.effect("a refused login stays off server restarts, not user messages, across a restart", () =>
+    Effect.gen(function* () {
+      const stateFilePath = yield* makeTempStateFile;
+      const now = yield* DateTime.now;
+      const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 3 }));
+      const login = ProviderInstanceId.make("claude_a");
+      const model = "claude-opus-5-6";
+      // Read just after the refusal, and still showing 96% left.
+      const reading = {
+        usageLimits: {
+          checkedAt: DateTime.formatIso(DateTime.add(now, { seconds: 1 })),
+          windows: [
+            {
+              id: "five_hour",
+              kind: "session" as const,
+              label: "Session",
+              usedPercent: 4,
+              resetsAt: DateTime.formatIso(DateTime.add(now, { hours: 5 })),
+            },
+          ],
+        },
+      };
+      const layer = makeRoutingLayer({
+        providers: [makeClaudeProvider("claude_a", reading)],
+        providerInstances: { claude_a: { driver: CLAUDE } },
+        stateFilePath,
+        probeCreditLane: () => Effect.succeed({ status: "ok" as const }),
+      });
+      const looks = Effect.gen(function* () {
+        const routing = yield* ProviderRouting.ProviderRoutingService;
+        const modelSelection = { instanceId: login, model };
+        const pool = yield* routing.pooledLoginAvailability({
+          projectId: ProjectId.make("project"),
+          modelSelection,
+        });
+        const [provider] = yield* routing.decorateProviders([
+          makeClaudeProvider("claude_a", reading),
+        ]);
+        const { choice } = yield* routing.resolveModelSelection({ modelSelection });
+        return {
+          restartsAt: pool?.availableAtMs,
+          shown: provider?.routingState?.resumeHolds,
+          userMessage: choice?.candidates[0]?.cooldown ?? null,
+        };
+      });
+      const held = {
+        restartsAt: Date.parse(resetAt),
+        shown: [{ until: resetAt }],
+        userMessage: null,
+      };
+
+      yield* Effect.gen(function* () {
+        const routing = yield* ProviderRouting.ProviderRoutingService;
+        yield* routing.recordLimitHit({ instanceId: login, model, resetAt, reason: "usage_limit" });
+        yield* TestClock.adjust("2 seconds");
+        assert.deepEqual(yield* looks, held);
+      }).pipe(Effect.provide(layer));
+      assert.deepEqual(yield* looks.pipe(Effect.provide(layer)), held);
+      yield* TestClock.adjust("3 hours");
+      const after = yield* looks.pipe(Effect.provide(layer));
+      assert.isUndefined(after.shown);
+      assert.isBelow(after.restartsAt!, Date.parse(resetAt) + 3_000);
+    }),
   );
 
   it.effect("keeps a login in use for the models a one-model limit does not cover", () =>

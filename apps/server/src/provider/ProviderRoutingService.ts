@@ -39,6 +39,7 @@ import {
   activeCooldownFor,
   antigravityCooldownMatchesModel,
   cooldownLookupKey,
+  cooldownsWithHolds,
   evaluateRoutingQuota,
   isInstanceExcludedFromRouting,
   isUsageLimitCooldownSuperseded,
@@ -54,6 +55,14 @@ import {
   selectRoutedInstance,
   upgradeModelSelectionToSota,
 } from "@t3tools/shared/modelRouting";
+import {
+  isForgottenRefusal,
+  nextRefusal,
+  refusalAfterServing,
+  refusalHeldUntilMs,
+  refusalWithReading,
+  type RoutingRefusal,
+} from "@t3tools/shared/routingRefusal";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -110,9 +119,19 @@ const PersistedCreditProbeSchema = Schema.Struct({
   detail: Schema.optional(Schema.String),
 });
 
+const PersistedRefusalSchema = Schema.Struct({
+  atMs: Schema.Number,
+  count: Schema.Number,
+  blockedUntilMs: Schema.optional(Schema.Number),
+  remainingPercent: Schema.optional(Schema.Number),
+  windowResetsAtMs: Schema.optional(Schema.Number),
+  served: Schema.optional(Schema.Boolean),
+});
+
 const PersistedRoutingStateSchema = Schema.Struct({
   version: Schema.Literal(1),
   cooldowns: Schema.Record(Schema.String, PersistedCooldownSchema),
+  refusals: Schema.optional(Schema.Record(Schema.String, PersistedRefusalSchema)),
   creditProbes: Schema.Record(Schema.String, PersistedCreditProbeSchema),
 });
 
@@ -320,6 +339,8 @@ export interface ResolveModelSelectionInput {
   readonly providersOverride?: ReadonlyArray<ServerProvider> | undefined;
   /** False when the caller passed only a model/driver and filled instanceId from a parent default. */
   readonly explicitInstanceRequested?: boolean | undefined;
+  /** The server continues work by itself, so a login that just refused the model is left alone. */
+  readonly unattended?: boolean | undefined;
   /** Bypass the settings.modelRouting.enabled guard (used only for explicit tests/probes). */
   readonly force?: boolean | undefined;
 }
@@ -432,6 +453,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     settings?.providerInstances[instanceId]?.driver === ANTIGRAVITY_DRIVER ||
     instanceId === String(ANTIGRAVITY_DRIVER);
   const initialCooldowns = new Map<string, RuntimeCooldown>();
+  const initialRefusals = new Map<string, RoutingRefusal>();
   const initialCreditProbes = new Map<ProviderInstanceId, CreditProbeRecord>();
   let droppedLegacyAntigravityCooldown = false;
 
@@ -453,6 +475,9 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
         }
         initialCooldowns.set(key, entry);
       }
+      for (const [key, refusal] of Object.entries(decodedState.value.refusals ?? {})) {
+        if (!isForgottenRefusal(refusal, initialNowMs)) initialRefusals.set(key, refusal);
+      }
       for (const [instanceId, entry] of Object.entries(decodedState.value.creditProbes)) {
         initialCreditProbes.set(ProviderInstanceId.make(instanceId), entry);
       }
@@ -460,6 +485,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   }
 
   const cooldownsRef = yield* Ref.make<ReadonlyMap<string, RuntimeCooldown>>(initialCooldowns);
+  const refusalsRef = yield* Ref.make<ReadonlyMap<string, RoutingRefusal>>(initialRefusals);
   const creditProbesRef =
     yield* Ref.make<ReadonlyMap<ProviderInstanceId, CreditProbeRecord>>(initialCreditProbes);
   const inFlightCreditProbesRef = yield* Ref.make<
@@ -498,6 +524,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       const payload = yield* encodePersistedRoutingState({
         version: 1,
         cooldowns: serializedCooldowns,
+        refusals: Object.fromEntries(yield* Ref.get(refusalsRef)),
         creditProbes: serializedProbes,
       }).pipe(
         Effect.map((encoded) => `${encoded}\n`),
@@ -520,6 +547,44 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   if (droppedLegacyAntigravityCooldown) {
     yield* persistState;
   }
+
+  const splitCooldownKey = (key: string) => {
+    const separator = key.indexOf("\0");
+    return separator === -1
+      ? { instanceId: key, model: null }
+      : { instanceId: key.slice(0, separator), model: key.slice(separator + 1) };
+  };
+
+  /** Logins that refused a model and have shown no real change since, by cooldown key. */
+  const activeHolds = Effect.fn("ProviderRoutingService.activeHolds")(function* (
+    nowMs: number,
+    providers: ReadonlyArray<ServerProvider>,
+  ) {
+    const holds = new Map<string, RuntimeCooldown>();
+    const refusals = yield* Ref.get(refusalsRef);
+    if (refusals.size === 0) return holds;
+    const next = new Map<string, RoutingRefusal>();
+    let changed = false;
+    for (const [key, stored] of refusals) {
+      if (isForgottenRefusal(stored, nowMs)) {
+        changed = true;
+        continue;
+      }
+      const { instanceId, model } = splitCooldownKey(key);
+      const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+      const refusal = refusalWithReading(stored, provider, model, nowMs);
+      changed ||= refusal !== stored;
+      next.set(key, refusal);
+      const untilMs = refusalHeldUntilMs(refusal, provider, model, nowMs);
+      if (untilMs !== null) holds.set(key, { untilMs, reason: "usage_limit", held: true });
+    }
+    // Another refusal recorded meanwhile keeps its own reading.
+    if (changed && (yield* Ref.get(refusalsRef)) === refusals) {
+      yield* Ref.set(refusalsRef, next);
+      yield* persistState;
+    }
+    return holds;
+  });
 
   const pruneCooldowns = Effect.fn("ProviderRoutingService.pruneCooldowns")(function* (
     nowMs: number,
@@ -607,6 +672,24 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       next.set(key, { untilMs, reason: effectiveReason, recordedAtMs: nowMs });
       return next;
     });
+    if (effectiveReason === "usage_limit") {
+      const { model } = splitCooldownKey(key);
+      const provider = (yield* providerRegistry.getProviders.pipe(
+        Effect.orElseSucceed(() => []),
+      )).find((candidate) => candidate.instanceId === input.instanceId);
+      yield* Ref.update(refusalsRef, (current) =>
+        new Map(current).set(
+          key,
+          nextRefusal({
+            previous: current.get(key),
+            provider,
+            model,
+            blockedUntilMs: parsedReset !== null && parsedReset > nowMs ? parsedReset : undefined,
+            nowMs,
+          }),
+        ),
+      );
+    }
     if (tier === "credits" && effectiveReason === "credit_exhausted") {
       yield* Ref.update(creditProbesRef, (current) => {
         const next = new Map(current);
@@ -634,38 +717,37 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       provider?.driver ??
       settings?.providerInstances[input.instanceId]?.driver ??
       (String(input.instanceId) === String(ANTIGRAVITY_DRIVER) ? ANTIGRAVITY_DRIVER : undefined);
-    const prefix = `${input.instanceId}\0`;
-    const changed = yield* Ref.modify(cooldownsRef, (current) => {
-      let mutated = false;
-      const next = new Map<string, RuntimeCooldown>();
-      for (const [key, entry] of current.entries()) {
-        if (entry.reason === "usage_limit") {
-          if (key === String(input.instanceId)) {
-            mutated = true;
-            continue;
-          }
-          if (key.startsWith(prefix)) {
-            const recordedModel = key.slice(prefix.length);
-            const matches =
-              !input.model ||
-              recordedModel === input.model ||
-              (driver === ANTIGRAVITY_DRIVER &&
-                antigravityCooldownMatchesModel(
-                  recordedModel,
-                  input.model,
-                  provider?.usageLimits?.windows,
-                ));
-            if (matches) {
-              mutated = true;
-              continue;
-            }
-          }
-        }
-        next.set(key, entry);
-      }
-      return [mutated, mutated ? next : current] as const;
+    const coversTurn = (key: string) => {
+      const { instanceId, model } = splitCooldownKey(key);
+      return (
+        instanceId === String(input.instanceId) &&
+        (model === null ||
+          !input.model ||
+          model === input.model ||
+          (driver === ANTIGRAVITY_DRIVER &&
+            antigravityCooldownMatchesModel(model, input.model, provider?.usageLimits?.windows)))
+      );
+    };
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const cooldownsChanged = yield* Ref.modify(cooldownsRef, (current) => {
+      const next = new Map(
+        [...current].filter(([key, entry]) => entry.reason !== "usage_limit" || !coversTurn(key)),
+      );
+      return next.size === current.size ? [false, current] : [true, next];
     });
-    if (changed) {
+    const refusalsChanged = yield* Ref.modify(refusalsRef, (current) => {
+      const next = new Map(current);
+      for (const [key, refusal] of current) {
+        if (!coversTurn(key)) continue;
+        const served = refusalAfterServing(refusal, nowMs);
+        if (served === undefined) next.delete(key);
+        else if (!refusal.served) next.set(key, served);
+      }
+      const changed =
+        next.size !== current.size || [...next].some(([key, entry]) => entry !== current.get(key));
+      return changed ? [true, next] : [false, current];
+    });
+    if (cooldownsChanged || refusalsChanged) {
       yield* persistState;
       yield* notifyRoutingChanged;
     }
@@ -685,6 +767,11 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       }
       return next;
     });
+    yield* Ref.update(refusalsRef, (current) =>
+      instanceId
+        ? new Map([...current].filter(([key]) => splitCooldownKey(key).instanceId !== instanceId))
+        : new Map(),
+    );
     yield* Ref.update(creditProbesRef, (current) => {
       if (!instanceId) return new Map();
       if (!current.has(instanceId)) return current;
@@ -987,12 +1074,15 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
   )(function* (input) {
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
     if (settings === undefined) return null;
+    const providers = yield* providerRegistry.getProviders;
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     return pooledLoginAvailability({
       ...input,
       settings,
-      providers: yield* providerRegistry.getProviders,
-      cooldowns: yield* Ref.get(cooldownsRef),
-      nowMs: DateTime.toEpochMillis(yield* DateTime.now),
+      providers,
+      cooldowns: yield* pruneCooldowns(nowMs, providers),
+      holds: yield* activeHolds(nowMs, providers),
+      nowMs,
     });
   });
 
@@ -1052,7 +1142,13 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
           );
 
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    let cooldowns = yield* pruneCooldowns(nowMs, allProviders);
+    const routingCooldowns = Effect.fnUntraced(function* (atMs: number) {
+      const current = yield* pruneCooldowns(atMs, allProviders);
+      return input.unattended === true
+        ? cooldownsWithHolds(current, yield* activeHolds(atMs, allProviders))
+        : current;
+    });
+    let cooldowns = yield* routingCooldowns(nowMs);
     let choice = selectRoutedInstance({
       model: input.modelSelection.model,
       driverKind: resolvedDriver,
@@ -1137,7 +1233,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
         }
 
         const refreshedNowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        cooldowns = yield* pruneCooldowns(refreshedNowMs, allProviders);
+        cooldowns = yield* routingCooldowns(refreshedNowMs);
         const refreshedProbes = yield* Ref.get(creditProbesRef);
         const hasAnyVerifiedCredit = readyCreditCandidates.some((candidate) => {
           const record = refreshedProbes.get(candidate.provider.instanceId);
@@ -1658,9 +1754,16 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const cooldowns = yield* pruneCooldowns(nowMs, providers);
+    const holds = yield* activeHolds(nowMs, providers);
     const creditProbes = yield* Ref.get(creditProbesRef);
 
     return providers.map((provider) => {
+      const resumeHolds = [...holds].flatMap(([key, hold]) => {
+        const { instanceId, model } = splitCooldownKey(key);
+        return instanceId === String(provider.instanceId)
+          ? [{ ...(model ? { model } : {}), until: formatEpochIso(hold.untilMs) }]
+          : [];
+      });
       const instanceConfig = settings?.providerInstances[provider.instanceId];
       const tier =
         settings !== undefined
@@ -1709,7 +1812,8 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       if (
         creditStatus === undefined &&
         activeWholeCooldown === undefined &&
-        modelCooldowns === undefined
+        modelCooldowns === undefined &&
+        resumeHolds.length === 0
       ) {
         if (provider.routingState === undefined) return provider;
         const { routingState: _removed, ...rest } = provider;
@@ -1728,6 +1832,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
             }
           : {}),
         ...(modelCooldowns !== undefined ? { modelCooldowns } : {}),
+        ...(resumeHolds.length > 0 ? { resumeHolds } : {}),
       };
       return { ...provider, routingState };
     });

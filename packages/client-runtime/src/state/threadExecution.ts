@@ -41,7 +41,7 @@ import {
   resolveSelectableModel,
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
-import { pooledLoginAvailability } from "@t3tools/shared/modelRouting";
+import { limitedThreadResumeAtMs, pooledLoginAvailability } from "@t3tools/shared/modelRouting";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
@@ -735,12 +735,9 @@ export function threadLimitResumeAt(input: {
   if (resetAt === null || !recovery?.autoResume) return null;
   if (recovery.runId !== runId || recovery.resetAt !== resetAt) return null;
   if (recovery.model !== undefined && recovery.model !== thread.modelSelection.model) return null;
-  // Servers that wait for the login's own reset send no model, and a refused retry keeps its delay.
+  // Servers that wait for the login's own reset send no model.
   const pool =
-    recovery.model === undefined ||
-    resetAt !== thread.runtime?.usageLimitResetAt ||
-    !providers ||
-    !settings
+    recovery.model === undefined || !providers || !settings
       ? null
       : pooledLoginAvailability({
           modelSelection: thread.modelSelection,
@@ -749,7 +746,8 @@ export function threadLimitResumeAt(input: {
           settings,
           nowMs,
         });
-  const resumeMs = Math.min(Date.parse(resetAt), pool?.availableAtMs ?? Infinity);
+  const retry = resetAt !== thread.runtime?.usageLimitResetAt;
+  const resumeMs = limitedThreadResumeAtMs(Date.parse(resetAt), pool, retry);
   const { snoozedUntil } = thread;
   const chosenSnooze =
     snoozedUntil && !limitRecoveryOwnsSnooze({ runId, resetAt, recovery, snoozedUntil })

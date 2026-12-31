@@ -9,6 +9,7 @@ import {
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import * as DateTime from "effect/DateTime";
 import { firstListedModel, isProviderRunnable, replaceHiddenModel } from "./listedModels.ts";
 import {
   cooldownLookupKey,
@@ -24,6 +25,12 @@ import {
   upgradeModelSelectionToSota,
   type RuntimeCooldown,
 } from "./modelRouting.ts";
+import {
+  nextRefusal,
+  refusalAfterServing,
+  refusalHeldUntilMs,
+  type RoutingRefusal,
+} from "./routingRefusal.ts";
 
 const CLAUDE = ProviderDriverKind.make("claudeAgent");
 const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
@@ -804,6 +811,112 @@ describe("modelRouting", () => {
         ],
       ),
     ).toMatchObject({ instanceId: "antigravity", reason: "fallback" });
+
+    // The sliver counts an hour after the refusal, or at once after a reset or a fuller reading.
+    const lifted = (provider: ServerProvider, minutesBeforeReading: number | null, atMs = nowMs) =>
+      isUsageLimitCooldownSuperseded(
+        provider,
+        "gemini-4-neon",
+        {
+          untilMs: Date.parse("2027-01-09T00:00:00.000Z"),
+          reason: "usage_limit",
+          ...(minutesBeforeReading === null
+            ? {}
+            : {
+                recordedAtMs:
+                  Date.parse(provider.usageLimits!.checkedAt) - minutesBeforeReading * 60_000,
+              }),
+        },
+        atMs,
+      );
+    expect(lifted(h22, 59)).toBe(false);
+    expect(lifted(h22, 60)).toBe(true);
+    expect(lifted(h22, null)).toBe(false);
+    expect(lifted(h22, 1, Date.parse("2027-01-02T21:52:48.000Z"))).toBe(true);
+    expect(lifted(fuller, 1)).toBe(true);
+
+    // Nearly spent is no reason to start paying: API credits take over only from a spent login.
+    const credits = makeProvider({
+      id: "antigravity_credits",
+      driver: ANTIGRAVITY,
+      models: [{ slug: "gemini-4-neon", name: "Gemini Neon" }],
+    });
+    const besideCredits = (others: ReadonlyArray<ServerProvider>) =>
+      selectRoutedInstance({
+        model: "gemini-4-neon",
+        providers: [h22, credits, ...others],
+        providerInstances: { antigravity_credits: { driver: ANTIGRAVITY, routingTier: "credits" } },
+        routingSettings: DEFAULT_MODEL_ROUTING_SETTINGS,
+        nowMs,
+        cooldowns: new Map(),
+        preferStickyInstanceId: h22.instanceId,
+      });
+    expect(besideCredits([])?.instanceId).toBe("antigravity_2");
+    expect(besideCredits([fuller])?.instanceId).toBe("antigravity_z");
+  });
+
+  it("holds a login that refused until something really changes", () => {
+    const refusedAtMs = Date.parse("2026-12-30T22:00:00.000Z");
+    const minutes = (count: number) => refusedAtMs + count * 60_000;
+    const reading = (usedPercent: number) =>
+      makeProvider({
+        id: "antigravity",
+        driver: ANTIGRAVITY,
+        models: [{ slug: "gemini-4-neon", name: "Gemini Neon" }],
+        usageLimits: {
+          checkedAt: "2026-12-30T22:00:00.000Z",
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              familyId: "gemini",
+              label: "Session",
+              usedPercent,
+              resetsAt: DateTime.formatIso(DateTime.makeUnsafe(minutes(120))),
+            },
+          ],
+        },
+      });
+    const refuse = (
+      previous: RoutingRefusal | undefined,
+      atMinute: number,
+      blockedUntilMs: number | undefined = minutes(300),
+    ) =>
+      nextRefusal({
+        previous,
+        provider: reading(40),
+        model: "gemini-4-neon",
+        blockedUntilMs,
+        nowMs: minutes(atMinute),
+      });
+    const heldUntil = (refusal: RoutingRefusal, usedPercent: number, atMinute: number) => {
+      const untilMs = refusalHeldUntilMs(
+        refusal,
+        reading(usedPercent),
+        "gemini-4-neon",
+        minutes(atMinute),
+      );
+      return untilMs === null ? null : (untilMs - refusedAtMs) / 60_000;
+    };
+
+    const first = refuse(undefined, 0);
+    // The meter showed 60% left while it refused, so 60% left is no news. The window's reset is.
+    expect(heldUntil(first, 40, 1)).toBe(120);
+    expect(heldUntil(first, 36, 1)).toBe(120);
+    expect(heldUntil(first, 35, 1)).toBeNull();
+    expect(heldUntil(first, 40, 120)).toBeNull();
+    expect(heldUntil(refuse(undefined, 0, minutes(30)), 40, 29)).toBe(30);
+    expect(heldUntil(refuse(undefined, 0, minutes(30)), 40, 30)).toBeNull();
+
+    // Each refusal after an apparent change waits longer, and the fourth stops trusting the meter.
+    const second = refuse({ ...first, remainingPercent: 50 }, 10);
+    expect(second.count).toBe(2);
+    expect(heldUntil(second, 0, 11)).toBe(12);
+    const fourth = { ...second, count: 4 };
+    expect(heldUntil(fourth, 0, 130)).toBe(300);
+    // A turn that finished on it opens it again, after the wait its refusals earned.
+    expect(heldUntil(refusalAfterServing(fourth, minutes(11))!, 0, 12)).toBe(25);
+    expect(refusalAfterServing(fourth, minutes(300))).toBeUndefined();
   });
 
   it("caps session refill by structural familyId weekly remaining quota and scopes short 5h cooldowns to session without clobbering weekly headers", () => {

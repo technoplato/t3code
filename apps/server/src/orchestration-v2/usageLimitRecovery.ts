@@ -1,8 +1,12 @@
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import type {
-  OrchestrationV2Command,
+  OrchestrationV2ServerCommand,
   OrchestrationV2LimitRecovery,
 } from "@t3tools/contracts/orchestrationV2";
+import {
+  limitedThreadResumeAtMs,
+  type PooledLoginAvailability,
+} from "@t3tools/shared/modelRouting";
 import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -30,8 +34,12 @@ export function limitRecoveryCommand(
   autoResume: boolean,
   nowMs: number,
   snooze = false,
-  poolReady = false,
-): OrchestrationV2Command | null {
+  options: {
+    readonly pool?: PooledLoginAvailability | null;
+    /** Set after a failed restart: a rejected command id stays rejected. */
+    readonly retryId?: number | undefined;
+  } = {},
+): OrchestrationV2ServerCommand | null {
   if (
     thread.status !== "failed" ||
     thread.lastErrorClass !== "usage_limit" ||
@@ -73,16 +81,23 @@ export function limitRecoveryCommand(
       },
     };
   }
+  const { pool = null, retryId } = options;
   const early = resetMs > nowMs;
-  // A refused continuation keeps its own retry delay, or a ready login would use up its retries.
-  if (early && (!poolReady || thread.refusedContinuationOfRunId !== undefined)) return null;
+  const refused = thread.refusedContinuationOfRunId !== undefined;
   if (
+    nowMs < limitedThreadResumeAtMs(resetMs, pool, refused) ||
     !recovery.autoResume ||
     limitRecoveryLeftModel(recovery, thread.modelSelection.model) ||
     limitRecoverySnoozed(recovery, thread.snoozedUntil, nowMs, early)
   )
     return null;
-  const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}`;
+  // An early restart that is refused must not use up the id of the one at the reset.
+  const deliveryIdentity = [
+    ...(early ? ["early"] : []),
+    identity,
+    recovery.requestId ?? "legacy",
+    ...(retryId === undefined ? [] : [retryId]),
+  ].join(":");
   return {
     type: "message.dispatch",
     commandId: CommandId.make(`limit-resume:${deliveryIdentity}`),
@@ -90,6 +105,15 @@ export function limitRecoveryCommand(
     threadId: thread.id,
     usageLimitContinuationOfRunId: thread.latestRunId,
     ...(early ? { usageLimitPoolReady: true as const } : {}),
+    ...(pool === null
+      ? {}
+      : {
+          modelSelection: {
+            ...thread.modelSelection,
+            instanceId: pool.ready ? pool.instanceId : thread.modelSelection.instanceId,
+          },
+          loginRouted: true as const,
+        }),
     ...(recovery.requestId === undefined
       ? {}
       : { usageLimitRecoveryRequestId: recovery.requestId }),

@@ -23,6 +23,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -39,6 +40,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRouting from "../provider/ProviderRoutingService.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -46,6 +48,8 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderFailoverWorker from "./ProviderFailoverWorker.ts";
+import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import {
   makeRun,
@@ -187,6 +191,7 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
 const claudeDriver = ProviderDriverKind.make("claudeAgent");
 const spentLogin = ProviderInstanceId.make("claude_spent");
 const otherLogin = ProviderInstanceId.make("claude_other");
+const thirdLogin = ProviderInstanceId.make("claude_third");
 const pausedSelection = { instanceId: spentLogin, model: "claude-opus-5-6" };
 
 const poolProvider = (
@@ -217,7 +222,14 @@ const poolProvider = (
 });
 
 /** The real login router over two spent logins, and an `open` that gives the other one quota. */
-const pausedPool = Effect.gen(function* () {
+const makePool = Effect.fn("makePool")(function* (
+  options: {
+    /** A login whose adapter is not registered, so a start on it is rejected. */
+    readonly broken?: ProviderInstanceId;
+    readonly failover?: boolean;
+    readonly activation?: Effect.Effect<void>;
+  } = {},
+) {
   const startMs = Date.parse("2026-12-30T18:00:00.000Z");
   yield* TestClock.setTime(startMs);
   const at = (minutes: number) => DateTime.makeUnsafe(startMs + minutes * 60_000);
@@ -233,6 +245,7 @@ const pausedPool = Effect.gen(function* () {
     providerInstances: {
       [spentLogin]: { driver: claudeDriver, enabled: true },
       [otherLogin]: { driver: claudeDriver, enabled: true },
+      [thirdLogin]: { driver: claudeDriver, enabled: true },
     },
     modelRouting: { enabled: true },
   };
@@ -251,16 +264,18 @@ const pausedPool = Effect.gen(function* () {
     Layer.provideMerge(layerRegistry),
     Layer.provide(Layer.merge(ServerSettings.layerTest(settings), NodeServices.layer)),
   );
-  const adapters = [spentLogin, otherLogin].map((instanceId) =>
-    McpToolkitSupport.makeScriptedProviderAdapter({
-      instanceId,
-      driver: claudeDriver,
-      model: pausedSelection.model,
-      cwd: process.cwd(),
-      capabilities: ClaudeProviderCapabilities,
-      turns: [],
-    }),
-  );
+  const adapters = [spentLogin, otherLogin, thirdLogin]
+    .filter((instanceId) => instanceId !== options.broken)
+    .map((instanceId) =>
+      McpToolkitSupport.makeScriptedProviderAdapter({
+        instanceId,
+        driver: claudeDriver,
+        model: pausedSelection.model,
+        cwd: process.cwd(),
+        capabilities: ClaudeProviderCapabilities,
+        turns: [],
+      }),
+    );
   const sweeps = new Map<string, Effect.Effect<void>>();
   const layerScheduler = Layer.succeed(Scheduler.Scheduler, {
     register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
@@ -269,8 +284,17 @@ const pausedPool = Effect.gen(function* () {
         sweeps.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
       }),
   });
-  const layer = UsageLimitRecoveryWorker.layer.pipe(
-    Layer.provide(Layer.merge(layerScheduler, ServerSettings.layerTest(settings))),
+  const layer = Layer.merge(
+    UsageLimitRecoveryWorker.layer,
+    options.failover ? ProviderFailoverWorker.layer : Layer.empty,
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerScheduler,
+        ServerSettings.layerTest(settings),
+        Layer.succeed(ServerActivation, options.activation),
+      ),
+    ),
     Layer.provideMerge(
       ProviderReplayHarness.layerWithRegistry(
         { name: "usage-limit-pool" },
@@ -280,17 +304,23 @@ const pausedPool = Effect.gen(function* () {
     ),
     Layer.provideMerge(layerRouting),
   );
+  const setProviders = (next: ReadonlyArray<ServerProvider>) =>
+    Effect.suspend(() => {
+      providers = [...next];
+      return PubSub.publish(readings, providers);
+    }).pipe(Effect.andThen(Effect.yieldNow), Effect.andThen(TestClock.adjust("1 second")));
   return {
     at,
     ownReset,
     layer,
     sweep: Effect.suspend(() => sweeps.get("usage-limit-recovery")!),
-    openOther: Effect.suspend(() => {
-      providers = [providers[0]!, poolProvider(otherLogin, 4, otherReset)];
-      return PubSub.publish(readings, providers);
-    }).pipe(Effect.andThen(Effect.yieldNow), Effect.andThen(TestClock.adjust("1 second"))),
+    setProviders,
+    openOther: Effect.suspend(() =>
+      setProviders([providers[0]!, poolProvider(otherLogin, 4, otherReset)]),
+    ),
   };
 });
+const pausedPool = makePool();
 
 /** A thread whose last run stopped on the spent login's limit, armed to resume at its reset. */
 const seedPausedThread = Effect.fn("seedPausedThread")(function* (
@@ -363,6 +393,48 @@ const startedOn = (threadId: ThreadId) =>
       .map((run) => `${run.providerInstanceId} ${run.modelSelection.model}`);
   });
 
+const heard = <A, E>(stream: Stream.Stream<A, E>) =>
+  stream.pipe(Stream.take(1), Stream.runDrain, Effect.forkScoped({ startImmediately: true }));
+
+const activeRun = Effect.fn("activeRun")(function* (threadId: ThreadId) {
+  const { runs } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
+  return runs.find((run) => run.status === "starting" || run.status === "running");
+});
+
+/** The login refuses the turn the thread is running, as its provider would report it. */
+const refuseTurn = Effect.fn("refuseTurn")(function* (threadId: ThreadId, resetAt: string) {
+  const run = (yield* activeRun(threadId))!;
+  const at = yield* DateTime.now;
+  yield* (yield* EventSink.EventSinkV2).write({
+    events: [
+      turnItemUpdatedEvent(
+        `event:refused:${run.id}:item`,
+        makeTurnItem(threadId, TurnItemId.make(`item:refused:${run.id}`), at, {
+          type: "error",
+          status: "failed",
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          failure: {
+            class: "usage_limit",
+            message: "Limit reached.",
+            code: null,
+            retryable: true,
+            resetAt,
+          },
+        }),
+        at,
+      ),
+      runEvent(
+        `event:refused:${run.id}:run`,
+        "run.updated",
+        { ...run, status: "failed", completedAt: at },
+        at,
+      ),
+    ],
+  });
+  return run;
+});
+
 it.effect("paused threads resume as soon as another login of the pool has quota", () =>
   Effect.gen(function* () {
     const pool = yield* pausedPool;
@@ -371,6 +443,13 @@ it.effect("paused threads resume as soon as another login of the pool has quota"
       const kept = [
         yield* seedPausedThread("stopped", pool, {}, false),
         yield* seedPausedThread("settled", pool, { settledOverride: "settled" }),
+        yield* seedPausedThread("abandoned", pool, {
+          lineage: {
+            rootThreadId: ThreadId.make("thread:settled"),
+            parentThreadId: ThreadId.make("thread:settled"),
+            relationshipToParent: "subagent",
+          },
+        }),
         yield* seedPausedThread("snoozed", pool, { snoozedUntil: pool.at(300) }),
         yield* seedPausedThread("moved", pool, {
           modelSelection: { ...pausedSelection, model: "claude-haiku-5-5" },
@@ -385,10 +464,184 @@ it.effect("paused threads resume as soon as another login of the pool has quota"
       yield* pool.sweep;
       const resumed = [`${otherLogin} ${pausedSelection.model}`];
       assert.deepEqual(yield* started, [resumed, resumed, []]);
+      // The third waits until one of the two is shown to be working.
       yield* pool.sweep;
+      yield* pool.sweep;
+      assert.deepEqual(yield* started, [resumed, resumed, []]);
+      const run = (yield* activeRun(paused[0]!))!;
+      const at = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          turnItemUpdatedEvent(
+            "event:a:thinking",
+            makeTurnItem(paused[0]!, TurnItemId.make("item:a:thinking"), at, {
+              type: "reasoning",
+              status: "completed",
+              runId: run.id,
+              nodeId: run.rootNodeId,
+              text: "Continuing.",
+              streaming: false,
+            }),
+            at,
+          ),
+        ],
+      });
+      yield* TestClock.adjust("1 second");
       yield* pool.sweep;
       assert.deepEqual(yield* started, [resumed, resumed, resumed]);
-      assert.deepEqual(yield* Effect.forEach(kept, startedOn), [[], [], [], []]);
+      assert.deepEqual(yield* Effect.forEach(kept, startedOn), [[], [], [], [], []]);
+    }).pipe(Effect.provide(pool.layer));
+  }),
+);
+
+it.effect("a login that keeps refusing is left alone while its meter still shows quota", () =>
+  Effect.gen(function* () {
+    const pool = yield* pausedPool;
+    yield* Effect.gen(function* () {
+      const routing = yield* ProviderRouting.ProviderRoutingService;
+      const paused = yield* Effect.forEach(["a", "b"], (name) => seedPausedThread(name, pool));
+      yield* pool.sweep;
+      let starts = 0;
+      // One hour in which the provider refuses every turn for three hours, with 96% on the meter.
+      for (let tick = 0; tick < 240; tick += 1) {
+        const checkedAt = DateTime.formatIso(yield* DateTime.now);
+        const other = poolProvider(otherLogin, 4, DateTime.formatIso(pool.at(5 * 60)));
+        yield* pool.setProviders([
+          poolProvider(spentLogin, 100, pool.ownReset),
+          { ...other, usageLimits: { ...other.usageLimits!, checkedAt } },
+        ]);
+        yield* pool.sweep;
+        for (const threadId of paused) {
+          if ((yield* activeRun(threadId)) === undefined) continue;
+          starts += 1;
+          const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 3 }));
+          const run = yield* refuseTurn(threadId, resetAt);
+          yield* routing.recordLimitHit({
+            instanceId: run.providerInstanceId,
+            model: run.modelSelection.model,
+            resetAt,
+            reason: "usage_limit",
+          });
+        }
+        yield* TestClock.adjust("14 seconds");
+      }
+      assert.equal(starts, 2);
+      yield* TestClock.adjust("121 minutes");
+      yield* pool.sweep;
+      assert.lengthOf((yield* Effect.forEach(paused, startedOn)).flat(), 2);
+    }).pipe(Effect.provide(pool.layer));
+  }),
+);
+
+it.effect("a chat every login refused resumes on the first one back, not the last to refuse", () =>
+  Effect.gen(function* () {
+    const pool = yield* makePool({ failover: true });
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const routing = yield* ProviderRouting.ProviderRoutingService;
+      const resets = new Map([
+        [spentLogin, DateTime.formatIso(pool.at(54))],
+        [otherLogin, DateTime.formatIso(pool.at(24 * 60))],
+        [thirdLogin, DateTime.formatIso(pool.at(3 * 24 * 60))],
+      ]);
+      // Every meter shows quota until its login refuses, and the first two reset first.
+      const refused = new Set<ProviderInstanceId>();
+      const readings = Effect.suspend(() =>
+        pool.setProviders(
+          [...resets].map(([id, resetsAt]) =>
+            poolProvider(id, refused.has(id) ? 100 : 40, resetsAt),
+          ),
+        ),
+      );
+      yield* readings;
+      const threadId = yield* seedPausedThread("order", pool, { limitRecovery: null });
+      yield* (yield* ThreadManagement.ThreadManagementService).dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("order-message"),
+        threadId,
+        messageId: MessageId.make("message:order"),
+        text: "Go on.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      for (const instanceId of [spentLogin, otherLogin, thirdLogin]) {
+        const run = (yield* activeRun(threadId))!;
+        assert.equal(run.providerInstanceId, instanceId);
+        refused.add(instanceId);
+        yield* readings;
+        // The next login's turn, or after the last refusal the router's record of it.
+        const settled =
+          instanceId === thirdLogin
+            ? yield* heard(routing.streamChanges)
+            : yield* heard(
+                orchestrator.streamDomainEvents.pipe(
+                  Stream.filter((event) => event.type === "run.created"),
+                ),
+              );
+        yield* refuseTurn(threadId, resets.get(instanceId)!);
+        yield* Fiber.join(settled);
+      }
+      yield* pool.sweep;
+      yield* TestClock.adjust("5 seconds");
+      yield* pool.sweep;
+      yield* TestClock.adjust("53 minutes");
+      yield* pool.sweep;
+      assert.isUndefined(yield* activeRun(threadId));
+      yield* TestClock.adjust("1 minute");
+      yield* pool.sweep;
+      assert.equal((yield* activeRun(threadId))?.providerInstanceId, spentLogin);
+    }).pipe(Effect.scoped, Effect.provide(pool.layer));
+  }),
+);
+
+it.effect("a chat whose early restart was rejected still resumes at its own reset", () =>
+  Effect.gen(function* () {
+    const pool = yield* makePool({ broken: otherLogin });
+    yield* Effect.gen(function* () {
+      const threadId = yield* seedPausedThread("rejected", pool);
+      yield* pool.sweep;
+      yield* pool.openOther;
+      yield* pool.sweep;
+      assert.deepEqual(yield* startedOn(threadId), []);
+      yield* TestClock.adjust("24 hours");
+      yield* pool.sweep;
+      assert.deepEqual(yield* startedOn(threadId), [`${spentLogin} ${pausedSelection.model}`]);
+    }).pipe(Effect.provide(pool.layer));
+  }),
+);
+
+it.effect("quota that opened before the server listened still resumes a chat", () =>
+  Effect.gen(function* () {
+    const activation = yield* Deferred.make<void>();
+    const pool = yield* makePool({ activation: Deferred.await(activation) });
+    yield* Effect.gen(function* () {
+      const threadId = yield* seedPausedThread("startup", pool);
+      yield* pool.sweep;
+      yield* pool.openOther;
+      yield* Deferred.succeed(activation, undefined);
+      yield* TestClock.adjust("1 second");
+      yield* pool.sweep;
+      assert.deepEqual(yield* startedOn(threadId), [`${otherLogin} ${pausedSelection.model}`]);
+
+      // A failover that was slow to check credit comes after the restart.
+      const late = yield* Effect.exit(
+        (yield* Orchestrator.OrchestratorV2).dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("routing-failover:late"),
+          messageId: MessageId.make("routing-failover:late"),
+          threadId,
+          failoverOfRunId: RunId.make("run:startup"),
+          modelSelection: { ...pausedSelection, instanceId: thirdLogin },
+          text: "Continue where you left off.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: "server",
+        }),
+      );
+      assert.isTrue(Exit.isFailure(late));
     }).pipe(Effect.provide(pool.layer));
   }),
 );
