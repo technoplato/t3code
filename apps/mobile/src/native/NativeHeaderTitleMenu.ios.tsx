@@ -129,7 +129,7 @@ export function NativeHeaderTitleMenu(props: NativeHeaderTitleMenuProps) {
       alignment={props.alignment ?? "leading"}
       titleColor={props.titleColor}
       subtitleColor={props.subtitleColor}
-      style={{ width: props.preferredWidth, height: 38 }}
+      style={{ width: props.preferredWidth, height: 44 }}
       onMenuItemPress={(event) => {
         handlersRef.current.get(event.nativeEvent.menuItemId)?.();
       }}

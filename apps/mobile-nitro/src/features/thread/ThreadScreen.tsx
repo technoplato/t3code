@@ -29,7 +29,6 @@ import {
   subscribeThreadMessageJump,
   threadMessageJumpStep,
 } from "@t3tools/client-runtime/thread-message-jump";
-import { iosThreadMenuTitle } from "@t3tools/client-runtime/mobile-thread-title";
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
 import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
 import {
@@ -170,7 +169,6 @@ import {
 import { environmentPresentations } from "../../state/environments.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
 import { notifyClipboardWriteStart, subscribeClipboardWriteStart } from "../../platform/native.ts";
-import { useIOSChromePosture } from "../../ui/chromePosture.ts";
 import { appearanceTypographyAtom } from "../../ui/fonts.ts";
 import {
   KeyboardInset,
@@ -597,7 +595,6 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
   const theme = useTheme();
   const bottomInset = useBottomInset();
   const contentSides = useThreadContentInsets();
-  const posture = useIOSChromePosture();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const routeParams = useRoute().params as DetailRoutes["Thread"];
   const inspectorPreview = props?.inspectorPreview;
@@ -1785,15 +1782,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
       : environmentLabel !== undefined
         ? `${projectTitle} · ${environmentLabel}`
         : projectTitle);
-  const header =
-    titleMenu && Platform.OS === "ios" && !posture.startsWith("duo")
-      ? iosThreadMenuTitle(
-          title,
-          subtitle,
-          contentSides.contentWidth,
-          headerActions.length + 1 + Number(terminalMenuItems.length > 0),
-        )
-      : { title, subtitle };
+  const header = { title, subtitle };
 
   const sideChatsShown = accessory === "side-chats" ? sideChats : pendingSideChats;
   const openThreadReview = useCallback(

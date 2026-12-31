@@ -688,6 +688,9 @@ final class T3HeaderTitleMenuView: ExpoView {
       guard titleText != oldValue else { return }
       titleLabel.text = titleText
       updateAccessibility()
+      if !menuJson.isEmpty {
+        rebuildMenu()
+      }
     }
   }
 
@@ -695,7 +698,7 @@ final class T3HeaderTitleMenuView: ExpoView {
     didSet {
       guard subtitleText != oldValue else { return }
       subtitleLabel.text = subtitleText
-      subtitleLabel.isHidden = subtitleText.isEmpty
+      syncSubtitleAndLines()
       updateAccessibility()
     }
   }
@@ -748,10 +751,18 @@ final class T3HeaderTitleMenuView: ExpoView {
     button.accessibilityTraits = [.button, .header]
     addSubview(button)
 
-    titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+    let baseTitleFont = UIFont.systemFont(ofSize: 17, weight: .semibold)
+    titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
+      for: baseTitleFont,
+      maximumPointSize: 22
+    )
+    titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
     titleLabel.lineBreakMode = .byTruncatingTail
-    titleLabel.numberOfLines = 1
+    titleLabel.numberOfLines = 2
+    titleLabel.adjustsFontSizeToFitWidth = true
+    titleLabel.minimumScaleFactor = 0.82
+    titleLabel.allowsDefaultTighteningForTruncation = true
     titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
 
@@ -762,13 +773,23 @@ final class T3HeaderTitleMenuView: ExpoView {
     chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
     chevronView.setContentHuggingPriority(.required, for: .horizontal)
 
-    subtitleLabel.font = .systemFont(ofSize: 12, weight: .regular)
+    let baseSubtitleFont = UIFont.systemFont(ofSize: 12, weight: .regular)
+    subtitleLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+      for: baseSubtitleFont,
+      maximumPointSize: 15
+    )
+    subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = .secondaryLabel
     subtitleLabel.lineBreakMode = .byTruncatingTail
     subtitleLabel.numberOfLines = 1
     subtitleLabel.isHidden = true
     subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     subtitleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (view: T3HeaderTitleMenuView, _) in
+      view.syncSubtitleAndLines()
+    }
 
     topRow.axis = .horizontal
     topRow.alignment = .center
@@ -876,6 +897,14 @@ final class T3HeaderTitleMenuView: ExpoView {
     button.setNeedsLayout()
   }
 
+  private func syncSubtitleAndLines() {
+    let hideSubtitle =
+      subtitleText.isEmpty || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    subtitleLabel.isHidden = hideSubtitle
+    titleLabel.numberOfLines = hideSubtitle ? 2 : 1
+    button.setNeedsLayout()
+  }
+
   private func updateAccessibility() {
     button.accessibilityLabel = subtitleText.isEmpty ? titleText : "\(titleText), \(subtitleText)"
   }
@@ -884,12 +913,21 @@ final class T3HeaderTitleMenuView: ExpoView {
     guard !menuJson.isEmpty,
       let data = menuJson.data(using: .utf8),
       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let menu = buildMenuElement(from: root) as? UIMenu
+      let parsedMenu = buildMenuElement(from: root) as? UIMenu
     else {
       button.menu = nil
       chevronView.isHidden = true
       return
     }
+    let menu =
+      parsedMenu.title.isEmpty && !titleText.isEmpty
+      ? UIMenu(
+          title: titleText,
+          image: parsedMenu.image,
+          options: parsedMenu.options,
+          children: parsedMenu.children
+        )
+      : parsedMenu
     button.menu = menu
     chevronView.isHidden = menu.children.isEmpty
   }

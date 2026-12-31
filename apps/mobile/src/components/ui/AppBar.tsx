@@ -18,6 +18,7 @@ import { NativeStackScreenOptions, useScreenOptionsWriter } from "../../native/S
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useDeviceType, useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { TitleMenuTapArea } from "../../native/TitleMenuTapArea.ios";
+import { isNativeHeaderTitleMenuSupported } from "../../native/NativeHeaderTitleMenu";
 import { isDuoDevice } from "../../lib/device-type";
 import {
   useAdaptiveWorkspaceLayout,
@@ -209,6 +210,7 @@ export function AppBar(props: AppBarProps) {
     reservedTrailingCount,
     hasTitle: Boolean(props.title) || props.titleMenu !== undefined,
     forceOverflowAll,
+    fontScale: windowDimensions.fontScale,
     moreActionsTitle: gt`More actions`,
     resolveIcon: iosIcon,
   });
@@ -221,8 +223,10 @@ export function AppBar(props: AppBarProps) {
     isDuoDevice(deviceType);
   const nativeTitleMenu = iosTitleMenu(props.titleMenu);
   if (props.embedded || props.sheet) return null;
+  // When NativeHeaderTitleMenu (T3HeaderTitleMenuView) handles the title inside titleView, UIKit
+  // truncates cleanly to the real allocated width; skip JS pre-truncation to avoid double-cutting.
   const { title, subtitle } =
-    props.titleMenu?.items.length && !forceOverflowAll
+    props.titleMenu?.items.length && !forceOverflowAll && !isNativeHeaderTitleMenuSupported()
       ? iosThreadMenuTitle(
           props.title,
           props.subtitle ?? "",

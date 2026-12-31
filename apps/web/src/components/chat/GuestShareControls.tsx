@@ -10,7 +10,7 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestShare } from "@t3tools/contracts/guestShare";
 import { msg, T, useGT, plural, part } from "gt-react";
-import { CheckIcon, CopyIcon, UserIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, UserIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -34,6 +34,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { MenuGroup, MenuGroupLabel, MenuItem, MenuItemLabel, MenuSeparator } from "../ui/menu";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useAssetUrls } from "~/assets/assetUrls";
 import { type ChatFileAttachment, isImageAttachment } from "../../types";
@@ -46,7 +47,7 @@ const NO_THREAD = Atom.make(null);
 const selectGuestShare = (thread: EnvironmentThreadStructure | null) =>
   thread?.projection.thread.guestShare ?? null;
 
-function useThreadGuestShare(threadRef: ScopedThreadRef | null): ThreadGuestShare | null {
+export function useThreadGuestShare(threadRef: ScopedThreadRef | null): ThreadGuestShare | null {
   return useAtomValue(
     threadRef === null ? NO_THREAD : environmentThreadDetails.quietThreadAtom(threadRef),
     selectGuestShare,
@@ -189,6 +190,58 @@ function GuestShareDialog({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+/** Overflow-menu status and stop action for an active guest share in narrow headers. */
+export function GuestShareOverflowMenuItems({
+  threadRef,
+}: {
+  readonly threadRef: ScopedThreadRef;
+}) {
+  const gt = useGT();
+  const share = useThreadGuestShare(threadRef);
+  const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
+  const closeGuestShare = useOrchestrationCommand(threadEnvironment.closeGuestShare, {
+    label: "stop guest share",
+  });
+  const [closing, setClosing] = useState(false);
+  if (share === null) return null;
+  const shareId = share.id;
+  return (
+    <>
+      <MenuSeparator />
+      <MenuGroup>
+        <MenuGroupLabel>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <UserIcon aria-hidden className="size-3.5 shrink-0" />
+            <GuestShareStatus share={share} />
+          </span>
+        </MenuGroupLabel>
+        <MenuItem
+          variant="destructive"
+          disabled={closing || !canOperate}
+          onClick={async () => {
+            setClosing(true);
+            const result = await closeGuestShare({
+              environmentId: threadRef.environmentId,
+              input: { threadId: threadRef.threadId, shareId },
+            });
+            setClosing(false);
+            if (result._tag !== "Success" && !isAtomCommandInterrupted(result)) {
+              toastManager.add(
+                stackedThreadToast({ type: "error", title: gt`Could not stop sharing` }),
+              );
+            }
+          }}
+        >
+          <XIcon className="size-4" />
+          <MenuItemLabel>
+            <T>Stop sharing</T>
+          </MenuItemLabel>
+        </MenuItem>
+      </MenuGroup>
+    </>
   );
 }
 

@@ -262,10 +262,12 @@ const threadHistoryPreviewsByTargetsAtom = Atom.family((targetsKey: string) =>
 export function ThreadHistoryMenuButton({
   onBackdrop,
   owner = "trigger",
+  showTrigger = true,
 }: {
   onBackdrop: boolean;
   owner?: ThreadHistoryMenuTriggerOwner;
   align?: "start" | "end";
+  showTrigger?: boolean;
 }) {
   const gt = useGT();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -281,28 +283,30 @@ export function ThreadHistoryMenuButton({
 
   return (
     <>
-      <Tooltip disabled={menuState.open}>
-        <TooltipTrigger
-          render={
-            <Button
-              ref={triggerRef}
-              aria-expanded={isOwnerOpen}
-              aria-haspopup="dialog"
-              aria-label={label}
-              className={cn(
-                "[-webkit-app-region:no-drag]",
-                onBackdrop && "relative top-auto translate-y-0",
-              )}
-              onClick={() => setThreadHistoryMenuOpen(!isOwnerOpen, owner)}
-              size="icon-sm"
-              variant={onBackdrop ? "media-navigation" : "ghost"}
-            />
-          }
-        >
-          <HistoryIcon className="size-3.5" />
-        </TooltipTrigger>
-        <TooltipPopup side="bottom">{tooltipLabel}</TooltipPopup>
-      </Tooltip>
+      {showTrigger ? (
+        <Tooltip disabled={menuState.open}>
+          <TooltipTrigger
+            render={
+              <Button
+                ref={triggerRef}
+                aria-expanded={isOwnerOpen}
+                aria-haspopup="dialog"
+                aria-label={label}
+                className={cn(
+                  "[-webkit-app-region:no-drag]",
+                  onBackdrop && "relative top-auto translate-y-0",
+                )}
+                onClick={() => setThreadHistoryMenuOpen(!isOwnerOpen, owner)}
+                size="icon-sm"
+                variant={onBackdrop ? "media-navigation" : "ghost"}
+              />
+            }
+          >
+            <HistoryIcon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup side="bottom">{tooltipLabel}</TooltipPopup>
+        </Tooltip>
+      ) : null}
       <ThreadHistoryDialog open={isOwnerOpen} owner={owner} shortcutLabel={shortcutLabel} />
     </>
   );

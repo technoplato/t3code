@@ -1525,6 +1525,7 @@ export default function ChatView(props: ChatViewProps) {
   const inlineRightPanelOwnsTitleBar = rightPanelOpen && !shouldUsePlanSidebarSheet;
   const [threadPanelPopoverHandle] = useState(PopoverCreateHandle);
   const [chatCanvasStore] = useState(createChatCanvasStore);
+  const [headerPanelControlsCollapsed, setHeaderPanelControlsCollapsed] = useState(false);
 
   const latestRunSettled = isLatestRunSettled(activeLatestRun, activeRuntime);
   const activeThreadEnvironmentId = activeThread?.environmentId;
@@ -4890,6 +4891,9 @@ export default function ChatView(props: ChatViewProps) {
   } = activeThread;
   const detailsTaskList = embedded ? null : findLatestTaskList(serverProjection);
 
+  const hideWindowPanelControls = headerPanelControlsCollapsed && !inlineRightPanelOwnsTitleBar;
+  const hideHeaderThreadPanelControl = headerPanelControlsCollapsed && inlineRightPanelOwnsTitleBar;
+
   const content = (
     <div
       ref={setWorkspaceLayoutElement}
@@ -4898,7 +4902,9 @@ export default function ChatView(props: ChatViewProps) {
       {embedded ? null : (
         <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
       )}
-      {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
+      {rightPanelControlsAtRoot && !embedded && !hideWindowPanelControls
+        ? panelLayoutControls
+        : null}
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col overflow-x-hidden",
@@ -4931,14 +4937,18 @@ export default function ChatView(props: ChatViewProps) {
               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}
           >
-            {isElectron && rightPanelControlsAtRoot ? (
+            {isElectron && rightPanelControlsAtRoot && !hideWindowPanelControls ? (
               <span
                 aria-hidden
                 className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
               />
             ) : null}
-            {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
-            {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
+            {!rightPanelControlsAtRoot && !rightPanelControlsInPanel && !hideWindowPanelControls
+              ? panelLayoutControls
+              : null}
+            {inlineRightPanelOwnsTitleBar && !hideHeaderThreadPanelControl
+              ? threadPanelHeaderControl
+              : null}
             <ChatHeader
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}
@@ -4956,6 +4966,24 @@ export default function ChatView(props: ChatViewProps) {
               originThreadEnvironmentId={originRef?.environmentId}
               originThreadId={originRef?.threadId}
               rightPanelOpen={inlineRightPanelOwnsTitleBar}
+              panelControls={{
+                isCaptain: activeCaptain !== null,
+                showThreadPanelControl: true,
+                showTerminalControl: !inlineRightPanelOwnsTitleBar,
+                showRightPanelControl: !inlineRightPanelOwnsTitleBar,
+                terminalAvailable: panelToggleControlProps.terminalAvailable,
+                terminalOpen: panelToggleControlProps.terminalOpen,
+                terminalShortcutLabel: panelToggleControlProps.terminalShortcutLabel,
+                threadPanelOpen: panelToggleControlProps.threadPanelOpen,
+                threadPanelShortcutLabel: panelToggleControlProps.threadPanelShortcutLabel,
+                rightPanelAvailable: panelToggleControlProps.rightPanelAvailable,
+                rightPanelOpen: panelToggleControlProps.rightPanelOpen,
+                rightPanelShortcutLabel: panelToggleControlProps.rightPanelShortcutLabel,
+                onToggleTerminal: panelToggleControlProps.onToggleTerminal,
+                onToggleThreadPanel: panelToggleControlProps.onToggleThreadPanel,
+                onToggleRightPanel: panelToggleControlProps.onToggleRightPanel,
+              }}
+              onCollapsePanelControlsChange={setHeaderPanelControlsCollapsed}
               // A pop-out is pinned to its thread, so its project is a label there.
               {...(poppedOut ? {} : { onNewThreadInProject: handleNewThreadInActiveProjectStable })}
               {...(activeDraftLogicalProjectKey

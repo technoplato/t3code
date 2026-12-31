@@ -870,15 +870,19 @@ final class NavigationBarItemsView: UIView, UISearchResultsUpdating, UISearchCon
     }
     guard let leadingTitle else {
       item.titleMenuProvider = nil
-      if item.titleView is BrandTitleView { item.titleView = nil }
+      if item.titleView is BrandTitleView || item.titleView is TitleMenuView {
+        item.titleView = nil
+        appliedTitleView = nil
+      }
       return
     }
     item.title = leadingTitle
-    if #available(iOS 26.0, *) {
-      item.subtitle = leadingSubtitle
-      appliedSubtitle = leadingSubtitle
-    }
     if leadingTitleBrand {
+      item.titleMenuProvider = nil
+      if #available(iOS 26.0, *) {
+        item.subtitle = leadingSubtitle
+        appliedSubtitle = leadingSubtitle
+      }
       if !(item.titleView is BrandTitleView) {
         let brand = BrandTitleView(accessibilityTitle: leadingTitle)
         item.titleView = brand
@@ -886,22 +890,44 @@ final class NavigationBarItemsView: UIView, UISearchResultsUpdating, UISearchCon
       } else {
         appliedTitleView = item.titleView
       }
-    } else if item.titleView is BrandTitleView {
+      return
+    }
+    let choices = titleMenu
+    if !choices.isEmpty {
+      // Host the title menu inside titleView (matching apps/mobile's T3HeaderTitleMenuView) so
+      // UIKit compresses the title cleanly beside trailing items without starving them or needing
+      // fragile JS character pre-truncation.
+      item.titleMenuProvider = nil
+      if #available(iOS 26.0, *) {
+        item.subtitle = nil
+        appliedSubtitle = nil
+      }
+      let centered = minimization.hasSuffix(":standard")
+      let titleView = (item.titleView as? TitleMenuView) ?? TitleMenuView()
+      titleView.configure(
+        title: leadingTitle,
+        subtitle: leadingSubtitle ?? "",
+        centered: centered,
+        choices: choices,
+        onSelect: { [weak self] id in
+          self?.onTitleMenuSelected?.callAndForget(id)
+        }
+      )
+      if item.titleView !== titleView {
+        item.titleView = titleView
+      }
+      appliedTitleView = titleView
+      return
+    }
+    if item.titleView is BrandTitleView || item.titleView is TitleMenuView {
       item.titleView = nil
       appliedTitleView = nil
     }
-    let choices = titleMenu
-    item.titleMenuProvider =
-      choices.isEmpty
-      ? nil
-      : { [weak self] _ in
-        UIMenu(
-          children: choices.map { choice in
-            UIAction(title: choice.title, state: choice.on ? .on : .off) { _ in
-              self?.onTitleMenuSelected?.callAndForget(choice.id)
-            }
-          })
-      }
+    if #available(iOS 26.0, *) {
+      item.subtitle = leadingSubtitle
+      appliedSubtitle = leadingSubtitle
+    }
+    item.titleMenuProvider = nil
   }
 
   /// apps/mobile's WorkspaceConnectionTitle: rendered in `item.titleView` alongside the same
@@ -977,13 +1003,46 @@ final class NavigationBarItemsView: UIView, UISearchResultsUpdating, UISearchCon
 
   private func moreMenuElements() -> [UIMenuElement] {
     let unprefixed = menuItems.filter { !$0.id.hasPrefix("__menu__:") }
-    let actions: [UIMenuElement] = unprefixed.map { entry in
-      menuAction(for: entry, emittedId: entry.id)
+    let overflowMenuPrefix = "__overflow_menu__:"
+    var elements: [UIMenuElement] = []
+    var groupedMenus: [(key: String, title: String, icon: String, items: [UIMenuElement])] = []
+    var groupedIndexByKey: [String: Int] = [:]
+
+    for entry in unprefixed {
+      if entry.id.hasPrefix(overflowMenuPrefix) {
+        let payload = String(entry.id.dropFirst(overflowMenuPrefix.count))
+        if let colonIndex = payload.firstIndex(of: ":") {
+          let header = String(payload[..<colonIndex])
+          let rawId = String(payload[payload.index(after: colonIndex)...])
+          let parts = header.split(separator: "\u{1F}", omittingEmptySubsequences: false)
+          let groupKey = parts.first.map(String.init) ?? header
+          let groupTitle = parts.count > 1 ? String(parts[1]) : groupKey
+          let groupIcon = parts.count > 2 ? String(parts[2]) : ""
+          let action = menuAction(for: entry, emittedId: rawId)
+          if let existingIndex = groupedIndexByKey[groupKey] {
+            groupedMenus[existingIndex].items.append(action)
+          } else {
+            groupedIndexByKey[groupKey] = groupedMenus.count
+            groupedMenus.append((key: groupKey, title: groupTitle, icon: groupIcon, items: [action]))
+          }
+          continue
+        }
+      }
+      elements.append(menuAction(for: entry, emittedId: entry.id))
     }
-    if let title = menuTitle, !title.isEmpty {
-      return [UIMenu(title: title, options: .displayInline, children: actions)]
+
+    for group in groupedMenus {
+      elements.append(
+        UIMenu(
+          title: group.title,
+          image: group.icon.isEmpty ? nil : UIImage(systemName: group.icon),
+          children: group.items))
     }
-    return actions
+
+    if let title = menuTitle, !title.isEmpty, groupedMenus.isEmpty {
+      return [UIMenu(title: title, options: .displayInline, children: elements)]
+    }
+    return elements
   }
 
   /// Combines all trailing actions, inline menus, and overflow menu items into one "More actions"
@@ -1271,6 +1330,170 @@ private final class StatusTitleView: UIView {
     let fitted = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
     // 44pt where the bar has room, so the status is a full-size tap target; the label stays
     // centered, and the 32pt minimum above still holds in compact bars.
+    return CGSize(width: ceil(fitted.width), height: max(44, ceil(fitted.height)))
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// Port of apps/mobile's T3HeaderTitleMenuView: renders the thread/captain title + subtitle +
+/// chevron backed by a native UIMenu inside `UINavigationItem.titleView` with Dynamic Type support,
+/// graceful narrow compression, and full title visibility in `UIMenu.title` on tap.
+private final class TitleMenuView: UIView {
+  private let button = UIButton(type: .system)
+  private let titleLabel = UILabel()
+  private let chevronView = UIImageView()
+  private let subtitleLabel = UILabel()
+  private let topRow = UIStackView()
+  private let vstack = UIStackView()
+  private var leadingConstraints: [NSLayoutConstraint] = []
+  private var centerConstraints: [NSLayoutConstraint] = []
+  private var subtitleText = ""
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
+    backgroundColor = .clear
+
+    if #available(iOS 26.0, *) {
+      let scrollEdgeGuide = UILabel()
+      scrollEdgeGuide.isAccessibilityElement = false
+      scrollEdgeGuide.accessibilityElementsHidden = true
+      scrollEdgeGuide.isUserInteractionEnabled = false
+      scrollEdgeGuide.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(scrollEdgeGuide)
+      NSLayoutConstraint.activate([
+        scrollEdgeGuide.leadingAnchor.constraint(equalTo: leadingAnchor),
+        scrollEdgeGuide.trailingAnchor.constraint(equalTo: trailingAnchor),
+        scrollEdgeGuide.topAnchor.constraint(equalTo: topAnchor),
+        scrollEdgeGuide.bottomAnchor.constraint(equalTo: bottomAnchor),
+      ])
+    }
+
+    button.backgroundColor = .clear
+    button.showsMenuAsPrimaryAction = true
+    button.isPointerInteractionEnabled = true
+    button.accessibilityTraits = [.button, .header]
+    button.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(button)
+    NSLayoutConstraint.activate([
+      button.leadingAnchor.constraint(equalTo: leadingAnchor),
+      button.trailingAnchor.constraint(equalTo: trailingAnchor),
+      button.topAnchor.constraint(equalTo: topAnchor),
+      button.bottomAnchor.constraint(equalTo: bottomAnchor),
+      heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+    ])
+
+    let baseTitleFont = UIFont.systemFont(ofSize: 17, weight: .semibold)
+    titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
+      for: baseTitleFont,
+      maximumPointSize: 22)
+    titleLabel.adjustsFontForContentSizeCategory = true
+    titleLabel.textColor = .label
+    titleLabel.lineBreakMode = .byTruncatingTail
+    titleLabel.numberOfLines = 2
+    titleLabel.adjustsFontSizeToFitWidth = true
+    titleLabel.minimumScaleFactor = 0.82
+    titleLabel.allowsDefaultTighteningForTruncation = true
+    titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+
+    let chevronConfig = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+    chevronView.image = UIImage(systemName: "chevron.down", withConfiguration: chevronConfig)
+    chevronView.tintColor = .secondaryLabel
+    chevronView.contentMode = .scaleAspectFit
+    chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
+    chevronView.setContentHuggingPriority(.required, for: .horizontal)
+
+    let baseSubtitleFont = UIFont.systemFont(ofSize: 12, weight: .regular)
+    subtitleLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+      for: baseSubtitleFont,
+      maximumPointSize: 15)
+    subtitleLabel.adjustsFontForContentSizeCategory = true
+    subtitleLabel.textColor = .secondaryLabel
+    subtitleLabel.lineBreakMode = .byTruncatingTail
+    subtitleLabel.numberOfLines = 1
+    subtitleLabel.isHidden = true
+    subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    subtitleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+
+    topRow.axis = .horizontal
+    topRow.alignment = .center
+    topRow.spacing = 4
+    topRow.isUserInteractionEnabled = false
+    topRow.addArrangedSubview(titleLabel)
+    topRow.addArrangedSubview(chevronView)
+
+    vstack.axis = .vertical
+    vstack.alignment = .leading
+    vstack.spacing = 0
+    vstack.isUserInteractionEnabled = false
+    vstack.translatesAutoresizingMaskIntoConstraints = false
+    vstack.addArrangedSubview(topRow)
+    vstack.addArrangedSubview(subtitleLabel)
+    button.addSubview(vstack)
+
+    NSLayoutConstraint.activate([
+      vstack.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+    ])
+    leadingConstraints = [
+      vstack.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+      vstack.trailingAnchor.constraint(lessThanOrEqualTo: button.trailingAnchor),
+    ]
+    centerConstraints = [
+      vstack.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+      vstack.leadingAnchor.constraint(greaterThanOrEqualTo: button.leadingAnchor),
+      vstack.trailingAnchor.constraint(lessThanOrEqualTo: button.trailingAnchor),
+    ]
+    NSLayoutConstraint.activate(leadingConstraints)
+
+    setContentHuggingPriority(.defaultHigh, for: .horizontal)
+    setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (view: TitleMenuView, _) in
+      view.syncSubtitleAndLines()
+    }
+  }
+
+  func configure(
+    title: String,
+    subtitle: String,
+    centered: Bool,
+    choices: [NavigationFilter],
+    onSelect: @escaping (String) -> Void
+  ) {
+    titleLabel.text = title
+    subtitleText = subtitle
+    subtitleLabel.text = subtitle
+    syncSubtitleAndLines()
+
+    vstack.alignment = centered ? .center : .leading
+    NSLayoutConstraint.deactivate(centered ? leadingConstraints : centerConstraints)
+    NSLayoutConstraint.activate(centered ? centerConstraints : leadingConstraints)
+
+    button.accessibilityLabel = subtitle.isEmpty ? title : "\(title), \(subtitle)"
+    button.menu = UIMenu(
+      title: title,
+      children: choices.map { choice in
+        UIAction(title: choice.title, state: choice.on ? .on : .off) { _ in
+          onSelect(choice.id)
+        }
+      })
+    chevronView.isHidden = choices.isEmpty
+    invalidateIntrinsicContentSize()
+  }
+
+  private func syncSubtitleAndLines() {
+    let hideSubtitle =
+      subtitleText.isEmpty || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    subtitleLabel.isHidden = hideSubtitle
+    titleLabel.numberOfLines = hideSubtitle ? 2 : 1
+    setNeedsLayout()
+  }
+
+  override var intrinsicContentSize: CGSize {
+    let fitted = vstack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
     return CGSize(width: ceil(fitted.width), height: max(44, ceil(fitted.height)))
   }
 

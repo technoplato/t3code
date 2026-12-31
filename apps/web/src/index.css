@@ -160,6 +160,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --workspace-controls-top: 0px;
   --workspace-titlebar-control-size: 2rem;
   --workspace-titlebar-control-gap: 0.75rem;
+  --workspace-titlebar-panel-controls-inset: calc(
+    3 * var(--workspace-titlebar-control-size) + 1.25rem
+  );
+  --workspace-titlebar-thread-panel-inset: calc(var(--workspace-titlebar-control-size) + 0.75rem);
   /* Center the 1rem trigger glyph on the sidebar's 1.5rem icon column (Search and footer). */
   --workspace-controls-left-inset: calc(
     var(--sidebar-content-inset) + 0.5rem - (var(--workspace-titlebar-control-size) - 1rem) / 2

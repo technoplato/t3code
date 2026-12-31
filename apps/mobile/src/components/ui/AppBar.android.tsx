@@ -1,6 +1,12 @@
 import { useGT } from "gt-react-native";
 import { type RefObject, use, useRef, useState } from "react";
-import { Keyboard, StatusBar, type TextInputInstance, View } from "react-native";
+import {
+  Keyboard,
+  StatusBar,
+  type TextInputInstance,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import { useHardwareBack } from "../../lib/backHandler";
 import { useToolbarLayout } from "./useToolbarLayout";
 import { BottomSheetContext } from "./BottomSheetContext";
@@ -86,6 +92,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
   const { search, searchState } = props;
   const inFormSheet = use(RoutedFormSheetContext);
   const { height, paddingTop, paddingBottom } = useToolbarLayout(props.sheet || inFormSheet);
+  const { fontScale } = useWindowDimensions();
   const { themeVariables } = useAppearancePreferences();
   const inWorkspace = useHasWorkspaceAppBar();
   const sidebarToggle = useSidebarToggle();
@@ -186,7 +193,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
           </AppText>
           <SymbolView name="chevron.down" size={12} tintColorClassName="accent-icon-muted" />
         </View>
-        {props.subtitle ? (
+        {props.subtitle && fontScale < 1.6 ? (
           <AppText
             textRole="label"
             numberOfLines={1}
@@ -272,10 +279,10 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
             ]
           : actions
       }
+      menus={props.menus}
       trailing={
-        menuView?.length || props.trailing || props.confirm || closeInspector ? (
+        props.trailing || props.confirm || closeInspector ? (
           <>
-            {menuView}
             {props.trailing}
             {confirmButton}
             {closeInspector ? (

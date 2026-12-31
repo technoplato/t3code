@@ -404,17 +404,19 @@ private constructor(
     palette: AndroidNavigationChrome.Palette,
     label: String,
   ): View {
-    val subtitle = leadingSubtitle
+    val fontScale = context.resources.configuration.fontScale.coerceAtLeast(1f)
+    val subtitle = if (fontScale >= 1.6f) null else leadingSubtitle
+    val showSubtitle = !subtitle.isNullOrEmpty()
     val row = LinearLayout(context).apply {
       tag = CUSTOM_TITLE_TAG
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      contentDescription = when (subtitle) {
+      contentDescription = when (leadingSubtitle) {
         null -> "$label, switch list"
         "" -> label
-        else -> "$label, $subtitle"
+        else -> "$label, $leadingSubtitle"
       }
-      setPadding(0, dp(context, 6f), dp(context, 8f), dp(context, 6f))
+      setPadding(0, dp(context, 4f), dp(context, 8f), dp(context, 4f))
       setOnClickListener { anchor ->
         T3Menu.show(anchor, filterMenuSections(titleMenu.toList())) { id ->
           onTitleMenuSelected?.callAndForget(id)
@@ -424,18 +426,21 @@ private constructor(
     val text = TextView(context).apply {
       this.text = label
       setTextColor(palette.headerFg)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, if (fontScale > 1.3f) 17f else 19f)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
       letterSpacing = -0.02f
-      maxLines = 1
+      maxLines = if (showSubtitle) 1 else 2
       ellipsize = TextUtils.TruncateAt.END
     }
-    if (subtitle == null) {
-      row.addView(text)
+    if (leadingSubtitle == null) {
+      row.addView(
+        text,
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+      )
     } else {
       text.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
       text.letterSpacing = 0f
-      val titles = if (subtitle.isEmpty()) text else LinearLayout(context).apply {
+      val titles = if (!showSubtitle) text else LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         addView(text)
         addView(
@@ -450,7 +455,7 @@ private constructor(
       }
       row.addView(
         titles,
-        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
       )
     }
     val chevronId = context.resources.getIdentifier("ic_t3_chevron_down", "drawable", context.packageName)
@@ -619,7 +624,7 @@ private constructor(
           toolbar.addView(
             buildTitleDropdownView(toolbar.context, palette, leadingTitle ?: ""),
             Toolbar.LayoutParams(
-              ViewGroup.LayoutParams.WRAP_CONTENT,
+              ViewGroup.LayoutParams.MATCH_PARENT,
               ViewGroup.LayoutParams.WRAP_CONTENT,
               Gravity.CENTER_VERTICAL or Gravity.START,
             ),
@@ -667,7 +672,58 @@ private constructor(
         group.addIcon(icon, searchText) { segment -> openSearch(toolbar, segment, palette) }
       }
     }
-    val (closing, leading) = actions.partition { it.id == "inspector-close" || it.id == "__inspector_close__" }
+    val (closing, allLeading) = actions.partition { it.id == "inspector-close" || it.id == "__inspector_close__" }
+    // A button menu's rows open from its own button, not the overflow.
+    val baseOverflow = menuItems.filter { !it.id.startsWith(BUTTON_MENU_PREFIX) }
+
+    // Enforce native Android title width budget (>= 176dp) even before JS resize notifications arrive,
+    // folding excess SplitButtonGroup actions into the single overflow menu button.
+    val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+    val toolbarDp =
+      (if (toolbar.width > 0) toolbar.width else context.resources.displayMetrics.widthPixels) / density
+    val fontScale = context.resources.configuration.fontScale.coerceIn(1f, 1.5f)
+    val reservedSlots =
+      (if (searchText != null) 1 else 0) +
+        (if (filters.isNotEmpty()) 1 else 0) +
+        closing.size
+    val leadingNavDp = if (toolbar.navigationIcon != null) 48f else 0f
+    val hasTitleText = !leadingTitle.isNullOrEmpty() || !statusTitle.isNullOrEmpty()
+    val minTitleDp = if (hasTitleText) 176f * fontScale else 0f
+    val availableSlots = ((toolbarDp - 28f - leadingNavDp - minTitleDp) / 48f).toInt() - reservedSlots
+    val needsOverflowSlot = baseOverflow.isNotEmpty() || (allLeading.size > availableSlots && allLeading.size > 1)
+    val directLeadingCount = when {
+      !needsOverflowSlot -> allLeading.size
+      baseOverflow.isEmpty() && allLeading.size <= 1 -> allLeading.size
+      else -> (availableSlots - 1).coerceIn(0, allLeading.size)
+    }
+    val leading = allLeading.take(directLeadingCount)
+    val overflowedLeading = allLeading.drop(directLeadingCount)
+    val overflowedActionMenuItems = overflowedLeading.flatMap { action ->
+      if (action.id.startsWith(BUTTON_MENU_PREFIX)) {
+        menuItems
+          .filter { it.id.startsWith(action.id + ":") }
+          .map { row ->
+            T3MenuItem(
+              id = row.id.removePrefix(action.id + ":"),
+              title = row.title,
+              subtitle = row.subtitle,
+              systemImage = row.systemImage,
+              destructive = row.destructive,
+              disabled = row.disabled,
+              checked = row.on,
+            )
+          }
+      } else {
+        listOf(
+          T3MenuItem(
+            id = action.id,
+            title = action.title,
+            systemImage = action.systemImage,
+          ),
+        )
+      }
+    }
+
     fun addAction(action: NavigationAction) {
       val onPress: (View) -> Unit = { segment ->
         if (action.id.startsWith(BUTTON_MENU_PREFIX)) {
@@ -691,23 +747,21 @@ private constructor(
       }
     }
     closing.forEach(::addAction)
-    // A button menu's rows open from its own button, not the overflow.
-    val overflow = menuItems.filter { !it.id.startsWith(BUTTON_MENU_PREFIX) }
-    if (overflow.isNotEmpty()) {
+    val overflowItems = overflowedActionMenuItems + baseOverflow.map { entry ->
+      T3MenuItem(
+        id = entry.id,
+        title = entry.title,
+        subtitle = entry.subtitle,
+        systemImage = entry.systemImage,
+        destructive = entry.destructive,
+        disabled = entry.disabled,
+        checked = entry.on,
+      )
+    }
+    if (overflowItems.isNotEmpty()) {
       tintedIcon(context, "ic_t3_more", iconTint)?.let { icon ->
         group.addIcon(icon, "More options") { segment ->
-          val items = overflow.map { entry ->
-            T3MenuItem(
-              id = entry.id,
-              title = entry.title,
-              subtitle = entry.subtitle,
-              systemImage = entry.systemImage,
-              destructive = entry.destructive,
-              disabled = entry.disabled,
-              checked = entry.on,
-            )
-          }
-          T3Menu.show(segment, listOf(T3MenuSection(title = menuTitle, items = items)), gravity = Gravity.END) { id ->
+          T3Menu.show(segment, listOf(T3MenuSection(title = menuTitle, items = overflowItems)), gravity = Gravity.END) { id ->
             onActionSelected?.callAndForget(id)
           }
         }

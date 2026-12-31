@@ -161,12 +161,12 @@ describe("resolveIosAppBarTrailing", () => {
     ]);
   });
 
-  it("never wraps a single non-high item in an ellipsis menu", () => {
+  it("never wraps a single non-high item in an ellipsis menu when room fits pinned + 1", () => {
     const { actions } = threadBarInputs();
     const result = resolveIosAppBarTrailing({
       actions: actions.slice(0, 2),
       menus: [],
-      barWidth: 320,
+      barWidth: 390,
       leadingCount: 1,
       reservedTrailingCount: 0,
       hasTitle: true,
@@ -180,6 +180,56 @@ describe("resolveIosAppBarTrailing", () => {
       "thread-artifacts",
     ]);
     expect(result.visibleMenus).toEqual([]);
+  });
+
+  it("folds pinned History into More actions on 320pt iPad Slide Over (1 or 2 leading) so the title keeps readable width", () => {
+    const { actions, menus } = threadBarInputs();
+    for (const leadingCount of [1, 2]) {
+      const result = resolveIosAppBarTrailing({
+        actions,
+        menus,
+        barWidth: 320,
+        leadingCount,
+        reservedTrailingCount: 0,
+        hasTitle: true,
+        forceOverflowAll: false,
+        moreActionsTitle: "More actions",
+        resolveIcon,
+      });
+
+      expect(result.visibleActions).toEqual([]);
+      expect(result.visibleMenus).toHaveLength(1);
+      expect(result.visibleMenus[0]?.identifier).toBe("app-bar-more-actions");
+      expect(result.visibleMenus[0]?.items.map((item) => item.id)).toEqual([
+        "thread-history",
+        "thread-artifacts",
+        "thread-files",
+        "thread-git",
+        "thread-terminal",
+      ]);
+    }
+  });
+
+  it("folds pinned History into More actions on portrait iPhone at xxxLarge (1.35x) and accessibility-large (2.14x) Dynamic Type", () => {
+    const { actions, menus } = threadBarInputs();
+    for (const fontScale of [1.35, 2.14]) {
+      const result = resolveIosAppBarTrailing({
+        actions,
+        menus,
+        barWidth: 390,
+        leadingCount: 1,
+        reservedTrailingCount: 0,
+        hasTitle: true,
+        forceOverflowAll: false,
+        fontScale,
+        moreActionsTitle: "More actions",
+        resolveIcon,
+      });
+
+      expect(result.visibleActions).toEqual([]);
+      expect(result.visibleMenus).toHaveLength(1);
+      expect(result.visibleMenus[0]?.items[0]?.id).toBe("thread-history");
+    }
   });
 
   it("keeps Duo forceOverflowAll collapsing all non-high items while pinning History", () => {

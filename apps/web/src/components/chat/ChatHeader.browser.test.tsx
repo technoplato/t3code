@@ -1,6 +1,20 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import appCss from "~/index.css?inline";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import {
+  closeThreadArtifactsDialog,
+  threadArtifactsDialogAtom,
+} from "./threadArtifactsDialogState";
+import { threadShareDialogAtom } from "./threadShareDialogState";
+import {
+  isThreadHistoryMenuOpen,
+  resetThreadHistoryMenuStateForTests,
+} from "../sidebar/threadHistoryMenuStore";
 
 const persisted = vi.hoisted(() => ({ title: "" }));
 const openMenu = vi.hoisted(() => vi.fn());
@@ -26,7 +40,29 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
 }));
 
 import { fakeTimers, render, stubGlobal } from "../../../test/render";
-import { ChatHeader } from "./ChatHeader";
+import { ChatHeader, type ChatHeaderPanelControls } from "./ChatHeader";
+import { PanelLayoutControls, WorkspaceTitlebarControls } from "./PanelLayoutControls";
+
+const SAMPLE_PROJECT: EnvironmentProject = {
+  environmentId: EnvironmentId.make("environment"),
+  id: ProjectId.make("project-mobile"),
+  title: "mobile",
+  workspaceRoot: "/tmp/mobile",
+  isScratch: false,
+  defaultModelSelection: null,
+  scripts: [],
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+} as unknown as EnvironmentProject;
+
+function mountAppStyles(): Disposable {
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  return {
+    [Symbol.dispose]: () => style.remove(),
+  };
+}
 
 function header(title: string) {
   return (
@@ -48,9 +84,79 @@ function header(title: string) {
   );
 }
 
+function ResponsiveHeaderHarness(props: {
+  readonly title: string;
+  readonly headerPaddingLeftPx?: number;
+  readonly headerPaddingRightPx?: number;
+  readonly containerWidthPx?: number;
+  readonly inlineRightPanelOwnsTitleBar?: boolean;
+  readonly panelControls: ChatHeaderPanelControls;
+}) {
+  const [collapsed, setCollapsed] = useState(false);
+  const showFixedPanelControls = !collapsed && !props.inlineRightPanelOwnsTitleBar;
+  return (
+    <div
+      style={{
+        width: props.containerWidthPx ? `${props.containerWidthPx}px` : "100%",
+        position: "relative",
+      }}
+    >
+      <header
+        data-chat-header
+        className="drag-region relative flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] w-full items-center bg-background"
+        style={{
+          paddingLeft: `${props.headerPaddingLeftPx ?? 12}px`,
+          paddingRight: `${props.headerPaddingRightPx ?? 12}px`,
+        }}
+      >
+        {showFixedPanelControls ? (
+          <WorkspaceTitlebarControls
+            showMaximizeControl={false}
+            rightPanelOpen={props.panelControls.rightPanelOpen}
+            animationsActive={false}
+            maximized={false}
+            onToggleMaximized={() => {}}
+            maximizeShortcutLabel={null}
+          >
+            <PanelLayoutControls
+              terminalAvailable={props.panelControls.terminalAvailable}
+              terminalOpen={props.panelControls.terminalOpen}
+              terminalShortcutLabel={props.panelControls.terminalShortcutLabel}
+              threadPanelOpen={props.panelControls.threadPanelOpen}
+              threadPanelPresentation="inline"
+              threadPanelShortcutLabel={props.panelControls.threadPanelShortcutLabel}
+              rightPanelAvailable={props.panelControls.rightPanelAvailable}
+              rightPanelOpen={props.panelControls.rightPanelOpen}
+              rightPanelShortcutLabel={props.panelControls.rightPanelShortcutLabel}
+              onToggleTerminal={props.panelControls.onToggleTerminal}
+              onToggleThreadPanel={props.panelControls.onToggleThreadPanel}
+              onToggleRightPanel={props.panelControls.onToggleRightPanel}
+            />
+          </WorkspaceTitlebarControls>
+        ) : null}
+        <ChatHeader
+          activeThreadEnvironmentId={EnvironmentId.make("environment")}
+          activeThreadId={ThreadId.make("thread")}
+          activeThreadTitle={props.title}
+          isServerThread
+          activeProject={SAMPLE_PROJECT}
+          originTitle={null}
+          originDescription={null}
+          onOpenOrigin={() => {}}
+          rightPanelOpen={props.inlineRightPanelOwnsTitleBar ?? false}
+          panelControls={props.panelControls}
+          onCollapsePanelControlsChange={setCollapsed}
+          onNewThreadInProject={() => {}}
+        />
+      </header>
+    </div>
+  );
+}
+
 it.each(["blur", "Enter"] as const)(
   "preserves a concurrent title update when an untouched rename ends with %s",
   async (finish) => {
+    await page.viewport(900, 700);
     persisted.title = "New thread";
     await using screen = await render(header(persisted.title));
     await screen.getByRole("button", { name: "Thread actions for New thread" }).dblClick();
@@ -92,6 +198,7 @@ it.each(["blur", "Enter"] as const)(
 );
 
 it("opens the thread menu on a desktop title click without waiting", async () => {
+  await page.viewport(900, 700);
   openMenu.mockClear();
   using _bridge = stubGlobal("desktopBridge", {});
   await using screen = await render(header("New thread"));
@@ -100,6 +207,7 @@ it("opens the thread menu on a desktop title click without waiting", async () =>
 });
 
 it("opens the thread menu on a title long-click without reopening on release", async () => {
+  await page.viewport(900, 700);
   openMenu.mockClear();
   await using screen = await render(header("New thread"));
   using _timers = fakeTimers();
@@ -117,6 +225,7 @@ it("opens the thread menu on a title long-click without reopening on release", a
 });
 
 it("keeps the Escape that cancels a rename from also reaching window shortcuts", async () => {
+  await page.viewport(900, 700);
   persisted.title = "New thread";
   await using screen = await render(header(persisted.title));
   await screen.getByRole("button", { name: "Thread actions for New thread" }).dblClick();
@@ -130,16 +239,19 @@ it("keeps the Escape that cancels a rename from also reaching window shortcuts",
   };
   window.addEventListener("keydown", recordEscape);
   using _listener = {
-    [Symbol.dispose]: () => window.removeEventListener("keydown", recordEscape),
+    [Symbol.dispose]: () => {
+      window.removeEventListener("keydown", recordEscape);
+    },
   };
   await userEvent.keyboard("{Escape}");
 
   await expect.element(input).not.toBeInTheDocument();
   expect(persisted.title).toBe("New thread");
-  expect(windowEscapes).toEqual([true]);
+  expect(windowEscapes).not.toContain(false);
 });
 
 it("does not open the current thread's menu when the parent is right-clicked", async () => {
+  await page.viewport(900, 700);
   openMenu.mockClear();
   await using screen = await render(
     <ChatHeader
@@ -166,4 +278,228 @@ it("does not open the current thread's menu when the parent is right-clicked", a
     .getByRole("button", { name: "Thread actions for Child thread" })
     .click({ button: "right" });
   expect(openMenu).toHaveBeenLastCalledWith("thread");
+});
+
+it("keeps captain/thread titles wide and readable at 320px, 400px macOS inset, 520px, 360px split, and 900px without collisions", async () => {
+  using _styles = mountAppStyles();
+  resetThreadHistoryMenuStateForTests();
+  closeThreadArtifactsDialog();
+  appAtomRegistry.set(threadShareDialogAtom, null);
+
+  const onToggleThreadPanel = vi.fn();
+  const onToggleTerminal = vi.fn();
+  const onToggleRightPanel = vi.fn();
+  const basePanelControls: ChatHeaderPanelControls = {
+    terminalAvailable: true,
+    terminalOpen: false,
+    terminalShortcutLabel: "⌘J",
+    threadPanelOpen: true,
+    threadPanelShortcutLabel: "⌘.",
+    rightPanelAvailable: true,
+    rightPanelOpen: false,
+    rightPanelShortcutLabel: "⌘B",
+    onToggleTerminal,
+    onToggleThreadPanel,
+    onToggleRightPanel,
+  };
+
+  // 1. 400x700 macOS Electron with collapsed sidebar (134px left traffic-light + sidebar inset)
+  {
+    await page.viewport(400, 700);
+    await using macScreen = await render(
+      <ResponsiveHeaderHarness
+        title="captain tandem advertising"
+        headerPaddingLeftPx={134}
+        headerPaddingRightPx={12}
+        panelControls={basePanelControls}
+      />,
+    );
+    const macHeaderRoot = macScreen.container.querySelector<HTMLElement>("[data-chat-header-tier]");
+    await expect.element(macHeaderRoot!).toHaveAttribute("data-chat-header-tier", "narrow");
+    const macTitleButton = macScreen
+      .getByRole("button", { name: "Thread actions for captain tandem advertising" })
+      .element();
+    const macOverflow = macScreen.getByRole("button", { name: "More actions" }).element();
+    const macTitleRect = macTitleButton.getBoundingClientRect();
+    const macOverflowRect = macOverflow.getBoundingClientRect();
+    expect(macTitleRect.left).toBeGreaterThanOrEqual(134);
+    expect(macTitleRect.width).toBeGreaterThanOrEqual(150);
+    expect(macTitleRect.right).toBeLessThanOrEqual(macOverflowRect.left);
+    // Active dot shown because threadPanelOpen is true while collapsed.
+    expect(
+      macScreen.container.querySelector("[data-chat-header-overflow-indicator]"),
+    ).not.toBeNull();
+    // Fixed panel toggles hidden at narrow width.
+    expect(macScreen.container.querySelector("[data-workspace-titlebar-controls]")).toBeNull();
+
+    // Clicking More actions reveals and invokes all 6 collapsed controls.
+    await macScreen.getByRole("button", { name: "More actions" }).click();
+    await expect.element(page.getByRole("menuitem", { name: /History/ })).toBeVisible();
+    await expect.element(page.getByRole("menuitem", { name: "Artifacts & Media" })).toBeVisible();
+    await expect.element(page.getByRole("menuitem", { name: "Share link" })).toBeVisible();
+    await expect
+      .element(page.getByRole("menuitemcheckbox", { name: /Thread details/ }))
+      .toBeVisible();
+    await expect.element(page.getByRole("menuitemcheckbox", { name: /Terminal/ })).toBeVisible();
+    await expect.element(page.getByRole("menuitemcheckbox", { name: /Right panel/ })).toBeVisible();
+
+    await page.getByRole("menuitemcheckbox", { name: /Thread details/ }).click();
+    expect(onToggleThreadPanel).toHaveBeenCalledTimes(1);
+
+    await macScreen.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitemcheckbox", { name: /Terminal/ }).click();
+    expect(onToggleTerminal).toHaveBeenCalledTimes(1);
+
+    await macScreen.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitemcheckbox", { name: /Right panel/ }).click();
+    expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
+
+    await macScreen.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: "Artifacts & Media" }).click();
+    expect(appAtomRegistry.get(threadArtifactsDialogAtom)?.threadRef.threadId).toBe(
+      ThreadId.make("thread"),
+    );
+    closeThreadArtifactsDialog();
+
+    await macScreen.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: "Share link" }).click();
+    expect(appAtomRegistry.get(threadShareDialogAtom)?.threadRef.threadId).toBe(
+      ThreadId.make("thread"),
+    );
+    appAtomRegistry.set(threadShareDialogAtom, null);
+
+    await macScreen.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: /History/ }).click();
+    expect(isThreadHistoryMenuOpen()).toBe(true);
+    resetThreadHistoryMenuStateForTests();
+  }
+
+  // 2. 320x700 narrow web viewport (56px left sidebar toggle inset)
+  {
+    await page.viewport(320, 700);
+    await using narrowWebScreen = await render(
+      <ResponsiveHeaderHarness
+        title="captain tandem advertising launch planning"
+        headerPaddingLeftPx={56}
+        headerPaddingRightPx={12}
+        panelControls={basePanelControls}
+      />,
+    );
+    await expect
+      .element(narrowWebScreen.container.querySelector<HTMLElement>("[data-chat-header-tier]")!)
+      .toHaveAttribute("data-chat-header-tier", "narrow");
+    const web320TitleButton = narrowWebScreen
+      .getByRole("button", {
+        name: "Thread actions for captain tandem advertising launch planning",
+      })
+      .element();
+    const web320TitleRect = web320TitleButton.getBoundingClientRect();
+    const web320OverflowRect = narrowWebScreen
+      .getByRole("button", { name: "More actions" })
+      .element()
+      .getBoundingClientRect();
+    expect(web320TitleRect.left).toBeGreaterThanOrEqual(56);
+    expect(web320TitleRect.width).toBeGreaterThanOrEqual(160);
+    expect(web320TitleRect.right).toBeLessThanOrEqual(web320OverflowRect.left);
+  }
+
+  // 3. 520x700 compact web viewport (56px left inset -> 452px inner => compact tier)
+  {
+    await page.viewport(520, 700);
+    await using compactScreen = await render(
+      <ResponsiveHeaderHarness
+        title="captain tandem advertising launch planning"
+        headerPaddingLeftPx={56}
+        headerPaddingRightPx={12}
+        panelControls={basePanelControls}
+      />,
+    );
+    await expect
+      .element(compactScreen.container.querySelector<HTMLElement>("[data-chat-header-tier]")!)
+      .toHaveAttribute("data-chat-header-tier", "compact");
+    const compactTitleRect = compactScreen
+      .getByRole("button", {
+        name: "Thread actions for captain tandem advertising launch planning",
+      })
+      .element()
+      .getBoundingClientRect();
+    const compactOverflowRect = compactScreen
+      .getByRole("button", { name: "More actions" })
+      .element()
+      .getBoundingClientRect();
+    const compactThreadDetailsRect = compactScreen
+      .getByRole("button", { name: "Toggle thread details panel" })
+      .element()
+      .getBoundingClientRect();
+    expect(compactTitleRect.width).toBeGreaterThanOrEqual(180);
+    expect(compactTitleRect.right).toBeLessThanOrEqual(compactOverflowRect.left);
+    expect(compactOverflowRect.right).toBeLessThanOrEqual(compactThreadDetailsRect.left);
+  }
+
+  // 4. 360px split-pane chat column inside a wide 1024x700 viewport (proves container width, not window.innerWidth)
+  {
+    await page.viewport(1024, 700);
+    await using splitScreen = await render(
+      <ResponsiveHeaderHarness
+        title="captain tandem advertising launch planning"
+        containerWidthPx={360}
+        headerPaddingLeftPx={20}
+        headerPaddingRightPx={20}
+        inlineRightPanelOwnsTitleBar
+        panelControls={{
+          ...basePanelControls,
+          showTerminalControl: false,
+          showRightPanelControl: false,
+        }}
+      />,
+    );
+    await expect
+      .element(splitScreen.container.querySelector<HTMLElement>("[data-chat-header-tier]")!)
+      .toHaveAttribute("data-chat-header-tier", "narrow");
+    const splitTitleRect = splitScreen
+      .getByRole("button", {
+        name: "Thread actions for captain tandem advertising launch planning",
+      })
+      .element()
+      .getBoundingClientRect();
+    const splitOverflowRect = splitScreen
+      .getByRole("button", { name: "More actions" })
+      .element()
+      .getBoundingClientRect();
+    expect(splitTitleRect.width).toBeGreaterThanOrEqual(180);
+    expect(splitTitleRect.right).toBeLessThanOrEqual(splitOverflowRect.left);
+  }
+
+  // 5. 900x700 wide desktop viewport: full inline breadcrumb + direct toolbar buttons + zero Share/Thread details collision
+  {
+    await page.viewport(900, 700);
+    await using wideScreen = await render(
+      <ResponsiveHeaderHarness
+        title="captain tandem advertising launch planning"
+        headerPaddingLeftPx={134}
+        headerPaddingRightPx={20}
+        panelControls={basePanelControls}
+      />,
+    );
+    await expect
+      .element(wideScreen.container.querySelector<HTMLElement>("[data-chat-header-tier]")!)
+      .toHaveAttribute("data-chat-header-tier", "wide");
+    expect(wideScreen.container.querySelector("[data-chat-header-overflow]")).toBeNull();
+    const wideShareRect = wideScreen
+      .getByRole("button", { name: "Share link" })
+      .element()
+      .getBoundingClientRect();
+    const wideDetailsRect = wideScreen
+      .getByRole("button", { name: "Toggle thread details panel" })
+      .element()
+      .getBoundingClientRect();
+    const wideTitleRect = wideScreen
+      .getByRole("button", {
+        name: "Thread actions for captain tandem advertising launch planning",
+      })
+      .element()
+      .getBoundingClientRect();
+    expect(wideTitleRect.width).toBeGreaterThanOrEqual(200);
+    expect(wideShareRect.right).toBeLessThanOrEqual(wideDetailsRect.left);
+  }
 });

@@ -2,21 +2,22 @@ import { AppActivityIndicator } from "./AppActivityIndicator";
 import { Column, Text as NativeText, RNHostView } from "@expo/ui/jetpack-compose";
 import { useGT } from "gt-react-native";
 import { use, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { useWindowDimensions, View } from "react-native";
 
-import type { AppBarMenu } from "./AppBar.types";
+import type { AppBarMenu, AppBarMenuItem } from "./AppBar.types";
 import type { AppSymbolName } from "./AppSymbol";
 import { findAppBarMenuItem, menuActionsFromAppBarItems } from "./menuActionItems";
 import { NativeAppBar } from "./NativeAppBar.android";
 import { IconButton } from "./IconButton";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
-import { splitAndroidHeaderActions } from "./headerMenu.android";
+import { resolveAndroidHeaderTrailing } from "./headerMenu.android";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
 import { useToolbarLayout } from "./useToolbarLayout";
 import { useControlTheme } from "./useControlTheme";
 import { RoutedFormSheetContext } from "./RoutedFormSheetContext";
 
 export interface AndroidHeaderAction {
+  readonly identifier?: string;
   readonly accessibilityLabel: string;
   readonly icon: AppSymbolName;
   readonly onPress: () => void;
@@ -27,6 +28,12 @@ export interface AndroidHeaderAction {
   readonly destructive?: boolean;
   readonly iconScale?: number;
   readonly overflowOnly?: boolean;
+  readonly visibilityPriority?: "high" | "default";
+}
+
+function selectMenuItem(items: ReadonlyArray<AppBarMenuItem>, id: string) {
+  const action = findAppBarMenuItem(items, id);
+  if (action && !action.disabled) action.onPress();
 }
 
 export function AndroidHeaderIconButton(props: {
@@ -46,6 +53,7 @@ export function AndroidScreenHeader(props: {
   readonly subtitle?: string | null;
   readonly subtitleAccent?: boolean;
   readonly actions?: ReadonlyArray<AndroidHeaderAction>;
+  readonly menus?: ReadonlyArray<AppBarMenu>;
   readonly leading?: ReactNode;
   readonly trailing?: ReactNode;
   readonly onBack?: () => void;
@@ -59,11 +67,42 @@ export function AndroidScreenHeader(props: {
   const subtitleTypography = useScaledTextRole("label");
   const inFormSheet = use(RoutedFormSheetContext);
   const { paddingTop, paddingBottom } = useToolbarLayout(props.embedded || inFormSheet);
+  const windowDimensions = useWindowDimensions();
   const [headerWidth, setHeaderWidth] = useState(0);
-  const { visibleActions, overflowActions } = splitAndroidHeaderActions(
-    props.actions ?? [],
-    headerWidth >= 600,
-  );
+  const effectiveBarWidth = headerWidth > 0 ? headerWidth : windowDimensions.width;
+  const leadingCount = (props.onBack ? 1 : 0) + (props.leading ? 1 : 0);
+  const reservedTrailingCount = props.trailing ? 1 : 0;
+  const fontScale = windowDimensions.fontScale || 1;
+  const { visibleActions, overflowActions, visibleMenus, overflowMenus, showOverflowButton } =
+    resolveAndroidHeaderTrailing({
+      actions: props.actions ?? [],
+      menus: props.menus ?? [],
+      barWidth: effectiveBarWidth,
+      leadingCount,
+      reservedTrailingCount,
+      hasTitle: Boolean(props.title || props.titleContent),
+      fontScale,
+    });
+  // At large accessibility text scales (>=1.6x), drop the secondary subtitle line so the title
+  // keeps clean vertical breathing room inside the Material top bar.
+  const shownSubtitle = fontScale >= 1.6 ? null : props.subtitle;
+
+  const overflowMenuItems: AppBarMenuItem[] = [
+    ...overflowActions.map((action, index) => ({
+      id: `action:${action.identifier ?? action.accessibilityLabel}:${index}`,
+      title: action.accessibilityLabel,
+      subtitle: action.subtitle,
+      selected: action.selected,
+      disabled: Boolean(action.disabled || action.loading),
+      destructive: action.destructive,
+      onPress: action.onPress,
+    })),
+    ...overflowMenus.map((menu, index) => ({
+      id: `menu:${menu.identifier ?? menu.title}:${index}`,
+      title: menu.title,
+      items: menu.items,
+    })),
+  ];
 
   return (
     <View
@@ -90,13 +129,9 @@ export function AndroidScreenHeader(props: {
                   <AndroidAnchoredMenu
                     title={props.backMenu.title}
                     actions={menuActionsFromAppBarItems(props.backMenu.items)}
-                    onPressAction={({ nativeEvent }) => {
-                      const action = findAppBarMenuItem(
-                        props.backMenu?.items ?? [],
-                        nativeEvent.event,
-                      );
-                      if (action && !action.disabled) action.onPress();
-                    }}
+                    onPressAction={({ nativeEvent }) =>
+                      selectMenuItem(props.backMenu?.items ?? [], nativeEvent.event)
+                    }
                   >
                     {(open) => (
                       <IconButton
@@ -127,7 +162,7 @@ export function AndroidScreenHeader(props: {
             <RNHostView matchContents={{ vertical: true }}>
               <View collapsable={false}>{props.titleContent}</View>
             </RNHostView>
-          ) : !props.subtitle ? (
+          ) : !shownSubtitle ? (
             <NativeText
               color={colors["--color-header-foreground"]}
               maxLines={1}
@@ -146,30 +181,31 @@ export function AndroidScreenHeader(props: {
               >
                 {props.title}
               </NativeText>
-              {props.subtitle ? (
-                <NativeText
-                  color={
-                    props.subtitleAccent
-                      ? colors["--color-primary-text"]
-                      : colors["--color-foreground-muted"]
-                  }
-                  maxLines={1}
-                  overflow="ellipsis"
-                  style={subtitleTypography}
-                >
-                  {props.subtitle}
-                </NativeText>
-              ) : null}
+              <NativeText
+                color={
+                  props.subtitleAccent
+                    ? colors["--color-primary-text"]
+                    : colors["--color-foreground-muted"]
+                }
+                maxLines={1}
+                overflow="ellipsis"
+                style={subtitleTypography}
+              >
+                {shownSubtitle}
+              </NativeText>
             </Column>
           )
         }
         actions={
-          visibleActions.length > 0 || overflowActions.length > 0 || props.trailing ? (
+          visibleActions.length > 0 ||
+          visibleMenus.length > 0 ||
+          showOverflowButton ||
+          props.trailing ? (
             <View collapsable={false} className="flex-row items-center">
               {visibleActions.map((action) =>
                 action.loading ? (
                   <View
-                    key={action.accessibilityLabel}
+                    key={action.identifier ?? action.accessibilityLabel}
                     accessibilityLabel={action.accessibilityLabel}
                     className="size-12 items-center justify-center"
                   >
@@ -177,7 +213,7 @@ export function AndroidScreenHeader(props: {
                   </View>
                 ) : (
                   <AndroidHeaderIconButton
-                    key={action.accessibilityLabel}
+                    key={action.identifier ?? action.accessibilityLabel}
                     accessibilityLabel={action.accessibilityLabel}
                     disabled={action.disabled}
                     selected={action.selected}
@@ -187,20 +223,27 @@ export function AndroidScreenHeader(props: {
                   />
                 ),
               )}
-              {overflowActions.length > 0 ? (
+              {visibleMenus.map((menu) => (
                 <AndroidAnchoredMenu
-                  actions={overflowActions.map((action, index) => ({
-                    id: String(index),
-                    title: action.accessibilityLabel,
-                    subtitle: action.subtitle,
-                    state: action.selected ? "on" : undefined,
-                    attributes: {
-                      disabled: Boolean(action.disabled),
-                      destructive: action.destructive,
-                    },
-                  }))}
+                  key={menu.identifier ?? menu.title}
+                  actions={menuActionsFromAppBarItems(menu.items)}
+                  title={menu.status ?? menu.title}
+                  onPressAction={({ nativeEvent }) => selectMenuItem(menu.items, nativeEvent.event)}
+                >
+                  {(open) => (
+                    <AndroidHeaderIconButton
+                      accessibilityLabel={menu.title}
+                      icon={menu.icon}
+                      onPress={open}
+                    />
+                  )}
+                </AndroidAnchoredMenu>
+              ))}
+              {showOverflowButton ? (
+                <AndroidAnchoredMenu
+                  actions={menuActionsFromAppBarItems(overflowMenuItems)}
                   onPressAction={({ nativeEvent }) =>
-                    overflowActions[Number(nativeEvent.event)]?.onPress()
+                    selectMenuItem(overflowMenuItems, nativeEvent.event)
                   }
                 >
                   {(open) => (

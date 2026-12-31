@@ -10,7 +10,12 @@ import { Platform } from "nitro-ui-core";
 import { registerView, type SharedViewProps, viewPropsSetters } from "nitro-ui-renderer";
 
 import { useMessages } from "../i18n/messages.ts";
-import { useInspectorPane } from "../navigation/splitView.ts";
+import { useScreenSize } from "../features/thread/embedWidth.ts";
+import { useInspectorPane, useIsSplitExpanded } from "../navigation/splitView.ts";
+import { DEFAULT_BASE_FONT_SIZE, normalizeBaseFontSize } from "../state/preferences.logic.ts";
+import { useIOSChromePosture } from "./chromePosture.ts";
+import { useAppearanceTypography } from "./fonts.ts";
+import { OVERFLOW_ACTION_PREFIX, planNitroNavigationBarTrailing } from "./navigationBarLayout.ts";
 import { useTheme } from "./theme.ts";
 
 interface NativeProps extends SharedViewProps {
@@ -264,6 +269,10 @@ export function NavigationBar(props: {
 }) {
   const { search, filters, actions, title, menu, menus, confirm } = props;
   const inspectorPane = useInspectorPane();
+  const splitExpanded = useIsSplitExpanded();
+  const { width: screenWidth } = useScreenSize();
+  const posture = useIOSChromePosture();
+  const { appearance } = useAppearanceTypography();
   const m = useMessages();
   const theme = useTheme();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -275,32 +284,50 @@ export function NavigationBar(props: {
     [],
   );
   const visibleMenus = (menus ?? []).filter((entry) => entry.items.length > 0);
-  const encodeInlineMenus =
-    (Platform.OS === "ios" || props.androidMenuButtons === true) && visibleMenus.length > 0;
-  const inlineMenuActions: NavigationAction[] = encodeInlineMenus
-    ? visibleMenus.map((entry) => ({
-        id: `__menu__:${entry.id}`,
-        title: entry.title,
-        systemImage: entry.icon,
-      }))
-    : [];
   const hasInspectorClose =
     inspectorPane !== null &&
     !props.hideInspectorClose &&
     actions?.items.some((item) => item.id === "inspector-close") !== true;
+  const hasConfirm =
+    confirm !== undefined && confirm.disabled !== true && confirm.busyLabel === undefined;
+  const reservedTrailingCount =
+    (hasConfirm ? 1 : 0) +
+    (hasInspectorClose ? 1 : 0) +
+    (filters !== undefined && filters.items.length > 0 ? 1 : 0) +
+    (search !== undefined ? 1 : 0);
+  const leadingCount = splitExpanded ? 2 : 1;
+  const fontScale = normalizeBaseFontSize(appearance.baseFontSize) / DEFAULT_BASE_FONT_SIZE;
+  const forceOverflowAll =
+    Platform.OS === "ios" &&
+    posture.startsWith("duo") &&
+    inspectorPane === null &&
+    (actions?.items.length ?? 0) + visibleMenus.length > 1;
+  const planned = planNitroNavigationBarTrailing({
+    os: Platform.OS === "android" ? "android" : "ios",
+    barWidth: screenWidth,
+    leadingCount,
+    reservedTrailingCount,
+    hasTitle: Boolean(title?.text),
+    forceOverflowAll,
+    fontScale,
+    actions: actions?.items ?? [],
+    menus: visibleMenus,
+    ...(menu === undefined ? {} : { explicitMenu: menu }),
+    menusFirst: props.menusFirst === true,
+    androidMenuButtons: props.androidMenuButtons === true,
+    moreActionsTitle: m(msg("More actions")),
+  });
   const effectiveActions: NavigationAction[] = [
-    ...(props.menusFirst === true ? inlineMenuActions : []),
-    ...(actions === undefined ? [] : actions.items),
-    ...(props.menusFirst === true ? [] : inlineMenuActions),
-    ...(confirm === undefined || confirm.disabled === true || confirm.busyLabel !== undefined
-      ? []
-      : [
+    ...planned.effectiveActions,
+    ...(hasConfirm && confirm !== undefined
+      ? [
           {
             id: CONFIRM_ACTION,
             title: confirm.label,
             systemImage: confirm.forward === true ? "arrow.right" : "checkmark",
           },
-        ]),
+        ]
+      : []),
     ...(hasInspectorClose
       ? [{ id: "inspector-close", title: m(msg("Close")), systemImage: "xmark" }]
       : []),
@@ -309,25 +336,8 @@ export function NavigationBar(props: {
     ...(menu === undefined ? [] : menu.items),
     ...visibleMenus.flatMap((entry) => entry.items),
   ];
-  const toNativeMenuItem = (item: MenuItem, id = item.id): NavigationMenuItem => ({
-    id,
-    title: item.title,
-    systemImage: item.icon,
-    ...(item.subtitle === undefined ? {} : { subtitle: item.subtitle }),
-    destructive: item.destructive === true,
-    disabled: item.disabled === true,
-    on: item.selected === true,
-  });
-  const effectiveMenuItems: NavigationMenuItem[] = [
-    ...(menu === undefined ? [] : menu.items.map((item) => toNativeMenuItem(item))),
-    ...(encodeInlineMenus
-      ? visibleMenus.flatMap((entry) =>
-          entry.items.map((item) => toNativeMenuItem(item, `__menu__:${entry.id}:${item.id}`)),
-        )
-      : visibleMenus.flatMap((entry) => entry.items.map((item) => toNativeMenuItem(item)))),
-  ];
-  const effectiveMenuTitle =
-    menu?.title ?? (encodeInlineMenus ? undefined : visibleMenus[0]?.title);
+  const effectiveMenuItems = planned.effectiveMenuItems;
+  const effectiveMenuTitle = planned.effectiveMenuTitle;
   const onAction = (id: string) => {
     if (id === "inspector-close" && inspectorPane !== null) {
       inspectorPane.close();
@@ -335,6 +345,10 @@ export function NavigationBar(props: {
     }
     if (id === CONFIRM_ACTION) {
       confirm?.onPress();
+      return;
+    }
+    if (id.startsWith(OVERFLOW_ACTION_PREFIX)) {
+      actions?.onSelect(id.slice(OVERFLOW_ACTION_PREFIX.length));
       return;
     }
     const item = allMenuLookup.find((entry) => entry.id === id);
