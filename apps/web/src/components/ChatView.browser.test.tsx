@@ -2147,3 +2147,105 @@ it("hides the mobile touch composer into a floating compose orb when text is sca
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();
   expect(document.querySelector('[data-chat-composer-mobile-orb="true"]')).toBeNull();
 });
+
+it("expands the composer to full screen without remounting, enforces Escape precedence, and auto-collapses on send", async () => {
+  const styleEl = document.createElement("style");
+  styleEl.textContent = appCss;
+  document.head.appendChild(styleEl);
+  using _style = { [Symbol.dispose]: () => styleEl.remove() };
+
+  const thread = {
+    ...threadWithHistory("fullscreen-composer", 2),
+    runtime: {
+      status: "running" as const,
+      activeRunId: RunId.make("run-active-fullscreen"),
+      activeTurnId: null,
+      detail: null,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+  };
+  using _environment = installFakeEnvironment([thread]);
+  await page.viewport(1024, 760);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+
+  const editorLocator = page.getByTestId("composer-editor");
+  await editorLocator.click();
+  await userEvent.type(editorLocator, "Long prompt draft");
+
+  const editorNode = document.querySelector<HTMLElement>('[data-testid="composer-editor"]');
+  const surface = document.querySelector<HTMLElement>('[data-chat-composer-main-surface="true"]');
+  expect(editorNode).not.toBeNull();
+  expect(surface).not.toBeNull();
+  const normalHeight = editorNode!.getBoundingClientRect().height;
+
+  // Clicking the expand button enters full screen in place without remounting or losing draft text.
+  await page.getByTestId("composer-fullscreen-toggle").click();
+  await vi.waitFor(() => {
+    expect(surface?.dataset.composerFullscreen).toBe("true");
+  });
+  expect(document.querySelector('[data-testid="composer-editor"]')).toBe(editorNode);
+  await expect.element(editorLocator).toHaveTextContent("Long prompt draft");
+  await vi.waitFor(() => {
+    expect(editorNode!.getBoundingClientRect().height).toBeGreaterThan(
+      Math.max(normalHeight + 200, 400),
+    );
+  });
+
+  // Opening a slash menu inside full screen anchors cleanly within the viewport, and Escape
+  // closes the menu first before exiting full screen (and never triggers thread.stop).
+  await userEvent.type(editorLocator, " /");
+  await vi.waitFor(() => {
+    expect(surface?.dataset.composerFullscreen).toBe("true");
+    const layer = document.querySelector<HTMLElement>('[data-composer-drawer-layer="true"]');
+    expect(layer).not.toBeNull();
+    const rect = layer!.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(0);
+    expect(rect.bottom).toBeLessThanOrEqual(760);
+    expect(rect.height).toBeGreaterThan(40);
+  });
+
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-composer-drawer-layer="true"]')).toBeNull();
+  });
+  expect(surface?.dataset.composerFullscreen).toBe("true");
+
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => {
+    expect(surface?.dataset.composerFullscreen).toBeUndefined();
+  });
+  expect(document.querySelector('[data-testid="composer-editor"]')).toBe(editorNode);
+  expect(
+    dispatchedCommands().filter(({ type }) => /^(thread\.stop|run\.interrupt)$/.test(type)),
+  ).toEqual([]);
+
+  // The default mod+alt+x shortcut toggles full screen on and back off.
+  const modKey = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? "Meta" : "Control";
+  await userEvent.keyboard(`{${modKey}>}{Alt>}x{/Alt}{/${modKey}}`);
+  await vi.waitFor(() => {
+    expect(surface?.dataset.composerFullscreen).toBe("true");
+  });
+  await userEvent.keyboard(`{${modKey}>}{Alt>}x{/Alt}{/${modKey}}`);
+  await vi.waitFor(() => {
+    expect(surface?.dataset.composerFullscreen).toBeUndefined();
+  });
+
+  // The Cmd+K Command Palette exposes "Toggle full-screen composer".
+  await userEvent.keyboard(`{${modKey}>}k{/${modKey}}`);
+  const paletteInput = page.getByPlaceholder("Search commands, projects, and threads...");
+  await expect.element(paletteInput).toBeVisible();
+  await userEvent.type(paletteInput, "Toggle full-screen composer");
+  await page.getByText("Toggle full-screen composer").click();
+  await vi.waitFor(() => {
+    expect(surface?.dataset.composerFullscreen).toBe("true");
+  });
+
+  // Sending a message auto-collapses full screen cleanly.
+  await editorLocator.click();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => {
+    expect(surface?.dataset.composerFullscreen).toBeUndefined();
+  });
+});

@@ -51,6 +51,8 @@ export interface CompactComposerEditorOptions {
   readonly forceCollapsed?: boolean;
   readonly middleInset?: number;
   readonly maxLines?: number;
+  readonly fullscreenHeight?: number;
+  readonly trailingGutter?: number;
 }
 
 export function useCompactComposerEditor(
@@ -79,7 +81,14 @@ export function useCompactComposerEditor(
     forceCollapsed: options?.forceCollapsed,
     middleInset: options?.middleInset,
     maxLines: options?.maxLines,
+    fullscreenHeight: options?.fullscreenHeight,
   });
+  const isFullscreen =
+    options?.forceCollapsed !== true &&
+    typeof options?.fullscreenHeight === "number" &&
+    Number.isFinite(options.fullscreenHeight) &&
+    options.fullscreenHeight > 0;
+  const trailingGutter = Math.max(0, options?.trailingGutter ?? 0);
   const {
     editorHeight: height,
     compactRowHeight,
@@ -129,9 +138,9 @@ export function useCompactComposerEditor(
       top: compactBottom * (1 - progress),
       left: compactInsets.left + (EXPANDED_EDITOR_INSET - compactInsets.left) * progress,
       // Snapping the far edge keeps the line from rewrapping while the near edge moves.
-      right: isExpanded ? EXPANDED_EDITOR_INSET : compactInsets.right,
+      right: isExpanded ? EXPANDED_EDITOR_INSET + trailingGutter : compactInsets.right,
     };
-  }, [compactBottom, height, isExpanded, isRTL]);
+  }, [compactBottom, height, isExpanded, isRTL, trailingGutter]);
   const rowHeight = useDerivedValue(
     () => compactRowHeight + (expandedRowHeight - compactRowHeight) * expansion.value,
   );
@@ -165,6 +174,7 @@ export function useCompactComposerEditor(
     editorProps: {
       singleLineCentered: !isExpanded,
       scrollEnabled:
+        isFullscreen ||
         Platform.OS === "android" ||
         (valueLength > 0 && contentHeight >= text.lineHeight * Math.max(1, options?.maxLines ?? 4)),
       contentInsetVertical: inset,

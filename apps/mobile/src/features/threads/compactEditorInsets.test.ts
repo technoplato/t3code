@@ -96,4 +96,22 @@ describe("resolveCompactComposerLayout", () => {
     expect(layout.middleInset).toBe(0);
     expect(layout.targetRowHeight).toBe(layout.editorHeight + COMPACT_COMPOSER_EXPANDED_BOTTOM);
   });
+
+  it("lifts the maxLines cap and stays expanded when fullscreenHeight is set", () => {
+    const layout = resolveCompactComposerLayout({
+      lineHeight: 22,
+      inset: 6,
+      valueLength: 0,
+      contentWidth: 0,
+      contentHeight: 0,
+      compactWidth: 160,
+      fullscreenHeight: 420,
+      maxLines: 3,
+      middleInset: 64,
+    });
+    expect(layout.isExpanded).toBe(true);
+    expect(layout.editorHeight).toBe(420);
+    expect(layout.middleInset).toBe(64);
+    expect(layout.targetRowHeight).toBe(420 + 64 + COMPACT_COMPOSER_ATTACHMENT_BOTTOM);
+  });
 });

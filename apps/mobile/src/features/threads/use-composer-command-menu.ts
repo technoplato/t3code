@@ -449,6 +449,11 @@ export function useComposerCommandMenu({
     readonly selectionEnd: number;
     readonly snapshot: ComposerTriggerSnapshot;
   } | null>(null);
+  const [dismissedAt, setDismissedAt] = useState<{
+    readonly ownerKey: string | null;
+    readonly text: string;
+    readonly cursor: number;
+  } | null>(null);
   const previous = previousMenu?.ownerKey === ownerKey ? previousMenu : null;
   // React Native reports `onChangeText` before `onSelectionChange`; move the caret with edits made
   // at it and hold it until selection catches up, so a typed space keeps `@` open.
@@ -460,8 +465,16 @@ export function useComposerCommandMenu({
       ? cursor + draftMessage.length - text.length
       : selection.end;
   })();
+  const isDismissed =
+    dismissedAt !== null &&
+    dismissedAt.ownerKey === ownerKey &&
+    dismissedAt.text === draftMessage &&
+    dismissedAt.cursor === triggerCursor;
+  if (dismissedAt !== null && !isDismissed) {
+    setDismissedAt(null);
+  }
   const detectedTrigger =
-    !enabled || selection.start !== selection.end
+    !enabled || isDismissed || selection.start !== selection.end
       ? null
       : detectComposerMenuTrigger(draftMessage, triggerCursor, previous?.snapshot ?? null);
   const trigger =
@@ -1012,5 +1025,9 @@ export function useComposerCommandMenu({
           : pullRequestSearch.error
         : null,
     onSelect,
+    dismiss: () => {
+      setPreviousMenu(null);
+      setDismissedAt({ ownerKey, text: draftMessage, cursor: triggerCursor });
+    },
   };
 }

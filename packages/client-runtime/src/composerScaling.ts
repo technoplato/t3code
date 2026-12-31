@@ -99,6 +99,7 @@ export interface DesktopComposerRestingInput {
   readonly hasActiveUserFocus: boolean;
   readonly hasContent: boolean;
   readonly hasOpenSurface: boolean;
+  readonly isFullscreen?: boolean;
 }
 
 /**
@@ -107,6 +108,7 @@ export interface DesktopComposerRestingInput {
  */
 export function resolveDesktopComposerResting(input: DesktopComposerRestingInput): boolean {
   return (
+    !input.isFullscreen &&
     !input.isCoarsePointer &&
     !input.isDraftHeroState &&
     !input.isHovered &&
@@ -201,6 +203,7 @@ export interface MobileComposerAutoHideInput {
   readonly dictationActive: boolean;
   readonly hasActivePromptOrNotice: boolean;
   readonly isEmptyOrDraftThread: boolean;
+  readonly isFullscreen?: boolean;
 }
 
 /**
@@ -208,6 +211,7 @@ export interface MobileComposerAutoHideInput {
  * while the user is reading, and keeps it open whenever it is summoned or actively needed.
  */
 export function shouldHideMobileComposerUntilNeeded(input: MobileComposerAutoHideInput): boolean {
+  if (input.isFullscreen) return false;
   const scale = positiveFiniteOr(input.effectiveTextScale, 1);
   const viewportHeight =
     typeof input.viewportHeight === "number" && Number.isFinite(input.viewportHeight)
@@ -227,4 +231,39 @@ export function shouldHideMobileComposerUntilNeeded(input: MobileComposerAutoHid
     !input.hasActivePromptOrNotice &&
     !input.isEmptyOrDraftThread
   );
+}
+
+export interface MobileFullscreenComposerHeightInput {
+  /** Total height of the chat viewport in logical pt/dp. */
+  readonly viewportHeight: number;
+  /** Top navigation bar + safe area clearance above the expanded composer. */
+  readonly topInset: number;
+  /** Active keyboard height overlapping the bottom of the viewport (0 when closed). */
+  readonly keyboardHeight: number;
+  /** Bottom safe-area / gutter clearance below the composer. */
+  readonly bottomInset: number;
+  /** Internal chrome height (toolbar, attachments, padding, borders) subtracted from the card. */
+  readonly chromeHeight?: number;
+  /** Floor height so short landscape viewports with a keyboard remain usable. */
+  readonly minHeight: number;
+}
+
+/**
+ * Computes the available vertical height (in logical pt/dp) for an in-place full-screen mobile
+ * composer or its editor region between the top navigation bar and the keyboard/bottom edge.
+ */
+export function resolveMobileFullscreenComposerHeight(
+  input: MobileFullscreenComposerHeightInput,
+): number {
+  const viewport = positiveFiniteOr(input.viewportHeight, 0);
+  const minHeight = Math.max(0, Math.floor(positiveFiniteOr(input.minHeight, 0)));
+  if (viewport <= 0) return minHeight;
+  const top = Math.max(0, Number.isFinite(input.topInset) ? input.topInset : 0);
+  const keyboard = Math.max(0, Number.isFinite(input.keyboardHeight) ? input.keyboardHeight : 0);
+  const bottom = Math.max(0, Number.isFinite(input.bottomInset) ? input.bottomInset : 0);
+  const chrome = Math.max(
+    0,
+    Number.isFinite(input.chromeHeight ?? 0) ? (input.chromeHeight ?? 0) : 0,
+  );
+  return Math.max(minHeight, Math.floor(viewport - top - keyboard - bottom - chrome));
 }

@@ -22,6 +22,8 @@ export type HardwareKeyboardCommand =
   | "review"
   | "copyThreadReference"
   | "toggleSidebar"
+  | "toggleFullscreenComposer"
+  | "exitFullscreenComposer"
   | "cycleHost"
   | "previousMessage"
   | "nextMessage"

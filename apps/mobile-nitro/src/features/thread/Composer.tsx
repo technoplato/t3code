@@ -212,11 +212,16 @@ import { resolveComposerSendPresentation } from "./sendPresentation.ts";
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import {
   resolveMobileComposerTypography,
+  resolveMobileFullscreenComposerHeight,
   shouldHideMobileComposerUntilNeeded,
 } from "@t3tools/client-runtime/composer-scaling";
 import { useScreenSize, useThreadContentInsets } from "./embedWidth.ts";
 import { PendingUserInputCard, StopOverlay } from "./RequestCards.tsx";
 import { useBarLineBeside } from "../../ui/bottomInsets.ts";
+import { useKeyboardInsetHeight } from "../../ui/KeyboardInset.tsx";
+import { useSafeArea } from "../../ui/safeArea.ts";
+import type { HardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands.logic.ts";
+import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands.ts";
 
 // apps/mobile's composer: a 44 pt row in a pill (48 pt on phone, 62 pt / r31 on iPad split).
 const BUTTON = 44;
@@ -228,6 +233,9 @@ const LINE_HEIGHT = 23;
 // An expanded draft's text clears the pill's rounded edge.
 const EXPANDED_TEXT_INSET = 14;
 const EDITOR_FILL_LAYOUT = { flex: 1 } as const;
+const TOP_SAFE_EDGE = ["top"] as const;
+const NO_SAFE_EDGES = [] as const;
+const FULLSCREEN_TOGGLE_GUTTER = 40;
 
 type Selection = { readonly start: number; readonly end: number };
 
@@ -387,10 +395,15 @@ function SendButton(props: {
 }
 
 /** apps/mobile's surface: untinted glass on iOS; elevated card surface + border on Android. */
-function ComposerSurface(props: { readonly radius: number; readonly children: React.ReactNode }) {
+function ComposerSurface(props: {
+  readonly radius: number;
+  readonly fill?: boolean;
+  readonly children: React.ReactNode;
+}) {
   const theme = useTheme();
   return (
     <View
+      layout={props.fill ? { flex: 1, minHeight: 120 } : undefined}
       style={{
         cornerRadius: props.radius,
         ...(Platform.OS === "android"
@@ -404,7 +417,10 @@ function ComposerSurface(props: { readonly radius: number; readonly children: Re
             }),
       }}
     >
-      <View style={{ cornerRadius: props.radius }} layout={{ overflow: "hidden" }}>
+      <View
+        style={{ cornerRadius: props.radius }}
+        layout={props.fill ? { overflow: "hidden", flex: 1 } : { overflow: "hidden" }}
+      >
         {/* Rounded itself so UIKit draws the glass rim along the pill; a square glass
             clipped by its parent loses the rim and reads as a flat fill. */}
         {Platform.OS === "android" ? null : (
@@ -766,6 +782,7 @@ export const Composer = memo(function Composer(props: {
   const [sendInFlight, setSendInFlight] = useState(false);
   const sendInFlightRef = useRef(false);
   const [summonedKey, setSummonedKey] = useState<string | null>(null);
+  const [fullscreenKey, setFullscreenKey] = useState<string | null>(null);
   const [focused, setFocused] = useState(false);
   const pendingOrbActionRef = useRef<"focus" | "dictate" | null>(null);
   const summoned = summonedKey === composerKey;
@@ -840,7 +857,6 @@ export const Composer = memo(function Composer(props: {
       return;
     }
     editor.current?.setChips(text, latestChipsFor.current(text));
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- re-chips only when those change
   }, [chipInputsKey, theme, m, locale]);
 
   const track = (text: string, range: Selection | null) => {
@@ -1391,6 +1407,7 @@ export const Composer = memo(function Composer(props: {
       if (!isCurrentQueuedRunEdit(props.threadRef, queuedEdit)) return;
       const failure = await saveQueuedRunEdit(props.threadRef, text, sending, records);
       if (failure !== null) setError(failure);
+      else setFullscreenKey(null);
       return;
     }
     let references: ReadonlyArray<ChatAttachment> = [];
@@ -1418,6 +1435,7 @@ export const Composer = memo(function Composer(props: {
       const serverRemoved =
         appAtomRegistry.get(environmentPresentations.presentationAtom(environmentId)) === null;
       if (failure === null || serverRemoved) {
+        setFullscreenKey(null);
         discardAttachmentFiles(sending);
         // A kill before the delayed save would bring the sent message back as a draft.
         void flushComposerDrafts();
@@ -1442,6 +1460,7 @@ export const Composer = memo(function Composer(props: {
       });
       if (failure === undefined) return;
       if (failure === null) {
+        setFullscreenKey(null);
         release();
         return true;
       }
@@ -1677,8 +1696,57 @@ export const Composer = memo(function Composer(props: {
     props.run?.promptSuggestion?.runId !== sentOverSuggestionRunId
       ? (props.run?.promptSuggestion?.text ?? null)
       : null;
-  // apps/mobile's expanded editor: a multi-line draft takes the row and the controls move below.
-  const expanded = textSize.expanded && (draft !== "" || offeredPromptSuggestion !== null);
+  const isFullscreen = editable && fullscreenKey === composerKey;
+  const topSafeInset = useSafeArea(...(isFullscreen ? TOP_SAFE_EDGE : NO_SAFE_EDGES)).top;
+  const keyboardHeight = useKeyboardInsetHeight(isFullscreen);
+  const fullscreenHeight = isFullscreen
+    ? resolveMobileFullscreenComposerHeight({
+        viewportHeight: screenHeight,
+        topInset: topSafeInset + 12,
+        keyboardHeight,
+        bottomInset: composerBottom,
+        minHeight: 160,
+      })
+    : undefined;
+  const toggleFullscreen = () => {
+    if (!editable) return;
+    const next = !isFullscreen;
+    setFullscreenKey(next ? composerKey : null);
+    if (next) {
+      setSummonedKey(composerKey);
+    }
+    if (editor.current !== null) {
+      requestAnimationFrame(() => editor.current?.focus());
+    } else if (next) {
+      pendingOrbActionRef.current = "focus";
+    }
+  };
+  const fullscreenKeyboardCommands = useMemo((): ReadonlyArray<HardwareKeyboardCommand> => {
+    if (!editable) return [];
+    return isFullscreen
+      ? ["toggleFullscreenComposer", "exitFullscreenComposer"]
+      : ["toggleFullscreenComposer"];
+  }, [editable, isFullscreen]);
+  useHardwareKeyboardCommand(fullscreenKeyboardCommands, (command) => {
+    if (command === "exitFullscreenComposer") {
+      if (!isFullscreen) return false;
+      if (trigger !== null) {
+        setTrigger(null);
+        return true;
+      }
+      setFullscreenKey(null);
+      return true;
+    }
+    if (command === "toggleFullscreenComposer") {
+      if (!editable) return false;
+      toggleFullscreen();
+      return true;
+    }
+    return false;
+  });
+  // apps/mobile's expanded editor: a multi-line draft (or fullscreen) takes the row and controls move below.
+  const expanded =
+    isFullscreen || (textSize.expanded && (draft !== "" || offeredPromptSuggestion !== null));
   const suggestionHint = m(msg("Space to use"));
   // A new offer is sized from a native measure before it draws. The editor's own report lands
   // frames later, so the offer would wrap in the one-row composer, then grow and shrink.
@@ -1712,7 +1780,7 @@ export const Composer = memo(function Composer(props: {
     (expanded && attachments.length > 0) ||
     attachments.some((attachment) => voiceMessageDuration(attachment) !== null);
   const editorHeight = Math.min(maxInputHeight, Math.max(BUTTON, textSize.height + 2 * textInset));
-  const editorScrolls = textSize.height + 2 * textInset > maxInputHeight;
+  const editorScrolls = isFullscreen || textSize.height + 2 * textInset > maxInputHeight;
 
   // apps/mobile's onPasteText: a paste too long for the draft becomes a text attachment.
   const pasteText = async (text: string, state: ComposerEditorState) => {
@@ -1888,6 +1956,20 @@ export const Composer = memo(function Composer(props: {
       {/* The expanded row spells out the model, as apps/mobile's expanded toolbar does. */}
       <ModelChip threadRef={props.threadRef} compact={!expanded} summary={summary} />
       {expanded ? <View layout={{ flex: 1 }} /> : null}
+      {editable && !expanded ? (
+        <Pressable
+          onPress={toggleFullscreen}
+          accessibilityTitle={m(msg("Expand composer to full screen"))}
+          layout={{
+            width: 32,
+            height: BUTTON,
+            justifyContent: "center",
+            alignItems: "center",
+          }}
+        >
+          <Icon name="arrow.up.left.and.arrow.down.right" size={15} color={theme.secondary} />
+        </Pressable>
+      ) : null}
       {dictation.isAvailable || dictating ? (
         <RoundButton
           icon={phase === "recording" ? "stop.fill" : "mic"}
@@ -1951,9 +2033,12 @@ export const Composer = memo(function Composer(props: {
       left: sides.left + 12,
       right: sides.right + 12,
       bottom: composerBottom,
+      ...(fullscreenHeight !== undefined
+        ? { height: fullscreenHeight, justifyContent: "flex-end" as const }
+        : {}),
       gap: 6,
     }),
-    [sides.left, sides.right, composerBottom],
+    [sides.left, sides.right, composerBottom, fullscreenHeight],
   );
   const pillContainerLayout = useMemo(
     () => ({
@@ -1962,8 +2047,9 @@ export const Composer = memo(function Composer(props: {
       paddingRight: rowPadding,
       paddingTop: rowPaddingVertical,
       paddingBottom: rowPaddingVertical,
+      ...(isFullscreen ? { flex: 1 } : {}),
     }),
-    [minHeight, rowPadding, rowPaddingVertical],
+    [minHeight, rowPadding, rowPaddingVertical, isFullscreen],
   );
   const hasCompactAttachments = attachments.length > 0 || compactControl !== null;
   const textLayout = useMemo(
@@ -1972,18 +2058,21 @@ export const Composer = memo(function Composer(props: {
       // apps/mobile's INLINE_EDITOR_MIN_WIDTH: the draft keeps its share of the
       // one-row composer unless attachments or the compaction control need it.
       minWidth: expanded || hasCompactAttachments ? 0 : ("40%" as const),
-      height: editorHeight,
+      ...(isFullscreen ? { alignSelf: "stretch" as const } : { height: editorHeight }),
       // apps/mobile's inline editor starts 4 pt after the attach button.
       marginLeft: expanded ? EXPANDED_TEXT_INSET - rowPadding : 2,
-      marginRight: expanded ? EXPANDED_TEXT_INSET - rowPadding : 0,
+      marginRight: expanded
+        ? EXPANDED_TEXT_INSET - rowPadding + (editable ? FULLSCREEN_TOGGLE_GUTTER : 0)
+        : 0,
     }),
-    [expanded, hasCompactAttachments, editorHeight, rowPadding],
+    [expanded, hasCompactAttachments, isFullscreen, editorHeight, rowPadding, editable],
   );
   const isHiddenAsOrb = shouldHideMobileComposerUntilNeeded({
     effectiveTextScale: composerTypography.effectiveTextScale,
     viewportHeight: screenHeight,
     summoned,
     focused,
+    isFullscreen,
     hasDraftContent:
       draft.trim().length > 0 ||
       attachments.length > 0 ||
@@ -2245,7 +2334,7 @@ export const Composer = memo(function Composer(props: {
           {message}
         </Text>
       )}
-      <ComposerSurface radius={pillRadius}>
+      <ComposerSurface radius={pillRadius} fill={isFullscreen}>
         {showAttachmentStrip ? (
           <View layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 2 }}>
             <AttachmentStrip
@@ -2270,7 +2359,14 @@ export const Composer = memo(function Composer(props: {
           </View>
         ) : null}
         <View ref={pillRow} layout={pillContainerLayout}>
-          <View layout={{ flexDirection: "row", alignItems: "flex-end", gap: 2 }}>
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: isFullscreen ? "stretch" : "flex-end",
+              gap: 2,
+              ...(isFullscreen ? { flex: 1 } : {}),
+            }}
+          >
             {expanded ? null : attachButton}
             <View layout={textLayout}>
               <ComposerEditor
@@ -2421,6 +2517,35 @@ export const Composer = memo(function Composer(props: {
               {attachButton}
               {trailingControls}
             </View>
+          ) : null}
+          {editable && expanded ? (
+            <Pressable
+              onPress={toggleFullscreen}
+              accessibilityTitle={
+                isFullscreen
+                  ? m(msg("Exit full-screen composer"))
+                  : m(msg("Expand composer to full screen"))
+              }
+              layout={{
+                position: "absolute",
+                top: rowPaddingVertical + 2,
+                right: rowPadding + 6,
+                width: 36,
+                height: 36,
+                justifyContent: "center",
+                alignItems: "center",
+              }}
+            >
+              <Icon
+                name={
+                  isFullscreen
+                    ? "arrow.down.right.and.arrow.up.left"
+                    : "arrow.up.left.and.arrow.down.right"
+                }
+                size={15}
+                color={theme.secondary}
+              />
+            </Pressable>
           ) : null}
         </View>
       </ComposerSurface>

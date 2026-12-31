@@ -190,6 +190,13 @@ class T3KeyboardCommandsView(
   private fun plainCommandFor(event: KeyEvent): String? {
     val noModifiers = !event.isAltPressed && !event.isShiftPressed
     if (!noModifiers) return null
+    if (
+      event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
+      !enabledCommands.contains("paletteDismiss") &&
+      enabledCommands.contains("exitFullscreenComposer")
+    ) {
+      return "exitFullscreenComposer"
+    }
     PALETTE_PLAIN_COMMANDS[event.keyCode]?.let { return it }
     val outsideEditor = appContext.currentActivity?.currentFocus !is EditText
     return if (outsideEditor) PLAIN_COMMANDS[event.keyCode] else null
@@ -245,6 +252,7 @@ class T3KeyboardCommandsView(
       )
     val CTRL_ALT_COMMANDS =
       mapOf(
+        KeyEvent.KEYCODE_X to "toggleFullscreenComposer",
         KeyEvent.KEYCODE_DPAD_UP to "returnToOrigin",
         KeyEvent.KEYCODE_DPAD_DOWN to "scrollToEnd"
       )

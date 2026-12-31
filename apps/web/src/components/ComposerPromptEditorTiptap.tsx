@@ -247,6 +247,7 @@ export interface ComposerPromptEditorProps {
   containerClassName?: string;
   className?: string;
   placeholderClassName?: string;
+  fullscreen?: boolean;
   onChange: (
     nextValue: string,
     nextCursor: number,
@@ -1422,6 +1423,7 @@ function ComposerPromptEditorTiptapInner(
     containerClassName,
     className,
     placeholderClassName,
+    fullscreen = false,
     placeholderSuffix,
     onChange,
     onVisibleSelectionChange,
@@ -2803,12 +2805,16 @@ function ComposerPromptEditorTiptapInner(
             data-composer-prompt-surface="true"
             className={cn(
               "relative grid grid-cols-[minmax(0,1fr)] font-(family-name:--font-composer,var(--font-sans)) text-(length:--font-size-prompt,var(--text-sm)) max-sm:pointer-coarse:text-(length:--font-size-prompt-touch)",
+              fullscreen && "min-h-0 flex-1 grid-rows-[minmax(0,1fr)]",
               containerClassName,
             )}
           >
             <EditorContent
               editor={editor}
-              className="col-start-1 row-start-1"
+              className={cn(
+                "col-start-1 row-start-1",
+                fullscreen && "flex h-full min-h-0 flex-col",
+              )}
               onKeyDown={(event) => {
                 if (
                   event.key === "Control" ||

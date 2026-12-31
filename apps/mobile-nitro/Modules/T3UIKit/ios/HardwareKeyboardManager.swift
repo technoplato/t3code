@@ -130,6 +130,12 @@ public final class T3HardwareKeyboardManager {
     add("copyThreadReference", "c", [.command, .shift], "Copy PR Link or Thread")
     add("toggleSidebar", "\\", .command, "Toggle Sidebar")
     add("toggleInspector", "i", [.command, .alternate], "Toggle Inspector")
+    add(
+      "toggleFullscreenComposer",
+      "x",
+      [.command, .alternate],
+      "Toggle Full-Screen Composer")
+    add("exitFullscreenComposer", UIKeyCommand.inputEscape, [], "Exit Full-Screen Composer")
     add("cycleHost", "h", [.command, .shift], "Next Machine")
     add("previousMessage", UIKeyCommand.inputUpArrow, .command, "Previous Message")
     add("nextMessage", UIKeyCommand.inputDownArrow, .command, "Next Message")
@@ -187,7 +193,8 @@ public final class T3HardwareKeyboardManager {
       return false
     }
     if id == "commandPalette" || id == "paletteNext" || id == "palettePrevious"
-      || id == "paletteSubmit" || id == "paletteDismiss" || id == "jumpToLastRead"
+      || id == "paletteSubmit" || id == "paletteDismiss" || id == "toggleFullscreenComposer"
+      || id == "exitFullscreenComposer" || id == "jumpToLastRead"
       || id == "returnToOrigin" || id == "scrollToEnd",
       let input = activeFirstResponder() as? UITextInput,
       input.markedTextRange != nil {

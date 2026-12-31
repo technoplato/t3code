@@ -1,4 +1,5 @@
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import { resolveMobileFullscreenComposerHeight } from "@t3tools/client-runtime/composer-scaling";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import {
@@ -329,6 +330,7 @@ import {
 import { useComposerBottomInset } from "../../components/ComposerSurface";
 import {
   COMPOSER_COLLAPSED_CHROME,
+  THREAD_COMPOSER_BOTTOM_GUTTER,
   ThreadComposer,
   type ThreadComposerProps,
 } from "./ThreadComposer";
@@ -960,6 +962,7 @@ function ThreadDetailBody(
   const [endFollowResetEpoch, setEndFollowResetEpoch] = useState(0);
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
+  const [fullscreenComposerDraftKey, setFullscreenComposerDraftKey] = useState<string | null>(null);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
   const composerBottomInset = useComposerBottomInset();
   const composerKeyboardOffset = composerBottomInset;
@@ -1935,6 +1938,23 @@ function ThreadDetailBody(
   };
   const screenAreaHeight = screenHeight ?? windowHeight;
   const draftViewportHeight = screenAreaHeight - navigationHeaderHeight - liveKeyboardHeight;
+  const composerFullscreenKey = props.composerDraftKey ?? selectedThreadKey;
+  const isComposerFullscreen =
+    !composerSlotHidden &&
+    !isProviderSubagent &&
+    !questionInFlow &&
+    fullscreenComposerDraftKey === composerFullscreenKey;
+  const effectiveFullscreenKeyboardOverlap =
+    keyboardStickyEnabled && isKeyboardVisible
+      ? Math.max(0, liveKeyboardHeight - composerKeyboardOffset)
+      : 0;
+  const fullscreenComposerAvailableHeight = resolveMobileFullscreenComposerHeight({
+    viewportHeight: screenAreaHeight,
+    topInset: navigationHeaderHeight + 12,
+    keyboardHeight: effectiveFullscreenKeyboardOverlap,
+    bottomInset: controlInsets.bottom + composerBottomInset + THREAD_COMPOSER_BOTTOM_GUTTER + 12,
+    minHeight: 160,
+  });
   const { height: keyboardTranslation, progress: keyboardProgress } =
     useReanimatedKeyboardAnimation();
   // Match KeyboardStickyView's translation so the menu stays below the header as the keyboard moves.
@@ -2846,7 +2866,7 @@ function ThreadDetailBody(
                 and visionOS eye-gaze requires FloatingWorkingControl inside ancestor bounds when !questionInFlow. */}
               {questionInFlow ? (
                 <Animated.View pointerEvents="none" style={questionStatusSpace} />
-              ) : (
+              ) : isComposerFullscreen ? null : (
                 <View
                   pointerEvents="box-none"
                   className="w-full self-center"
@@ -2863,7 +2883,13 @@ function ThreadDetailBody(
                 onLayout={handleComposerOverlayLayout}
                 className="w-full"
               >
-                <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
+                <View
+                  className="w-full self-center"
+                  style={[
+                    { maxWidth: contentMaxWidth },
+                    isComposerFullscreen ? { display: "none" } : undefined,
+                  ]}
+                >
                   {questionInFlow ? floatingWorkingControl : null}
                   <ComposerPanels
                     className="w-full"
@@ -3260,6 +3286,11 @@ function ThreadDetailBody(
                         }
                         summoned={composerSummoned}
                         onSummonedChange={setComposerSummoned}
+                        isFullscreen={isComposerFullscreen}
+                        onFullscreenChange={(next) =>
+                          setFullscreenComposerDraftKey(next ? composerFullscreenKey : null)
+                        }
+                        fullscreenAvailableHeight={fullscreenComposerAvailableHeight}
                         onHeightChange={handleComposerHeightChange}
                         onEditorFocusChange={handleOwnedInputFocusChange}
                       />

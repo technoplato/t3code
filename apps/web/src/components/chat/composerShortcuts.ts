@@ -15,6 +15,7 @@ const COMPOSER_SHORTCUT_KEYS = [
   "composer.workspace",
   "composer.branch",
   "composer.previousWorktree",
+  "composer.toggleFullscreen",
 ] as const satisfies readonly KeybindingCommand[];
 
 export const COMPOSER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set(
@@ -53,6 +54,10 @@ export function composerShortcutCommands(
     },
     "composer.previousWorktree": ({ event }) => {
       if (!event.repeat) branchToolbarRef.current?.usePreviousWorktree();
+    },
+    "composer.toggleFullscreen": ({ event }) => {
+      if (event.repeat || !composerRef.current) return false;
+      composerRef.current.toggleFullscreen();
     },
   } satisfies Record<(typeof COMPOSER_SHORTCUT_KEYS)[number], ChatShortcutHandler>;
 }

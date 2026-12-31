@@ -9,7 +9,7 @@ import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
 import type { ComposerAttachmentInsertion } from "@t3tools/client-runtime/composer-editor/attachment-insertion";
 import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
-import { useOwnerWindow } from "../../lib/ownerWindow";
+import { eventDocument, isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { isPreviewFocused } from "../../lib/previewFocus";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 import {
@@ -104,7 +104,12 @@ import {
   folderDropTarget,
   resolveLocalFilePath,
 } from "./folderDrop";
-import { wslImagePasteReader } from "./composerFocusRedirect";
+import {
+  TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
+  wslImagePasteReader,
+} from "./composerFocusRedirect";
+import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { isThreadHistoryMenuOpen } from "../sidebar/threadHistoryMenuStore";
 import { splitTransferredFiles } from "./workspaceFileDrop";
 import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
@@ -327,7 +332,9 @@ import { toastManager } from "../ui/toast";
 import {
   ArrowRightIcon,
   BuildingIcon,
+  Maximize2Icon,
   MicIcon,
+  Minimize2Icon,
   PenSquareIcon,
   PlayIcon,
   ReplyIcon,
@@ -345,6 +352,7 @@ import { openAssistantCitation, sideChatParentId } from "../../lib/assistantCita
 import { Button } from "../ui/button";
 import { closeOpenPopups } from "../ui/open-popups";
 import { Spinner } from "../ui/spinner";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useManagedPolicy } from "../../state/managedPolicy";
 import { hasProviderSetup } from "./ProviderStatusBanner";
 import { type AppModelOption, getAppModelOptionsForInstance } from "../../modelSelection";
@@ -491,6 +499,8 @@ export interface ChatComposerHandle {
   openModelPicker: () => void;
   stepReasoningEffort: (direction: 1 | -1) => void;
   toggleModelPicker: () => void;
+  toggleFullscreen: () => void;
+  isFullscreen: () => boolean;
   openControl: (command: KeybindingCommand) => void;
   isModelPickerOpen: () => boolean;
   isVoiceInputActive: () => boolean;
@@ -559,6 +569,8 @@ export interface ChatComposerProps {
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
   readPromptHistory: () => ComposerPromptHistory;
   forceExpandedOnMobile: boolean;
+  isFullscreen?: boolean;
+  onFullscreenChange?: (fullscreen: boolean) => void;
   isDraftHeroState?: boolean;
   hasThreadMessages?: boolean;
   projectSelectionRequired: boolean;
@@ -836,6 +848,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     pullRequestRepository,
     threadPullRequests,
     onComposerOverlayHeightChange,
+    isFullscreen = false,
+    onFullscreenChange,
     promptRef,
     composerRef,
     composerImagesRef,
@@ -1503,6 +1517,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // A pending question stays expanded: its card moves into the banner dock,
   // so collapsing would leave the surface empty and squashed beneath it.
   const isComposerCollapsedMobile =
+    !isFullscreen &&
     isMobileViewport &&
     keys.length === 0 &&
     !forceExpandedOnMobile &&
@@ -3257,6 +3272,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (!submission.didDispatch) return false;
     onTypingGuardSend();
     setActiveUserFocusTargetKey(null);
+    if (isFullscreen) {
+      onFullscreenChange?.(false);
+    }
     if (shouldBlurMobileComposerOnSubmit()) {
       blurMobileComposerAfterSend();
     }
@@ -3553,8 +3571,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     hasActiveUserFocus,
     hasContent: hasComposerDraftContent,
     hasOpenSurface: hasOpenComposerSurface,
+    isFullscreen,
   });
   const isDesktopHoverPreview =
+    !isFullscreen &&
     !isCoarsePointer &&
     !isDraftHeroState &&
     isComposerHovered &&
@@ -3568,6 +3588,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     resting: isDesktopCompactResting || isComposerCollapsedMobile,
   });
   const isComposerHiddenMobileOrb =
+    !isFullscreen &&
     isCoarsePointer &&
     isComposerCollapsedMobile &&
     shouldHideMobileComposerUntilNeeded({
@@ -3583,6 +3604,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       hasActivePromptOrNotice:
         pendingUserInputs.length > 0 || activePendingApproval !== null || isEditingQueuedMessage,
       isEmptyOrDraftThread: isDraftHeroState || !hasThreadMessages,
+      isFullscreen,
     });
   const showCollapsedMobilePromptRow = isComposerCollapsedMobile && !isComposerHiddenMobileOrb;
   const composerControlsCollapsed = isComposerCollapsedMobile;
@@ -3616,7 +3638,87 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onComposerOverlayHeightChange,
     panelAnimationsActive,
     panelAnimationDurationMs,
+    isFullscreen,
   );
+  const toggleComposerFullscreen = () => {
+    if (!onFullscreenChange) return;
+    const next = !isFullscreen;
+    if (next) {
+      closeOpenPopups();
+      setIsComposerFocused(true);
+    }
+    onFullscreenChange(next);
+    view.requestAnimationFrame(() => {
+      composerEditorRef.current?.focus();
+    });
+  };
+  const toggleComposerFullscreenStable = useStableCallback(toggleComposerFullscreen);
+  const pendingFullscreenEscapeRef = useRef(new WeakSet<KeyboardEvent>());
+  const handleFullscreenEscapeCapture = useEffectEvent((event: KeyboardEvent) => {
+    if (!isFullscreen || hiddenThread || event.key !== "Escape") return;
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    const form = composerFormRef.current;
+    const ownSideChatPane = form?.closest("[data-side-chat-pane]") ?? null;
+    const eventSideChatPane = isElementOfAnyWindow(event.target)
+      ? event.target.closest("[data-side-chat-pane]")
+      : null;
+    if (ownSideChatPane !== eventSideChatPane) return;
+    const doc = eventDocument(event);
+    if (
+      isCommandPaletteOpen() ||
+      isThreadHistoryMenuOpen() ||
+      composerMenuOpen ||
+      isComposerModelPickerOpen ||
+      isAttachPopoverOpen ||
+      isStashMenuOpen ||
+      composerSendHeld ||
+      doc.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null ||
+      doc.querySelector('[data-composer-stash-drawer="true"]') !== null ||
+      doc.querySelector('[data-composer-drawer-layer="true"]') !== null
+    ) {
+      return;
+    }
+    pendingFullscreenEscapeRef.current.add(event);
+  });
+  const handleFullscreenEscapeBubble = useEffectEvent((event: KeyboardEvent) => {
+    if (!pendingFullscreenEscapeRef.current.delete(event)) return;
+    if (!isFullscreen || hiddenThread || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onFullscreenChange?.(false);
+    view.requestAnimationFrame(() => {
+      composerEditorRef.current?.focus();
+    });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles Escape exit from full-screen composer after inner popups and menus have had first precedence
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const target: Pick<HTMLElement, "addEventListener" | "removeEventListener"> | null =
+      backgroundThread ? composerFormRef.current : view;
+    if (target === null) return;
+    const onCapture = (event: KeyboardEvent) => {
+      handleFullscreenEscapeCapture(event);
+    };
+    const onBubble = (event: KeyboardEvent) => {
+      handleFullscreenEscapeBubble(event);
+    };
+    target.addEventListener("keydown", onCapture, true);
+    target.addEventListener("keydown", onBubble);
+    return () => {
+      target.removeEventListener("keydown", onCapture, true);
+      target.removeEventListener("keydown", onBubble);
+    };
+  }, [backgroundThread, isFullscreen, view]);
   const restingHiddenBlockCount = showInlineRestingControls
     ? restingControlsHiddenBlockCount
     : composerControlsCollapsed
@@ -4919,6 +5021,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           openModelPickerStable();
         }
       },
+      toggleFullscreen: toggleComposerFullscreenStable,
+      isFullscreen: () => isFullscreen,
       openControl: (command) => {
         if (composerBlurFrameRef.current !== null) {
           window.cancelAnimationFrame(composerBlurFrameRef.current);
@@ -5090,6 +5194,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [
       activeThread,
       activeThreadId,
+      isFullscreen,
+      toggleComposerFullscreenStable,
       addComposerAttachments,
       stageComposerAttachments,
       fileStagingLimit,
@@ -5226,6 +5332,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : shortcutLabelForCommand(keybindings, "thread.stop", {
         context: { composerEmpty: true, turnRunning: true },
       });
+  const fullscreenShortcutLabel = backgroundThread
+    ? null
+    : shortcutLabelForCommand(keybindings, "composer.toggleFullscreen", {
+        context: { terminalFocus: false, previewFocus: false },
+      });
+  const showFullscreenToggle =
+    onFullscreenChange !== undefined &&
+    !isComposerCollapsedMobile &&
+    !projectSelectionRequired &&
+    !isChoiceOnlyPendingQuestion &&
+    !speechInput.freezesEditor;
   const composerForm = (
     <form
       ref={composerFormRef}
@@ -5320,7 +5437,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (isInsideRestingComposerControlScope(event.target)) return;
         composerMentionDragHandlers.onDrop(event);
       }}
-      className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"
+      className={cn(
+        "mx-auto w-full min-w-0 max-w-(--chat-content-max-width)",
+        isFullscreen && "flex min-h-0 flex-1 flex-col",
+      )}
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
@@ -5374,9 +5494,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onPickFiles={addComposerAttachmentsAndFocus}
         />
       ) : null}
-      <div className="relative">
+      <div className={cn("relative", isFullscreen && "flex min-h-0 flex-1 flex-col")}>
         <div
           data-chat-composer-main-surface="true"
+          data-composer-fullscreen={isFullscreen ? "true" : undefined}
           data-composer-desktop-compact={isDesktopCompactResting ? "true" : "false"}
           data-composer-hover-preview={isDesktopHoverPreview ? "true" : undefined}
           data-composer-scaled={composerScale.chromeScale < 1 ? "true" : undefined}
@@ -5385,7 +5506,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               ? ({ "--composer-scale": String(composerScale.chromeScale) } as React.CSSProperties)
               : undefined
           }
-          className={composerMainSurfaceClassName(composerProviderState.composerFrameClassName)}
+          className={composerMainSurfaceClassName(
+            cn(
+              composerProviderState.composerFrameClassName,
+              isFullscreen && "flex min-h-0 flex-1 flex-col",
+            ),
+          )}
           ref={composerMainSurfaceRef}
           data-inline-resting-controls="true"
         >
@@ -5398,6 +5524,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               "in-data-[thread-context-over]:bg-accent/45 in-data-[thread-context-over]:ring-1 in-data-[thread-context-over]:ring-inset in-data-[thread-context-over]:ring-primary/70",
               isDragOverComposer ? "bg-accent/45 ring-1 ring-inset ring-primary/70" : null,
               projectSelectionRequired ? "opacity-75" : null,
+              isFullscreen && "flex min-h-0 flex-1 flex-col",
               composerProviderState.composerSurfaceClassName,
             )}
           >
@@ -5565,6 +5692,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 "relative px-4 pb-2",
                 "pt-3.5 sm:pt-4",
                 isComposerCollapsedMobile && "hidden",
+                isFullscreen && "flex min-h-0 flex-1 flex-col",
               )}
             >
               {isStashMenuOpen && !composerMenuOpen && (
@@ -5635,8 +5763,60 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 className={cn(
                   "relative transition-opacity duration-150",
                   composerSendHeld && "opacity-65",
+                  isFullscreen && "flex min-h-0 flex-1 flex-col",
                 )}
               >
+                {showFullscreenToggle ? (
+                  <div
+                    className={cn(
+                      "absolute top-0 end-0 z-10 transition-opacity duration-150",
+                      !isFullscreen &&
+                        isDesktopCompactResting &&
+                        "opacity-0 group-hover:opacity-100 focus-within:opacity-100",
+                    )}
+                  >
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost-muted"
+                            size="icon-xs"
+                            data-testid="composer-fullscreen-toggle"
+                            aria-label={
+                              isFullscreen
+                                ? gt`Exit full-screen composer`
+                                : gt`Expand composer to full screen`
+                            }
+                            aria-pressed={isFullscreen}
+                            onPointerDown={(event) => event.preventDefault()}
+                            onClick={toggleComposerFullscreenStable}
+                          />
+                        }
+                      >
+                        {isFullscreen ? (
+                          <Minimize2Icon aria-hidden="true" />
+                        ) : (
+                          <Maximize2Icon aria-hidden="true" />
+                        )}
+                      </TooltipTrigger>
+                      <TooltipPopup side="top">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>
+                            {isFullscreen
+                              ? gt`Exit full-screen composer`
+                              : gt`Expand composer to full screen`}
+                          </span>
+                          {fullscreenShortcutLabel ? (
+                            <Kbd dir="ltr" variant="outline">
+                              {fullscreenShortcutLabel}
+                            </Kbd>
+                          ) : null}
+                        </span>
+                      </TooltipPopup>
+                    </Tooltip>
+                  </div>
+                ) : null}
                 {previewFile && !speechInput.freezesEditor ? (
                   <ComposerFilePreviewDialog
                     file={previewFile}
@@ -5673,7 +5853,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     buildContextClipboardFragment={buildContextClipboardFragmentStable}
                     importContextFragment={importContextFragmentStable}
                     skills={selectedProviderSkills}
-                    className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
+                    fullscreen={isFullscreen}
+                    className={cn(
+                      showMobilePendingAnswerActions && "max-sm:pb-12",
+                      showFullscreenToggle && "pe-8",
+                    )}
+                    {...(showFullscreenToggle ? { placeholderClassName: "pe-8" } : {})}
                     onChange={onPromptChangeStable}
                     onCommandKeyDown={onComposerCommandKeyStable}
                     onPageScrollKeyDown={onPageScrollKeyDown}

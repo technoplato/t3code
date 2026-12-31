@@ -1132,6 +1132,9 @@ export default function ChatView(props: ChatViewProps) {
   const legendListRef = useRef<LegendListRef | null>(null);
   const conversationArea = workspaceAreaProps("conversation", 1, gt`Conversation`);
   const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
+  const [fullscreenComposerTargetKey, setFullscreenComposerTargetKey] = useState<string | null>(
+    null,
+  );
   const [composerTimelineInset, setComposerTimelineInset] = useState(0);
   const composerTimelineInsetRef = useRef(0);
   const [composerReservedHeight, setComposerReservedHeight] = useState(0);
@@ -2319,6 +2322,13 @@ export default function ChatView(props: ChatViewProps) {
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
   const composerMounted = !showProviderSubagentBar;
+  const composerFullscreenTargetKey = composerTargetKey(composerDraftTarget);
+  const isComposerFullscreen =
+    composerMounted && fullscreenComposerTargetKey === composerFullscreenTargetKey;
+  const setComposerFullscreen = (next: boolean) => {
+    setFullscreenComposerTargetKey(next && composerMounted ? composerFullscreenTargetKey : null);
+  };
+  const setComposerFullscreenStable = useStableCallback(setComposerFullscreen);
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -3102,6 +3112,7 @@ export default function ChatView(props: ChatViewProps) {
       })
     : null;
   const publishComposerOverlayHeight = (height: number) => {
+    if (isComposerFullscreen) return;
     const nextHeight = Math.ceil(height);
     if (nextHeight <= 0) return;
     // Reserve the expanded composer height for the terminal drawer and empty placeholder.
@@ -3167,7 +3178,7 @@ export default function ChatView(props: ChatViewProps) {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the composer overlay element's size before paint and publishes its height
   useLayoutEffect(() => {
-    if (!composerOverlayElement) return;
+    if (!composerOverlayElement || isComposerFullscreen) return;
 
     const updateHeight = () => {
       publishComposerOverlayHeightStable(composerOverlayElement.getBoundingClientRect().height);
@@ -3184,6 +3195,7 @@ export default function ChatView(props: ChatViewProps) {
     );
   }, [
     composerOverlayElement,
+    isComposerFullscreen,
     isDraftHeroState,
     publishComposerOverlayHeightStable,
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The scroll-to-bottom button changes the overlay's height without resizing the observed node first.
@@ -4337,6 +4349,11 @@ export default function ChatView(props: ChatViewProps) {
     toggleTerminalVisibilityStable();
     return true;
   });
+  const desktopToggleComposerFullscreenStable = useStableCallback(() => {
+    if (!composerMounted || !composerRef.current) return false;
+    composerRef.current.toggleFullscreen();
+    return true;
+  });
   const desktopToggleGoldStandardStable = useStableCallback(() => {
     if (!goldStandardEnabled) return false;
     handleInteractionModeChangeStable(
@@ -4357,11 +4374,15 @@ export default function ChatView(props: ChatViewProps) {
       toggleRightPanel: desktopToggleRightPanelStable,
       toggleThreadPanel: desktopToggleThreadPanelStable,
       toggleTerminal: desktopToggleTerminalStable,
+      ...(composerMounted
+        ? { toggleComposerFullscreen: desktopToggleComposerFullscreenStable }
+        : {}),
       ...(goldStandardEnabled ? { toggleGoldStandard: desktopToggleGoldStandardStable } : {}),
     });
   }, [
     embedded,
     backgroundThread,
+    composerMounted,
     goldStandardEnabled,
     desktopGetActiveThreadRefStable,
     desktopNavigateMessageStable,
@@ -4371,6 +4392,7 @@ export default function ChatView(props: ChatViewProps) {
     desktopToggleRightPanelStable,
     desktopToggleThreadPanelStable,
     desktopToggleTerminalStable,
+    desktopToggleComposerFullscreenStable,
     desktopToggleGoldStandardStable,
   ]);
   const sendPreviewAnnotation = (
@@ -4952,7 +4974,9 @@ export default function ChatView(props: ChatViewProps) {
             threadRef={detailsCardThread}
             preview={canvasPreview}
             detailsCardTopInset={isThreadFindActive ? THREAD_FIND_BAR_RESERVED_HEIGHT : 0}
-            composerOverlayElement={isDraftHeroState ? null : composerOverlayElement}
+            composerOverlayElement={
+              isDraftHeroState || isComposerFullscreen ? null : composerOverlayElement
+            }
             data-chat-workspace-drop-target="true"
             onDragEnter={workspaceFileDropHandlers.onDragEnter}
             onDragOver={workspaceFileDropHandlers.onDragOver}
@@ -5178,19 +5202,31 @@ export default function ChatView(props: ChatViewProps) {
               }}
               inert={isRevertingCheckpoint}
               data-chat-composer-overlay="true"
+              data-chat-composer-fullscreen={isComposerFullscreen ? "true" : undefined}
               className={cn(
                 TIMELINE_SELECTION_DRAG_LOCK_CLASS,
-                isDraftHeroState
-                  ? "pointer-events-none absolute inset-0 z-20 flex flex-col before:basis-[max(0px,calc(50%-5rem))] *:shrink-0 [@media(max-height:34rem)]:before:basis-[max(0px,calc(100%-12rem))]"
-                  : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2",
+                isComposerFullscreen
+                  ? "pointer-events-auto absolute inset-0 z-30 flex flex-col bg-background/85 p-3 backdrop-blur-sm sm:p-4"
+                  : isDraftHeroState
+                    ? "pointer-events-none absolute inset-0 z-20 flex flex-col before:basis-[max(0px,calc(50%-5rem))] *:shrink-0 [@media(max-height:34rem)]:before:basis-[max(0px,calc(100%-12rem))]"
+                    : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2",
               )}
             >
-              <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">
+              <div
+                ref={draftHeroTransitionGroupRef}
+                className={cn(
+                  "chat-composer-lane w-full",
+                  isComposerFullscreen && "flex min-h-0 flex-1 flex-col",
+                )}
+              >
                 <div
                   data-chat-composer-stack="true"
-                  className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
+                  className={cn(
+                    "group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)",
+                    isComposerFullscreen && "flex min-h-0 flex-1 flex-col",
+                  )}
                 >
-                  {isDraftHeroState ? (
+                  {isDraftHeroState && !isComposerFullscreen ? (
                     <div className="absolute inset-x-0 bottom-full">
                       <div
                         // The dictation level pill floats in the same spot, so the headline steps up for it.
@@ -5213,6 +5249,7 @@ export default function ChatView(props: ChatViewProps) {
                     ref={draftHeroComposerAnchorRef}
                     className={cn(
                       "relative z-10",
+                      isComposerFullscreen && "flex min-h-0 flex-1 flex-col",
                       // Only while the transition runs: the name stops the glass inside from blurring.
                       forceExpandedMobileComposer &&
                         "in-data-[mobile-composer-route-transition=true]:[view-transition-name:t3-mobile-composer]",
@@ -5231,13 +5268,27 @@ export default function ChatView(props: ChatViewProps) {
                         onOpenThread={onOpenRelatedThreadStable}
                       />
                     )}
-                    <div className="relative">
-                      <ComposerSurface.Shell contextRow={showComposerContextStrip}>
+                    <div
+                      className={cn(
+                        "relative",
+                        isComposerFullscreen && "flex min-h-0 flex-1 flex-col",
+                      )}
+                    >
+                      <ComposerSurface.Shell
+                        contextRow={showComposerContextStrip}
+                        className={cn(isComposerFullscreen && "flex min-h-0 flex-1 flex-col")}
+                      >
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
                           aria-busy={queuedRunEdit.isSaving}
+                          className={cn(isComposerFullscreen && "flex min-h-0 flex-1 flex-col")}
                         >
-                          <div className="relative z-10">
+                          <div
+                            className={cn(
+                              "relative z-10",
+                              isComposerFullscreen && "flex min-h-0 flex-1 flex-col",
+                            )}
+                          >
                             {showProviderSubagentBar ? (
                               <ProviderSubagentBar
                                 provider={selectedProviderEntry ?? null}
@@ -5310,6 +5361,8 @@ export default function ChatView(props: ChatViewProps) {
                                 forceExpandedOnMobile={
                                   forceExpandedMobileComposer && isDraftHeroState
                                 }
+                                isFullscreen={isComposerFullscreen}
+                                onFullscreenChange={setComposerFullscreenStable}
                                 isDraftHeroState={isDraftHeroState}
                                 hasThreadMessages={messages.length > 0}
                                 projectSelectionRequired={

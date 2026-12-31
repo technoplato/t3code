@@ -393,11 +393,17 @@ describe("mobile keybinding mapping helpers", () => {
   it("maps mobile palette keys to canonical commands and emits custom overrides only", () => {
     expect(mobilePaletteKeyToKeybindingCommand("newWindow")).toBe("window.new");
     expect(mobilePaletteKeyToKeybindingCommand("newTask")).toBe("chat.new");
+    expect(mobilePaletteKeyToKeybindingCommand("toggleFullscreenComposer")).toBe(
+      "composer.toggleFullscreen",
+    );
     expect(mobilePaletteKeyToKeybindingCommand("unknown")).toBeNull();
 
     const defaults = compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS);
     expect(buildMobileCustomShortcutOverrides(defaults)).toEqual([]);
     expect(mobileShortcutLabelForPaletteItem("newWindow", defaults, true)).toBe("⇧⌘N");
+    expect(mobileShortcutLabelForPaletteItem("toggleFullscreenComposer", defaults, true)).toBe(
+      "⌥⌘X",
+    );
 
     const customized = mergeWithDefaultKeybindings(
       compileResolvedKeybindingsConfig([

@@ -18,6 +18,7 @@ export interface CompactComposerLayoutInput {
   readonly forceCollapsed?: boolean;
   readonly middleInset?: number;
   readonly maxLines?: number;
+  readonly fullscreenHeight?: number;
 }
 
 export interface CompactComposerLayout {
@@ -45,14 +46,21 @@ export function resolveCompactComposerLayout(
   );
   const effectiveContentHeight = input.valueLength > 0 ? input.contentHeight : 0;
   const maxLines = Math.max(1, input.maxLines ?? 4);
-  const editorHeight = Math.max(
-    minimum,
-    Math.min(
-      input.lineHeight * maxLines + 2 * input.inset,
-      effectiveContentHeight + 2 * input.inset,
-    ),
-  );
   const forceCollapsed = input.forceCollapsed === true;
+  const isFullscreen =
+    !forceCollapsed &&
+    typeof input.fullscreenHeight === "number" &&
+    Number.isFinite(input.fullscreenHeight) &&
+    input.fullscreenHeight > 0;
+  const editorHeight = isFullscreen
+    ? Math.max(minimum, Math.floor(input.fullscreenHeight!))
+    : Math.max(
+        minimum,
+        Math.min(
+          input.lineHeight * maxLines + 2 * input.inset,
+          effectiveContentHeight + 2 * input.inset,
+        ),
+      );
   const forceExpanded = !forceCollapsed && input.forceExpanded === true;
   // A line that fits the expanded editor may still overflow its compact slot.
   // Compare its measured width too so widening cannot trigger a collapse loop.
@@ -60,8 +68,8 @@ export function resolveCompactComposerLayout(
     input.valueLength > 0 &&
     (effectiveContentHeight > input.lineHeight * 1.5 ||
       (input.compactWidth > 0 && input.contentWidth > input.compactWidth));
-  const isExpanded = !forceCollapsed && (forceExpanded || textOverflows);
-  const middleInset = forceExpanded ? Math.max(0, input.middleInset ?? 0) : 0;
+  const isExpanded = !forceCollapsed && (isFullscreen || forceExpanded || textOverflows);
+  const middleInset = forceExpanded || isFullscreen ? Math.max(0, input.middleInset ?? 0) : 0;
   const compactRowHeight = Math.max(COMPACT_COMPOSER_MIN_ROW_HEIGHT, minimum);
   const compactBottom = (compactRowHeight - minimum) / 2;
   const bottomReserve =

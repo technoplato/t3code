@@ -21,6 +21,7 @@ export interface DesktopChatControlHandle {
   readonly toggleRightPanel: () => boolean;
   readonly toggleThreadPanel: () => boolean;
   readonly toggleTerminal: () => boolean;
+  readonly toggleComposerFullscreen?: () => boolean;
   readonly toggleGoldStandard?: () => boolean;
 }
 

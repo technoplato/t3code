@@ -12,10 +12,13 @@ export function useComposerRestingTransition(
   onOverlayHeightChange: (height: number) => void,
   animationsActive: boolean,
   animationDurationMs: number,
+  isFullscreen = false,
 ) {
   const elementRef = useRef<HTMLDivElement>(null);
   const isCollapsedRef = useRef(isCollapsed);
   const previousCollapsedRef = useRef(isCollapsed);
+  const isFullscreenRef = useRef(isFullscreen);
+  const previousFullscreenRef = useRef(isFullscreen);
   const previousHeightRef = useRef<number | null>(null);
   const previousContentOffsetsRef = useRef<{
     promptFromTop: number | null;
@@ -69,17 +72,49 @@ export function useComposerRestingTransition(
     clearOverlayPin();
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the collapsed flag into a ref read by ResizeObserver callbacks and running animations
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the collapsed and fullscreen flags into refs read by ResizeObserver callbacks and running animations
   useLayoutEffect(() => {
     isCollapsedRef.current = isCollapsed;
+    isFullscreenRef.current = isFullscreen;
   });
 
-  const transitionToCurrentGeometry = (stateChanged: boolean) => {
+  const transitionToCurrentGeometry = (stateChanged: boolean, fullscreenChanged = false) => {
     const element = elementRef.current;
     const surface = element?.querySelector<HTMLElement>('[data-chat-composer-surface="true"]');
     if (!element || !surface) return;
 
     const nextIsCollapsed = isCollapsedRef.current;
+    const nextIsFullscreen = isFullscreenRef.current;
+    const didFullscreenChange =
+      fullscreenChanged || previousFullscreenRef.current !== nextIsFullscreen;
+    previousFullscreenRef.current = nextIsFullscreen;
+    if (nextIsFullscreen || didFullscreenChange) {
+      if (transitionCleanupTimeoutRef.current !== null) {
+        window.clearTimeout(transitionCleanupTimeoutRef.current);
+        transitionCleanupTimeoutRef.current = null;
+      }
+      animationRef.current?.cancel();
+      animationRef.current = null;
+      animationTargetHeightRef.current = null;
+      for (const animation of contentAnimationsRef.current) animation.cancel();
+      contentAnimationsRef.current = [];
+      for (const animation of stateChangeAnimationsRef.current) animation.cancel();
+      stateChangeAnimationsRef.current = [];
+      clearTransitionStyles();
+      previousCollapsedRef.current = nextIsCollapsed;
+      if (nextIsFullscreen) {
+        previousHeightRef.current = null;
+        return;
+      }
+      const settledRect = element.getBoundingClientRect();
+      previousHeightRef.current = settledRect.height;
+      const settledOverlay = element.closest<HTMLElement>('[data-chat-composer-overlay="true"]');
+      const settledOverlayHeight = settledOverlay?.getBoundingClientRect().height ?? null;
+      if (settledOverlayHeight !== null) {
+        onOverlayHeightChange(settledOverlayHeight);
+      }
+      return;
+    }
 
     const visibleTransitionElement = (selector: string) =>
       Array.from(element.querySelectorAll<HTMLElement>(selector)).find(
@@ -373,24 +408,25 @@ export function useComposerRestingTransition(
     };
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs the FLIP animation against committed DOM geometry before paint when the collapsed state changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs the FLIP animation against committed DOM geometry before paint when the collapsed or fullscreen state changes
   useLayoutEffect(() => {
     const requestId = transitionLayoutRequestRef.current + 1;
     transitionLayoutRequestRef.current = requestId;
     const stateChanged = previousCollapsedRef.current !== isCollapsed;
+    const fullscreenChanged = previousFullscreenRef.current !== isFullscreen;
     // A non-Git context strip enters or leaves flow through ChatView state in
     // an earlier layout effect. Let React flush that parent update before the
     // FLIP reads its destination geometry, while still running before paint.
     queueMicrotask(() => {
       if (transitionLayoutRequestRef.current !== requestId) return;
-      transitionToCurrentGeometry(stateChanged);
+      transitionToCurrentGeometry(stateChanged, fullscreenChanged);
     });
     return () => {
       if (transitionLayoutRequestRef.current === requestId) {
         transitionLayoutRequestRef.current += 1;
       }
     };
-  }, [isCollapsed, transitionToCurrentGeometry]);
+  }, [isCollapsed, isFullscreen, transitionToCurrentGeometry]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes composer and body resize to record geometry and retarget a running animation
   useLayoutEffect(() => {
@@ -399,6 +435,7 @@ export function useComposerRestingTransition(
 
     const body = element.querySelector<HTMLElement>('[data-chat-composer-body="true"]');
     return observeResize(body ? [element, body] : element, (entries) => {
+      if (isFullscreenRef.current) return;
       if (animationRef.current) {
         if (body && entries.some((entry) => entry.target === body)) {
           transitionToCurrentGeometry(false);

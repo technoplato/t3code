@@ -1965,13 +1965,21 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
           KeyEvent.KEYCODE_DPAD_DOWN -> "paletteNext"
           KeyEvent.KEYCODE_DPAD_UP -> "palettePrevious"
           KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "paletteSubmit"
-          KeyEvent.KEYCODE_ESCAPE -> "paletteDismiss"
+          KeyEvent.KEYCODE_ESCAPE ->
+            if (enabledHardwareCommands.contains("paletteDismiss")) {
+              "paletteDismiss"
+            } else if (enabledHardwareCommands.contains("exitFullscreenComposer")) {
+              "exitFullscreenComposer"
+            } else {
+              "paletteDismiss"
+            }
           else -> null
         }
       }
       if ((event.isCtrlPressed || event.isMetaPressed) && event.isAltPressed && !event.isShiftPressed) {
         return when (event.keyCode) {
           KeyEvent.KEYCODE_I -> "toggleInspector"
+          KeyEvent.KEYCODE_X -> "toggleFullscreenComposer"
           KeyEvent.KEYCODE_DPAD_UP -> "returnToOrigin"
           KeyEvent.KEYCODE_DPAD_DOWN -> "scrollToEnd"
           else -> null

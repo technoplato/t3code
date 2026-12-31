@@ -41,8 +41,11 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { Keyboard, Platform, useWindowDimensions, View } from "react-native";
-import { shouldHideMobileComposerUntilNeeded } from "@t3tools/client-runtime/composer-scaling";
+import { Keyboard, Platform, Pressable, useWindowDimensions, View } from "react-native";
+import {
+  resolveMobileFullscreenComposerHeight,
+  shouldHideMobileComposerUntilNeeded,
+} from "@t3tools/client-runtime/composer-scaling";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { composerImageGallery } from "../../lib/composerImageGallery";
@@ -94,6 +97,15 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { HoverEffect } from "../../components/ui/HoverEffect";
+import {
+  COMPACT_COMPOSER_ATTACHMENT_BOTTOM,
+  COMPACT_COMPOSER_EXPANDED_BOTTOM,
+} from "./compactEditorInsets";
+import {
+  type HardwareKeyboardCommand,
+  useHardwareKeyboardCommand,
+} from "../keyboard/hardwareKeyboardCommands";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { ComposerAddSecretSheet } from "./ComposerAddSecretSheet";
 import { useSecurePastedKeys } from "./useSecurePastedKeys";
@@ -239,6 +251,9 @@ export interface ThreadComposerProps {
   readonly hasThreadMessages?: boolean;
   readonly summoned?: boolean;
   readonly onSummonedChange?: (summoned: boolean) => void;
+  readonly isFullscreen?: boolean;
+  readonly onFullscreenChange?: (fullscreen: boolean) => void;
+  readonly fullscreenAvailableHeight?: number;
   readonly onHeightChange?: (height: number) => void;
   readonly onEditorFocusChange?: (focused: boolean) => void;
 }
@@ -696,22 +711,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const hasEditingAttachments =
     queuedEditAttachments.length > 0 || stripAttachments.length > 0 || pendingNativeImageCount > 0;
   const [attachmentStripHeight, setAttachmentStripHeight] = useState(64);
-  // Animate only while typing; a thread switch or restored draft lands in place.
-  // Expand for visible attachment strips so the text input stays clickable above the embedded strip.
-  const compactEditor = useCompactComposerEditor(
-    bodyText,
-    draftMessage.length > 0 || offeredPromptSuggestion !== null,
-    Platform.OS === "ios" && isFocused,
-    {
-      forceExpanded: hasEditingAttachments,
-      middleInset: hasEditingAttachments ? attachmentStripHeight : 0,
-      maxLines: composerMetrics.maxLines,
-    },
-  );
-  useAnimatedReaction(
-    () => compactEditor.rowHeight.get(),
-    (height) => rowHeight?.set(height),
-  );
   const attachmentBlockReason = composerAttachmentUploadBlockReason(
     {
       environmentId: props.environmentId,
@@ -722,6 +721,69 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       states: uploadStates,
     },
     messages,
+  );
+  const isFullscreen = props.isFullscreen === true && !props.hidden;
+  const showFullscreenToggle =
+    props.onFullscreenChange !== undefined && !isEditorLocked && !props.hidden;
+  const toolbarBottomReserve = hasEditingAttachments
+    ? attachmentStripHeight + COMPACT_COMPOSER_ATTACHMENT_BOTTOM
+    : COMPACT_COMPOSER_EXPANDED_BOTTOM;
+  const fullscreenEditorHeight = isFullscreen
+    ? resolveMobileFullscreenComposerHeight({
+        viewportHeight: props.fullscreenAvailableHeight ?? windowHeight,
+        topInset: 0,
+        keyboardHeight: 0,
+        bottomInset: 0,
+        chromeHeight:
+          toolbarBottomReserve +
+          surfacePaddingVertical * 2 +
+          (attachmentBlockReason !== null ? 28 : 0) +
+          (modelUnavailable ? 44 : 0),
+        minHeight: Math.max(bodyText.lineHeight * 3, 96),
+      })
+    : undefined;
+  // Animate only while typing; a thread switch, restored draft, or fullscreen toggle lands in place.
+  // Expand for visible attachment strips so the text input stays clickable above the embedded strip.
+  const compactEditor = useCompactComposerEditor(
+    bodyText,
+    draftMessage.length > 0 || offeredPromptSuggestion !== null,
+    Platform.OS === "ios" && isFocused && !isFullscreen,
+    {
+      forceExpanded: hasEditingAttachments,
+      middleInset: hasEditingAttachments ? attachmentStripHeight : 0,
+      maxLines: composerMetrics.maxLines,
+      fullscreenHeight: fullscreenEditorHeight,
+      trailingGutter: showFullscreenToggle ? 36 : 0,
+    },
+  );
+  const fullscreenKeyboardCommands = useMemo((): ReadonlyArray<HardwareKeyboardCommand> => {
+    if (!showFullscreenToggle) return [];
+    return isFullscreen
+      ? ["toggleFullscreenComposer", "exitFullscreenComposer"]
+      : ["toggleFullscreenComposer"];
+  }, [isFullscreen, showFullscreenToggle]);
+  useHardwareKeyboardCommand(fullscreenKeyboardCommands, (command) => {
+    if (command === "exitFullscreenComposer") {
+      if (!isFullscreen) return false;
+      if (showsCommandMenu) {
+        composerMenu.dismiss();
+        return true;
+      }
+      props.onFullscreenChange?.(false);
+      return true;
+    }
+    if (command === "toggleFullscreenComposer") {
+      if (!props.onFullscreenChange) return false;
+      const next = !isFullscreen;
+      props.onFullscreenChange(next);
+      requestAnimationFrame(() => inputRef.current?.focus());
+      return true;
+    }
+    return false;
+  });
+  useAnimatedReaction(
+    () => compactEditor.rowHeight.get(),
+    (height) => rowHeight?.set(height),
   );
   const contextImports = useAtomValue(composerContextImportsAtom);
   const sendBlockedReason =
@@ -863,6 +925,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       return;
     }
     if (sent.value === null) return;
+    if (isFullscreen) {
+      props.onFullscreenChange?.(false);
+    }
     if (composerMetrics.isLargeTextScale) {
       props.onSummonedChange?.(false);
     }
@@ -1035,6 +1100,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       selectedProviderStatus?.compatibilityAdvisory?.status === "unsupported" ||
       selectedProviderStatus?.compatibilityAdvisory?.status === "broken",
     isEmptyOrDraftThread: props.isDraft === true || props.hasThreadMessages !== true,
+    isFullscreen,
   });
 
   const runPendingOrbAction = useEffectEvent(() => {
@@ -1079,6 +1145,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   );
 
   const composerSwipeDownEnabled =
+    !isFullscreen &&
     (isFocused || (composerMetrics.isLargeTextScale && props.summoned === true)) &&
     !showDictationLevel &&
     (Platform.OS === "ios" ? !compactEditor.editorProps.scrollEnabled : !compactEditor.isExpanded);
@@ -1173,6 +1240,42 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     );
   }
 
+  const toggleFullscreenFromButton = () => {
+    if (!props.onFullscreenChange) return;
+    const next = !isFullscreen;
+    props.onFullscreenChange(next);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+  const commandPopoverNode =
+    showsCommandMenu && composerMenu.trigger ? (
+      <ComposerCommandPopover
+        items={composerMenu.items}
+        triggerKind={composerMenu.trigger.kind}
+        isLoading={composerMenu.isLoading}
+        error={composerMenu.error}
+        onSelect={async (item) => {
+          if (!showDictationLevel && voiceInput.dictationEdit.idFor(draftMessage) === undefined) {
+            composerMenu.onSelect(item);
+            return;
+          }
+          const generation = readResetGeneration();
+          const stillOnSourcePage = watchShownPage();
+          const flushed = await inputRef.current?.flushPendingInput();
+          if (
+            !flushed ||
+            !stillOnSourcePage() ||
+            !inputRef.current ||
+            !ownsActiveDraft() ||
+            !voiceInput.canApplySuggestion() ||
+            inFlightThreadIdsRef.current.has(composerOwnerKey) ||
+            generation !== readResetGeneration()
+          )
+            return;
+          composerMenu.onSelect(item, captureComposerDraftInsertion(composerDraftKey));
+        }}
+      />
+    ) : null;
+
   return (
     <Animated.View
       onLayout={(event) => props.onHeightChange?.(event.nativeEvent.layout.height)}
@@ -1197,44 +1300,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         className="relative w-full self-center"
         style={{ maxWidth: props.contentMaxWidth }}
       >
-        {props.draftControls}
-        {showsCommandMenu || showDictationLevel ? (
+        {isFullscreen ? null : props.draftControls}
+        {!isFullscreen && (showsCommandMenu || showDictationLevel) ? (
           <ComposerPopoverAnchor passthrough={!showsCommandMenu}>
             <Animated.View
               className="gap-2"
               style={showsCommandMenu ? props.commandMenuStyle : undefined}
             >
-              {showsCommandMenu && composerMenu.trigger ? (
-                <ComposerCommandPopover
-                  items={composerMenu.items}
-                  triggerKind={composerMenu.trigger.kind}
-                  isLoading={composerMenu.isLoading}
-                  error={composerMenu.error}
-                  onSelect={async (item) => {
-                    if (
-                      !showDictationLevel &&
-                      voiceInput.dictationEdit.idFor(draftMessage) === undefined
-                    ) {
-                      composerMenu.onSelect(item);
-                      return;
-                    }
-                    const generation = readResetGeneration();
-                    const stillOnSourcePage = watchShownPage();
-                    const flushed = await inputRef.current?.flushPendingInput();
-                    if (
-                      !flushed ||
-                      !stillOnSourcePage() ||
-                      !inputRef.current ||
-                      !ownsActiveDraft() ||
-                      !voiceInput.canApplySuggestion() ||
-                      inFlightThreadIdsRef.current.has(composerOwnerKey) ||
-                      generation !== readResetGeneration()
-                    )
-                      return;
-                    composerMenu.onSelect(item, captureComposerDraftInsertion(composerDraftKey));
-                  }}
-                />
-              ) : null}
+              {commandPopoverNode}
               {showDictationLevel ? (
                 <ComposerDictationLevelPill audioLevels={voiceInput.audioLevels} />
               ) : null}
@@ -1306,6 +1379,56 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 </View>
               ) : null}
               <View onLayout={compactEditor.onRowLayout}>
+                {showFullscreenToggle && (compactEditor.isExpanded || isFullscreen) ? (
+                  <View
+                    pointerEvents="box-none"
+                    style={{ position: "absolute", top: 4, right: 6, zIndex: 15 }}
+                  >
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        isFullscreen
+                          ? gt`Exit full-screen composer`
+                          : gt`Expand composer to full screen`
+                      }
+                      accessibilityState={{ selected: isFullscreen }}
+                      hitSlop={6}
+                      onPress={toggleFullscreenFromButton}
+                      className="size-[36px] items-center justify-center rounded-full active:opacity-70"
+                    >
+                      <HoverEffect shape="circle" effect="highlight" />
+                      <SymbolView
+                        name={
+                          isFullscreen
+                            ? "arrow.down.right.and.arrow.up.left"
+                            : "arrow.up.left.and.arrow.down.right"
+                        }
+                        size={15}
+                        tintColorClassName="accent-icon-muted"
+                        type="monochrome"
+                      />
+                    </Pressable>
+                  </View>
+                ) : null}
+                {isFullscreen && (commandPopoverNode || showDictationLevel) ? (
+                  <View
+                    pointerEvents="box-none"
+                    style={{
+                      position: "absolute",
+                      left: 10,
+                      right: 10,
+                      bottom: toolbarBottomReserve + 6,
+                      maxHeight: Math.min(220, Math.max(120, (fullscreenEditorHeight ?? 180) - 44)),
+                      zIndex: 20,
+                    }}
+                    className="gap-2"
+                  >
+                    {commandPopoverNode}
+                    {showDictationLevel ? (
+                      <ComposerDictationLevelPill audioLevels={voiceInput.audioLevels} />
+                    ) : null}
+                  </View>
+                ) : null}
                 <View className="flex-row items-end">
                   <ComposerAttachmentButton
                     size={usesLargeControls ? "large" : "regular"}
@@ -1537,6 +1660,23 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       {compactControl}
                       {modelControl}
                     </Animated.View>
+                    {showFullscreenToggle && !compactEditor.isExpanded && !isFullscreen ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={gt`Expand composer to full screen`}
+                        hitSlop={4}
+                        onPress={toggleFullscreenFromButton}
+                        className="h-[44px] w-[32px] shrink-0 items-center justify-center rounded-full active:opacity-70"
+                      >
+                        <HoverEffect shape="circle" effect="highlight" />
+                        <SymbolView
+                          name="arrow.up.left.and.arrow.down.right"
+                          size={15}
+                          tintColorClassName="accent-icon-muted"
+                          type="monochrome"
+                        />
+                      </Pressable>
+                    ) : null}
                     <ComposerDictationButton
                       size={usesLargeControls ? "large" : "regular"}
                       state={voiceInput.state}

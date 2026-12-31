@@ -35,6 +35,12 @@ final class HybridKeyboardInsetView: HybridKeyboardInsetViewSpec {
   ) throws {
     view.onScrollStateChange = listener
   }
+
+  func setOnKeyboardHeightChange(
+    listener: (any Callback<(Double), Void>)?
+  ) throws {
+    view.onKeyboardHeightChange = listener
+  }
 }
 
 /// Follows `keyboardLayoutGuide` through a hidden tracker view. UIKit lays the tracker out inside the
@@ -56,6 +62,7 @@ final class KeyboardInsetHostView: UIView {
   private var scrollToEndShown = false
   private var userScrollLatched = false
   private var lastEmittedScrollState: KeyboardInsetScrollState?
+  private var lastEmittedKeyboardHeight: Double?
   /// The list painted with an ancestor's color so a theme change can repaint it.
   private weak var edgeFilledScrollView: UIScrollView?
 
@@ -64,6 +71,14 @@ final class KeyboardInsetHostView: UIView {
       updateScrollObservations()
       lastEmittedScrollState = nil
       emitScrollStateIfNeeded()
+    }
+  }
+
+  var onKeyboardHeightChange: (any Callback<(Double), Void>)? {
+    didSet {
+      lastEmittedKeyboardHeight = nil
+      let overlap = max(0, tracker.frame.height - safeAreaInsets.bottom)
+      emitKeyboardHeightIfNeeded(overlap: overlap)
     }
   }
 
@@ -186,10 +201,16 @@ final class KeyboardInsetHostView: UIView {
     lastBottomSafeArea = safeAreaInsets.bottom
     // The children already sit above the home indicator, so only the keyboard beyond it counts.
     let overlap = max(0, tracker.frame.height - safeAreaInsets.bottom)
+    emitKeyboardHeightIfNeeded(overlap: overlap)
     let children = subviews.filter { $0 !== tracker && $0 !== scrollToEnd }
     let composer = children.last
+    // Clamp upward lift so a full-height composer never translates off the top of the screen
+    // past the top safe area while resizing for the keyboard.
+    let untransformedComposerTop = composer.map { $0.center.y - $0.bounds.height / 2 } ?? bounds.height
+    let maxUpwardLift = max(0, untransformedComposerTop - safeAreaInsets.top)
+    let clampedLift = min(overlap, maxUpwardLift)
     let targetTransform = CGAffineTransform(
-      translationX: 0, y: railDrop(of: composer, overlap: overlap) - overlap)
+      translationX: 0, y: railDrop(of: composer, overlap: overlap) - clampedLift)
     if let composer, composer.transform != targetTransform {
       composer.transform = targetTransform
     }
@@ -237,6 +258,14 @@ final class KeyboardInsetHostView: UIView {
   /// How far to lower the composer so it ends level with the iPhone Duo's rail tab platter, where
   /// UIKit floats a bottom bar, like apps/mobile's useDuoBottomBarInset. Zero with the keyboard up
   /// or without the rail.
+  private func emitKeyboardHeightIfNeeded(overlap: CGFloat) {
+    guard let listener = onKeyboardHeightChange else { return }
+    let rounded = Double((overlap * 2).rounded() / 2)
+    if lastEmittedKeyboardHeight == rounded { return }
+    lastEmittedKeyboardHeight = rounded
+    listener.callAndForget(rounded)
+  }
+
   private func railDrop(of composer: UIView?, overlap: CGFloat) -> CGFloat {
     guard let composer, overlap == 0, let rail = BottomChrome.railLine(in: self) else { return 0 }
     // The composer's resting gap to the bottom edge, from its untransformed frame.

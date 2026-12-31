@@ -4,6 +4,7 @@ import {
   LARGE_TEXT_AUTO_HIDE_SCALE,
   resolveDesktopComposerResting,
   resolveMobileComposerTypography,
+  resolveMobileFullscreenComposerHeight,
   resolveWebComposerScale,
   shouldHideMobileComposerUntilNeeded,
 } from "./composerScaling.ts";
@@ -101,6 +102,7 @@ describe("resolveDesktopComposerResting", () => {
     expect(resolveDesktopComposerResting({ ...base, hasOpenSurface: true })).toBe(false);
     expect(resolveDesktopComposerResting({ ...base, isDraftHeroState: true })).toBe(false);
     expect(resolveDesktopComposerResting({ ...base, isCoarsePointer: true })).toBe(false);
+    expect(resolveDesktopComposerResting({ ...base, isFullscreen: true })).toBe(false);
   });
 });
 
@@ -193,5 +195,43 @@ describe("shouldHideMobileComposerUntilNeeded", () => {
     expect(
       shouldHideMobileComposerUntilNeeded({ ...readingLargeText, isEmptyOrDraftThread: true }),
     ).toBe(false);
+    expect(shouldHideMobileComposerUntilNeeded({ ...readingLargeText, isFullscreen: true })).toBe(
+      false,
+    );
+  });
+});
+
+describe("resolveMobileFullscreenComposerHeight", () => {
+  it("fills available height between header, bottom inset, and keyboard and respects minHeight", () => {
+    expect(
+      resolveMobileFullscreenComposerHeight({
+        viewportHeight: 852,
+        topInset: 102,
+        keyboardHeight: 0,
+        bottomInset: 34,
+        chromeHeight: 60,
+        minHeight: 120,
+      }),
+    ).toBe(656);
+    expect(
+      resolveMobileFullscreenComposerHeight({
+        viewportHeight: 852,
+        topInset: 102,
+        keyboardHeight: 336,
+        bottomInset: 12,
+        chromeHeight: 60,
+        minHeight: 120,
+      }),
+    ).toBe(342);
+    expect(
+      resolveMobileFullscreenComposerHeight({
+        viewportHeight: 390,
+        topInset: 80,
+        keyboardHeight: 260,
+        bottomInset: 12,
+        chromeHeight: 60,
+        minHeight: 120,
+      }),
+    ).toBe(120);
   });
 });

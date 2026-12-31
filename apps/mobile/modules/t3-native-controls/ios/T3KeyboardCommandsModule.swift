@@ -67,6 +67,8 @@ public final class T3KeyboardCommandsView: ExpoView {
         || id == "palettePrevious"
         || id == "paletteSubmit"
         || id == "paletteDismiss"
+        || id == "toggleFullscreenComposer"
+        || id == "exitFullscreenComposer"
         || id == "jumpToLastRead"
         || id == "returnToOrigin"
         || id == "scrollToEnd",
@@ -102,6 +104,18 @@ public final class T3KeyboardCommandsView: ExpoView {
         title: "Copy Thread or PR Link"
       ),
       enabledCommand("toggleSidebar", input: "\\", modifiers: .command, title: "Toggle Sidebar"),
+      enabledCommand(
+        "toggleFullscreenComposer",
+        input: "x",
+        modifiers: [.command, .alternate],
+        title: "Toggle Full-Screen Composer"
+      ),
+      enabledCommand(
+        "exitFullscreenComposer",
+        input: UIKeyCommand.inputEscape,
+        modifiers: [],
+        title: "Exit Full-Screen Composer"
+      ),
       enabledCommand("cycleHost", input: "h", modifiers: [.command, .shift], title: "Switch Environment"),
       enabledCommand("previousMessage", input: UIKeyCommand.inputUpArrow, modifiers: .command, title: "Previous Message"),
       enabledCommand("nextMessage", input: UIKeyCommand.inputDownArrow, modifiers: .command, title: "Next Message"),

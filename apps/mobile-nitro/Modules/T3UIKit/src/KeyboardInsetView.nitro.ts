@@ -47,4 +47,9 @@ export declare class KeyboardInsetView extends View {
   scrollToEnd(animated: boolean): void;
   scrollToItem(index: number, key: string, from: number, animated: boolean): void;
   setOnScrollStateChange(listener: ((state: KeyboardInsetScrollState) => void) | undefined): void;
+  /**
+   * Called whenever the keyboard overlap past the bottom safe area changes (in logical pt/dp),
+   * letting full-screen composers shrink cleanly between the top bar and the keyboard top.
+   */
+  setOnKeyboardHeightChange(listener: ((height: number) => void) | undefined): void;
 }

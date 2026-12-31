@@ -5,6 +5,7 @@ Use the composer to send prompts, attach files, reference threads or pull reques
 ## Limits and large pastes
 
 - **Message length**: Up to 120,000 characters.
+- **Full-screen composer**: Use the expand button in the composer (or press `mod+alt+x` / **Toggle full-screen composer** in the Command Palette) to edit longer prompts at full height without losing your draft, cursor, or attachments. Press `Esc` or the collapse button to return; sending or switching threads collapses it automatically.
 - **Large pastes**: Pasting 32 KiB+ of text (or any paste that would exceed the message limit) turns it into a text-file attachment so it doesn't bloat the prompt. Use `Cmd+Shift+V` (Apple) or `Ctrl+Shift+V` (Windows/Linux) to paste inline instead.
 
 ## Formatting

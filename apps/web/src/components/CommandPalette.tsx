@@ -84,6 +84,7 @@ import {
   GitCompareArrowsIcon,
   GlobeIcon,
   HistoryIcon,
+  Maximize2Icon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -2287,6 +2288,30 @@ function OpenCommandPaletteDialog(props: {
       shortcutCommand: "chat.scrollToEnd",
       run: async () => {
         getDesktopChatControl()?.navigateMessage("bottom");
+      },
+    });
+  }
+
+  if (getDesktopChatControl()?.toggleComposerFullscreen !== undefined) {
+    actionItems.push({
+      kind: "action",
+      value: "action:toggle-composer-fullscreen",
+      searchTerms: [
+        "fullscreen",
+        "full screen",
+        "expand",
+        "maximize",
+        "collapse",
+        "composer",
+        "input",
+        "editor",
+        "toggle",
+      ],
+      title: gt`Toggle full-screen composer`,
+      icon: <Maximize2Icon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "composer.toggleFullscreen",
+      run: async () => {
+        getDesktopChatControl()?.toggleComposerFullscreen?.();
       },
     });
   }

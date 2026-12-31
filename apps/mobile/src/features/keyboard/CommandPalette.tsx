@@ -836,6 +836,26 @@ export function CommandPalette(props: {
         },
       });
     }
+    if (registeredCommands.has("toggleFullscreenComposer")) {
+      actions.push({
+        key: "toggleFullscreenComposer",
+        kind: "action",
+        icon: "arrow.up.left.and.arrow.down.right",
+        title: gt`Toggle full-screen composer`,
+        searchTerms: [
+          "fullscreen",
+          "full screen",
+          "expand",
+          "maximize",
+          "collapse",
+          "composer",
+          "input",
+          "editor",
+          "toggle",
+        ],
+        run: () => runCommand("toggleFullscreenComposer"),
+      });
+    }
     if (activeThreadRef) {
       actions.push(...currentThreadActionItems);
       const messageTraversalActions = [

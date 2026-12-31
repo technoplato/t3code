@@ -62,6 +62,12 @@ private constructor(
     host.onScrollStateChange = listener
   }
 
+  override fun setOnKeyboardHeightChange(
+    listener: Callback<(height: Double) -> Unit>?
+  ) {
+    host.onKeyboardHeightChange = listener
+  }
+
   init {
     nativeState.bind(this)
   }
@@ -84,6 +90,7 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
 
   private var imeWindowPx = 0
   private var navWindowPx = 0
+  private var statusTopPx = 0
   // How far the riding children currently lift for the keyboard.
   private var imeBottomPx = 0
   private var boundList: EndAnchoredList? = null
@@ -91,6 +98,7 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
   private var lastDistanceFromEndPx = 0
   private var userScrollLatched = false
   private var lastEmittedScrollState: KeyboardInsetScrollState? = null
+  private var lastEmittedKeyboardHeight: Double? = null
 
   private val recyclerScrollListener = object : RecyclerView.OnScrollListener() {
     override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
@@ -116,6 +124,13 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
       field = value
       lastEmittedScrollState = null
       emitScrollStateIfNeeded()
+    }
+
+  var onKeyboardHeightChange: Callback<(height: Double) -> Unit>? = null
+    set(value) {
+      field = value
+      lastEmittedKeyboardHeight = null
+      emitKeyboardHeightIfNeeded()
     }
 
   var anchorsToEnd: Boolean = false
@@ -210,10 +225,23 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
   private fun updateIme(insets: WindowInsetsCompat) {
     val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
     val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-    if (imeWindowPx == ime && navWindowPx == nav) return
+    val statusTop = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+    if (imeWindowPx == ime && navWindowPx == nav && statusTopPx == statusTop) return
     imeWindowPx = ime
     navWindowPx = nav
+    statusTopPx = statusTop
+    emitKeyboardHeightIfNeeded()
     applyInsetsToChildren()
+  }
+
+  private fun emitKeyboardHeightIfNeeded() {
+    val listener = onKeyboardHeightChange ?: return
+    val overlapDp =
+      ((imeWindowPx - navWindowPx).coerceAtLeast(0).toDouble() / density.toDouble() * 2.0)
+        .roundToInt() / 2.0
+    if (lastEmittedKeyboardHeight == overlapDp) return
+    lastEmittedKeyboardHeight = overlapDp
+    listener.callAndForget(overlapDp)
   }
 
   private fun isRiding(child: View): Boolean {
@@ -414,16 +442,17 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
   private fun applyInsetsToChildren() {
     syncBoundList()
     imeBottomPx = keyboardLiftPx()
-    val translation = -imeBottomPx.toFloat()
 
     var coveredPx = 0
     for (i in 0 until childCount) {
       val child = getChildAt(i)
       if (isRiding(child)) {
-        child.translationY = translation
+        val maxUpwardPx = (child.top - statusTopPx).coerceAtLeast(0)
+        val clampedLiftPx = imeBottomPx.coerceAtMost(maxUpwardPx)
+        child.translationY = -clampedLiftPx.toFloat()
         // A child floating nearer the top rides the keyboard too, but covers none of the list's end.
         if (height - child.bottom < child.top) {
-          coveredPx = max(coveredPx, height - child.top + imeBottomPx)
+          coveredPx = max(coveredPx, height - child.top + clampedLiftPx)
         }
       }
     }

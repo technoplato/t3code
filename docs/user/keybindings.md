@@ -21,6 +21,7 @@ To free a default shortcut, choose **Unassign** from its row menu (**Reset to de
 | Pick permissions            | `mod+shift+a`   |                                                                                                                                          |
 | Pick workspace mode         | `mod+shift+x`   | `mod+shift+l` reuses the previous worktree directly.                                                                                     |
 | Pick Git branch             | `mod+shift+g`   |                                                                                                                                          |
+| Toggle full-screen composer | `mod+alt+x`     | Expands the composer to fill the chat area (`Esc` exits once any open menu is dismissed). Also works with hardware keyboards on mobile.  |
 
 Configure whether `Enter` sends or requires `mod+Enter` in **Settings → Chat → Send shortcut** (`Shift+Enter` always inserts a newline).
 

@@ -61,6 +61,26 @@ export function ComposerCommandMenuLayer(props: {
         setPosition(null);
         return;
       }
+      if (mainSurface?.dataset.composerFullscreen === "true") {
+        // In full-screen mode the composer sits at the top of the viewport, so anchor the menu
+        // cleanly inside the card right above its footer rather than collapsing against rect.top.
+        const footer = form?.querySelector<HTMLElement>('[data-chat-composer-footer="true"]');
+        const footerTop = footer ? footer.getBoundingClientRect().top : rect.bottom - 48;
+        const topLimit = Math.max(12, rect.top + 12);
+        const availableHeight = Math.max(120, footerTop - topLimit - 8);
+        const maxHeight = Math.min(360, availableHeight);
+        const bottom = Math.max(12, view.innerHeight - footerTop + 8);
+        const next = {
+          bottom: Math.min(bottom, Math.max(12, view.innerHeight - maxHeight - 12)),
+          left: rect.left + drawerInset,
+          maxHeight,
+          width,
+        };
+        setPosition((current) =>
+          current && composerCommandMenuPositionsEqual(current, next) ? current : next,
+        );
+        return;
+      }
       const composerOverlap = rootFontSizePx + 1;
       const spaceAbove = rect.top + composerOverlap;
       const bottom = view.innerHeight - spaceAbove;
