@@ -164,6 +164,7 @@ export function isGoldStandardTurnUnproved(input: {
 
 export interface GoldStandardStatusBadgeModel {
   readonly visible: boolean;
+  readonly invisible: boolean;
   readonly unproved: boolean;
   readonly verified: boolean;
   readonly phase: GoldStandardPhase | null;
@@ -173,10 +174,12 @@ export interface GoldStandardStatusBadgeModel {
   readonly ideasLabel: string | null;
   readonly questionsCount: number;
   readonly violationsCount: number;
+  readonly blockingNodeReason: string | null;
 }
 
 const HIDDEN_GOLD_STANDARD_BADGE: GoldStandardStatusBadgeModel = {
   visible: false,
+  invisible: false,
   unproved: false,
   verified: false,
   phase: null,
@@ -186,12 +189,14 @@ const HIDDEN_GOLD_STANDARD_BADGE: GoldStandardStatusBadgeModel = {
   ideasLabel: null,
   questionsCount: 0,
   violationsCount: 0,
+  blockingNodeReason: null,
 };
 
 /**
  * Shared cross-client presenter for Web, Desktop, Mobile, and Mobile-Nitro.
  * Stays hidden — never rendering verified or unproved — whenever the server switch is off,
- * even for runs already on disk.
+ * even for runs already on disk. In invisible mode, passing or active evaluations
+ * stay hidden (`visible: false`) and surface only on block, unproved, violations, or open questions.
  */
 export function buildGoldStandardStatusBadge(input: {
   readonly interactionMode: ProviderInteractionMode | null | undefined;
@@ -206,10 +211,15 @@ export function buildGoldStandardStatusBadge(input: {
   }
   const isGold = input.interactionMode === GOLD_STANDARD_INTERACTION_MODE;
   const run = input.run ?? null;
-  const visible = isGold || run !== null;
+  const invisible = run?.invisible === true || run?.visibility === "invisible";
   const phase = run?.phase ?? null;
-  const verified = run?.verified === true;
-  const unproved = isGoldStandardTurnUnproved({
+  const blockingNodeReason = run?.blockingNodeReason?.trim() || null;
+  const hasBlockingNode =
+    blockingNodeReason !== null ||
+    (run?.blockedNodeCount ?? 0) > 0 ||
+    (run?.unprovedNodeCount ?? 0) > 0;
+  const verified = run?.verified === true && !hasBlockingNode;
+  const baseUnproved = isGoldStandardTurnUnproved({
     interactionMode: input.interactionMode,
     isRunning: input.isRunning,
     hasAssistantReply: input.hasAssistantReply,
@@ -217,10 +227,17 @@ export function buildGoldStandardStatusBadge(input: {
     runVerified: run !== null ? verified : undefined,
     goldStandardEnabled: true,
   });
+  const unproved = baseUnproved || hasBlockingNode;
+  const questionsCount = run?.consensusQuestions.length ?? 0;
+  const violationsCount = run?.violations.length ?? 0;
+  const visible = invisible
+    ? unproved || hasBlockingNode || questionsCount > 0 || violationsCount > 0
+    : isGold || run !== null;
   const trimmedSummary = run?.rootSummary.trim() ?? "";
   const trimmedClaim = run?.rootClaim.trim() ?? "";
   return {
     visible,
+    invisible,
     unproved,
     verified,
     phase,
@@ -228,7 +245,8 @@ export function buildGoldStandardStatusBadge(input: {
     rootClaim: trimmedClaim.length > 0 ? trimmedClaim : null,
     cellsLabel: run ? `${run.verifiedCells}/${run.totalCells}` : null,
     ideasLabel: run && run.ideasTotal > 0 ? `${run.ideasHandled}/${run.ideasTotal}` : null,
-    questionsCount: run?.consensusQuestions.length ?? 0,
-    violationsCount: run?.violations.length ?? 0,
+    questionsCount,
+    violationsCount,
+    blockingNodeReason,
   };
 }

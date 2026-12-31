@@ -248,6 +248,10 @@ describe("T3 device instructions", () => {
     assert.notInclude(T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS, "\\land");
     assert.notInclude(T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS, "\\equiv");
 
+    // Codex truncates entries over 4,000 bytes; keep Gold Standard mode instructions strictly under budget.
+    assert.isBelow(Buffer.byteLength(T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS, "utf8"), 4_000);
+    assert.include(T3_CODE_GOLD_STANDARD_MODE_INSTRUCTIONS, "evaluate_node");
+
     // B10: ACP without T3 MCP must not tell the model to call t3_gold_standard.
     const acpNoMcp = t3AcpPromptWithInstructions({
       prompt: "Build carefully.",

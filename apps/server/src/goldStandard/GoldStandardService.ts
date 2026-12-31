@@ -4,12 +4,16 @@ import {
   GoldStandardError,
   GoldStandardReceipt,
   GoldStandardRunState,
+  type DecisionNodeRollup,
+  type DecisionNodeScale,
+  type DecisionNodeVerdict,
   type DecisionRouteVote,
   type GoldStandardExternalArtifactInput,
   type GoldStandardIdea,
   type GoldStandardRecordingRef,
   type GoldStandardRunSummary,
   type GoldStandardThreadRunResult,
+  type GoldStandardVisibilityMode,
   type MetaAuditReport,
   type TriRouteDecisionVerdict,
   type UnderstandingReading,
@@ -26,11 +30,15 @@ import {
   DEFAULT_MAX_RECEIPT_LAG_SECONDS,
   deriveCanaryFromRun,
   finalizeCellEvaluationAttempt,
+  findUnresolvedBlockingNodeVerdicts,
+  formatBlockingNodeReason,
   GOLD_STANDARD_TIER_LADDER,
+  recordDecisionNodeVerdict,
   recordGoldStandardIdea,
   recordGoldStandardReceipt,
   recordUnderstandingReading,
   reopenCellsForSourceChange,
+  rollupDecisionNodeVerdicts,
   runAuditOfAuditing,
   summarizeGoldStandardRun,
   verifyAuditIsolation,
@@ -195,6 +203,16 @@ export interface GoldStandardEvaluateResult {
   readonly summary: GoldStandardRunSummary;
 }
 
+export interface GoldStandardEvaluateNodeResult {
+  readonly run: GoldStandardRunState;
+  readonly summary: GoldStandardRunSummary;
+  readonly nodeVerdict: DecisionNodeVerdict | null;
+  readonly nodeRollup: DecisionNodeRollup | null;
+  readonly nodeExitCode: number | null;
+  readonly nodeDegradedLocal: boolean;
+  readonly agentRemediation: string | null;
+}
+
 export interface GoldStandardDecomposeResult {
   readonly run: GoldStandardRunState;
   readonly childIds: ReadonlyArray<string>;
@@ -238,6 +256,7 @@ export interface GoldStandardServiceShape {
       readonly maxDepth?: number | null | undefined;
       readonly recordingRefs?: ReadonlyArray<GoldStandardRecordingRef> | undefined;
       readonly ideas?: ReadonlyArray<GoldStandardIdea> | undefined;
+      readonly visibility?: GoldStandardVisibilityMode | undefined;
     },
   ) => Effect.Effect<GoldStandardStatusResult, OrchestratorMcpFailure>;
   readonly understand: (
@@ -261,6 +280,41 @@ export interface GoldStandardServiceShape {
       readonly verifyWitnessThread?: WitnessThreadLookup | undefined;
     },
   ) => Effect.Effect<GoldStandardEvaluateResult, OrchestratorMcpFailure>;
+  readonly evaluateNode: (
+    scope: McpInvocationScope,
+    input: {
+      readonly runId: string;
+      readonly scale: DecisionNodeScale;
+      readonly nodeId?: string | undefined;
+      readonly parentNodeId?: string | null | undefined;
+      readonly parentContract?: string | undefined;
+      readonly declaredIntent?: string | undefined;
+      readonly artifactContext?: string | undefined;
+      readonly staged?: boolean | undefined;
+      readonly commit?: string | undefined;
+      readonly range?: string | undefined;
+      readonly files?: ReadonlyArray<string> | undefined;
+      readonly declaredRisks?: ReadonlyArray<string> | undefined;
+      readonly visibility?: GoldStandardVisibilityMode | undefined;
+    },
+  ) => Effect.Effect<GoldStandardEvaluateNodeResult, OrchestratorMcpFailure>;
+  /** Non-blocking milestone-scale check fired on checkpoint.captured for active gold-standard runs. */
+  readonly evaluateActiveMilestoneNode: (input: {
+    readonly threadId: ThreadId;
+    readonly checkpointId: string;
+    readonly runId?: string | null | undefined;
+    readonly workspaceRoot: string;
+    readonly files: ReadonlyArray<string>;
+    readonly declaredIntent?: string | undefined;
+  }) => Effect.Effect<DecisionNodeVerdict | null>;
+  /** Non-blocking commit-scale check fired after commits when an active gold-standard run exists. */
+  readonly evaluateActiveCommitNode: (input: {
+    readonly cwd: string;
+    readonly commitSha: string;
+    readonly subject: string;
+    readonly threadId?: ThreadId | undefined;
+    readonly branch?: string | null | undefined;
+  }) => Effect.Effect<DecisionNodeVerdict | null>;
   readonly decompose: (
     scope: McpInvocationScope,
     input: {
@@ -423,7 +477,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     ...(extras?.side2Inputs !== undefined ? { side2Inputs: extras.side2Inputs } : {}),
   });
 
-  /** Collects Anxiety's side-1 plan/sketch/intake/evaluate artifact paths directly from receipts (survives restart). */
+  /** Collects Anxiety's side-1 plan/sketch/intake/evaluate/node artifact paths directly from receipts (survives restart). */
   const collectAnxietySide1Paths = (run: GoldStandardRunState): ReadonlyArray<string> => [
     ...new Set(
       run.receipts
@@ -433,11 +487,76 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             (receipt.label.startsWith("anxiety:intake:") ||
               receipt.label.startsWith("anxiety:understand:") ||
               receipt.label.startsWith("anxiety:sketches:") ||
-              receipt.label.startsWith("anxiety:evaluate:")),
+              receipt.label.startsWith("anxiety:evaluate:") ||
+              receipt.label.startsWith("anxiety:node:")),
         )
         .map((receipt) => receipt.pathOrUri),
     ),
   ];
+
+  const buildParentContract = (run: GoldStandardRunState): string => {
+    const parts: Array<string> = [];
+    const rootClaim = run.cells[run.rootCellId]?.claim?.trim();
+    if (rootClaim) parts.push(`Root claim: ${rootClaim}`);
+    const userMessages = run.source?.messages.map((m) => m.text.trim()).filter((t) => t.length > 0);
+    if (userMessages && userMessages.length > 0) {
+      parts.push(`Pinned user source:\n${userMessages.join("\n")}`);
+    }
+    const recordingLines = run.source?.recordingSlices.flatMap((slice) => slice.lines) ?? [];
+    if (recordingLines.length > 0) {
+      parts.push(`Pinned recording lines:\n${recordingLines.slice(0, 60).join("\n")}`);
+    }
+    if (run.ideas.length > 0) {
+      parts.push(`Tracked ideas:\n${run.ideas.map((idea) => `- ${idea.quote}`).join("\n")}`);
+    }
+    return parts.join("\n\n").slice(0, 12_000) || run.runId;
+  };
+
+  const selectChildNodeVerdicts = (
+    run: GoldStandardRunState,
+    scale: DecisionNodeScale,
+  ): ReadonlyArray<DecisionNodeVerdict> => {
+    const verdicts = run.nodeVerdicts ?? [];
+    if (scale === "commit" || verdicts.length === 0) return [];
+    if (scale === "milestone") {
+      return verdicts.filter((v) => v.scale === "commit");
+    }
+    const milestones = verdicts.filter((v) => v.scale === "milestone");
+    return milestones.length > 0 ? milestones : verdicts.filter((v) => v.scale === "commit");
+  };
+
+  const isNodeEvalBlocking = (res: AnxietyBridge.DecisionNodeEvalResult | null): boolean =>
+    res !== null &&
+    (res.exitCode === 2 ||
+      res.exitCode === 3 ||
+      res.outcome === "block" ||
+      res.outcome === "unproved");
+
+  const normalizeNodeVerdictWithRollup = (
+    verdict: DecisionNodeVerdict,
+    childVerdicts: ReadonlyArray<DecisionNodeVerdict>,
+  ): DecisionNodeVerdict => {
+    if (verdict.rollup !== null || childVerdicts.length === 0) return verdict;
+    return {
+      ...verdict,
+      rollup: rollupDecisionNodeVerdicts(childVerdicts),
+    };
+  };
+
+  const formatNodeEvalViolations = (
+    res: AnxietyBridge.DecisionNodeEvalResult,
+    fallback: string,
+  ): ReadonlyArray<string> => {
+    const explicit = res.verdict?.blockingReasons.filter((v) => v.trim().length > 0) ?? [];
+    if (explicit.length > 0) return explicit;
+    if (res.verdict?.agentRemediation && res.verdict.agentRemediation.trim().length > 0) {
+      return [res.verdict.agentRemediation.trim()];
+    }
+    if (res.errorMessage && res.errorMessage.trim().length > 0) {
+      return [res.errorMessage.trim()];
+    }
+    return [fallback];
+  };
 
   const isAnxietyBlocking = (res: AnxietyBridge.AnxietyGateResult | null): boolean =>
     res !== null &&
@@ -510,6 +629,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
   const runs = new Map<string, GoldStandardRunState>();
   const runsByThread = new Map<ThreadId, Set<string>>();
   const threadLocks = new Map<ThreadId, Semaphore.Semaphore>();
+  const inFlightNodeEvaluations = new Set<string>();
   const indexLock = yield* Semaphore.make(1);
   let diskIndexLoaded = false;
 
@@ -833,7 +953,10 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
   );
 
   /** Writes HMAC-signed envelope atomically to disk FIRST; updates cache ONLY after rename succeeds (F1/B17). */
-  const persist = Effect.fn("GoldStandardService.persist")(function* (state: GoldStandardRunState) {
+  const persist = Effect.fn("GoldStandardService.persist")(function* (
+    state: GoldStandardRunState,
+    persistOptions?: { readonly silent?: boolean | undefined },
+  ) {
     const target = filePathFor(state.runId);
     const sealHmac = yield* computeStateSeal(state);
     const encoded = encodeSealedEnvelope({ schemaVersion: 2, state, sealHmac });
@@ -851,7 +974,9 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
       ),
     );
     indexRunInMemory(state);
-    yield* PubSub.publish(changes, state.threadId).pipe(Effect.ignore);
+    if (persistOptions?.silent !== true) {
+      yield* PubSub.publish(changes, state.threadId).pipe(Effect.ignore);
+    }
   });
 
   const applyIdeas = (
@@ -1019,6 +1144,60 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     return latestUnverified ?? latestVerified;
   };
 
+  const canonicalizeWorkspacePath = Effect.fnUntraced(function* (rawPath: string) {
+    const resolved = path.resolve(rawPath);
+    return yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
+  });
+
+  /** Finds an active unverified Gold Standard run matching a workspace directory when threadId is absent. */
+  const selectActiveRunForWorkspace = Effect.fnUntraced(function* (cwd: string) {
+    const targetRealPath = yield* canonicalizeWorkspacePath(cwd);
+    let latest: GoldStandardRunState | null = null;
+    for (const candidate of runs.values()) {
+      const isVerified = candidate.phase === "verified" && candidate.metaAudit?.passed === true;
+      if (isVerified) continue;
+      const candidateRoot = yield* resolveWorkspaceRoot(candidate.threadId);
+      const candidateRealPath = yield* canonicalizeWorkspacePath(candidateRoot);
+      if (candidateRealPath !== targetRealPath) continue;
+      if (latest === null || candidate.updatedAt > latest.updatedAt) {
+        latest = candidate;
+      }
+    }
+    return latest;
+  });
+
+  /** Records a DecisionNodeVerdict, its anxiety:node:* external artifacts, and a node_eval receipt. */
+  const recordNodeVerdictOnRun = Effect.fn("GoldStandardService.recordNodeVerdictOnRun")(function* (
+    state: GoldStandardRunState,
+    verdict: DecisionNodeVerdict,
+    childVerdicts: ReadonlyArray<DecisionNodeVerdict>,
+    stepStartedAt: IsoDateTime,
+    options?: { readonly includeExternalArtifacts?: boolean | undefined },
+  ) {
+    const normalized = normalizeNodeVerdictWithRollup(verdict, childVerdicts);
+    const now = yield* nowIso;
+    let next = recordDecisionNodeVerdict(state, normalized, now);
+    if (options?.includeExternalArtifacts !== false && normalized.externalArtifacts.length > 0) {
+      next = yield* appendExternalArtifacts(next, normalized.externalArtifacts).pipe(
+        Effect.orElseSucceed(() => next),
+      );
+    }
+    next = yield* appendReceipt(next, {
+      eventKind: "node_eval",
+      label: `DecisionNode ${normalized.scale}:${normalized.nodeId} (${normalized.verdict})`,
+      payload: {
+        nodeId: normalized.nodeId,
+        scale: normalized.scale,
+        verdict: normalized.verdict,
+        sha256: normalized.sha256,
+        passProb: normalized.combined.passProb,
+      },
+      capturedAt: stepStartedAt,
+      enforceLagOnAppend: false,
+    });
+    return { state: next, verdict: normalized };
+  });
+
   /** Computes live summary, immediately marking unverified if newer human messages arrived (F3/T7). */
   const summarizeWithLiveSourceCheck = Effect.fn(
     "GoldStandardService.summarizeWithLiveSourceCheck",
@@ -1144,6 +1323,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             maxDepth: input.maxDepth,
             source,
             ideas: input.ideas,
+            visibility: input.visibility,
             now,
           });
           run = yield* appendReceipt(run, {
@@ -1338,7 +1518,10 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             anxiety !== undefined
               ? yield* resolveWorkspaceRoot(began.value.state.threadId)
               : defaultWorkspaceRoot;
-          const [routes, anxietyEval] = yield* Effect.all(
+          const evalNodeScale: DecisionNodeScale =
+            input.cellId === began.value.state.rootCellId ? "plan" : "milestone";
+          const evalChildVerdicts = selectChildNodeVerdicts(began.value.state, evalNodeScale);
+          const [routes, anxietyEval, nodeEval] = yield* Effect.all(
             [
               activeRunner.runTriRouteJudges(
                 scope,
@@ -1357,6 +1540,25 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
                     }),
                   )
                 : Effect.succeed(null),
+              anxiety !== undefined
+                ? anxiety.evaluateNode({
+                    nodeId: `${evalNodeScale}:${input.cellId}:a${began.value.attemptNumber}`,
+                    parentNodeId: cell.parentId,
+                    scale: evalNodeScale,
+                    parentContract: buildParentContract(began.value.state),
+                    declaredIntent: `${cell.claim}\n\n${trimmedSummary}`,
+                    artifactContext: [
+                      trimmedSummary,
+                      ...(input.evidencePaths ?? []).map((p) => `evidence: ${p}`),
+                    ].join("\n"),
+                    filesEvaluated: input.evidencePaths ?? [],
+                    childVerdicts: evalChildVerdicts,
+                    workspaceRoot,
+                    runId: began.value.state.runId,
+                    threadId: began.value.state.threadId,
+                    visibility: began.value.state.visibility ?? "invisible",
+                  })
+                : Effect.succeed(null),
             ],
             { concurrency: "unbounded" },
           );
@@ -1372,6 +1574,15 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             prepared = yield* appendExternalArtifacts(prepared, evalArtifacts).pipe(
               Effect.orElseSucceed(() => prepared),
             );
+          }
+          if (nodeEval?.verdict != null) {
+            const recordedNode = yield* recordNodeVerdictOnRun(
+              prepared,
+              nodeEval.verdict,
+              evalChildVerdicts,
+              stepStartedAt,
+            );
+            prepared = recordedNode.state;
           }
           const result = finalizeCellEvaluationAttempt(prepared, {
             cellId: input.cellId,
@@ -1391,21 +1602,30 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           }
           let finalState = result.value.state;
           let finalVerdict = result.value.verdict;
-          if (isAnxietyBlocking(anxietyEval) && anxietyEval !== null) {
-            const violations = formatAnxietyViolations(
-              anxietyEval,
-              "Anxiety evaluate gate blocked verification",
-            );
+          const gateBlocked = isAnxietyBlocking(anxietyEval) && anxietyEval !== null;
+          const nodeBlocked = isNodeEvalBlocking(nodeEval) && nodeEval !== null;
+          if (gateBlocked || nodeBlocked) {
+            const gateViolations = gateBlocked
+              ? formatAnxietyViolations(anxietyEval, "Anxiety evaluate gate blocked verification")
+              : [];
+            const nodeViolations = nodeBlocked
+              ? formatNodeEvalViolations(nodeEval, "DecisionNode evaluation blocked verification")
+              : [];
+            const allViolations = [...gateViolations, ...nodeViolations];
             const existingRoutes =
               finalVerdict._tag === "MitosisRequired" ? finalVerdict.failingRoutes : [];
+            const extraRoutes = [
+              ...(gateBlocked ? ["anxiety:main-screen"] : []),
+              ...(nodeBlocked ? ["anxiety:decision-node"] : []),
+            ];
             const forcedVerdict: TriRouteDecisionVerdict = {
               _tag: "MitosisRequired",
               reason: "anxiety_gate_blocked",
-              failingRoutes: [...new Set([...existingRoutes, "anxiety:main-screen"])],
+              failingRoutes: [...new Set([...existingRoutes, ...extraRoutes])],
               detail:
                 finalVerdict._tag === "MitosisRequired"
-                  ? `${finalVerdict.detail} | Anxiety gate: ${violations.join("; ")}`
-                  : `Anxiety gate blocked evaluation: ${violations.join("; ")}`,
+                  ? `${finalVerdict.detail} | Anxiety gate: ${allViolations.join("; ")}`
+                  : `Anxiety gate blocked evaluation: ${allViolations.join("; ")}`,
             };
             const targetCell = finalState.cells[input.cellId];
             if (targetCell !== undefined) {
@@ -1461,6 +1681,272 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
         }),
       );
     }),
+
+    evaluateNode: Effect.fn("GoldStandardService.evaluateNode")(function* (scope, input) {
+      yield* requireGoldStandardEnabled;
+      const initial = yield* loadAuthorizedRun(scope, input.runId);
+      return yield* withThreadLock(
+        initial.threadId,
+        Effect.gen(function* () {
+          const stepStartedAt = yield* nowIso;
+          const existing = yield* loadAuthorizedRun(scope, input.runId);
+          if (anxiety === undefined) {
+            const existingVerdicts = existing.nodeVerdicts ?? [];
+            return {
+              run: existing,
+              summary: summarizeGoldStandardRun(existing),
+              nodeVerdict: null,
+              nodeRollup: rollupDecisionNodeVerdicts(existingVerdicts),
+              nodeExitCode: null,
+              nodeDegradedLocal: true,
+              agentRemediation: null,
+            };
+          }
+          const workspaceRoot = yield* resolveWorkspaceRoot(existing.threadId);
+          const childVerdicts = selectChildNodeVerdicts(existing, input.scale);
+          const visibility = input.visibility ?? existing.visibility ?? "invisible";
+          const nodeId =
+            input.nodeId?.trim() ||
+            `${input.scale}:${input.commit ? input.commit.slice(0, 12) : `n${(existing.nodeVerdicts?.length ?? 0) + 1}`}`;
+          const nodeResult = yield* anxiety.evaluateNode({
+            nodeId,
+            parentNodeId: input.parentNodeId ?? null,
+            scale: input.scale,
+            parentContract: input.parentContract ?? buildParentContract(existing),
+            declaredIntent:
+              input.declaredIntent ?? existing.cells[existing.rootCellId]?.claim ?? existing.runId,
+            ...(input.artifactContext !== undefined
+              ? { artifactContext: input.artifactContext }
+              : {}),
+            ...(input.staged !== undefined ? { staged: input.staged } : {}),
+            ...(input.commit !== undefined ? { commit: input.commit } : {}),
+            ...(input.range !== undefined ? { range: input.range } : {}),
+            ...(input.files !== undefined ? { files: input.files } : {}),
+            ...(input.declaredRisks !== undefined ? { declaredRisks: input.declaredRisks } : {}),
+            childVerdicts,
+            workspaceRoot,
+            runId: existing.runId,
+            threadId: existing.threadId,
+            visibility,
+          });
+          if (nodeResult === null) {
+            const existingVerdicts = existing.nodeVerdicts ?? [];
+            return {
+              run: existing,
+              summary: summarizeGoldStandardRun(existing),
+              nodeVerdict: null,
+              nodeRollup: rollupDecisionNodeVerdicts(existingVerdicts),
+              nodeExitCode: null,
+              nodeDegradedLocal: true,
+              agentRemediation: null,
+            };
+          }
+          let nextRun = existing;
+          let recordedVerdict: DecisionNodeVerdict | null = null;
+          if (nodeResult.verdict !== null) {
+            const recorded = yield* recordNodeVerdictOnRun(
+              existing,
+              nodeResult.verdict,
+              childVerdicts,
+              stepStartedAt,
+            );
+            nextRun = recorded.state;
+            recordedVerdict = recorded.verdict;
+          }
+          if (isNodeEvalBlocking(nodeResult)) {
+            const violations = formatNodeEvalViolations(
+              nodeResult,
+              `DecisionNode ${input.scale} check blocked`,
+            );
+            const firstTaxonomy =
+              recordedVerdict?.questions.failureOccurred.manifestedHazards[0]?.taxonomyId ??
+              recordedVerdict?.questions.failureModesPresent.activeHazards[0]?.taxonomyId ??
+              "F3.1";
+            yield* anxiety
+              .recordFailure({
+                scope: "project",
+                key: projectSlugForWorkspace(workspaceRoot),
+                taxonomy: firstTaxonomy,
+                title: `DecisionNode ${input.scale} ${nodeResult.outcome} on ${nodeId}`,
+                cause: violations.join("; "),
+                fix:
+                  recordedVerdict?.agentRemediation ??
+                  "Fix the flagged mismatch/hazard or split into finer child nodes.",
+                link: `t3-thread://v2/${scope.environmentId}/${existing.threadId}`,
+              })
+              .pipe(Effect.ignore);
+          }
+          const prevSummary = summarizeGoldStandardRun(existing);
+          const nextSummary = summarizeGoldStandardRun(nextRun);
+          const isInvisibleSilent =
+            nextSummary.invisible === true &&
+            prevSummary.blockingNodeReason === null &&
+            nextSummary.blockingNodeReason === null &&
+            !isNodeEvalBlocking(nodeResult);
+          if (nextRun !== existing) {
+            yield* persist(nextRun, { silent: isInvisibleSilent });
+          }
+          return {
+            run: nextRun,
+            summary: nextSummary,
+            nodeVerdict: recordedVerdict,
+            nodeRollup:
+              recordedVerdict?.rollup ?? rollupDecisionNodeVerdicts(nextRun.nodeVerdicts ?? []),
+            nodeExitCode: nodeResult.exitCode,
+            nodeDegradedLocal: nodeResult.degradedLocal,
+            agentRemediation: recordedVerdict?.agentRemediation ?? null,
+          };
+        }),
+      );
+    }),
+
+    evaluateActiveMilestoneNode: Effect.fn("GoldStandardService.evaluateActiveMilestoneNode")(
+      function* (input) {
+        if (!(yield* isGoldStandardEnabled) || anxiety === undefined) return null;
+        yield* ensureDiskIndexLoaded;
+        const active = selectActiveRunForThread(input.threadId);
+        if (active === null) return null;
+        const nodeId = `milestone:${input.checkpointId}`;
+        const inflightKey = `${active.runId}:${nodeId}`;
+        if (
+          inFlightNodeEvaluations.has(inflightKey) ||
+          (active.nodeVerdicts ?? []).some((v) => v.nodeId === nodeId)
+        ) {
+          return null;
+        }
+        inFlightNodeEvaluations.add(inflightKey);
+        return yield* withThreadLock(
+          active.threadId,
+          Effect.gen(function* () {
+            const current = selectActiveRunForThread(input.threadId);
+            if (current === null || (current.nodeVerdicts ?? []).some((v) => v.nodeId === nodeId)) {
+              return null;
+            }
+            const stepStartedAt = yield* nowIso;
+            const childVerdicts = selectChildNodeVerdicts(current, "milestone");
+            const nodeResult = yield* anxiety.evaluateNode({
+              nodeId,
+              parentNodeId: current.rootCellId,
+              scale: "milestone",
+              parentContract: buildParentContract(current),
+              declaredIntent:
+                input.declaredIntent?.trim() ||
+                current.cells[current.rootCellId]?.claim ||
+                `Checkpoint ${input.checkpointId}`,
+              files: input.files,
+              filesEvaluated: input.files,
+              childVerdicts,
+              workspaceRoot: input.workspaceRoot,
+              runId: current.runId,
+              threadId: current.threadId,
+              visibility: current.visibility ?? "invisible",
+            });
+            if (nodeResult === null || nodeResult.verdict === null) return null;
+            const recorded = yield* recordNodeVerdictOnRun(
+              current,
+              nodeResult.verdict,
+              childVerdicts,
+              stepStartedAt,
+            );
+            const prevSummary = summarizeGoldStandardRun(current);
+            const nextSummary = summarizeGoldStandardRun(recorded.state);
+            const isInvisibleSilent =
+              nextSummary.invisible === true &&
+              prevSummary.blockingNodeReason === null &&
+              nextSummary.blockingNodeReason === null &&
+              !isNodeEvalBlocking(nodeResult);
+            yield* persist(recorded.state, { silent: isInvisibleSilent });
+            return recorded.verdict;
+          }),
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Background milestone DecisionNode evaluation failed", {
+              threadId: input.threadId,
+              checkpointId: input.checkpointId,
+              cause,
+            }).pipe(Effect.as(null)),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              inFlightNodeEvaluations.delete(inflightKey);
+            }),
+          ),
+        );
+      },
+    ),
+
+    evaluateActiveCommitNode: Effect.fn("GoldStandardService.evaluateActiveCommitNode")(
+      function* (input) {
+        if (!(yield* isGoldStandardEnabled) || anxiety === undefined) return null;
+        yield* ensureDiskIndexLoaded;
+        const active =
+          input.threadId !== undefined
+            ? selectActiveRunForThread(input.threadId)
+            : yield* selectActiveRunForWorkspace(input.cwd);
+        if (active === null) return null;
+        const nodeId = `commit:${input.commitSha.slice(0, 12)}`;
+        const inflightKey = `${active.runId}:${nodeId}`;
+        if (
+          inFlightNodeEvaluations.has(inflightKey) ||
+          (active.nodeVerdicts ?? []).some((v) => v.nodeId === nodeId)
+        ) {
+          return null;
+        }
+        inFlightNodeEvaluations.add(inflightKey);
+        return yield* withThreadLock(
+          active.threadId,
+          Effect.gen(function* () {
+            const current = runs.get(active.runId) ?? active;
+            if ((current.nodeVerdicts ?? []).some((v) => v.nodeId === nodeId)) {
+              return null;
+            }
+            const stepStartedAt = yield* nowIso;
+            const nodeResult = yield* anxiety.evaluateNode({
+              nodeId,
+              parentNodeId: current.rootCellId,
+              scale: "commit",
+              parentContract: buildParentContract(current),
+              declaredIntent: input.subject.trim() || `Commit ${input.commitSha.slice(0, 12)}`,
+              commit: input.commitSha,
+              workspaceRoot: input.cwd,
+              runId: current.runId,
+              threadId: current.threadId,
+              visibility: current.visibility ?? "invisible",
+            });
+            if (nodeResult === null || nodeResult.verdict === null) return null;
+            const recorded = yield* recordNodeVerdictOnRun(
+              current,
+              nodeResult.verdict,
+              [],
+              stepStartedAt,
+            );
+            const prevSummary = summarizeGoldStandardRun(current);
+            const nextSummary = summarizeGoldStandardRun(recorded.state);
+            const isInvisibleSilent =
+              nextSummary.invisible === true &&
+              prevSummary.blockingNodeReason === null &&
+              nextSummary.blockingNodeReason === null &&
+              !isNodeEvalBlocking(nodeResult);
+            yield* persist(recorded.state, { silent: isInvisibleSilent });
+            return recorded.verdict;
+          }),
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Background commit DecisionNode evaluation failed", {
+              cwd: input.cwd,
+              commitSha: input.commitSha,
+              threadId: input.threadId,
+              cause,
+            }).pipe(Effect.as(null)),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              inFlightNodeEvaluations.delete(inflightKey);
+            }),
+          ),
+        );
+      },
+    ),
 
     decompose: Effect.fn("GoldStandardService.decompose")(function* (scope, input) {
       yield* requireGoldStandardEnabled;
@@ -1608,7 +2094,13 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             anxiety !== undefined
               ? yield* resolveWorkspaceRoot(began.value.state.threadId)
               : defaultWorkspaceRoot;
-          const [routes, anxietyEval] = yield* Effect.all(
+          const recomposeNodeScale: DecisionNodeScale =
+            input.cellId === began.value.state.rootCellId ? "plan" : "milestone";
+          const recomposeChildVerdicts = selectChildNodeVerdicts(
+            began.value.state,
+            recomposeNodeScale,
+          );
+          const [routes, anxietyEval, nodeEval] = yield* Effect.all(
             [
               activeRunner.runTriRouteJudges(
                 scope,
@@ -1627,6 +2119,25 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
                     }),
                   )
                 : Effect.succeed(null),
+              anxiety !== undefined
+                ? anxiety.evaluateNode({
+                    nodeId: `${recomposeNodeScale}:${input.cellId}:r${began.value.attemptNumber}`,
+                    parentNodeId: parent.parentId,
+                    scale: recomposeNodeScale,
+                    parentContract: buildParentContract(began.value.state),
+                    declaredIntent: `${parent.claim}\n\n${trimmedSummary}`,
+                    artifactContext: [
+                      trimmedSummary,
+                      ...(input.evidencePaths ?? []).map((p) => `evidence: ${p}`),
+                    ].join("\n"),
+                    filesEvaluated: input.evidencePaths ?? [],
+                    childVerdicts: recomposeChildVerdicts,
+                    workspaceRoot,
+                    runId: began.value.state.runId,
+                    threadId: began.value.state.threadId,
+                    visibility: began.value.state.visibility ?? "invisible",
+                  })
+                : Effect.succeed(null),
             ],
             { concurrency: "unbounded" },
           );
@@ -1642,6 +2153,15 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             prepared = yield* appendExternalArtifacts(prepared, evalArtifacts).pipe(
               Effect.orElseSucceed(() => prepared),
             );
+          }
+          if (nodeEval?.verdict != null) {
+            const recordedNode = yield* recordNodeVerdictOnRun(
+              prepared,
+              nodeEval.verdict,
+              recomposeChildVerdicts,
+              stepStartedAt,
+            );
+            prepared = recordedNode.state;
           }
           const result = finalizeCellEvaluationAttempt(prepared, {
             cellId: input.cellId,
@@ -1662,21 +2182,33 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           }
           let finalState = result.value.state;
           let finalVerdict = result.value.verdict;
-          if (isAnxietyBlocking(anxietyEval) && anxietyEval !== null) {
-            const violations = formatAnxietyViolations(
-              anxietyEval,
-              "Anxiety recompose gate blocked verification",
-            );
+          const gateBlocked = isAnxietyBlocking(anxietyEval) && anxietyEval !== null;
+          const nodeBlocked = isNodeEvalBlocking(nodeEval) && nodeEval !== null;
+          if (gateBlocked || nodeBlocked) {
+            const gateViolations = gateBlocked
+              ? formatAnxietyViolations(anxietyEval, "Anxiety recompose gate blocked verification")
+              : [];
+            const nodeViolations = nodeBlocked
+              ? formatNodeEvalViolations(
+                  nodeEval,
+                  "DecisionNode recompose evaluation blocked verification",
+                )
+              : [];
+            const allViolations = [...gateViolations, ...nodeViolations];
             const existingRoutes =
               finalVerdict._tag === "MitosisRequired" ? finalVerdict.failingRoutes : [];
+            const extraRoutes = [
+              ...(gateBlocked ? ["anxiety:main-screen"] : []),
+              ...(nodeBlocked ? ["anxiety:decision-node"] : []),
+            ];
             const forcedVerdict: TriRouteDecisionVerdict = {
               _tag: "MitosisRequired",
               reason: "anxiety_gate_blocked",
-              failingRoutes: [...new Set([...existingRoutes, "anxiety:main-screen"])],
+              failingRoutes: [...new Set([...existingRoutes, ...extraRoutes])],
               detail:
                 finalVerdict._tag === "MitosisRequired"
-                  ? `${finalVerdict.detail} | Anxiety gate: ${violations.join("; ")}`
-                  : `Anxiety gate blocked recomposition: ${violations.join("; ")}`,
+                  ? `${finalVerdict.detail} | Anxiety gate: ${allViolations.join("; ")}`
+                  : `Anxiety gate blocked recomposition: ${allViolations.join("; ")}`,
             };
             const targetCell = finalState.cells[input.cellId];
             if (targetCell !== undefined) {
@@ -1823,33 +2355,72 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             anxiety !== undefined
               ? yield* resolveWorkspaceRoot(prepared.threadId)
               : defaultWorkspaceRoot;
-          const anxietyAudit =
-            anxiety !== undefined
-              ? yield* anxiety.runGate(
-                  "audit",
-                  buildAnxietyGateInput(prepared, workspaceRoot, {
-                    side1Inputs: [
-                      ...new Set([...effectiveSide1Inputs, ...runnerAudit.childSide1Paths]),
-                    ],
-                    side2Inputs: [...new Set([...side2Inputs, ...runnerAudit.childSide2Paths])],
-                  }),
-                )
-              : null;
+          const auditChildVerdicts = selectChildNodeVerdicts(prepared, "plan");
+          const [anxietyAudit, planNodeEval] = yield* Effect.all(
+            [
+              anxiety !== undefined
+                ? anxiety.runGate(
+                    "audit",
+                    buildAnxietyGateInput(prepared, workspaceRoot, {
+                      side1Inputs: [
+                        ...new Set([...effectiveSide1Inputs, ...runnerAudit.childSide1Paths]),
+                      ],
+                      side2Inputs: [...new Set([...side2Inputs, ...runnerAudit.childSide2Paths])],
+                    }),
+                  )
+                : Effect.succeed(null),
+              anxiety !== undefined
+                ? anxiety.evaluateNode({
+                    nodeId: `plan:${prepared.runId}:audit`,
+                    parentNodeId: null,
+                    scale: "plan",
+                    parentContract: buildParentContract(prepared),
+                    declaredIntent:
+                      `${prepared.cells[prepared.rootCellId]?.claim ?? prepared.runId}\n\n${prepared.cells[prepared.rootCellId]?.summary ?? ""}`.trim(),
+                    artifactContext: prepared.cells[prepared.rootCellId]?.summary ?? "",
+                    childVerdicts: auditChildVerdicts,
+                    workspaceRoot,
+                    runId: prepared.runId,
+                    threadId: prepared.threadId,
+                    visibility: prepared.visibility ?? "invisible",
+                  })
+                : Effect.succeed(null),
+            ],
+            { concurrency: "unbounded" },
+          );
 
           let finalReport = outcome.report;
           let finalPhase = outcome.state.phase;
           let finalHistory = outcome.state.metaAuditHistory;
           let finalFailedDigest = outcome.state.lastFailedAuditTargetDigest;
 
+          const extraAuditViolations: Array<string> = [];
           if (isAnxietyAuditFailed(anxietyAudit) && anxietyAudit !== null) {
-            const anxietyViolations = formatAnxietyViolations(
-              anxietyAudit,
-              "Anxiety audit gate blocked verification",
+            extraAuditViolations.push(
+              ...formatAnxietyViolations(anxietyAudit, "Anxiety audit gate blocked verification"),
             );
+          }
+          if (isNodeEvalBlocking(planNodeEval) && planNodeEval !== null) {
+            extraAuditViolations.push(
+              ...formatNodeEvalViolations(
+                planNodeEval,
+                "Plan-scale DecisionNode check blocked verification",
+              ),
+            );
+          } else if (planNodeEval === null || planNodeEval.outcome === "offline") {
+            const unresolvedNodes = findUnresolvedBlockingNodeVerdicts(prepared);
+            for (const unresolved of unresolvedNodes) {
+              extraAuditViolations.push(
+                `Unresolved ${unresolved.scale} check (${unresolved.nodeId}): ${formatBlockingNodeReason(unresolved)}`,
+              );
+            }
+          }
+
+          if (extraAuditViolations.length > 0) {
             finalReport = {
               ...outcome.report,
               passed: false,
-              violations: [...new Set([...outcome.report.violations, ...anxietyViolations])],
+              violations: [...new Set([...outcome.report.violations, ...extraAuditViolations])],
             };
             finalPhase = "meta_auditing";
             finalHistory = [...outcome.state.metaAuditHistory.slice(0, -1), finalReport];
@@ -1870,8 +2441,17 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
               .pipe(Effect.ignore);
           }
 
-          // Append audit.json strictly AFTER verifyAuditIsolation completes.
+          // Append audit.json and plan node verdict strictly AFTER verifyAuditIsolation completes.
           let stateAfterAudit = outcome.state;
+          if (planNodeEval?.verdict != null) {
+            const recordedPlanNode = yield* recordNodeVerdictOnRun(
+              stateAfterAudit,
+              planNodeEval.verdict,
+              auditChildVerdicts,
+              stepStartedAt,
+            );
+            stateAfterAudit = recordedPlanNode.state;
+          }
           const auditArtifacts = anxietyAudit?.verdict?.externalArtifacts ?? [];
           if (auditArtifacts.length > 0 && !isAnxietyAuditFailed(anxietyAudit)) {
             stateAfterAudit = yield* appendExternalArtifacts(stateAfterAudit, auditArtifacts).pipe(

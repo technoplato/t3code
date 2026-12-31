@@ -154,6 +154,7 @@ function makeTestGitManager(
     runStackedAction: () => unimplemented("runStackedAction"),
     createPullRequest: () => unimplemented("createPullRequest"),
     subscribePullRequestStateChanges: Effect.succeed(Stream.empty),
+    subscribeCommitEvents: Effect.succeed(Stream.empty),
     ...overrides,
   });
 }

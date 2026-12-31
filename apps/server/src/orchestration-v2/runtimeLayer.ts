@@ -1,10 +1,12 @@
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
+import * as GoldStandardNodeEvalReactor from "./GoldStandardNodeEvalReactor.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as ThreadShareService from "../share/ThreadShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as ProviderFailoverWorker from "./ProviderFailoverWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Layer from "effect/Layer";
+import * as Effect from "effect/Effect";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -451,6 +453,17 @@ const layerLeaves = Layer.mergeAll(
 export const layer = layerCore.pipe(Layer.provideMerge(layerLeaves));
 
 export const layerScheduledTask = layerScheduledTaskProvided.pipe(Layer.provide(layerLeaves));
+
+/**
+ * Starts the non-blocking GoldStandardNodeEvalReactor over the live OrchestratorV2,
+ * ProjectionStoreV2, GoldStandardService, and GitManager commit events.
+ */
+export const layerGoldStandardNodeEvalReactor = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const reactor = yield* GoldStandardNodeEvalReactor.GoldStandardNodeEvalReactor;
+    yield* reactor.start();
+  }),
+).pipe(Layer.provide(GoldStandardNodeEvalReactor.layer), Layer.provide(ProjectionStore.layer));
 
 export const layerProduction = Layer.mergeAll(
   layerCommandReceiptStoreProvided,

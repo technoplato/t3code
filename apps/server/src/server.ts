@@ -1125,6 +1125,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
   ),
+  // Evaluates commit & checkpoint DecisionNodes invisibly for active gold-standard runs.
+  RuntimeLayer.layerGoldStandardNodeEvalReactor,
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
 ).pipe(

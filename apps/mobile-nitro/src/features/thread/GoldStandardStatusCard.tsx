@@ -67,12 +67,15 @@ export function GoldStandardStatusCard(props: {
       : m(msg("Gold Standard · Active"));
 
   const detailParts: Array<string> = [];
+  if (badge.blockingNodeReason !== null) {
+    detailParts.push(badge.blockingNodeReason);
+  }
   if (badge.verified && badge.verifiedSummary !== null) {
     detailParts.push(`Verified: ${badge.verifiedSummary}`);
   }
-  if (badge.phase !== null) detailParts.push(badge.phase.replaceAll("_", " "));
-  if (badge.cellsLabel !== null) detailParts.push(`${badge.cellsLabel} cells`);
-  if (badge.ideasLabel !== null) detailParts.push(`${badge.ideasLabel} ideas`);
+  if (!badge.invisible && badge.phase !== null) detailParts.push(badge.phase.replaceAll("_", " "));
+  if (!badge.invisible && badge.cellsLabel !== null) detailParts.push(`${badge.cellsLabel} cells`);
+  if (!badge.invisible && badge.ideasLabel !== null) detailParts.push(`${badge.ideasLabel} ideas`);
   if (run?.violations[0]) {
     detailParts.push(
       run.violations.length > 1

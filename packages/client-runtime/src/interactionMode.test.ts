@@ -274,4 +274,131 @@ describe("interactionMode shared client-runtime logic", () => {
       }),
     );
   });
+
+  it("keeps invisible passing/active runs hidden across all clients and surfaces only on block/unproved/open-question (#4936)", () => {
+    const invisibleBase = {
+      runId: "gs:inv-1",
+      threadId: "thread:inv-1" as never,
+      phase: "executing" as const,
+      verified: false,
+      rootClaim: "Keep commits aligned with plan",
+      rootSummary: "",
+      totalCells: 1,
+      verifiedCells: 0,
+      mitosisCells: 0,
+      maxDepthReached: 0,
+      totalAttempts: 0,
+      failedAuditCount: 0,
+      readingCount: 1,
+      consensusQuestions: [],
+      ideasTotal: 1,
+      ideasHandled: 0,
+      receiptsCount: 2,
+      violations: [],
+      visibility: "invisible" as const,
+      invisible: true,
+      blockingNodeReason: null,
+      nodeRollup: null,
+      evaluatedNodeCount: 1,
+      blockedNodeCount: 0,
+      unprovedNodeCount: 0,
+      updatedAt: "2026-12-31T18:00:00.000Z" as never,
+    };
+
+    // Active invisible run while working -> strictly invisible (visible: false)
+    const activeInvisible = buildGoldStandardStatusBadge({
+      interactionMode: "gold-standard",
+      isRunning: true,
+      hasAssistantReply: true,
+      run: invisibleBase,
+      goldStandardEnabled: true,
+    });
+    assert.strictEqual(activeInvisible.visible, false);
+    assert.strictEqual(activeInvisible.invisible, true);
+    assert.strictEqual(activeInvisible.unproved, false);
+    assert.isNull(activeInvisible.blockingNodeReason);
+
+    // Verified passing invisible run -> strictly invisible (visible: false) while keeping verified metadata
+    const passingVerified = buildGoldStandardStatusBadge({
+      interactionMode: "gold-standard",
+      isRunning: false,
+      hasAssistantReply: true,
+      run: {
+        ...invisibleBase,
+        phase: "verified",
+        verified: true,
+        rootSummary: "All commits matched the pinned plan.",
+      },
+      goldStandardEnabled: true,
+    });
+    assert.strictEqual(passingVerified.visible, false);
+    assert.strictEqual(passingVerified.verified, true);
+    assert.strictEqual(passingVerified.unproved, false);
+    assert.strictEqual(passingVerified.verifiedSummary, "All commits matched the pinned plan.");
+
+    // Blocked node even while active -> surfaces visibly with plain-English reason
+    const blockedNode = buildGoldStandardStatusBadge({
+      interactionMode: "gold-standard",
+      isRunning: true,
+      hasAssistantReply: true,
+      run: {
+        ...invisibleBase,
+        blockingNodeReason: "Commit skipped the required migration guard.",
+        blockedNodeCount: 1,
+      },
+      goldStandardEnabled: true,
+    });
+    assert.strictEqual(blockedNode.visible, true);
+    assert.strictEqual(blockedNode.unproved, true);
+    assert.strictEqual(
+      blockedNode.blockingNodeReason,
+      "Commit skipped the required migration guard.",
+    );
+
+    // Unproved node -> surfaces visibly
+    const unprovedNode = buildGoldStandardStatusBadge({
+      interactionMode: "gold-standard",
+      isRunning: true,
+      hasAssistantReply: true,
+      run: {
+        ...invisibleBase,
+        unprovedNodeCount: 1,
+      },
+      goldStandardEnabled: true,
+    });
+    assert.strictEqual(unprovedNode.visible, true);
+    assert.strictEqual(unprovedNode.unproved, true);
+
+    // Open clarifying question -> surfaces visibly even while running
+    const openQuestion = buildGoldStandardStatusBadge({
+      interactionMode: "gold-standard",
+      isRunning: true,
+      hasAssistantReply: false,
+      run: {
+        ...invisibleBase,
+        phase: "understanding",
+        consensusQuestions: [
+          {
+            question: "Should offline commits warn only?",
+            agreedByScouts: ["s1", "s2"],
+            why: "Avoids breaking local workflow",
+          },
+        ],
+      },
+      goldStandardEnabled: true,
+    });
+    assert.strictEqual(openQuestion.visible, true);
+    assert.strictEqual(openQuestion.questionsCount, 1);
+
+    // Standard visibility mode remains visible even when active and passing
+    const standardActive = buildGoldStandardStatusBadge({
+      interactionMode: "gold-standard",
+      isRunning: true,
+      hasAssistantReply: false,
+      run: { ...invisibleBase, visibility: "standard", invisible: false },
+      goldStandardEnabled: true,
+    });
+    assert.strictEqual(standardActive.visible, true);
+    assert.strictEqual(standardActive.invisible, false);
+  });
 });

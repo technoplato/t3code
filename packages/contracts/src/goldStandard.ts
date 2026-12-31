@@ -36,6 +36,172 @@ export const GoldStandardPhase = Schema.Literals([
 ]);
 export type GoldStandardPhase = typeof GoldStandardPhase.Type;
 
+/** Self-similar evaluation scale shared across commit -> milestone -> plan rollups. */
+export const DecisionNodeScale = Schema.Literals(["commit", "milestone", "plan"]);
+export type DecisionNodeScale = typeof DecisionNodeScale.Type;
+
+/** Visibility mode for Gold Standard & DecisionNode evaluations (invisible by default). */
+export const DecisionNodeVisibility = Schema.Literals(["invisible", "standard"]);
+export type DecisionNodeVisibility = typeof DecisionNodeVisibility.Type;
+
+export const GoldStandardVisibilityMode = DecisionNodeVisibility;
+export type GoldStandardVisibilityMode = typeof GoldStandardVisibilityMode.Type;
+
+export const DecisionNodeOutcome = Schema.Literals(["pass", "block", "unproved", "offline"]);
+export type DecisionNodeOutcome = typeof DecisionNodeOutcome.Type;
+
+export const DecisionNodeBackendMode = Schema.Literals([
+  "decisions_api",
+  "degraded_local_ydf",
+  "empty_diff",
+  "dry_run",
+]);
+export type DecisionNodeBackendMode = typeof DecisionNodeBackendMode.Type;
+
+export const DecisionNodeHazardSource = Schema.Literals([
+  "declared",
+  "smell",
+  "memory",
+  "taxonomy",
+  "child",
+]);
+export type DecisionNodeHazardSource = typeof DecisionNodeHazardSource.Type;
+
+export const DecisionNodeGateAction = Schema.Literals([
+  "proceed",
+  "clarify",
+  "add_check",
+  "decompose",
+  "block",
+]);
+export type DecisionNodeGateAction = typeof DecisionNodeGateAction.Type;
+
+export const DecisionNodeHazardScore = Schema.Struct({
+  id: Schema.String,
+  taxonomyId: Schema.String,
+  source: DecisionNodeHazardSource,
+  title: Schema.String,
+  possibleProb: Schema.Finite,
+  happenedProb: Schema.Finite,
+  active: Schema.Boolean,
+  manifested: Schema.Boolean,
+  blastRadius: Schema.Finite,
+});
+export type DecisionNodeHazardScore = typeof DecisionNodeHazardScore.Type;
+
+export const DecisionNodeRollup = Schema.Struct({
+  childCount: NonNegativeInt,
+  childIds: Schema.Array(Schema.String),
+  childScales: Schema.Array(DecisionNodeScale),
+  planAlignmentProb: Schema.Finite,
+  intentMatchProb: Schema.Finite,
+  defectFreeProb: Schema.Finite,
+  compositeProb: Schema.Finite,
+  blockedChildIds: Schema.Array(Schema.String),
+  unprovedChildIds: Schema.Array(Schema.String),
+  offlineChildIds: Schema.Array(Schema.String),
+  propagatedActiveHazards: Schema.Array(Schema.String),
+  propagatedManifestedHazards: Schema.Array(Schema.String),
+});
+export type DecisionNodeRollup = typeof DecisionNodeRollup.Type;
+
+export const DecisionNodeLocalForest = Schema.Struct({
+  modelVersion: Schema.String,
+  pMisinterpretation: Schema.Finite,
+  expectedBlastRadius: Schema.Finite,
+  recommendedGateAction: DecisionNodeGateAction,
+  inferenceMs: Schema.Finite,
+});
+export type DecisionNodeLocalForest = typeof DecisionNodeLocalForest.Type;
+
+export const DecisionNodeExternalArtifact = Schema.Struct({
+  label: Schema.String,
+  pathOrUri: Schema.String,
+});
+export type DecisionNodeExternalArtifact = typeof DecisionNodeExternalArtifact.Type;
+
+/** Homogeneous zero-output-token gemini-decision-2 verdict across commit -> milestone -> plan. */
+export const DecisionNodeVerdict = Schema.Struct({
+  schemaVersion: Schema.Literal(1),
+  ok: Schema.Boolean,
+  verdict: DecisionNodeOutcome,
+  nodeId: Schema.String,
+  parentNodeId: Schema.NullOr(Schema.String),
+  scale: DecisionNodeScale,
+  visibility: DecisionNodeVisibility,
+  backendMode: DecisionNodeBackendMode,
+  degradedLocal: Schema.Boolean,
+  model: Schema.String,
+  account: Schema.NullOr(Schema.String),
+  elapsedMs: Schema.Finite,
+  estUsd: Schema.Finite,
+  totalInputTokens: NonNegativeInt,
+  totalOutputTokens: NonNegativeInt,
+  contextMode: Schema.String,
+  filesEvaluated: Schema.Array(Schema.String),
+  diffChars: NonNegativeInt,
+  truncated: Schema.Boolean,
+  questions: Schema.Struct({
+    intentMatch: Schema.Struct({
+      noul: Schema.Finite,
+      confidence: Schema.NullOr(Schema.Finite),
+      passed: Schema.Boolean,
+    }),
+    planAlignment: Schema.Struct({
+      noul: Schema.Finite,
+      confidence: Schema.NullOr(Schema.Finite),
+      score: Schema.Finite,
+      expectedScore: Schema.Finite,
+      scoreConfidence: Schema.NullOr(Schema.Finite),
+      minScore: Schema.Finite,
+      passed: Schema.Boolean,
+    }),
+    failureModesPresent: Schema.Struct({
+      activeHazards: Schema.Array(DecisionNodeHazardScore),
+      novelRiskPossible: Schema.Finite,
+      primaryRiskAxis: Schema.NullOr(Schema.String),
+      candidateCount: NonNegativeInt,
+    }),
+    failureOccurred: Schema.Struct({
+      manifestedHazards: Schema.Array(DecisionNodeHazardScore),
+      anyManifested: Schema.Finite,
+      novelManifested: Schema.Finite,
+      maxProb: Schema.Finite,
+      occurred: Schema.Boolean,
+    }),
+  }),
+  consistency: Schema.Struct({
+    passed: Schema.Boolean,
+    laws: Schema.Struct({
+      frechet_hoeffding: Schema.Boolean,
+      contrapositive: Schema.Boolean,
+      three_route_consensus: Schema.Boolean,
+      unimodal_spread: Schema.Boolean,
+    }),
+    pPass: Schema.Finite,
+    pC1: Schema.Finite,
+    pC2: Schema.Finite,
+    maxRouteSpread: Schema.Finite,
+    scoreConfidence: Schema.Finite,
+    failingLeg: Schema.NullOr(Schema.String),
+  }),
+  combined: Schema.Struct({
+    planAlignmentProb: Schema.Finite,
+    intentMatchProb: Schema.Finite,
+    passProb: Schema.Finite,
+    escalatedMitosis: Schema.Boolean,
+  }),
+  rollup: Schema.NullOr(DecisionNodeRollup),
+  localForest: Schema.NullOr(DecisionNodeLocalForest),
+  blockingReasons: Schema.Array(Schema.String),
+  agentRemediation: Schema.NullOr(Schema.String),
+  userNotice: Schema.NullOr(Schema.String),
+  externalArtifacts: Schema.Array(DecisionNodeExternalArtifact),
+  sha256: Schema.String,
+  evaluatedAt: Schema.String,
+});
+export type DecisionNodeVerdict = typeof DecisionNodeVerdict.Type;
+
 /** Ground-truth source message captured directly from the thread projection. */
 export const GoldStandardSourceMessage = Schema.Struct({
   messageId: TrimmedNonEmptyString,
@@ -281,6 +447,7 @@ export const GoldStandardReceipt = Schema.Struct({
     "source_changed",
     "seal",
     "evaluate",
+    "node_eval",
     "decompose",
     "recompose",
     "audit",
@@ -352,6 +519,8 @@ export const GoldStandardRunState = Schema.Struct({
   metaAudit: Schema.NullOr(MetaAuditReport),
   metaAuditHistory: Schema.Array(MetaAuditReport),
   lastFailedAuditTargetDigest: Schema.NullOr(TrimmedNonEmptyString),
+  visibility: Schema.optional(GoldStandardVisibilityMode),
+  nodeVerdicts: Schema.optional(Schema.Array(DecisionNodeVerdict)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -377,6 +546,14 @@ export const GoldStandardRunSummary = Schema.Struct({
   ideasHandled: NonNegativeInt,
   receiptsCount: NonNegativeInt,
   violations: Schema.Array(TrimmedNonEmptyString),
+  /** Additive optional fields for mixed-version fleet backward compatibility. */
+  visibility: Schema.optional(GoldStandardVisibilityMode),
+  invisible: Schema.optional(Schema.Boolean),
+  blockingNodeReason: Schema.optional(Schema.NullOr(Schema.String)),
+  nodeRollup: Schema.optional(Schema.NullOr(DecisionNodeRollup)),
+  evaluatedNodeCount: Schema.optional(NonNegativeInt),
+  blockedNodeCount: Schema.optional(NonNegativeInt),
+  unprovedNodeCount: Schema.optional(NonNegativeInt),
   updatedAt: IsoDateTime,
 });
 export type GoldStandardRunSummary = typeof GoldStandardRunSummary.Type;

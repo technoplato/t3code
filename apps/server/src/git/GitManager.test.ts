@@ -54,6 +54,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { expect } from "vite-plus/test";
 
 import * as DateTime from "effect/DateTime";
+import * as Stream from "effect/Stream";
+import * as GoldStandardCommitHook from "../goldStandard/GoldStandardCommitHook.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
   fromRunner,
@@ -708,6 +710,7 @@ function makeManager(input?: {
   serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   setupScriptRunner?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"];
   defaultBranchRead?: Deferred.Deferred<void>;
+  goldStandardCommitHook?: GoldStandardCommitHook.GoldStandardCommitHook["Service"];
   gitCommands?: string[];
   gitSpawnGate?: {
     readonly matches: (args: ReadonlyArray<string>) => boolean;
@@ -839,6 +842,9 @@ function makeManager(input?: {
       },
     ),
     layerServerSettings,
+    ...(input?.goldStandardCommitHook !== undefined
+      ? [Layer.succeed(GoldStandardCommitHook.GoldStandardCommitHook, input.goldStandardCommitHook)]
+      : []),
   ).pipe(
     Layer.provideMerge(layerSourceControlRegistry),
     Layer.provideMerge(layerVcsDriver),
@@ -6491,5 +6497,67 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         }),
       ]);
     }),
+  );
+
+  it.effect(
+    "fires the invisible non-blocking commit-scale DecisionNode hook and publishes commitEvents after runStackedAction commit (#4936)",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-gold-hook-");
+        yield* initRepo(repoDir);
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(NodePath.join(repoDir, "README.md"), "gold standard commit\n");
+
+        const hookCalled = yield* Deferred.make<{
+          readonly cwd: string;
+          readonly commitSha: string;
+          readonly subject: string;
+          readonly threadId?: ThreadId | undefined;
+        }>();
+        const blockHookUntilRelease = yield* Deferred.make<void>();
+
+        const stubCommitHook: GoldStandardCommitHook.GoldStandardCommitHook["Service"] = {
+          evaluateActiveCommitNode: (input) =>
+            Deferred.succeed(hookCalled, input).pipe(
+              Effect.andThen(Deferred.await(blockHookUntilRelease)),
+              Effect.as(null),
+            ),
+        };
+
+        const { manager } = yield* makeManager({
+          goldStandardCommitHook: stubCommitHook,
+        });
+
+        const commitStream = yield* manager.subscribeCommitEvents;
+        const firstEventFiber = yield* Stream.runHead(commitStream).pipe(Effect.forkScoped);
+
+        const threadId = asThreadId("thread:git-gold-hook");
+        // Even while the hook waits on blockHookUntilRelease, runStackedAction MUST return without blocking!
+        const result = yield* manager.runStackedAction({
+          actionId: "action-gold-commit",
+          cwd: repoDir,
+          action: "commit",
+          commitMessage: "feat: invisible gold commit check",
+          threadId,
+        });
+
+        expect(result.commit.status).toBe("created");
+        const receivedHook = yield* Deferred.await(hookCalled);
+        expect(receivedHook.cwd).toBe(repoDir);
+        expect(receivedHook.subject).toBe("feat: invisible gold commit check");
+        expect(receivedHook.threadId).toBe(threadId);
+        expect(receivedHook.commitSha).toBe(
+          result.commit.status === "created" ? result.commit.commitSha : "",
+        );
+
+        const streamedEvent = yield* Fiber.join(firstEventFiber);
+        expect(Option.isSome(streamedEvent)).toBe(true);
+        if (Option.isSome(streamedEvent)) {
+          expect(streamedEvent.value.commitSha).toBe(receivedHook.commitSha);
+          expect(streamedEvent.value.threadId).toBe(threadId);
+        }
+
+        yield* Deferred.succeed(blockHookUntilRelease, undefined);
+      }),
   );
 });

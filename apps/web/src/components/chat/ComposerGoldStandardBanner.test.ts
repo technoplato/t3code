@@ -60,4 +60,48 @@ describe("ComposerGoldStandardBanner server switch gating", () => {
     assert.isNotNull(item);
     assert.strictEqual(item!.id, "gold-standard-status");
   });
+
+  it("hides passing or active invisible runs and surfaces plain-English blockingNodeReason on block (#4936)", () => {
+    assert.isNull(
+      goldStandardBannerItem({
+        interactionMode: "gold-standard",
+        isRunning: false,
+        hasAssistantReply: true,
+        run: {
+          ...VERIFIED_SUMMARY,
+          visibility: "invisible",
+          invisible: true,
+          blockingNodeReason: null,
+          blockedNodeCount: 0,
+          unprovedNodeCount: 0,
+        },
+        runStatus: "on",
+        goldStandardEnabled: true,
+      }),
+    );
+
+    const blockedItem = goldStandardBannerItem({
+      interactionMode: "gold-standard",
+      isRunning: true,
+      hasAssistantReply: true,
+      run: {
+        ...VERIFIED_SUMMARY,
+        phase: "executing",
+        verified: false,
+        visibility: "invisible",
+        invisible: true,
+        blockingNodeReason: "Commit dropped error handling for offline sessions.",
+        blockedNodeCount: 1,
+        unprovedNodeCount: 0,
+      },
+      runStatus: "on",
+      goldStandardEnabled: true,
+    });
+    assert.isNotNull(blockedItem);
+    assert.strictEqual(blockedItem!.variant, "warning");
+    assert.include(
+      blockedItem!.description ?? "",
+      "Commit dropped error handling for offline sessions.",
+    );
+  });
 });

@@ -106,6 +106,7 @@ export function gitManagerTestLayer(
     runStackedAction: unused("GitManager.runStackedAction"),
     createPullRequest: unused("GitManager.createPullRequest"),
     subscribePullRequestStateChanges: Effect.succeed(Stream.empty),
+    subscribeCommitEvents: Effect.succeed(Stream.empty),
     ...overrides,
   });
 }

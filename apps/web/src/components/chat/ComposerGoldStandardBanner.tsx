@@ -58,19 +58,22 @@ function formatGoldDetails(
   run: GoldStandardRunSummary | null,
 ): string {
   const parts: Array<string> = [];
+  if (badge.blockingNodeReason !== null) {
+    parts.push(badge.blockingNodeReason);
+  }
   if (badge.verified && badge.verifiedSummary !== null) {
     parts.push(`Verified: ${badge.verifiedSummary}`);
   }
-  if (badge.phase !== null) {
+  if (!badge.invisible && badge.phase !== null) {
     parts.push(`Phase: ${badge.phase.replaceAll("_", " ")}`);
   }
-  if (badge.cellsLabel !== null) {
+  if (!badge.invisible && badge.cellsLabel !== null) {
     parts.push(`Cells: ${badge.cellsLabel}`);
   }
-  if (badge.ideasLabel !== null) {
+  if (!badge.invisible && badge.ideasLabel !== null) {
     parts.push(`Ideas: ${badge.ideasLabel}`);
   }
-  if (run !== null && run.receiptsCount > 0) {
+  if (!badge.invisible && run !== null && run.receiptsCount > 0) {
     parts.push(`Receipts: ${run.receiptsCount}`);
   }
   if (badge.violationsCount > 0 && run !== null) {

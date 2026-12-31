@@ -2,15 +2,28 @@ import * as NodeOS from "node:os";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { DecisionRouteVote, ScoutReport } from "@t3tools/contracts/goldStandard";
+import { EnvironmentId, IsoDateTime, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DecisionNodeOutcome,
+  DecisionNodeScale,
+  DecisionNodeVerdict,
+  DecisionRouteVote,
+  ScoutReport,
+} from "@t3tools/contracts/goldStandard";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as GoldStandardHandlers from "../mcp/toolkits/goldStandard/handlers.ts";
+import { GoldStandardToolkit } from "../mcp/toolkits/goldStandard/tools.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AnxietyBridge from "./AnxietyBridge.ts";
 import * as GoldStandardRunner from "./GoldStandardRunner.ts";
@@ -23,6 +36,8 @@ const SCOPE: McpInvocationScope = {
   capabilities: new Set(),
   issuedAt: 0,
   requestNamespace: "test",
+  goldStandard: true,
+  interactionMode: "gold-standard",
   thread: {
     threadId: ThreadId.make("thread:anxiety-bridge-test"),
     providerSessionId: "session:anxiety-test",
@@ -244,6 +259,109 @@ function makeStubVerdict(input: {
   };
 }
 
+function makeStubNodeVerdict(input: {
+  readonly nodeId: string;
+  readonly scale: DecisionNodeScale;
+  readonly verdict: DecisionNodeOutcome;
+  readonly parentNodeId?: string | null;
+  readonly visibility?: "invisible" | "standard";
+  readonly planProb?: number;
+  readonly intentProb?: number;
+  readonly passProb?: number;
+  readonly blockingReasons?: ReadonlyArray<string>;
+  readonly agentRemediation?: string | null;
+  readonly userNotice?: string | null;
+  readonly externalArtifacts?: ReadonlyArray<AnxietyBridge.AnxietyExternalArtifact>;
+}): DecisionNodeVerdict {
+  const isOffline = input.verdict === "offline";
+  const isPass = input.verdict === "pass";
+  return {
+    schemaVersion: 1,
+    ok: isPass,
+    verdict: input.verdict,
+    nodeId: input.nodeId,
+    parentNodeId: input.parentNodeId ?? null,
+    scale: input.scale,
+    visibility: input.visibility ?? "invisible",
+    backendMode: isOffline ? "degraded_local_ydf" : "decisions_api",
+    degradedLocal: isOffline,
+    model: "gemini-decision-2",
+    account: isOffline ? null : "acct@example.com",
+    elapsedMs: 185,
+    estUsd: isOffline ? 0 : 0.0012,
+    totalInputTokens: isOffline ? 0 : 4120,
+    totalOutputTokens: 0,
+    contextMode: `${input.scale}:HEAD`,
+    filesEvaluated: ["src/service.ts"],
+    diffChars: 840,
+    truncated: false,
+    questions: {
+      intentMatch: {
+        noul: input.intentProb ?? (isPass ? 0.96 : 0.25),
+        confidence: 0.95,
+        passed: isPass,
+      },
+      planAlignment: {
+        noul: input.planProb ?? (isPass ? 0.95 : 0.2),
+        confidence: 0.93,
+        score: isPass ? 4 : 1,
+        expectedScore: isPass ? 3.8 : 1.0,
+        scoreConfidence: 0.78,
+        minScore: 2,
+        passed: isPass,
+      },
+      failureModesPresent: {
+        activeHazards: [],
+        novelRiskPossible: 0.1,
+        primaryRiskAxis: isPass ? "none" : "F3",
+        candidateCount: 12,
+      },
+      failureOccurred: {
+        manifestedHazards: [],
+        anyManifested: isPass ? 0.04 : 0.85,
+        novelManifested: 0.02,
+        maxProb: isPass ? 0.04 : 0.85,
+        occurred: input.verdict === "block",
+      },
+    },
+    consistency: {
+      passed: input.verdict !== "unproved",
+      laws: {
+        frechet_hoeffding: input.verdict !== "unproved",
+        contrapositive: true,
+        three_route_consensus: input.verdict !== "unproved",
+        unimodal_spread: true,
+      },
+      pPass: input.passProb ?? (isPass ? 0.93 : 0.2),
+      pC1: input.planProb ?? (isPass ? 0.95 : 0.2),
+      pC2: input.intentProb ?? (isPass ? 0.96 : 0.25),
+      maxRouteSpread: input.verdict === "unproved" ? 0.42 : 0.05,
+      scoreConfidence: 0.78,
+      failingLeg: input.verdict === "unproved" ? "three_route_consensus" : null,
+    },
+    combined: {
+      planAlignmentProb: input.planProb ?? (isPass ? 0.95 : 0.2),
+      intentMatchProb: input.intentProb ?? (isPass ? 0.96 : 0.25),
+      passProb: input.passProb ?? (isPass ? 0.93 : 0.2),
+      escalatedMitosis: input.verdict === "unproved",
+    },
+    rollup: null,
+    localForest: {
+      modelVersion: "ydf_gbdt_v1",
+      pMisinterpretation: isPass ? 0.12 : 0.78,
+      expectedBlastRadius: isPass ? 1.1 : 3.2,
+      recommendedGateAction: isPass ? "proceed" : "block",
+      inferenceMs: 0.28,
+    },
+    blockingReasons: [...(input.blockingReasons ?? [])],
+    agentRemediation: input.agentRemediation ?? null,
+    userNotice: input.userNotice ?? null,
+    externalArtifacts: [...(input.externalArtifacts ?? [])],
+    sha256: "b".repeat(64),
+    evaluatedAt: NOW,
+  };
+}
+
 const layerProcessAndNode = ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer));
 
 describe("AnxietyBridge & GoldStandardService integration", () => {
@@ -317,6 +435,7 @@ describe("AnxietyBridge & GoldStandardService integration", () => {
             });
           },
           reopenRun: () => Effect.succeed(true),
+          evaluateNode: () => Effect.succeed(null),
           markMitosis: () => Effect.succeed(true),
           recordFailure: (entry) => {
             recordedFailures.push(entry);
@@ -417,6 +536,7 @@ describe("AnxietyBridge & GoldStandardService integration", () => {
             });
           },
           reopenRun: () => Effect.succeed(true),
+          evaluateNode: () => Effect.succeed(null),
           markMitosis: () => Effect.succeed(true),
           recordFailure: (entry) => {
             recordedFailures.push(entry);
@@ -510,6 +630,7 @@ describe("AnxietyBridge & GoldStandardService integration", () => {
         const bridge = yield* AnxietyBridge.makeAnxietyBridge({
           binPath,
           env: { ANXIETY_DATA_DIR: anxietyDataDir },
+          dryRunNode: true,
         });
 
         const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
@@ -601,5 +722,458 @@ describe("AnxietyBridge & GoldStandardService integration", () => {
         assert.isTrue(labels.some((l) => l.startsWith(`anxiety:evaluate:${runId}`)));
         assert.isTrue(labels.some((l) => l.startsWith(`anxiety:audit:${runId}`)));
       }).pipe(Effect.provide(layerProcessAndNode)),
+  );
+
+  it.effect(
+    "AnxietyBridge.evaluateNode discovers ANXIETY_BIN / PATH and handles exit codes 0, 2, 3, 4, 75, timeout, and missing binary (#4936)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-node-eval-bridge-" });
+        const fakeBin = path.join(tmpDir, "anxiety");
+        yield* fs.writeFileString(fakeBin, "#!/bin/sh\nexit 0\n");
+
+        const capturedCalls: Array<{
+          readonly command: string;
+          readonly args: ReadonlyArray<string>;
+          readonly stdin: string | undefined;
+        }> = [];
+
+        const responses: Array<{
+          readonly code: number | null;
+          readonly stdout: string;
+          readonly stderr?: string;
+          readonly timedOut?: boolean;
+        }> = [
+          // 0: pass
+          {
+            code: 0,
+            stdout: JSON.stringify(
+              makeStubNodeVerdict({ nodeId: "commit:ok", scale: "commit", verdict: "pass" }),
+            ),
+          },
+          // 2: block
+          {
+            code: 2,
+            stdout: JSON.stringify(
+              makeStubNodeVerdict({
+                nodeId: "commit:blk",
+                scale: "commit",
+                verdict: "block",
+                blockingReasons: ["intent_mismatch"],
+                agentRemediation: "Implement the missing timeout guard.",
+                userNotice: "Commit missed the timeout guard.",
+              }),
+            ),
+          },
+          // 3: unproved
+          {
+            code: 3,
+            stdout: JSON.stringify(
+              makeStubNodeVerdict({
+                nodeId: "milestone:unp",
+                scale: "milestone",
+                verdict: "unproved",
+                blockingReasons: ["consistency_disagreement"],
+              }),
+            ),
+          },
+          // 4: contract error
+          {
+            code: 4,
+            stdout: JSON.stringify({
+              schemaVersion: 1,
+              ok: false,
+              errorCode: "invalid_scale",
+              message: "Bad node payload",
+            }),
+          },
+          // 75: offline degraded local YDF
+          {
+            code: 75,
+            stdout: JSON.stringify(
+              makeStubNodeVerdict({
+                nodeId: "commit:off",
+                scale: "commit",
+                verdict: "offline",
+                blockingReasons: ["decisions_api_offline: timeout"],
+              }),
+            ),
+          },
+          // timeout -> null
+          {
+            code: null,
+            stdout: "",
+            timedOut: true,
+          },
+        ];
+
+        const mockRunnerLayer = Layer.succeed(
+          ProcessRunner.ProcessRunner,
+          ProcessRunner.ProcessRunner.of({
+            run: (opts) => {
+              capturedCalls.push({
+                command: opts.command,
+                args: [...(opts.args ?? [])],
+                stdin: typeof opts.stdin === "string" ? opts.stdin : undefined,
+              });
+              const next = responses.shift() ?? { code: 0, stdout: "" };
+              return Effect.succeed({
+                code: next.code as ProcessRunner.ProcessRunOutput["code"],
+                signal: null,
+                stdout: next.stdout,
+                stderr: next.stderr ?? "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+                timedOut: next.timedOut === true,
+              });
+            },
+          }),
+        );
+
+        // Discovers binary via ANXIETY_BIN without hardcoded usernames
+        const bridgeFromEnv = yield* AnxietyBridge.makeAnxietyBridge({
+          env: { ANXIETY_BIN: fakeBin, PATH: "" },
+        }).pipe(Effect.provide(mockRunnerLayer));
+
+        const r0 = yield* bridgeFromEnv.evaluateNode({
+          nodeId: "commit:ok",
+          scale: "commit",
+          commit: "HEAD",
+          workspaceRoot: tmpDir,
+        });
+        assert.isNotNull(r0);
+        assert.strictEqual(r0!.exitCode, 0);
+        assert.strictEqual(r0!.outcome, "pass");
+        assert.strictEqual(r0!.degradedLocal, false);
+        assert.strictEqual(r0!.verdict?.nodeId, "commit:ok");
+        assert.strictEqual(capturedCalls[0]?.command, fakeBin);
+        assert.deepEqual(capturedCalls[0]?.args, [
+          "decide",
+          "node",
+          "--invisible",
+          "--json",
+          "--strict",
+          "--require-online",
+        ]);
+        assert.include(capturedCalls[0]?.stdin ?? "", '"visibility":"invisible"');
+
+        // Also discovers via PATH when ANXIETY_BIN is unset
+        const bridgeFromPath = yield* AnxietyBridge.makeAnxietyBridge({
+          env: { PATH: tmpDir },
+        }).pipe(Effect.provide(mockRunnerLayer));
+
+        const r2 = yield* bridgeFromPath.evaluateNode({
+          nodeId: "commit:blk",
+          scale: "commit",
+          workspaceRoot: tmpDir,
+        });
+        assert.strictEqual(r2?.exitCode, 2);
+        assert.strictEqual(r2?.outcome, "block");
+        assert.strictEqual(r2?.verdict?.agentRemediation, "Implement the missing timeout guard.");
+        assert.strictEqual(r2?.errorMessage, "Commit missed the timeout guard.");
+
+        const r3 = yield* bridgeFromPath.evaluateNode({
+          nodeId: "milestone:unp",
+          scale: "milestone",
+          workspaceRoot: tmpDir,
+        });
+        assert.strictEqual(r3?.exitCode, 3);
+        assert.strictEqual(r3?.outcome, "unproved");
+        assert.isTrue(r3?.verdict?.combined.escalatedMitosis);
+
+        const r4 = yield* bridgeFromPath.evaluateNode({
+          nodeId: "commit:bad",
+          scale: "commit",
+          workspaceRoot: tmpDir,
+        });
+        assert.strictEqual(r4?.exitCode, 4);
+        assert.strictEqual(r4?.outcome, "contract_error");
+        assert.isNull(r4?.verdict);
+        assert.include(r4?.errorMessage ?? "", "invalid_scale");
+
+        const r75 = yield* bridgeFromPath.evaluateNode({
+          nodeId: "commit:off",
+          scale: "commit",
+          workspaceRoot: tmpDir,
+        });
+        assert.strictEqual(r75?.exitCode, 75);
+        assert.strictEqual(r75?.outcome, "offline");
+        assert.isTrue(r75?.degradedLocal);
+        assert.strictEqual(r75?.verdict?.backendMode, "degraded_local_ydf");
+
+        const rTimeout = yield* bridgeFromPath.evaluateNode({
+          nodeId: "commit:timeout",
+          scale: "commit",
+          workspaceRoot: tmpDir,
+        });
+        assert.isNull(rTimeout);
+
+        // Missing binary degrades cleanly to null
+        const missingBridge = yield* AnxietyBridge.makeAnxietyBridge({
+          binPath: path.join(tmpDir, "does-not-exist"),
+        }).pipe(Effect.provide(mockRunnerLayer));
+        assert.isNull(
+          yield* missingBridge.evaluateNode({
+            nodeId: "commit:missing",
+            scale: "commit",
+            workspaceRoot: tmpDir,
+          }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "wires GoldStandardService.evaluateNode & MCP evaluate_node with noisy-AND rollup, side1Inputs isolation, offline degradation, and visibility mode (#4936)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-node-service-mcp-" });
+        const side1File = path.join(tmpDir, "side1.md");
+        const side2File = path.join(tmpDir, "side2.md");
+        const evidenceFile = path.join(tmpDir, "evidence.txt");
+        const nodeArtifact1 = path.join(tmpDir, "node-commit-1.json");
+        const nodeArtifact2 = path.join(tmpDir, "node-milestone-1.json");
+        yield* fs.writeFileString(side1File, "side1\n");
+        yield* fs.writeFileString(side2File, "side2\n");
+        yield* fs.writeFileString(evidenceFile, "evidence\n");
+        yield* fs.writeFileString(nodeArtifact1, '{"node":"commit:1"}\n');
+        yield* fs.writeFileString(nodeArtifact2, '{"node":"milestone:1"}\n');
+
+        const observedAuditInputs: Array<AnxietyBridge.AnxietyGateInput> = [];
+        const observedNodeInputs: Array<AnxietyBridge.DecisionNodeInput> = [];
+        let nodeMode: "pass" | "offline" | "block" = "pass";
+
+        const stubAnxiety: AnxietyBridge.AnxietyBridgeShape = {
+          runGate: (hook, input) => {
+            if (hook === "audit") observedAuditInputs.push(input);
+            return Effect.succeed({
+              exitCode: 0,
+              degradedLocal: false,
+              verdict: makeStubVerdict({ runId: input.runId, hook, verdict: "pass" }),
+              errorMessage: null,
+            });
+          },
+          evaluateNode: (input) => {
+            observedNodeInputs.push(input);
+            if (nodeMode === "offline") {
+              return Effect.succeed({
+                exitCode: 75,
+                outcome: "offline",
+                degradedLocal: true,
+                verdict: makeStubNodeVerdict({
+                  nodeId: input.nodeId ?? "commit:off",
+                  scale: input.scale,
+                  verdict: "offline",
+                  blockingReasons: ["decisions_api_offline"],
+                }),
+                errorMessage: "decisions_api_offline",
+              });
+            }
+            if (nodeMode === "block") {
+              return Effect.succeed({
+                exitCode: 2,
+                outcome: "block",
+                degradedLocal: false,
+                verdict: makeStubNodeVerdict({
+                  nodeId: input.nodeId ?? "commit:blk",
+                  scale: input.scale,
+                  verdict: "block",
+                  blockingReasons: ["intent_mismatch"],
+                  agentRemediation: "Fix intent mismatch before continuing.",
+                  userNotice: "Change did not match its stated goal.",
+                }),
+                errorMessage: "Change did not match its stated goal.",
+              });
+            }
+            const artifactPath = input.scale === "commit" ? nodeArtifact1 : nodeArtifact2;
+            return Effect.succeed({
+              exitCode: 0,
+              outcome: "pass",
+              degradedLocal: false,
+              verdict: makeStubNodeVerdict({
+                nodeId: input.nodeId ?? `${input.scale}:1`,
+                scale: input.scale,
+                verdict: "pass",
+                visibility: input.visibility ?? "invisible",
+                planProb: input.scale === "commit" ? 0.95 : 0.9,
+                intentProb: input.scale === "commit" ? 0.95 : 0.9,
+                passProb: input.scale === "commit" ? 0.95 : 0.9,
+                externalArtifacts: [
+                  {
+                    label: `anxiety:node:${input.scale}:${input.nodeId ?? "1"}`,
+                    pathOrUri: artifactPath,
+                  },
+                ],
+              }),
+              errorMessage: null,
+            });
+          },
+          reopenRun: () => Effect.succeed(true),
+          markMitosis: () => Effect.succeed(true),
+          recordFailure: () => Effect.succeed(true),
+        };
+
+        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          runner: makeFakeRunner({ side1Path: side1File, side2Path: side2File }),
+          anxiety: stubAnxiety,
+          workspaceRoot: tmpDir,
+          enabled: true,
+        });
+
+        const fakeThreadMgmt = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+          getThreadShell: (threadId: ThreadId) =>
+            Effect.succeed({
+              id: threadId,
+              deletedAt: null,
+              archivedAt: null,
+              activeRunId: RunId.make("run:mcp-node-1"),
+              providerInstanceId: SCOPE.thread!.providerInstanceId,
+              runtimeMode: "full-access",
+              interactionMode: "gold-standard",
+              modelSelection: { model: "claude-opus-5-6" },
+              lineage: { relationshipToParent: null, parentThreadId: null },
+            }),
+        } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+        const handlerDeps = Layer.mergeAll(
+          Layer.succeed(GoldStandardService.GoldStandardService, service),
+          Layer.succeed(McpInvocationContext.McpInvocationContext, SCOPE),
+          fakeThreadMgmt,
+          ProviderContinuationRequests.layer,
+        );
+        const toolkitLayer = McpToolAccess.HandlersLayer.layer(GoldStandardHandlers.layer).pipe(
+          Layer.provide(handlerDeps),
+        );
+
+        const toolkit = yield* GoldStandardToolkit.pipe(Effect.provide(toolkitLayer));
+        const callGoldStandard = (
+          params: Parameters<typeof toolkit.handle<"t3_gold_standard">>[1],
+        ) =>
+          toolkit.handle("t3_gold_standard", params).pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.provide(handlerDeps),
+            Effect.map((items) => {
+              const last = items.at(-1)!;
+              assert.strictEqual(
+                last.isFailure,
+                false,
+                `Expected MCP success, got: ${JSON.stringify(last.result)}`,
+              );
+              if (last.isFailure || !("summary" in last.result)) {
+                throw new Error(`Unexpected MCP failure: ${JSON.stringify(last.result)}`);
+              }
+              return last.result;
+            }),
+          );
+
+        // 1. MCP init defaults to invisible mode (and supports explicit visibility option)
+        const initRes = yield* callGoldStandard({
+          action: "init",
+          runId: "gs:mcp-node-1",
+          rootClaim: "Wire Anxiety milestone gates cleanly into Gold Standard Mode.",
+          visibility: "invisible",
+          ideas: [
+            {
+              id: "idea:1",
+              quote: "Wire Anxiety milestone gates cleanly into Gold Standard Mode.",
+              cellId: "cell:root",
+              status: "verified",
+            },
+          ],
+        });
+        assert.strictEqual(initRes.summary.invisible, true);
+        assert.strictEqual(initRes.summary.visibility, "invisible");
+
+        yield* service.understand(SCOPE, { runId: "gs:mcp-node-1" });
+
+        // 2. MCP evaluate_node at commit scale
+        const commitEval = yield* callGoldStandard({
+          action: "evaluate_node",
+          runId: "gs:mcp-node-1",
+          scale: "commit",
+          nodeId: "commit:c1",
+          commit: "HEAD",
+          declaredIntent: "Add invisible commit node evaluator",
+        });
+        assert.strictEqual(commitEval.nodeExitCode, 0);
+        assert.strictEqual(commitEval.nodeVerdict?.verdict, "pass");
+        assert.strictEqual(commitEval.summary.invisible, true);
+        assert.isNull(commitEval.summary.blockingNodeReason);
+
+        // 3. MCP evaluate_node at milestone scale rolls up child commit verdict via noisy-AND
+        const milestoneEval = yield* callGoldStandard({
+          action: "evaluate_node",
+          runId: "gs:mcp-node-1",
+          scale: "milestone",
+          nodeId: "milestone:m1",
+          declaredIntent: "Milestone 1 complete",
+        });
+        assert.isNotNull(milestoneEval.nodeRollup);
+        assert.deepEqual(milestoneEval.nodeRollup?.childIds, ["commit:c1"]);
+        assert.strictEqual(observedNodeInputs.at(-1)?.childVerdicts?.length, 1);
+
+        // 4. Offline exit 75 degrades cleanly without blocking
+        nodeMode = "offline";
+        const offlineEval = yield* callGoldStandard({
+          action: "evaluate_node",
+          runId: "gs:mcp-node-1",
+          scale: "commit",
+          nodeId: "commit:c-offline",
+          commit: "HEAD",
+        });
+        assert.strictEqual(offlineEval.nodeExitCode, 75);
+        assert.isTrue(offlineEval.nodeDegradedLocal);
+        assert.isNull(offlineEval.summary.blockingNodeReason);
+
+        // 5. Audit isolates anxiety:node:* strictly inside side1Inputs (never side2Inputs)
+        nodeMode = "pass";
+        const ev = yield* service.evaluate(SCOPE, {
+          runId: "gs:mcp-node-1",
+          cellId: "cell:root",
+          summary: "Wired Anxiety milestone gates cleanly into Gold Standard Mode.",
+          evidencePaths: [evidenceFile],
+          externalArtifacts: [{ label: "evidence", pathOrUri: evidenceFile }],
+        });
+        assert.strictEqual(ev.verdict._tag, "Agreed");
+
+        const audit = yield* service.audit(SCOPE, {
+          runId: "gs:mcp-node-1",
+          side1Inputs: [side1File],
+          side2Inputs: [side2File],
+        });
+        assert.isTrue(
+          audit.report.passed,
+          `Expected passed audit, got: ${audit.report.violations.join("; ")}`,
+        );
+        const auditSide1 = observedAuditInputs[0]?.side1Inputs ?? [];
+        const auditSide2 = observedAuditInputs[0]?.side2Inputs ?? [];
+        assert.include(auditSide1, nodeArtifact1);
+        assert.include(auditSide1, nodeArtifact2);
+        assert.notInclude(auditSide2, nodeArtifact1);
+        assert.notInclude(auditSide2, nodeArtifact2);
+
+        // 6. Blocking node verdict surfaces plain-English blockingNodeReason & agentRemediation
+        nodeMode = "block";
+        const blockedEval = yield* callGoldStandard({
+          action: "evaluate_node",
+          runId: "gs:mcp-node-1",
+          scale: "commit",
+          nodeId: "commit:c-block",
+          commit: "HEAD",
+        });
+        assert.strictEqual(blockedEval.nodeExitCode, 2);
+        assert.strictEqual(blockedEval.agentRemediation, "Fix intent mismatch before continuing.");
+        assert.strictEqual(
+          blockedEval.summary.blockingNodeReason,
+          "Change did not match its stated goal.",
+        );
+        assert.strictEqual(blockedEval.summary.blockedNodeCount, 1);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -1,14 +1,19 @@
 import { assert, describe, it } from "@effect/vitest";
 import { IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type {
-  DecisionRouteVote,
-  GoldStandardSourceSnapshot,
-  MetaAuditorVerdict,
-  ScoutReport,
-  TriRouteDecisionInput,
+import {
+  GoldStandardRunState,
+  GoldStandardRunSummary,
+  type DecisionNodeVerdict,
+  type DecisionRouteVote,
+  type GoldStandardSourceSnapshot,
+  type MetaAuditorVerdict,
+  type ScoutReport,
+  type TriRouteDecisionInput,
 } from "@t3tools/contracts/goldStandard";
+import * as Schema from "effect/Schema";
 
 import {
+  calibratedNoisyAnd,
   computeFractalBudget,
   createGoldStandardRun,
   decomposeGoldStandardCell,
@@ -18,10 +23,12 @@ import {
   FIVE_WHYS_DEPTH,
   GOLD_STANDARD_TIER_LADDER,
   recomposeGoldStandardCell,
+  recordDecisionNodeVerdict,
   recordGoldStandardIdea,
   recordGoldStandardReceipt,
   recordUnderstandingReading,
   reopenCellsForSourceChange,
+  rollupDecisionNodeVerdicts,
   runAuditOfAuditing,
   sha256Hex,
   summarizeGoldStandardRun,
@@ -31,6 +38,8 @@ import {
 const NOW = IsoDateTime.make("2026-12-27T19:00:00.000Z");
 const LATER = IsoDateTime.make("2026-12-27T19:00:12.000Z");
 const THREAD_ID = ThreadId.make("thread:gold-standard-test");
+const decodeGoldStandardRunSummary = Schema.decodeSync(GoldStandardRunSummary);
+const decodeGoldStandardRunState = Schema.decodeSync(GoldStandardRunState);
 
 const PINNED_SOURCE: GoldStandardSourceSnapshot = {
   threadId: THREAD_ID,
@@ -568,5 +577,241 @@ describe("Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audi
     assert.strictEqual(budget.informationDensityPerMinute, 1.2);
     assert.include(budget.recommendedTiers, "Fable");
     assert.include(budget.recommendedTiers, "Ne");
+  });
+
+  it("matches anxiety/node_eval.py calibratedNoisyAnd & rollupDecisionNodeVerdicts and keeps wire schemas backward-compatible (#4936)", () => {
+    // Exact numerical parity with anxiety/src/anxiety/node_eval.py and ts/anxietyBridge.ts
+    assert.strictEqual(calibratedNoisyAnd([]), 1.0);
+    assert.strictEqual(calibratedNoisyAnd([0.95, 0.9, 0.8]), 0.7872);
+    // Permutation invariance
+    assert.strictEqual(calibratedNoisyAnd([0.8, 0.95, 0.9]), 0.7872);
+    assert.strictEqual(calibratedNoisyAnd([0.9, 0.8, 0.95]), 0.7872);
+
+    const makeNodeVerdict = (input: {
+      readonly nodeId: string;
+      readonly scale: "commit" | "milestone" | "plan";
+      readonly verdict: "pass" | "block" | "unproved" | "offline";
+      readonly planProb: number;
+      readonly intentProb: number;
+      readonly passProb: number;
+      readonly maxFailProb?: number;
+      readonly userNotice?: string | null;
+      readonly blockingReasons?: ReadonlyArray<string>;
+      readonly evaluatedAt?: string;
+    }): DecisionNodeVerdict => ({
+      schemaVersion: 1,
+      ok: input.verdict === "pass",
+      verdict: input.verdict,
+      nodeId: input.nodeId,
+      parentNodeId: null,
+      scale: input.scale,
+      visibility: "invisible",
+      backendMode: input.verdict === "offline" ? "degraded_local_ydf" : "decisions_api",
+      degradedLocal: input.verdict === "offline",
+      model: "gemini-decision-2",
+      account: input.verdict === "offline" ? null : "acct@example.com",
+      elapsedMs: 210,
+      estUsd: 0.001,
+      totalInputTokens: 2048,
+      totalOutputTokens: 0,
+      contextMode: `${input.scale}:HEAD`,
+      filesEvaluated: ["src/app.ts"],
+      diffChars: 512,
+      truncated: false,
+      questions: {
+        intentMatch: { noul: input.intentProb, confidence: 0.95, passed: input.verdict === "pass" },
+        planAlignment: {
+          noul: input.planProb,
+          confidence: 0.94,
+          score: input.verdict === "pass" ? 4 : 1,
+          expectedScore: input.verdict === "pass" ? 3.8 : 1.1,
+          scoreConfidence: 0.8,
+          minScore: 2,
+          passed: input.verdict === "pass",
+        },
+        failureModesPresent: {
+          activeHazards: [
+            {
+              id: "hz:1",
+              taxonomyId: "F3.1",
+              source: "memory",
+              title: "Silent requirement drop",
+              possibleProb: 0.65,
+              happenedProb: input.maxFailProb ?? 0.05,
+              active: true,
+              manifested: input.verdict === "block",
+              blastRadius: 3.0,
+            },
+          ],
+          novelRiskPossible: 0.1,
+          primaryRiskAxis: "F3",
+          candidateCount: 8,
+        },
+        failureOccurred: {
+          manifestedHazards:
+            input.verdict === "block"
+              ? [
+                  {
+                    id: "hz:1",
+                    taxonomyId: "F3.1",
+                    source: "memory",
+                    title: "Silent requirement drop",
+                    possibleProb: 0.65,
+                    happenedProb: input.maxFailProb ?? 0.82,
+                    active: true,
+                    manifested: true,
+                    blastRadius: 3.0,
+                  },
+                ]
+              : [],
+          anyManifested: input.maxFailProb ?? 0.05,
+          novelManifested: 0.02,
+          maxProb: input.maxFailProb ?? 0.05,
+          occurred: input.verdict === "block",
+        },
+      },
+      consistency: {
+        passed: input.verdict !== "unproved",
+        laws: {
+          frechet_hoeffding: input.verdict !== "unproved",
+          contrapositive: true,
+          three_route_consensus: input.verdict !== "unproved",
+          unimodal_spread: true,
+        },
+        pPass: input.passProb,
+        pC1: input.planProb,
+        pC2: input.intentProb,
+        maxRouteSpread: input.verdict === "unproved" ? 0.45 : 0.04,
+        scoreConfidence: 0.8,
+        failingLeg: input.verdict === "unproved" ? "three_route_consensus" : null,
+      },
+      combined: {
+        planAlignmentProb: input.planProb,
+        intentMatchProb: input.intentProb,
+        passProb: input.passProb,
+        escalatedMitosis: input.verdict === "unproved",
+      },
+      rollup: null,
+      localForest: null,
+      blockingReasons: [...(input.blockingReasons ?? [])],
+      agentRemediation: input.verdict === "block" ? "Restore missing handler check." : null,
+      userNotice: input.userNotice ?? null,
+      externalArtifacts: [],
+      sha256: "a".repeat(64),
+      evaluatedAt: input.evaluatedAt ?? NOW,
+    });
+
+    assert.isNull(rollupDecisionNodeVerdicts([]));
+
+    const c1 = makeNodeVerdict({
+      nodeId: "commit:1",
+      scale: "commit",
+      verdict: "pass",
+      planProb: 0.95,
+      intentProb: 0.95,
+      passProb: 0.95,
+      maxFailProb: 0.05,
+    });
+    const c2 = makeNodeVerdict({
+      nodeId: "commit:2",
+      scale: "commit",
+      verdict: "block",
+      planProb: 0.9,
+      intentProb: 0.9,
+      passProb: 0.9,
+      maxFailProb: 0.82,
+      userNotice: "Commit missed the offline fallback guard.",
+      blockingReasons: ["hazard:hz:1"],
+    });
+    const c3 = makeNodeVerdict({
+      nodeId: "commit:3",
+      scale: "commit",
+      verdict: "offline",
+      planProb: 0.8,
+      intentProb: 0.8,
+      passProb: 0.8,
+      maxFailProb: 0.1,
+    });
+
+    const rollup = rollupDecisionNodeVerdicts([c1, c2, c3]);
+    assert.isNotNull(rollup);
+    assert.strictEqual(rollup!.childCount, 3);
+    assert.strictEqual(rollup!.planAlignmentProb, 0.7872);
+    assert.strictEqual(rollup!.intentMatchProb, 0.7872);
+    assert.strictEqual(rollup!.compositeProb, 0.7872);
+    assert.deepStrictEqual(rollup!.blockedChildIds, ["commit:2"]);
+    assert.deepStrictEqual(rollup!.offlineChildIds, ["commit:3"]);
+    assert.deepStrictEqual(rollup!.propagatedManifestedHazards, ["hz:1"]);
+
+    // Run summary tracks invisible mode, blocking reason, and clears once superseded by a newer pass
+    let run = createGoldStandardRun({
+      runId: "gs:node-rollup",
+      threadId: THREAD_ID,
+      rootClaim: "Deliver commits faithfully",
+      now: NOW,
+    });
+    assert.strictEqual(run.visibility, "invisible");
+    run = recordDecisionNodeVerdict(run, c1, NOW);
+    let summary = summarizeGoldStandardRun(run);
+    assert.strictEqual(summary.invisible, true);
+    assert.isNull(summary.blockingNodeReason);
+    assert.strictEqual(summary.blockedNodeCount, 0);
+
+    run = recordDecisionNodeVerdict(run, c2, LATER);
+    summary = summarizeGoldStandardRun(run);
+    assert.strictEqual(summary.blockedNodeCount, 1);
+    assert.strictEqual(summary.blockingNodeReason, "Commit missed the offline fallback guard.");
+
+    // Offline node does NOT clear a prior block
+    run = recordDecisionNodeVerdict(run, c3, LATER);
+    summary = summarizeGoldStandardRun(run);
+    assert.strictEqual(summary.blockedNodeCount, 1);
+
+    // Newer passing commit supersedes the prior blocked commit
+    const c4 = makeNodeVerdict({
+      nodeId: "commit:4",
+      scale: "commit",
+      verdict: "pass",
+      planProb: 0.96,
+      intentProb: 0.97,
+      passProb: 0.94,
+      maxFailProb: 0.02,
+      evaluatedAt: LATER,
+    });
+    run = recordDecisionNodeVerdict(run, c4, LATER);
+    summary = summarizeGoldStandardRun(run);
+    assert.strictEqual(summary.blockedNodeCount, 0);
+    assert.isNull(summary.blockingNodeReason);
+    assert.strictEqual(summary.evaluatedNodeCount, 4);
+
+    // Wire backward compatibility: legacy summaries & states without new optional fields decode cleanly
+    const legacySummary = decodeGoldStandardRunSummary({
+      runId: "gs:legacy",
+      threadId: THREAD_ID,
+      phase: "verified",
+      verified: true,
+      rootClaim: "Legacy run",
+      rootSummary: "Done.",
+      totalCells: 1,
+      verifiedCells: 1,
+      mitosisCells: 0,
+      maxDepthReached: 0,
+      totalAttempts: 1,
+      failedAuditCount: 0,
+      readingCount: 1,
+      consensusQuestions: [],
+      ideasTotal: 1,
+      ideasHandled: 1,
+      receiptsCount: 2,
+      violations: [],
+      updatedAt: NOW,
+    });
+    assert.isUndefined(legacySummary.invisible);
+    assert.isUndefined(legacySummary.blockingNodeReason);
+
+    const { visibility: _v, nodeVerdicts: _nv, ...legacyStateRaw } = run;
+    const decodedLegacyState = decodeGoldStandardRunState(legacyStateRaw);
+    assert.strictEqual(decodedLegacyState.runId, "gs:node-rollup");
+    assert.isUndefined(decodedLegacyState.visibility);
   });
 });

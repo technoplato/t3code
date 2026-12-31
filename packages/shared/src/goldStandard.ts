@@ -4,6 +4,9 @@ import type {
   CellEvaluationAttempt,
   ChildThreadActivityCheck,
   ConsensusQuestion,
+  DecisionNodeRollup,
+  DecisionNodeScale,
+  DecisionNodeVerdict,
   GoldStandardCell,
   GoldStandardFractalBudget,
   GoldStandardIdea,
@@ -13,6 +16,7 @@ import type {
   GoldStandardRunSummary,
   GoldStandardSourceSnapshot,
   GoldStandardTier,
+  GoldStandardVisibilityMode,
   IsolationCheck,
   MetaAuditorVerdict,
   MetaAuditReport,
@@ -225,6 +229,146 @@ export const DEFAULT_GOLD_STANDARD_COMPOSITE =
 export const FIVE_WHYS_BRANCHING = 5;
 export const FIVE_WHYS_DEPTH = 3;
 export const DEFAULT_MAX_RECEIPT_LAG_SECONDS = 300;
+
+const DECISION_NODE_SCALE_RANK: Readonly<Record<DecisionNodeScale, number>> = {
+  commit: 1,
+  milestone: 2,
+  plan: 3,
+};
+
+/**
+ * Permutation-invariant calibrated noisy-AND matching anxiety/src/anxiety/node_eval.py
+ * and anxiety/ts/anxietyBridge.ts. Used identically across commit -> milestone -> plan rollups.
+ */
+export function calibratedNoisyAnd(probs: ReadonlyArray<number>): number {
+  if (probs.length === 0) return 1.0;
+  const ordered = probs.map((p) => Math.max(0.0, Math.min(1.0, p))).sort((a, b) => b - a);
+  let acc = ordered[0]!;
+  for (let i = 1; i < ordered.length; i += 1) {
+    const nxt = ordered[i]!;
+    const lo = acc <= nxt ? acc : nxt;
+    const hi = acc <= nxt ? nxt : acc;
+    acc = lo * (0.85 + 0.15 * hi);
+  }
+  return Math.round(acc * 10000) / 10000;
+}
+
+/** Pure bottom-up rollup of child DecisionNodeVerdicts for parent scale composition. */
+export function rollupDecisionNodeVerdicts(
+  children: ReadonlyArray<DecisionNodeVerdict>,
+): DecisionNodeRollup | null {
+  if (children.length === 0) return null;
+  const childIds: Array<string> = [];
+  const childScales: Array<DecisionNodeScale> = [];
+  const planProbs: Array<number> = [];
+  const intentProbs: Array<number> = [];
+  const defectFreeProbs: Array<number> = [];
+  const compProbs: Array<number> = [];
+  const blockedChildIds: Array<string> = [];
+  const unprovedChildIds: Array<string> = [];
+  const offlineChildIds: Array<string> = [];
+  const activeHz: Array<string> = [];
+  const manifestedHz: Array<string> = [];
+
+  for (const ch of children) {
+    childIds.push(ch.nodeId);
+    if (!childScales.includes(ch.scale)) {
+      childScales.push(ch.scale);
+    }
+    if (ch.verdict === "block") blockedChildIds.push(ch.nodeId);
+    else if (ch.verdict === "unproved") unprovedChildIds.push(ch.nodeId);
+    else if (ch.verdict === "offline") offlineChildIds.push(ch.nodeId);
+
+    planProbs.push(ch.combined.planAlignmentProb);
+    intentProbs.push(ch.combined.intentMatchProb);
+    defectFreeProbs.push(Math.max(0.0, Math.min(1.0, 1.0 - ch.questions.failureOccurred.maxProb)));
+    compProbs.push(ch.combined.passProb);
+
+    for (const h of ch.questions.failureModesPresent.activeHazards) {
+      if (!activeHz.includes(h.id)) activeHz.push(h.id);
+    }
+    for (const h of ch.questions.failureOccurred.manifestedHazards) {
+      if (!manifestedHz.includes(h.id)) manifestedHz.push(h.id);
+    }
+  }
+
+  return {
+    childCount: children.length,
+    childIds,
+    childScales,
+    planAlignmentProb: calibratedNoisyAnd(planProbs),
+    intentMatchProb: calibratedNoisyAnd(intentProbs),
+    defectFreeProb: calibratedNoisyAnd(defectFreeProbs),
+    compositeProb: calibratedNoisyAnd(compProbs),
+    blockedChildIds,
+    unprovedChildIds,
+    offlineChildIds,
+    propagatedActiveHazards: activeHz,
+    propagatedManifestedHazards: manifestedHz,
+  };
+}
+
+/**
+ * Returns blocking or unproved node verdicts that have not been superseded by a newer
+ * passing verdict at the same or higher scale (or by a subsequent passed meta-audit).
+ */
+export function findUnresolvedBlockingNodeVerdicts(
+  run: Pick<GoldStandardRunState, "phase" | "metaAudit" | "nodeVerdicts">,
+): ReadonlyArray<DecisionNodeVerdict> {
+  const verdicts = run.nodeVerdicts ?? [];
+  if (verdicts.length === 0) return [];
+  const auditPassedAt =
+    run.phase === "verified" && run.metaAudit?.passed === true ? run.metaAudit.auditedAt : null;
+  const unresolved: Array<DecisionNodeVerdict> = [];
+  for (let i = 0; i < verdicts.length; i += 1) {
+    const current = verdicts[i]!;
+    if (current.verdict !== "block" && current.verdict !== "unproved") continue;
+    if (auditPassedAt !== null && auditPassedAt >= current.evaluatedAt) continue;
+    const currentRank = DECISION_NODE_SCALE_RANK[current.scale];
+    let superseded = false;
+    for (let j = i + 1; j < verdicts.length; j += 1) {
+      const later = verdicts[j]!;
+      if (later.verdict === "pass" && DECISION_NODE_SCALE_RANK[later.scale] >= currentRank) {
+        superseded = true;
+        break;
+      }
+    }
+    if (!superseded) {
+      unresolved.push(current);
+    }
+  }
+  return unresolved;
+}
+
+/** Plain-English summary reason for a blocking/unproved DecisionNodeVerdict. */
+export function formatBlockingNodeReason(verdict: DecisionNodeVerdict): string {
+  const userNotice = verdict.userNotice?.trim();
+  if (userNotice && userNotice.length > 0) return userNotice;
+  const firstReason = verdict.blockingReasons.find((r) => r.trim().length > 0)?.trim();
+  if (firstReason && firstReason.length > 0) return firstReason;
+  return verdict.verdict === "unproved"
+    ? "Verification checks disagreed; split into smaller steps and re-check."
+    : "A background check flagged a mismatch or risk in this change.";
+}
+
+/** Appends or replaces a DecisionNodeVerdict by nodeId (latest evaluation moves to the end). */
+export function recordDecisionNodeVerdict(
+  state: GoldStandardRunState,
+  verdict: DecisionNodeVerdict,
+  now: IsoDateTime,
+): GoldStandardRunState {
+  const prior = state.nodeVerdicts ?? [];
+  const nextVerdicts = [...prior.filter((entry) => entry.nodeId !== verdict.nodeId), verdict];
+  const isBlocking = verdict.verdict === "block" || verdict.verdict === "unproved";
+  const nextPhase = isBlocking ? downgradeVerifiedPhase(state.phase) : state.phase;
+  return {
+    ...state,
+    phase: nextPhase,
+    metaAudit: isBlocking && state.phase === "verified" ? null : state.metaAudit,
+    nodeVerdicts: nextVerdicts,
+    updatedAt: now,
+  };
+}
 
 export function inferModelFamily(modelId: string): "google" | "anthropic" | "openai" | "other" {
   const lower = modelId.trim().toLowerCase();
@@ -491,6 +635,7 @@ export function createGoldStandardRun(input: {
   readonly source?: GoldStandardSourceSnapshot | null | undefined;
   readonly ideas?: ReadonlyArray<GoldStandardIdea> | undefined;
   readonly windowMinutes?: number | undefined;
+  readonly visibility?: GoldStandardVisibilityMode | undefined;
   readonly now: IsoDateTime;
 }): GoldStandardRunState {
   const rootCellId = "cell:root";
@@ -538,6 +683,8 @@ export function createGoldStandardRun(input: {
     metaAudit: null,
     metaAuditHistory: [],
     lastFailedAuditTargetDigest: null,
+    visibility: input.visibility ?? "invisible",
+    nodeVerdicts: [],
     createdAt: input.now,
     updatedAt: input.now,
   };
@@ -1874,11 +2021,22 @@ export function summarizeGoldStandardRun(run: GoldStandardRunState): GoldStandar
   }
   const ideasHandled = run.ideas.filter((idea) => idea.status !== "pending").length;
   const failedAuditCount = run.metaAuditHistory.filter((entry) => !entry.passed).length;
+  const visibility: GoldStandardVisibilityMode = run.visibility ?? "standard";
+  const invisible = visibility === "invisible";
+  const verdicts = run.nodeVerdicts ?? [];
+  const nodeRollup = rollupDecisionNodeVerdicts(verdicts);
+  const unresolvedBlocking = findUnresolvedBlockingNodeVerdicts(run);
+  const blockedNodeCount = unresolvedBlocking.filter((v) => v.verdict === "block").length;
+  const unprovedNodeCount = unresolvedBlocking.filter((v) => v.verdict === "unproved").length;
+  const latestBlocking = unresolvedBlocking.at(-1) ?? null;
+  const blockingNodeReason =
+    latestBlocking === null ? null : formatBlockingNodeReason(latestBlocking);
   return {
     runId: run.runId,
     threadId: run.threadId,
     phase: run.phase,
-    verified: run.phase === "verified" && run.metaAudit?.passed === true,
+    verified:
+      run.phase === "verified" && run.metaAudit?.passed === true && unresolvedBlocking.length === 0,
     rootClaim: root?.claim ?? "",
     rootSummary: root?.summary ?? "",
     totalCells: cells.length,
@@ -1893,6 +2051,13 @@ export function summarizeGoldStandardRun(run: GoldStandardRunState): GoldStandar
     ideasHandled,
     receiptsCount: run.receipts.length,
     violations: run.metaAudit?.violations ?? [],
+    visibility,
+    invisible,
+    blockingNodeReason,
+    nodeRollup,
+    evaluatedNodeCount: verdicts.length,
+    blockedNodeCount,
+    unprovedNodeCount,
     updatedAt: run.updatedAt,
   };
 }

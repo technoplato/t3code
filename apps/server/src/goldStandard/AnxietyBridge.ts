@@ -1,6 +1,12 @@
 import * as NodeOS from "node:os";
 
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  DecisionNodeScale,
+  DecisionNodeVerdict,
+  DecisionNodeVisibility,
+  type DecisionNodeOutcome,
+} from "@t3tools/contracts/goldStandard";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -9,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ProcessRunner from "../processRunner.ts";
 
@@ -110,13 +117,57 @@ const AnxietyGateInputSchema = Schema.Struct({
   side2Inputs: Schema.optional(Schema.Array(Schema.String)),
 });
 
+const DecisionNodeInputSchema = Schema.Struct({
+  nodeId: Schema.optional(Schema.String),
+  parentNodeId: Schema.optional(Schema.NullOr(Schema.String)),
+  scale: DecisionNodeScale,
+  parentContract: Schema.optional(Schema.String),
+  declaredIntent: Schema.optional(Schema.String),
+  artifactContext: Schema.optional(Schema.String),
+  filesEvaluated: Schema.optional(Schema.Array(Schema.String)),
+  staged: Schema.optional(Schema.Boolean),
+  commit: Schema.optional(Schema.String),
+  range: Schema.optional(Schema.String),
+  files: Schema.optional(Schema.Array(Schema.String)),
+  childVerdicts: Schema.optional(Schema.Array(DecisionNodeVerdict)),
+  declaredRisks: Schema.optional(Schema.Array(Schema.String)),
+  domains: Schema.optional(Schema.Array(Schema.String)),
+  projectSlug: Schema.optional(Schema.String),
+  workspaceRoot: Schema.optional(Schema.String),
+  runId: Schema.optional(Schema.String),
+  threadId: Schema.optional(Schema.String),
+  visibility: Schema.optional(DecisionNodeVisibility),
+});
+
 const encodeGateInput = Schema.encodeSync(Schema.fromJsonString(AnxietyGateInputSchema));
+const encodeNodeInput = Schema.encodeSync(Schema.fromJsonString(DecisionNodeInputSchema));
 const decodeVerdictOption = Schema.decodeUnknownOption(
   Schema.fromJsonString(AnxietyGateVerdictSchema),
+);
+const decodeNodeVerdictOption = Schema.decodeUnknownOption(
+  Schema.fromJsonString(DecisionNodeVerdict),
 );
 const decodeContractErrorOption = Schema.decodeUnknownOption(
   Schema.fromJsonString(AnxietyContractErrorSchema),
 );
+
+function decodeLastJsonLine<A>(
+  raw: string,
+  decode: (input: string) => Option.Option<A>,
+): Option.Option<A> {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return Option.none();
+  const direct = decode(trimmed);
+  if (Option.isSome(direct)) return direct;
+  const lines = trimmed.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]?.trim() ?? "";
+    if (!line.startsWith("{")) continue;
+    const candidate = decode(line);
+    if (Option.isSome(candidate)) return candidate;
+  }
+  return Option.none();
+}
 
 export interface AnxietyGateInput {
   readonly runId: string;
@@ -136,6 +187,36 @@ export interface AnxietyGateInput {
   readonly candidateSha256?: string | undefined;
   readonly side1Inputs?: ReadonlyArray<string> | undefined;
   readonly side2Inputs?: ReadonlyArray<string> | undefined;
+}
+
+export interface DecisionNodeInput {
+  readonly nodeId?: string | undefined;
+  readonly parentNodeId?: string | null | undefined;
+  readonly scale: DecisionNodeScale;
+  readonly parentContract?: string | undefined;
+  readonly declaredIntent?: string | undefined;
+  readonly artifactContext?: string | undefined;
+  readonly filesEvaluated?: ReadonlyArray<string> | undefined;
+  readonly staged?: boolean | undefined;
+  readonly commit?: string | undefined;
+  readonly range?: string | undefined;
+  readonly files?: ReadonlyArray<string> | undefined;
+  readonly childVerdicts?: ReadonlyArray<DecisionNodeVerdict> | undefined;
+  readonly declaredRisks?: ReadonlyArray<string> | undefined;
+  readonly domains?: ReadonlyArray<string> | undefined;
+  readonly projectSlug?: string | undefined;
+  readonly workspaceRoot?: string | undefined;
+  readonly runId?: string | undefined;
+  readonly threadId?: ThreadId | undefined;
+  readonly visibility?: DecisionNodeVisibility | undefined;
+}
+
+export interface DecisionNodeEvalResult {
+  readonly exitCode: number;
+  readonly outcome: DecisionNodeOutcome | "contract_error";
+  readonly degradedLocal: boolean;
+  readonly verdict: DecisionNodeVerdict | null;
+  readonly errorMessage: string | null;
 }
 
 export interface AnxietyGateResult {
@@ -160,6 +241,7 @@ export interface AnxietyBridgeShape {
     hook: AnxietyGateHook,
     input: AnxietyGateInput,
   ) => Effect.Effect<AnxietyGateResult | null>;
+  readonly evaluateNode: (input: DecisionNodeInput) => Effect.Effect<DecisionNodeEvalResult | null>;
   readonly reopenRun: (runId: string, reason: string) => Effect.Effect<boolean>;
   readonly markMitosis: (runId: string, childIds: ReadonlyArray<string>) => Effect.Effect<boolean>;
   readonly recordFailure: (input: AnxietyMemoryRecordInput) => Effect.Effect<boolean>;
@@ -172,11 +254,15 @@ export class AnxietyBridge extends Context.Service<AnxietyBridge, AnxietyBridgeS
 export interface AnxietyBridgeOptions {
   readonly binPath?: string | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
+  /** Test-only toggle appending `--dry-run` to `anxiety decide node` so real-CLI tests spend $0. */
+  readonly dryRunNode?: boolean | undefined;
 }
 
 const GATE_TIMEOUT = "10 seconds";
+const NODE_EVAL_TIMEOUT = "15 seconds";
 const HELPER_TIMEOUT = "5 seconds";
 const MAX_OUTPUT_BYTES = 1024 * 1024;
+const MAX_CONCURRENT_NODE_EVALS = 4;
 
 export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
   options?: AnxietyBridgeOptions,
@@ -184,22 +270,64 @@ export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const processRunner = yield* ProcessRunner.ProcessRunner;
-  const configuredBin = yield* Config.String("T3CODE_ANXIETY_BIN").pipe(
+  const nodeEvalSemaphore = yield* Semaphore.make(MAX_CONCURRENT_NODE_EVALS);
+
+  const configuredT3Bin = yield* Config.String("T3CODE_ANXIETY_BIN").pipe(
     Config.option,
     Effect.orElseSucceed(() => Option.none<string>()),
   );
-  const envBin = Option.getOrUndefined(configuredBin)?.trim();
-  const binPath =
-    options?.binPath?.trim() ||
-    (envBin && envBin.length > 0
-      ? envBin
-      : path.join(NodeOS.homedir(), ".local", "bin", "anxiety"));
+  const configuredAnxietyBin = yield* Config.String("ANXIETY_BIN").pipe(
+    Config.option,
+    Effect.orElseSucceed(() => Option.none<string>()),
+  );
+  const configuredPathEnv = yield* Config.String("PATH").pipe(
+    Config.option,
+    Effect.orElseSucceed(() => Option.none<string>()),
+  );
+  const pathDelimiter = path.sep === "\\" ? ";" : ":";
 
-  const hasBinary = fs.exists(binPath).pipe(Effect.orElseSucceed(() => false));
+  const resolveBinPath = Effect.fnUntraced(function* (): Effect.fn.Return<string | null> {
+    // Explicit override (used by tests to pin a specific binary or test missing-binary fallback).
+    const explicitBin = options?.binPath?.trim();
+    if (explicitBin && explicitBin.length > 0) {
+      return (yield* fs.exists(explicitBin).pipe(Effect.orElseSucceed(() => false)))
+        ? explicitBin
+        : null;
+    }
+
+    const candidates: Array<string> = [];
+    const envT3Bin =
+      options?.env?.T3CODE_ANXIETY_BIN?.trim() || Option.getOrUndefined(configuredT3Bin)?.trim();
+    if (envT3Bin && envT3Bin.length > 0) candidates.push(envT3Bin);
+
+    const envAnxietyBin =
+      options?.env?.ANXIETY_BIN?.trim() || Option.getOrUndefined(configuredAnxietyBin)?.trim();
+    if (envAnxietyBin && envAnxietyBin.length > 0) candidates.push(envAnxietyBin);
+
+    const pathEnv = options?.env?.PATH ?? Option.getOrUndefined(configuredPathEnv) ?? "";
+    for (const dir of pathEnv.split(pathDelimiter)) {
+      const trimmedDir = dir.trim();
+      if (trimmedDir.length === 0) continue;
+      candidates.push(path.join(trimmedDir, "anxiety"));
+    }
+
+    candidates.push(path.join(NodeOS.homedir(), ".local", "bin", "anxiety"));
+
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      if (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+        return candidate;
+      }
+    }
+    return null;
+  });
 
   const runGate: AnxietyBridgeShape["runGate"] = Effect.fn("AnxietyBridge.runGate")(
     function* (hook, input) {
-      if (!(yield* hasBinary)) {
+      const binPath = yield* resolveBinPath();
+      if (binPath === null) {
         return null;
       }
       const output = yield* processRunner
@@ -228,7 +356,7 @@ export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
       }
       const exitCode = Number(output.code);
       const trimmedStdout = output.stdout.trim();
-      const decodedVerdict = decodeVerdictOption(trimmedStdout);
+      const decodedVerdict = decodeLastJsonLine(trimmedStdout, decodeVerdictOption);
       if (Option.isSome(decodedVerdict)) {
         const verdict = decodedVerdict.value;
         return {
@@ -238,7 +366,7 @@ export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
           errorMessage: verdict.violations.length > 0 ? verdict.violations.join("; ") : null,
         };
       }
-      const decodedContractError = decodeContractErrorOption(trimmedStdout);
+      const decodedContractError = decodeLastJsonLine(trimmedStdout, decodeContractErrorOption);
       const errorMessage = Option.isSome(decodedContractError)
         ? [decodedContractError.value.errorCode, decodedContractError.value.message]
             .filter((part): part is string => typeof part === "string" && part.length > 0)
@@ -254,9 +382,122 @@ export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
     },
   );
 
+  const evaluateNode: AnxietyBridgeShape["evaluateNode"] = Effect.fn("AnxietyBridge.evaluateNode")(
+    function* (input) {
+      const binPath = yield* resolveBinPath();
+      if (binPath === null) {
+        return null;
+      }
+      const visibility = input.visibility ?? "invisible";
+      const args = [
+        "decide",
+        "node",
+        ...(visibility === "invisible" ? ["--invisible"] : []),
+        "--json",
+        "--strict",
+        "--require-online",
+        ...(options?.dryRunNode === true ? ["--dry-run"] : []),
+      ];
+      const payload = encodeNodeInput({
+        ...input,
+        visibility,
+      });
+
+      const output = yield* nodeEvalSemaphore.withPermits(1)(
+        processRunner
+          .run({
+            command: binPath,
+            args,
+            ...(input.workspaceRoot ? { cwd: input.workspaceRoot } : {}),
+            stdin: payload,
+            ...(options?.env !== undefined ? { env: options.env } : {}),
+            timeout: NODE_EVAL_TIMEOUT,
+            timeoutBehavior: "timedOutResult",
+            outputMode: "truncate",
+            maxOutputBytes: MAX_OUTPUT_BYTES,
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Anxiety decide node subprocess failed", {
+                scale: input.scale,
+                nodeId: input.nodeId,
+                runId: input.runId,
+                error: error.message,
+              }).pipe(Effect.as(null)),
+            ),
+          ),
+      );
+      if (output === null || output.timedOut || output.code === null) {
+        return null;
+      }
+
+      const exitCode = Number(output.code);
+      const trimmedStdout = output.stdout.trim();
+      const decodedVerdict = decodeLastJsonLine(trimmedStdout, decodeNodeVerdictOption);
+      if (Option.isSome(decodedVerdict)) {
+        const verdict = decodedVerdict.value;
+        const outcome: DecisionNodeOutcome =
+          exitCode === 75
+            ? "offline"
+            : exitCode === 2
+              ? "block"
+              : exitCode === 3
+                ? "unproved"
+                : verdict.verdict;
+        const degradedLocal =
+          exitCode === 75 ||
+          verdict.degradedLocal ||
+          verdict.backendMode === "degraded_local_ydf" ||
+          outcome === "offline";
+        const errorMessage =
+          outcome === "pass"
+            ? null
+            : verdict.userNotice?.trim() ||
+              verdict.blockingReasons.filter((reason) => reason.trim().length > 0).join("; ") ||
+              null;
+        return {
+          exitCode,
+          outcome,
+          degradedLocal,
+          verdict,
+          errorMessage,
+        };
+      }
+
+      const decodedContractError = decodeLastJsonLine(trimmedStdout, decodeContractErrorOption);
+      const errorMessage = Option.isSome(decodedContractError)
+        ? [decodedContractError.value.errorCode, decodedContractError.value.message]
+            .filter((part): part is string => typeof part === "string" && part.length > 0)
+            .join(": ")
+        : output.stderr.trim() ||
+          trimmedStdout.slice(0, 400) ||
+          `anxiety decide node exited ${exitCode}`;
+
+      const outcome: DecisionNodeEvalResult["outcome"] =
+        exitCode === 0
+          ? "pass"
+          : exitCode === 75
+            ? "offline"
+            : exitCode === 2
+              ? "block"
+              : exitCode === 3
+                ? "unproved"
+                : "contract_error";
+
+      return {
+        exitCode,
+        outcome,
+        degradedLocal: exitCode === 75,
+        verdict: null,
+        errorMessage,
+      };
+    },
+  );
+
   const reopenRun: AnxietyBridgeShape["reopenRun"] = Effect.fn("AnxietyBridge.reopenRun")(
     function* (runId, reason) {
-      if (!(yield* hasBinary)) return false;
+      const binPath = yield* resolveBinPath();
+      if (binPath === null) return false;
       const output = yield* processRunner
         .run({
           command: binPath,
@@ -274,7 +515,9 @@ export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
 
   const markMitosis: AnxietyBridgeShape["markMitosis"] = Effect.fn("AnxietyBridge.markMitosis")(
     function* (runId, childIds) {
-      if (childIds.length < 2 || !(yield* hasBinary)) return false;
+      if (childIds.length < 2) return false;
+      const binPath = yield* resolveBinPath();
+      if (binPath === null) return false;
       const output = yield* processRunner
         .run({
           command: binPath,
@@ -293,7 +536,8 @@ export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
   const recordFailure: AnxietyBridgeShape["recordFailure"] = Effect.fn(
     "AnxietyBridge.recordFailure",
   )(function* (input) {
-    if (!(yield* hasBinary)) return false;
+    const binPath = yield* resolveBinPath();
+    if (binPath === null) return false;
     const args = [
       "memory",
       "record",
@@ -327,6 +571,7 @@ export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
 
   return AnxietyBridge.of({
     runGate,
+    evaluateNode,
     reopenRun,
     markMitosis,
     recordFailure,

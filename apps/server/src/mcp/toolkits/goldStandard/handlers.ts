@@ -61,6 +61,7 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             rootClaim,
             rootSummary: input.rootSummary,
             maxDepth: input.maxDepth,
+            visibility: input.visibility,
             recordingRefs: input.recordingRefs,
             ideas: input.ideas,
           });
@@ -86,6 +87,27 @@ export const layer = McpToolAccess.toLayer(GoldStandardToolkit, {
             ideas: input.ideas,
             externalArtifacts: input.externalArtifacts,
             verifyWitnessThread,
+          });
+        }
+        case "evaluate_node": {
+          const runId = yield* requireField(input.runId, "runId", "evaluate_node");
+          const scale =
+            input.scale ??
+            (input.commit !== undefined || input.staged === true ? "commit" : "milestone");
+          return yield* service.evaluateNode(scope, {
+            runId,
+            scale,
+            nodeId: input.nodeId,
+            parentNodeId: input.parentNodeId,
+            parentContract: input.parentContract,
+            declaredIntent: input.declaredIntent ?? input.summary,
+            artifactContext: input.artifactContext,
+            staged: input.staged,
+            commit: input.commit,
+            range: input.range,
+            files: input.files,
+            declaredRisks: input.declaredRisks,
+            visibility: input.visibility,
           });
         }
         case "decompose": {
