@@ -194,6 +194,7 @@ import {
   resetCurrentRebindTarget,
   resolveConflictWithRebind,
   resolveConflictWithRemove,
+  selectPrimaryKeybindingsSource,
   startKeybindingCapture,
   unbindCurrentRebindTarget,
   type KeybindingMutationOp,
@@ -3776,6 +3777,16 @@ function OpenCommandPaletteDialog(props: {
     connectedEnvironments.every((target) =>
       readEnvironmentScope(target.environmentId, AuthSettingsWriteScope),
     );
+  const keybindingsSource = selectPrimaryKeybindingsSource(
+    environments.map((environment) => ({
+      environmentId: environment.environmentId,
+      connected: environment.connection.phase === "connected",
+      serverConfig: environment.serverConfig,
+    })),
+    primaryEnvironmentId,
+  );
+  const sourceSupportsCaptainKeybindings =
+    keybindingsSource?.serverConfig?.captainKeybindings === true;
   const applyKeybindingOps = async (
     ops: ReadonlyArray<KeybindingMutationOp>,
     successTitle?: string,
@@ -3794,7 +3805,7 @@ function OpenCommandPaletteDialog(props: {
     const captainTargets = writableTargets.filter(
       (target) => target.serverConfig?.captainKeybindings === true,
     );
-    if (includesCaptain && captainTargets.length === 0) {
+    if (includesCaptain && (!sourceSupportsCaptainKeybindings || captainTargets.length === 0)) {
       showRebindNotice(gt`Update server to map captain shortcuts.`);
       return false;
     }
@@ -3854,6 +3865,13 @@ function OpenCommandPaletteDialog(props: {
     }
     if (!canWriteKeybindings) {
       showRebindNotice(gt`This connection can view keybindings but cannot change them.`);
+      return;
+    }
+    if (
+      isCaptainOpenKeybindingCommand(highlightedItem.shortcutCommand) &&
+      !sourceSupportsCaptainKeybindings
+    ) {
+      showRebindNotice(gt`Update server to map captain shortcuts.`);
       return;
     }
     setRebindNotice(null);
@@ -4016,16 +4034,11 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
     const captainThreadId = command ? captainThreadIdFromCommand(command) : null;
-    if (
-      captainThreadId !== null &&
-      !isSpecialFlow &&
-      !event.nativeEvent.isComposing &&
-      event.keyCode !== 229
-    ) {
+    if (captainThreadId !== null && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) {
+      if (!isSpecialFlow && !event.repeat) {
         setOpen(false);
         openCaptainByThreadId(router, captainThreadId, messages);
       }
@@ -4505,6 +4518,7 @@ function OpenCommandPaletteDialog(props: {
         state={rebindState}
         keybindings={keybindings}
         isSaving={isSavingRebind}
+        notice={rebindNotice}
         resolveCommandLabel={(cmd) => commandLabel(cmd, messages, captainLookup)}
         onCaptureKey={(key) => {
           const transition = receiveCapturedShortcut(rebindState, keybindings, {

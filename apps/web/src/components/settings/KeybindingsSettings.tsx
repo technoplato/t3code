@@ -49,6 +49,7 @@ import {
   defaultCaptainWhenForKey,
   DEFAULT_CAPTAIN_KEYBINDING_WHEN,
   isCaptainOpenKeybindingCommand,
+  isDefaultCaptainKeybindingWhen,
   planUnbindKeybinding,
 } from "@t3tools/client-runtime/keybinding-rebind";
 import {
@@ -819,15 +820,20 @@ function useKeybindingRowEditor({
     captainLookup,
   );
 
-  // Giving an unassigned row a shortcut brings back its default condition.
+  // Giving an unassigned row a shortcut brings back its default condition, and switching a
+  // captain row between bare and modified keys keeps its automatic editableFocus guard in sync.
   const setKeyDraft = (next: string, patch: Partial<KeybindingRowDraftState> = {}) => {
+    const isCaptain = isCaptainOpenKeybindingCommand(row.command);
+    const shouldUpdateCaptainWhen =
+      isCaptain &&
+      (isDefaultCaptainKeybindingWhen(whenDraftExpression) ||
+        (row.isUnassigned && (whenDraftExpression === "" || whenDraftExpression === "false")));
     const shouldSeedDefaultWhen =
-      row.isUnassigned &&
-      (whenDraftExpression === "false" ||
-        (row.binding === null && whenDraftExpression === "" && row.defaultWhen.length > 0));
-    const seededWhen = isCaptainOpenKeybindingCommand(row.command)
-      ? defaultCaptainWhenForKey(next)
-      : row.defaultWhen;
+      shouldUpdateCaptainWhen ||
+      (row.isUnassigned &&
+        (whenDraftExpression === "false" ||
+          (row.binding === null && whenDraftExpression === "" && row.defaultWhen.length > 0)));
+    const seededWhen = isCaptain ? defaultCaptainWhenForKey(next) : row.defaultWhen;
     setDraft({
       ...patch,
       keyDraft: next,
@@ -853,11 +859,10 @@ function useKeybindingRowEditor({
     if (event.key === "Escape") event.stopPropagation();
     if (isBareEscape(event)) {
       const field = event.currentTarget;
+      const isCaptain = isCaptainOpenKeybindingCommand(row.command);
       const shouldResetSeededWhen =
-        row.isUnassigned &&
-        (whenDraftExpression === row.defaultWhen ||
-          (isCaptainOpenKeybindingCommand(row.command) &&
-            whenDraftExpression === defaultCaptainWhenForKey(keyDraft)));
+        (row.isUnassigned && whenDraftExpression === row.defaultWhen) ||
+        (isCaptain && isDefaultCaptainKeybindingWhen(whenDraftExpression));
       flushSync(() =>
         setDraft({
           keyDraft: row.key,
@@ -1303,13 +1308,19 @@ function useNewKeybindingDraft({
       layoutCharacter: true,
     });
     if (!next) return;
+    setKeyDraft(next, { isRecording: false });
+  };
+
+  const setKeyDraft = (next: string, patch: Partial<KeybindingRowDraftState> = {}) => {
     const updateCaptainWhen =
       commandDraft !== "" &&
       isCaptainOpenKeybindingCommand(commandDraft) &&
-      (whenDraftExpression === "" || whenDraftExpression === DEFAULT_CAPTAIN_KEYBINDING_WHEN);
+      (whenDraftExpression === "" ||
+        whenDraftExpression === "false" ||
+        isDefaultCaptainKeybindingWhen(whenDraftExpression));
     setDraft({
+      ...patch,
       keyDraft: next,
-      isRecording: false,
       ...(updateCaptainWhen
         ? { whenDraft: parseKeybindingWhenExpression(defaultCaptainWhenForKey(next)) ?? undefined }
         : {}),
@@ -1327,6 +1338,7 @@ function useNewKeybindingDraft({
     commandLabelText,
     canSave,
     setDraft,
+    setKeyDraft,
     save,
     captureKeybinding,
   };
@@ -1446,7 +1458,7 @@ function NewKeybindingKeyInput({
       className={className}
       onFocus={() => draft.setDraft({ isRecording: true })}
       onBlur={() => draft.setDraft({ isRecording: false })}
-      onChange={(event) => draft.setDraft({ keyDraft: event.currentTarget.value })}
+      onChange={(event) => draft.setKeyDraft(event.currentTarget.value)}
       onKeyDown={draft.captureKeybinding}
     />
   );
@@ -1721,10 +1733,11 @@ export function KeybindingsSettingsPanel() {
     )
       return;
     const isCaptain = isCaptainOpenKeybindingCommand(input.command);
+    const primarySupportsCaptain = primaryEnvironment.serverConfig?.captainKeybindings === true;
     const targets = isCaptain
       ? connectedEnvironments.filter((target) => target.serverConfig?.captainKeybindings === true)
       : connectedEnvironments;
-    if (isCaptain && targets.length === 0) {
+    if (isCaptain && (!primarySupportsCaptain || targets.length === 0)) {
       toastManager.add({
         title: gt`Unable to save keybinding`,
         description: gt`Update server to map captain shortcuts.`,
@@ -1781,10 +1794,11 @@ export function KeybindingsSettingsPanel() {
       return;
     }
     const isCaptain = isCaptainOpenKeybindingCommand(op.input.command);
+    const primarySupportsCaptain = primaryEnvironment.serverConfig?.captainKeybindings === true;
     const targets = isCaptain
       ? connectedEnvironments.filter((target) => target.serverConfig?.captainKeybindings === true)
       : connectedEnvironments;
-    if (isCaptain && targets.length === 0) {
+    if (isCaptain && (!primarySupportsCaptain || targets.length === 0)) {
       toastManager.add({
         title: gt`Unable to remove keybinding`,
         description: gt`Update server to map captain shortcuts.`,

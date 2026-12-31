@@ -209,7 +209,7 @@ public final class T3HardwareKeyboardManager {
       return false
     }
     if id.hasPrefix("captain.open."),
-      command.modifierFlags.isEmpty,
+      command.modifierFlags.intersection([.command, .control, .alternate]).isEmpty,
       activeFirstResponder() is UITextInput {
       return false
     }

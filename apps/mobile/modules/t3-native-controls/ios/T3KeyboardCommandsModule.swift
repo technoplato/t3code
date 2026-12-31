@@ -60,7 +60,7 @@ public final class T3KeyboardCommandsView: ExpoView {
       return false
     }
     if id.hasPrefix("captain.open."),
-       command.modifierFlags.isEmpty,
+       command.modifierFlags.intersection([.command, .control, .alternate]).isEmpty,
        window?.t3FirstResponder is UITextInput {
       return false
     }

@@ -2403,8 +2403,12 @@ function matchHint(
     matchSearchFields(query, [{ value: text, weight: 1 }], { typos })?.primaryRanges;
   const hintFor = (query: string) => {
     for (const { field, label, text } of candidates) {
-      const ranges = text ? holds(text, query) : undefined;
-      if (text && ranges) return { field, label, text, ranges };
+      if (!text) continue;
+      const ranges = holds(text, query);
+      if (ranges) return { field, label, text, ranges };
+      if (field === "role" && thread.captainKind === "project" && holds("Captains", query)) {
+        return { field, label, text, ranges: [{ start: 0, end: text.length }] };
+      }
     }
     return undefined;
   };
@@ -2451,6 +2455,7 @@ function threadSearchFields(thread: ThreadSearchSubject): PreparedThreadFields {
   if (branch) fields.push({ value: branch, weight: 0.6 });
   if (thread.captainKind !== undefined) {
     fields.push({ value: "Captain", weight: 0.7 });
+    fields.push({ value: "Captains", weight: 0.7 });
     if (thread.captainKind === "chief") {
       fields.push({ value: "Chief of captains", weight: 0.7 });
     }
@@ -2824,10 +2829,8 @@ function compareSearchGroupMatches(left: SearchGroupMatch, right: SearchGroupMat
     ((right.wholeWords ?? right.quality >= WHOLE_WORD) ? 1 : 0) -
     ((left.wholeWords ?? left.quality >= WHOLE_WORD) ? 1 : 0);
   if (delta) return delta;
-  if (Math.abs(right.quality - left.quality) < 1e-9) {
-    delta = (right.captainChief ? 1 : 0) - (left.captainChief ? 1 : 0);
-    if (delta) return delta;
-  }
+  delta = (right.captainChief ? 1 : 0) - (left.captainChief ? 1 : 0);
+  if (delta) return delta;
   delta = right.score - left.score;
   if (delta) return delta;
   delta = (left.settled ? 1 : 0) - (right.settled ? 1 : 0);

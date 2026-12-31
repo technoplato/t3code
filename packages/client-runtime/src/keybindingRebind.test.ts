@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 import {
   DEFAULT_KEYBINDINGS,
@@ -24,6 +25,7 @@ import {
   resetCurrentRebindTarget,
   resolveConflictWithRebind,
   resolveConflictWithRemove,
+  selectPrimaryKeybindingsSource,
   startKeybindingCapture,
   unbindCurrentRebindTarget,
   whenClausesOverlap,
@@ -524,5 +526,201 @@ describe("mobile keybinding mapping helpers", () => {
     ]);
     expect(extractMobileCaptainShortcutCommands(overrides)).toEqual([captainCmd]);
     expect(mobileShortcutLabelForPaletteItem(captainCmd, withCaptains, true)).toBe("⇧⌘1");
+  });
+
+  it("recomputes automatic captain when guards across modified/bare rebinds and displaced conflicts", () => {
+    const captainA = captainOpenCommandForThreadId("d9805f8b-3d92-469b-9e84-44ebf89b8cb4")!;
+    const captainB = captainOpenCommandForThreadId(
+      "mcp:launch:86d111ff589903f4107f4877f2d96eec6c43a3544d57d29834fad3c2fff35529",
+    )!;
+    const captainCustom = captainOpenCommandForThreadId("11111111-1111-4111-8111-111111111111")!;
+    const configured = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([
+        { key: "mod+alt+shift+7", command: captainA, when: "!terminalFocus" },
+        { key: "q", command: captainB, when: "!terminalFocus && !editableFocus" },
+        { key: "mod+alt+shift+6", command: captainCustom, when: "!terminalFocus && !previewFocus" },
+      ]),
+    );
+
+    // Modified captain -> bare key adds !editableFocus so typing is never hijacked.
+    const modToBare = receiveCapturedShortcut(
+      startKeybindingCapture(configured, { command: captainA, title: "Open captain: A" }),
+      configured,
+      { key: "g", platform: "MacIntel" },
+    );
+    expect(modToBare.ops).toEqual([
+      {
+        kind: "upsert",
+        input: {
+          command: captainA,
+          key: "g",
+          when: "!terminalFocus && !editableFocus",
+          replace: { command: captainA, key: "mod+alt+shift+7", when: "!terminalFocus" },
+        },
+      },
+    ]);
+
+    // Modified captain -> shift-only key also gets !editableFocus.
+    const modToShiftBare = receiveCapturedShortcut(
+      startKeybindingCapture(configured, { command: captainA, title: "Open captain: A" }),
+      configured,
+      { key: "shift+g", platform: "MacIntel" },
+    );
+    expect(modToShiftBare.ops[0]?.input.when).toBe("!terminalFocus && !editableFocus");
+
+    // Bare captain -> modified chord drops !editableFocus so Cmd+Shift works in the composer.
+    const bareToMod = receiveCapturedShortcut(
+      startKeybindingCapture(configured, { command: captainB, title: "Open captain: B" }),
+      configured,
+      { key: "mod+alt+shift+8", platform: "MacIntel" },
+    );
+    expect(bareToMod.ops).toEqual([
+      {
+        kind: "upsert",
+        input: {
+          command: captainB,
+          key: "mod+alt+shift+8",
+          when: "!terminalFocus",
+          replace: {
+            command: captainB,
+            key: "q",
+            when: "!terminalFocus && !editableFocus",
+          },
+        },
+      },
+    ]);
+
+    // Custom non-default when clause is preserved on rebind.
+    const customRebind = receiveCapturedShortcut(
+      startKeybindingCapture(configured, { command: captainCustom, title: "Open captain: Custom" }),
+      configured,
+      { key: "z", platform: "MacIntel" },
+    );
+    expect(customRebind.ops[0]?.input.when).toBe("!terminalFocus && !previewFocus");
+
+    // Displaced modified captain conflict recomputes !editableFocus when reassigned to a bare key.
+    const collideMod = receiveCapturedShortcut(
+      startKeybindingCapture(configured, { command: captainB, title: "Open captain: B" }),
+      configured,
+      { key: "mod+alt+shift+7", platform: "MacIntel" },
+    );
+    expect(collideMod.state.phase).toBe("resolvingConflict");
+    if (collideMod.state.phase !== "resolvingConflict") return;
+    const step1 = resolveConflictWithRebind(
+      collideMod.state,
+      configured,
+      (command) => `Label:${command}`,
+    );
+    expect(step1.state.phase).toBe("capturing");
+    if (step1.state.phase !== "capturing") return;
+    expect(step1.state.target.command).toBe(captainA);
+    expect(step1.state.target.when).toBeUndefined();
+    const step2 = receiveCapturedShortcut(step1.state, configured, {
+      key: "h",
+      platform: "MacIntel",
+    });
+    expect(step2.ops).toEqual([
+      {
+        kind: "upsert",
+        input: {
+          command: captainA,
+          key: "h",
+          when: "!terminalFocus && !editableFocus",
+        },
+      },
+    ]);
+
+    // Displaced bare captain conflict drops !editableFocus when reassigned to a modified chord.
+    const collideBare = receiveCapturedShortcut(
+      startKeybindingCapture(configured, { command: captainA, title: "Open captain: A" }),
+      configured,
+      { key: "q", platform: "MacIntel" },
+    );
+    expect(collideBare.state.phase).toBe("resolvingConflict");
+    if (collideBare.state.phase !== "resolvingConflict") return;
+    const bareStep1 = resolveConflictWithRebind(
+      collideBare.state,
+      configured,
+      (command) => `Label:${command}`,
+    );
+    expect(bareStep1.state.phase).toBe("capturing");
+    if (bareStep1.state.phase !== "capturing") return;
+    expect(bareStep1.state.target.command).toBe(captainB);
+    expect(bareStep1.state.target.when).toBeUndefined();
+    const bareStep2 = receiveCapturedShortcut(bareStep1.state, configured, {
+      key: "mod+alt+shift+9",
+      platform: "MacIntel",
+    });
+    expect(bareStep2.ops).toEqual([
+      {
+        kind: "upsert",
+        input: {
+          command: captainB,
+          key: "mod+alt+shift+9",
+          when: "!terminalFocus",
+        },
+      },
+    ]);
+  });
+
+  it("filters mobile captain overrides by platform and selects a connected keybindings source", () => {
+    const macCaptain = captainOpenCommandForThreadId("d9805f8b-3d92-469b-9e84-44ebf89b8cb4")!;
+    const linuxCaptain = captainOpenCommandForThreadId("11111111-1111-4111-8111-111111111111")!;
+    const rules = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([
+        { key: "mod+shift+1", command: macCaptain, when: "isMac && !terminalFocus" },
+        { key: "mod+shift+2", command: linuxCaptain, when: "!isMac && !terminalFocus" },
+      ]),
+    );
+
+    const iosOverrides = buildMobileCustomShortcutOverrides(rules, { platform: "MacIntel" });
+    expect(extractMobileCaptainShortcutCommands(iosOverrides)).toEqual([macCaptain]);
+
+    const androidOverrides = buildMobileCustomShortcutOverrides(rules, { platform: "Linux" });
+    expect(extractMobileCaptainShortcutCommands(androidOverrides)).toEqual([linuxCaptain]);
+
+    const offlineEnv = EnvironmentId.make("offline");
+    const connectedEnv = EnvironmentId.make("connected");
+    const preferredEnv = EnvironmentId.make("preferred");
+    const selected = selectPrimaryKeybindingsSource([
+      { environmentId: offlineEnv, connected: false, serverConfig: null },
+      {
+        environmentId: connectedEnv,
+        connected: true,
+        serverConfig: { keybindings: rules, captainKeybindings: true },
+      },
+    ]);
+    expect(selected?.environmentId).toBe(connectedEnv);
+
+    const prefersConnectedOverStaleOffline = selectPrimaryKeybindingsSource([
+      {
+        environmentId: offlineEnv,
+        connected: false,
+        serverConfig: { keybindings: [], captainKeybindings: false },
+      },
+      {
+        environmentId: connectedEnv,
+        connected: true,
+        serverConfig: { keybindings: rules, captainKeybindings: true },
+      },
+    ]);
+    expect(prefersConnectedOverStaleOffline?.environmentId).toBe(connectedEnv);
+
+    const prefersExplicit = selectPrimaryKeybindingsSource(
+      [
+        {
+          environmentId: connectedEnv,
+          connected: true,
+          serverConfig: { keybindings: rules, captainKeybindings: true },
+        },
+        {
+          environmentId: preferredEnv,
+          connected: true,
+          serverConfig: { keybindings: [] },
+        },
+      ],
+      preferredEnv,
+    );
+    expect(prefersExplicit?.environmentId).toBe(preferredEnv);
   });
 });

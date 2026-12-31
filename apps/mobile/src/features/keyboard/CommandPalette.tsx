@@ -31,8 +31,10 @@ import {
   mobileShortcutLabelForPaletteItem,
   receiveCapturedShortcut,
   resetCurrentRebindTarget,
+  resolveCaptainShortcutTarget,
   resolveConflictWithRebind,
   resolveConflictWithRemove,
+  selectPrimaryKeybindingsSource,
   startKeybindingCapture,
   unbindCurrentRebindTarget,
   type KeybindingMutationOp,
@@ -432,16 +434,34 @@ export function CommandPalette(props: {
   );
   // Without providers, so a provider status push leaves the palette alone.
   const serverConfigs = useAtomValue(environmentPresentations.serverConfigsAtom);
-  const mergedKeybindings = useMemo<ResolvedKeybindingsConfig>(() => {
-    const firstConfig = serverConfigs.values().next().value;
-    return mergeWithDefaultKeybindings(firstConfig?.keybindings ?? []);
-  }, [serverConfigs]);
-  const customBindingsJson = useMemo(
-    () => JSON.stringify(buildMobileCustomShortcutOverrides(mergedKeybindings)),
-    [mergedKeybindings],
+  const keybindingsSource = useMemo(
+    () =>
+      selectPrimaryKeybindingsSource(
+        [...serverConfigs.entries()].map(([environmentId, serverConfig]) => ({
+          environmentId,
+          connected: searchEnvironmentIds.includes(environmentId),
+          serverConfig,
+        })),
+      ),
+    [searchEnvironmentIds, serverConfigs],
   );
+  const mergedKeybindings = useMemo<ResolvedKeybindingsConfig>(
+    () => mergeWithDefaultKeybindings(keybindingsSource?.serverConfig?.keybindings ?? []),
+    [keybindingsSource],
+  );
+  const sourceSupportsCaptainKeybindings =
+    keybindingsSource?.serverConfig?.captainKeybindings === true;
   const isApplePlatform = Platform.OS === "ios";
   const keybindingPlatform = isApplePlatform ? "MacIntel" : "Linux";
+  const customBindingsJson = useMemo(
+    () =>
+      JSON.stringify(
+        buildMobileCustomShortcutOverrides(mergedKeybindings, {
+          platform: keybindingPlatform,
+        }),
+      ),
+    [keybindingPlatform, mergedKeybindings],
+  );
   const writableKeybindingEnvironmentIds = useMemo(
     () =>
       searchEnvironmentIds.filter((environmentId) =>
@@ -1284,7 +1304,10 @@ export function CommandPalette(props: {
     const captainEnvironmentIds = writableKeybindingEnvironmentIds.filter(
       (environmentId) => serverConfigs.get(environmentId)?.captainKeybindings === true,
     );
-    if (includesCaptain && captainEnvironmentIds.length === 0) {
+    if (
+      includesCaptain &&
+      (!sourceSupportsCaptainKeybindings || captainEnvironmentIds.length === 0)
+    ) {
       showRebindNotice(gt`Update server to map captain shortcuts.`);
       return false;
     }
@@ -1323,12 +1346,15 @@ export function CommandPalette(props: {
   const titleForCommand = (command: string): string => {
     const captainThreadId = captainThreadIdFromCommand(command);
     if (captainThreadId !== null) {
-      const thread = threads.find((candidate) => candidate.id === captainThreadId);
-      if (thread?.captain != null) {
-        return m(msg`Open captain: ${{ captain: thread.title }}`);
+      const resolved = resolveCaptainShortcutTarget(
+        filterSearchableThreads(threads),
+        captainThreadId,
+      );
+      if (resolved.kind === "captain") {
+        return m(msg`Open captain: ${{ captain: resolved.thread.title }}`);
       }
-      if (thread) {
-        return m(msg`Open captain: ${{ captain: thread.title }} (no longer a captain)`);
+      if (resolved.kind === "unpromoted") {
+        return m(msg`Open captain: ${{ captain: resolved.thread.title }} (no longer a captain)`);
       }
       const truncatedId =
         captainThreadId.length > 16 ? `${captainThreadId.slice(0, 12)}…` : captainThreadId;
@@ -1348,6 +1374,10 @@ export function CommandPalette(props: {
     }
     if (!canWriteKeybindings) {
       showRebindNotice(gt`This connection can view keybindings but cannot change them.`);
+      return;
+    }
+    if (isCaptainOpenKeybindingCommand(canonical) && !sourceSupportsCaptainKeybindings) {
+      showRebindNotice(gt`Update server to map captain shortcuts.`);
       return;
     }
     setRebindNotice(null);
@@ -1550,6 +1580,9 @@ export function CommandPalette(props: {
                         <T>Press the key combination you want to assign, or press Esc to cancel.</T>
                       </Text>
                     </View>
+                    {rebindNotice ? (
+                      <Text className="text-xs text-danger-foreground">{rebindNotice}</Text>
+                    ) : null}
                   </View>
                   <View className="flex-row flex-wrap justify-end gap-2">
                     {rebindState.target.currentRule &&
@@ -1655,6 +1688,9 @@ export function CommandPalette(props: {
                         <Text className="text-sm font-t3-medium text-foreground">{gt`Cancel`}</Text>
                       </Pressable>
                     </View>
+                    {rebindNotice ? (
+                      <Text className="text-xs text-danger-foreground">{rebindNotice}</Text>
+                    ) : null}
                   </View>
                 </View>
               ) : (
@@ -1763,9 +1799,17 @@ export function CommandPalette(props: {
                     renderItem={({ item, index }) => {
                       const shortcutKey =
                         item.shortcutCommand ?? (item.kind === "action" ? item.key : null);
+                      const isLeadingCaptain = item.captainKind !== undefined && !item.fromMessages;
+                      const prev = index > 0 ? results[index - 1] : undefined;
+                      const prevIsLeadingCaptain =
+                        prev !== undefined && prev.captainKind !== undefined && !prev.fromMessages;
+                      const showMessagesHeader =
+                        item.fromMessages && !item.leads && !prev?.fromMessages;
+                      const showAfterCaptainsHeader =
+                        prevIsLeadingCaptain && !isLeadingCaptain && !showMessagesHeader;
                       return (
                         <>
-                          {item.captainKind !== undefined && !item.fromMessages && index === 0 ? (
+                          {isLeadingCaptain && index === 0 ? (
                             <Text
                               className="px-5 pt-2 text-xs text-foreground-muted"
                               style={{ minHeight: 26 }}
@@ -1773,7 +1817,19 @@ export function CommandPalette(props: {
                               <T>Captains</T>
                             </Text>
                           ) : null}
-                          {item.fromMessages && !item.leads && !results[index - 1]?.fromMessages ? (
+                          {showAfterCaptainsHeader ? (
+                            <Text
+                              className="px-5 pt-2 text-xs text-foreground-muted"
+                              style={{ minHeight: 26 }}
+                            >
+                              {item.kind === "thread"
+                                ? m(msg("Threads"))
+                                : item.kind === "project"
+                                  ? m(msg("Projects"))
+                                  : m(msg("Actions"))}
+                            </Text>
+                          ) : null}
+                          {showMessagesHeader ? (
                             <Text
                               className="px-5 pt-2 text-xs text-foreground-muted"
                               style={{ minHeight: 26 }}

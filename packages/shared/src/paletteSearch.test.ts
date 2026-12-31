@@ -1021,5 +1021,63 @@ describe("scoreMessageMatch", () => {
       (thread, options) => scoreThreadSearch("captain", thread, now, options),
     );
     expect(ranked[0]?.ranked.map(({ item }) => item.title)).toEqual(["Oversight", "Release Train"]);
+
+    // Plural "captains" matches both chief and project captains with a role match hint.
+    const pluralProject = scoreThreadSearch("captains", projectCaptain, now);
+    const pluralChief = scoreThreadSearch("captains", chiefCaptain, now);
+    expect(pluralProject).not.toBeNull();
+    expect(pluralChief).not.toBeNull();
+    expect(pluralProject?.explain?.()).toMatchObject({ field: "role", text: "Captain" });
+    expect(pluralChief?.explain?.()).toMatchObject({ field: "role", text: "Chief of captains" });
+    const pluralRanked = rankSearchGroups(
+      [{ group: "captains", items: [projectCaptain, chiefCaptain] }],
+      (thread, options) => scoreThreadSearch("captains", thread, now, options),
+    );
+    expect(pluralRanked[0]?.ranked.map(({ item }) => item.title)).toEqual([
+      "Oversight",
+      "Release Train",
+    ]);
+  });
+
+  it("maintains strict weak ordering for captainChief across heap selection and sort permutations", () => {
+    const items = [
+      { id: "chief", quality: 1, score: 1, captainChief: true },
+      { id: "project-high", quality: 1, score: 2, captainChief: false },
+      { id: "project-mid", quality: 0.99, score: 1.485, captainChief: false },
+    ] as const;
+    const permutations = [
+      [items[0], items[1], items[2]],
+      [items[0], items[2], items[1]],
+      [items[1], items[0], items[2]],
+      [items[1], items[2], items[0]],
+      [items[2], items[0], items[1]],
+      [items[2], items[1], items[0]],
+    ];
+    for (const order of permutations) {
+      const full = rankSearchGroups([{ group: "captains", items: order }], (item) => ({
+        score: item.score,
+        quality: item.quality,
+        strong: true,
+        ranges: [],
+        wholeWords: true,
+        captainChief: item.captainChief,
+      }));
+      expect(full[0]?.ranked.map(({ item }) => item.id)).toEqual([
+        "chief",
+        "project-high",
+        "project-mid",
+      ]);
+
+      // Verify heap-based top-K pruning agrees with full sort regardless of input order.
+      const topTwo = rankSearchGroups([{ group: "captains", items: order, limit: 2 }], (item) => ({
+        score: item.score,
+        quality: item.quality,
+        strong: true,
+        ranges: [],
+        wholeWords: true,
+        captainChief: item.captainChief,
+      }));
+      expect(topTwo[0]?.ranked.map(({ item }) => item.id)).toEqual(["chief", "project-high"]);
+    }
   });
 });

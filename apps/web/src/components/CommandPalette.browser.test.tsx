@@ -27,6 +27,14 @@ const entities = vi.hoisted(() => ({
   activeThreadProjection: null as unknown,
   canOperate: false,
   writableKeybindings: false,
+  primaryCaptainKeybindings: true as boolean | undefined,
+  secondaryCaptainKeybindings: false,
+  upsertKeybinding: vi.fn<(...args: ReadonlyArray<unknown>) => Promise<unknown>>(async () =>
+    AsyncResult.success(undefined),
+  ),
+  removeKeybinding: vi.fn<(...args: ReadonlyArray<unknown>) => Promise<unknown>>(async () =>
+    AsyncResult.success(undefined),
+  ),
   remoteOpenDevices: [] as ReadonlyArray<CurrentThreadPaletteRemoteDevice>,
   openThreadOnDevice: vi.fn<(...args: ReadonlyArray<unknown>) => Promise<unknown>>(async () =>
     AsyncResult.success({
@@ -77,12 +85,31 @@ vi.mock("../state/environments", async (original) => {
                 entry: { target: { _tag: "PrimaryConnectionTarget" } },
                 connection: { phase: "connected" },
                 serverConfig: {
-                  captainKeybindings: true,
+                  ...(entities.primaryCaptainKeybindings !== undefined
+                    ? { captainKeybindings: entities.primaryCaptainKeybindings }
+                    : {}),
                   keybindings: [],
                   environment: { capabilities: {}, platform: { machine: "laptop" } },
                   settings: {},
                 },
               } as never,
+              ...(entities.secondaryCaptainKeybindings
+                ? [
+                    {
+                      environmentId: EnvironmentId.make("secondary"),
+                      label: "Secondary",
+                      pinned: false,
+                      entry: { target: { _tag: "RemoteConnectionTarget" } },
+                      connection: { phase: "connected" },
+                      serverConfig: {
+                        captainKeybindings: true,
+                        keybindings: [],
+                        environment: { capabilities: {}, platform: { machine: "desktop" } },
+                        settings: {},
+                      },
+                    } as never,
+                  ]
+                : []),
             ],
           }
         : real;
@@ -117,6 +144,11 @@ vi.mock("../state/server", async (original) => {
   // The default jump bindings are desktop-only; these hold in the browser too.
   const jumpBindings = compileResolvedKeybindingsConfig([
     { key: "mod+k", command: "commandPalette.toggle" },
+    {
+      key: "mod+shift+1",
+      command: "captain.open.11111111-1111-4111-8111-111111111111",
+      when: "!terminalFocus",
+    },
     ...THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
       key: `mod+${index + 1}`,
       command,
@@ -179,6 +211,7 @@ vi.mock("../state/remoteOpen", async (original) => {
 });
 vi.mock("../state/use-atom-command", async (original) => {
   const actual = await original<typeof import("../state/use-atom-command")>();
+  const { serverEnvironment } = await import("../state/server");
   const { threadEnvironment } = await import("../state/threads");
   const { remoteOpenEnvironment } = await import("../state/remoteOpen");
   return {
@@ -190,10 +223,14 @@ vi.mock("../state/use-atom-command", async (original) => {
           ? entities.visitThread
           : command === remoteOpenEnvironment.openThread
             ? entities.openThreadOnDevice
-            : actual.useAtomCommand(
-                command as never,
-                options as never,
-              )) as typeof actual.useAtomCommand,
+            : command === serverEnvironment.upsertKeybinding
+              ? entities.upsertKeybinding
+              : command === serverEnvironment.removeKeybinding
+                ? entities.removeKeybinding
+                : actual.useAtomCommand(
+                    command as never,
+                    options as never,
+                  )) as typeof actual.useAtomCommand,
   };
 });
 
@@ -208,6 +245,11 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.activeThreadProjection = state.activeThreadProjection ?? null;
   entities.canOperate = state.canOperate ?? false;
   entities.writableKeybindings = state.writableKeybindings ?? false;
+  entities.primaryCaptainKeybindings =
+    "primaryCaptainKeybindings" in state ? state.primaryCaptainKeybindings : true;
+  entities.secondaryCaptainKeybindings = state.secondaryCaptainKeybindings ?? false;
+  entities.upsertKeybinding.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  entities.removeKeybinding.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   entities.remoteOpenDevices = state.remoteOpenDevices ?? [];
   entities.openThreadOnDevice.mockReset().mockImplementation(async (call) => {
     const deviceId = (call as { input: { deviceId: string } }).input.deviceId;
@@ -954,5 +996,91 @@ describe("CommandPalette open intents", () => {
       expect(searchedOptions[0]?.textContent).toContain("Chief T3");
       expect(searchedOptions[1]?.textContent).toContain("Captain T3");
     });
+  });
+
+  it("blocks captain rebind upfront with a visible notice when the primary server lacks captainKeybindings even alongside an upgraded secondary", async () => {
+    const envId = EnvironmentId.make("local");
+    const captain = makeThreadFixture({
+      environmentId: envId,
+      id: ThreadId.make("d9805f8b-3d92-469b-9e84-44ebf89b8cb4"),
+      title: "Captain T3",
+      captain: { promotedAt: "2026-12-30T00:00:00.000Z", kind: "project" },
+    });
+
+    setup({
+      threads: [captain],
+      writableKeybindings: true,
+      primaryCaptainKeybindings: undefined,
+      secondaryCaptainKeybindings: true,
+    });
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette();
+    await expect.element(page.getByRole("option", { name: /Captain T3/ })).toBeVisible();
+
+    await userEvent.keyboard("{Control>}k{/Control}");
+    await expect
+      .element(page.getByTestId("command-palette-keybinding-capture"))
+      .not.toBeInTheDocument();
+    await expect.element(page.getByText("Update server to map captain shortcuts.")).toBeVisible();
+    expect(entities.upsertKeybinding).not.toHaveBeenCalled();
+    expect(entities.removeKeybinding).not.toHaveBeenCalled();
+  });
+
+  it("suppresses captain shortcut chords while an inline special flow is active", async () => {
+    const envId = EnvironmentId.make("local");
+    const captainId = ThreadId.make("11111111-1111-4111-8111-111111111111");
+    const captain = makeThreadFixture({
+      environmentId: envId,
+      id: captainId,
+      title: "Captain Chord",
+      captain: { promotedAt: "2026-12-30T00:00:00.000Z", kind: "project" },
+    });
+    const active = makeThreadFixture({
+      environmentId: envId,
+      id: ThreadId.make("active-thread"),
+      title: "Working thread",
+    });
+
+    setup({
+      threads: [captain, active],
+      activeThread: active,
+      canOperate: true,
+    });
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const windowListener = vi.fn();
+    window.addEventListener("keydown", windowListener);
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>, {
+      router: "/local/active-thread",
+    });
+    try {
+      openCommandPalette({ query: "rename thread" });
+      const renameOption = page.getByRole("option", { name: /Rename thread/ });
+      await expect.element(renameOption).toBeVisible();
+      await renameOption.click();
+      await expect.element(page.getByPlaceholder("Thread title")).toBeVisible();
+
+      windowListener.mockClear();
+      await userEvent.keyboard("{Control>}{Shift>}1{/Shift}{/Control}");
+
+      // Event for the Digit1 captain chord did not bubble to window and Rename thread stayed open.
+      expect(
+        windowListener.mock.calls.some(([event]) => {
+          const keyboardEvent = event as KeyboardEvent;
+          return (
+            keyboardEvent.ctrlKey &&
+            keyboardEvent.shiftKey &&
+            (keyboardEvent.code === "Digit1" ||
+              keyboardEvent.key === "1" ||
+              keyboardEvent.key === "!")
+          );
+        }),
+      ).toBe(false);
+      await expect.element(page.getByPlaceholder("Thread title")).toBeVisible();
+      expect(screen.router?.state.location.pathname).toBe("/local/active-thread");
+    } finally {
+      window.removeEventListener("keydown", windowListener);
+    }
   });
 });

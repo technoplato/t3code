@@ -5,6 +5,7 @@ import {
   captainThreadIdFromCommand,
   extractMobileCaptainShortcutCommands,
   resolveCaptainShortcutTarget,
+  selectPrimaryKeybindingsSource,
 } from "@t3tools/client-runtime/keybinding-rebind";
 import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -32,7 +33,7 @@ import {
 } from "../layout/workspace/workspace-selection-store";
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
 import { readVisibleThreadShells, useQuietThreadShell } from "../../state/entities";
-import { environmentPresentations } from "../../state/presentation";
+import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { openNewWindow, supportsMultipleWindows } from "../../native/multiWindow";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { GitActionProgress } from "../../state/use-vcs-action-state";
@@ -128,11 +129,19 @@ export function HardwareKeyboardCommandProvider({
     getRegisteredHardwareKeyboardCommands,
   );
   const serverConfigs = useAtomValue(environmentPresentations.serverConfigsAtom);
+  const connectedEnvironmentIds = useAtomValue(connectedEnvironmentIdsAtom);
   const customOverrides = useMemo(() => {
-    const primaryConfig = serverConfigs.values().next().value;
-    const merged = mergeWithDefaultKeybindings(primaryConfig?.keybindings ?? []);
+    const keybindingsSource = selectPrimaryKeybindingsSource(
+      [...serverConfigs.entries()].map(([environmentId, serverConfig]) => ({
+        environmentId,
+        connected: connectedEnvironmentIds.includes(environmentId),
+        serverConfig,
+      })),
+    );
+    const merged = mergeWithDefaultKeybindings(keybindingsSource?.serverConfig?.keybindings ?? []);
     const visibleThreads = filterSearchableThreads(readVisibleThreadShells());
     return buildMobileCustomShortcutOverrides(merged, {
+      platform: Platform.OS === "ios" ? "MacIntel" : "Linux",
       resolveCaptainTitle: (threadId) => {
         const resolved = resolveCaptainShortcutTarget(visibleThreads, threadId);
         return resolved.kind === "captain"
@@ -140,7 +149,7 @@ export function HardwareKeyboardCommandProvider({
           : undefined;
       },
     });
-  }, [messages, serverConfigs]);
+  }, [connectedEnvironmentIds, messages, serverConfigs]);
   const captainCommands = useMemo(
     () => extractMobileCaptainShortcutCommands(customOverrides),
     [customOverrides],

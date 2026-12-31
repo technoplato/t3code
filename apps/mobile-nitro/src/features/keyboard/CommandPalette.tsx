@@ -42,8 +42,10 @@ import {
   mobileShortcutLabelForPaletteItem,
   receiveCapturedShortcut,
   resetCurrentRebindTarget,
+  resolveCaptainShortcutTarget,
   resolveConflictWithRebind,
   resolveConflictWithRemove,
+  selectPrimaryKeybindingsSource,
   startKeybindingCapture,
   unbindCurrentRebindTarget,
   type KeybindingMutationOp,
@@ -419,10 +421,23 @@ function OpenCommandPaletteContent() {
   const rebindNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isApplePlatform = Platform.OS === "ios";
   const keybindingPlatform = isApplePlatform ? "MacIntel" : "Linux";
-  const mergedKeybindings = useMemo<ResolvedKeybindingsConfig>(() => {
-    const firstConfig = presentations.find((entry) => entry.serverConfig !== null)?.serverConfig;
-    return mergeWithDefaultKeybindings(firstConfig?.keybindings ?? []);
-  }, [presentations]);
+  const keybindingsSource = useMemo(
+    () =>
+      selectPrimaryKeybindingsSource(
+        presentations.map((entry) => ({
+          environmentId: entry.entry.target.environmentId,
+          connected: entry.connection.phase === "connected",
+          serverConfig: entry.serverConfig,
+        })),
+      ),
+    [presentations],
+  );
+  const mergedKeybindings = useMemo<ResolvedKeybindingsConfig>(
+    () => mergeWithDefaultKeybindings(keybindingsSource?.serverConfig?.keybindings ?? []),
+    [keybindingsSource],
+  );
+  const sourceSupportsCaptainKeybindings =
+    keybindingsSource?.serverConfig?.captainKeybindings === true;
   const showRebindNotice = (notice: string) => {
     setRebindNotice(notice);
     if (rebindNoticeTimerRef.current !== null) {
@@ -1288,7 +1303,10 @@ function OpenCommandPaletteContent() {
       (environmentId) =>
         presentationById.get(environmentId)?.serverConfig?.captainKeybindings === true,
     );
-    if (includesCaptain && captainEnvironmentIds.length === 0) {
+    if (
+      includesCaptain &&
+      (!sourceSupportsCaptainKeybindings || captainEnvironmentIds.length === 0)
+    ) {
       showRebindNotice(m(msg("Update server to map captain shortcuts.")));
       return false;
     }
@@ -1337,12 +1355,15 @@ function OpenCommandPaletteContent() {
   const titleForCommand = (command: string): string => {
     const captainThreadId = captainThreadIdFromCommand(command);
     if (captainThreadId !== null) {
-      const thread = threads.find((candidate) => candidate.id === captainThreadId);
-      if (thread?.captain != null) {
-        return m(msg`Open captain: ${{ captain: thread.title }}`);
+      const resolved = resolveCaptainShortcutTarget(
+        filterSearchableThreads(threads),
+        captainThreadId,
+      );
+      if (resolved.kind === "captain") {
+        return m(msg`Open captain: ${{ captain: resolved.thread.title }}`);
       }
-      if (thread) {
-        return m(msg`Open captain: ${{ captain: thread.title }} (no longer a captain)`);
+      if (resolved.kind === "unpromoted") {
+        return m(msg`Open captain: ${{ captain: resolved.thread.title }} (no longer a captain)`);
       }
       const truncatedId =
         captainThreadId.length > 16 ? `${captainThreadId.slice(0, 12)}…` : captainThreadId;
@@ -1362,6 +1383,10 @@ function OpenCommandPaletteContent() {
     }
     if (!canWriteKeybindings) {
       showRebindNotice(m(msg("This connection can view keybindings but cannot change them.")));
+      return;
+    }
+    if (isCaptainOpenKeybindingCommand(canonical) && !sourceSupportsCaptainKeybindings) {
+      showRebindNotice(m(msg("Update server to map captain shortcuts.")));
       return;
     }
     setRebindNotice(null);
@@ -1554,14 +1579,33 @@ function OpenCommandPaletteContent() {
       });
     } else {
       results.forEach((item, index) => {
-        if (item.captainKind !== undefined && !item.fromMessages && index === 0) {
+        const isLeadingCaptain = item.captainKind !== undefined && !item.fromMessages;
+        const prev = index > 0 ? results[index - 1] : undefined;
+        const prevIsLeadingCaptain =
+          prev !== undefined && prev.captainKind !== undefined && !prev.fromMessages;
+        const showMessagesHeader = item.fromMessages && !item.leads && !prev?.fromMessages;
+        if (isLeadingCaptain && index === 0) {
           rows.push({
             type: "section",
             key: `section:captains:${item.key}`,
             data: { title: m(msg("Captains")) },
           });
         }
-        if (item.fromMessages && !item.leads && !results[index - 1]?.fromMessages) {
+        if (prevIsLeadingCaptain && !isLeadingCaptain && !showMessagesHeader) {
+          rows.push({
+            type: "section",
+            key: `section:after-captains:${item.key}`,
+            data: {
+              title:
+                item.kind === "thread"
+                  ? m(msg("Threads"))
+                  : item.kind === "project"
+                    ? m(msg("Projects"))
+                    : m(msg("Actions")),
+            },
+          });
+        }
+        if (showMessagesHeader) {
           rows.push({
             type: "section",
             key: `section:messages:${item.key}`,
@@ -1677,6 +1721,11 @@ function OpenCommandPaletteContent() {
                   {m(msg("Press the key combination you want to assign, or press Esc to cancel."))}
                 </Text>
               </View>
+              {rebindNotice ? (
+                <Text fontSize={12} color={theme.danger}>
+                  {rebindNotice}
+                </Text>
+              ) : null}
             </View>
             <View layout={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
               {rebindState.target.currentRule &&
@@ -1779,6 +1828,11 @@ function OpenCommandPaletteContent() {
                 </Text>
               </Pressable>
             </View>
+            {rebindNotice ? (
+              <Text fontSize={12} color={theme.danger}>
+                {rebindNotice}
+              </Text>
+            ) : null}
           </View>
         ) : (
           <>

@@ -95,6 +95,7 @@ export function CommandPaletteKeybindingRebindPanel(props: {
   readonly state: Exclude<KeybindingRebindState, { phase: "idle" }>;
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly isSaving: boolean;
+  readonly notice?: string | null;
   readonly resolveCommandLabel?: (command: KeybindingCommand) => string;
   readonly onCaptureKey: (key: string) => void;
   readonly onRemoveShortcut: () => void;
@@ -224,6 +225,12 @@ export function CommandPaletteKeybindingRebindPanel(props: {
               <T>Press the key combination you want to assign, or press Esc to cancel.</T>
             </div>
           </div>
+
+          {props.notice ? (
+            <div role="status" className="text-xs text-destructive">
+              {props.notice}
+            </div>
+          ) : null}
 
           <div className="flex flex-wrap items-center justify-end gap-2">
             {activeRule ? (
@@ -409,6 +416,12 @@ export function CommandPaletteKeybindingRebindPanel(props: {
             );
           })}
         </div>
+
+        {props.notice ? (
+          <div role="status" className="text-xs text-destructive">
+            {props.notice}
+          </div>
+        ) : null}
       </div>
 
       <CommandFooter>

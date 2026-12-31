@@ -1,6 +1,7 @@
 import { APP_DISPLAY_NAME } from "~/branding";
 import { useBroadcastMode } from "~/hooks/useBroadcastMode";
 import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   captainThreadIdFromCommand,
   isCaptainOpenKeybindingCommand,
@@ -42,6 +43,7 @@ import {
 import {
   closeAllThreadPopouts,
   closeThreadPopout,
+  isThreadPoppedOut,
   revealThreadPopout,
   useThreadPopoutStore,
   type ThreadPopout,
@@ -129,23 +131,21 @@ function startPopoutWindow(view: Window): () => void {
         handle: (command, event) => {
           const threadId = captainThreadIdFromCommand(command);
           if (threadId === null) return false;
-          const poppedOut = useThreadPopoutStore
-            .getState()
-            .popouts.find((popout) => popout.threadRef.threadId === threadId);
-          if (poppedOut) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!event.repeat) revealThreadPopout(poppedOut.threadRef);
-            return;
-          }
           const resolved = resolveCaptainShortcutTarget(
             filterSearchableThreads(readVisibleThreadShells()),
             threadId,
           );
-          if (!runMainWindowCommand(command, event)) return false;
           if (resolved.kind === "captain") {
-            void window.desktopBridge?.revealWindow();
+            const targetRef = scopeThreadRef(resolved.thread.environmentId, resolved.thread.id);
+            if (isThreadPoppedOut(targetRef)) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!event.repeat) revealThreadPopout(targetRef);
+              return;
+            }
           }
+          if (!runMainWindowCommand(command, event)) return false;
+          void window.desktopBridge?.revealWindow();
         },
       },
     }),

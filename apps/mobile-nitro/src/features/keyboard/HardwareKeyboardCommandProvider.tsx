@@ -4,12 +4,14 @@ import {
   captainThreadIdFromCommand,
   extractMobileCaptainShortcutCommands,
   resolveCaptainShortcutTarget,
+  selectPrimaryKeybindingsSource,
 } from "@t3tools/client-runtime/keybinding-rebind";
 import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { mergeWithDefaultKeybindings } from "@t3tools/shared/keybindings";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
+import { Platform } from "nitro-ui-core";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -98,12 +100,19 @@ export function HardwareKeyboardCommandProvider() {
 
   const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
   const customOverrides = useMemo(() => {
-    const firstConfig = presentationById.values().next().value?.serverConfig;
-    const merged = mergeWithDefaultKeybindings(firstConfig?.keybindings ?? []);
+    const keybindingsSource = selectPrimaryKeybindingsSource(
+      [...presentationById.values()].map((entry) => ({
+        environmentId: entry.entry.target.environmentId,
+        connected: entry.connection.phase === "connected",
+        serverConfig: entry.serverConfig,
+      })),
+    );
+    const merged = mergeWithDefaultKeybindings(keybindingsSource?.serverConfig?.keybindings ?? []);
     const visibleThreads = filterSearchableThreads(
       appAtomRegistry.get(environmentThreadShells.visibleThreadShellsAtom),
     );
     return buildMobileCustomShortcutOverrides(merged, {
+      platform: Platform.OS === "ios" ? "MacIntel" : "Linux",
       resolveCaptainTitle: (threadId) => {
         const resolved = resolveCaptainShortcutTarget(visibleThreads, threadId);
         return resolved.kind === "captain"

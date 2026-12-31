@@ -1,4 +1,4 @@
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   CAPTAIN_OPEN_COMMAND_PREFIX,
   MAX_CAPTAIN_THREAD_ID_LENGTH,
@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts/keybindings";
 import type { CaptainKind } from "@t3tools/contracts/orchestrationV2";
 import type {
+  ServerConfig,
   ServerRemoveKeybindingInput,
   ServerUpsertKeybindingInput,
 } from "@t3tools/contracts/server";
@@ -61,12 +62,55 @@ export function isCaptainOpenKeybindingCommand(
   return captainThreadIdFromCommand(command) !== null;
 }
 
+export function isDefaultCaptainKeybindingWhen(when: string): boolean {
+  const trimmed = when.trim();
+  return (
+    trimmed === DEFAULT_CAPTAIN_KEYBINDING_WHEN ||
+    trimmed === DEFAULT_UNMODIFIED_CAPTAIN_KEYBINDING_WHEN
+  );
+}
+
 export function defaultCaptainWhenForKey(key: string): string {
   const shortcut = parseKeybindingShortcut(key);
   if (shortcut && !shortcut.modKey && !shortcut.metaKey && !shortcut.ctrlKey && !shortcut.altKey) {
     return DEFAULT_UNMODIFIED_CAPTAIN_KEYBINDING_WHEN;
   }
   return DEFAULT_CAPTAIN_KEYBINDING_WHEN;
+}
+
+export interface KeybindingsSourceEntry {
+  readonly environmentId: EnvironmentId;
+  readonly connected?: boolean | undefined;
+  readonly serverConfig:
+    | Pick<ServerConfig, "keybindings" | "captainKeybindings">
+    | null
+    | undefined;
+}
+
+/**
+ * Selects the active server supplying keybindings (preferring `preferredEnvironmentId`, then the
+ * first connected server with a loaded config, then any loaded config). Keeps Command Palette
+ * badges, rebind capability checks, and native hardware keyboard overrides aligned.
+ */
+export function selectPrimaryKeybindingsSource<T extends KeybindingsSourceEntry>(
+  entries: Iterable<T>,
+  preferredEnvironmentId?: EnvironmentId | null,
+): T | null {
+  let fallbackWithConfig: T | null = null;
+  let connectedWithConfig: T | null = null;
+  for (const entry of entries) {
+    if (entry.serverConfig == null) continue;
+    if (preferredEnvironmentId != null && entry.environmentId === preferredEnvironmentId) {
+      return entry;
+    }
+    if (fallbackWithConfig === null) {
+      fallbackWithConfig = entry;
+    }
+    if (entry.connected === true && connectedWithConfig === null) {
+      connectedWithConfig = entry;
+    }
+  }
+  return connectedWithConfig ?? fallbackWithConfig;
 }
 
 export function keybindingOpsIncludeCaptainCommand(
@@ -426,8 +470,12 @@ function resolveEffectiveWhenForAssign(
     readonly replace?: ResolvedKeybindingRule | null | undefined;
   },
 ): string | undefined {
+  const isCaptain = isCaptainOpenKeybindingCommand(input.command);
   if (input.when !== undefined) {
     const trimmed = input.when.trim();
+    if (isCaptain && isDefaultCaptainKeybindingWhen(trimmed) && input.key !== undefined) {
+      return defaultCaptainWhenForKey(input.key);
+    }
     return trimmed.length > 0 ? trimmed : undefined;
   }
   const replaceRule =
@@ -437,6 +485,9 @@ function resolveEffectiveWhenForAssign(
         tombstoneRuleForCommand(keybindings, input.command));
   if (replaceRule && !isTombstoneKeybindingRule(replaceRule)) {
     const existingWhen = whenNodeToExpressionString(replaceRule.whenAst);
+    if (isCaptain && isDefaultCaptainKeybindingWhen(existingWhen) && input.key !== undefined) {
+      return defaultCaptainWhenForKey(input.key);
+    }
     return existingWhen.length > 0 ? existingWhen : undefined;
   }
   const defaultRule =
@@ -444,7 +495,7 @@ function resolveEffectiveWhenForAssign(
     defaultRulesForCommand(input.command)[0] ??
     null;
   if (!defaultRule) {
-    if (isCaptainOpenKeybindingCommand(input.command)) {
+    if (isCaptain) {
       return input.key !== undefined
         ? defaultCaptainWhenForKey(input.key)
         : DEFAULT_CAPTAIN_KEYBINDING_WHEN;
@@ -642,11 +693,17 @@ export function planResolveConflictsRebind(
         ...(whenAst ? { whenAst } : {}),
       };
     }
+    const preserveDisplacedWhen =
+      conflict.when.length > 0 &&
+      !(
+        isCaptainOpenKeybindingCommand(conflict.command) &&
+        isDefaultCaptainKeybindingWhen(conflict.when)
+      );
     displacedTargets.push({
       command: conflict.command,
       title: input.resolveTitle(conflict.command),
       currentRule,
-      when: conflict.when.length > 0 ? conflict.when : undefined,
+      when: preserveDisplacedWhen ? conflict.when : undefined,
       displaced: { index, total },
     });
   }
@@ -954,6 +1011,7 @@ export function buildMobileCustomShortcutOverrides(
   keybindings: ResolvedKeybindingsConfig,
   options?: {
     readonly resolveCaptainTitle?: (threadId: ThreadId) => string | undefined;
+    readonly platform?: string | undefined;
   },
 ): ReadonlyArray<MobileNativeShortcutBinding> {
   const overrides: MobileNativeShortcutBinding[] = [];
@@ -992,7 +1050,10 @@ export function buildMobileCustomShortcutOverrides(
     const captainCommand = rule.command as CaptainOpenKeybindingCommand;
     if (seenCaptainCommands.has(captainCommand)) continue;
     const whenExpr = whenNodeToExpressionString(rule.whenAst);
-    if (whenExpr.length > 0 && !whenClausesOverlap(whenExpr, MOBILE_COMPATIBLE_WHEN)) {
+    if (
+      whenExpr.length > 0 &&
+      !whenClausesOverlap(whenExpr, MOBILE_COMPATIBLE_WHEN, options?.platform)
+    ) {
       continue;
     }
     seenCaptainCommands.add(captainCommand);
