@@ -244,13 +244,21 @@ export interface MobileFullscreenComposerHeightInput {
   readonly bottomInset: number;
   /** Internal chrome height (toolbar, attachments, padding, borders) subtracted from the card. */
   readonly chromeHeight?: number;
-  /** Floor height so short landscape viewports with a keyboard remain usable. */
+  /**
+   * Floor height used when viewport metrics are not yet measured (`viewportHeight <= 0`).
+   * When `viewportHeight > 0`, the returned height never exceeds the available gap between
+   * `topInset`, `keyboardHeight`, `bottomInset`, and `chromeHeight` unless `enforceMinHeight` is set.
+   */
   readonly minHeight: number;
+  /** Set true only when callers intentionally want `minHeight` to override a tight viewport ceiling. */
+  readonly enforceMinHeight?: boolean;
 }
 
 /**
  * Computes the available vertical height (in logical pt/dp) for an in-place full-screen mobile
  * composer or its editor region between the top navigation bar and the keyboard/bottom edge.
+ * Strictly respects the measured viewport ceiling so short/landscape viewports never overflow
+ * above the header or bury the Send toolbar behind the keyboard.
  */
 export function resolveMobileFullscreenComposerHeight(
   input: MobileFullscreenComposerHeightInput,
@@ -265,5 +273,6 @@ export function resolveMobileFullscreenComposerHeight(
     0,
     Number.isFinite(input.chromeHeight ?? 0) ? (input.chromeHeight ?? 0) : 0,
   );
-  return Math.max(minHeight, Math.floor(viewport - top - keyboard - bottom - chrome));
+  const available = Math.max(0, Math.floor(viewport - top - keyboard - bottom - chrome));
+  return input.enforceMinHeight ? Math.max(minHeight, available) : available;
 }

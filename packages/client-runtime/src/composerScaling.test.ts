@@ -202,7 +202,7 @@ describe("shouldHideMobileComposerUntilNeeded", () => {
 });
 
 describe("resolveMobileFullscreenComposerHeight", () => {
-  it("fills available height between header, bottom inset, and keyboard and respects minHeight", () => {
+  it("fills available height between header, bottom inset, and keyboard without overflowing tight landscape viewports", () => {
     expect(
       resolveMobileFullscreenComposerHeight({
         viewportHeight: 852,
@@ -223,15 +223,46 @@ describe("resolveMobileFullscreenComposerHeight", () => {
         minHeight: 120,
       }),
     ).toBe(342);
+    // Short landscape iPhone with keyboard: must strictly respect the viewport ceiling rather
+    // than inflating to minHeight (which would overflow above the header or bury the Send bar).
     expect(
       resolveMobileFullscreenComposerHeight({
-        viewportHeight: 390,
-        topInset: 80,
-        keyboardHeight: 260,
-        bottomInset: 12,
-        chromeHeight: 60,
-        minHeight: 120,
+        viewportHeight: 375,
+        topInset: 52,
+        keyboardHeight: 200,
+        bottomInset: 29,
+        minHeight: 160,
       }),
-    ).toBe(120);
+    ).toBe(94);
+    expect(
+      resolveMobileFullscreenComposerHeight({
+        viewportHeight: 393,
+        topInset: 52,
+        keyboardHeight: 188,
+        bottomInset: 30,
+        minHeight: 160,
+      }),
+    ).toBe(123);
+    // Large chrome on a tight landscape gap clamps cleanly at 0 rather than going negative.
+    expect(
+      resolveMobileFullscreenComposerHeight({
+        viewportHeight: 119,
+        topInset: 0,
+        keyboardHeight: 0,
+        bottomInset: 0,
+        chromeHeight: 128,
+        minHeight: 96,
+      }),
+    ).toBe(0);
+    // Before first layout (viewportHeight === 0), falls back to minHeight.
+    expect(
+      resolveMobileFullscreenComposerHeight({
+        viewportHeight: 0,
+        topInset: 52,
+        keyboardHeight: 0,
+        bottomInset: 29,
+        minHeight: 160,
+      }),
+    ).toBe(160);
   });
 });

@@ -723,25 +723,39 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     messages,
   );
   const isFullscreen = props.isFullscreen === true && !props.hidden;
-  const showFullscreenToggle =
+  const canEnterFullscreen =
     props.onFullscreenChange !== undefined && !isEditorLocked && !props.hidden;
+  const showFullscreenToggle =
+    props.onFullscreenChange !== undefined && !props.hidden && (isFullscreen || !isEditorLocked);
+  const exitFullscreenBlockedByModal =
+    addingSecret !== null ||
+    previewVideo !== null ||
+    previewFile !== null ||
+    settingsSheetPresentation.keepsComposerExpanded;
   const toolbarBottomReserve = hasEditingAttachments
     ? attachmentStripHeight + COMPACT_COMPOSER_ATTACHMENT_BOTTOM
     : COMPACT_COMPOSER_EXPANDED_BOTTOM;
   const fullscreenEditorHeight = isFullscreen
-    ? resolveMobileFullscreenComposerHeight({
-        viewportHeight: props.fullscreenAvailableHeight ?? windowHeight,
-        topInset: 0,
-        keyboardHeight: 0,
-        bottomInset: 0,
-        chromeHeight:
-          toolbarBottomReserve +
-          surfacePaddingVertical * 2 +
-          (attachmentBlockReason !== null ? 28 : 0) +
-          (modelUnavailable ? 44 : 0),
-        minHeight: Math.max(bodyText.lineHeight * 3, 96),
-      })
+    ? Math.max(
+        1,
+        resolveMobileFullscreenComposerHeight({
+          viewportHeight: props.fullscreenAvailableHeight ?? windowHeight,
+          topInset: 0,
+          keyboardHeight: 0,
+          bottomInset: 0,
+          chromeHeight:
+            toolbarBottomReserve +
+            surfacePaddingVertical * 2 +
+            (attachmentBlockReason !== null ? 28 : 0) +
+            (modelUnavailable ? 44 : 0),
+          minHeight: 96,
+        }),
+      )
     : undefined;
+  const fullscreenPopoverMaxHeight =
+    fullscreenEditorHeight !== undefined
+      ? Math.min(220, Math.max(0, fullscreenEditorHeight - 44))
+      : 0;
   // Animate only while typing; a thread switch, restored draft, or fullscreen toggle lands in place.
   // Expand for visible attachment strips so the text input stays clickable above the embedded strip.
   const compactEditor = useCompactComposerEditor(
@@ -753,34 +767,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       middleInset: hasEditingAttachments ? attachmentStripHeight : 0,
       maxLines: composerMetrics.maxLines,
       fullscreenHeight: fullscreenEditorHeight,
-      trailingGutter: showFullscreenToggle ? 36 : 0,
+      trailingGutter: showFullscreenToggle ? 44 : 0,
     },
   );
   const fullscreenKeyboardCommands = useMemo((): ReadonlyArray<HardwareKeyboardCommand> => {
     if (!showFullscreenToggle) return [];
-    return isFullscreen
+    return isFullscreen && !exitFullscreenBlockedByModal
       ? ["toggleFullscreenComposer", "exitFullscreenComposer"]
       : ["toggleFullscreenComposer"];
-  }, [isFullscreen, showFullscreenToggle]);
-  useHardwareKeyboardCommand(fullscreenKeyboardCommands, (command) => {
-    if (command === "exitFullscreenComposer") {
-      if (!isFullscreen) return false;
-      if (showsCommandMenu) {
-        composerMenu.dismiss();
-        return true;
-      }
-      props.onFullscreenChange?.(false);
-      return true;
-    }
-    if (command === "toggleFullscreenComposer") {
-      if (!props.onFullscreenChange) return false;
-      const next = !isFullscreen;
-      props.onFullscreenChange(next);
-      requestAnimationFrame(() => inputRef.current?.focus());
-      return true;
-    }
-    return false;
-  });
+  }, [exitFullscreenBlockedByModal, isFullscreen, showFullscreenToggle]);
   useAnimatedReaction(
     () => compactEditor.rowHeight.get(),
     (height) => rowHeight?.set(height),
@@ -1164,6 +1159,40 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     [composerSwipeDownEnabled],
   );
 
+  const toggleFullscreenFromButton = () => {
+    if (!props.onFullscreenChange) return;
+    const next = !isFullscreen;
+    if (next && !canEnterFullscreen) return;
+    if (next) {
+      props.onSummonedChange?.(true);
+    }
+    props.onFullscreenChange(next);
+    if (next && isHiddenAsOrb) {
+      pendingOrbActionRef.current = "focus";
+    } else {
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  };
+  useHardwareKeyboardCommand(fullscreenKeyboardCommands, (command) => {
+    if (command === "exitFullscreenComposer") {
+      if (!isFullscreen || exitFullscreenBlockedByModal) return false;
+      if (showsCommandMenu) {
+        composerMenu.dismiss();
+        return true;
+      }
+      props.onFullscreenChange?.(false);
+      return true;
+    }
+    if (command === "toggleFullscreenComposer") {
+      if (!props.onFullscreenChange) return false;
+      const next = !isFullscreen;
+      if (next && !canEnterFullscreen) return false;
+      toggleFullscreenFromButton();
+      return true;
+    }
+    return false;
+  });
+
   if (isHiddenAsOrb) {
     return (
       <Animated.View
@@ -1240,12 +1269,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     );
   }
 
-  const toggleFullscreenFromButton = () => {
-    if (!props.onFullscreenChange) return;
-    const next = !isFullscreen;
-    props.onFullscreenChange(next);
-    requestAnimationFrame(() => inputRef.current?.focus());
-  };
   const commandPopoverNode =
     showsCommandMenu && composerMenu.trigger ? (
       <ComposerCommandPopover
@@ -1382,7 +1405,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 {showFullscreenToggle && (compactEditor.isExpanded || isFullscreen) ? (
                   <View
                     pointerEvents="box-none"
-                    style={{ position: "absolute", top: 4, right: 6, zIndex: 15 }}
+                    style={{ position: "absolute", top: 2, right: 2, zIndex: 25 }}
                   >
                     <Pressable
                       accessibilityRole="button"
@@ -1392,9 +1415,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                           : gt`Expand composer to full screen`
                       }
                       accessibilityState={{ selected: isFullscreen }}
-                      hitSlop={6}
                       onPress={toggleFullscreenFromButton}
-                      className="size-[36px] items-center justify-center rounded-full active:opacity-70"
+                      className="size-[44px] items-center justify-center rounded-full active:opacity-70"
                     >
                       <HoverEffect shape="circle" effect="highlight" />
                       <SymbolView
@@ -1410,7 +1432,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     </Pressable>
                   </View>
                 ) : null}
-                {isFullscreen && (commandPopoverNode || showDictationLevel) ? (
+                {isFullscreen &&
+                ((commandPopoverNode && fullscreenPopoverMaxHeight >= 40) || showDictationLevel) ? (
                   <View
                     pointerEvents="box-none"
                     style={{
@@ -1418,12 +1441,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       left: 10,
                       right: 10,
                       bottom: toolbarBottomReserve + 6,
-                      maxHeight: Math.min(220, Math.max(120, (fullscreenEditorHeight ?? 180) - 44)),
-                      zIndex: 20,
+                      maxHeight: fullscreenPopoverMaxHeight,
+                      zIndex: 15,
                     }}
                     className="gap-2"
                   >
-                    {commandPopoverNode}
+                    {fullscreenPopoverMaxHeight >= 40 ? commandPopoverNode : null}
                     {showDictationLevel ? (
                       <ComposerDictationLevelPill audioLevels={voiceInput.audioLevels} />
                     ) : null}
@@ -1664,9 +1687,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={gt`Expand composer to full screen`}
-                        hitSlop={4}
+                        hitSlop={{ top: 0, bottom: 0, left: 4, right: 4 }}
                         onPress={toggleFullscreenFromButton}
-                        className="h-[44px] w-[32px] shrink-0 items-center justify-center rounded-full active:opacity-70"
+                        className="h-[44px] w-[36px] shrink-0 items-center justify-center rounded-full active:opacity-70"
                       >
                         <HoverEffect shape="circle" effect="highlight" />
                         <SymbolView

@@ -820,7 +820,10 @@ const menuRenderers: ListRenderers<MenuRows> = {
 };
 
 /** A long result list, mounting only the rows near its viewport. */
-function VirtualizedRows(props: { readonly rows: ReadonlyArray<MenuRows["row"]> }) {
+function VirtualizedRows(props: {
+  readonly rows: ReadonlyArray<MenuRows["row"]>;
+  readonly maxHeight: number;
+}) {
   const [source] = useState(
     () =>
       new ListDataSource<MenuRows>({
@@ -842,7 +845,7 @@ function VirtualizedRows(props: { readonly rows: ReadonlyArray<MenuRows["row"]> 
       dataSource={source}
       renderers={menuRenderers}
       estimatedItemSize={ESTIMATED_ROW_HEIGHT}
-      layout={{ flex: undefined, height: MAX_LIST_HEIGHT }}
+      layout={{ flex: undefined, height: props.maxHeight }}
     />
   );
 }
@@ -866,6 +869,7 @@ function MenuPopover(props: {
   readonly onSettle: ComposerMenuSettle;
   readonly onExpandSkill: ComposerSkillExpand;
   readonly onAddSecret: (() => void) | null;
+  readonly maxListHeight?: number | undefined;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -1128,9 +1132,11 @@ function MenuPopover(props: {
       {pullRequestNotice === null ? (
         <SelectContext value={select}>
           {rows.length > MAX_PLAIN_ROWS ? (
-            <VirtualizedRows rows={rows} />
+            <VirtualizedRows rows={rows} maxHeight={props.maxListHeight ?? MAX_LIST_HEIGHT} />
           ) : (
-            <ScrollView layout={{ flex: undefined, maxHeight: MAX_LIST_HEIGHT }}>
+            <ScrollView
+              layout={{ flex: undefined, maxHeight: props.maxListHeight ?? MAX_LIST_HEIGHT }}
+            >
               <ScrollViewContent>
                 {rows.map((row) => (
                   <MenuRow key={row.item.id} {...row} />
@@ -1205,6 +1211,8 @@ export const ComposerCommandMenu = memo(
     readonly onExpandSkill: ComposerSkillExpand;
     /** Null where `/secret` is unavailable; otherwise must keep its identity across renders. */
     readonly onAddSecret: (() => void) | null;
+    /** Optional height cap for the result list (used inside full-screen composer mode). */
+    readonly maxListHeight?: number | undefined;
   }) {
     const { picks, local, project, cwd } = props;
     const environmentId = props.threadRef.environmentId;
@@ -1254,6 +1262,7 @@ export const ComposerCommandMenu = memo(
         onSettle={props.onSettle}
         onExpandSkill={props.onExpandSkill}
         onAddSecret={props.onAddSecret}
+        maxListHeight={props.maxListHeight}
       />
     );
   },
@@ -1275,6 +1284,7 @@ export const ComposerCommandMenu = memo(
       previous.onSettle === next.onSettle &&
       previous.onExpandSkill === next.onExpandSkill &&
       previous.onAddSecret === next.onAddSecret &&
+      previous.maxListHeight === next.maxListHeight &&
       previous.draftKey === next.draftKey &&
       previous.picks === next.picks &&
       previous.local === next.local &&

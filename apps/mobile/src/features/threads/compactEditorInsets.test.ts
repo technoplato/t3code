@@ -114,4 +114,20 @@ describe("resolveCompactComposerLayout", () => {
     expect(layout.middleInset).toBe(64);
     expect(layout.targetRowHeight).toBe(420 + 64 + COMPACT_COMPOSER_ATTACHMENT_BOTTOM);
   });
+
+  it("caps compactly to a single-line floor on cramped landscape/large-text fullscreen viewports", () => {
+    const layout = resolveCompactComposerLayout({
+      lineHeight: 36,
+      inset: 6,
+      valueLength: 0,
+      contentWidth: 0,
+      contentHeight: 0,
+      compactWidth: 160,
+      fullscreenHeight: 53,
+      maxLines: 2,
+    });
+    expect(layout.isExpanded).toBe(true);
+    expect(layout.editorHeight).toBe(53);
+    expect(layout.targetRowHeight).toBe(53 + COMPACT_COMPOSER_EXPANDED_BOTTOM);
+  });
 });

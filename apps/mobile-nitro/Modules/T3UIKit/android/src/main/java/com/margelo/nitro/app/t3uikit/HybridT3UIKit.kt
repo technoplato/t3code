@@ -1968,10 +1968,13 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
           KeyEvent.KEYCODE_ESCAPE ->
             if (enabledHardwareCommands.contains("paletteDismiss")) {
               "paletteDismiss"
-            } else if (enabledHardwareCommands.contains("exitFullscreenComposer")) {
+            } else if (
+              activeSheet == null &&
+              enabledHardwareCommands.contains("exitFullscreenComposer")
+            ) {
               "exitFullscreenComposer"
             } else {
-              "paletteDismiss"
+              null
             }
           else -> null
         }

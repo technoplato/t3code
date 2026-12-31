@@ -235,7 +235,7 @@ const EXPANDED_TEXT_INSET = 14;
 const EDITOR_FILL_LAYOUT = { flex: 1 } as const;
 const TOP_SAFE_EDGE = ["top"] as const;
 const NO_SAFE_EDGES = [] as const;
-const FULLSCREEN_TOGGLE_GUTTER = 40;
+const FULLSCREEN_TOGGLE_GUTTER = 44;
 
 type Selection = { readonly start: number; readonly end: number };
 
@@ -403,7 +403,7 @@ function ComposerSurface(props: {
   const theme = useTheme();
   return (
     <View
-      layout={props.fill ? { flex: 1, minHeight: 120 } : undefined}
+      layout={props.fill ? { flex: 1, minHeight: 0 } : undefined}
       style={{
         cornerRadius: props.radius,
         ...(Platform.OS === "android"
@@ -1696,18 +1696,20 @@ export const Composer = memo(function Composer(props: {
     props.run?.promptSuggestion?.runId !== sentOverSuggestionRunId
       ? (props.run?.promptSuggestion?.text ?? null)
       : null;
-  const isFullscreen = editable && fullscreenKey === composerKey;
+  const isFullscreen = editable && props.run?.userInput == null && fullscreenKey === composerKey;
   const topSafeInset = useSafeArea(...(isFullscreen ? TOP_SAFE_EDGE : NO_SAFE_EDGES)).top;
   const keyboardHeight = useKeyboardInsetHeight(isFullscreen);
   const fullscreenHeight = isFullscreen
     ? resolveMobileFullscreenComposerHeight({
         viewportHeight: screenHeight,
-        topInset: topSafeInset + 12,
+        topInset: topSafeInset + 8,
         keyboardHeight,
         bottomInset: composerBottom,
         minHeight: 160,
       })
     : undefined;
+  const fullscreenCommandMenuMaxHeight =
+    fullscreenHeight !== undefined ? Math.max(0, Math.min(180, fullscreenHeight - 120)) : undefined;
   const toggleFullscreen = () => {
     if (!editable) return;
     const next = !isFullscreen;
@@ -1961,7 +1963,7 @@ export const Composer = memo(function Composer(props: {
           onPress={toggleFullscreen}
           accessibilityTitle={m(msg("Expand composer to full screen"))}
           layout={{
-            width: 32,
+            width: BUTTON,
             height: BUTTON,
             justifyContent: "center",
             alignItems: "center",
@@ -2033,7 +2035,7 @@ export const Composer = memo(function Composer(props: {
       left: sides.left + 12,
       right: sides.right + 12,
       bottom: composerBottom,
-      ...(fullscreenHeight !== undefined
+      ...(fullscreenHeight !== undefined && fullscreenHeight > 0
         ? { height: fullscreenHeight, justifyContent: "flex-end" as const }
         : {}),
       gap: 6,
@@ -2042,7 +2044,7 @@ export const Composer = memo(function Composer(props: {
   );
   const pillContainerLayout = useMemo(
     () => ({
-      minHeight,
+      minHeight: isFullscreen ? 0 : minHeight,
       paddingLeft: rowPadding,
       paddingRight: rowPadding,
       paddingTop: rowPaddingVertical,
@@ -2200,7 +2202,12 @@ export const Composer = memo(function Composer(props: {
       <ComposerCommandMenu
         threadRef={props.threadRef}
         draftKey={draftKey}
-        trigger={editable ? trigger : null}
+        trigger={
+          editable && (!isFullscreen || (fullscreenCommandMenuMaxHeight ?? 0) >= 48)
+            ? trigger
+            : null
+        }
+        maxListHeight={fullscreenCommandMenuMaxHeight}
         atPromptStart={trigger !== null && isTriggerAtPromptStart(draft, trigger)}
         expandsSkillText={trigger?.kind === "skill" && draft[trigger.rangeStart] === ":"}
         hasThread={props.run !== undefined}
@@ -2214,7 +2221,7 @@ export const Composer = memo(function Composer(props: {
         onAddSecret={canAddSecret ? addSecret : null}
       />
       {recording || transcribing ? <DictationLevelPill levels={dictation.levels} /> : null}
-      {props.accessory}
+      {isFullscreen ? null : props.accessory}
       {props.run?.userInput ? (
         <PendingUserInputCard
           key={props.run.userInput.requestId}
@@ -2308,7 +2315,11 @@ export const Composer = memo(function Composer(props: {
         <ComposerUsageLimits
           threadRef={props.threadRef}
           openedAt={usageOpenedAt}
-          maxHeight={280}
+          maxHeight={
+            fullscreenHeight !== undefined
+              ? Math.max(80, Math.min(280, fullscreenHeight - 120))
+              : 280
+          }
           onClose={() => setUsageOpenedAt(null)}
         />
       )}
@@ -2528,10 +2539,10 @@ export const Composer = memo(function Composer(props: {
               }
               layout={{
                 position: "absolute",
-                top: rowPaddingVertical + 2,
-                right: rowPadding + 6,
-                width: 36,
-                height: 36,
+                top: rowPaddingVertical,
+                right: rowPadding + 2,
+                width: 44,
+                height: 44,
                 justifyContent: "center",
                 alignItems: "center",
               }}

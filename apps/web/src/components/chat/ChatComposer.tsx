@@ -499,7 +499,7 @@ export interface ChatComposerHandle {
   openModelPicker: () => void;
   stepReasoningEffort: (direction: 1 | -1) => void;
   toggleModelPicker: () => void;
-  toggleFullscreen: () => void;
+  toggleFullscreen: () => boolean;
   isFullscreen: () => boolean;
   openControl: (command: KeybindingCommand) => void;
   isModelPickerOpen: () => boolean;
@@ -3640,9 +3640,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     panelAnimationDurationMs,
     isFullscreen,
   );
-  const toggleComposerFullscreen = () => {
-    if (!onFullscreenChange) return;
+  const canEnterFullscreen =
+    onFullscreenChange !== undefined &&
+    !projectSelectionRequired &&
+    !isChoiceOnlyPendingQuestion &&
+    !speechInput.freezesEditor;
+  const toggleComposerFullscreen = (): boolean => {
+    if (!onFullscreenChange) return false;
     const next = !isFullscreen;
+    if (next && !canEnterFullscreen) return false;
     if (next) {
       closeOpenPopups();
       setIsComposerFocused(true);
@@ -3651,6 +3657,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     view.requestAnimationFrame(() => {
       composerEditorRef.current?.focus();
     });
+    return true;
   };
   const toggleComposerFullscreenStable = useStableCallback(toggleComposerFullscreen);
   const pendingFullscreenEscapeRef = useRef(new WeakSet<KeyboardEvent>());
@@ -5339,10 +5346,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       });
   const showFullscreenToggle =
     onFullscreenChange !== undefined &&
-    !isComposerCollapsedMobile &&
-    !projectSelectionRequired &&
-    !isChoiceOnlyPendingQuestion &&
-    !speechInput.freezesEditor;
+    (isFullscreen || (!isComposerCollapsedMobile && canEnterFullscreen));
   const composerForm = (
     <form
       ref={composerFormRef}

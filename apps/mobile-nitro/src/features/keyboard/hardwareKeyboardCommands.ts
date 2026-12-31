@@ -12,6 +12,7 @@ export {
   getHardwareKeyboardCommandRegistrationVersion,
   getRegisteredHardwareKeyboardCommands,
   nextEnvironmentId,
+  resolveHardwareEscapeCommandOverlap,
   subscribeToHardwareKeyboardCommandRegistrations,
   threadJumpHints,
   threadJumpIndex,

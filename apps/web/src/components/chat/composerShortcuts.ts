@@ -57,7 +57,7 @@ export function composerShortcutCommands(
     },
     "composer.toggleFullscreen": ({ event }) => {
       if (event.repeat || !composerRef.current) return false;
-      composerRef.current.toggleFullscreen();
+      return composerRef.current.toggleFullscreen();
     },
   } satisfies Record<(typeof COMPOSER_SHORTCUT_KEYS)[number], ChatShortcutHandler>;
 }

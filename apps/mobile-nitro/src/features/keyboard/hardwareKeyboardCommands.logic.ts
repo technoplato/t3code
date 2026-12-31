@@ -108,3 +108,18 @@ export function nextEnvironmentId<T extends { readonly environmentId: string }>(
   const index = environments.findIndex((environment) => environment.environmentId === currentId);
   return environments[(index + 1) % environments.length]?.environmentId ?? null;
 }
+
+/**
+ * Resolves conflicts between Escape-bound hardware commands so iPad Split View never registers
+ * duplicate `UIKeyCommand.inputEscape` entries when a sidebar multi-select bar (`paletteDismiss`)
+ * and a full-screen composer (`exitFullscreenComposer`) are mounted at the same time.
+ */
+export function resolveHardwareEscapeCommandOverlap(
+  commands: ReadonlySet<HardwareKeyboardCommand>,
+): Set<HardwareKeyboardCommand> {
+  const next = new Set(commands);
+  if (next.has("paletteDismiss")) {
+    next.delete("exitFullscreenComposer");
+  }
+  return next;
+}

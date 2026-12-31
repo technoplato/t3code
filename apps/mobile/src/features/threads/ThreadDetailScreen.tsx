@@ -1950,11 +1950,12 @@ function ThreadDetailBody(
       : 0;
   const fullscreenComposerAvailableHeight = resolveMobileFullscreenComposerHeight({
     viewportHeight: screenAreaHeight,
-    topInset: navigationHeaderHeight + 12,
+    topInset: navigationHeaderHeight + 8,
     keyboardHeight: effectiveFullscreenKeyboardOverlap,
-    bottomInset: controlInsets.bottom + composerBottomInset + THREAD_COMPOSER_BOTTOM_GUTTER + 12,
+    bottomInset: controlInsets.bottom + composerBottomInset + THREAD_COMPOSER_BOTTOM_GUTTER + 8,
     minHeight: 160,
   });
+  const isComposerFullscreenShared = useSharedValue(isComposerFullscreen);
   const { height: keyboardTranslation, progress: keyboardProgress } =
     useReanimatedKeyboardAnimation();
   // Match KeyboardStickyView's translation so the menu stays below the header as the keyboard moves.
@@ -1971,6 +1972,7 @@ function ThreadDetailBody(
   // animated height on the UI thread instead; it leads the measured layout by a frame.
   const measureComposerOverlay = () => {
     "worklet";
+    if (isComposerFullscreenShared.get()) return;
     const overlay = measure(composerOverlayRef);
     if (overlay === null) return;
     const row = measure(composerRowRef);
@@ -1982,10 +1984,29 @@ function ThreadDetailBody(
   useAnimatedReaction(
     () => composerRowHeight.get(),
     (height, previous) => {
-      if (!questionInFlow && previous !== null && height !== previous) measureComposerOverlay();
+      if (
+        !questionInFlow &&
+        !isComposerFullscreenShared.get() &&
+        previous !== null &&
+        height !== previous
+      ) {
+        measureComposerOverlay();
+      }
     },
     [questionInFlow],
   );
+  const remeasureOverlayAfterFullscreen = useEffectEvent(() => {
+    if (!questionInFlow) {
+      scheduleOnUI(measureComposerOverlay);
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors fullscreen state to the UI thread so overlay resize reactions skip timeline bottom-inset churn while fullscreen
+  useEffect(() => {
+    isComposerFullscreenShared.set(isComposerFullscreen);
+    if (!isComposerFullscreen) {
+      remeasureOverlayAfterFullscreen();
+    }
+  }, [isComposerFullscreen, isComposerFullscreenShared]);
   // The question card reads the keyboard frame on the UI thread, in the same frame the sticky
   // view translates, so it gets the full height while the keyboard is closed and never crosses
   // the header while the keyboard moves.
@@ -2022,7 +2043,7 @@ function ThreadDetailBody(
   const usageLimitsOpen = usageLimitsReport !== null && activeUserInputRequestId === null;
   const [usageLimitsLayout, setUsageLimitsLayout] = useState({ overlay: 0, panel: 0 });
   const handleComposerOverlayLayout = (event: LayoutChangeEvent) => {
-    if (!questionInFlow) scheduleOnUI(measureComposerOverlay);
+    if (!questionInFlow && !isComposerFullscreen) scheduleOnUI(measureComposerOverlay);
     if (!usageLimitsOpen) return;
     const overlay = event.nativeEvent.layout.height;
     setUsageLimitsLayout((current) =>
@@ -3158,7 +3179,7 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
-                      {runningCaptain !== null ? (
+                      {runningCaptain !== null && !isComposerFullscreen ? (
                         <View
                           className="self-center"
                           style={{ width: "100%", maxWidth: contentMaxWidth }}

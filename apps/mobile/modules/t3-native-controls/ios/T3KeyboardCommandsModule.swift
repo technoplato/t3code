@@ -62,6 +62,11 @@ public final class T3KeyboardCommandsView: ExpoView {
        t3ActiveTextInputHasNonEmptyText(window?.t3FirstResponder) {
       return false
     }
+    if id == "exitFullscreenComposer"
+        && (enabledCommands.contains("paletteDismiss")
+            || window?.rootViewController?.presentedViewController != nil) {
+      return false
+    }
     if id == "commandPalette"
         || id == "paletteNext"
         || id == "palettePrevious"
@@ -110,12 +115,14 @@ public final class T3KeyboardCommandsView: ExpoView {
         modifiers: [.command, .alternate],
         title: "Toggle Full-Screen Composer"
       ),
-      enabledCommand(
-        "exitFullscreenComposer",
-        input: UIKeyCommand.inputEscape,
-        modifiers: [],
-        title: "Exit Full-Screen Composer"
-      ),
+      enabledCommands.contains("paletteDismiss")
+        ? nil
+        : enabledCommand(
+            "exitFullscreenComposer",
+            input: UIKeyCommand.inputEscape,
+            modifiers: [],
+            title: "Exit Full-Screen Composer"
+          ),
       enabledCommand("cycleHost", input: "h", modifiers: [.command, .shift], title: "Switch Environment"),
       enabledCommand("previousMessage", input: UIKeyCommand.inputUpArrow, modifiers: .command, title: "Previous Message"),
       enabledCommand("nextMessage", input: UIKeyCommand.inputDownArrow, modifiers: .command, title: "Next Message"),

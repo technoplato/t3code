@@ -5,6 +5,7 @@ import {
   dispatchHardwareKeyboardCommand,
   nextEnvironmentId,
   registerHardwareKeyboardCommand,
+  resolveHardwareEscapeCommandOverlap,
 } from "./hardwareKeyboardCommands.logic.ts";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
 
@@ -59,5 +60,19 @@ describe("commandPaletteItems & hardwareKeyboardCommands & triageTarget", () => 
     expect(seen).toEqual(["cycleHost"]);
     unregister();
     expect(dispatchHardwareKeyboardCommand("cycleHost")).toBe(false);
+  });
+
+  it("drops exitFullscreenComposer whenever paletteDismiss is also registered (iPad Split View)", () => {
+    const combined = resolveHardwareEscapeCommandOverlap(
+      new Set(["toggleFullscreenComposer", "exitFullscreenComposer", "paletteDismiss"]),
+    );
+    expect(combined.has("paletteDismiss")).toBe(true);
+    expect(combined.has("exitFullscreenComposer")).toBe(false);
+    expect(combined.has("toggleFullscreenComposer")).toBe(true);
+
+    const composerOnly = resolveHardwareEscapeCommandOverlap(
+      new Set(["toggleFullscreenComposer", "exitFullscreenComposer"]),
+    );
+    expect(composerOnly.has("exitFullscreenComposer")).toBe(true);
   });
 });

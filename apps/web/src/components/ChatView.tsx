@@ -2322,11 +2322,18 @@ export default function ChatView(props: ChatViewProps) {
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
   const composerMounted = !showProviderSubagentBar;
+  const composerProjectSelectionRequired = isLocalDraftThread && activeProject === null;
   const composerFullscreenTargetKey = composerTargetKey(composerDraftTarget);
   const isComposerFullscreen =
-    composerMounted && fullscreenComposerTargetKey === composerFullscreenTargetKey;
+    composerMounted &&
+    !composerProjectSelectionRequired &&
+    fullscreenComposerTargetKey === composerFullscreenTargetKey;
   const setComposerFullscreen = (next: boolean) => {
-    setFullscreenComposerTargetKey(next && composerMounted ? composerFullscreenTargetKey : null);
+    setFullscreenComposerTargetKey(
+      next && composerMounted && !composerProjectSelectionRequired
+        ? composerFullscreenTargetKey
+        : null,
+    );
   };
   const setComposerFullscreenStable = useStableCallback(setComposerFullscreen);
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
@@ -4351,8 +4358,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   const desktopToggleComposerFullscreenStable = useStableCallback(() => {
     if (!composerMounted || !composerRef.current) return false;
-    composerRef.current.toggleFullscreen();
-    return true;
+    return composerRef.current.toggleFullscreen();
   });
   const desktopToggleGoldStandardStable = useStableCallback(() => {
     if (!goldStandardEnabled) return false;
@@ -4374,7 +4380,7 @@ export default function ChatView(props: ChatViewProps) {
       toggleRightPanel: desktopToggleRightPanelStable,
       toggleThreadPanel: desktopToggleThreadPanelStable,
       toggleTerminal: desktopToggleTerminalStable,
-      ...(composerMounted
+      ...(composerMounted && !composerProjectSelectionRequired
         ? { toggleComposerFullscreen: desktopToggleComposerFullscreenStable }
         : {}),
       ...(goldStandardEnabled ? { toggleGoldStandard: desktopToggleGoldStandardStable } : {}),
@@ -4383,6 +4389,7 @@ export default function ChatView(props: ChatViewProps) {
     embedded,
     backgroundThread,
     composerMounted,
+    composerProjectSelectionRequired,
     goldStandardEnabled,
     desktopGetActiveThreadRefStable,
     desktopNavigateMessageStable,
@@ -5610,7 +5617,9 @@ export default function ChatView(props: ChatViewProps) {
                           </div>
                         </div>
                       </ComposerSurface.Shell>
-                      {isDraftHeroState && composerBannerItems.length > 0 ? (
+                      {isDraftHeroState &&
+                      !isComposerFullscreen &&
+                      composerBannerItems.length > 0 ? (
                         // Out of flow, like the headline, so a notice never moves the centered composer.
                         // Short windows keep the notice in flow so it can use the space above.
                         <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
@@ -5618,10 +5627,12 @@ export default function ChatView(props: ChatViewProps) {
                         </div>
                       ) : null}
                     </div>
-                    <div
-                      aria-hidden
-                      className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
-                    />
+                    {isComposerFullscreen ? null : (
+                      <div
+                        aria-hidden
+                        className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                      />
+                    )}
                   </div>
                 </div>
               </div>

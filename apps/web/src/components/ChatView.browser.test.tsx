@@ -2249,3 +2249,35 @@ it("expands the composer to full screen without remounting, enforces Escape prec
     expect(surface?.dataset.composerFullscreen).toBeUndefined();
   });
 });
+
+it("blocks entering full-screen composer via shortcut and command palette when project selection is required", async () => {
+  using _environment = installFakeEnvironment([]);
+  await page.viewport(1024, 760);
+  const draftId = DraftId.make("draft-no-project");
+  await using _app = await openApp(`/draft/${draftId}`, () => {
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(
+        scopeProjectRef(ENVIRONMENT_ID, ProjectId.make("unselected-project")),
+        draftId,
+      );
+  });
+
+  await expect.element(page.getByText("Choose a project above to start a thread")).toBeVisible();
+  const surface = document.querySelector<HTMLElement>('[data-chat-composer-main-surface="true"]');
+  expect(surface).not.toBeNull();
+  expect(document.querySelector('[data-testid="composer-fullscreen-toggle"]')).toBeNull();
+
+  // Pressing mod+alt+x must not open fullscreen or hide the project picker when editor is disabled.
+  const modKey = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? "Meta" : "Control";
+  await userEvent.keyboard(`{${modKey}>}{Alt>}x{/Alt}{/${modKey}}`);
+  expect(surface?.dataset.composerFullscreen).toBeUndefined();
+  await expect.element(page.getByText("Choose a project above to start a thread")).toBeVisible();
+
+  // Cmd+K Command Palette must also omit "Toggle full-screen composer" until a project is chosen.
+  await userEvent.keyboard(`{${modKey}>}k{/${modKey}}`);
+  const paletteInput = page.getByPlaceholder("Search commands, projects, and threads...");
+  await expect.element(paletteInput).toBeVisible();
+  await userEvent.type(paletteInput, "Toggle full-screen composer");
+  await expect.element(page.getByText("Toggle full-screen composer")).not.toBeInTheDocument();
+});

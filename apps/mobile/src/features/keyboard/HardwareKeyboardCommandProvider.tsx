@@ -123,7 +123,7 @@ export function HardwareKeyboardCommandProvider({
   );
   const enabledCommands = useMemo(() => {
     const commands = new Set<HardwareKeyboardCommand>(registeredCommands);
-    if (paletteOpen) {
+    if (paletteOpen || customSnoozeThread !== null || commands.has("paletteDismiss")) {
       commands.delete("exitFullscreenComposer");
     }
     commands.add("newTask");
@@ -143,7 +143,7 @@ export function HardwareKeyboardCommandProvider({
       if (pathname.split("/")[4] !== "terminal") commands.add("copyThreadReference");
     }
     return [...commands];
-  }, [activeThreadRef, paletteOpen, pathname, registeredCommands, navigation]);
+  }, [activeThreadRef, customSnoozeThread, paletteOpen, pathname, registeredCommands, navigation]);
 
   const onCommand = useCallback(
     (command: HardwareKeyboardCommand) => {

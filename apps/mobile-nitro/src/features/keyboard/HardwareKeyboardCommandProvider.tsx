@@ -39,6 +39,7 @@ import {
   dispatchHardwareKeyboardCommand,
   getHardwareKeyboardCommandRegistrationVersion,
   getRegisteredHardwareKeyboardCommands,
+  resolveHardwareEscapeCommandOverlap,
   subscribeToHardwareKeyboardCommandRegistrations,
   threadJumpHints,
   type HardwareKeyboardCommand,
@@ -96,7 +97,7 @@ export function HardwareKeyboardCommandProvider() {
 
   const enabledCommands = useMemo((): ReadonlyArray<HardwareKeyboardCommand> => {
     if (paletteOpen) return PALETTE_HARDWARE_COMMANDS;
-    const commands = new Set<HardwareKeyboardCommand>(getRegisteredHardwareKeyboardCommands());
+    const commands = resolveHardwareEscapeCommandOverlap(getRegisteredHardwareKeyboardCommands());
     commands.add("commandPalette");
     commands.add("newTask");
     // Gated natively behind UIApplication.shared.supportsMultipleScenes in HardwareKeyboardManager.swift

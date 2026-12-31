@@ -188,6 +188,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   moveWorkspace: "folder",
   toggleSidebar: "sidebar.left",
   toggleInspector: "sidebar.right",
+  toggleFullscreenComposer: "arrow.up.left.and.arrow.down.right",
   previousMessage: "chevron.up",
   nextMessage: "chevron.down",
   jumpToLastRead: "bookmark.fill",

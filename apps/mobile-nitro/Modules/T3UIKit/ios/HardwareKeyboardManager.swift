@@ -135,7 +135,9 @@ public final class T3HardwareKeyboardManager {
       "x",
       [.command, .alternate],
       "Toggle Full-Screen Composer")
-    add("exitFullscreenComposer", UIKeyCommand.inputEscape, [], "Exit Full-Screen Composer")
+    if !enabledCommands.contains("paletteDismiss") {
+      add("exitFullscreenComposer", UIKeyCommand.inputEscape, [], "Exit Full-Screen Composer")
+    }
     add("cycleHost", "h", [.command, .shift], "Next Machine")
     add("previousMessage", UIKeyCommand.inputUpArrow, .command, "Previous Message")
     add("nextMessage", UIKeyCommand.inputDownArrow, .command, "Next Message")
@@ -192,6 +194,13 @@ public final class T3HardwareKeyboardManager {
       activeTextInputHasNonEmptyText() {
       return false
     }
+    if id == "exitFullscreenComposer"
+      && (enabledCommands.contains("paletteDismiss")
+        || HybridT3UIKit.hasPresentedSheets
+        || keyWindow()?.rootViewController?.presentedViewController != nil)
+    {
+      return false
+    }
     if id == "commandPalette" || id == "paletteNext" || id == "palettePrevious"
       || id == "paletteSubmit" || id == "paletteDismiss" || id == "toggleFullscreenComposer"
       || id == "exitFullscreenComposer" || id == "jumpToLastRead"
@@ -217,12 +226,15 @@ public final class T3HardwareKeyboardManager {
     listener?.callAndForget(held ? "threadJumpHold" : "threadJumpRelease")
   }
 
-  private func activeFirstResponder() -> UIResponder? {
-    let window = UIApplication.shared.connectedScenes
+  private func keyWindow() -> UIWindow? {
+    UIApplication.shared.connectedScenes
       .compactMap { $0 as? UIWindowScene }
       .flatMap(\.windows)
       .first(where: \.isKeyWindow)
-    return window?.t3FirstResponder
+  }
+
+  private func activeFirstResponder() -> UIResponder? {
+    keyWindow()?.t3FirstResponder
   }
 
   private func activeTextInputHasNonEmptyText() -> Bool {

@@ -244,10 +244,23 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     listener.callAndForget(overlapDp)
   }
 
+  private fun lastContentChild(): View? {
+    for (i in childCount - 1 downTo 0) {
+      val child = getChildAt(i)
+      if (child === scrollToEndButton) continue
+      return child
+    }
+    return null
+  }
+
   private fun isRiding(child: View): Boolean {
     if (child === scrollToEndButton || child is HybridListView.ListViewShell) return false
     val childHeight = child.height.takeIf { it > 0 } ?: child.measuredHeight
-    return height > 0 && childHeight > 0 && childHeight < height - (48 * density).roundToInt()
+    if (height <= 0 || childHeight <= 0) return false
+    if (childHeight < height - (48 * density).roundToInt()) return true
+    // A full-screen composer is the last child and stays inset from the top bar and/or bottom
+    // safe area (unlike a full-bleed background hero container spanning 0..height).
+    return child === lastContentChild() && (child.top > 0 || child.bottom < height)
   }
 
   // The riding children lift together just far enough to keep the lowest 8 dp above the keyboard.
@@ -460,7 +473,9 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     val rise = -coveredPx * contentRise
     for (i in 0 until childCount) {
       val child = getChildAt(i)
-      if (child === scrollToEndButton || child is HybridListView.ListViewShell) continue
+      if (child === scrollToEndButton || child is HybridListView.ListViewShell || isRiding(child)) {
+        continue
+      }
       val childHeight = child.height.takeIf { it > 0 } ?: child.measuredHeight
       if (height > 0 && childHeight >= height - (48 * density).roundToInt()) {
         child.translationY = rise
