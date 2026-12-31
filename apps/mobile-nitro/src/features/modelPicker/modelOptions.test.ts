@@ -3,7 +3,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { buildModelOptions, findModelOption, groupByProvider } from "./modelOptions.ts";
 
@@ -36,6 +36,47 @@ describe("buildModelOptions", () => {
     const first = buildModelOptions(config, select("a"), null);
     expect(buildModelOptions(config, select("b"), null)).toBe(first);
     expect(keys(first)).toEqual(["codex:a", "codex:b"]);
+  });
+
+  it("drops a spent group's limit once its reset passes, without a new config", () => {
+    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+    vi.useFakeTimers({ now: Date.parse("2026-12-30T18:00:00.000Z") });
+    const instanceId = ProviderInstanceId.make("antigravity");
+    const driver = ProviderDriverKind.make("antigravity");
+    const config = {
+      providers: [
+        {
+          instanceId,
+          driver,
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [{ slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false }],
+          usageLimits: {
+            checkedAt: "2026-12-30T18:00:00.000Z",
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                familyId: "gemini",
+                label: "Session",
+                usedPercent: 100,
+                resetsAt: "2026-12-30T19:00:00.000Z",
+              },
+            ],
+          },
+        },
+      ],
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        modelRouting: { ...DEFAULT_SERVER_SETTINGS.modelRouting, enabled: true },
+        providerInstances: { [instanceId]: { driver, enabled: true } },
+      },
+    } as unknown as ServerConfig;
+    const limit = () => buildModelOptions(config, null, null)[0]?.groupLimit;
+    expect(limit()?.nextAvailableAtMs).toBe(Date.parse("2026-12-30T19:00:00.000Z"));
+    vi.setSystemTime(Date.parse("2026-12-30T19:00:00.000Z"));
+    expect(limit()).toBeUndefined();
   });
 
   it("keeps a selected hidden model listed", () => {

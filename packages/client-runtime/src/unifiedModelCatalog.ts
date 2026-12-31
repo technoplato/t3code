@@ -22,6 +22,7 @@ import {
 } from "@t3tools/contracts/settings";
 import {
   evaluateRoutingQuota,
+  groupHeaderMeasuresModel,
   isCreditLaneReady,
   isCustomHostedProviderInstance,
   isInstanceExcludedFromRouting,
@@ -202,9 +203,15 @@ export function isPooledRoutingInstance(input: {
 function groupLimit(
   models: ReadonlyArray<UnifiedModelEntry>,
   quota: PooledModelQuotaSummary,
+  providers: ReadonlyArray<ServerProvider>,
 ): UnifiedGroupLimit | null {
-  if (!models.every((entry) => entry.allExhausted)) return null;
-  const resets = models.flatMap((entry) => entry.nextResetAtMs ?? []);
+  // The header's percentage leaves out models with quota of their own, such as GPT-OSS on Google.
+  const measured = models.filter((entry) =>
+    providers.some((provider) => groupHeaderMeasuresModel(provider, entry.slug)),
+  );
+  const judged = measured.length > 0 ? measured : models;
+  if (!judged.every((entry) => entry.allExhausted)) return null;
+  const resets = judged.flatMap((entry) => entry.nextResetAtMs ?? []);
   return {
     nextAvailableAtMs: resets.length > 0 ? Math.min(...resets) : null,
     weeklyPercentLeft:
@@ -564,7 +571,7 @@ export function buildUnifiedModelCatalog(input: {
         capacityPercent: groupQuota.capacityPercent,
         nextResetAtMs: groupQuota.nextResetAtMs,
         nextResetRestoresPercent: groupQuota.nextResetRestoresPercent,
-        limit: groupLimit(groupModels, groupQuota),
+        limit: groupLimit(groupModels, groupQuota, driverProviders),
         models: groupModels,
       });
     }
@@ -659,7 +666,7 @@ export function buildUnifiedModelCatalog(input: {
         capacityPercent: standaloneQuota.capacityPercent,
         nextResetAtMs: standaloneQuota.nextResetAtMs,
         nextResetRestoresPercent: standaloneQuota.nextResetRestoresPercent,
-        limit: groupLimit(groupModels, standaloneQuota),
+        limit: groupLimit(groupModels, standaloneQuota, [provider]),
         models: groupModels,
       });
     }

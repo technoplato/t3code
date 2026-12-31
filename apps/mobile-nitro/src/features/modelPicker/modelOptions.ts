@@ -122,18 +122,26 @@ export function buildModelOptions(
     current?.instanceId ?? null,
     projectId,
   ]);
-  let options = byArguments.get(key);
-  if (!options) {
-    options = computeModelOptions(config, current, projectId);
-    byArguments.set(key, options);
-  }
+  const nowMs = Date.now();
+  const cached = byArguments.get(key);
+  if (cached && nowMs < cached.staleAtMs) return cached.options;
+  const options = computeModelOptions(config, current, projectId);
+  const staleAtMs = options.reduce((earliest, option) => {
+    const resetMs = option.groupLimit?.nextAvailableAtMs ?? null;
+    return resetMs !== null && resetMs > nowMs ? Math.min(earliest, resetMs) : earliest;
+  }, Number.POSITIVE_INFINITY);
+  byArguments.set(key, { options, staleAtMs });
   return options;
 }
 
-// A config is replaced, never changed, when the server pushes one. The composer, its menus and
+// A config is replaced, never changed, when the server pushes one, but a spent group's limit ends
+// with the clock alone. The composer, its menus and
 // the picker each rebuild options on every render for every model offered, hundreds with some
 // providers.
-const modelOptionsCache = new WeakMap<ServerConfig, Map<string, ReadonlyArray<ModelOption>>>();
+const modelOptionsCache = new WeakMap<
+  ServerConfig,
+  Map<string, { readonly options: ReadonlyArray<ModelOption>; readonly staleAtMs: number }>
+>();
 
 /** The selection changes the list only when it keeps a hidden model listed. */
 function hiddenSelection(config: ServerConfig, current: ModelSelection | null) {

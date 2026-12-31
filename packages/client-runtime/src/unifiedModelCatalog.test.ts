@@ -323,6 +323,41 @@ describe("buildUnifiedModelCatalog", () => {
       nextAvailableAtMs: cooledNeon.nextResetAtMs,
       weeklyPercentLeft: 95,
     });
+    // A model with quota of its own does not make the Gemini percentage usable.
+    const gptOss = {
+      slug: "gpt-oss-120b-medium",
+      name: "GPT-OSS 120B",
+      isCustom: false,
+      capabilities: null,
+    };
+    const withGptOss = (login: ServerProvider): ServerProvider => ({
+      ...login,
+      ...(login.models.length > 0 ? { models: [...login.models, gptOss] } : {}),
+      usageLimits: {
+        ...login.usageLimits!,
+        windows: [
+          ...login.usageLimits!.windows,
+          {
+            id: "3p-weekly",
+            kind: "weekly",
+            familyId: "3p",
+            label: "Claude and GPT weekly",
+            usedPercent: 0,
+          },
+        ],
+      },
+    });
+    const allModels = buildUnifiedModelCatalog({
+      providers: [withGptOss(agyExhausted), withGptOss(fiveHourCooledSl)],
+      settings: {
+        ...settings,
+        modelRouting: { ...settings.modelRouting, curatedModelsOnly: false },
+      },
+      projectId: null,
+      nowMs,
+    }).groups.find((g) => g.driverKind === ANTIGRAVITY)!;
+    expect(allModels.models.find((m) => m.slug === gptOss.slug)?.allExhausted).toBe(false);
+    expect(allModels.limit).toEqual(cooledGoogle.limit);
     expect(formatPoolLimit(cooledGoogle.limit!, nowMs)).toEqual({
       short: "Reset 2h",
       full: "All pooled accounts are exhausted. Next reset in 2h. 95% of the weekly limit is left.",
