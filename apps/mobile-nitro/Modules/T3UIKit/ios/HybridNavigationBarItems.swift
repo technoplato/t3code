@@ -1011,13 +1011,12 @@ final class NavigationBarItemsView: UIView, UISearchResultsUpdating, UISearchCon
     for entry in unprefixed {
       if entry.id.hasPrefix(overflowMenuPrefix) {
         let payload = String(entry.id.dropFirst(overflowMenuPrefix.count))
-        if let colonIndex = payload.firstIndex(of: ":") {
-          let header = String(payload[..<colonIndex])
-          let rawId = String(payload[payload.index(after: colonIndex)...])
-          let parts = header.split(separator: "\u{1F}", omittingEmptySubsequences: false)
-          let groupKey = parts.first.map(String.init) ?? header
-          let groupTitle = parts.count > 1 ? String(parts[1]) : groupKey
-          let groupIcon = parts.count > 2 ? String(parts[2]) : ""
+        let parts = payload.split(separator: "\u{1F}", maxSplits: 3, omittingEmptySubsequences: false)
+        if parts.count == 4 {
+          let groupKey = String(parts[0])
+          let groupTitle = String(parts[1])
+          let groupIcon = String(parts[2])
+          let rawId = String(parts[3])
           let action = menuAction(for: entry, emittedId: rawId)
           if let existingIndex = groupedIndexByKey[groupKey] {
             groupedMenus[existingIndex].items.append(action)
@@ -1384,14 +1383,9 @@ private final class TitleMenuView: UIView {
       heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
     ])
 
-    let baseTitleFont = UIFont.systemFont(ofSize: 17, weight: .semibold)
-    titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
-      for: baseTitleFont,
-      maximumPointSize: 22)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
     titleLabel.lineBreakMode = .byTruncatingTail
-    titleLabel.numberOfLines = 2
     titleLabel.adjustsFontSizeToFitWidth = true
     titleLabel.minimumScaleFactor = 0.82
     titleLabel.allowsDefaultTighteningForTruncation = true
@@ -1405,10 +1399,6 @@ private final class TitleMenuView: UIView {
     chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
     chevronView.setContentHuggingPriority(.required, for: .horizontal)
 
-    let baseSubtitleFont = UIFont.systemFont(ofSize: 12, weight: .regular)
-    subtitleLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
-      for: baseSubtitleFont,
-      maximumPointSize: 15)
     subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = .secondaryLabel
     subtitleLabel.lineBreakMode = .byTruncatingTail
@@ -1435,6 +1425,8 @@ private final class TitleMenuView: UIView {
 
     NSLayoutConstraint.activate([
       vstack.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+      vstack.topAnchor.constraint(greaterThanOrEqualTo: button.topAnchor),
+      vstack.bottomAnchor.constraint(lessThanOrEqualTo: button.bottomAnchor),
     ])
     leadingConstraints = [
       vstack.leadingAnchor.constraint(equalTo: button.leadingAnchor),
@@ -1450,9 +1442,11 @@ private final class TitleMenuView: UIView {
     setContentHuggingPriority(.defaultHigh, for: .horizontal)
     setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+    syncSubtitleAndLines()
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
       (view: TitleMenuView, _) in
       view.syncSubtitleAndLines()
+      view.invalidateIntrinsicContentSize()
     }
   }
 
@@ -1485,16 +1479,37 @@ private final class TitleMenuView: UIView {
   }
 
   private func syncSubtitleAndLines() {
-    let hideSubtitle =
-      subtitleText.isEmpty || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    let isAccessibility = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    let hideSubtitle = subtitleText.isEmpty || isAccessibility
     subtitleLabel.isHidden = hideSubtitle
-    titleLabel.numberOfLines = hideSubtitle ? 2 : 1
+    if isAccessibility {
+      // Keep a crisp 1-line headline (<= 21pt) inside the 44pt bar; tapping shows full UIMenu.title.
+      titleLabel.numberOfLines = 1
+      titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
+        for: .systemFont(ofSize: 17, weight: .semibold),
+        maximumPointSize: 21)
+    } else if hideSubtitle {
+      // 2 wrapped lines at <= 17pt (~20.3pt x 2 = 40.6pt) fit cleanly inside 44pt without clipping.
+      titleLabel.numberOfLines = 2
+      titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
+        for: .systemFont(ofSize: 16, weight: .semibold),
+        maximumPointSize: 17)
+    } else {
+      // 1-line title (<= 19pt, ~22.7pt) + 1-line subtitle (<= 13pt, ~15.5pt) = ~38.2pt <= 44pt.
+      titleLabel.numberOfLines = 1
+      titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
+        for: .systemFont(ofSize: 17, weight: .semibold),
+        maximumPointSize: 19)
+      subtitleLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+        for: .systemFont(ofSize: 12, weight: .regular),
+        maximumPointSize: 13)
+    }
     setNeedsLayout()
   }
 
   override var intrinsicContentSize: CGSize {
     let fitted = vstack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-    return CGSize(width: ceil(fitted.width), height: max(44, ceil(fitted.height)))
+    return CGSize(width: ceil(fitted.width), height: 44)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

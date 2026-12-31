@@ -153,6 +153,17 @@ private constructor(
     applyToToolbar()
   }
 
+  private val toolbarLayoutListener =
+    View.OnLayoutChangeListener { view, left, _, right, _, oldLeft, _, oldRight, _ ->
+      if (right - left != oldRight - oldLeft) {
+        view.post {
+          if (configuredToolbar === view) {
+            applyToToolbar()
+          }
+        }
+      }
+    }
+
   private val titleGuardListener = ViewTreeObserver.OnPreDrawListener {
     val shown = isHostFragmentVisible()
     if (shown && !wasShown) {
@@ -192,6 +203,7 @@ private constructor(
   }
 
   override fun onActivityAttached(activity: FragmentActivity) {
+    configuredToolbar?.removeOnLayoutChangeListener(toolbarLayoutListener)
     configuredToolbar = null
     lastSignature = null
     lastTitleSignature = null
@@ -202,6 +214,7 @@ private constructor(
   }
 
   override fun onActivityDetached() {
+    configuredToolbar?.removeOnLayoutChangeListener(toolbarLayoutListener)
     configuredToolbar = null
     lastSignature = null
     lastTitleSignature = null
@@ -407,6 +420,14 @@ private constructor(
     val fontScale = context.resources.configuration.fontScale.coerceAtLeast(1f)
     val subtitle = if (fontScale >= 1.6f) null else leadingSubtitle
     val showSubtitle = !subtitle.isNullOrEmpty()
+    val allowTwoLines = !showSubtitle && fontScale < 1.3f
+    // Cap scaled typography in dp so 2-line and 1-line+subtitle layouts never clip inside the fixed 56dp Toolbar.
+    val titleSizeDp = when {
+      allowTwoLines -> minOf(16f * fontScale, 17.5f)
+      !showSubtitle -> minOf(19f * fontScale, 24f)
+      else -> minOf(19f * fontScale, 20f)
+    }
+    val subtitleSizeDp = minOf(13f * fontScale, 13f)
     val row = LinearLayout(context).apply {
       tag = CUSTOM_TITLE_TAG
       orientation = LinearLayout.HORIZONTAL
@@ -426,16 +447,20 @@ private constructor(
     val text = TextView(context).apply {
       this.text = label
       setTextColor(palette.headerFg)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, if (fontScale > 1.3f) 17f else 19f)
+      setTextSize(TypedValue.COMPLEX_UNIT_DIP, titleSizeDp)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
       letterSpacing = -0.02f
-      maxLines = if (showSubtitle) 1 else 2
+      maxLines = if (allowTwoLines) 2 else 1
       ellipsize = TextUtils.TruncateAt.END
     }
     if (leadingSubtitle == null) {
       row.addView(
         text,
-        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        LinearLayout.LayoutParams(
+          ViewGroup.LayoutParams.WRAP_CONTENT,
+          ViewGroup.LayoutParams.WRAP_CONTENT,
+          1f,
+        ),
       )
     } else {
       text.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
@@ -447,7 +472,7 @@ private constructor(
           TextView(context).apply {
             this.text = subtitle
             setTextColor(palette.headerMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, subtitleSizeDp)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
           },
@@ -455,7 +480,11 @@ private constructor(
       }
       row.addView(
         titles,
-        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        LinearLayout.LayoutParams(
+          ViewGroup.LayoutParams.WRAP_CONTENT,
+          ViewGroup.LayoutParams.WRAP_CONTENT,
+          1f,
+        ),
       )
     }
     val chevronId = context.resources.getIdentifier("ic_t3_chevron_down", "drawable", context.packageName)
@@ -551,6 +580,7 @@ private constructor(
   private fun clearToolbar() {
     buttonMenu?.dismiss()
     val toolbar = configuredToolbar ?: return
+    toolbar.removeOnLayoutChangeListener(toolbarLayoutListener)
     configuredToolbar = null
     lastSignature = null
     lastTitleSignature = null
@@ -575,14 +605,21 @@ private constructor(
     if (configuredToolbar != null && configuredToolbar !== toolbar) {
       clearToolbar()
     }
+    if (configuredToolbar !== toolbar) {
+      toolbar.addOnLayoutChangeListener(toolbarLayoutListener)
+    }
     configuredToolbar = toolbar
     wasShown = true
     activeOwnerByToolbar[toolbar] = this
-    val palette = AndroidNavigationChrome.paletteFor(toolbar.context)
+    val context = toolbar.context
+    val palette = AndroidNavigationChrome.paletteFor(context)
+    val rawFontScale = context.resources.configuration.fontScale.coerceAtLeast(1f)
+    val fontScaleKey = (rawFontScale * 100f).roundToInt()
 
     val titleSig = buildString {
       append(palette.headerBg).append('|').append(palette.headerFg).append('|')
       append(palette.headerMuted).append('|').append(palette.subtleBg).append('|')
+      append(fontScaleKey).append('|')
       append(statusTitle ?: "").append('|').append(statusProgress).append('|')
       append(leadingTitleBrand).append('|').append(leadingTitle ?: "").append('|')
       append(leadingSubtitle ?: "").append('|')
@@ -598,7 +635,7 @@ private constructor(
           toolbar.title = ""
           toolbar.subtitle = null
           toolbar.addView(
-            buildStatusTitleView(toolbar.context, palette, status, statusProgress),
+            buildStatusTitleView(context, palette, status, statusProgress),
             Toolbar.LayoutParams(
               ViewGroup.LayoutParams.WRAP_CONTENT,
               ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -610,7 +647,7 @@ private constructor(
           toolbar.title = ""
           toolbar.subtitle = null
           toolbar.addView(
-            buildBrandTitleView(toolbar.context, palette),
+            buildBrandTitleView(context, palette),
             Toolbar.LayoutParams(
               ViewGroup.LayoutParams.WRAP_CONTENT,
               ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -622,9 +659,9 @@ private constructor(
           toolbar.title = ""
           toolbar.subtitle = null
           toolbar.addView(
-            buildTitleDropdownView(toolbar.context, palette, leadingTitle ?: ""),
+            buildTitleDropdownView(context, palette, leadingTitle ?: ""),
             Toolbar.LayoutParams(
-              ViewGroup.LayoutParams.MATCH_PARENT,
+              ViewGroup.LayoutParams.WRAP_CONTENT,
               ViewGroup.LayoutParams.WRAP_CONTENT,
               Gravity.CENTER_VERTICAL or Gravity.START,
             ),
@@ -640,10 +677,20 @@ private constructor(
     }
     styleToolbar(toolbar, palette)
 
+    val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+    val toolbarDp =
+      (if (toolbar.width > 0) toolbar.width else context.resources.displayMetrics.widthPixels) / density
+    val fontScale = rawFontScale.coerceIn(1f, 1.5f)
+    val leadingNavDp = if (toolbar.navigationIcon != null) 48f else 0f
+    val hasTitleText = !leadingTitle.isNullOrEmpty() || !statusTitle.isNullOrEmpty()
+
     val iconTint = palette.headerFg
     val filterCustomized = isFilterCustomized()
     val signature = buildString {
       append(iconTint).append('|').append(palette.headerBg).append('|')
+      append(toolbarDp.roundToInt()).append('|').append((fontScale * 100f).roundToInt()).append('|')
+      append(leadingNavDp.roundToInt()).append('|').append(hasTitleText).append('|')
+      append(menuTitle ?: "").append('|')
       append(searchPlaceholder ?: "").append('|')
       append(filterCustomized).append('|')
       filters.forEach { append(it.id).append(':').append(it.on).append(',') }
@@ -664,7 +711,6 @@ private constructor(
     menu.clear()
 
     // Claude's header: every action in one split button, search first and the overflow last.
-    val context = toolbar.context
     val group = SplitButtonGroup(context, palette)
     val searchText = searchPlaceholder
     if (searchText != null) {
@@ -672,22 +718,18 @@ private constructor(
         group.addIcon(icon, searchText) { segment -> openSearch(toolbar, segment, palette) }
       }
     }
-    val (closing, allLeading) = actions.partition { it.id == "inspector-close" || it.id == "__inspector_close__" }
+    val (closing, allLeading) = actions.partition {
+      it.id == "__confirm__" || it.id == "inspector-close" || it.id == "__inspector_close__"
+    }
     // A button menu's rows open from its own button, not the overflow.
     val baseOverflow = menuItems.filter { !it.id.startsWith(BUTTON_MENU_PREFIX) }
 
     // Enforce native Android title width budget (>= 176dp) even before JS resize notifications arrive,
     // folding excess SplitButtonGroup actions into the single overflow menu button.
-    val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
-    val toolbarDp =
-      (if (toolbar.width > 0) toolbar.width else context.resources.displayMetrics.widthPixels) / density
-    val fontScale = context.resources.configuration.fontScale.coerceIn(1f, 1.5f)
     val reservedSlots =
       (if (searchText != null) 1 else 0) +
         (if (filters.isNotEmpty()) 1 else 0) +
         closing.size
-    val leadingNavDp = if (toolbar.navigationIcon != null) 48f else 0f
-    val hasTitleText = !leadingTitle.isNullOrEmpty() || !statusTitle.isNullOrEmpty()
     val minTitleDp = if (hasTitleText) 176f * fontScale else 0f
     val availableSlots = ((toolbarDp - 28f - leadingNavDp - minTitleDp) / 48f).toInt() - reservedSlots
     val needsOverflowSlot = baseOverflow.isNotEmpty() || (allLeading.size > availableSlots && allLeading.size > 1)

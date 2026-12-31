@@ -86,6 +86,7 @@ function header(title: string) {
 
 function ResponsiveHeaderHarness(props: {
   readonly title: string;
+  readonly isServerThread?: boolean;
   readonly headerPaddingLeftPx?: number;
   readonly headerPaddingRightPx?: number;
   readonly containerWidthPx?: number;
@@ -138,7 +139,7 @@ function ResponsiveHeaderHarness(props: {
           activeThreadEnvironmentId={EnvironmentId.make("environment")}
           activeThreadId={ThreadId.make("thread")}
           activeThreadTitle={props.title}
-          isServerThread
+          isServerThread={props.isServerThread ?? true}
           activeProject={SAMPLE_PROJECT}
           originTitle={null}
           originDescription={null}
@@ -345,6 +346,8 @@ it("keeps captain/thread titles wide and readable at 320px, 400px macOS inset, 5
 
     await page.getByRole("menuitemcheckbox", { name: /Thread details/ }).click();
     expect(onToggleThreadPanel).toHaveBeenCalledTimes(1);
+    // Unchecking an already-open panel restores keyboard focus to the More actions trigger.
+    await expect.element(macScreen.getByRole("button", { name: "More actions" })).toHaveFocus();
 
     await macScreen.getByRole("button", { name: "More actions" }).click();
     await page.getByRole("menuitemcheckbox", { name: /Terminal/ }).click();
@@ -434,6 +437,25 @@ it("keeps captain/thread titles wide and readable at 320px, 400px macOS inset, 5
     expect(compactTitleRect.width).toBeGreaterThanOrEqual(180);
     expect(compactTitleRect.right).toBeLessThanOrEqual(compactOverflowRect.left);
     expect(compactOverflowRect.right).toBeLessThanOrEqual(compactThreadDetailsRect.left);
+  }
+
+  // 3b. 520x700 compact draft thread: renders History directly instead of wrapping a lone item in More actions
+  {
+    await page.viewport(520, 700);
+    await using draftCompactScreen = await render(
+      <ResponsiveHeaderHarness
+        title="New thread"
+        isServerThread={false}
+        headerPaddingLeftPx={56}
+        headerPaddingRightPx={12}
+        panelControls={basePanelControls}
+      />,
+    );
+    await expect
+      .element(draftCompactScreen.container.querySelector<HTMLElement>("[data-chat-header-tier]")!)
+      .toHaveAttribute("data-chat-header-tier", "compact");
+    expect(draftCompactScreen.container.querySelector("[data-chat-header-overflow]")).toBeNull();
+    await expect.element(draftCompactScreen.getByRole("button", { name: /History/ })).toBeVisible();
   }
 
   // 4. 360px split-pane chat column inside a wide 1024x700 viewport (proves container width, not window.innerWidth)

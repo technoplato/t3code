@@ -307,6 +307,26 @@ describe("resolveHeaderTrailingSlots / partitionHeaderTrailingItems", () => {
     });
     expect(single.showOverflowButton).toBe(false);
     expect(single.directOverflowableCount).toBe(1);
+
+    // 2 pinned items with slotsAtMinTitle == 1 and slotsAtPinnedFloor == 2 must stay direct
+    // instead of rendering [pinned0, ...] with a single pinned item wrapped in the ellipsis menu.
+    const twoPinned = resolveHeaderTrailingSlots({
+      barWidth: 375,
+      chromeOverheadWidth: IOS_HEADER_SLOT_METRICS.chromeOverheadWidth,
+      leadingWidth: IOS_HEADER_SLOT_METRICS.leadingSlotWidth,
+      minTitleWidth: IOS_HEADER_SLOT_METRICS.minTitleWidth,
+      minPinnedTitleWidth: IOS_HEADER_SLOT_METRICS.minPinnedTitleWidth,
+      trailingSlotWidth: IOS_HEADER_SLOT_METRICS.trailingSlotWidth,
+      reservedTrailingCount: 0,
+      hasTitle: true,
+      pinnedCount: 2,
+      overflowableCount: 0,
+      explicitOverflowCount: 0,
+      forceOverflowAll: false,
+    });
+    expect(twoPinned.showOverflowButton).toBe(false);
+    expect(twoPinned.directPinnedCount).toBe(2);
+    expect(twoPinned.directOverflowableCount).toBe(0);
   });
 
   it("computes preferred header title width clamped cleanly", () => {

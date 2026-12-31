@@ -511,6 +511,10 @@ export const ChatHeader = memo(function ChatHeader({
     >
       {activeThreadTitle}
     </span>
+  ) : layoutPlan.projectPlacement === "subtitle" ? (
+    <span data-slot="workspace-breadcrumb-text" className="block min-w-0 truncate leading-tight">
+      {activeThreadTitle}
+    </span>
   ) : (
     <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
   );
@@ -570,6 +574,13 @@ export const ChatHeader = memo(function ChatHeader({
 
   const showCollapsedPanelControls =
     layoutPlan.collapsePanelControls && panelControls !== undefined;
+  const hasNarrowMenuContext =
+    layoutPlan.projectPlacement === "menu" &&
+    (Boolean(activeProjectName) || originTitle !== null || Boolean(activeThreadLinkOrigin));
+  // Avoid wrapping a lone History button in `More actions` for draft threads at compact widths.
+  const showOverflowMenu =
+    layoutPlan.collapseThreadTools &&
+    (isServerThread || showCollapsedPanelControls || hasNarrowMenuContext);
   const hasActiveCollapsedControl =
     (isServerThread && activeGuestShare !== null) ||
     (showCollapsedPanelControls &&
@@ -839,10 +850,10 @@ export const ChatHeader = memo(function ChatHeader({
         owner="chat-header"
         align="end"
         onBackdrop={false}
-        showTrigger={!layoutPlan.collapseThreadTools}
+        showTrigger={!showOverflowMenu}
       />
 
-      {layoutPlan.collapseThreadTools ? (
+      {showOverflowMenu ? (
         <Menu>
           <SharedTooltipTrigger
             side="bottom"
@@ -963,7 +974,7 @@ export const ChatHeader = memo(function ChatHeader({
                     closeOnClick
                     indicatorPlacement="end"
                     onCheckedChange={() => {
-                      suppressMenuFinalFocusRef.current = true;
+                      if (!panelControls.threadPanelOpen) suppressMenuFinalFocusRef.current = true;
                       panelControls.onToggleThreadPanel();
                     }}
                   >
@@ -985,7 +996,7 @@ export const ChatHeader = memo(function ChatHeader({
                     disabled={!panelControls.terminalAvailable}
                     indicatorPlacement="end"
                     onCheckedChange={() => {
-                      suppressMenuFinalFocusRef.current = true;
+                      if (!panelControls.terminalOpen) suppressMenuFinalFocusRef.current = true;
                       panelControls.onToggleTerminal();
                     }}
                   >
@@ -1005,7 +1016,7 @@ export const ChatHeader = memo(function ChatHeader({
                     disabled={!panelControls.rightPanelAvailable}
                     indicatorPlacement="end"
                     onCheckedChange={() => {
-                      suppressMenuFinalFocusRef.current = true;
+                      if (!panelControls.rightPanelOpen) suppressMenuFinalFocusRef.current = true;
                       panelControls.onToggleRightPanel();
                     }}
                   >

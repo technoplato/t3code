@@ -50,8 +50,38 @@ describe("planNitroNavigationBarTrailing", () => {
     expect(result.effectiveMenuItems.map((item) => item.id)).toEqual([
       `${OVERFLOW_ACTION_PREFIX}browser`,
       `${OVERFLOW_ACTION_PREFIX}files`,
-      `${OVERFLOW_MENU_PREFIX}git\x1FGit controls\x1Fpoint.topleft.down.curvedto.point.bottomright.up:git-review`,
-      `${OVERFLOW_MENU_PREFIX}terminal\x1FTerminal\x1Fterminal:terminal-new`,
+      `${OVERFLOW_MENU_PREFIX}git\x1FGit controls\x1Fpoint.topleft.down.curvedto.point.bottomright.up\x1Fgit-review`,
+      `${OVERFLOW_MENU_PREFIX}terminal\x1FTerminal\x1Fterminal\x1Fterminal-new`,
+    ]);
+  });
+
+  it("encodes iOS folded submenu metadata with \\x1F even when titles or item ids contain colons", () => {
+    const noop = vi.fn();
+    const result = planNitroNavigationBarTrailing({
+      os: "ios",
+      barWidth: 390,
+      leadingCount: 1,
+      reservedTrailingCount: 0,
+      hasTitle: true,
+      forceOverflowAll: false,
+      fontScale: 1,
+      actions: [{ id: "files", title: "Files", systemImage: "folder" }],
+      menus: [
+        {
+          id: "git",
+          title: "Git: main",
+          icon: "arrow.triangle.branch",
+          items: [{ id: "git:review:all", title: "Review: all", icon: "doc.text", onPress: noop }],
+        },
+      ],
+      menusFirst: false,
+      androidMenuButtons: false,
+      moreActionsTitle: "More actions",
+    });
+
+    expect(result.effectiveMenuItems.map((item) => item.id)).toEqual([
+      `${OVERFLOW_ACTION_PREFIX}files`,
+      `${OVERFLOW_MENU_PREFIX}git\x1FGit: main\x1Farrow.triangle.branch\x1Fgit:review:all`,
     ]);
   });
 

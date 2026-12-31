@@ -252,6 +252,15 @@ export function resolveHeaderTrailingSlots(
   // Ultra-narrow bars (e.g. 320pt iPad Slide Over, 2 leading buttons, or large Dynamic Type):
   // fold pinned secondary actions into the single overflow button so the title stays readable.
   if (maxDirectPinned < pinnedCount) {
+    // Never wrap a single non-explicit item inside an ellipsis menu (saves zero slots).
+    if (explicitOverflowCount === 0 && pinnedCount - maxDirectPinned + overflowableCount <= 1) {
+      return {
+        directPinnedCount: pinnedCount,
+        directOverflowableCount: overflowableCount,
+        showOverflowButton: false,
+        availableSlots: Math.max(pinnedCount + overflowableCount, slotsAtPinnedFloor),
+      };
+    }
     return {
       directPinnedCount: maxDirectPinned,
       directOverflowableCount: 0,

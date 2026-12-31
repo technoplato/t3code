@@ -751,15 +751,9 @@ final class T3HeaderTitleMenuView: ExpoView {
     button.accessibilityTraits = [.button, .header]
     addSubview(button)
 
-    let baseTitleFont = UIFont.systemFont(ofSize: 17, weight: .semibold)
-    titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
-      for: baseTitleFont,
-      maximumPointSize: 22
-    )
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
     titleLabel.lineBreakMode = .byTruncatingTail
-    titleLabel.numberOfLines = 2
     titleLabel.adjustsFontSizeToFitWidth = true
     titleLabel.minimumScaleFactor = 0.82
     titleLabel.allowsDefaultTighteningForTruncation = true
@@ -773,11 +767,6 @@ final class T3HeaderTitleMenuView: ExpoView {
     chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
     chevronView.setContentHuggingPriority(.required, for: .horizontal)
 
-    let baseSubtitleFont = UIFont.systemFont(ofSize: 12, weight: .regular)
-    subtitleLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
-      for: baseSubtitleFont,
-      maximumPointSize: 15
-    )
     subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = .secondaryLabel
     subtitleLabel.lineBreakMode = .byTruncatingTail
@@ -809,6 +798,8 @@ final class T3HeaderTitleMenuView: ExpoView {
 
     NSLayoutConstraint.activate([
       vstack.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+      vstack.topAnchor.constraint(greaterThanOrEqualTo: button.topAnchor),
+      vstack.bottomAnchor.constraint(lessThanOrEqualTo: button.bottomAnchor),
     ])
     leadingConstraints = [
       vstack.leadingAnchor.constraint(equalTo: button.leadingAnchor),
@@ -820,6 +811,7 @@ final class T3HeaderTitleMenuView: ExpoView {
       vstack.trailingAnchor.constraint(lessThanOrEqualTo: button.trailingAnchor),
     ]
     NSLayoutConstraint.activate(leadingConstraints)
+    syncSubtitleAndLines()
   }
 
   deinit {
@@ -898,10 +890,36 @@ final class T3HeaderTitleMenuView: ExpoView {
   }
 
   private func syncSubtitleAndLines() {
-    let hideSubtitle =
-      subtitleText.isEmpty || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    let isAccessibility = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    let hideSubtitle = subtitleText.isEmpty || isAccessibility
     subtitleLabel.isHidden = hideSubtitle
-    titleLabel.numberOfLines = hideSubtitle ? 2 : 1
+    if isAccessibility {
+      // At accessibility Dynamic Type, keep a crisp 1-line headline (<= 21pt) inside the 44pt bar;
+      // tapping the title always displays the full untruncated title in UIMenu.title.
+      titleLabel.numberOfLines = 1
+      titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
+        for: .systemFont(ofSize: 17, weight: .semibold),
+        maximumPointSize: 21
+      )
+    } else if hideSubtitle {
+      // 2 wrapped lines at <= 17pt (~20.3pt x 2 = 40.6pt) fit cleanly inside 44pt without clipping.
+      titleLabel.numberOfLines = 2
+      titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
+        for: .systemFont(ofSize: 16, weight: .semibold),
+        maximumPointSize: 17
+      )
+    } else {
+      // 1-line title (<= 19pt, ~22.7pt) + 1-line subtitle (<= 13pt, ~15.5pt) = ~38.2pt <= 44pt.
+      titleLabel.numberOfLines = 1
+      titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
+        for: .systemFont(ofSize: 17, weight: .semibold),
+        maximumPointSize: 19
+      )
+      subtitleLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+        for: .systemFont(ofSize: 12, weight: .regular),
+        maximumPointSize: 13
+      )
+    }
     button.setNeedsLayout()
   }
 

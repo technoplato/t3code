@@ -143,7 +143,7 @@ export function planNitroNavigationBarTrailing(input: {
       toNativeMenuItem(
         item,
         input.os === "ios"
-          ? `${OVERFLOW_MENU_PREFIX}${entry.id}\x1F${entry.title}\x1F${entry.icon}:${item.id}`
+          ? `${OVERFLOW_MENU_PREFIX}${entry.id}\x1F${entry.title}\x1F${entry.icon}\x1F${item.id}`
           : item.id,
       ),
     ),
