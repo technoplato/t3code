@@ -418,6 +418,11 @@ permissions:
 publicHoistPattern:
   - "@cursor/sdk-*"
 
+# macOS: by default pnpm copies each package with one clone call for its whole folder, and APFS lets no other
+# program on the disk save a file until that call returns: 1 to 2 s for the 36,000-file icon and AWS packages.
+# With this folder inside the project pnpm copies file by file instead. The shared store itself stays off.
+globalVirtualStoreDir: node_modules/.pnpm
+
 minimumReleaseAgeExclude:
   - "@legendapp/list@3.9.0"
   - "@effect/tsgo-darwin-arm64@0.80.0"
