@@ -419,6 +419,10 @@ interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly lastDetachedThreadId?: ThreadId;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
+  /** Native thread IDs retained by this live runtime per app thread even after a failed turn clears loaded keys. */
+  readonly activeNativeThreadIdsByThread: ReadonlyMap<ThreadId, ReadonlySet<string>>;
+  /** Ref-counted native thread IDs currently inside in-flight resumeThread/forkThread calls. */
+  readonly loadingNativeThreadCounts: ReadonlyMap<string, number>;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
   readonly supportsMultipleProviderThreads: boolean;
@@ -445,6 +449,13 @@ interface LiveSessionEntry {
   readonly internetAddressByThread: Map<ThreadId, string | undefined>;
   /** Scopes of the starts and rollbacks using this session, which do not count as busy turns. */
   readonly openScopes: Set<Scope.Scope>;
+}
+
+interface OpeningSessionEntry {
+  readonly providerSessionId: ProviderSessionId;
+  readonly driver: ProviderDriverKind;
+  readonly instanceId: ProviderInstanceId;
+  readonly nativeThreadIds: ReadonlySet<string>;
 }
 
 interface IdleThreadUnload {
@@ -542,6 +553,57 @@ function isLoadKeyFor(
     (JSON.parse(loadKey) as { providerThread: string }).providerThread ===
       providerThreadRuntimeKey(providerThread)
   );
+}
+
+function extractNativeThreadIdFromLoadKey(
+  driver: ProviderDriverKind,
+  loadKey: string,
+): string | null {
+  const prefix = `${driver}:`;
+  try {
+    const providerThread = (JSON.parse(loadKey) as { providerThread?: unknown }).providerThread;
+    if (typeof providerThread === "string" && providerThread.startsWith(prefix)) {
+      const nativeId = providerThread.slice(prefix.length);
+      return nativeId.length > 0 ? nativeId : null;
+    }
+  } catch {
+    // Ignore malformed load key; providerSessionId still protects the session.
+  }
+  return null;
+}
+
+function recordActiveNativeThreadId(
+  current: ReadonlyMap<ThreadId, ReadonlySet<string>>,
+  threadId: ThreadId,
+  nativeId: string | null | undefined,
+): ReadonlyMap<ThreadId, ReadonlySet<string>> {
+  if (!nativeId) return current;
+  const existing = current.get(threadId);
+  if (existing?.has(nativeId)) return current;
+  const next = new Map(current);
+  const ids = new Set(existing);
+  ids.add(nativeId);
+  next.set(threadId, ids);
+  return next;
+}
+
+function removeActiveNativeThreadId(
+  current: ReadonlyMap<ThreadId, ReadonlySet<string>>,
+  threadId: ThreadId,
+  nativeId: string | null | undefined,
+): ReadonlyMap<ThreadId, ReadonlySet<string>> {
+  if (!nativeId) return current;
+  const existing = current.get(threadId);
+  if (existing === undefined || !existing.has(nativeId)) return current;
+  const next = new Map(current);
+  if (existing.size === 1) {
+    next.delete(threadId);
+  } else {
+    const ids = new Set(existing);
+    ids.delete(nativeId);
+    next.set(threadId, ids);
+  }
+  return next;
 }
 
 function providerThreadLoadKey(input: {
@@ -792,6 +854,7 @@ export const layerWithOptions = (
           }),
       );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
+      const openingSessions = yield* Ref.make(new Map<object, OpeningSessionEntry>());
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
       const releaseCleanups = yield* FiberSet.make();
@@ -2963,11 +3026,14 @@ export const layerWithOptions = (
           attachedThreadIds.delete(input.threadId);
           const loadedProviderThreadKeyByThread = new Map(entry.loadedProviderThreadKeyByThread);
           loadedProviderThreadKeyByThread.delete(input.threadId);
+          const activeNativeThreadIdsByThread = new Map(entry.activeNativeThreadIdsByThread);
+          activeNativeThreadIdsByThread.delete(input.threadId);
           const updated = new Map(current);
           updated.set(key, {
             ...entry,
             attachedThreadIds,
             loadedProviderThreadKeyByThread,
+            activeNativeThreadIdsByThread,
           });
           return updated;
         });
@@ -3018,10 +3084,79 @@ export const layerWithOptions = (
           }
           const loadedProviderThreadKeyByThread = new Map(entry.loadedProviderThreadKeyByThread);
           loadedProviderThreadKeyByThread.set(input.threadId, input.providerThreadKey);
+          const nativeId = extractNativeThreadIdFromLoadKey(
+            entry.runtime.driver,
+            input.providerThreadKey,
+          );
+          const activeNativeThreadIdsByThread = recordActiveNativeThreadId(
+            entry.activeNativeThreadIdsByThread,
+            input.threadId,
+            nativeId,
+          );
           const updated = new Map(current);
-          updated.set(key, { ...entry, loadedProviderThreadKeyByThread });
+          updated.set(key, {
+            ...entry,
+            loadedProviderThreadKeyByThread,
+            activeNativeThreadIdsByThread,
+          });
           return updated;
         });
+
+      const beginLoadingNativeThread = (input: {
+        readonly providerSessionId: ProviderSessionId;
+        readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
+        readonly threadId: ThreadId | null | undefined;
+        readonly nativeId: string | null | undefined;
+      }) => {
+        const nativeId = input.nativeId;
+        if (!nativeId) return Effect.void;
+        return Ref.update(sessions, (current) => {
+          const key = sessionKey(input.providerSessionId);
+          const entry = current.get(key);
+          if (entry?.runtime !== input.runtime) return current;
+          const loadingNativeThreadCounts = new Map(entry.loadingNativeThreadCounts);
+          loadingNativeThreadCounts.set(
+            nativeId,
+            (loadingNativeThreadCounts.get(nativeId) ?? 0) + 1,
+          );
+          const activeNativeThreadIdsByThread =
+            input.threadId === null || input.threadId === undefined
+              ? entry.activeNativeThreadIdsByThread
+              : recordActiveNativeThreadId(
+                  entry.activeNativeThreadIdsByThread,
+                  input.threadId,
+                  nativeId,
+                );
+          return new Map(current).set(key, {
+            ...entry,
+            loadingNativeThreadCounts,
+            activeNativeThreadIdsByThread,
+          });
+        });
+      };
+
+      const endLoadingNativeThread = (input: {
+        readonly providerSessionId: ProviderSessionId;
+        readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
+        readonly nativeId: string | null | undefined;
+      }) => {
+        const nativeId = input.nativeId;
+        if (!nativeId) return Effect.void;
+        return Ref.update(sessions, (current) => {
+          const key = sessionKey(input.providerSessionId);
+          const entry = current.get(key);
+          if (entry?.runtime !== input.runtime) return current;
+          const count = entry.loadingNativeThreadCounts.get(nativeId);
+          if (count === undefined) return current;
+          const loadingNativeThreadCounts = new Map(entry.loadingNativeThreadCounts);
+          if (count <= 1) {
+            loadingNativeThreadCounts.delete(nativeId);
+          } else {
+            loadingNativeThreadCounts.set(nativeId, count - 1);
+          }
+          return new Map(current).set(key, { ...entry, loadingNativeThreadCounts });
+        });
+      };
 
       const ensureThreadAttached = (input: {
         readonly providerSessionId: ProviderSessionId;
@@ -3516,8 +3651,33 @@ export const layerWithOptions = (
                 Effect.andThen(() =>
                   Ref.modify(sessions, (current) => {
                     const latest = current.get(key);
-                    if (latest?.runtime !== entry.runtime || !unloadsLoadedThread) {
+                    if (latest?.runtime !== entry.runtime) {
                       return [false, current] as const;
+                    }
+                    const unloadedNativeId = pending.providerThread.nativeThreadRef?.nativeId;
+                    const currentLoadKey = latest.loadedProviderThreadKeyByThread.get(
+                      input.threadId,
+                    );
+                    const stillLoaded =
+                      currentLoadKey !== undefined &&
+                      unloadedNativeId !== undefined &&
+                      extractNativeThreadIdFromLoadKey(latest.runtime.driver, currentLoadKey) ===
+                        unloadedNativeId;
+                    let activeNativeThreadIdsByThread = stillLoaded
+                      ? latest.activeNativeThreadIdsByThread
+                      : removeActiveNativeThreadId(
+                          latest.activeNativeThreadIdsByThread,
+                          input.threadId,
+                          unloadedNativeId,
+                        );
+                    if (!unloadsLoadedThread) {
+                      if (activeNativeThreadIdsByThread === latest.activeNativeThreadIdsByThread) {
+                        return [false, current] as const;
+                      }
+                      return [
+                        false,
+                        new Map(current).set(key, { ...latest, activeNativeThreadIdsByThread }),
+                      ] as const;
                     }
                     // Session updates go to every attached thread, so a shared process that kept
                     // its finished threads attached wrote each update once per thread ever run.
@@ -3528,13 +3688,21 @@ export const layerWithOptions = (
                         (other) => other.threadId === input.threadId,
                       );
                     const attachedThreadIds = new Set(latest.attachedThreadIds);
-                    if (detach) attachedThreadIds.delete(input.threadId);
-                    if (detach) latest.internetAddressByThread.delete(input.threadId);
+                    if (detach) {
+                      attachedThreadIds.delete(input.threadId);
+                      latest.internetAddressByThread.delete(input.threadId);
+                      if (activeNativeThreadIdsByThread.has(input.threadId)) {
+                        const pruned = new Map(activeNativeThreadIdsByThread);
+                        pruned.delete(input.threadId);
+                        activeNativeThreadIdsByThread = pruned;
+                      }
+                    }
                     return [
                       detach,
                       new Map(current).set(key, {
                         ...latest,
                         attachedThreadIds,
+                        activeNativeThreadIdsByThread,
                         ...(detach ? { lastDetachedThreadId: input.threadId } : {}),
                       }),
                     ] as const;
@@ -3772,6 +3940,26 @@ export const layerWithOptions = (
               ),
             ),
           );
+        const withLoadingNativeThread = <A, E, R>(
+          threadId: ThreadId | null | undefined,
+          nativeId: string | null | undefined,
+          effect: Effect.Effect<A, E, R>,
+        ) =>
+          Effect.acquireUseRelease(
+            beginLoadingNativeThread({
+              providerSessionId,
+              runtime,
+              threadId,
+              nativeId,
+            }),
+            () => effect,
+            () =>
+              endLoadingNativeThread({
+                providerSessionId,
+                runtime,
+                nativeId,
+              }),
+          );
         return {
           ...runtime,
           // Pi replaces its session snapshot as metadata changes.
@@ -3800,8 +3988,9 @@ export const layerWithOptions = (
             ),
           resumeThread: (input) => {
             const threadId = input.threadId ?? input.providerThread.appThreadId;
+            const inputNativeId = input.providerThread.nativeThreadRef?.nativeId;
             if (threadId === null || threadId === undefined) {
-              return runtime.resumeThread(input);
+              return withLoadingNativeThread(threadId, inputNativeId, runtime.resumeThread(input));
             }
             const providerThreadKey = providerThreadLoadKey({
               runtime,
@@ -3825,18 +4014,22 @@ export const layerWithOptions = (
               Effect.flatMap((loaded) =>
                 loaded
                   ? Effect.succeed(input.providerThread)
-                  : Effect.gen(function* () {
-                      const loadedAt = yield* DateTime.now;
-                      const resumed = yield* runtime.resumeThread(input);
-                      const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
-                      if (entry?.runtime === runtime) {
-                        yield* settleLeftoverSubagents(runtime, threadId, resumed, loadedAt).pipe(
-                          Effect.ignore({ log: true }),
-                          Effect.forkIn(entry.scope),
-                        );
-                      }
-                      return resumed;
-                    }),
+                  : withLoadingNativeThread(
+                      threadId,
+                      inputNativeId,
+                      Effect.gen(function* () {
+                        const loadedAt = yield* DateTime.now;
+                        const resumed = yield* runtime.resumeThread(input);
+                        const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
+                        if (entry?.runtime === runtime) {
+                          yield* settleLeftoverSubagents(runtime, threadId, resumed, loadedAt).pipe(
+                            Effect.ignore({ log: true }),
+                            Effect.forkIn(entry.scope),
+                          );
+                        }
+                        return resumed;
+                      }),
+                    ),
               ),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({
@@ -3858,7 +4051,13 @@ export const layerWithOptions = (
           },
           forkThread: (input) =>
             attachForCall(runtime, providerSessionId, input.targetThreadId).pipe(
-              Effect.andThen(runtime.forkThread(input)),
+              Effect.andThen(
+                withLoadingNativeThread(
+                  null,
+                  input.sourceProviderThread.nativeThreadRef?.nativeId,
+                  runtime.forkThread(input),
+                ),
+              ),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({
                   providerSessionId,
@@ -4727,6 +4926,26 @@ export const layerWithOptions = (
                     providerInstanceId: existing.runtime.instanceId,
                   });
                   yield* touchActivity(input.providerSessionId);
+                  if (input.initialNativeThreadId !== undefined) {
+                    yield* Ref.update(sessions, (current) => {
+                      const currentLive = current.get(key);
+                      if (currentLive?.runtime !== existing.runtime) return current;
+                      const activeNativeThreadIdsByThread = recordActiveNativeThreadId(
+                        currentLive.activeNativeThreadIdsByThread,
+                        input.threadId,
+                        input.initialNativeThreadId,
+                      );
+                      if (
+                        activeNativeThreadIdsByThread === currentLive.activeNativeThreadIdsByThread
+                      ) {
+                        return current;
+                      }
+                      return new Map(current).set(key, {
+                        ...currentLive,
+                        activeNativeThreadIdsByThread,
+                      });
+                    });
+                  }
                   const live = (yield* Ref.get(sessions)).get(key);
                   if (live?.runtime === existing.runtime) {
                     yield* holdOpen(live);
@@ -4775,119 +4994,156 @@ export const layerWithOptions = (
                     Effect.forkIn(sessionScope),
                   );
                 }
-                const runtime = yield* installationGate
-                  .execute(
-                    input.modelSelection.instanceId,
-                    adapter.openSession({
-                      threadId: input.threadId,
+                const openingToken = {};
+                const initialNativeThreadIds =
+                  input.initialNativeThreadId === undefined
+                    ? new Set<string>()
+                    : new Set([input.initialNativeThreadId]);
+                // Keep openingSessions populated from before adapter.openSession until after
+                // sessions publishes the entry so cleanup guards never observe an unprotected gap.
+                const entry = yield* Effect.acquireUseRelease(
+                  Ref.update(openingSessions, (current) =>
+                    new Map(current).set(openingToken, {
                       providerSessionId: input.providerSessionId,
-                      modelSelection: input.modelSelection,
-                      runtimePolicy: input.runtimePolicy,
-                      initialTurnAllowsPromptSuggestions:
-                        input.initialTurnAllowsPromptSuggestions === true,
-                      promptSuggestions: promptSuggestionsEnabled,
-                      backgroundCompaction: backgroundCompactionEnabled,
-                      ...(input.resumeFromSession === undefined
-                        ? {}
-                        : { resumeFromSession: input.resumeFromSession }),
-                      ...(input.initialNativeThreadId === undefined
-                        ? {}
-                        : { initialNativeThreadId: input.initialNativeThreadId }),
-                      ...(input.requireExistingSession === true
-                        ? { requireExistingSession: true }
-                        : {}),
-                      ...(input.initialProviderItemIdentityVersion === undefined
-                        ? {}
-                        : {
-                            initialProviderItemIdentityVersion:
-                              input.initialProviderItemIdentityVersion,
-                          }),
+                      driver: adapter.driver,
+                      instanceId: input.modelSelection.instanceId,
+                      nativeThreadIds: initialNativeThreadIds,
                     }),
-                    requestIdleRelease && adapter.requiresInstallationWhileRunning
-                      ? { scope: sessionScope, requestIdleRelease, closed: sessionClosed }
-                      : undefined,
-                  )
-                  .pipe(
-                    Effect.provideService(Scope.Scope, sessionScope),
-                    // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
-                    Effect.onError(() =>
-                      dropReservation.pipe(
-                        Effect.andThen(
-                          prepared.issued
-                            ? clearMcpSession(input.threadId, mcpCredentialId)
-                            : Effect.void,
-                        ),
-                        Effect.ensuring(
-                          closeScopeWithin(sessionScope, {
+                  ),
+                  () =>
+                    Effect.gen(function* () {
+                      const runtime = yield* installationGate
+                        .execute(
+                          input.modelSelection.instanceId,
+                          adapter.openSession({
+                            threadId: input.threadId,
                             providerSessionId: input.providerSessionId,
-                            reason: "open_failed",
+                            modelSelection: input.modelSelection,
+                            runtimePolicy: input.runtimePolicy,
+                            initialTurnAllowsPromptSuggestions:
+                              input.initialTurnAllowsPromptSuggestions === true,
+                            promptSuggestions: promptSuggestionsEnabled,
+                            backgroundCompaction: backgroundCompactionEnabled,
+                            ...(input.resumeFromSession === undefined
+                              ? {}
+                              : { resumeFromSession: input.resumeFromSession }),
+                            ...(input.initialNativeThreadId === undefined
+                              ? {}
+                              : { initialNativeThreadId: input.initialNativeThreadId }),
+                            ...(input.requireExistingSession === true
+                              ? { requireExistingSession: true }
+                              : {}),
+                            ...(input.initialProviderItemIdentityVersion === undefined
+                              ? {}
+                              : {
+                                  initialProviderItemIdentityVersion:
+                                    input.initialProviderItemIdentityVersion,
+                                }),
                           }),
+                          requestIdleRelease && adapter.requiresInstallationWhileRunning
+                            ? { scope: sessionScope, requestIdleRelease, closed: sessionClosed }
+                            : undefined,
+                        )
+                        .pipe(
+                          Effect.provideService(Scope.Scope, sessionScope),
+                          // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
+                          Effect.onError(() =>
+                            dropReservation.pipe(
+                              Effect.andThen(
+                                prepared.issued
+                                  ? clearMcpSession(input.threadId, mcpCredentialId)
+                                  : Effect.void,
+                              ),
+                              Effect.ensuring(
+                                closeScopeWithin(sessionScope, {
+                                  providerSessionId: input.providerSessionId,
+                                  reason: "open_failed",
+                                }),
+                              ),
+                            ),
+                          ),
+                          Effect.mapError(
+                            (cause) =>
+                              new ProviderSessionOpenError({
+                                instanceId: input.modelSelection.instanceId,
+                                providerSessionId: input.providerSessionId,
+                                cause,
+                              }),
+                          ),
+                          withMetrics({
+                            counter: providerSessionsTotal,
+                            attributes: { provider: adapter.driver, operation: "open" },
+                          }),
+                        );
+                      const eventSubscribers = yield* Ref.make<
+                        ReadonlyMap<number, SessionSubscriber>
+                      >(new Map());
+                      const preparingCompactions = yield* Ref.make(0);
+                      const readyCompactions = yield* Ref.make<ReadonlySet<string>>(new Set());
+                      const exposedRuntime = decorateRuntime(
+                        runtime,
+                        eventSubscribers,
+                        preparingCompactions,
+                        readyCompactions,
+                      );
+                      const shared =
+                        runtime.providerSession.capabilities.sessions
+                          .supportsMultipleProviderThreadsPerSession;
+                      const createdEntry: LiveSessionEntry = {
+                        openedCwd: cwd,
+                        attachedThreadIds: new Set([input.threadId]),
+                        loadedProviderThreadKeyByThread: new Map(),
+                        activeNativeThreadIdsByThread:
+                          input.initialNativeThreadId === undefined
+                            ? new Map()
+                            : new Map([[input.threadId, new Set([input.initialNativeThreadId])]]),
+                        loadingNativeThreadCounts: new Map(),
+                        mcpCredentialIdByThread:
+                          mcpCredentialId === undefined
+                            ? new Map()
+                            : new Map([[input.threadId, mcpCredentialId]]),
+                        supportsMultipleProviderThreads: shared,
+                        viewedIdlePolicy,
+                        runtime,
+                        exposedRuntime,
+                        eventSubscribers,
+                        preparingCompactions,
+                        readyCompactions,
+                        requestEventPermit: yield* Semaphore.make(1),
+                        scope: sessionScope,
+                        openGeneration: yield* Ref.updateAndGet(
+                          openGenerations,
+                          (last) => last + 1,
                         ),
-                      ),
-                    ),
-                    Effect.mapError(
-                      (cause) =>
-                        new ProviderSessionOpenError({
-                          instanceId: input.modelSelection.instanceId,
-                          providerSessionId: input.providerSessionId,
-                          cause,
-                        }),
-                    ),
-                    withMetrics({
-                      counter: providerSessionsTotal,
-                      attributes: { provider: adapter.driver, operation: "open" },
+                        requestIdleRelease,
+                        superseded,
+                        busyTurns: new Set(),
+                        idleFiber: null,
+                        pinnedSinceMs: null,
+                        lastActivitySeq: nextActivitySeq(),
+                        idleThreadUnloads: new Map(),
+                        internetAddressByThread: new Map(),
+                        openScopes: new Set(),
+                      };
+                      // Publish the entry and its generation in one step, so an interruption cannot leave a
+                      // live replacement whose release still looks stale.
+                      yield* Ref.update(sessions, (current) => {
+                        const updated = new Map(current);
+                        updated.set(key, createdEntry);
+                        latestOpenGeneration.set(key, createdEntry.openGeneration);
+                        return updated;
+                      });
+                      return createdEntry;
                     }),
-                  );
-                const eventSubscribers = yield* Ref.make<ReadonlyMap<number, SessionSubscriber>>(
-                  new Map(),
+                  () =>
+                    Ref.update(openingSessions, (current) => {
+                      if (!current.has(openingToken)) return current;
+                      const updated = new Map(current);
+                      updated.delete(openingToken);
+                      return updated;
+                    }),
                 );
-                const preparingCompactions = yield* Ref.make(0);
-                const readyCompactions = yield* Ref.make<ReadonlySet<string>>(new Set());
-                const exposedRuntime = decorateRuntime(
-                  runtime,
-                  eventSubscribers,
-                  preparingCompactions,
-                  readyCompactions,
-                );
-                const shared =
-                  runtime.providerSession.capabilities.sessions
-                    .supportsMultipleProviderThreadsPerSession;
-                const entry: LiveSessionEntry = {
-                  openedCwd: cwd,
-                  attachedThreadIds: new Set([input.threadId]),
-                  loadedProviderThreadKeyByThread: new Map(),
-                  mcpCredentialIdByThread:
-                    mcpCredentialId === undefined
-                      ? new Map()
-                      : new Map([[input.threadId, mcpCredentialId]]),
-                  supportsMultipleProviderThreads: shared,
-                  viewedIdlePolicy,
-                  runtime,
-                  exposedRuntime,
-                  eventSubscribers,
-                  preparingCompactions,
-                  readyCompactions,
-                  requestEventPermit: yield* Semaphore.make(1),
-                  scope: sessionScope,
-                  openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),
-                  requestIdleRelease,
-                  superseded,
-                  busyTurns: new Set(),
-                  idleFiber: null,
-                  pinnedSinceMs: null,
-                  lastActivitySeq: nextActivitySeq(),
-                  idleThreadUnloads: new Map(),
-                  internetAddressByThread: new Map(),
-                  openScopes: new Set(),
-                };
-                // Publish the entry and its generation in one step, so an interruption cannot leave a
-                // live replacement whose release still looks stale.
-                yield* Ref.update(sessions, (current) => {
-                  const updated = new Map(current);
-                  updated.set(key, entry);
-                  latestOpenGeneration.set(key, entry.openGeneration);
-                  return updated;
-                });
+                const { runtime, exposedRuntime } = entry;
                 yield* dropReservation;
                 // Deletion plans and commits under this lock: it either sees this attachment and
                 // detaches it, or committed first and this open must not outlive the thread.
@@ -4948,35 +5204,69 @@ export const layerWithOptions = (
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
           ),
-        listLiveNativeSessions: Ref.get(sessions).pipe(
-          Effect.map((current) =>
-            [...current.values()].map((entry) => {
-              const prefix = `${entry.runtime.driver}:`;
-              const nativeThreadIds = new Set<string>();
-              for (const loadKey of entry.loadedProviderThreadKeyByThread.values()) {
-                try {
-                  const providerThread = (JSON.parse(loadKey) as { providerThread?: unknown })
-                    .providerThread;
-                  if (typeof providerThread === "string" && providerThread.startsWith(prefix)) {
-                    nativeThreadIds.add(providerThread.slice(prefix.length));
-                  }
-                } catch {
-                  // Ignore malformed load key; providerSessionId still protects the session.
-                }
-              }
-              for (const pending of entry.idleThreadUnloads.values()) {
-                const nativeId = pending.providerThread.nativeThreadRef?.nativeId;
-                if (nativeId) nativeThreadIds.add(nativeId);
-              }
-              return {
-                providerSessionId: entry.runtime.providerSessionId,
-                driver: entry.runtime.driver,
-                instanceId: entry.runtime.instanceId,
-                nativeThreadIds: [...nativeThreadIds],
+        listLiveNativeSessions: Effect.gen(function* () {
+          // Read openingSessions before sessions; open() publishes to sessions before removing from openingSessions.
+          const opening = yield* Ref.get(openingSessions);
+          const current = yield* Ref.get(sessions);
+          const merged = new Map<
+            string,
+            {
+              readonly providerSessionId: ProviderSessionId;
+              readonly driver: ProviderDriverKind;
+              readonly instanceId: ProviderInstanceId;
+              readonly nativeThreadIds: Set<string>;
+            }
+          >();
+          const ensureBucket = (entry: {
+            readonly providerSessionId: ProviderSessionId;
+            readonly driver: ProviderDriverKind;
+            readonly instanceId: ProviderInstanceId;
+          }) => {
+            const bucketKey = sessionKey(entry.providerSessionId);
+            let bucket = merged.get(bucketKey);
+            if (bucket === undefined) {
+              bucket = {
+                providerSessionId: entry.providerSessionId,
+                driver: entry.driver,
+                instanceId: entry.instanceId,
+                nativeThreadIds: new Set<string>(),
               };
-            }),
-          ),
-        ),
+              merged.set(bucketKey, bucket);
+            }
+            return bucket;
+          };
+          for (const pending of opening.values()) {
+            const bucket = ensureBucket(pending);
+            for (const nativeId of pending.nativeThreadIds) {
+              bucket.nativeThreadIds.add(nativeId);
+            }
+          }
+          for (const entry of current.values()) {
+            const bucket = ensureBucket(entry.runtime);
+            for (const loadKey of entry.loadedProviderThreadKeyByThread.values()) {
+              const nativeId = extractNativeThreadIdFromLoadKey(entry.runtime.driver, loadKey);
+              if (nativeId !== null) bucket.nativeThreadIds.add(nativeId);
+            }
+            for (const nativeIds of entry.activeNativeThreadIdsByThread.values()) {
+              for (const nativeId of nativeIds) {
+                bucket.nativeThreadIds.add(nativeId);
+              }
+            }
+            for (const nativeId of entry.loadingNativeThreadCounts.keys()) {
+              bucket.nativeThreadIds.add(nativeId);
+            }
+            for (const pending of entry.idleThreadUnloads.values()) {
+              const nativeId = pending.providerThread.nativeThreadRef?.nativeId;
+              if (nativeId) bucket.nativeThreadIds.add(nativeId);
+            }
+          }
+          return [...merged.values()].map((bucket) => ({
+            providerSessionId: bucket.providerSessionId,
+            driver: bucket.driver,
+            instanceId: bucket.instanceId,
+            nativeThreadIds: [...bucket.nativeThreadIds],
+          }));
+        }),
         get: Effect.fn("ProviderSessionManager.get")(
           function* (providerSessionId, options) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
@@ -5296,7 +5586,28 @@ export const layerWithOptions = (
                   (providerThread) => providerThread.id !== handoff?.id,
                 ),
                 keepWithPendingWork: handoff !== undefined,
-              });
+              }).pipe(
+                Effect.ensuring(
+                  Ref.update(sessions, (current) => {
+                    const latest = current.get(key);
+                    if (
+                      latest?.runtime !== detached.runtime ||
+                      latest.attachedThreadIds.has(input.threadId) ||
+                      !latest.activeNativeThreadIdsByThread.has(input.threadId)
+                    ) {
+                      return current;
+                    }
+                    const activeNativeThreadIdsByThread = new Map(
+                      latest.activeNativeThreadIdsByThread,
+                    );
+                    activeNativeThreadIdsByThread.delete(input.threadId);
+                    return new Map(current).set(key, {
+                      ...latest,
+                      activeNativeThreadIdsByThread,
+                    });
+                  }),
+                ),
+              );
             }
             yield* scheduleIdleRelease(input.providerSessionId);
           },

@@ -8,7 +8,11 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { protoFields } from "./AntigravityConfig.ts";
-import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
+import {
+  antigravityManagedPath,
+  antigravityProfileRoot,
+  readAntigravityBrainLatestMtimeMs,
+} from "./AntigravityProfilePaths.ts";
 
 const isNativeSessionId = Schema.is(Schema.String.check(Schema.isUUID(4)));
 export const isAntigravityNativeSessionId = isNativeSessionId;
@@ -20,6 +24,8 @@ const ANTIGRAVITY_CONVERSATION_SUFFIXES = [
   ".db-journal",
   ".meta",
 ] as const;
+// Exclude `.db-shm` (transient WAL index created/updated even on read-only opens) from write-activity mtimes.
+const ANTIGRAVITY_CONVERSATION_MTIME_SUFFIXES = [".db", ".db-wal", ".db-journal", ".meta"] as const;
 
 export const ANTIGRAVITY_BRAIN_EPHEMERAL_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 export const ANTIGRAVITY_SETTLED_CHILD_EPHEMERAL_MAX_AGE_MS = 4 * 60 * 60 * 1_000;
@@ -34,6 +40,14 @@ const MAX_NATIVE_CHILD_DEPTH = 4;
 const MAX_NATIVE_CHILDREN = 128;
 const SWEEP_CONCURRENCY = 8;
 const SWEEP_YIELD_EVERY = 32;
+// Classic `invoke_subagent` step proto fields in `conversations/<id>.db` (mirrors AntigravityChildWork).
+const STEP_INVOKE_SUBAGENT = 143;
+const INVOKE_RESULTS = 10;
+const INVOKE_SUBAGENT_STEP_TYPE = 127;
+const MAX_INVOKE_ROWS = 200;
+const MAX_INVOKE_SCAN_BYTES = 8 * 1024 * 1024;
+// Tiny roster metadata preserved inside `.system_generated/` so multi-sweep retention and swarm revive stay intact.
+const PRESERVED_SYSTEM_GENERATED_ENTRIES: ReadonlySet<string> = new Set(["subagents", "swarm"]);
 
 const decodeSessionMetadata = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Struct({ cwd: Schema.String })),
@@ -53,28 +67,59 @@ const decodeSwarmMembers = Schema.decodeUnknownOption(
   ),
 );
 
-const activeAntigravityLogFiles = new Set<string>();
+const activeAntigravityLogFiles = new Map<string, number>();
 
 function normalizeLogPathKey(path: Path.Path, filePath: string): string {
   const resolved = path.resolve(filePath);
   return path.sep === "\\" ? resolved.toLowerCase() : resolved;
 }
 
+// Walks up to the nearest existing ancestor inside the caller's span to canonicalize symlinks
+// even before the log file or its `log/` directory exists on disk.
+const canonicalizePathViaAncestor = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  target: string,
+): Effect.fn.Return<string> {
+  let current = path.resolve(target);
+  const missingSegments: Array<string> = [];
+  for (;;) {
+    const resolved = yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => undefined));
+    if (resolved !== undefined) {
+      return missingSegments.length === 0 ? resolved : path.join(resolved, ...missingSegments);
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return path.resolve(target);
+    missingSegments.unshift(path.basename(current));
+    current = parent;
+  }
+});
+
 /**
- * Tracks a live Antigravity runtime's `--log-file` path for the duration of its scope so
- * storage cleanup never deletes a log file still held open by an active `agy acp` process.
+ * Tracks a live Antigravity runtime's `--log-file` path (both raw and canonicalized) for the
+ * duration of its scope so storage cleanup never unlinks an open `agy acp` log file.
  */
 export const registerActiveAntigravityLogFile = Effect.fn("registerActiveAntigravityLogFile")(
   function* (logFile: string) {
+    const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const key = normalizeLogPathKey(path, logFile);
+    const canonical = yield* canonicalizePathViaAncestor(fs, path, logFile);
+    const keys = Array.from(
+      new Set([normalizeLogPathKey(path, logFile), normalizeLogPathKey(path, canonical)]),
+    );
     yield* Effect.acquireRelease(
       Effect.sync(() => {
-        activeAntigravityLogFiles.add(key);
+        for (const key of keys) {
+          activeAntigravityLogFiles.set(key, (activeAntigravityLogFiles.get(key) ?? 0) + 1);
+        }
       }),
       () =>
         Effect.sync(() => {
-          activeAntigravityLogFiles.delete(key);
+          for (const key of keys) {
+            const next = (activeAntigravityLogFiles.get(key) ?? 1) - 1;
+            if (next <= 0) activeAntigravityLogFiles.delete(key);
+            else activeAntigravityLogFiles.set(key, next);
+          }
         }),
     );
   },
@@ -151,10 +196,20 @@ async function readDatabaseWorkspacePaths(
   )?.path;
   if (databasePath === undefined) return undefined;
 
+  const wal = await antigravityManagedPath(
+    profileRoot,
+    ["antigravity-acp", "conversations", `${sessionId}.db-wal`],
+    "file",
+  );
+  // Open checkpointed DBs immutable so read-only scans never create `.db-shm`/`.db-wal` vnodes or bump mtimes.
+  const hasNonEmptyWal = wal !== undefined && wal.info.size > 0;
+  const openTarget = hasNonEmptyWal
+    ? databasePath
+    : `${NodeURL.pathToFileURL(databasePath).href}?mode=ro&immutable=1`;
   let database: NodeSqlite.DatabaseSync | undefined;
   try {
-    database = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
-    database.exec("PRAGMA busy_timeout = 100");
+    database = new NodeSqlite.DatabaseSync(openTarget, { readOnly: true });
+    if (hasNonEmptyWal) database.exec("PRAGMA busy_timeout = 100");
     const rows = database
       .prepare("SELECT data FROM trajectory_metadata_blob WHERE length(data) <= ? LIMIT 2")
       .all(MAX_METADATA_BLOB_BYTES);
@@ -282,9 +337,87 @@ export const removeAntigravitySessionFiles = Effect.fn("removeAntigravitySession
   Effect.catch(() => Effect.logWarning("Could not remove temporary Antigravity session files.")),
 );
 
+function decodeInvokeSubagentChildIds(payload: Uint8Array): ReadonlyArray<string> {
+  try {
+    const ids: Array<string> = [];
+    for (const [field, value] of protoFields(payload)) {
+      if (field !== STEP_INVOKE_SUBAGENT) continue;
+      for (const [invokeField, invokeValue] of protoFields(value)) {
+        if (invokeField !== INVOKE_RESULTS) continue;
+        for (const [resultField, resultValue] of protoFields(invokeValue)) {
+          if (resultField !== 1) continue;
+          const id = utf8Decoder.decode(resultValue).trim();
+          if (isNativeSessionId(id)) ids.push(id);
+        }
+      }
+    }
+    return ids;
+  } catch {
+    return [];
+  }
+}
+
+async function readClassicInvokeSubagentChildIds(
+  profileRoot: string,
+  sessionId: string,
+): Promise<ReadonlyArray<string>> {
+  const databasePath = (
+    await antigravityManagedPath(
+      profileRoot,
+      ["antigravity-acp", "conversations", `${sessionId}.db`],
+      "file",
+    )
+  )?.path;
+  if (databasePath === undefined) return [];
+  const wal = await antigravityManagedPath(
+    profileRoot,
+    ["antigravity-acp", "conversations", `${sessionId}.db-wal`],
+    "file",
+  );
+  // Open checkpointed DBs immutable so read-only scans never create `.db-shm`/`.db-wal` vnodes or bump mtimes.
+  const hasNonEmptyWal = wal !== undefined && wal.info.size > 0;
+  const openTarget = hasNonEmptyWal
+    ? databasePath
+    : `${NodeURL.pathToFileURL(databasePath).href}?mode=ro&immutable=1`;
+  let database: NodeSqlite.DatabaseSync | undefined;
+  try {
+    database = new NodeSqlite.DatabaseSync(openTarget, { readOnly: true });
+    if (hasNonEmptyWal) database.exec("PRAGMA busy_timeout = 100");
+    const ids: Array<string> = [];
+    let rows = 0;
+    let bytes = 0;
+    for (const row of database
+      .prepare(
+        "SELECT length(step_payload) AS size, CASE WHEN length(step_payload) <= ? THEN step_payload END AS step_payload FROM steps WHERE step_type = ? AND step_format = 0 ORDER BY idx",
+      )
+      .iterate(MAX_METADATA_BLOB_BYTES, INVOKE_SUBAGENT_STEP_TYPE)) {
+      if (row === null || typeof row !== "object") continue;
+      const size = "size" in row ? Number(row.size) : 0;
+      rows += 1;
+      bytes += size;
+      if (rows > MAX_INVOKE_ROWS || bytes > MAX_INVOKE_SCAN_BYTES) break;
+      if (
+        "step_payload" in row &&
+        row.step_payload instanceof Uint8Array &&
+        size <= MAX_METADATA_BLOB_BYTES
+      ) {
+        for (const childId of decodeInvokeSubagentChildIds(row.step_payload)) {
+          ids.push(childId);
+        }
+      }
+    }
+    return ids;
+  } catch {
+    return [];
+  } finally {
+    database?.close();
+  }
+}
+
 /**
  * Discovers native subagent and swarm worker conversation UUIDs referenced under
- * `brain/<rootSessionId>/.system_generated/{subagents,swarm/members.json}` without following symlinks.
+ * `brain/<rootSessionId>/.system_generated/{subagents,swarm/members.json}` or classic
+ * `INVOKE_SUBAGENT` steps in `conversations/<rootSessionId>.db`, without following symlinks.
  */
 export const listAntigravityNativeChildSessionIds = Effect.fn(
   "listAntigravityNativeChildSessionIds",
@@ -360,6 +493,12 @@ export const listAntigravityNativeChildSessionIds = Effect.fn(
           }
         }
       }
+      const classicChildIds = yield* Effect.promise(() =>
+        readClassicInvokeSubagentChildIds(profileRoot, current.sessionId),
+      );
+      for (const childId of classicChildIds) {
+        enqueueChild(childId, current.depth);
+      }
     }
     return children as ReadonlyArray<string>;
   },
@@ -386,6 +525,22 @@ export const removeAntigravityOwnedSessionFiles = Effect.fn("removeAntigravityOw
     let removedFiles = 0;
     let removedBytes = 0;
 
+    // Untraced: per-target helper inside removeAntigravityOwnedSessionFiles; catches individually
+    // so one locked file (e.g. Windows `.db-wal`) does not abort removing remaining entries.
+    const removeTarget = Effect.fnUntraced(function* (
+      targetPath: string,
+      options: { readonly recursive?: boolean; readonly force: boolean },
+    ) {
+      return yield* fs.remove(targetPath, options).pipe(
+        Effect.as(true),
+        Effect.catch(() =>
+          Effect.logWarning("Could not remove owned Antigravity session entry.", {
+            sessionId,
+          }).pipe(Effect.as(false)),
+        ),
+      );
+    });
+
     for (const suffix of ANTIGRAVITY_CONVERSATION_SUFFIXES) {
       const managed = yield* Effect.promise(() =>
         antigravityManagedPath(
@@ -395,10 +550,11 @@ export const removeAntigravityOwnedSessionFiles = Effect.fn("removeAntigravityOw
         ),
       );
       if (managed === undefined) continue;
-      yield* fs.remove(managed.path, { force: true });
-      removedAny = true;
-      removedFiles += 1;
-      removedBytes += managedFileBytes(managed.info);
+      if (yield* removeTarget(managed.path, { force: true })) {
+        removedAny = true;
+        removedFiles += 1;
+        removedBytes += managedFileBytes(managed.info);
+      }
     }
 
     const annotation = yield* Effect.promise(() =>
@@ -409,33 +565,30 @@ export const removeAntigravityOwnedSessionFiles = Effect.fn("removeAntigravityOw
       ),
     );
     if (annotation !== undefined) {
-      yield* fs.remove(annotation.path, { force: true });
-      removedAny = true;
-      removedFiles += 1;
-      removedBytes += managedFileBytes(annotation.info);
+      if (yield* removeTarget(annotation.path, { force: true })) {
+        removedAny = true;
+        removedFiles += 1;
+        removedBytes += managedFileBytes(annotation.info);
+      }
     }
 
     const brain = yield* Effect.promise(() =>
       antigravityManagedPath(profileRoot, ["antigravity-acp", "brain", sessionId], "directory"),
     );
     if (brain !== undefined) {
-      yield* fs.remove(brain.path, { recursive: true, force: true });
-      removedAny = true;
+      if (yield* removeTarget(brain.path, { recursive: true, force: true })) {
+        removedAny = true;
+      }
     }
 
     return { removedAny, removedFiles, removedBytes };
   },
-  Effect.catch(() =>
-    Effect.logWarning("Could not remove owned Antigravity session files.").pipe(
-      Effect.as({ removedAny: false, removedFiles: 0, removedBytes: 0 }),
-    ),
-  ),
 );
 
 /**
- * Prunes only the ephemeral `brain/<sessionId>/scratch` and `brain/<sessionId>/.system_generated`
- * subtrees while preserving `conversations/<sessionId>.db*`, `annotations/<sessionId>.pbtxt`,
- * and any top-level user artifacts directly inside `brain/<sessionId>/`.
+ * Prunes heavy ephemeral subtrees under `brain/<sessionId>` (`scratch/` and `.system_generated/*`
+ * except `subagents/` and `swarm/` roster metadata) while preserving `conversations/<id>.db*`,
+ * `annotations/<id>.pbtxt`, top-level artifacts, and native child/swarm ownership metadata.
  */
 const pruneAntigravityBrainEphemeralDirs = Effect.fn("pruneAntigravityBrainEphemeralDirs")(
   function* (input: { readonly profileDirectory: string; readonly sessionId: string }) {
@@ -445,58 +598,109 @@ const pruneAntigravityBrainEphemeralDirs = Effect.fn("pruneAntigravityBrainEphem
     const profileRoot = yield* Effect.promise(() => antigravityProfileRoot(input.profileDirectory));
     if (profileRoot === undefined) return { removedDirs: 0 };
     let removedDirs = 0;
-    for (const subdir of ["scratch", ".system_generated"] as const) {
-      const managed = yield* Effect.promise(() =>
-        antigravityManagedPath(
-          profileRoot,
-          ["antigravity-acp", "brain", sessionId, subdir],
-          "directory",
-        ),
+
+    const scratch = yield* Effect.promise(() =>
+      antigravityManagedPath(
+        profileRoot,
+        ["antigravity-acp", "brain", sessionId, "scratch"],
+        "directory",
+      ),
+    );
+    if (scratch !== undefined) {
+      const removed = yield* fs.remove(scratch.path, { recursive: true, force: true }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
       );
-      if (managed === undefined) continue;
-      yield* fs.remove(managed.path, { recursive: true, force: true });
-      removedDirs += 1;
+      if (removed) removedDirs += 1;
+    }
+
+    const sysGen = yield* Effect.promise(() =>
+      antigravityManagedPath(
+        profileRoot,
+        ["antigravity-acp", "brain", sessionId, ".system_generated"],
+        "directory",
+      ),
+    );
+    if (sysGen !== undefined) {
+      const entries = yield* fs
+        .readDirectoryEntries(sysGen.path)
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<FileSystem.DirectoryEntry>));
+      let keptPreserved = false;
+      for (const entry of entries) {
+        if (PRESERVED_SYSTEM_GENERATED_ENTRIES.has(entry.name) || entry.type === "SymbolicLink") {
+          keptPreserved = true;
+          continue;
+        }
+        const kind = entry.type === "File" ? "file" : "directory";
+        const managed = yield* Effect.promise(() =>
+          antigravityManagedPath(
+            profileRoot,
+            ["antigravity-acp", "brain", sessionId, ".system_generated", entry.name],
+            kind,
+          ),
+        );
+        if (managed === undefined) {
+          keptPreserved = true;
+          continue;
+        }
+        const removed = yield* fs
+          .remove(managed.path, { recursive: kind === "directory", force: true })
+          .pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+        if (removed) removedDirs += 1;
+        else keptPreserved = true;
+      }
+      // If `.system_generated` held no preserved roster entries and is now empty, remove it too.
+      if (!keptPreserved) {
+        const remaining = yield* fs
+          .readDirectory(sysGen.path)
+          .pipe(Effect.orElseSucceed(() => ["keep"] as ReadonlyArray<string>));
+        if (remaining.length === 0) {
+          yield* fs.remove(sysGen.path, { recursive: true, force: true }).pipe(Effect.ignore);
+        }
+      }
     }
     return { removedDirs };
   },
-  Effect.catch(() =>
-    Effect.logWarning("Could not prune ephemeral Antigravity brain directories.").pipe(
-      Effect.as({ removedDirs: 0 }),
-    ),
-  ),
 );
 
 async function antigravitySessionLastModifiedMs(
   profileRoot: string,
   sessionId: string,
+  shortCircuitAfterMs: number | undefined,
+  failClosedMtimeMs: number,
 ): Promise<number | undefined> {
-  const candidates: ReadonlyArray<readonly [ReadonlyArray<string>, "file" | "directory"]> = [
-    ...ANTIGRAVITY_CONVERSATION_SUFFIXES.map(
-      (suffix) => [["antigravity-acp", "conversations", `${sessionId}${suffix}`], "file"] as const,
-    ),
-    [["antigravity-acp", "annotations", `${sessionId}.pbtxt`], "file"],
-    [["antigravity-acp", "brain", sessionId], "directory"],
-    [["antigravity-acp", "brain", sessionId, "scratch"], "directory"],
-    [["antigravity-acp", "brain", sessionId, ".system_generated"], "directory"],
-    [["antigravity-acp", "brain", sessionId, ".system_generated", "steps"], "directory"],
-    [["antigravity-acp", "brain", sessionId, ".system_generated", "logs"], "directory"],
-    [
-      ["antigravity-acp", "brain", sessionId, ".system_generated", "logs", "transcript.jsonl"],
-      "file",
-    ],
-    [
-      ["antigravity-acp", "brain", sessionId, ".system_generated", "logs", "transcript_full.jsonl"],
-      "file",
-    ],
-    [["antigravity-acp", "brain", sessionId, ".system_generated", "messages"], "directory"],
-    [["antigravity-acp", "brain", sessionId, ".system_generated", "swarm", "members.json"], "file"],
+  const shallowFiles: ReadonlyArray<{
+    readonly segments: ReadonlyArray<string>;
+    readonly ignoreEmpty?: boolean;
+  }> = [
+    ...ANTIGRAVITY_CONVERSATION_MTIME_SUFFIXES.map((suffix) => ({
+      segments: ["antigravity-acp", "conversations", `${sessionId}${suffix}`],
+      ignoreEmpty: suffix === ".db-wal",
+    })),
+    { segments: ["antigravity-acp", "annotations", `${sessionId}.pbtxt`] },
   ];
   let latest: number | undefined;
-  for (const [segments, kind] of candidates) {
-    const managed = await antigravityManagedPath(profileRoot, segments, kind);
+  for (const candidate of shallowFiles) {
+    const managed = await antigravityManagedPath(profileRoot, candidate.segments, "file");
     if (managed === undefined) continue;
+    if (candidate.ignoreEmpty === true && managed.info.size === 0) continue;
     const mtimeMs = managed.info.mtimeMs;
     if (latest === undefined || mtimeMs > latest) latest = mtimeMs;
+    if (shortCircuitAfterMs !== undefined && latest >= shortCircuitAfterMs) {
+      return latest;
+    }
+  }
+  const brainLatest = await readAntigravityBrainLatestMtimeMs({
+    profileRoot,
+    sessionId,
+    ...(shortCircuitAfterMs === undefined ? {} : { shortCircuitAfterMs }),
+    failClosedMtimeMs,
+  });
+  if (brainLatest !== undefined && (latest === undefined || brainLatest > latest)) {
+    latest = brainLatest;
   }
   return latest;
 }
@@ -535,14 +739,8 @@ export const pruneAntigravityAcpLogs = Effect.fn("pruneAntigravityAcpLogs")(func
   if (input.activeLogFiles !== undefined) {
     for (const filePath of input.activeLogFiles) {
       extraActiveKeys.add(normalizeLogPathKey(path, filePath));
-      const realParent = yield* fs
-        .realPath(path.dirname(filePath))
-        .pipe(Effect.orElseSucceed(() => undefined));
-      if (realParent !== undefined) {
-        extraActiveKeys.add(
-          normalizeLogPathKey(path, path.join(realParent, path.basename(filePath))),
-        );
-      }
+      const canonical = yield* canonicalizePathViaAncestor(fs, path, filePath);
+      extraActiveKeys.add(normalizeLogPathKey(path, canonical));
     }
   }
   const rawLogDir = path.join(input.profileDirectory, "antigravity-acp", "log");
@@ -550,8 +748,8 @@ export const pruneAntigravityAcpLogs = Effect.fn("pruneAntigravityAcpLogs")(func
     const realKey = normalizeLogPathKey(path, targetPath);
     const rawKey = normalizeLogPathKey(path, path.join(rawLogDir, entryName));
     return (
-      activeAntigravityLogFiles.has(realKey) ||
-      activeAntigravityLogFiles.has(rawKey) ||
+      (activeAntigravityLogFiles.get(realKey) ?? 0) > 0 ||
+      (activeAntigravityLogFiles.get(rawKey) ?? 0) > 0 ||
       extraActiveKeys.has(realKey) ||
       extraActiveKeys.has(rawKey)
     );
@@ -639,7 +837,7 @@ export const pruneAntigravityAcpLogs = Effect.fn("pruneAntigravityAcpLogs")(func
         const stat = yield* fs.lstat(item.path).pipe(Effect.orElseSucceed(() => undefined));
         if (stat === undefined || stat.type !== "File") return null;
         const mtime = Option.getOrUndefined(stat.mtime);
-        if (mtime !== undefined && mtime.getTime() >= activeCutoff) return null;
+        if (mtime === undefined || mtime.getTime() >= activeCutoff) return null;
         const removed = yield* fs.remove(item.path, { force: true }).pipe(
           Effect.as(true),
           Effect.orElseSucceed(() => false),
@@ -760,10 +958,10 @@ export const sweepAntigravityProfileState = Effect.fn("sweepAntigravityProfileSt
   }
 
   // Expand live and referenced root sessions to include their native subagent/swarm children
-  // BEFORE pruning any `.system_generated` directory in this profile.
+  // (from disk roster files and classic INVOKE_SUBAGENT DB steps) BEFORE pruning anything.
   const effectiveLiveIds = new Set<string>(input.liveSessionIds);
   const effectiveReferencedIds = new Set<string>(input.referencedSessionIds);
-  if (brainDir !== undefined) {
+  if (brainDir !== undefined || conversationsDir !== undefined) {
     const rootsToExpand = [...discoveredSessionIds].filter(
       (id) => effectiveLiveIds.has(id) || effectiveReferencedIds.has(id),
     );
@@ -805,19 +1003,32 @@ export const sweepAntigravityProfileState = Effect.fn("sweepAntigravityProfileSt
         if (effectiveLiveIds.has(sessionId)) {
           return { ephemeralDirsRemoved: 0, sessionsRemoved: 0, bytesFreed: 0 };
         }
+        const isReferenced = effectiveReferencedIds.has(sessionId);
+        const isDeleted = !isReferenced && input.deletedSessionIds.has(sessionId);
+        const ephemeralAgeMs = input.settledDelegatedChildSessionIds.has(sessionId)
+          ? settledChildEphemeralMaxAgeMs
+          : brainEphemeralMaxAgeMs;
+        const fullDeleteAgeMs = isDeleted ? deletedSessionGraceMs : orphanSessionMaxAgeMs;
+        const shortCircuitAfterMs =
+          input.nowMs -
+          (input.canPruneOrphanedConversations && !isReferenced
+            ? Math.min(ephemeralAgeMs, fullDeleteAgeMs)
+            : ephemeralAgeMs);
         const lastModifiedMs = yield* Effect.promise(() =>
-          antigravitySessionLastModifiedMs(profileRoot, sessionId),
+          antigravitySessionLastModifiedMs(
+            profileRoot,
+            sessionId,
+            shortCircuitAfterMs,
+            input.nowMs,
+          ),
         );
         if (lastModifiedMs === undefined) {
           return { ephemeralDirsRemoved: 0, sessionsRemoved: 0, bytesFreed: 0 };
         }
-        const isReferenced = effectiveReferencedIds.has(sessionId);
-        const isDeleted = !isReferenced && input.deletedSessionIds.has(sessionId);
         const canRemoveFull =
           input.canPruneOrphanedConversations &&
           !isReferenced &&
-          ((isDeleted && lastModifiedMs < input.nowMs - deletedSessionGraceMs) ||
-            (!isDeleted && lastModifiedMs < input.nowMs - orphanSessionMaxAgeMs));
+          lastModifiedMs < input.nowMs - fullDeleteAgeMs;
         if (canRemoveFull) {
           const removed = yield* removeAntigravityOwnedSessionFiles({
             profileDirectory: profileRoot,
@@ -829,9 +1040,6 @@ export const sweepAntigravityProfileState = Effect.fn("sweepAntigravityProfileSt
             bytesFreed: removed.removedBytes,
           };
         }
-        const ephemeralAgeMs = input.settledDelegatedChildSessionIds.has(sessionId)
-          ? settledChildEphemeralMaxAgeMs
-          : brainEphemeralMaxAgeMs;
         if (lastModifiedMs < input.nowMs - ephemeralAgeMs) {
           const pruned = yield* pruneAntigravityBrainEphemeralDirs({
             profileDirectory: profileRoot,

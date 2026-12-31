@@ -630,17 +630,27 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
 
         const deletedThreadId = ThreadId.make("thread:agy-deleted");
         const liveThreadId = ThreadId.make("thread:agy-live");
+        const forkSourceThreadId = ThreadId.make("thread:agy-fork-source");
+        const forkTargetThreadId = ThreadId.make("thread:agy-fork-target");
         const rootSessionId = "b0000000-0000-4000-8000-000000000001";
         const nativeChildSessionId = "b0000000-0000-4000-8000-000000000002";
         const priorAttemptSessionId = "b0000000-0000-4000-8000-000000000003";
         const sharedLiveSessionId = "b0000000-0000-4000-8000-000000000004";
-        const activeInMemorySessionId = "b0000000-0000-4000-8000-000000000005";
+        const sharedLiveChildSessionId = "b0000000-0000-4000-8000-000000000005";
+        const activeInMemorySessionId = "b0000000-0000-4000-8000-000000000006";
+        const activeChildSessionId = "b0000000-0000-4000-8000-000000000007";
+        const liveAttemptOnlySessionId = "b0000000-0000-4000-8000-000000000008";
+        const forkSourceSessionId = "b0000000-0000-4000-8000-000000000009";
 
         const rootFiles = yield* seedNative(rootSessionId, nativeChildSessionId);
         const childFiles = yield* seedNative(nativeChildSessionId);
         const priorFiles = yield* seedNative(priorAttemptSessionId);
-        const sharedFiles = yield* seedNative(sharedLiveSessionId);
-        const activeFiles = yield* seedNative(activeInMemorySessionId);
+        const sharedFiles = yield* seedNative(sharedLiveSessionId, sharedLiveChildSessionId);
+        const sharedChildFiles = yield* seedNative(sharedLiveChildSessionId);
+        const activeFiles = yield* seedNative(activeInMemorySessionId, activeChildSessionId);
+        const activeChildFiles = yield* seedNative(activeChildSessionId);
+        const liveAttemptOnlyFiles = yield* seedNative(liveAttemptOnlySessionId);
+        const forkSourceFiles = yield* seedNative(forkSourceSessionId);
 
         const nowIso = "2026-12-31T12:00:00.000Z";
         yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
@@ -671,8 +681,43 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           deleted_at: null,
           payload_json: JSON.stringify({ id: liveThreadId }),
         })}`;
+        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+          thread_id: forkSourceThreadId,
+          project_id: "project-agy",
+          title: "Deleted fork source",
+          default_provider: "antigravity",
+          provider_instance_id: instanceId,
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          created_at: nowIso,
+          updated_at: nowIso,
+          archived_at: null,
+          deleted_at: nowIso,
+          payload_json: JSON.stringify({ id: forkSourceThreadId }),
+        })}`;
+        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+          thread_id: forkTargetThreadId,
+          project_id: "project-agy",
+          title: "Live run fork",
+          default_provider: "antigravity",
+          provider_instance_id: instanceId,
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          created_at: nowIso,
+          updated_at: nowIso,
+          archived_at: null,
+          deleted_at: null,
+          payload_json: JSON.stringify({
+            id: forkTargetThreadId,
+            forkedFrom: { type: "run", threadId: forkSourceThreadId },
+          }),
+        })}`;
 
-        const insertProviderThread = (ptId: string, ownerThreadId: ThreadId, nativeId: string) =>
+        const insertProviderThread = (
+          ptId: string,
+          ownerThreadId: ThreadId,
+          nativeId: string | null,
+        ) =>
           sql`INSERT INTO orchestration_v2_projection_provider_threads ${sql.insert({
             provider_thread_id: ptId,
             thread_id: ownerThreadId,
@@ -689,14 +734,23 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
               id: ptId,
               driver: "antigravity",
               providerInstanceId: instanceId,
-              nativeThreadRef: { driver: "antigravity", kind: "thread", nativeId },
+              nativeThreadRef:
+                nativeId === null ? null : { driver: "antigravity", kind: "thread", nativeId },
             }),
           })}`;
 
         yield* insertProviderThread("pt:deleted-root", deletedThreadId, rootSessionId);
         yield* insertProviderThread("pt:deleted-shared", deletedThreadId, sharedLiveSessionId);
         yield* insertProviderThread("pt:deleted-active", deletedThreadId, activeInMemorySessionId);
+        yield* insertProviderThread(
+          "pt:deleted-attempt-only",
+          deletedThreadId,
+          liveAttemptOnlySessionId,
+        );
         yield* insertProviderThread("pt:live-shared", liveThreadId, sharedLiveSessionId);
+        // Rolled-back live thread has nativeThreadRef = null while its run attempt still points to liveAttemptOnlySessionId.
+        yield* insertProviderThread("pt:live-rolled-back", liveThreadId, null);
+        yield* insertProviderThread("pt:fork-source", forkSourceThreadId, forkSourceSessionId);
         yield* sql`INSERT INTO orchestration_v2_projection_run_attempts ${sql.insert({
           attempt_id: "attempt:deleted-prior",
           thread_id: deletedThreadId,
@@ -710,14 +764,33 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           status: "completed",
           payload_json: JSON.stringify({ nativeThreadId: priorAttemptSessionId }),
         })}`;
+        yield* sql`INSERT INTO orchestration_v2_projection_run_attempts ${sql.insert({
+          attempt_id: "attempt:live-rolled-back",
+          thread_id: liveThreadId,
+          run_id: "run:live-1",
+          attempt_ordinal: 1,
+          root_node_id: "node:live-1",
+          provider: instanceId,
+          provider_instance_id: instanceId,
+          provider_thread_id: "pt:live-rolled-back",
+          provider_turn_id: null,
+          status: "completed",
+          payload_json: JSON.stringify({ nativeThreadId: liveAttemptOnlySessionId }),
+        })}`;
 
-        // Calling cleanup on a non-deleted thread must do nothing.
+        // Calling cleanup on a non-deleted thread or a deleted fork source retained by a live fork must do nothing.
         yield* cleanup.cleanupProviderSessionFiles({
           threadId: liveThreadId,
           liveNativeSessionIds: new Set(),
           liveProviderSessionIds: new Set(),
         });
         assert.isTrue(yield* fileSystem.exists(sharedFiles.db));
+        yield* cleanup.cleanupProviderSessionFiles({
+          threadId: forkSourceThreadId,
+          liveNativeSessionIds: new Set(),
+          liveProviderSessionIds: new Set(),
+        });
+        assert.isTrue(yield* fileSystem.exists(forkSourceFiles.db));
 
         yield* cleanup.cleanupProviderSessionFiles({
           threadId: deletedThreadId,
@@ -733,11 +806,17 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         assert.isFalse(yield* fileSystem.exists(childFiles.brainDir));
         assert.isFalse(yield* fileSystem.exists(priorFiles.db));
         assert.isFalse(yield* fileSystem.exists(priorFiles.brainDir));
-        // Sessions referenced by a live thread or active in-memory runtime stay intact.
+        // Sessions referenced by a live thread (including run_attempts-only), active in-memory runtime, and their native children stay intact.
         assert.isTrue(yield* fileSystem.exists(sharedFiles.db));
         assert.isTrue(yield* fileSystem.exists(sharedFiles.brainDir));
+        assert.isTrue(yield* fileSystem.exists(sharedChildFiles.db));
+        assert.isTrue(yield* fileSystem.exists(sharedChildFiles.brainDir));
         assert.isTrue(yield* fileSystem.exists(activeFiles.db));
         assert.isTrue(yield* fileSystem.exists(activeFiles.brainDir));
+        assert.isTrue(yield* fileSystem.exists(activeChildFiles.db));
+        assert.isTrue(yield* fileSystem.exists(activeChildFiles.brainDir));
+        assert.isTrue(yield* fileSystem.exists(liveAttemptOnlyFiles.db));
+        assert.isTrue(yield* fileSystem.exists(liveAttemptOnlyFiles.brainDir));
       }),
   );
 

@@ -27,6 +27,7 @@ import {
 import { resolveAntigravityInstanceDirectories } from "../provider/antigravityAuthSupport.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import { shownThreads } from "./StepRetention.ts";
 
 interface CleanupProviderSessionFilesInput {
   readonly threadId: ThreadId;
@@ -169,13 +170,21 @@ export const layer = Layer.effect(
       }),
       cleanupProviderSessionFiles: Effect.fn("ResourceCleanupService.cleanupProviderSessionFiles")(
         function* (input: CleanupProviderSessionFilesInput) {
-          // A re-import can restore a deleted thread before this housekeeping effect runs.
-          const [threadRow] = yield* sql<{ readonly deleted_at: string | null }>`
-            SELECT deleted_at FROM orchestration_v2_projection_threads
-            WHERE thread_id = ${input.threadId}
+          // A re-import can restore a deleted thread, or a live run fork / pending merge-back can still show it.
+          const [threadRow] = yield* sql<{
+            readonly deleted_at: string | null;
+            readonly isShown: number;
+          }>`
+            WITH RECURSIVE ${shownThreads(sql)}
+            SELECT
+              t.deleted_at,
+              CASE WHEN t.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+                THEN 1 ELSE 0 END AS "isShown"
+            FROM orchestration_v2_projection_threads t
+            WHERE t.thread_id = ${input.threadId}
             LIMIT 1
           `.pipe(NodeSqliteClient.readOnly);
-          if (threadRow?.deleted_at == null) return;
+          if (threadRow?.deleted_at == null || threadRow.isShown === 1) return;
 
           const ownedRows = yield* sql<{
             readonly providerInstanceId: string;
@@ -203,6 +212,30 @@ export const layer = Layer.effect(
               AND pt.driver = 'antigravity'
               AND json_valid(a.payload_json)
               AND json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL
+            UNION
+            SELECT DISTINCT
+              pt.provider_instance_id AS "providerInstanceId",
+              json_extract(turn.payload_json, '$.nativeThreadRef.nativeId') AS "nativeSessionId",
+              pt.provider_session_id AS "providerSessionId"
+            FROM orchestration_v2_projection_provider_threads pt
+            JOIN orchestration_v2_projection_provider_turns turn
+              ON turn.thread_id = pt.thread_id AND turn.provider_thread_id = pt.provider_thread_id
+            WHERE pt.thread_id = ${input.threadId}
+              AND pt.driver = 'antigravity'
+              AND json_valid(turn.payload_json)
+              AND json_extract(turn.payload_json, '$.nativeThreadRef.nativeId') IS NOT NULL
+            UNION
+            SELECT DISTINCT
+              pt.provider_instance_id AS "providerInstanceId",
+              json_extract(h.payload_json, '$.delivery.nativeThreadId') AS "nativeSessionId",
+              pt.provider_session_id AS "providerSessionId"
+            FROM orchestration_v2_projection_provider_threads pt
+            JOIN orchestration_v2_projection_context_handoffs h
+              ON h.thread_id = pt.thread_id AND h.to_provider_thread_id = pt.provider_thread_id
+            WHERE pt.thread_id = ${input.threadId}
+              AND pt.driver = 'antigravity'
+              AND json_valid(h.payload_json)
+              AND json_extract(h.payload_json, '$.delivery.nativeThreadId') IS NOT NULL
           `.pipe(NodeSqliteClient.readOnly);
 
           type Candidate = {
@@ -211,6 +244,7 @@ export const layer = Layer.effect(
             readonly providerSessionIds: Set<ProviderSessionId>;
           };
           const profileCache = new Map<string, string>();
+          // Untraced: per-instance memoized path lookup inside cleanupProviderSessionFiles span.
           const resolveProfile = Effect.fnUntraced(function* (instanceId: string) {
             const cached = profileCache.get(instanceId);
             if (cached !== undefined) return cached;
@@ -225,12 +259,111 @@ export const layer = Layer.effect(
             return dirs.profile;
           });
 
-          const candidates = new Map<string, Candidate>();
+          // Untraced: shared SQLite live/fork-shown reference guard within cleanupProviderSessionFiles.
+          const findProtectedSessionIds = Effect.fnUntraced(function* (
+            sessionIds: ReadonlyArray<string>,
+          ) {
+            if (sessionIds.length === 0) return new Set<string>();
+            const referenceRows = yield* sql<{
+              readonly nativeSessionId: string;
+              readonly isLiveThread: number;
+              readonly providerSessionId: string | null;
+            }>`
+              WITH RECURSIVE ${shownThreads(sql)}
+              SELECT DISTINCT
+                CASE
+                  WHEN json_valid(pt.payload_json)
+                  THEN json_extract(pt.payload_json, '$.nativeThreadRef.nativeId')
+                END AS "nativeSessionId",
+                CASE
+                  WHEN t.thread_id IS NULL
+                    OR t.deleted_at IS NULL
+                    OR t.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+                  THEN 1 ELSE 0
+                END AS "isLiveThread",
+                pt.provider_session_id AS "providerSessionId"
+              FROM orchestration_v2_projection_provider_threads pt
+                INDEXED BY orchestration_v2_projection_provider_threads_native_id_idx
+              LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
+              WHERE pt.driver = 'antigravity'
+                AND (
+                  CASE
+                    WHEN json_valid(pt.payload_json)
+                    THEN json_extract(pt.payload_json, '$.nativeThreadRef.nativeId')
+                  END
+                ) IN ${sql.in(sessionIds)}
+              UNION
+              SELECT DISTINCT
+                json_extract(a.payload_json, '$.nativeThreadId') AS "nativeSessionId",
+                CASE
+                  WHEN t.thread_id IS NULL
+                    OR t.deleted_at IS NULL
+                    OR t.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+                  THEN 1 ELSE 0
+                END AS "isLiveThread",
+                pt.provider_session_id AS "providerSessionId"
+              FROM orchestration_v2_projection_provider_threads pt
+              JOIN orchestration_v2_projection_run_attempts a
+                ON a.thread_id = pt.thread_id AND a.provider_thread_id = pt.provider_thread_id
+              LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
+              WHERE pt.driver = 'antigravity'
+                AND json_valid(a.payload_json)
+                AND json_extract(a.payload_json, '$.nativeThreadId') IN ${sql.in(sessionIds)}
+              UNION
+              SELECT DISTINCT
+                json_extract(turn.payload_json, '$.nativeThreadRef.nativeId') AS "nativeSessionId",
+                CASE
+                  WHEN t.thread_id IS NULL
+                    OR t.deleted_at IS NULL
+                    OR t.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+                  THEN 1 ELSE 0
+                END AS "isLiveThread",
+                pt.provider_session_id AS "providerSessionId"
+              FROM orchestration_v2_projection_provider_threads pt
+              JOIN orchestration_v2_projection_provider_turns turn
+                ON turn.thread_id = pt.thread_id AND turn.provider_thread_id = pt.provider_thread_id
+              LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
+              WHERE pt.driver = 'antigravity'
+                AND json_valid(turn.payload_json)
+                AND json_extract(turn.payload_json, '$.nativeThreadRef.nativeId') IN ${sql.in(sessionIds)}
+              UNION
+              SELECT DISTINCT
+                json_extract(h.payload_json, '$.delivery.nativeThreadId') AS "nativeSessionId",
+                CASE
+                  WHEN t.thread_id IS NULL
+                    OR t.deleted_at IS NULL
+                    OR t.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+                  THEN 1 ELSE 0
+                END AS "isLiveThread",
+                pt.provider_session_id AS "providerSessionId"
+              FROM orchestration_v2_projection_provider_threads pt
+              JOIN orchestration_v2_projection_context_handoffs h
+                ON h.thread_id = pt.thread_id AND h.to_provider_thread_id = pt.provider_thread_id
+              LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
+              WHERE pt.driver = 'antigravity'
+                AND json_valid(h.payload_json)
+                AND json_extract(h.payload_json, '$.delivery.nativeThreadId') IN ${sql.in(sessionIds)}
+            `.pipe(NodeSqliteClient.readOnly);
+
+            const protectedIds = new Set<string>();
+            for (const row of referenceRows) {
+              if (
+                row.isLiveThread === 1 ||
+                (row.providerSessionId !== null &&
+                  input.liveProviderSessionIds.has(ProviderSessionId.make(row.providerSessionId)))
+              ) {
+                protectedIds.add(row.nativeSessionId);
+              }
+            }
+            return protectedIds;
+          });
+
+          const rootCandidates = new Map<string, Candidate>();
           for (const row of ownedRows) {
             if (!isAntigravityNativeSessionId(row.nativeSessionId)) continue;
             const profileDirectory = yield* resolveProfile(row.providerInstanceId);
             const key = `${profileDirectory}\0${row.nativeSessionId}`;
-            const existing = candidates.get(key) ?? {
+            const existing = rootCandidates.get(key) ?? {
               profileDirectory,
               sessionId: row.nativeSessionId,
               providerSessionIds: new Set<ProviderSessionId>(),
@@ -238,21 +371,37 @@ export const layer = Layer.effect(
             if (row.providerSessionId !== null) {
               existing.providerSessionIds.add(ProviderSessionId.make(row.providerSessionId));
             }
-            candidates.set(key, existing);
+            rootCandidates.set(key, existing);
           }
-          if (candidates.size === 0) return;
+          if (rootCandidates.size === 0) return;
 
-          // Expand native subagent/swarm child session UUIDs before deleting the root brain dir.
-          const rootCandidates = [...candidates.values()];
-          for (const root of rootCandidates) {
+          // Filter root sessions FIRST so native children of a still-live or shared parent are never touched.
+          const nonLiveRoots = [...rootCandidates.values()].filter(
+            (candidate) =>
+              !input.liveNativeSessionIds.has(candidate.sessionId) &&
+              ![...candidate.providerSessionIds].some((id) => input.liveProviderSessionIds.has(id)),
+          );
+          if (nonLiveRoots.length === 0) return;
+
+          const protectedRootIds = yield* findProtectedSessionIds(
+            Array.from(new Set(nonLiveRoots.map((candidate) => candidate.sessionId))),
+          );
+          const removableRoots = nonLiveRoots.filter(
+            (candidate) => !protectedRootIds.has(candidate.sessionId),
+          );
+          if (removableRoots.length === 0) return;
+
+          // Expand native subagent/swarm children ONLY for roots already proven safe to delete.
+          const discoveredChildren = new Map<string, Candidate>();
+          for (const root of removableRoots) {
             const childIds = yield* listAntigravityNativeChildSessionIds({
               profileDirectory: root.profileDirectory,
               rootSessionId: root.sessionId,
             }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
             for (const childId of childIds) {
               const key = `${root.profileDirectory}\0${childId}`;
-              if (!candidates.has(key)) {
-                candidates.set(key, {
+              if (!rootCandidates.has(key) && !discoveredChildren.has(key)) {
+                discoveredChildren.set(key, {
                   profileDirectory: root.profileDirectory,
                   sessionId: childId,
                   providerSessionIds: new Set(root.providerSessionIds),
@@ -261,56 +410,19 @@ export const layer = Layer.effect(
             }
           }
 
-          const nonLiveCandidates = [...candidates.values()].filter(
-            (candidate) =>
-              !input.liveNativeSessionIds.has(candidate.sessionId) &&
-              ![...candidate.providerSessionIds].some((id) => input.liveProviderSessionIds.has(id)),
+          const nonLiveChildren = [...discoveredChildren.values()].filter(
+            (candidate) => !input.liveNativeSessionIds.has(candidate.sessionId),
           );
-          if (nonLiveCandidates.length === 0) return;
-
-          const candidateSessionIds = Array.from(
-            new Set(nonLiveCandidates.map((candidate) => candidate.sessionId)),
-          );
-          // Guard against any non-deleted thread or live runtime session referencing the same native ID.
-          const activeReferenceRows = yield* sql<{
-            readonly nativeSessionId: string;
-            readonly isLiveThread: number;
-            readonly providerSessionId: string | null;
-          }>`
-            SELECT DISTINCT
-              CASE
-                WHEN json_valid(pt.payload_json)
-                THEN json_extract(pt.payload_json, '$.nativeThreadRef.nativeId')
-              END AS "nativeSessionId",
-              CASE WHEN t.thread_id IS NULL OR t.deleted_at IS NULL THEN 1 ELSE 0 END AS "isLiveThread",
-              pt.provider_session_id AS "providerSessionId"
-            FROM orchestration_v2_projection_provider_threads pt
-              INDEXED BY orchestration_v2_projection_provider_threads_native_id_idx
-            LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
-            WHERE pt.driver = 'antigravity'
-              AND (
-                CASE
-                  WHEN json_valid(pt.payload_json)
-                  THEN json_extract(pt.payload_json, '$.nativeThreadRef.nativeId')
-                END
-              ) IN ${sql.in(candidateSessionIds)}
-          `.pipe(NodeSqliteClient.readOnly);
-
-          const protectedIds = new Set<string>();
-          for (const row of activeReferenceRows) {
-            if (
-              row.isLiveThread === 1 ||
-              (row.providerSessionId !== null &&
-                input.liveProviderSessionIds.has(ProviderSessionId.make(row.providerSessionId)))
-            ) {
-              protectedIds.add(row.nativeSessionId);
-            }
-          }
-
-          const removable = nonLiveCandidates.filter(
-            (candidate) => !protectedIds.has(candidate.sessionId),
-          );
-          if (removable.length === 0) return;
+          const protectedChildIds =
+            nonLiveChildren.length === 0
+              ? new Set<string>()
+              : yield* findProtectedSessionIds(
+                  Array.from(new Set(nonLiveChildren.map((candidate) => candidate.sessionId))),
+                );
+          const removable = [
+            ...removableRoots,
+            ...nonLiveChildren.filter((candidate) => !protectedChildIds.has(candidate.sessionId)),
+          ];
 
           yield* Effect.forEach(
             removable,

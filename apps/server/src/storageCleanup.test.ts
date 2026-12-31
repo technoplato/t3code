@@ -437,9 +437,11 @@ const cleanupFixture = (
       ProviderSessionManager.ProviderSessionManagerV2["Service"]["listLiveNativeSessions"]
     > = [];
     let terminals: TerminalSummary[] = [];
-    let taskFolders: Pick<TaskFolders.TaskFolders["Service"], "find" | "remove"> = {
+    let taskFolders: Pick<TaskFolders.TaskFolders["Service"], "find" | "remove"> &
+      Partial<Pick<TaskFolders.TaskFolders["Service"], "listRoots">> = {
       find: () => Effect.succeed(null),
       remove: () => Effect.succeed({ removed: [], kept: [] }),
+      listRoots: Effect.succeed([]),
     };
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
     const notices: Array<{ threadId: ThreadId; message: string }> = [];
@@ -634,6 +636,7 @@ const cleanupFixture = (
         find: (target: string) => taskFolders.find(target),
         remove: (input: Parameters<TaskFolders.TaskFolders["Service"]["remove"]>[0]) =>
           taskFolders.remove(input),
+        listRoots: Effect.suspend(() => taskFolders.listRoots ?? Effect.succeed([])),
       } as unknown as TaskFolders.TaskFolders["Service"]),
     );
     return {
@@ -1128,8 +1131,9 @@ describe("checkpoint ref cleanup", () => {
         const statement = statements.find((candidate) => {
           const text = candidate.compile()[0];
           return (
-            text.includes('SELECT t.payload_json, p.workspace_root AS "workspaceRoot"') &&
-            text.includes("t.deleted_at IS NOT NULL")
+            text.includes(
+              'SELECT t.thread_id AS "threadId", p.workspace_root AS "workspaceRoot"',
+            ) && text.includes("t.deleted_at IS NOT NULL")
           );
         });
         expect(statement).toBeDefined();
@@ -4537,10 +4541,13 @@ describe("narrow worktree reads and Antigravity state retention (#4927, #4787)",
           const nowIso = DateTime.formatIso(at(0));
           const insertThread = Effect.fn("test.insertAntigravityThread")(function* (input: {
             readonly threadId: string;
-            readonly nativeSessionId: string;
+            readonly nativeSessionId: string | null;
             readonly deleted?: boolean;
             readonly settledSubagent?: boolean;
+            readonly settledOverride?: "active" | "settled";
             readonly captain?: boolean;
+            readonly forkedFromThreadId?: string;
+            readonly attemptNativeSessionId?: string;
             readonly providerSessionId?: string;
           }) {
             yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
@@ -4563,6 +4570,12 @@ describe("narrow worktree reads and Antigravity state retention (#4927, #4787)",
                   relationshipToParent: input.settledSubagent ? "subagent" : null,
                 },
                 settledAt: input.settledSubagent ? nowIso : null,
+                ...(input.settledOverride === undefined
+                  ? {}
+                  : { settledOverride: input.settledOverride }),
+                ...(input.forkedFromThreadId === undefined
+                  ? {}
+                  : { forkedFrom: { type: "run", threadId: input.forkedFromThreadId } }),
                 pinnedAt: null,
                 ...(input.captain ? { captain: { kind: "project" } } : {}),
               }),
@@ -4583,13 +4596,31 @@ describe("narrow worktree reads and Antigravity state retention (#4927, #4787)",
                 id: `pt:${input.threadId}`,
                 driver: "antigravity",
                 providerInstanceId: "antigravity-1",
-                nativeThreadRef: {
-                  driver: "antigravity",
-                  kind: "thread",
-                  nativeId: input.nativeSessionId,
-                },
+                nativeThreadRef:
+                  input.nativeSessionId === null
+                    ? null
+                    : {
+                        driver: "antigravity",
+                        kind: "thread",
+                        nativeId: input.nativeSessionId,
+                      },
               }),
             })}`;
+            if (input.attemptNativeSessionId !== undefined) {
+              yield* sql`INSERT INTO orchestration_v2_projection_run_attempts ${sql.insert({
+                attempt_id: `attempt:${input.threadId}`,
+                thread_id: input.threadId,
+                run_id: `run:${input.threadId}`,
+                attempt_ordinal: 1,
+                root_node_id: `node:${input.threadId}`,
+                provider: "antigravity-1",
+                provider_instance_id: "antigravity-1",
+                provider_thread_id: `pt:${input.threadId}`,
+                provider_turn_id: null,
+                status: "completed",
+                payload_json: JSON.stringify({ nativeThreadId: input.attemptNativeSessionId }),
+              })}`;
+            }
           });
 
           const HOUR_MS = 60 * 60 * 1_000;
@@ -4599,6 +4630,9 @@ describe("narrow worktree reads and Antigravity state retention (#4927, #4787)",
           const captainUuid = "a0000000-0000-4000-8000-000000000004";
           const deletedThreadUuid = "a0000000-0000-4000-8000-000000000005";
           const orphanOldUuid = "a0000000-0000-4000-8000-000000000006";
+          const rolledBackUuid = "a0000000-0000-4000-8000-000000000007";
+          const forkSourceUuid = "a0000000-0000-4000-8000-000000000008";
+          const reopenedChildUuid = "a0000000-0000-4000-8000-000000000009";
 
           const liveFiles = yield* seedSessionFiles(liveSessionUuid, 10 * DAY_MS);
           const topLevelOldFiles = yield* seedSessionFiles(topLevelOldUuid, 30 * HOUR_MS);
@@ -4606,6 +4640,9 @@ describe("narrow worktree reads and Antigravity state retention (#4927, #4787)",
           const captainFiles = yield* seedSessionFiles(captainUuid, 6 * HOUR_MS);
           const deletedFiles = yield* seedSessionFiles(deletedThreadUuid, 30 * HOUR_MS);
           const orphanFiles = yield* seedSessionFiles(orphanOldUuid, 10 * DAY_MS);
+          const rolledBackFiles = yield* seedSessionFiles(rolledBackUuid, 10 * DAY_MS);
+          const forkSourceFiles = yield* seedSessionFiles(forkSourceUuid, 30 * HOUR_MS);
+          const reopenedChildFiles = yield* seedSessionFiles(reopenedChildUuid, 6 * HOUR_MS);
 
           yield* insertThread({
             threadId: "thread-live-agy",
@@ -4630,6 +4667,27 @@ describe("narrow worktree reads and Antigravity state retention (#4927, #4787)",
             threadId: "thread-deleted-agy",
             nativeSessionId: deletedThreadUuid,
             deleted: true,
+          });
+          yield* insertThread({
+            threadId: "thread-rolled-back-agy",
+            nativeSessionId: null,
+            attemptNativeSessionId: rolledBackUuid,
+          });
+          yield* insertThread({
+            threadId: "thread-deleted-fork-source-agy",
+            nativeSessionId: forkSourceUuid,
+            deleted: true,
+          });
+          yield* insertThread({
+            threadId: "thread-live-fork-child-agy",
+            nativeSessionId: null,
+            forkedFromThreadId: "thread-deleted-fork-source-agy",
+          });
+          yield* insertThread({
+            threadId: "thread-reopened-child-agy",
+            nativeSessionId: reopenedChildUuid,
+            settledSubagent: true,
+            settledOverride: "active",
           });
 
           const logDir = path.join(acpDir, "log");
@@ -4676,6 +4734,14 @@ describe("narrow worktree reads and Antigravity state retention (#4927, #4787)",
           expect(yield* fs.exists(deletedFiles.brainDir)).toBe(false);
           expect(yield* fs.exists(orphanFiles.db)).toBe(false);
           expect(yield* fs.exists(orphanFiles.brainDir)).toBe(false);
+          // Rolled-back thread (run_attempts-only), fork-retained tombstone, and unsettled-override child stay protected.
+          expect(yield* fs.exists(rolledBackFiles.db)).toBe(true);
+          expect(yield* fs.exists(rolledBackFiles.artifact)).toBe(true);
+          expect(yield* fs.exists(forkSourceFiles.db)).toBe(true);
+          expect(yield* fs.exists(forkSourceFiles.artifact)).toBe(true);
+          expect(yield* fs.exists(reopenedChildFiles.scratchDir)).toBe(true);
+          expect(yield* fs.exists(reopenedChildFiles.sysGenDir)).toBe(true);
+          expect(yield* fs.exists(reopenedChildFiles.db)).toBe(true);
           // Closed old ACP log is pruned while recent closed log remains.
           expect(yield* fs.exists(oldClosedLog)).toBe(false);
           expect(yield* fs.exists(recentClosedLog)).toBe(true);

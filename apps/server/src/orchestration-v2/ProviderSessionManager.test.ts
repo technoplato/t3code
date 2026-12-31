@@ -7,9 +7,9 @@ import {
   EnvironmentId,
   EventId,
   ProjectId,
+  ProviderSessionId,
   RuntimeRequestId,
   ThreadId,
-  type ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -5255,4 +5255,179 @@ it.effect("ProviderSessionManagerV2 sends the feedback mode with every turn it s
       Effect.scoped,
     );
   }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 listLiveNativeSessions covers in-flight open, in-flight resumeThread, and failed startTurn",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const openEntered = yield* Deferred.make<void>();
+      const openGate = yield* Deferred.make<void>();
+      const abortOpenEntered = yield* Deferred.make<void>();
+      const abortOpenGate = yield* Deferred.make<void>();
+      const resumeEntered = yield* Deferred.make<void>();
+      const resumeGate = yield* Deferred.make<void>();
+      let openAttempt = 0;
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-live-native-guards");
+        const abortedThreadId = ThreadId.make("thread-provider-session-manager-live-native-abort");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const abortedSessionId = ProviderSessionId.make("provider-session-aborted-open");
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: abortedThreadId, now }),
+          ],
+        });
+
+        // 1. In-flight open() must immediately expose initialNativeThreadId before adapter.openSession resolves.
+        const openFiber = yield* manager
+          .open({
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+            initialNativeThreadId: "native-opening-1",
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(openEntered);
+        const whileOpening = yield* manager.listLiveNativeSessions;
+        assert.deepEqual(
+          whileOpening.find((entry) => entry.providerSessionId === providerSessionId)
+            ?.nativeThreadIds,
+          ["native-opening-1"],
+        );
+        yield* Deferred.succeed(openGate, undefined);
+        const runtime = yield* Fiber.join(openFiber);
+
+        // Immediately after open() settles, the live session still reports initialNativeThreadId with zero gap.
+        const afterOpen = yield* manager.listLiveNativeSessions;
+        assert.deepEqual(
+          afterOpen.find((entry) => entry.providerSessionId === providerSessionId)?.nativeThreadIds,
+          ["native-opening-1"],
+        );
+
+        // 2. An interrupted open() must remove its entry from openingSessions without leaking.
+        const abortedFiber = yield* manager
+          .open({
+            threadId: abortedThreadId,
+            providerSessionId: abortedSessionId,
+            modelSelection,
+            runtimePolicy,
+            initialNativeThreadId: "native-opening-aborted",
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(abortOpenEntered);
+        const whileAbortOpening = yield* manager.listLiveNativeSessions;
+        assert.deepEqual(
+          whileAbortOpening.find((entry) => entry.providerSessionId === abortedSessionId)
+            ?.nativeThreadIds,
+          ["native-opening-aborted"],
+        );
+        yield* Fiber.interrupt(abortedFiber);
+        const afterAbort = yield* manager.listLiveNativeSessions;
+        assert.isUndefined(
+          afterAbort.find((entry) => entry.providerSessionId === abortedSessionId),
+        );
+
+        // 3. In-flight resumeThread() must expose the native thread ID before the adapter resolves.
+        const resumedThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: "native-resuming-2",
+        });
+        const resumeFiber = yield* runtime
+          .resumeThread({ providerThread: resumedThread })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(resumeEntered);
+        const whileResuming = yield* manager.listLiveNativeSessions;
+        assert.includeMembers(
+          [
+            ...(whileResuming.find((entry) => entry.providerSessionId === providerSessionId)
+              ?.nativeThreadIds ?? []),
+          ],
+          ["native-opening-1", "native-resuming-2"],
+        );
+        yield* Deferred.succeed(resumeGate, undefined);
+        yield* Fiber.join(resumeFiber);
+
+        // 4. A failed startTurn forgets the loaded key, but the live runtime keeps protecting its native ID.
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        const messageId = yield* idAllocator.allocate.message({ threadId, ordinal: 1 });
+        const turnExit = yield* Effect.exit(
+          runtime.startTurn({
+            appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+            threadId,
+            runId,
+            runOrdinal: 1,
+            providerTurnOrdinal: 1,
+            attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+            rootNodeId: idAllocator.derive.rootNode({ runId }),
+            providerThread: resumedThread,
+            modelSelection,
+            runtimePolicy,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId,
+              text: "trigger failure",
+              attachments: [],
+            },
+          }),
+        );
+        assert.isTrue(Exit.isFailure(turnExit));
+        const afterFailedTurn = yield* manager.listLiveNativeSessions;
+        assert.include(
+          afterFailedTurn.find((entry) => entry.providerSessionId === providerSessionId)
+            ?.nativeThreadIds ?? [],
+          "native-resuming-2",
+        );
+
+        // 5. Releasing the session clears all live native session entries.
+        yield* manager.release({ providerSessionId, reason: "manual_shutdown" });
+        assert.deepEqual(yield* manager.listLiveNativeSessions, []);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            beforeOpen: () => {
+              openAttempt += 1;
+              if (openAttempt === 1) {
+                return Deferred.succeed(openEntered, undefined).pipe(
+                  Effect.andThen(Deferred.await(openGate)),
+                );
+              }
+              return Deferred.succeed(abortOpenEntered, undefined).pipe(
+                Effect.andThen(Deferred.await(abortOpenGate)),
+              );
+            },
+            startTurn: Effect.fail(
+              new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CODEX_DRIVER,
+                detail: "simulated start failure",
+              }),
+            ),
+            runtime: {
+              resumeThread: (threadInput) =>
+                Deferred.succeed(resumeEntered, undefined).pipe(
+                  Effect.andThen(Deferred.await(resumeGate)),
+                  Effect.as(threadInput.providerThread),
+                ),
+            },
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
 );

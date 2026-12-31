@@ -215,6 +215,7 @@ export function makeAntigravityAcpAdapterFlavor(
             );
       if (profileMcpLogFile !== undefined) {
         yield* registerActiveAntigravityLogFile(profileMcpLogFile).pipe(
+          Effect.provideService(FileSystem.FileSystem, options.fileSystem),
           Effect.provideService(Path.Path, options.path),
           Effect.provideService(Scope.Scope, scope),
         );
@@ -232,7 +233,10 @@ export function makeAntigravityAcpAdapterFlavor(
             eagerMcpServers: ["t3-code"],
           }),
         )
-        .pipe(Effect.provideService(Scope.Scope, scope));
+        .pipe(
+          Effect.provideService(Scope.Scope, scope),
+          Effect.onError(() => Scope.close(scope, Exit.void)),
+        );
       const prompt: typeof runtime.prompt = (...args) =>
         runtime.prompt(...args).pipe(
           Effect.catchTags({

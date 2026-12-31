@@ -65,6 +65,7 @@ import {
   sweepAntigravityProfileState,
 } from "./provider/acp/AntigravitySessionFiles.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
+import { shownThreads } from "./orchestration-v2/StepRetention.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
 import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/usageLimitRecovery.ts";
@@ -1911,21 +1912,41 @@ const make = Effect.gen(function* () {
       canonicalPaths.set(resolved, key);
       return key;
     });
+    const knownTaskFolderRoots = yield* taskFolders.listRoots.pipe(
+      Effect.map((folderRoots) => folderRoots.map((root) => path.resolve(root))),
+      Effect.orElseSucceed(() => null),
+    );
+    const taskFolderRootExists = new Map<string, boolean>();
+    // Untraced: per-worktree pre-filter inside cleanWorktrees; avoids hydrating missing historical checkouts.
     const worktreeOrTaskFolderExists = Effect.fnUntraced(function* (worktreePath: string) {
       if (isWslSharePath(worktreePath)) return false;
       const resolved = path.resolve(worktreePath);
       yield* canonical(resolved);
       if (!missingPaths.has(resolved)) return true;
+      if (knownTaskFolderRoots !== null) {
+        if (knownTaskFolderRoots.length === 0) return false;
+        for (const root of knownTaskFolderRoots) {
+          if (pathKey(resolved) !== pathKey(root) && !inside(root, resolved)) continue;
+          let exists = taskFolderRootExists.get(root);
+          if (exists === undefined) {
+            exists = yield* fs.exists(root).pipe(Effect.orElseSucceed(() => false));
+            taskFolderRootExists.set(root, exists);
+          }
+          if (exists) return true;
+        }
+        return false;
+      }
       const taskFolder = yield* taskFolders.find(resolved).pipe(Effect.orElseSucceed(() => null));
       if (taskFolder === null) return false;
       return yield* fs.exists(taskFolder.root).pipe(Effect.orElseSucceed(() => false));
     });
-    const deletedRows = yield* sql<{
-      payload_json: string;
+    const deletedIndexRows = yield* sql<{
+      threadId?: string;
+      payload_json?: string;
       workspaceRoot: string;
       worktreePath?: string | null;
     }>`
-          SELECT t.payload_json, p.workspace_root AS "workspaceRoot",
+          SELECT t.thread_id AS "threadId", p.workspace_root AS "workspaceRoot",
             json_extract(t.payload_json, '$.worktreePath') AS "worktreePath"
           FROM orchestration_v2_projection_threads t
             INDEXED BY orchestration_v2_projection_threads_deleted_worktree_idx
@@ -1934,14 +1955,55 @@ const make = Effect.gen(function* () {
             AND CASE WHEN json_valid(t.payload_json)
               THEN json_extract(t.payload_json, '$.worktreePath') END IS NOT NULL
         `.pipe(NodeSqliteClient.readOnly);
-    const presentDeletedRows = yield* Effect.filter(
-      deletedRows,
+    const presentDeletedIndexRows = yield* Effect.filter(
+      deletedIndexRows,
       (row) =>
         typeof row.worktreePath === "string"
           ? worktreeOrTaskFolderExists(row.worktreePath)
           : Effect.succeed(true),
       { concurrency: 8 },
     );
+    const presentDeletedRows: Array<{
+      readonly payload_json: string;
+      readonly workspaceRoot: string;
+    }> = [];
+    const missingDeletedPayloadIds: Array<string> = [];
+    const deletedWorkspaceById = new Map<string, string>();
+    for (const row of presentDeletedIndexRows) {
+      if (typeof row.payload_json === "string") {
+        presentDeletedRows.push({
+          payload_json: row.payload_json,
+          workspaceRoot: row.workspaceRoot,
+        });
+      } else if (typeof row.threadId === "string") {
+        missingDeletedPayloadIds.push(row.threadId);
+        deletedWorkspaceById.set(row.threadId, row.workspaceRoot);
+      }
+    }
+    for (
+      let start = 0;
+      start < missingDeletedPayloadIds.length;
+      start += WORKTREE_SHELL_BATCH_SIZE
+    ) {
+      const batch = missingDeletedPayloadIds.slice(start, start + WORKTREE_SHELL_BATCH_SIZE);
+      const payloadRows = yield* sql<{
+        readonly threadId: string;
+        readonly payload_json: string;
+      }>`
+        SELECT thread_id AS "threadId", payload_json
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id IN ${sql.in(batch)}
+      `.pipe(NodeSqliteClient.readOnly);
+      for (const row of payloadRows) {
+        const workspaceRoot = deletedWorkspaceById.get(row.threadId);
+        if (workspaceRoot !== undefined) {
+          presentDeletedRows.push({ payload_json: row.payload_json, workspaceRoot });
+        }
+      }
+      if (start + WORKTREE_SHELL_BATCH_SIZE < missingDeletedPayloadIds.length) {
+        yield* Effect.yieldNow;
+      }
+    }
     // A deleted thread without a branch owns only a scratch folder; any other path is not its own.
     const deletedThreads = yield* Effect.filter(
       yield* Effect.forEach(presentDeletedRows, (row) =>
@@ -3368,29 +3430,43 @@ const make = Effect.gen(function* () {
   const readAntigravitySessionReferences = Effect.fn(
     "StorageCleanup.readAntigravitySessionReferences",
   )(function* () {
+    const settledDelegatedChildSql = sql`
+      CASE
+        WHEN t.thread_id IS NOT NULL
+          AND t.deleted_at IS NULL
+          AND t.thread_id NOT IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+          AND json_valid(t.payload_json)
+          AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+          AND json_extract(t.payload_json, '$.settledAt') IS NOT NULL
+          AND COALESCE(json_extract(t.payload_json, '$.settledOverride'), '') <> 'active'
+          AND json_extract(t.payload_json, '$.captain') IS NULL
+          AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
+        THEN 1 ELSE 0
+      END
+    `;
+    const isLiveOrShownSql = sql`
+      CASE
+        WHEN t.thread_id IS NULL
+          OR t.deleted_at IS NULL
+          OR t.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+        THEN 1 ELSE 0
+      END
+    `;
     const providerThreadRows = yield* sql<{
       readonly nativeSessionId: string;
       readonly isLiveThread: number;
       readonly providerSessionId: string | null;
       readonly isSettledDelegatedChild: number;
     }>`
+      WITH RECURSIVE ${shownThreads(sql)}
       SELECT DISTINCT
         CASE
           WHEN json_valid(pt.payload_json)
           THEN json_extract(pt.payload_json, '$.nativeThreadRef.nativeId')
         END AS "nativeSessionId",
-        CASE WHEN t.thread_id IS NULL OR t.deleted_at IS NULL THEN 1 ELSE 0 END AS "isLiveThread",
+        ${isLiveOrShownSql} AS "isLiveThread",
         pt.provider_session_id AS "providerSessionId",
-        CASE
-          WHEN t.thread_id IS NOT NULL
-            AND t.deleted_at IS NULL
-            AND json_valid(t.payload_json)
-            AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-            AND json_extract(t.payload_json, '$.settledAt') IS NOT NULL
-            AND json_extract(t.payload_json, '$.captain') IS NULL
-            AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
-          THEN 1 ELSE 0
-        END AS "isSettledDelegatedChild"
+        ${settledDelegatedChildSql} AS "isSettledDelegatedChild"
       FROM orchestration_v2_projection_provider_threads pt
         INDEXED BY orchestration_v2_projection_provider_threads_native_id_idx
       LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
@@ -3403,37 +3479,60 @@ const make = Effect.gen(function* () {
         ) IS NOT NULL
     `.pipe(NodeSqliteClient.readOnly);
 
+    // Covers rolled-back live/shown threads whose current `pt.nativeThreadRef` is null while
+    // historical run attempts, provider turns, or context handoffs still reference prior session IDs.
     const attemptRows = yield* sql<{
       readonly nativeSessionId: string;
       readonly isSettledDelegatedChild: number;
     }>`
+      WITH RECURSIVE ${shownThreads(sql)}
       SELECT DISTINCT
         json_extract(a.payload_json, '$.nativeThreadId') AS "nativeSessionId",
-        CASE
-          WHEN t.thread_id IS NOT NULL
-            AND t.deleted_at IS NULL
-            AND json_valid(t.payload_json)
-            AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-            AND json_extract(t.payload_json, '$.settledAt') IS NOT NULL
-            AND json_extract(t.payload_json, '$.captain') IS NULL
-            AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
-          THEN 1 ELSE 0
-        END AS "isSettledDelegatedChild"
+        ${settledDelegatedChildSql} AS "isSettledDelegatedChild"
       FROM orchestration_v2_projection_provider_threads pt
-        INDEXED BY orchestration_v2_projection_provider_threads_native_id_idx
       JOIN orchestration_v2_projection_run_attempts a
         ON a.thread_id = pt.thread_id AND a.provider_thread_id = pt.provider_thread_id
       LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
       WHERE pt.driver = 'antigravity'
         AND (
-          CASE
-            WHEN json_valid(pt.payload_json)
-            THEN json_extract(pt.payload_json, '$.nativeThreadRef.nativeId')
-          END
-        ) IS NOT NULL
-        AND (t.thread_id IS NULL OR t.deleted_at IS NULL)
+          t.thread_id IS NULL
+          OR t.deleted_at IS NULL
+          OR t.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+        )
         AND json_valid(a.payload_json)
         AND json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL
+      UNION
+      SELECT DISTINCT
+        json_extract(turn.payload_json, '$.nativeThreadRef.nativeId') AS "nativeSessionId",
+        ${settledDelegatedChildSql} AS "isSettledDelegatedChild"
+      FROM orchestration_v2_projection_provider_threads pt
+      JOIN orchestration_v2_projection_provider_turns turn
+        ON turn.thread_id = pt.thread_id AND turn.provider_thread_id = pt.provider_thread_id
+      LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
+      WHERE pt.driver = 'antigravity'
+        AND (
+          t.thread_id IS NULL
+          OR t.deleted_at IS NULL
+          OR t.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+        )
+        AND json_valid(turn.payload_json)
+        AND json_extract(turn.payload_json, '$.nativeThreadRef.nativeId') IS NOT NULL
+      UNION
+      SELECT DISTINCT
+        json_extract(h.payload_json, '$.delivery.nativeThreadId') AS "nativeSessionId",
+        ${settledDelegatedChildSql} AS "isSettledDelegatedChild"
+      FROM orchestration_v2_projection_provider_threads pt
+      JOIN orchestration_v2_projection_context_handoffs h
+        ON h.thread_id = pt.thread_id AND h.to_provider_thread_id = pt.provider_thread_id
+      LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
+      WHERE pt.driver = 'antigravity'
+        AND (
+          t.thread_id IS NULL
+          OR t.deleted_at IS NULL
+          OR t.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+        )
+        AND json_valid(h.payload_json)
+        AND json_extract(h.payload_json, '$.delivery.nativeThreadId') IS NOT NULL
     `.pipe(NodeSqliteClient.readOnly);
 
     return { providerThreadRows, attemptRows };

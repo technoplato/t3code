@@ -230,12 +230,30 @@ const HOUR_MS = 60 * 60 * 1_000;
 const DAY_MS = 24 * HOUR_MS;
 const NOW_MS = Date.parse("2026-12-31T12:00:00.000Z");
 
+const writeNativeInvokeSubagentDb = (dbPath: string, childSessionId: string) => {
+  const database = new NodeSqlite.DatabaseSync(dbPath);
+  try {
+    database.exec(
+      "PRAGMA journal_mode = WAL; CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_format INTEGER, step_payload BLOB)",
+    );
+    const payload = proto(
+      protoField(143, proto(protoField(10, proto(protoField(1, childSessionId))))),
+    );
+    database
+      .prepare("INSERT INTO steps (idx, step_type, step_format, step_payload) VALUES (?, ?, ?, ?)")
+      .run(1, 127, 0, payload);
+  } finally {
+    database.close();
+  }
+};
+
 const createSessionTree = Effect.fn("createSessionTree")(function* (input: {
   readonly profileDirectory: string;
   readonly sessionId: string;
   readonly ageMs: number;
   readonly childSessionId?: string;
   readonly swarmMemberSessionId?: string;
+  readonly invokeSubagentChildId?: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -262,8 +280,13 @@ const createSessionTree = Effect.fn("createSessionTree")(function* (input: {
   const stepFile = path.join(steps, "step-1.txt");
   const transcriptFile = path.join(logs, "transcript.jsonl");
 
-  yield* fs.writeFileString(dbPath, "sqlite-db");
-  yield* fs.writeFileString(walPath, "sqlite-wal");
+  const hasWalFile = input.invokeSubagentChildId === undefined;
+  if (input.invokeSubagentChildId !== undefined) {
+    writeNativeInvokeSubagentDb(dbPath, input.invokeSubagentChildId);
+  } else {
+    yield* fs.writeFileString(dbPath, "sqlite-db");
+    yield* fs.writeFileString(walPath, "sqlite-wal");
+  }
   yield* fs.writeFileString(annotationPath, "annotation");
   yield* fs.writeFileString(artifactPath, "# Top-level artifact\n");
   yield* fs.writeFileString(scratchFile, "ephemeral scratch");
@@ -271,10 +294,12 @@ const createSessionTree = Effect.fn("createSessionTree")(function* (input: {
   yield* fs.writeFileString(transcriptFile, "{}\n");
 
   const extraToAge: Array<string> = [];
+  let subagentFile: string | undefined;
+  let swarmMembersFile: string | undefined;
   if (input.childSessionId !== undefined) {
     const subagentsDir = path.join(sysGen, "subagents");
     yield* fs.makeDirectory(subagentsDir, { recursive: true });
-    const subagentFile = path.join(subagentsDir, `${input.childSessionId}.json`);
+    subagentFile = path.join(subagentsDir, `${input.childSessionId}.json`);
     yield* fs.writeFileString(
       subagentFile,
       JSON.stringify({ conversationId: input.childSessionId }),
@@ -284,23 +309,23 @@ const createSessionTree = Effect.fn("createSessionTree")(function* (input: {
   if (input.swarmMemberSessionId !== undefined) {
     const swarmDir = path.join(sysGen, "swarm");
     yield* fs.makeDirectory(swarmDir, { recursive: true });
-    const membersFile = path.join(swarmDir, "members.json");
+    swarmMembersFile = path.join(swarmDir, "members.json");
     yield* fs.writeFileString(
-      membersFile,
+      swarmMembersFile,
       JSON.stringify({
         members: {
           worker: { conversation_id: input.swarmMemberSessionId },
         },
       }),
     );
-    extraToAge.push(membersFile, swarmDir);
+    extraToAge.push(swarmMembersFile, swarmDir);
   }
 
   const mtime = DateTime.toDateUtc(DateTime.makeUnsafe(NOW_MS - input.ageMs));
   // Set files first, then directories bottom-up so parent dir mtimes are not bumped back to now.
   for (const target of [
     dbPath,
-    walPath,
+    ...(hasWalFile ? [walPath] : []),
     annotationPath,
     artifactPath,
     scratchFile,
@@ -316,7 +341,19 @@ const createSessionTree = Effect.fn("createSessionTree")(function* (input: {
     yield* fs.utimes(target, mtime, mtime);
   }
 
-  return { dbPath, walPath, annotationPath, artifactPath, scratch, sysGen, brain };
+  return {
+    dbPath,
+    walPath,
+    annotationPath,
+    artifactPath,
+    scratch,
+    steps,
+    logs,
+    sysGen,
+    brain,
+    subagentFile,
+    swarmMembersFile,
+  };
 });
 
 it.layer(NodeServices.layer)("sweepAntigravityProfileState and log retention", (it) => {
@@ -336,6 +373,8 @@ it.layer(NodeServices.layer)("sweepAntigravityProfileState and log retention", (
         const recentId = "22222222-2222-4222-8222-222222222222";
         const referencedOldId = "33333333-3333-4333-8333-333333333333";
         const referencedSwarmChildId = "33333333-3333-4333-8333-444444444444";
+        const referencedSubagentChildId = "33333333-3333-4333-8333-555555555555";
+        const referencedClassicChildId = "33333333-3333-4333-8333-666666666666";
         const settledChildId = "44444444-4444-4444-8444-444444444444";
         const deletedOldId = "55555555-5555-4555-8555-555555555555";
         const deletedRecentId = "55555555-5555-4555-8555-666666666666";
@@ -362,11 +401,23 @@ it.layer(NodeServices.layer)("sweepAntigravityProfileState and log retention", (
           profileDirectory,
           sessionId: referencedOldId,
           ageMs: ANTIGRAVITY_BRAIN_EPHEMERAL_MAX_AGE_MS + HOUR_MS,
+          childSessionId: referencedSubagentChildId,
           swarmMemberSessionId: referencedSwarmChildId,
+          invokeSubagentChildId: referencedClassicChildId,
         });
         const referencedSwarmChild = yield* createSessionTree({
           profileDirectory,
           sessionId: referencedSwarmChildId,
+          ageMs: ANTIGRAVITY_ORPHAN_SESSION_MAX_AGE_MS + DAY_MS,
+        });
+        const referencedSubagentChild = yield* createSessionTree({
+          profileDirectory,
+          sessionId: referencedSubagentChildId,
+          ageMs: ANTIGRAVITY_ORPHAN_SESSION_MAX_AGE_MS + DAY_MS,
+        });
+        const referencedClassicChild = yield* createSessionTree({
+          profileDirectory,
+          sessionId: referencedClassicChildId,
           ageMs: ANTIGRAVITY_ORPHAN_SESSION_MAX_AGE_MS + DAY_MS,
         });
         const settledChild = yield* createSessionTree({
@@ -395,7 +446,7 @@ it.layer(NodeServices.layer)("sweepAntigravityProfileState and log retention", (
           ageMs: 3 * DAY_MS,
         });
 
-        const summary = yield* sweepAntigravityProfileState({
+        const sweepOptions = {
           profileDirectory,
           nowMs: NOW_MS,
           liveSessionIds: new Set([liveId]),
@@ -403,7 +454,8 @@ it.layer(NodeServices.layer)("sweepAntigravityProfileState and log retention", (
           deletedSessionIds: new Set([deletedOldId, deletedRecentId]),
           settledDelegatedChildSessionIds: new Set([settledChildId]),
           canPruneOrphanedConversations: true,
-        });
+        };
+        const summary = yield* sweepAntigravityProfileState(sweepOptions);
 
         expect(summary.sessionsRemoved).toBe(2);
         // Live session and its native child stay completely untouched.
@@ -414,16 +466,29 @@ it.layer(NodeServices.layer)("sweepAntigravityProfileState and log retention", (
         // Recent (<24h) session stays untouched.
         expect(yield* fs.exists(recent.scratch)).toBe(true);
         expect(yield* fs.exists(recent.sysGen)).toBe(true);
-        // Inactive >24h referenced session loses scratch/.system_generated, keeps DB/annotation/artifact.
+        // Inactive >24h referenced session loses scratch/steps/logs, keeps DB/annotation/artifact and subagent/swarm rosters,
+        // and scanning its WAL-mode DB must not leave behind a fresh `.db-shm` or `.db-wal` sidecar.
         expect(yield* fs.exists(referencedOld.scratch)).toBe(false);
-        expect(yield* fs.exists(referencedOld.sysGen)).toBe(false);
+        expect(yield* fs.exists(referencedOld.steps)).toBe(false);
+        expect(yield* fs.exists(referencedOld.logs)).toBe(false);
+        expect(yield* fs.exists(referencedOld.subagentFile!)).toBe(true);
+        expect(yield* fs.exists(referencedOld.swarmMembersFile!)).toBe(true);
         expect(yield* fs.exists(referencedOld.dbPath)).toBe(true);
+        expect(yield* fs.exists(`${referencedOld.dbPath}-shm`)).toBe(false);
+        expect(yield* fs.exists(`${referencedOld.dbPath}-wal`)).toBe(false);
         expect(yield* fs.exists(referencedOld.annotationPath)).toBe(true);
         expect(yield* fs.exists(referencedOld.artifactPath)).toBe(true);
-        // Native swarm child of referenced root keeps its DB even if >7d old, loses ephemeral dirs.
-        expect(yield* fs.exists(referencedSwarmChild.dbPath)).toBe(true);
-        expect(yield* fs.exists(referencedSwarmChild.scratch)).toBe(false);
-        expect(yield* fs.exists(referencedSwarmChild.sysGen)).toBe(false);
+        // Native swarm, subagent, and classic INVOKE_SUBAGENT children keep their DBs even if >7d old, losing ephemeral dirs.
+        for (const child of [
+          referencedSwarmChild,
+          referencedSubagentChild,
+          referencedClassicChild,
+        ]) {
+          expect(yield* fs.exists(child.dbPath)).toBe(true);
+          expect(yield* fs.exists(child.artifactPath)).toBe(true);
+          expect(yield* fs.exists(child.scratch)).toBe(false);
+          expect(yield* fs.exists(child.sysGen)).toBe(false);
+        }
         // Settled delegated child (>4h, <24h) loses scratch/.system_generated, keeps DB for t3_thread_send resume.
         expect(yield* fs.exists(settledChild.scratch)).toBe(false);
         expect(yield* fs.exists(settledChild.sysGen)).toBe(false);
@@ -443,6 +508,114 @@ it.layer(NodeServices.layer)("sweepAntigravityProfileState and log retention", (
         expect(yield* fs.exists(orphanMid.artifactPath)).toBe(true);
         expect(yield* fs.exists(orphanMid.scratch)).toBe(false);
         expect(yield* fs.exists(orphanMid.sysGen)).toBe(false);
+
+        // Running a second sweep must keep every native child session and roster file intact (Blocker #1).
+        const secondSweep = yield* sweepAntigravityProfileState(sweepOptions);
+        expect(secondSweep.sessionsRemoved).toBe(0);
+        expect(yield* fs.exists(referencedOld.subagentFile!)).toBe(true);
+        expect(yield* fs.exists(referencedOld.swarmMembersFile!)).toBe(true);
+        for (const child of [
+          referencedSwarmChild,
+          referencedSubagentChild,
+          referencedClassicChild,
+        ]) {
+          expect(yield* fs.exists(child.dbPath)).toBe(true);
+          expect(yield* fs.exists(child.artifactPath)).toBe(true);
+        }
+      }),
+  );
+
+  it.effect(
+    "preserves sessions with recent nested writes inside steps, scratch, top-level artifacts, or swarm metadata",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-nested-mtime-" }),
+        );
+        const profileDirectory = path.join(root, "profile");
+        const oldMtime = DateTime.toDateUtc(DateTime.makeUnsafe(NOW_MS - 10 * DAY_MS));
+        const recentMtime = DateTime.toDateUtc(DateTime.makeUnsafe(NOW_MS - HOUR_MS));
+
+        const stepWriteId = "91111111-1111-4111-8111-111111111111";
+        const scratchWriteId = "92222222-2222-4222-8222-222222222222";
+        const artifactWriteId = "93333333-3333-4333-8333-333333333333";
+        const swarmWriteId = "94444444-4444-4444-8444-444444444444";
+
+        const stepTree = yield* createSessionTree({
+          profileDirectory,
+          sessionId: stepWriteId,
+          ageMs: 10 * DAY_MS,
+        });
+        const nestedStepDir = path.join(stepTree.steps, "42");
+        const nestedStepFile = path.join(nestedStepDir, "output.txt");
+        yield* fs.makeDirectory(nestedStepDir, { recursive: true });
+        yield* fs.writeFileString(nestedStepFile, "fresh step output");
+        yield* fs.utimes(nestedStepFile, recentMtime, recentMtime);
+        for (const dir of [nestedStepDir, stepTree.steps, stepTree.sysGen, stepTree.brain]) {
+          yield* fs.utimes(dir, oldMtime, oldMtime);
+        }
+
+        const scratchTree = yield* createSessionTree({
+          profileDirectory,
+          sessionId: scratchWriteId,
+          ageMs: 10 * DAY_MS,
+        });
+        const nestedScratchDir = path.join(scratchTree.scratch, "deep", "nested");
+        const nestedScratchFile = path.join(nestedScratchDir, "work.tmp");
+        yield* fs.makeDirectory(nestedScratchDir, { recursive: true });
+        yield* fs.writeFileString(nestedScratchFile, "fresh scratch");
+        yield* fs.utimes(nestedScratchFile, recentMtime, recentMtime);
+        for (const dir of [
+          nestedScratchDir,
+          path.dirname(nestedScratchDir),
+          scratchTree.scratch,
+          scratchTree.brain,
+        ]) {
+          yield* fs.utimes(dir, oldMtime, oldMtime);
+        }
+
+        const artifactTree = yield* createSessionTree({
+          profileDirectory,
+          sessionId: artifactWriteId,
+          ageMs: 10 * DAY_MS,
+        });
+        yield* fs.utimes(artifactTree.artifactPath, recentMtime, recentMtime);
+        yield* fs.utimes(artifactTree.brain, oldMtime, oldMtime);
+
+        const swarmTree = yield* createSessionTree({
+          profileDirectory,
+          sessionId: swarmWriteId,
+          ageMs: 10 * DAY_MS,
+        });
+        const swarmDir = path.join(swarmTree.sysGen, "swarm");
+        const boardFile = path.join(swarmDir, "board.jsonl");
+        yield* fs.makeDirectory(swarmDir, { recursive: true });
+        yield* fs.writeFileString(boardFile, '{"msg":"fresh"}\n');
+        yield* fs.utimes(boardFile, recentMtime, recentMtime);
+        for (const dir of [swarmDir, swarmTree.sysGen, swarmTree.brain]) {
+          yield* fs.utimes(dir, oldMtime, oldMtime);
+        }
+
+        const summary = yield* sweepAntigravityProfileState({
+          profileDirectory,
+          nowMs: NOW_MS,
+          liveSessionIds: new Set(),
+          referencedSessionIds: new Set([stepWriteId, artifactWriteId, swarmWriteId]),
+          deletedSessionIds: new Set(),
+          settledDelegatedChildSessionIds: new Set(),
+          canPruneOrphanedConversations: true,
+        });
+
+        expect(summary.sessionsRemoved).toBe(0);
+        expect(summary.ephemeralDirsRemoved).toBe(0);
+        expect(yield* fs.exists(nestedStepFile)).toBe(true);
+        expect(yield* fs.exists(nestedScratchFile)).toBe(true);
+        expect(yield* fs.exists(scratchTree.dbPath)).toBe(true);
+        expect(yield* fs.exists(artifactTree.scratch)).toBe(true);
+        expect(yield* fs.exists(swarmTree.scratch)).toBe(true);
+        expect(yield* fs.exists(boardFile)).toBe(true);
       }),
   );
 
@@ -474,7 +647,8 @@ it.layer(NodeServices.layer)("sweepAntigravityProfileState and log retention", (
         });
 
         expect(summary.sessionsRemoved).toBe(0);
-        expect(summary.ephemeralDirsRemoved).toBe(2);
+        // Removes scratch/, .system_generated/steps/, and .system_generated/logs/ individually (then empties .system_generated/).
+        expect(summary.ephemeralDirsRemoved).toBe(3);
         expect(yield* fs.exists(tree.scratch)).toBe(false);
         expect(yield* fs.exists(tree.sysGen)).toBe(false);
         expect(yield* fs.exists(tree.dbPath)).toBe(true);
@@ -562,6 +736,73 @@ it.layer(NodeServices.layer)("sweepAntigravityProfileState and log retention", (
   );
 
   it.effect(
+    "protects active ACP logs registered through an unresolved symlinked profile path and ref-counts overlapping scopes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-symlink-log-" }),
+        );
+        const realProfile = path.join(root, "real-root", "profile");
+        const linkedRoot = path.join(root, "linked-root");
+        yield* fs.makeDirectory(realProfile, { recursive: true });
+        yield* fs.symlink(path.join(root, "real-root"), linkedRoot);
+
+        const symlinkLogPath = path.join(
+          linkedRoot,
+          "profile",
+          "antigravity-acp",
+          "log",
+          "acp-server-t3-symlink.log",
+        );
+        const realLogDir = path.join(realProfile, "antigravity-acp", "log");
+        const realLogPath = path.join(realLogDir, "acp-server-t3-symlink.log");
+
+        // Register BEFORE log/ exists on disk and through the symlinked parent path.
+        const scopeA = yield* Scope.make();
+        yield* registerActiveAntigravityLogFile(symlinkLogPath).pipe(
+          Effect.provideService(Scope.Scope, scopeA),
+        );
+        const scopeB = yield* Scope.make();
+        yield* registerActiveAntigravityLogFile(realLogPath).pipe(
+          Effect.provideService(Scope.Scope, scopeB),
+        );
+
+        yield* fs.makeDirectory(realLogDir, { recursive: true });
+        yield* fs.writeFileString(realLogPath, "active-log");
+        const oldMtime = DateTime.toDateUtc(
+          DateTime.makeUnsafe(NOW_MS - ANTIGRAVITY_LOG_MAX_AGE_MS - 10 * HOUR_MS),
+        );
+        yield* fs.utimes(realLogPath, oldMtime, oldMtime);
+
+        const passBothOpen = yield* pruneAntigravityAcpLogs({
+          profileDirectory: realProfile,
+          nowMs: NOW_MS,
+        });
+        expect(passBothOpen.logsRemoved).toBe(0);
+        expect(yield* fs.exists(realLogPath)).toBe(true);
+
+        // Closing only one overlapping scope must keep the log protected while the second remains open.
+        yield* Scope.close(scopeA, Exit.void);
+        const passOneOpen = yield* pruneAntigravityAcpLogs({
+          profileDirectory: realProfile,
+          nowMs: NOW_MS,
+        });
+        expect(passOneOpen.logsRemoved).toBe(0);
+        expect(yield* fs.exists(realLogPath)).toBe(true);
+
+        yield* Scope.close(scopeB, Exit.void);
+        const passClosed = yield* pruneAntigravityAcpLogs({
+          profileDirectory: realProfile,
+          nowMs: NOW_MS,
+        });
+        expect(passClosed.logsRemoved).toBe(1);
+        expect(yield* fs.exists(realLogPath)).toBe(false);
+      }),
+  );
+
+  it.effect(
     "removeAntigravityOwnedSessionFiles ignores symlinks and removes real session files",
     () =>
       Effect.gen(function* () {
@@ -577,6 +818,30 @@ it.layer(NodeServices.layer)("sweepAntigravityProfileState and log retention", (
           sessionId,
           ageMs: HOUR_MS,
         });
+
+        // External sentinel targets referenced by symlinks inside the profile must never be deleted.
+        const sentinelFile = path.join(root, "external-sentinel.db");
+        const sentinelDir = path.join(root, "external-sentinel-dir");
+        const sentinelNested = path.join(sentinelDir, "keep.txt");
+        yield* fs.writeFileString(sentinelFile, "do-not-delete");
+        yield* fs.makeDirectory(sentinelDir, { recursive: true });
+        yield* fs.writeFileString(sentinelNested, "keep");
+
+        const symlinkSessionId = "88888888-8888-4888-8888-999999999999";
+        const acpDir = path.join(profileDirectory, "antigravity-acp");
+        yield* fs.symlink(
+          sentinelFile,
+          path.join(acpDir, "conversations", `${symlinkSessionId}.db`),
+        );
+        yield* fs.symlink(sentinelDir, path.join(acpDir, "brain", symlinkSessionId));
+
+        const symlinkResult = yield* removeAntigravityOwnedSessionFiles({
+          profileDirectory,
+          sessionId: symlinkSessionId,
+        });
+        expect(symlinkResult.removedAny).toBe(false);
+        expect(yield* fs.exists(sentinelFile)).toBe(true);
+        expect(yield* fs.exists(sentinelNested)).toBe(true);
 
         const result = yield* removeAntigravityOwnedSessionFiles({
           profileDirectory,
