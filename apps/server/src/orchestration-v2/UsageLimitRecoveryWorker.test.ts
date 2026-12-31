@@ -601,7 +601,6 @@ it.effect("a chat whose early restart was rejected still resumes at its own rese
     const pool = yield* makePool({ broken: otherLogin });
     yield* Effect.gen(function* () {
       const threadId = yield* seedPausedThread("rejected", pool);
-      yield* pool.sweep;
       yield* pool.openOther;
       yield* pool.sweep;
       assert.deepEqual(yield* startedOn(threadId), []);
