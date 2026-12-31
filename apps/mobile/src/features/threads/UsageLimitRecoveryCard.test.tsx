@@ -1,5 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { MOBILE_THEME_IDS } from "@t3tools/shared/themePalettes";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
@@ -37,9 +39,16 @@ vi.mock("../../components/ui/Button", () => ({
     </button>
   ),
 }));
-vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
+const server = vi.hoisted((): { providers: unknown; settings: unknown } => ({
+  providers: null,
+  settings: null,
+}));
+vi.mock("@effect/atom-react", () => ({ useAtomValue: (read: () => unknown) => read() }));
 vi.mock("../../state/server", () => ({
-  serverEnvironment: { providersValueAtom: vi.fn(), settingsValueAtom: vi.fn() },
+  serverEnvironment: {
+    providersValueAtom: () => () => server.providers,
+    settingsValueAtom: () => () => server.settings,
+  },
 }));
 vi.mock("../../state/threads", () => ({ threadEnvironment: { updateMetadata: {} } }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
@@ -107,6 +116,55 @@ describe("UsageLimitRecoveryCard", () => {
         ).toBeGreaterThanOrEqual(4.5);
       }
     }
+  });
+
+  it("says a thread another login can serve is waiting, not when it could have resumed", () => {
+    using _state = {
+      [Symbol.dispose]: () => {
+        vi.useRealTimers();
+        server.providers = null;
+        server.settings = null;
+      },
+    };
+    vi.useFakeTimers({ now: 0 });
+    const resetAt = new Date(DAY_MS).toISOString();
+    const driver = ProviderDriverKind.make("antigravity");
+    const model = "gemini-4-neon";
+    server.providers = ["antigravity", "antigravity_2"].map((instanceId) => ({
+      instanceId,
+      driver,
+      enabled: true,
+      installed: true,
+      status: "ready",
+      auth: { status: "authenticated" },
+      models: [{ slug: model, name: model, isCustom: false }],
+      ...(instanceId === "antigravity"
+        ? { routingState: { cooldownUntil: resetAt, cooldownReason: "usage_limit" } }
+        : {}),
+    }));
+    server.settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      modelRouting: { ...DEFAULT_SERVER_SETTINGS.modelRouting, enabled: true },
+      providerInstances: {
+        antigravity: { driver, enabled: true },
+        antigravity_2: { driver, enabled: true },
+      },
+    };
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    const thread = {
+      ...failedThread(resetAt),
+      projectId: "project-1",
+      modelSelection: { instanceId: "antigravity", model },
+      limitRecovery: { runId: "run-1", resetAt, autoResume: true, model },
+    } as unknown as EnvironmentThreadShell;
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard thread={thread} environmentId={"env-1" as EnvironmentId} />,
+      ),
+    );
+    expect(container.textContent).toContain("Usage limit reached. Waiting to retry.");
   });
 
   // Older servers report ChatGPT sharing limits as provider errors and may store a reset.

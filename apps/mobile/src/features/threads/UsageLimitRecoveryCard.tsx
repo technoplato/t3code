@@ -73,10 +73,10 @@ export function UsageLimitRecoveryCard({
   )
     return null;
   const resumes = canSchedule && scheduled;
-  // A login that is ready before the reset takes a few seconds to reach every paused thread.
-  const resumesUpcoming = resumes && !(displayPassed && resetPassed);
+  const resumesUpcoming = resumes && !displayPassed;
   const isRetry = resetAt !== (thread.runtime.usageLimitResetAt ?? null);
-  const retryPending = displayPassed && isRetry;
+  // A login that is ready before the reset takes a few seconds to reach every paused thread.
+  const retryPending = displayPassed && (isRetry || (resumes && !resetPassed));
   const shownAt = resumesUpcoming ? displayAt : resetAt;
   const resetDate = shownAt
     ? new Date(shownAt).toLocaleString(undefined, {

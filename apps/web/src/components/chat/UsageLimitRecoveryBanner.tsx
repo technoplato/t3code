@@ -89,22 +89,22 @@ function usageLimitRecoveryBannerItem(
   const recoveryActions = canSchedule ? (
     <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
   ) : null;
+  const resumesUpcoming = resumes && !displayPassed;
   // A login that is ready before the reset takes a few seconds to reach every paused thread.
-  const resumesUpcoming = resumes && !(displayPassed && resetPassed);
+  const retryPending = displayPassed && (props.isRetry || (resumes && !resetPassed));
   const shownAt = resumesUpcoming ? displayAt : resetAt;
   const formattedTime = shownAt
     ? formatUpcomingTimestamp(shownAt, timestampFormat, undefined, undefined, resolve)
     : null;
-  const resetDescription =
-    props.isRetry && displayPassed
-      ? resolve(msg("Waiting to retry"))
-      : formattedTime !== null
-        ? resumesUpcoming
-          ? resolve(msg`Resumes ${{ time: formattedTime }}`)
-          : resetPassed
-            ? resolve(msg`Reset ${{ time: formattedTime }}`)
-            : resolve(msg`Resets ${{ time: formattedTime }}`)
-        : resolve(msg("Reset time unavailable; retry manually"));
+  const resetDescription = retryPending
+    ? resolve(msg("Waiting to retry"))
+    : formattedTime !== null
+      ? resumesUpcoming
+        ? resolve(msg`Resumes ${{ time: formattedTime }}`)
+        : resetPassed
+          ? resolve(msg`Reset ${{ time: formattedTime }}`)
+          : resolve(msg`Resets ${{ time: formattedTime }}`)
+      : resolve(msg("Reset time unavailable; retry manually"));
   if (!chatGptLimit) {
     return {
       id: `usage-limit-recovery:${runId}`,
