@@ -10,6 +10,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
@@ -17,6 +18,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -39,6 +41,7 @@ import {
   layerQueryRunner,
   makeClaudeDescendantPoll,
   makeClaudeJobProbe,
+  makeClaudeProcessMarkerReader,
   makeLayerQueryRunner,
   selectMarkedMacOsDescendants,
   spawnClaudeProcessGroup,
@@ -1088,37 +1091,56 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
   });
 
   it.effect(
-    "coalesces concurrent jobs probes across multiple idle CLIs into one process-table read",
+    "coalesces concurrent jobs probes across idle CLIs while staying linearizable for late detached jobs and newly spawned CLIs",
     () =>
       Effect.gen(function* () {
         let reads = 0;
-        const started = yield* Deferred.make<void>();
-        const release = yield* Deferred.make<void>();
+        let tableGate: {
+          readonly started: Deferred.Deferred<void>;
+          readonly release: Deferred.Deferred<void>;
+        } | null = null;
+        let lateSpawned = false;
         const descendantPoll = makeClaudeDescendantPoll(
           Effect.gen(function* () {
             reads += 1;
-            yield* Deferred.succeed(started, undefined);
-            yield* Deferred.await(release);
-            return [
-              processRow(1000, 10, 0),
-              processRow(1100, 1000, 1),
-              processRow(2000, 10, 0),
-              processRow(3000, 10, 2),
-              processRow(3500, 1, 3),
-            ];
+            const gate = tableGate;
+            const snapshot = lateSpawned
+              ? [
+                  processRow(1000, 10, 0),
+                  processRow(1100, 1000, 1),
+                  processRow(2000, 10, 0),
+                  processRow(3000, 10, 2),
+                  processRow(3500, 1, 3),
+                  // PID 4000 is now the newly spawned CLI #4 (different startTimeSeconds from the
+                  // old unrelated process that occupied PID 4000 during Read #1), plus its job 4500.
+                  processRow(4000, 10, 10),
+                  processRow(4500, 1, 11),
+                ]
+              : [
+                  processRow(1000, 10, 0),
+                  processRow(1100, 1000, 1),
+                  processRow(2000, 10, 0),
+                  processRow(3000, 10, 2),
+                  processRow(3500, 1, 3),
+                  // Unrelated older process reusing PID 4000 before CLI #4 was born.
+                  processRow(4000, 10, 1),
+                  processRow(4001, 4000, 1),
+                ];
+            if (gate !== null) {
+              yield* Deferred.succeed(gate.started, undefined);
+              yield* Deferred.await(gate.release);
+            }
+            return snapshot;
           }),
         );
         const first = descendantPoll.track(1000);
         const second = descendantPoll.track(2000);
         const third = descendantPoll.track(3000);
 
-        const f1 = yield* first.jobs.pipe(Effect.forkChild({ startImmediately: true }));
-        yield* Deferred.await(started);
-        const f2 = yield* second.jobs.pipe(Effect.forkChild({ startImmediately: true }));
-        const f3 = yield* third.jobs.pipe(Effect.forkChild({ startImmediately: true }));
-        yield* Deferred.succeed(release, undefined);
-
-        const [j1, j2, j3] = yield* Effect.all([Fiber.join(f1), Fiber.join(f2), Fiber.join(f3)]);
+        // Part A: same-batch concurrent jobs() calls coalesce into 1 single process-table read.
+        const [j1, j2, j3] = yield* Effect.all([first.jobs, second.jobs, third.jobs], {
+          concurrency: "unbounded",
+        });
         assert.strictEqual(reads, 1);
         assert.deepStrictEqual(
           j1?.tracked.map((row) => row.pid),
@@ -1132,8 +1154,247 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
           j3?.startedSince.map((row) => row.pid),
           [3500],
         );
+
+        // Part B: linearizability & pre-birth PID safety — while Read #2 is already in flight
+        // with an older snapshot where PID 4000 belonged to an unrelated process, CLI #4 spawns on
+        // PID 4000 with detached job 4500 and calls jobs() alongside CLI #2. Both late callers
+        // coalesce into ONE post-arrival Read #3 and see job 4500 without pre-birth poisoning.
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        tableGate = { started, release };
+
+        const inFlight = yield* first.jobs.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(started);
+
+        lateSpawned = true;
+        tableGate = null;
+        const fourth = descendantPoll.track(4000);
+        const lateFour = yield* fourth.jobs.pipe(Effect.forkChild({ startImmediately: true }));
+        const lateTwo = yield* second.jobs.pipe(Effect.forkChild({ startImmediately: true }));
+
+        yield* Deferred.succeed(release, undefined);
+
+        yield* Fiber.join(inFlight);
+        const j4 = yield* Fiber.join(lateFour);
+        const j2Late = yield* Fiber.join(lateTwo);
+        assert.strictEqual(reads, 3);
+        assert.deepStrictEqual(
+          j4?.tracked.map((row) => row.pid),
+          [],
+          "CLI #4 must not inherit descendants of the older process that previously held PID 4000",
+        );
+        assert.deepStrictEqual(
+          j4?.startedSince.map((row) => row.pid),
+          [4500],
+        );
+        assert.isDefined(j2Late);
       }),
   );
+
+  describe("makeClaudeProcessMarkerReader", () => {
+    const psRunOutput = (stdout: string, code: number) => ({
+      stdout,
+      stderr: "",
+      code: ChildProcessSpawner.ExitCode(code),
+      timedOut: false,
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      stdoutInvalidUtf8: false,
+      stderrInvalidUtf8: false,
+    });
+
+    it.effect(
+      "caches exited macOS PIDs (including ps -A itself), validates startTimeMicros, and fails safe on unexpected ps exit codes",
+      () =>
+        Effect.gen(function* () {
+          let psCalls = 0;
+          let exitCode = 0;
+          let psStdout =
+            "  5001 /usr/local/bin/node job.js T3CODE_CLAUDE_CLI=cli-1\n  5002 /usr/bin/other PATH=/usr/bin\n";
+          const reader = makeClaudeProcessMarkerReader({
+            platform: "darwin",
+            readProcEnviron: () => Effect.succeed(""),
+            runMacPsEnv: () =>
+              Effect.sync(() => {
+                psCalls += 1;
+                return psRunOutput(psStdout, exitCode);
+              }),
+          });
+          const rows = [
+            { pid: 5001, ppid: 1, pgid: 5001, startTimeSeconds: 100, startTimeMicros: 100_000_001 },
+            { pid: 5002, ppid: 1, pgid: 5002, startTimeSeconds: 100, startTimeMicros: 100_000_002 },
+            // Dead PID (e.g. `ps -A` itself) absent from `ps -E` stdout.
+            { pid: 5003, ppid: 1, pgid: 5003, startTimeSeconds: 100, startTimeMicros: 100_000_003 },
+          ];
+          const pids = rows.map((row) => row.pid);
+          const executables = () => Effect.succeed("5001 /usr/local/bin/node\n");
+
+          // 3 concurrent CLIs probe the same batch including exited PID 5003 -> only ONE `ps -E`.
+          const [m1, m2, m3] = yield* Effect.all(
+            [
+              reader.readMarked(rows, pids, "T3CODE_CLAUDE_CLI=cli-1", executables),
+              reader.readMarked(rows, pids, "T3CODE_CLAUDE_CLI=cli-2", executables),
+              reader.readMarked(rows, pids, "T3CODE_CLAUDE_CLI=cli-3", executables),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.strictEqual(psCalls, 1);
+          assert.deepStrictEqual(
+            m1.map((r) => r.pid),
+            [5001],
+          );
+          assert.deepStrictEqual(m2, []);
+          assert.deepStrictEqual(m3, []);
+
+          // All-exited batch where BSD `ps -p` exits 1 with empty stdout is also cached once.
+          const allDeadRows = [
+            { pid: 5099, ppid: 1, pgid: 5099, startTimeSeconds: 101, startTimeMicros: 101_000_000 },
+          ];
+          exitCode = 1;
+          psStdout = "";
+          assert.deepStrictEqual(
+            yield* reader.readMarked(allDeadRows, [5099], "T3CODE_CLAUDE_CLI=cli-1", executables),
+            [],
+          );
+          assert.deepStrictEqual(
+            yield* reader.readMarked(allDeadRows, [5099], "T3CODE_CLAUDE_CLI=cli-2", executables),
+            [],
+          );
+          assert.strictEqual(psCalls, 2);
+
+          // Unexpected exit status (neither 0 nor 1) fails without poisoning the cache.
+          const reusedSameSecond = [
+            { pid: 5001, ppid: 1, pgid: 5001, startTimeSeconds: 100, startTimeMicros: 100_000_999 },
+          ];
+          exitCode = 2;
+          psStdout = "";
+          const failed = yield* reader
+            .readMarked(reusedSameSecond, [5001], "T3CODE_CLAUDE_CLI=cli-2", executables)
+            .pipe(Effect.exit);
+          assert.isTrue(Exit.isFailure(failed));
+          assert.strictEqual(psCalls, 3);
+
+          // Next read with exit 0 succeeds and notices the new process (different startTimeMicros).
+          exitCode = 0;
+          psStdout = "  5001 /usr/local/bin/node new.js T3CODE_CLAUDE_CLI=cli-2\n";
+          const matchedAfterRetry = yield* reader.readMarked(
+            reusedSameSecond,
+            [5001],
+            "T3CODE_CLAUDE_CLI=cli-2",
+            executables,
+          );
+          assert.strictEqual(psCalls, 4);
+          assert.deepStrictEqual(
+            matchedAfterRetry.map((r) => r.pid),
+            [5001],
+          );
+
+          // prune() evicts dead PIDs not present in the latest process table.
+          reader.prune(reusedSameSecond);
+          assert.deepStrictEqual(
+            yield* reader.readMarked(allDeadRows, [5099], "T3CODE_CLAUDE_CLI=cli-1", executables),
+            [],
+          );
+          assert.strictEqual(psCalls, 5);
+        }),
+    );
+
+    it.effect(
+      "does not poison Linux marker cache on transient /proc errors while caching NotFound and PermissionDenied",
+      () =>
+        Effect.gen(function* () {
+          const readAttempts = new Map<number, number>();
+          let failTransient = true;
+          const reader = makeClaudeProcessMarkerReader({
+            platform: "linux",
+            readProcEnviron: (pid) =>
+              Effect.suspend(() => {
+                readAttempts.set(pid, (readAttempts.get(pid) ?? 0) + 1);
+                if (pid === 6001) {
+                  return failTransient
+                    ? Effect.fail(
+                        PlatformError.systemError({
+                          _tag: "Busy",
+                          module: "FileSystem",
+                          method: "readFileString",
+                          pathOrDescriptor: `/proc/${pid}/environ`,
+                        }),
+                      )
+                    : Effect.succeed("PATH=/usr/bin\0T3CODE_CLAUDE_CLI=cli-1\0");
+                }
+                if (pid === 6002) {
+                  return Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "NotFound",
+                      module: "FileSystem",
+                      method: "readFileString",
+                      pathOrDescriptor: `/proc/${pid}/environ`,
+                    }),
+                  );
+                }
+                if (pid === 6003) {
+                  return Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "readFileString",
+                      pathOrDescriptor: `/proc/${pid}/environ`,
+                    }),
+                  );
+                }
+                return Effect.succeed("T3CODE_CLAUDE_CLI=cli-1\0");
+              }),
+            runMacPsEnv: () => Effect.succeed(psRunOutput("", 0)),
+          });
+          const rows = [
+            processRow(6001, 1, 10),
+            processRow(6002, 1, 10),
+            processRow(6003, 1, 10),
+            processRow(6004, 1, 10),
+          ];
+          const pids = rows.map((r) => r.pid);
+          const executables = () => Effect.succeed("");
+
+          // First read fails due to transient error on 6001 (so hasJobs fails safe),
+          // while permanently caching 6002 (NotFound), 6003 (PermissionDenied), and 6004.
+          const firstExit = yield* reader
+            .readMarked(rows, pids, "T3CODE_CLAUDE_CLI=cli-1", executables)
+            .pipe(Effect.exit);
+          assert.isTrue(Exit.isFailure(firstExit));
+
+          // `ignoreReadErrors` (used by stop/orphan-reaping) still returns readable marked jobs
+          // without poisoning 6001.
+          const stopMatches = yield* reader.readMarked(
+            rows,
+            pids,
+            "T3CODE_CLAUDE_CLI=cli-1",
+            executables,
+            { ignoreReadErrors: true },
+          );
+          assert.deepStrictEqual(
+            stopMatches.map((r) => r.pid),
+            [6004],
+          );
+
+          // Once the transient error clears, 6001 is re-read and detected, while 6002/6003/6004 are cached.
+          failTransient = false;
+          const recovered = yield* reader.readMarked(
+            rows,
+            pids,
+            "T3CODE_CLAUDE_CLI=cli-1",
+            executables,
+          );
+          assert.deepStrictEqual(
+            recovered.map((r) => r.pid),
+            [6001, 6004],
+          );
+          assert.strictEqual(readAttempts.get(6001), 3);
+          assert.strictEqual(readAttempts.get(6002), 1);
+          assert.strictEqual(readAttempts.get(6003), 1);
+          assert.strictEqual(readAttempts.get(6004), 1);
+        }),
+    );
+  });
 
   it.effect("spares LaunchServices .app bundles but still stops other marked macOS jobs", () =>
     Effect.gen(function* () {

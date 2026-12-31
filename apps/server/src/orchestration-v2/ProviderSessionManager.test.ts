@@ -300,6 +300,21 @@ const layerUnreadableThreadProjectionStore = (unreadable: Ref.Ref<boolean>) =>
     }),
   ).pipe(Layer.provide(layerTestStores));
 
+const layerBeforeGetThreadRecordsProjectionStore = (beforeRead: Effect.Effect<void>) =>
+  Layer.effect(
+    ProjectionStore.ProjectionStoreV2,
+    Effect.gen(function* () {
+      const delegate = yield* ProjectionStore.ProjectionStoreV2;
+      return ProjectionStore.ProjectionStoreV2.of({
+        ...delegate,
+        getThreadRecords: ((...args: Parameters<typeof delegate.getThreadRecords>) =>
+          beforeRead.pipe(
+            Effect.andThen(delegate.getThreadRecords(...args)),
+          )) as typeof delegate.getThreadRecords,
+      });
+    }),
+  ).pipe(Layer.provide(layerTestStores));
+
 const CodexCapabilities: OrchestrationV2ProviderCapabilities = CodexProviderCapabilities;
 const ExclusiveCapabilities: OrchestrationV2ProviderCapabilities = {
   ...CodexCapabilities,
@@ -800,6 +815,7 @@ function layerTest(input: {
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly threadsUnreadable?: Ref.Ref<boolean>;
+  readonly beforeGetThreadRecords?: Effect.Effect<void>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
   readonly fileSystemLayer?: Layer.Layer<FileSystem.FileSystem>;
 }) {
@@ -958,6 +974,9 @@ function layerTest(input: {
           ...(input.threadsUnreadable === undefined
             ? []
             : [layerUnreadableThreadProjectionStore(input.threadsUnreadable)]),
+          ...(input.beforeGetThreadRecords === undefined
+            ? []
+            : [layerBeforeGetThreadRecordsProjectionStore(input.beforeGetThreadRecords)]),
           ...(input.fileSystemLayer === undefined ? [] : [input.fileSystemLayer]),
         ),
       ),
@@ -4310,20 +4329,17 @@ it.effect(
       let hasCalls = 0;
 
       // Uses the real ClaudeAdapter descendant poll so Stage 6 proves concurrent job probes
-      // coalesce into a single OS process-table read across all 14 non-dev-server candidates.
+      // coalesce into a single OS process-table read across all 14 non-dev-server candidates
+      // without any artificial test gating.
       let processTableReads = 0;
-      let jobProbesEntered = 0;
-      const expectedJobProbes = 14; // 16 idle sessions minus 2 protected by dev servers
-      const allJobProbesEntered = yield* Deferred.make<void>();
       const cliPidBySessionId = new Map<string, number>();
       const trackerBySessionId = new Map<
         string,
         ReturnType<ReturnType<typeof makeClaudeDescendantPoll>["track"]>
       >();
       const descendantPoll = makeClaudeDescendantPoll(
-        Effect.gen(function* () {
+        Effect.sync(() => {
           processTableReads += 1;
-          yield* Deferred.await(allJobProbesEntered);
           const rows: Array<{
             readonly pid: number;
             readonly ppid: number;
@@ -4437,12 +4453,6 @@ it.effect(
                   tracker = descendantPoll.track(cliPid);
                   trackerBySessionId.set(key, tracker);
                 }
-                jobProbesEntered += 1;
-                if (jobProbesEntered === expectedJobProbes) {
-                  // Fork without startImmediately so this final fiber parks on inFlightJobsTable
-                  // before the shared table read completes.
-                  yield* Effect.forkDetach(Deferred.succeed(allJobProbesEntered, undefined));
-                }
                 const jobs = yield* tracker.jobs;
                 return jobs !== undefined && jobs.tracked.length > 0;
               }),
@@ -4514,7 +4524,7 @@ it.effect(
         entries.push(trigger);
         yield* Deferred.await(firstScanStarted);
 
-        // Burst of 11 more concurrent opens + a markIdle while Pass 1 is in flight.
+        // Burst of 11 more concurrent opens + a markIdle (exercising `{ unexclude }`) while Pass 1 is in flight.
         const burst: Array<{
           readonly threadId: ThreadId;
           readonly providerSessionId: ProviderSessionId;
@@ -4528,7 +4538,24 @@ it.effect(
         });
         entries.push(...burst);
 
-        // Release Pass 1: all 11 burst triggers must collapse into a single trailing Pass 2.
+        // Transition burst[0] through a turn -> markIdle while Pass 1 is still paused so its
+        // `{ unexclude }` clears it from pendingExcluded and coalesces into the same trailing Pass 2.
+        const unexcludedSession = burst[0]!;
+        const unexcludedThreadId = idAllocator.derive.providerThread({
+          driver: CODEX_DRIVER,
+          nativeThreadId: "native-4919-coalesce-unexclude",
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* manager.holdForTurnStart(
+          {
+            providerSessionId: unexcludedSession.providerSessionId,
+            providerThreadId: unexcludedThreadId,
+            runOrdinal: 1,
+          },
+          Effect.void,
+        );
+
+        // Release Pass 1: all 11 opens + markIdle must collapse into a single trailing Pass 2.
         yield* Deferred.succeed(firstScanRelease, undefined);
 
         // 18 total idle sessions -> 12 evicted down to exact cap=6.
@@ -4567,6 +4594,127 @@ it.effect(
                 Effect.sync(() => {
                   hasCalls += 1;
                   return false;
+                }),
+            }),
+            eventStreamsEnded,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+// regression: #4919 Blocker #1 — worker recovers from pass defects without dropping queued passes
+// and caller interruption during open/markIdle never permanently wedges idle eviction
+it.effect(
+  "ProviderSessionManagerV2 preserves queued eviction passes across pass defects and caller interruption",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+      const pass1Started = yield* Deferred.make<void>();
+      const pass1Release = yield* Deferred.make<void>();
+      const holdStarted = yield* Deferred.make<void>();
+      let listCalls = 0;
+      let throwDefectOnNextProbe = false;
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const makeSession = Effect.fnUntraced(function* (slug: string) {
+          const threadId = ThreadId.make(`thread-4919-resilience-${slug}`);
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          return { threadId, providerSessionId };
+        });
+
+        const s1 = yield* makeSession("1");
+        const s2 = yield* makeSession("2");
+        const s3 = yield* makeSession("3");
+        const s4 = yield* makeSession("4");
+        const s5 = yield* makeSession("5");
+
+        yield* manager.open({ ...s1, modelSelection, runtimePolicy });
+        // Pass 1 pauses inside PortDiscovery, then throws an uncaught defect inside the pass.
+        throwDefectOnNextProbe = true;
+        yield* manager.open({ ...s2, modelSelection, runtimePolicy });
+        yield* Deferred.await(pass1Started);
+
+        // Opening s3 while Pass 1 is in flight queues `pending: true`.
+        yield* manager.open({ ...s3, modelSelection, runtimePolicy });
+        yield* Deferred.succeed(pass1Release, undefined);
+
+        // Pass 1's defect must be caught/logged without killing workerLoop or dropping the
+        // queued trailing pass; Pass 2 runs and evicts s1 and s2 down to cap=1.
+        const evictedAfterDefect = [
+          yield* Queue.take(eventStreamsEnded),
+          yield* Queue.take(eventStreamsEnded),
+        ];
+        assert.deepEqual(evictedAfterDefect, [s1.providerSessionId, s2.providerSessionId]);
+        assert.equal(listCalls, 2);
+        assert.isTrue(yield* manager.isLive(s3.providerSessionId));
+
+        // Interrupting a caller in holdForTurnStart (whose finalizer invokes markIdle ->
+        // scheduleIdleEviction) must never wedge idleEvictionState.worker.
+        yield* manager.open({ ...s4, modelSelection, runtimePolicy });
+        assert.equal(yield* Queue.take(eventStreamsEnded), s3.providerSessionId);
+        const holdThread = idAllocator.derive.providerThread({
+          driver: CODEX_DRIVER,
+          nativeThreadId: "native-4919-interrupt",
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const interruptedTurn = yield* manager
+          .holdForTurnStart(
+            {
+              providerSessionId: s4.providerSessionId,
+              providerThreadId: holdThread,
+              runOrdinal: 1,
+            },
+            Deferred.succeed(holdStarted, undefined).pipe(Effect.andThen(Effect.never)),
+          )
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(holdStarted);
+        yield* Fiber.interrupt(interruptedTurn);
+
+        // Subsequent open must still evict s4 cleanly down to cap=1.
+        yield* manager.open({ ...s5, modelSelection, runtimePolicy });
+        assert.equal(yield* Queue.take(eventStreamsEnded), s4.providerSessionId);
+        assert.isFalse(yield* manager.isLive(s4.providerSessionId));
+        assert.isTrue(yield* manager.isLive(s5.providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            capabilities: ExclusiveCapabilities,
+            canResumeAfterRestart: true,
+            idleTimeoutMs: 30 * 60_000,
+            maxIdleResidentSessions: 1,
+            // Throws a defect inside Stage 7's hasActiveRunOrLiveRequest (after Stage 5's
+            // PortDiscovery) so the defect genuinely escapes evictExcessIdleSessionsPass into
+            // workerLoop's catchCause guard (orElseSucceed does not catch defects).
+            beforeGetThreadRecords: Effect.suspend(() => {
+              if (throwDefectOnNextProbe && listCalls === 1) {
+                throwDefectOnNextProbe = false;
+                return Effect.die(new Error("simulated pass defect"));
+              }
+              return Effect.void;
+            }),
+            portDiscoveryLayer: PortScanner.layerTestWith({
+              listAgentServerThreadIds: () =>
+                Effect.gen(function* () {
+                  listCalls += 1;
+                  if (listCalls === 1) {
+                    yield* Deferred.succeed(pass1Started, undefined);
+                    yield* Deferred.await(pass1Release);
+                  }
+                  return new Set<ThreadId>();
                 }),
             }),
             eventStreamsEnded,

@@ -2448,33 +2448,35 @@ export const layerWithOptions = (
         }
         // When many idle-only opens coalesce in a single burst, cap protected idle exclusions to
         // max(1, maxIdleResidentSessions) so the oldest burst opens can still be evicted down to cap.
+        // Overflow entries already passed in-memory and SQLite checks above; merge them before Stage 5
+        // instead of re-checking them in Stages 3-4.
         const maxProtectedIdleExcluded = Math.max(1, maxIdleResidentSessions);
+        let overflowEvictable: Array<LiveSessionEntry> = [];
         if (idleExcluded.length > maxProtectedIdleExcluded) {
           idleExcluded.sort((a, b) => a.lastActivitySeq - b.lastActivitySeq);
           const overflow = idleExcluded.length - maxProtectedIdleExcluded;
-          for (const entry of idleExcluded.slice(0, overflow)) {
-            nonExcludedEntries.push(entry);
-          }
+          overflowEvictable = idleExcluded.slice(0, overflow);
         }
         const excludedIdleCount = Math.min(idleExcluded.length, maxProtectedIdleExcluded);
         if (
-          nonExcludedEntries.length === 0 ||
-          nonExcludedEntries.length + excludedIdleCount <= maxIdleResidentSessions
+          nonExcludedEntries.length + overflowEvictable.length === 0 ||
+          nonExcludedEntries.length + overflowEvictable.length + excludedIdleCount <=
+            maxIdleResidentSessions
         ) {
           return;
         }
         nonExcludedEntries.sort((a, b) => a.lastActivitySeq - b.lastActivitySeq);
 
-        // Stage 3: cheap in-memory pins before any SQLite or OS probing.
-        const afterInMemory: Array<LiveSessionEntry> = [];
-        for (const entry of nonExcludedEntries) {
-          if (!(yield* hasCheapInMemoryIdlePin(entry))) {
-            afterInMemory.push(entry);
-          }
-        }
+        // Stage 3: cheap in-memory pins before any SQLite or OS probing; evaluated concurrently so
+        // adapters whose background command rosters consult a shared process table coalesce too.
+        const inMemoryPins = yield* Effect.forEach(nonExcludedEntries, hasCheapInMemoryIdlePin, {
+          concurrency: "unbounded",
+        });
+        const afterInMemory = nonExcludedEntries.filter((_, index) => !inMemoryPins[index]);
         if (
-          afterInMemory.length === 0 ||
-          afterInMemory.length + excludedIdleCount <= maxIdleResidentSessions
+          afterInMemory.length + overflowEvictable.length === 0 ||
+          afterInMemory.length + overflowEvictable.length + excludedIdleCount <=
+            maxIdleResidentSessions
         ) {
           return;
         }
@@ -2485,6 +2487,10 @@ export const layerWithOptions = (
           if (yield* hasActiveRunOrLiveRequest(entry)) continue;
           if (yield* hasAwaitingDelegatedChildArchive(entry)) continue;
           afterDb.push(entry);
+        }
+        if (overflowEvictable.length > 0) {
+          afterDb.push(...overflowEvictable);
+          afterDb.sort((a, b) => a.lastActivitySeq - b.lastActivitySeq);
         }
         if (afterDb.length === 0 || afterDb.length + excludedIdleCount <= maxIdleResidentSessions) {
           return;
@@ -2615,66 +2621,33 @@ export const layerWithOptions = (
         readonly unexclude?: ProviderSessionId;
       }) {
         if (shutdownSignal.received || !Number.isFinite(maxIdleResidentSessions)) return;
-        const overCap =
-          countPotentialIdleCandidates(yield* Ref.get(sessions)) > maxIdleResidentSessions;
-        const token = {};
-        const shouldStart = yield* Ref.modify(idleEvictionState, (state) => {
-          if (state.worker !== null) {
-            if (!overCap && input?.unexclude === undefined) {
-              return [false, state] as const;
-            }
-            const nextExcluded = new Set(state.pendingExcluded);
-            if (input?.unexclude !== undefined) nextExcluded.delete(input.unexclude);
-            if (overCap && input?.exclude !== undefined) nextExcluded.add(input.exclude);
-            return [
-              false,
-              {
-                worker: state.worker,
-                pending: state.pending || overCap,
-                pendingExcluded: nextExcluded,
-              },
-            ] as const;
-          }
-          if (!overCap) return [false, state] as const;
-          return [
-            true,
-            {
-              worker: token,
-              pending: false,
-              pendingExcluded: new Set<ProviderSessionId>(),
-            },
-          ] as const;
-        });
-        if (!shouldStart) return;
-        const initialExcluded: ReadonlySet<ProviderSessionId> =
-          input?.exclude === undefined ? new Set() : new Set([input.exclude]);
-        const releaseWorkerToken = Ref.update(idleEvictionState, (state) =>
-          state.worker === token
-            ? {
-                worker: null,
-                pending: false,
-                pendingExcluded: new Set<ProviderSessionId>(),
-              }
-            : state,
-        );
-        const workerLoop = Effect.gen(function* () {
-          let excluded = initialExcluded;
-          while (!shutdownSignal.received) {
-            yield* evictExcessIdleSessionsPass(excluded).pipe(Effect.ignore);
-            const nextExcluded = yield* Ref.modify(idleEvictionState, (state) => {
-              if (state.worker !== token) return [null, state] as const;
-              if (!state.pending || shutdownSignal.received) {
+        // Claiming worker: token and forking workerLoop must be atomic with respect to caller
+        // interruption so an interrupted open/markIdle can never leave worker permanently stuck.
+        yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const overCap =
+              countPotentialIdleCandidates(yield* Ref.get(sessions)) > maxIdleResidentSessions;
+            const token = {};
+            const shouldStart = yield* Ref.modify(idleEvictionState, (state) => {
+              if (state.worker !== null) {
+                if (!overCap && input?.unexclude === undefined) {
+                  return [false, state] as const;
+                }
+                const nextExcluded = new Set(state.pendingExcluded);
+                if (input?.unexclude !== undefined) nextExcluded.delete(input.unexclude);
+                if (overCap && input?.exclude !== undefined) nextExcluded.add(input.exclude);
                 return [
-                  null,
+                  false,
                   {
-                    worker: null,
-                    pending: false,
-                    pendingExcluded: new Set<ProviderSessionId>(),
+                    worker: state.worker,
+                    pending: state.pending || overCap,
+                    pendingExcluded: nextExcluded,
                   },
                 ] as const;
               }
+              if (!overCap) return [false, state] as const;
               return [
-                state.pendingExcluded,
+                true,
                 {
                   worker: token,
                   pending: false,
@@ -2682,12 +2655,74 @@ export const layerWithOptions = (
                 },
               ] as const;
             });
-            if (nextExcluded === null) return;
-            excluded = nextExcluded;
-          }
-        }).pipe(Effect.ensuring(releaseWorkerToken), Effect.ignore);
-        yield* Effect.forkIn(workerLoop, layerScope, { startImmediately: true }).pipe(
-          Effect.onError(() => releaseWorkerToken),
+            if (!shouldStart) return;
+            const initialExcluded: ReadonlySet<ProviderSessionId> =
+              input?.exclude === undefined ? new Set() : new Set([input.exclude]);
+            const releaseWorkerToken = Ref.update(idleEvictionState, (state) =>
+              state.worker === token
+                ? {
+                    worker: null,
+                    pending: false,
+                    pendingExcluded: new Set<ProviderSessionId>(),
+                  }
+                : state,
+            );
+            // Explicitly interruptible so startImmediately inside Effect.uninterruptible does not
+            // make the worker fiber itself uninterruptible during shutdown.
+            const workerLoop = Effect.interruptible(
+              Effect.gen(function* () {
+                let excluded = initialExcluded;
+                while (!shutdownSignal.received) {
+                  yield* evictExcessIdleSessionsPass(excluded).pipe(
+                    Effect.catchCauseIf(
+                      (cause) => !Cause.hasInterruptsOnly(cause),
+                      (cause) =>
+                        Effect.logWarning(
+                          "orchestration-v2.driver-session.idle-lru-eviction-pass-failed",
+                          { cause },
+                        ),
+                    ),
+                  );
+                  const nextExcluded = yield* Ref.modify(idleEvictionState, (state) => {
+                    if (state.worker !== token) return [null, state] as const;
+                    if (!state.pending || shutdownSignal.received) {
+                      return [
+                        null,
+                        {
+                          worker: null,
+                          pending: false,
+                          pendingExcluded: new Set<ProviderSessionId>(),
+                        },
+                      ] as const;
+                    }
+                    return [
+                      state.pendingExcluded,
+                      {
+                        worker: token,
+                        pending: false,
+                        pendingExcluded: new Set<ProviderSessionId>(),
+                      },
+                    ] as const;
+                  });
+                  if (nextExcluded === null) return;
+                  excluded = nextExcluded;
+                }
+              }),
+            ).pipe(
+              Effect.ensuring(releaseWorkerToken),
+              Effect.catchCauseIf(
+                (cause) => !Cause.hasInterruptsOnly(cause),
+                (cause) =>
+                  Effect.logWarning(
+                    "orchestration-v2.driver-session.idle-lru-eviction-worker-failed",
+                    { cause },
+                  ),
+              ),
+            );
+            yield* Effect.forkIn(workerLoop, layerScope, { startImmediately: true }).pipe(
+              Effect.onError(() => releaseWorkerToken),
+            );
+          }),
         );
       });
 

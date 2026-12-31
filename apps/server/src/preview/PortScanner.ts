@@ -1438,55 +1438,53 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     if ([...threads.values()].some((listener) => listener !== null)) requestedAgentScan += 1;
   });
 
-  // Single-flight coalescing across concurrent lifecycle probes so parallel checks share one OS scan.
-  const inFlightAgentServerScanRef = yield* Ref.make<Deferred.Deferred<
+  // Two-slot linearizable waiting-batch single-flight: callers share a scan only if it has not
+  // yet started its OS snapshot. Clearing the waiting slot right after acquiring scanSemaphore
+  // guarantees every caller sees a snapshot started strictly after its invocation while bounding
+  // concurrent probes to at most one running plus one waiting OS scan.
+  const waitingAgentServerScanRef = yield* Ref.make<Deferred.Deferred<
     Option.Option<ReadonlySet<ThreadId>>
   > | null>(null);
 
   // Shares the caller's listAgentServerThreadIds / hasAgentServerForThreads span.
-  const runAgentServerThreadScan = Effect.fnUntraced(function* () {
-    return yield* scanSemaphore.withPermits(1)(
-      Effect.gen(function* () {
-        const state = yield* Ref.get(stateRef);
-        const terminalOwners = terminalOwnersOf(state);
-        // Re-read ownership even while retained: a PID reused between polls must not pin a session.
-        yield* clearOwnerCaches;
-        const request = requestedAgentScan;
-        const resolveOwners = (pids: ReadonlyArray<number>) =>
-          withAgentOwners(terminalOwners, pids, request);
-        // Inspect per-PID owners before presentation port deduplication so two listeners sharing
-        // a port (e.g. IPv4 vs IPv6 or an unowned sibling) never mask a live agent server.
-        const owners =
-          hostPlatform === "win32"
-            ? yield* WindowsTcpListeners.queryWindowsTcpListeners(
-                processRunner,
-                "netstat.exe",
-              ).pipe(
-                Effect.orElseSucceed(() => null),
-                Effect.flatMap((listeners) =>
-                  listeners === null
-                    ? Effect.succeed(new Map<number, ServerOwner>())
-                    : resolveOwners([
-                        ...new Set(listeners.flatMap(({ pid }) => (pid === null ? [] : [pid]))),
-                      ]),
-                ),
-              )
-            : (yield* scanUnixListeners(resolveOwners)).owners;
-        const activeThreadIds = new Set<ThreadId>();
-        for (const owner of owners.values()) {
-          if (owner.terminal === null && owner.agent != null) {
-            activeThreadIds.add(owner.agent.threadId);
-          }
+  const runAgentServerThreadScanUnlocked = Effect.fnUntraced(function* () {
+    return yield* Effect.gen(function* () {
+      const state = yield* Ref.get(stateRef);
+      const terminalOwners = terminalOwnersOf(state);
+      // Re-read ownership even while retained: a PID reused between polls must not pin a session.
+      yield* clearOwnerCaches;
+      const request = requestedAgentScan;
+      const resolveOwners = (pids: ReadonlyArray<number>) =>
+        withAgentOwners(terminalOwners, pids, request);
+      // Inspect per-PID owners before presentation port deduplication so two listeners sharing
+      // a port (e.g. IPv4 vs IPv6 or an unowned sibling) never mask a live agent server.
+      const owners =
+        hostPlatform === "win32"
+          ? yield* WindowsTcpListeners.queryWindowsTcpListeners(processRunner, "netstat.exe").pipe(
+              Effect.orElseSucceed(() => null),
+              Effect.flatMap((listeners) =>
+                listeners === null
+                  ? Effect.succeed(new Map<number, ServerOwner>())
+                  : resolveOwners([
+                      ...new Set(listeners.flatMap(({ pid }) => (pid === null ? [] : [pid]))),
+                    ]),
+              ),
+            )
+          : (yield* scanUnixListeners(resolveOwners)).owners;
+      const activeThreadIds = new Set<ThreadId>();
+      for (const owner of owners.values()) {
+        if (owner.terminal === null && owner.agent != null) {
+          activeThreadIds.add(owner.agent.threadId);
         }
-        return activeThreadIds as ReadonlySet<ThreadId>;
-      }).pipe(
-        Effect.ensuring(
-          Effect.gen(function* () {
-            // Unretained caches are not polled, so leave nothing for the next check to trust.
-            if ((yield* Ref.get(stateRef)).retainCount !== 0) return;
-            yield* clearOwnerCaches;
-          }),
-        ),
+      }
+      return activeThreadIds as ReadonlySet<ThreadId>;
+    }).pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          // Unretained caches are not polled, so leave nothing for the next check to trust.
+          if ((yield* Ref.get(stateRef)).retainCount !== 0) return;
+          yield* clearOwnerCaches;
+        }),
       ),
     );
   });
@@ -1495,18 +1493,33 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const fresh = yield* Deferred.make<Option.Option<ReadonlySet<ThreadId>>>();
-        const [isLeader, flight] = yield* Ref.modify(inFlightAgentServerScanRef, (current) => {
+        const [isLeader, flight] = yield* Ref.modify(waitingAgentServerScanRef, (current) => {
           const active = current ?? fresh;
           return [[current === null, active] as const, active] as const;
         });
         if (!isLeader) {
           const joined = yield* restore(Deferred.await(flight));
           if (Option.isSome(joined)) return joined.value;
-          // Leader was interrupted before finishing; retry as a fresh scan.
+          // Leader was interrupted before finishing; retry in the next waiting batch.
           return yield* restore(scanAgentServerThreadIds);
         }
-        const exit = yield* Effect.exit(restore(runAgentServerThreadScan()));
-        yield* Ref.update(inFlightAgentServerScanRef, (current) =>
+        const exit = yield* Effect.exit(
+          restore(
+            // Yield one scheduler turn so concurrent callers started in the same batch join this
+            // waiting flight before the OS snapshot starts, then clear the waiting slot before
+            // running lsof/netstat/proc so late arrivals trigger a fresh post-arrival scan.
+            Effect.yieldNow.pipe(
+              Effect.andThen(
+                scanSemaphore.withPermits(1)(
+                  Ref.update(waitingAgentServerScanRef, (current) =>
+                    current === fresh ? null : current,
+                  ).pipe(Effect.andThen(runAgentServerThreadScanUnlocked())),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* Ref.update(waitingAgentServerScanRef, (current) =>
           current === fresh ? null : current,
         );
         if (Exit.isSuccess(exit)) {

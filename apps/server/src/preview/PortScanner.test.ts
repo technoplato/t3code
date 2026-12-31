@@ -1558,16 +1558,18 @@ effectIt.effect("an lsof that survives SIGKILL does not hold agent server checks
 });
 
 effectIt.effect(
-  "listAgentServerThreadIds resolves a batch from one OS scan and coalesces concurrent callers",
+  "listAgentServerThreadIds resolves a batch from one OS scan and coalesces concurrent callers with linearizable freshness",
   () => {
     const threadA = ThreadId.make("thread-batch-a");
     const threadB = ThreadId.make("thread-batch-b");
     const threadC = ThreadId.make("thread-batch-c");
+    const threadLate = ThreadId.make("thread-batch-late");
     const cliThread = ThreadId.make("thread-batch-cli");
     const terminalThread = ThreadId.make("thread-batch-terminal");
     const idleThread = ThreadId.make("thread-batch-idle");
     let lsofRuns = 0;
     let psRuns = 0;
+    let includeLateServer = false;
     let lsofGate: {
       readonly started: Deferred.Deferred<void>;
       readonly release: Deferred.Deferred<void>;
@@ -1581,18 +1583,21 @@ effectIt.effect(
               if (isLsofProbe(input)) {
                 lsofRuns += 1;
                 const gate = lsofGate;
-                const output = processOutput(
-                  "p4242\ncnode\nn127.0.0.1:43140\n" +
-                    "p4243\ncnode\nn127.0.0.1:43141\n" +
-                    "p4244\ncnode\nn127.0.0.1:43142\n" +
-                    "p4300\ncclaude\nn127.0.0.1:43143\n" +
-                    "p4400\ncvite\nn127.0.0.1:43144\n",
-                );
+                const snapshotOutput = () =>
+                  processOutput(
+                    "p4242\ncnode\nn127.0.0.1:43140\n" +
+                      "p4243\ncnode\nn127.0.0.1:43141\n" +
+                      "p4244\ncnode\nn127.0.0.1:43142\n" +
+                      "p4300\ncclaude\nn127.0.0.1:43143\n" +
+                      "p4400\ncvite\nn127.0.0.1:43144\n" +
+                      (includeLateServer ? "p4245\ncnode\nn127.0.0.1:43145\n" : ""),
+                  );
+                const capturedOutput = snapshotOutput();
                 return gate === null
-                  ? Effect.succeed(output)
+                  ? Effect.succeed(capturedOutput)
                   : Deferred.succeed(gate.started, undefined).pipe(
                       Effect.andThen(Deferred.await(gate.release)),
-                      Effect.as(output),
+                      Effect.as(capturedOutput),
                     );
               }
               psRuns += 1;
@@ -1601,6 +1606,7 @@ effectIt.effect(
                   `  4242 1 4242 node dev-a.js ${PortScanner.AGENT_THREAD_ENV}=${threadA}\n` +
                     `  4243 1 4243 node dev-b.js ${PortScanner.AGENT_THREAD_ENV}=${threadB}\n` +
                     `  4244 1 4244 node dev-c.js ${PortScanner.AGENT_THREAD_ENV}=${threadC}\n` +
+                    `  4245 1 4245 node dev-late.js ${PortScanner.AGENT_THREAD_ENV}=${threadLate}\n` +
                     `  4300 ${process.pid} 4300 claude ${PortScanner.AGENT_THREAD_ENV}=${cliThread}\n` +
                     `  4400 4399 4400 vite ${PortScanner.AGENT_THREAD_ENV}=${terminalThread}\n`,
                 ),
@@ -1636,49 +1642,74 @@ effectIt.effect(
       const psPerScan = psRuns;
       expect(psPerScan).toBeGreaterThan(0);
 
-      // Concurrent hasAgentServerForThreads + listAgentServerThreadIds calls coalesce into 1 scan.
+      // Same-turn concurrent calls coalesce into 1 single OS scan.
+      const [sameA, sameB, sameIdle, sameList] = yield* Effect.all(
+        [
+          scanner.hasAgentServerForThreads(new Set([threadA])),
+          scanner.hasAgentServerForThreads(new Set([threadB])),
+          scanner.hasAgentServerForThreads(new Set([idleThread])),
+          scanner.listAgentServerThreadIds(new Set([threadA, threadC, idleThread])),
+        ],
+        { concurrency: "unbounded" },
+      );
+      expect(sameA).toBe(true);
+      expect(sameB).toBe(true);
+      expect(sameIdle).toBe(false);
+      expect(sameList).toEqual(new Set([threadA, threadC]));
+      expect(lsofRuns).toBe(2);
+      expect(psRuns).toBe(psPerScan * 2);
+
+      // Linearizability: if a new dev server binds while Scan #3 is already in flight, callers
+      // arriving after Scan #3 started must NOT receive Scan #3's stale snapshot — they coalesce
+      // into ONE waiting post-arrival Scan #4 that observes the newly bound server.
       const started = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
       lsofGate = { started, release };
 
       const f1 = yield* scanner
-        .hasAgentServerForThreads(new Set([threadA]))
+        .hasAgentServerForThreads(new Set([threadLate]))
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* Deferred.await(started);
+
+      // Server binds after Scan #3's lsof snapshot was already captured.
+      includeLateServer = true;
+      lsofGate = null;
+
+      // All 4 late callers arrive while Scan #3 is in flight and share ONE waiting Scan #4.
       const f2 = yield* scanner
-        .hasAgentServerForThreads(new Set([threadB]))
+        .hasAgentServerForThreads(new Set([threadLate]))
         .pipe(Effect.forkChild({ startImmediately: true }));
       const f3 = yield* scanner
         .hasAgentServerForThreads(new Set([idleThread]))
         .pipe(Effect.forkChild({ startImmediately: true }));
       const f4 = yield* scanner
-        .listAgentServerThreadIds(new Set([threadA, idleThread]))
+        .listAgentServerThreadIds(new Set([threadA, threadLate, idleThread]))
         .pipe(Effect.forkChild({ startImmediately: true }));
       const f5 = yield* scanner
         .listAgentServerThreadIds()
         .pipe(Effect.forkChild({ startImmediately: true }));
 
-      lsofGate = null;
       yield* Deferred.succeed(release, undefined);
 
-      expect(yield* Fiber.join(f1)).toBe(true);
+      expect(yield* Fiber.join(f1)).toBe(false);
       expect(yield* Fiber.join(f2)).toBe(true);
       expect(yield* Fiber.join(f3)).toBe(false);
-      expect(yield* Fiber.join(f4)).toEqual(new Set([threadA]));
-      expect(yield* Fiber.join(f5)).toEqual(new Set([threadA, threadB, threadC]));
-      expect(lsofRuns).toBe(2);
-      expect(psRuns).toBe(psPerScan * 2);
+      expect(yield* Fiber.join(f4)).toEqual(new Set([threadA, threadLate]));
+      expect(yield* Fiber.join(f5)).toEqual(new Set([threadA, threadB, threadC, threadLate]));
+      expect(lsofRuns).toBe(4);
+      expect(psRuns).toBe(psPerScan * 4);
     }).pipe(Effect.provide(layer));
   },
 );
 
 effectIt.effect(
-  "interrupting the leader of a coalesced agent server scan lets followers complete with a fresh scan",
+  "interrupting the leader of a coalesced agent server scan lets waiting followers complete with a fresh scan",
   () => {
     const threadA = ThreadId.make("thread-interrupt-a");
     const idleThread = ThreadId.make("thread-interrupt-idle");
     let lsofRuns = 0;
     const firstStarted = Deferred.makeUnsafe<void>();
+    const firstRelease = Deferred.makeUnsafe<void>();
     const layer = layerScanner.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -1689,7 +1720,8 @@ effectIt.effect(
                 lsofRuns += 1;
                 if (lsofRuns === 1) {
                   return Deferred.succeed(firstStarted, undefined).pipe(
-                    Effect.andThen(Effect.never),
+                    Effect.andThen(Deferred.await(firstRelease)),
+                    Effect.as(processOutput("p4242\ncnode\nn127.0.0.1:43145\n")),
                   );
                 }
                 return Effect.succeed(processOutput("p4242\ncnode\nn127.0.0.1:43145\n"));
@@ -1710,16 +1742,25 @@ effectIt.effect(
 
     return Effect.gen(function* () {
       const scanner = yield* PortScanner.PortDiscovery;
-      const leader = yield* scanner
+      // Hold scanSemaphore with Scan #1 so waitingLeader + waitingFollower share the waiting batch.
+      const activeScan = yield* scanner
         .hasAgentServerForThreads(new Set([threadA]))
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* Deferred.await(firstStarted);
-      const follower = yield* scanner
+
+      const waitingLeader = yield* scanner
+        .hasAgentServerForThreads(new Set([threadA]))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      const waitingFollower = yield* scanner
         .listAgentServerThreadIds(new Set([threadA, idleThread]))
         .pipe(Effect.forkChild({ startImmediately: true }));
-      yield* Fiber.interrupt(leader);
 
-      expect(yield* Fiber.join(follower)).toEqual(new Set([threadA]));
+      // Interrupt the waiting batch's leader while waitingFollower is awaiting its Deferred.
+      yield* Fiber.interrupt(waitingLeader);
+      yield* Deferred.succeed(firstRelease, undefined);
+
+      expect(yield* Fiber.join(activeScan)).toBe(true);
+      expect(yield* Fiber.join(waitingFollower)).toEqual(new Set([threadA]));
       expect(lsofRuns).toBe(2);
     }).pipe(Effect.provide(layer));
   },
