@@ -6,8 +6,10 @@ import type { DiscoveredLocalServer } from "@t3tools/contracts/preview";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
@@ -1554,3 +1556,171 @@ effectIt.effect("an lsof that survives SIGKILL does not hold agent server checks
     expect(second.pollUnsafe(), "queued check returned").toBeDefined();
   }).pipe(Effect.provide(layer));
 });
+
+effectIt.effect(
+  "listAgentServerThreadIds resolves a batch from one OS scan and coalesces concurrent callers",
+  () => {
+    const threadA = ThreadId.make("thread-batch-a");
+    const threadB = ThreadId.make("thread-batch-b");
+    const threadC = ThreadId.make("thread-batch-c");
+    const cliThread = ThreadId.make("thread-batch-cli");
+    const terminalThread = ThreadId.make("thread-batch-terminal");
+    const idleThread = ThreadId.make("thread-batch-idle");
+    let lsofRuns = 0;
+    let psRuns = 0;
+    let lsofGate: {
+      readonly started: Deferred.Deferred<void>;
+      readonly release: Deferred.Deferred<void>;
+    } | null = null;
+    const layer = layerScanner.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerNoProc,
+          Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) => {
+              if (isLsofProbe(input)) {
+                lsofRuns += 1;
+                const gate = lsofGate;
+                const output = processOutput(
+                  "p4242\ncnode\nn127.0.0.1:43140\n" +
+                    "p4243\ncnode\nn127.0.0.1:43141\n" +
+                    "p4244\ncnode\nn127.0.0.1:43142\n" +
+                    "p4300\ncclaude\nn127.0.0.1:43143\n" +
+                    "p4400\ncvite\nn127.0.0.1:43144\n",
+                );
+                return gate === null
+                  ? Effect.succeed(output)
+                  : Deferred.succeed(gate.started, undefined).pipe(
+                      Effect.andThen(Deferred.await(gate.release)),
+                      Effect.as(output),
+                    );
+              }
+              psRuns += 1;
+              return Effect.succeed(
+                processOutput(
+                  `  4242 1 4242 node dev-a.js ${PortScanner.AGENT_THREAD_ENV}=${threadA}\n` +
+                    `  4243 1 4243 node dev-b.js ${PortScanner.AGENT_THREAD_ENV}=${threadB}\n` +
+                    `  4244 1 4244 node dev-c.js ${PortScanner.AGENT_THREAD_ENV}=${threadC}\n` +
+                    `  4300 ${process.pid} 4300 claude ${PortScanner.AGENT_THREAD_ENV}=${cliThread}\n` +
+                    `  4400 4399 4400 vite ${PortScanner.AGENT_THREAD_ENV}=${terminalThread}\n`,
+                ),
+              );
+            },
+          }),
+          Layer.succeed(HostProcess.Platform, "darwin"),
+          Layer.succeed(HostProcess.Environment, {}),
+          FetchHttpClient.layer,
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const scanner = yield* PortScanner.PortDiscovery;
+      yield* scanner.registerTerminalProcesses({
+        threadId: terminalThread,
+        terminalId: "term-batch",
+        processIds: [4400],
+      });
+
+      // Empty set short-circuits with zero OS probes.
+      expect(yield* scanner.listAgentServerThreadIds(new Set())).toEqual(new Set());
+      expect(lsofRuns).toBe(0);
+      expect(psRuns).toBe(0);
+
+      // Single batched scan resolves all candidate threads while excluding CLI & terminal owners.
+      const batch = yield* scanner.listAgentServerThreadIds(
+        new Set([threadA, threadB, cliThread, terminalThread, idleThread]),
+      );
+      expect(batch).toEqual(new Set([threadA, threadB]));
+      expect(lsofRuns).toBe(1);
+      const psPerScan = psRuns;
+      expect(psPerScan).toBeGreaterThan(0);
+
+      // Concurrent hasAgentServerForThreads + listAgentServerThreadIds calls coalesce into 1 scan.
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      lsofGate = { started, release };
+
+      const f1 = yield* scanner
+        .hasAgentServerForThreads(new Set([threadA]))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(started);
+      const f2 = yield* scanner
+        .hasAgentServerForThreads(new Set([threadB]))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      const f3 = yield* scanner
+        .hasAgentServerForThreads(new Set([idleThread]))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      const f4 = yield* scanner
+        .listAgentServerThreadIds(new Set([threadA, idleThread]))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      const f5 = yield* scanner
+        .listAgentServerThreadIds()
+        .pipe(Effect.forkChild({ startImmediately: true }));
+
+      lsofGate = null;
+      yield* Deferred.succeed(release, undefined);
+
+      expect(yield* Fiber.join(f1)).toBe(true);
+      expect(yield* Fiber.join(f2)).toBe(true);
+      expect(yield* Fiber.join(f3)).toBe(false);
+      expect(yield* Fiber.join(f4)).toEqual(new Set([threadA]));
+      expect(yield* Fiber.join(f5)).toEqual(new Set([threadA, threadB, threadC]));
+      expect(lsofRuns).toBe(2);
+      expect(psRuns).toBe(psPerScan * 2);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+effectIt.effect(
+  "interrupting the leader of a coalesced agent server scan lets followers complete with a fresh scan",
+  () => {
+    const threadA = ThreadId.make("thread-interrupt-a");
+    const idleThread = ThreadId.make("thread-interrupt-idle");
+    let lsofRuns = 0;
+    const firstStarted = Deferred.makeUnsafe<void>();
+    const layer = layerScanner.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerNoProc,
+          Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) => {
+              if (isLsofProbe(input)) {
+                lsofRuns += 1;
+                if (lsofRuns === 1) {
+                  return Deferred.succeed(firstStarted, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                  );
+                }
+                return Effect.succeed(processOutput("p4242\ncnode\nn127.0.0.1:43145\n"));
+              }
+              return Effect.succeed(
+                processOutput(
+                  `  4242 1 4242 node dev.js ${PortScanner.AGENT_THREAD_ENV}=${threadA}\n`,
+                ),
+              );
+            },
+          }),
+          Layer.succeed(HostProcess.Platform, "darwin"),
+          Layer.succeed(HostProcess.Environment, {}),
+          FetchHttpClient.layer,
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const scanner = yield* PortScanner.PortDiscovery;
+      const leader = yield* scanner
+        .hasAgentServerForThreads(new Set([threadA]))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(firstStarted);
+      const follower = yield* scanner
+        .listAgentServerThreadIds(new Set([threadA, idleThread]))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Fiber.interrupt(leader);
+
+      expect(yield* Fiber.join(follower)).toEqual(new Set([threadA]));
+      expect(lsofRuns).toBe(2);
+    }).pipe(Effect.provide(layer));
+  },
+);

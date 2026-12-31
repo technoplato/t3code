@@ -1087,6 +1087,54 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     });
   });
 
+  it.effect(
+    "coalesces concurrent jobs probes across multiple idle CLIs into one process-table read",
+    () =>
+      Effect.gen(function* () {
+        let reads = 0;
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const descendantPoll = makeClaudeDescendantPoll(
+          Effect.gen(function* () {
+            reads += 1;
+            yield* Deferred.succeed(started, undefined);
+            yield* Deferred.await(release);
+            return [
+              processRow(1000, 10, 0),
+              processRow(1100, 1000, 1),
+              processRow(2000, 10, 0),
+              processRow(3000, 10, 2),
+              processRow(3500, 1, 3),
+            ];
+          }),
+        );
+        const first = descendantPoll.track(1000);
+        const second = descendantPoll.track(2000);
+        const third = descendantPoll.track(3000);
+
+        const f1 = yield* first.jobs.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(started);
+        const f2 = yield* second.jobs.pipe(Effect.forkChild({ startImmediately: true }));
+        const f3 = yield* third.jobs.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.succeed(release, undefined);
+
+        const [j1, j2, j3] = yield* Effect.all([Fiber.join(f1), Fiber.join(f2), Fiber.join(f3)]);
+        assert.strictEqual(reads, 1);
+        assert.deepStrictEqual(
+          j1?.tracked.map((row) => row.pid),
+          [1100],
+        );
+        assert.deepStrictEqual(
+          j2?.tracked.map((row) => row.pid),
+          [],
+        );
+        assert.deepStrictEqual(
+          j3?.startedSince.map((row) => row.pid),
+          [3500],
+        );
+      }),
+  );
+
   it.effect("spares LaunchServices .app bundles but still stops other marked macOS jobs", () =>
     Effect.gen(function* () {
       const marker = "T3CODE_CLAUDE_CLI=cli-test-id";

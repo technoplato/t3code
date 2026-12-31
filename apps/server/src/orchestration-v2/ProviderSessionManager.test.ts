@@ -76,6 +76,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
+import { makeClaudeDescendantPoll } from "./Adapters/ClaudeAdapter.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { makeRun } from "../../testkit/PersistenceFixtures.ts";
 import { layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
@@ -484,6 +485,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     ) => Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
     readonly hasJobsEndingWithProcess?: Effect.Effect<boolean>;
+    readonly hasJobsEndingWithProcessForSession?: (
+      providerSessionId: ProviderSessionId,
+    ) => Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly canResumeAfterRestart?: boolean;
     readonly runtimeIdleTimeoutMs?: number;
@@ -635,9 +639,15 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
             : {
                 hasPendingBackgroundWorkForThread: () => options.hasPendingBackgroundWorkForThread!,
               }),
-          ...(options.hasJobsEndingWithProcess === undefined
-            ? {}
-            : { hasJobsEndingWithProcess: options.hasJobsEndingWithProcess }),
+          ...(options.hasJobsEndingWithProcessForSession !== undefined
+            ? {
+                hasJobsEndingWithProcess: options.hasJobsEndingWithProcessForSession(
+                  input.providerSessionId,
+                ),
+              }
+            : options.hasJobsEndingWithProcess === undefined
+              ? {}
+              : { hasJobsEndingWithProcess: options.hasJobsEndingWithProcess }),
           ensureThread: () => unimplemented("ensureThread unused in test"),
           resumeThread: (threadInput) =>
             Ref.update(state, (current) => ({
@@ -759,6 +769,9 @@ function layerTest(input: {
   ) => Effect.Effect<boolean>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly hasJobsEndingWithProcess?: Effect.Effect<boolean>;
+  readonly hasJobsEndingWithProcessForSession?: (
+    providerSessionId: ProviderSessionId,
+  ) => Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly canResumeAfterRestart?: boolean;
   readonly runtimeIdleTimeoutMs?: number;
@@ -832,6 +845,9 @@ function layerTest(input: {
       ...(input.hasJobsEndingWithProcess === undefined
         ? {}
         : { hasJobsEndingWithProcess: input.hasJobsEndingWithProcess }),
+      ...(input.hasJobsEndingWithProcessForSession === undefined
+        ? {}
+        : { hasJobsEndingWithProcessForSession: input.hasJobsEndingWithProcessForSession }),
       ...(input.backgroundTasksEndWithProcess === undefined
         ? {}
         : { backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess }),
@@ -3965,7 +3981,6 @@ it.effect(
         const compactionFinish = yield* Deferred.make<void>();
         const probeCounts = new Map<string, number>();
         const onSecondProbe = new Map<string, Effect.Effect<void>>();
-        const probeCompleted = yield* Queue.unbounded<ProviderSessionId>();
 
         yield* Effect.gen(function* () {
           const eventSink = yield* EventSink.EventSinkV2;
@@ -4028,10 +4043,9 @@ it.effect(
             ],
           });
           yield* manager.open({ ...openingActive, modelSelection, runtimePolicy });
-          // Wait for the scan of all 4 idle sessions to finish without evicting any of them.
-          for (let i = 0; i < 4; i++) {
-            yield* Queue.take(probeCompleted);
-          }
+          // Opening a queued session only checks the excluded session and short-circuits before
+          // probing any of the 4 idle sessions (4 + 0 <= 4).
+          assert.deepEqual([...probeCounts.keys()], [String(openingActive.providerSessionId)]);
           for (const id of [
             victimCompact.providerSessionId,
             victimQueued.providerSessionId,
@@ -4129,7 +4143,8 @@ it.effect(
           // victimEvicted is the only unguarded victim and gets evicted cleanly.
           assert.equal(yield* Queue.take(eventStreamsEnded), victimEvicted.providerSessionId);
           assert.isFalse(yield* manager.isLive(victimEvicted.providerSessionId));
-          // All 3 TOCTOU victims were saved by per-victim re-check + atomic keepIf.
+          // All 3 TOCTOU victims ran their late hooks and were saved by per-victim re-check + atomic keepIf.
+          assert.equal(onSecondProbe.size, 0);
           assert.isTrue(yield* manager.isLive(victimCompact.providerSessionId));
           assert.isTrue(yield* manager.isLive(victimQueued.providerSessionId));
           assert.isTrue(yield* manager.isLive(victimRequest.providerSessionId));
@@ -4167,7 +4182,6 @@ it.effect(
                       yield* hook;
                     }
                   }
-                  yield* Queue.offer(probeCompleted, id);
                   return false;
                 }),
               eventStreamsEnded,
@@ -4176,6 +4190,390 @@ it.effect(
           Effect.scoped,
         );
       }
+    }),
+);
+
+// regression: #4919 N+1 PortDiscovery/ps subprocess storm inside evictExcessIdleSessions
+it.effect(
+  "ProviderSessionManagerV2 skips PortDiscovery and job probes when evictable idle sessions fit within cap",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const pinnedIds = new Set<string>();
+      let listCalls = 0;
+      let hasCalls = 0;
+      let jobProbeCalls = 0;
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const makeSession = Effect.fnUntraced(function* (slug: string) {
+          const threadId = ThreadId.make(`thread-4919-under-cap-${slug}`);
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          return { threadId, providerSessionId };
+        });
+
+        // 6 idle sessions <= maxIdleResidentSessions (6) -> Stage 1 short-circuits with 0 OS probes.
+        for (let i = 0; i < 6; i += 1) {
+          const s = yield* makeSession(`idle-${i}`);
+          yield* manager.open({ ...s, modelSelection, runtimePolicy });
+        }
+        assert.equal(listCalls, 0);
+        assert.equal(hasCalls, 0);
+        assert.equal(jobProbeCalls, 0);
+
+        // 2 more pinned in-memory (8 total > 6, but 6 evictable <= 6) -> Stage 3 short-circuits with 0 OS probes.
+        for (let i = 0; i < 2; i += 1) {
+          const s = yield* makeSession(`pinned-${i}`);
+          pinnedIds.add(String(s.providerSessionId));
+          yield* manager.open({ ...s, modelSelection, runtimePolicy });
+        }
+        assert.equal(listCalls, 0);
+        assert.equal(hasCalls, 0);
+        assert.equal(jobProbeCalls, 0);
+
+        // 2 more with queued runs (10 total > 6, but 6 evictable <= 6) -> Stage 4 short-circuits with 0 OS probes.
+        for (let i = 0; i < 2; i += 1) {
+          const s = yield* makeSession(`queued-${i}`);
+          const runId = idAllocator.derive.run({ threadId: s.threadId, ordinal: 1 });
+          const nodeId = idAllocator.derive.rootNode({ runId });
+          yield* eventSink.write({
+            events: [
+              {
+                id: yield* idAllocator.allocate.event({ threadId: s.threadId }),
+                type: "run.created",
+                threadId: s.threadId,
+                runId,
+                nodeId,
+                driver: CODEX_DRIVER,
+                occurredAt: now,
+                payload: makeRun(s.threadId, runId, now, { status: "queued" }),
+              },
+            ],
+          });
+          yield* manager.open({ ...s, modelSelection, runtimePolicy });
+        }
+        assert.equal(listCalls, 0);
+        assert.equal(hasCalls, 0);
+        assert.equal(jobProbeCalls, 0);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            capabilities: ExclusiveCapabilities,
+            canResumeAfterRestart: true,
+            idleTimeoutMs: 30 * 60_000,
+            maxIdleResidentSessions: 6,
+            hasPendingBackgroundWorkForSession: (id) => Effect.succeed(pinnedIds.has(String(id))),
+            hasJobsEndingWithProcess: Effect.sync(() => {
+              jobProbeCalls += 1;
+              return false;
+            }),
+            portDiscoveryLayer: PortScanner.layerTestWith({
+              listAgentServerThreadIds: () =>
+                Effect.sync(() => {
+                  listCalls += 1;
+                  return new Set<ThreadId>();
+                }),
+              hasAgentServerForThreads: () =>
+                Effect.sync(() => {
+                  hasCalls += 1;
+                  return false;
+                }),
+            }),
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+// regression: #4919 single batched PortDiscovery scan + single coalesced process-table probe for 15+ idle sessions
+it.effect(
+  "ProviderSessionManagerV2 evicts 15+ idle sessions using one batched PortDiscovery scan and one coalesced job-table check while protecting dev servers and detached jobs",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+      const allPinned = yield* Ref.make(true);
+      const devServerThreadIds = new Set<ThreadId>();
+      const detachedJobSessionIds = new Set<string>();
+      const listBatches: Array<number> = [];
+      let hasCalls = 0;
+
+      // Uses the real ClaudeAdapter descendant poll so Stage 6 proves concurrent job probes
+      // coalesce into a single OS process-table read across all 14 non-dev-server candidates.
+      let processTableReads = 0;
+      let jobProbesEntered = 0;
+      const expectedJobProbes = 14; // 16 idle sessions minus 2 protected by dev servers
+      const allJobProbesEntered = yield* Deferred.make<void>();
+      const cliPidBySessionId = new Map<string, number>();
+      const trackerBySessionId = new Map<
+        string,
+        ReturnType<ReturnType<typeof makeClaudeDescendantPoll>["track"]>
+      >();
+      const descendantPoll = makeClaudeDescendantPoll(
+        Effect.gen(function* () {
+          processTableReads += 1;
+          yield* Deferred.await(allJobProbesEntered);
+          const rows: Array<{
+            readonly pid: number;
+            readonly ppid: number;
+            readonly pgid: number;
+            readonly startTimeSeconds: number;
+          }> = [];
+          for (const [sessionId, cliPid] of cliPidBySessionId) {
+            rows.push({ pid: cliPid, ppid: 10, pgid: cliPid, startTimeSeconds: 100 });
+            if (detachedJobSessionIds.has(sessionId)) {
+              // Detached job in its own process group under the CLI.
+              rows.push({ pid: cliPid + 1, ppid: cliPid, pgid: cliPid + 1, startTimeSeconds: 101 });
+            }
+          }
+          return rows;
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const makeSession = Effect.fnUntraced(function* (slug: string) {
+          const threadId = ThreadId.make(`thread-4919-batch-${slug}`);
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          return { threadId, providerSessionId };
+        });
+
+        // Open 15 sessions while pinned in-memory so zero OS scans occur during setup.
+        const entries: Array<{
+          readonly threadId: ThreadId;
+          readonly providerSessionId: ProviderSessionId;
+        }> = [];
+        for (let i = 0; i < 15; i += 1) {
+          const s = yield* makeSession(`s-${i}`);
+          yield* manager.open({ ...s, modelSelection, runtimePolicy });
+          entries.push(s);
+        }
+        assert.deepEqual(listBatches, []);
+        assert.equal(hasCalls, 0);
+        assert.equal(processTableReads, 0);
+
+        // Protect oldest sessions #0 and #2 with listening dev servers and #1 with a detached job.
+        devServerThreadIds.add(entries[0]!.threadId);
+        devServerThreadIds.add(entries[2]!.threadId);
+        detachedJobSessionIds.add(String(entries[1]!.providerSessionId));
+
+        // Open session #15 held busy, unpin all 15 older sessions, then transition #15 to idle
+        // so a single eviction pass evaluates all 16 idle sessions at once.
+        const trigger = yield* makeSession("s-15");
+        yield* manager.open({ ...trigger, modelSelection, runtimePolicy });
+        entries.push(trigger);
+        const triggerThreadId = idAllocator.derive.providerThread({
+          driver: CODEX_DRIVER,
+          nativeThreadId: "native-4919-trigger",
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* manager.holdForTurnStart(
+          {
+            providerSessionId: trigger.providerSessionId,
+            providerThreadId: triggerThreadId,
+            runOrdinal: 1,
+          },
+          Ref.set(allPinned, false),
+        );
+
+        // 16 idle - 2 dev servers - 1 detached job = 13 evictable -> 13 - 6 cap = 7 evicted (#3..#9).
+        const evicted: Array<ProviderSessionId> = [];
+        for (let i = 0; i < 7; i += 1) {
+          evicted.push(yield* Queue.take(eventStreamsEnded));
+        }
+        assert.deepEqual(
+          evicted,
+          entries.slice(3, 10).map((entry) => entry.providerSessionId),
+        );
+        // Exactly ONE batched PortDiscovery scan covering all 16 candidates, zero per-session scans,
+        // and exactly ONE coalesced process-table read across all 14 non-dev-server candidates.
+        assert.deepEqual(listBatches, [16]);
+        assert.equal(hasCalls, 0);
+        assert.equal(processTableReads, 1);
+
+        // Dev-server sessions (#0, #2), detached-job session (#1), and 6 newest idle (#10..#15) stay live.
+        for (const protectedIndex of [0, 1, 2, 10, 11, 12, 13, 14, 15]) {
+          assert.isTrue(yield* manager.isLive(entries[protectedIndex]!.providerSessionId));
+        }
+        for (let i = 3; i < 10; i += 1) {
+          assert.isFalse(yield* manager.isLive(entries[i]!.providerSessionId));
+        }
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            capabilities: ExclusiveCapabilities,
+            canResumeAfterRestart: true,
+            idleTimeoutMs: 30 * 60_000,
+            maxIdleResidentSessions: 6,
+            hasPendingBackgroundWork: Ref.get(allPinned),
+            hasJobsEndingWithProcessForSession: (id) =>
+              Effect.gen(function* () {
+                const key = String(id);
+                let tracker = trackerBySessionId.get(key);
+                if (tracker === undefined) {
+                  const cliPid = 10_000 + cliPidBySessionId.size * 10;
+                  cliPidBySessionId.set(key, cliPid);
+                  tracker = descendantPoll.track(cliPid);
+                  trackerBySessionId.set(key, tracker);
+                }
+                jobProbesEntered += 1;
+                if (jobProbesEntered === expectedJobProbes) {
+                  // Fork without startImmediately so this final fiber parks on inFlightJobsTable
+                  // before the shared table read completes.
+                  yield* Effect.forkDetach(Deferred.succeed(allJobProbesEntered, undefined));
+                }
+                const jobs = yield* tracker.jobs;
+                return jobs !== undefined && jobs.tracked.length > 0;
+              }),
+            portDiscoveryLayer: PortScanner.layerTestWith({
+              listAgentServerThreadIds: (threadIds) =>
+                Effect.sync(() => {
+                  const requested = threadIds ?? new Set<ThreadId>();
+                  listBatches.push(requested.size);
+                  return new Set([...requested].filter((id) => devServerThreadIds.has(id)));
+                }),
+              hasAgentServerForThreads: () =>
+                Effect.sync(() => {
+                  hasCalls += 1;
+                  return false;
+                }),
+            }),
+            eventStreamsEnded,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+// regression: #4919 rapid concurrent open/markIdle bursts coalesce into at most one trailing eviction pass
+it.effect(
+  "ProviderSessionManagerV2 coalesces bursty concurrent open and markIdle triggers instead of running N sequential scans",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+      const firstScanStarted = yield* Deferred.make<void>();
+      const firstScanRelease = yield* Deferred.make<void>();
+      let listCalls = 0;
+      let hasCalls = 0;
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const makeSession = Effect.fnUntraced(function* (slug: string) {
+          const threadId = ThreadId.make(`thread-4919-coalesce-${slug}`);
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          return { threadId, providerSessionId };
+        });
+
+        const entries: Array<{
+          readonly threadId: ThreadId;
+          readonly providerSessionId: ProviderSessionId;
+        }> = [];
+        // Fill up to cap=6 without triggering any scan.
+        for (let i = 0; i < 6; i += 1) {
+          const s = yield* makeSession(`base-${i}`);
+          yield* manager.open({ ...s, modelSelection, runtimePolicy });
+          entries.push(s);
+        }
+        assert.equal(listCalls, 0);
+
+        // 7th open triggers Pass 1 and pauses inside PortDiscovery (simulating an in-flight lsof/ps scan).
+        const trigger = yield* makeSession("burst-0");
+        yield* manager.open({ ...trigger, modelSelection, runtimePolicy });
+        entries.push(trigger);
+        yield* Deferred.await(firstScanStarted);
+
+        // Burst of 11 more concurrent opens + a markIdle while Pass 1 is in flight.
+        const burst: Array<{
+          readonly threadId: ThreadId;
+          readonly providerSessionId: ProviderSessionId;
+        }> = [];
+        for (let i = 1; i <= 11; i += 1) {
+          burst.push(yield* makeSession(`burst-${i}`));
+        }
+        yield* Effect.forEach(burst, (s) => manager.open({ ...s, modelSelection, runtimePolicy }), {
+          concurrency: "unbounded",
+          discard: true,
+        });
+        entries.push(...burst);
+
+        // Release Pass 1: all 11 burst triggers must collapse into a single trailing Pass 2.
+        yield* Deferred.succeed(firstScanRelease, undefined);
+
+        // 18 total idle sessions -> 12 evicted down to exact cap=6.
+        const evicted: Array<ProviderSessionId> = [];
+        for (let i = 0; i < 12; i += 1) {
+          evicted.push(yield* Queue.take(eventStreamsEnded));
+        }
+        assert.equal(evicted.length, 12);
+        assert.equal(listCalls, 2);
+        assert.equal(hasCalls, 0);
+
+        let liveCount = 0;
+        for (const entry of entries) {
+          if (yield* manager.isLive(entry.providerSessionId)) liveCount += 1;
+        }
+        assert.equal(liveCount, 6);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            capabilities: ExclusiveCapabilities,
+            canResumeAfterRestart: true,
+            idleTimeoutMs: 30 * 60_000,
+            maxIdleResidentSessions: 6,
+            portDiscoveryLayer: PortScanner.layerTestWith({
+              listAgentServerThreadIds: () =>
+                Effect.gen(function* () {
+                  listCalls += 1;
+                  if (listCalls === 1) {
+                    yield* Deferred.succeed(firstScanStarted, undefined);
+                    yield* Deferred.await(firstScanRelease);
+                  }
+                  return new Set<ThreadId>();
+                }),
+              hasAgentServerForThreads: () =>
+                Effect.sync(() => {
+                  hasCalls += 1;
+                  return false;
+                }),
+            }),
+            eventStreamsEnded,
+          }),
+        ),
+        Effect.scoped,
+      );
     }),
 );
 

@@ -18,6 +18,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
@@ -91,6 +92,13 @@ export class PortDiscovery extends Context.Service<
      * Whether any of `threadIds` owns a listening local server started by an agent (not a terminal).
      */
     readonly hasAgentServerForThreads: (threadIds: ReadonlySet<ThreadId>) => Effect.Effect<boolean>;
+    /**
+     * Subset of `threadIds` (or all threads when omitted) that own a listening local server
+     * started by an agent (not a terminal), resolved from a single coalesced OS listener scan.
+     */
+    readonly listAgentServerThreadIds: (
+      threadIds?: ReadonlySet<ThreadId>,
+    ) => Effect.Effect<ReadonlySet<ThreadId>>;
   }
 >()("t3/preview/PortScanner/PortDiscovery") {}
 
@@ -1430,10 +1438,13 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     if ([...threads.values()].some((listener) => listener !== null)) requestedAgentScan += 1;
   });
 
-  const hasAgentServerForThreads: PortDiscovery["Service"]["hasAgentServerForThreads"] = Effect.fn(
-    "PortDiscovery.hasAgentServerForThreads",
-  )(function* (threadIds) {
-    if (threadIds.size === 0 || !listenerDiscovery) return false;
+  // Single-flight coalescing across concurrent lifecycle probes so parallel checks share one OS scan.
+  const inFlightAgentServerScanRef = yield* Ref.make<Deferred.Deferred<
+    Option.Option<ReadonlySet<ThreadId>>
+  > | null>(null);
+
+  // Shares the caller's listAgentServerThreadIds / hasAgentServerForThreads span.
+  const runAgentServerThreadScan = Effect.fnUntraced(function* () {
     return yield* scanSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const state = yield* Ref.get(stateRef);
@@ -1461,10 +1472,13 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
                 ),
               )
             : (yield* scanUnixListeners(resolveOwners)).owners;
-        return [...owners.values()].some(
-          (owner) =>
-            owner.terminal === null && owner.agent != null && threadIds.has(owner.agent.threadId),
-        );
+        const activeThreadIds = new Set<ThreadId>();
+        for (const owner of owners.values()) {
+          if (owner.terminal === null && owner.agent != null) {
+            activeThreadIds.add(owner.agent.threadId);
+          }
+        }
+        return activeThreadIds as ReadonlySet<ThreadId>;
       }).pipe(
         Effect.ensuring(
           Effect.gen(function* () {
@@ -1475,6 +1489,64 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
         ),
       ),
     );
+  });
+
+  const scanAgentServerThreadIds: Effect.Effect<ReadonlySet<ThreadId>> = Effect.suspend(() =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const fresh = yield* Deferred.make<Option.Option<ReadonlySet<ThreadId>>>();
+        const [isLeader, flight] = yield* Ref.modify(inFlightAgentServerScanRef, (current) => {
+          const active = current ?? fresh;
+          return [[current === null, active] as const, active] as const;
+        });
+        if (!isLeader) {
+          const joined = yield* restore(Deferred.await(flight));
+          if (Option.isSome(joined)) return joined.value;
+          // Leader was interrupted before finishing; retry as a fresh scan.
+          return yield* restore(scanAgentServerThreadIds);
+        }
+        const exit = yield* Effect.exit(restore(runAgentServerThreadScan()));
+        yield* Ref.update(inFlightAgentServerScanRef, (current) =>
+          current === fresh ? null : current,
+        );
+        if (Exit.isSuccess(exit)) {
+          yield* Deferred.succeed(flight, Option.some(exit.value));
+          return exit.value;
+        }
+        if (Cause.hasInterruptsOnly(exit.cause)) {
+          yield* Deferred.succeed(flight, Option.none());
+        } else {
+          yield* Deferred.failCause(flight, exit.cause);
+        }
+        return yield* Effect.failCause(exit.cause);
+      }),
+    ),
+  );
+
+  const listAgentServerThreadIds: PortDiscovery["Service"]["listAgentServerThreadIds"] = Effect.fn(
+    "PortDiscovery.listAgentServerThreadIds",
+  )(function* (threadIds) {
+    if (!listenerDiscovery || (threadIds !== undefined && threadIds.size === 0)) {
+      return new Set<ThreadId>();
+    }
+    const active = yield* scanAgentServerThreadIds;
+    if (threadIds === undefined) return active;
+    const matched = new Set<ThreadId>();
+    for (const threadId of threadIds) {
+      if (active.has(threadId)) matched.add(threadId);
+    }
+    return matched;
+  });
+
+  const hasAgentServerForThreads: PortDiscovery["Service"]["hasAgentServerForThreads"] = Effect.fn(
+    "PortDiscovery.hasAgentServerForThreads",
+  )(function* (threadIds) {
+    if (threadIds.size === 0 || !listenerDiscovery) return false;
+    const active = yield* scanAgentServerThreadIds;
+    for (const threadId of threadIds) {
+      if (active.has(threadId)) return true;
+    }
+    return false;
   });
 
   const scanSnapshot = (configuredUrls: ReadonlyArray<string>) =>
@@ -1796,6 +1868,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     watchAgentCommandStops,
     stopServer,
     hasAgentServerForThreads,
+    listAgentServerThreadIds,
   });
 }).pipe(Effect.withSpan("PortDiscovery.make"));
 
@@ -1803,12 +1876,36 @@ export const layer = Layer.effect(PortDiscovery, make);
 
 /** A scanner that tracks nothing, for tests that build provider runners without a host. */
 export const layerTestWith = (
-  overrides?: Partial<Pick<PortDiscovery["Service"], "hasAgentServerForThreads">>,
-) =>
-  Layer.mock(PortDiscovery)({
+  overrides?: Partial<
+    Pick<PortDiscovery["Service"], "hasAgentServerForThreads" | "listAgentServerThreadIds">
+  >,
+) => {
+  const customHas = overrides?.hasAgentServerForThreads;
+  const customList = overrides?.listAgentServerThreadIds;
+  return Layer.mock(PortDiscovery)({
     trackAgent: () => () => undefined,
     watchAgentCommandStops: () => Effect.void,
-    hasAgentServerForThreads: overrides?.hasAgentServerForThreads ?? (() => Effect.succeed(false)),
+    hasAgentServerForThreads:
+      customHas ??
+      (customList
+        ? (threadIds) =>
+            threadIds.size === 0
+              ? Effect.succeed(false)
+              : customList(threadIds).pipe(
+                  Effect.map((active) => [...threadIds].some((threadId) => active.has(threadId))),
+                )
+        : () => Effect.succeed(false)),
+    listAgentServerThreadIds:
+      customList ??
+      (customHas
+        ? (threadIds) =>
+            threadIds === undefined || threadIds.size === 0
+              ? Effect.succeed(new Set<ThreadId>())
+              : Effect.filter([...threadIds], (threadId) => customHas(new Set([threadId]))).pipe(
+                  Effect.map((matched) => new Set(matched)),
+                )
+        : () => Effect.succeed(new Set<ThreadId>())),
   });
+};
 
 export const layerTest = layerTestWith();

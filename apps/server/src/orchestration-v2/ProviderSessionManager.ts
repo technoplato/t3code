@@ -635,6 +635,12 @@ export const layerWithOptions = (
           : portDiscovery.value
               .hasAgentServerForThreads(threadIds)
               .pipe(Effect.catchCause(() => Effect.succeed(false)));
+      const listListeningAgentServerThreadIds = (threadIds: ReadonlySet<ThreadId>) =>
+        Option.isNone(portDiscovery) || threadIds.size === 0
+          ? Effect.succeed<ReadonlySet<ThreadId>>(new Set())
+          : portDiscovery.value
+              .listAgentServerThreadIds(threadIds)
+              .pipe(Effect.catchCause(() => Effect.succeed<ReadonlySet<ThreadId>>(new Set())));
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
       // Read live: Codex per turn (its shared session outlives a toggle), Claude per query.
       // Unreadable settings keep it off.
@@ -868,7 +874,17 @@ export const layerWithOptions = (
           : Math.max(0, options.maxIdleResidentSessions);
       let activitySeq = 0;
       const nextActivitySeq = () => ++activitySeq;
-      const idleEvictionPermit = yield* Semaphore.make(1);
+      // Single-flight coalescing state so rapid open/markIdle bursts collapse into at most one
+      // trailing eviction pass instead of stacking N fibers behind a semaphore.
+      const idleEvictionState = yield* Ref.make<{
+        readonly worker: object | null;
+        readonly pending: boolean;
+        readonly pendingExcluded: ReadonlySet<ProviderSessionId>;
+      }>({
+        worker: null,
+        pending: false,
+        pendingExcluded: new Set(),
+      });
       interface PreparedMcpCredential {
         readonly mcpCredentialId: string | undefined;
         readonly issued: boolean;
@@ -2252,6 +2268,45 @@ export const layerWithOptions = (
           Effect.uninterruptible,
         );
 
+      // Shares the enclosing pin/eviction span to avoid per-entry span overhead.
+      const hasAwaitingDelegatedChildArchive = Effect.fnUntraced(function* (
+        entry: LiveSessionEntry,
+      ) {
+        if (entry.idleThreadUnloads.size === 0) return false;
+        return Option.isSome(
+          yield* Effect.findFirst(entry.idleThreadUnloads.values(), ({ threadId }) =>
+            delegatedChildArchive(threadId).pipe(
+              Effect.map((child) => child === "awaiting_delivery"),
+            ),
+          ),
+        );
+      });
+
+      // Cheap in-memory checks only (no OS listener or process-table probes).
+      const hasCheapInMemoryIdlePin = Effect.fnUntraced(function* (entry: LiveSessionEntry) {
+        // Releasing the session drops its background copies, while preparing and once ready.
+        if ((yield* Ref.get(entry.preparingCompactions)) > 0) return true;
+        if ((yield* Ref.get(entry.readyCompactions)).size > 0) return true;
+        const probedRuntime = entry.runtime;
+        if (
+          probedRuntime.holdsSkillHooks !== undefined &&
+          (yield* probedRuntime.holdsSkillHooks.pipe(
+            Effect.catchCause(() => Effect.succeed(false)),
+          ))
+        ) {
+          return true;
+        }
+        if (
+          probedRuntime.hasPendingBackgroundWork !== undefined &&
+          (yield* probedRuntime.hasPendingBackgroundWork.pipe(
+            Effect.catchCause(() => Effect.succeed(false)),
+          ))
+        ) {
+          return true;
+        }
+        return false;
+      });
+
       const readIdlePinState = Effect.fn("ProviderSessionManager.readIdlePinState")(function* (
         entry: LiveSessionEntry,
       ) {
@@ -2290,13 +2345,7 @@ export const layerWithOptions = (
           (yield* Ref.get(entry.preparingCompactions)) > 0 ||
           (yield* Ref.get(entry.readyCompactions)).size > 0 ||
           // Closing now would skip the archive of a child whose parent has not taken its result.
-          Option.isSome(
-            yield* Effect.findFirst(entry.idleThreadUnloads.values(), ({ threadId }) =>
-              delegatedChildArchive(threadId).pipe(
-                Effect.map((child) => child === "awaiting_delivery"),
-              ),
-            ),
-          );
+          (yield* hasAwaitingDelegatedChildArchive(entry));
         const processBound =
           runtimeProcessBound ||
           hasListeningAgentServer ||
@@ -2344,115 +2393,303 @@ export const layerWithOptions = (
         );
       });
 
-      const evictExcessIdleSessions = Effect.fn("ProviderSessionManager.evictExcessIdleSessions")(
-        function* (input?: { readonly exclude?: ProviderSessionId }) {
-          if (shutdownSignal.received || !Number.isFinite(maxIdleResidentSessions)) return;
-          yield* idleEvictionPermit.withPermits(1)(
-            Effect.gen(function* () {
-              if (shutdownSignal.received) return;
-              const snapshot = yield* Ref.get(sessions);
-              const candidates: Array<LiveSessionEntry> = [];
-              for (const entry of snapshot.values()) {
-                if (
-                  entry.busyTurns.size === 0 &&
-                  entry.idleFiber !== null &&
-                  isRuntimeResumable(entry.runtime)
-                ) {
-                  candidates.push(entry);
-                }
-              }
-              if (candidates.length <= maxIdleResidentSessions) return;
-              candidates.sort((a, b) => a.lastActivitySeq - b.lastActivitySeq);
-              const evictable: Array<LiveSessionEntry> = [];
-              let excludedIdleCount = 0;
-              for (const entry of candidates) {
-                if (
-                  input?.exclude !== undefined &&
-                  entry.runtime.providerSessionId === input.exclude
-                ) {
-                  // Opening a session for an active/queued turn does not consume an idle resident slot.
-                  if (!(yield* hasActiveRunOrLiveRequest(entry))) {
-                    excludedIdleCount += 1;
-                  }
-                  continue;
-                }
-                if (yield* hasActiveRunOrLiveRequest(entry)) continue;
-                const { hasPendingWork } = yield* readIdlePinState(entry);
-                if (hasPendingWork) continue;
-                evictable.push(entry);
-              }
-              const excess = evictable.length + excludedIdleCount - maxIdleResidentSessions;
-              if (excess <= 0) return;
-              for (const victim of evictable.slice(0, excess)) {
-                if (shutdownSignal.received) return;
-                const idleFiber = victim.idleFiber;
-                if (idleFiber === null) continue;
-                const providerSessionId = victim.runtime.providerSessionId;
-                const key = sessionKey(providerSessionId);
-                const latest = (yield* Ref.get(sessions)).get(key);
-                if (
-                  latest?.runtime !== victim.runtime ||
-                  latest.busyTurns.size > 0 ||
-                  latest.idleFiber !== idleFiber
-                ) {
-                  continue;
-                }
-                if (yield* hasActiveRunOrLiveRequest(latest)) {
-                  continue;
-                }
-                const { hasPendingWork } = yield* readIdlePinState(latest);
-                if (hasPendingWork) {
-                  continue;
-                }
-                yield* Effect.forEach(
-                  latest.idleThreadUnloads,
-                  ([providerThreadId, pending]) =>
-                    unloadIdleThread({
-                      providerSessionId,
-                      threadId: pending.threadId,
-                      providerThreadId,
-                      generation: pending.generation,
-                      archiveOnly: true,
-                    }),
-                  { discard: true },
-                );
-                yield* releaseEntry({
-                  providerSessionId,
-                  reason: "idle_timeout",
-                  cancelIdleFiber: true,
-                  onlyIfIdleFiber: idleFiber,
-                  // Checked atomically under candidate.requestEventPermit right before Ref.modify
-                  // so a late live runtime_request, compaction, or queued run cannot be evicted.
-                  keepIf: Effect.gen(function* () {
-                    if ((yield* Ref.get(latest.preparingCompactions)) > 0) return true;
-                    if ((yield* Ref.get(latest.readyCompactions)).size > 0) return true;
-                    return yield* hasActiveRunOrLiveRequest(latest);
-                  }),
-                }).pipe(
-                  Effect.tap(() =>
-                    Ref.get(sessions).pipe(
-                      Effect.flatMap((after) =>
-                        after.get(key)?.runtime === victim.runtime
-                          ? Effect.void
-                          : Effect.logInfo("orchestration-v2.driver-session.idle-lru-evicted", {
-                              providerSessionId,
-                              maxIdleResidentSessions,
-                            }),
-                      ),
-                    ),
-                  ),
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning("orchestration-v2.driver-session.idle-lru-eviction-failed", {
-                      providerSessionId,
-                      cause,
-                    }),
-                  ),
-                );
-              }
-            }),
+      const countPotentialIdleCandidates = (current: ReadonlyMap<string, LiveSessionEntry>) => {
+        let count = 0;
+        for (const entry of current.values()) {
+          if (
+            entry.busyTurns.size === 0 &&
+            entry.idleFiber !== null &&
+            isRuntimeResumable(entry.runtime)
+          ) {
+            count += 1;
+          }
+        }
+        return count;
+      };
+
+      const evictExcessIdleSessionsPass = Effect.fn(
+        "ProviderSessionManager.evictExcessIdleSessions",
+      )(function* (excluded: ReadonlySet<ProviderSessionId>) {
+        if (shutdownSignal.received || !Number.isFinite(maxIdleResidentSessions)) return;
+        const snapshot = yield* Ref.get(sessions);
+        // Stage 1: pure in-memory candidate filter — zero SQLite or OS probes when within cap.
+        const rawCandidates: Array<LiveSessionEntry> = [];
+        for (const entry of snapshot.values()) {
+          if (
+            entry.busyTurns.size === 0 &&
+            entry.idleFiber !== null &&
+            isRuntimeResumable(entry.runtime)
+          ) {
+            rawCandidates.push(entry);
+          }
+        }
+        if (rawCandidates.length <= maxIdleResidentSessions) return;
+
+        // Stage 2: resolve excluded sessions first so opening a session for a queued/active turn
+        // does not consume an idle resident slot and can short-circuit before probing others.
+        const excludedEntries: Array<LiveSessionEntry> = [];
+        const nonExcludedEntries: Array<LiveSessionEntry> = [];
+        for (const entry of rawCandidates) {
+          if (excluded.has(entry.runtime.providerSessionId)) {
+            excludedEntries.push(entry);
+          } else {
+            nonExcludedEntries.push(entry);
+          }
+        }
+        const idleExcluded: Array<LiveSessionEntry> = [];
+        for (const entry of excludedEntries) {
+          if (
+            !(yield* hasCheapInMemoryIdlePin(entry)) &&
+            !(yield* hasActiveRunOrLiveRequest(entry)) &&
+            !(yield* hasAwaitingDelegatedChildArchive(entry))
+          ) {
+            idleExcluded.push(entry);
+          }
+        }
+        // When many idle-only opens coalesce in a single burst, cap protected idle exclusions to
+        // max(1, maxIdleResidentSessions) so the oldest burst opens can still be evicted down to cap.
+        const maxProtectedIdleExcluded = Math.max(1, maxIdleResidentSessions);
+        if (idleExcluded.length > maxProtectedIdleExcluded) {
+          idleExcluded.sort((a, b) => a.lastActivitySeq - b.lastActivitySeq);
+          const overflow = idleExcluded.length - maxProtectedIdleExcluded;
+          for (const entry of idleExcluded.slice(0, overflow)) {
+            nonExcludedEntries.push(entry);
+          }
+        }
+        const excludedIdleCount = Math.min(idleExcluded.length, maxProtectedIdleExcluded);
+        if (
+          nonExcludedEntries.length === 0 ||
+          nonExcludedEntries.length + excludedIdleCount <= maxIdleResidentSessions
+        ) {
+          return;
+        }
+        nonExcludedEntries.sort((a, b) => a.lastActivitySeq - b.lastActivitySeq);
+
+        // Stage 3: cheap in-memory pins before any SQLite or OS probing.
+        const afterInMemory: Array<LiveSessionEntry> = [];
+        for (const entry of nonExcludedEntries) {
+          if (!(yield* hasCheapInMemoryIdlePin(entry))) {
+            afterInMemory.push(entry);
+          }
+        }
+        if (
+          afterInMemory.length === 0 ||
+          afterInMemory.length + excludedIdleCount <= maxIdleResidentSessions
+        ) {
+          return;
+        }
+
+        // Stage 4: SQLite checks before any OS listener or process-table probes.
+        const afterDb: Array<LiveSessionEntry> = [];
+        for (const entry of afterInMemory) {
+          if (yield* hasActiveRunOrLiveRequest(entry)) continue;
+          if (yield* hasAwaitingDelegatedChildArchive(entry)) continue;
+          afterDb.push(entry);
+        }
+        if (afterDb.length === 0 || afterDb.length + excludedIdleCount <= maxIdleResidentSessions) {
+          return;
+        }
+
+        // Stage 5: single batched PortDiscovery scan across all remaining candidates.
+        const probedThreadIds = new Set<ThreadId>();
+        for (const entry of afterDb) {
+          for (const threadId of entry.attachedThreadIds) {
+            probedThreadIds.add(threadId);
+          }
+        }
+        const listeningThreadIds = yield* listListeningAgentServerThreadIds(probedThreadIds);
+        const afterPort = afterDb.filter((entry) => {
+          for (const threadId of entry.attachedThreadIds) {
+            if (listeningThreadIds.has(threadId)) return false;
+          }
+          return true;
+        });
+        if (
+          afterPort.length === 0 ||
+          afterPort.length + excludedIdleCount <= maxIdleResidentSessions
+        ) {
+          return;
+        }
+
+        // Stage 6: evaluate detached-job probes concurrently so adapters backed by a shared
+        // process-table poll (e.g. Claude) coalesce into a single OS process-table read.
+        const jobProbeResults = yield* Effect.forEach(
+          afterPort,
+          (entry) =>
+            entry.runtime.hasJobsEndingWithProcess === undefined
+              ? Effect.succeed(false)
+              : entry.runtime.hasJobsEndingWithProcess.pipe(
+                  Effect.catchCause(() => Effect.succeed(false)),
+                ),
+          { concurrency: "unbounded" },
+        );
+        const evictable = afterPort.filter((_, index) => !jobProbeResults[index]);
+        const excess = evictable.length + excludedIdleCount - maxIdleResidentSessions;
+        if (excess <= 0) return;
+
+        // Stage 7: evict oldest excess victims, reusing the fresh OS snapshot from Stages 5-6
+        // while keeping cheap in-memory re-checks and atomic SQLite keepIf under requestEventPermit.
+        for (const victim of evictable.slice(0, excess)) {
+          if (shutdownSignal.received) return;
+          const idleFiber = victim.idleFiber;
+          if (idleFiber === null) continue;
+          const providerSessionId = victim.runtime.providerSessionId;
+          const key = sessionKey(providerSessionId);
+          const latest = (yield* Ref.get(sessions)).get(key);
+          if (
+            latest?.runtime !== victim.runtime ||
+            latest.busyTurns.size > 0 ||
+            latest.idleFiber !== idleFiber
+          ) {
+            continue;
+          }
+          if (yield* hasActiveRunOrLiveRequest(latest)) {
+            continue;
+          }
+          if (yield* hasCheapInMemoryIdlePin(latest)) {
+            continue;
+          }
+          if (yield* hasAwaitingDelegatedChildArchive(latest)) {
+            continue;
+          }
+          const newlyAttachedThreadIds = new Set<ThreadId>();
+          for (const threadId of latest.attachedThreadIds) {
+            if (!probedThreadIds.has(threadId)) newlyAttachedThreadIds.add(threadId);
+          }
+          if (
+            newlyAttachedThreadIds.size > 0 &&
+            (yield* hasListeningAgentServerFor(newlyAttachedThreadIds))
+          ) {
+            continue;
+          }
+          yield* Effect.forEach(
+            latest.idleThreadUnloads,
+            ([providerThreadId, pending]) =>
+              unloadIdleThread({
+                providerSessionId,
+                threadId: pending.threadId,
+                providerThreadId,
+                generation: pending.generation,
+                archiveOnly: true,
+              }),
+            { discard: true },
           );
-        },
-      );
+          yield* releaseEntry({
+            providerSessionId,
+            reason: "idle_timeout",
+            cancelIdleFiber: true,
+            onlyIfIdleFiber: idleFiber,
+            // Checked atomically under candidate.requestEventPermit right before Ref.modify
+            // so a late live runtime_request, compaction, or queued run cannot be evicted.
+            keepIf: Effect.gen(function* () {
+              if ((yield* Ref.get(latest.preparingCompactions)) > 0) return true;
+              if ((yield* Ref.get(latest.readyCompactions)).size > 0) return true;
+              return yield* hasActiveRunOrLiveRequest(latest);
+            }),
+          }).pipe(
+            Effect.tap(() =>
+              Ref.get(sessions).pipe(
+                Effect.flatMap((after) =>
+                  after.get(key)?.runtime === victim.runtime
+                    ? Effect.void
+                    : Effect.logInfo("orchestration-v2.driver-session.idle-lru-evicted", {
+                        providerSessionId,
+                        maxIdleResidentSessions,
+                      }),
+                ),
+              ),
+            ),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestration-v2.driver-session.idle-lru-eviction-failed", {
+                providerSessionId,
+                cause,
+              }),
+            ),
+          );
+        }
+      });
+
+      // Untraced trigger: hot path on every open/markIdle; actual eviction passes carry their own span.
+      const scheduleIdleEviction = Effect.fnUntraced(function* (input?: {
+        readonly exclude?: ProviderSessionId;
+        readonly unexclude?: ProviderSessionId;
+      }) {
+        if (shutdownSignal.received || !Number.isFinite(maxIdleResidentSessions)) return;
+        const overCap =
+          countPotentialIdleCandidates(yield* Ref.get(sessions)) > maxIdleResidentSessions;
+        const token = {};
+        const shouldStart = yield* Ref.modify(idleEvictionState, (state) => {
+          if (state.worker !== null) {
+            if (!overCap && input?.unexclude === undefined) {
+              return [false, state] as const;
+            }
+            const nextExcluded = new Set(state.pendingExcluded);
+            if (input?.unexclude !== undefined) nextExcluded.delete(input.unexclude);
+            if (overCap && input?.exclude !== undefined) nextExcluded.add(input.exclude);
+            return [
+              false,
+              {
+                worker: state.worker,
+                pending: state.pending || overCap,
+                pendingExcluded: nextExcluded,
+              },
+            ] as const;
+          }
+          if (!overCap) return [false, state] as const;
+          return [
+            true,
+            {
+              worker: token,
+              pending: false,
+              pendingExcluded: new Set<ProviderSessionId>(),
+            },
+          ] as const;
+        });
+        if (!shouldStart) return;
+        const initialExcluded: ReadonlySet<ProviderSessionId> =
+          input?.exclude === undefined ? new Set() : new Set([input.exclude]);
+        const releaseWorkerToken = Ref.update(idleEvictionState, (state) =>
+          state.worker === token
+            ? {
+                worker: null,
+                pending: false,
+                pendingExcluded: new Set<ProviderSessionId>(),
+              }
+            : state,
+        );
+        const workerLoop = Effect.gen(function* () {
+          let excluded = initialExcluded;
+          while (!shutdownSignal.received) {
+            yield* evictExcessIdleSessionsPass(excluded).pipe(Effect.ignore);
+            const nextExcluded = yield* Ref.modify(idleEvictionState, (state) => {
+              if (state.worker !== token) return [null, state] as const;
+              if (!state.pending || shutdownSignal.received) {
+                return [
+                  null,
+                  {
+                    worker: null,
+                    pending: false,
+                    pendingExcluded: new Set<ProviderSessionId>(),
+                  },
+                ] as const;
+              }
+              return [
+                state.pendingExcluded,
+                {
+                  worker: token,
+                  pending: false,
+                  pendingExcluded: new Set<ProviderSessionId>(),
+                },
+              ] as const;
+            });
+            if (nextExcluded === null) return;
+            excluded = nextExcluded;
+          }
+        }).pipe(Effect.ensuring(releaseWorkerToken), Effect.ignore);
+        yield* Effect.forkIn(workerLoop, layerScope, { startImmediately: true }).pipe(
+          Effect.onError(() => releaseWorkerToken),
+        );
+      });
 
       const releaseIfStillIdle = Effect.fn("ProviderSessionManager.releaseIfStillIdle")(
         function* (input: {
@@ -2917,10 +3154,7 @@ export const layerWithOptions = (
             yield* scheduleIdleReleaseInternal(providerSessionId);
             yield* scheduleThreadUnload(providerSessionId, providerThreadId);
             if (outcome === "idle") {
-              yield* evictExcessIdleSessions().pipe(
-                Effect.ignore,
-                Effect.forkIn(layerScope, { startImmediately: true }),
-              );
+              yield* scheduleIdleEviction({ unexclude: providerSessionId });
             }
           }),
         );
@@ -4665,14 +4899,7 @@ export const layerWithOptions = (
                 return exposedRuntime;
               }),
             )
-            .pipe(
-              Effect.tap(() =>
-                evictExcessIdleSessions({ exclude: input.providerSessionId }).pipe(
-                  Effect.ignore,
-                  Effect.forkIn(layerScope, { startImmediately: true }),
-                ),
-              ),
-            ),
+            .pipe(Effect.tap(() => scheduleIdleEviction({ exclude: input.providerSessionId }))),
         isLive: (providerSessionId) =>
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
@@ -4793,10 +5020,7 @@ export const layerWithOptions = (
           // The stopped turn's markBusy cancelled the idle timer and its markIdle may never come.
           if (!released) {
             yield* scheduleIdleReleaseInternal(input.providerSessionId);
-            yield* evictExcessIdleSessions().pipe(
-              Effect.ignore,
-              Effect.forkIn(layerScope, { startImmediately: true }),
-            );
+            yield* scheduleIdleEviction({ unexclude: input.providerSessionId });
           }
           return released;
         }),
